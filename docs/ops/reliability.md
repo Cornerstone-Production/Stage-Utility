@@ -326,8 +326,10 @@ A change to a setting, a view or a screen stays in memory only once it is on dis
 If the write fails (a read-only data directory, a full disk, a store refusing saves
 after a failed read), the request fails, the change is taken back out of memory,
 and every page goes on showing what the file still holds. A change the screens
-were already sent while the save was in flight is sent back. A field another save
-has changed since belongs to that save and is left as it is.
+were already sent while the save was in flight is sent back. When saves of one
+field overlap (a second click before the first save finished), the latest one
+decides: if it lands, the field keeps its value, and if it fails too, the field
+goes back to whatever last landed on disk.
 
 The reason is on `/log`, naming the fields and the errno:
 

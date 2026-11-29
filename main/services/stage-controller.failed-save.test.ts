@@ -16,12 +16,10 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-failed-save-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-failed-save-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
 const { settingsStore } = await import("./settings-store.js");
@@ -30,7 +28,7 @@ const { appTimeZone } = await import("./app-timezone.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
 
 type State = ReturnType<typeof stageController.getState>;
-const ctl = stageController as unknown as { broadcast: () => void };
+const ctl = stageController as unknown as { broadcast: () => void; updateOwed: string | null };
 const realBroadcast = ctl.broadcast;
 
 /** Make every write to `file` fail until the test ends, with the store's cache warm. */
@@ -50,6 +48,7 @@ let viewA = "";
 let viewB = "";
 let outputA = "";
 let outputB = "";
+let viewC = "";
 
 before(async () => {
   ctl.broadcast = () => {};
@@ -63,11 +62,14 @@ before(async () => {
   viewB = s2.views.at(-1)!.id;
   outputA = (await stageController.addOutput({ name: "Out A", viewId: viewA })).output.id;
   outputB = (await stageController.addOutput({ name: "Out B" })).output.id;
+  viewC = (await stageController.createView("Screen C", "slots")).views.at(-1)!.id;
+  await stageController.addOutput({ name: "Out C", viewId: viewC });
+  // Owed by the schedule setAutoUpdate's row changes: a failed save must leave it owed.
+  ctl.updateOwed = "window";
 });
-after(async () => {
+after(() => {
   ctl.broadcast = realBroadcast;
   stageController.pauseBackgroundWork();
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 interface Row {
@@ -94,7 +96,7 @@ const rows: Row[] = [
   { name: "setAutoUpdateMachines", file: "settings.json", field: "autoUpdateMachines", call: (s) => stageController.setAutoUpdateMachines(flip(s.autoUpdateMachines)) },
   { name: "setOnboardingDismissed", file: "settings.json", field: "onboardingDismissed", call: (s) => stageController.setOnboardingDismissed(flip(s.onboardingDismissed)) },
   { name: "setNdiEnabled", file: "settings.json", field: "ndiEnabled", call: (s) => stageController.setNdiEnabled(flip(s.ndiEnabled)) },
-  { name: "setAutoUpdate", file: "settings.json", field: "autoUpdate", call: (s) => stageController.setAutoUpdate({ mode: "auto-install", hour: (s.autoUpdate.hour + 1) % 24 }), extra: () => stageController.getState().autoUpdateWindow },
+  { name: "setAutoUpdate", file: "settings.json", field: "autoUpdate", call: (s) => stageController.setAutoUpdate({ mode: "auto-install", hour: (s.autoUpdate.hour + 1) % 24 }), extra: () => [stageController.getState().autoUpdateWindow, ctl.updateOwed] },
   { name: "setReconnectSchedule", file: "settings.json", field: "reconnectSchedule", call: (s) => stageController.setReconnectSchedule({ enabled: !s.reconnectSchedule.enabled }) },
   { name: "setBaptismAutoStart", file: "settings.json", field: "baptismAutoStart", call: (s) => stageController.setBaptismAutoStart({ enabled: !s.baptismAutoStart?.enabled }) },
   { name: "setTaperWindow", file: "settings.json", field: "taperWindow", call: (s) => stageController.setTaperWindow({ preMin: s.taperWindow.preMin === 30 ? 20 : 30 }) },
@@ -113,12 +115,15 @@ const rows: Row[] = [
   { name: "setViewLayout", file: "views.json", field: "views", call: (s) => stageController.setViewLayout(viewB, { ...s.views.find((v) => v.id === viewB)!.layout!, objects: [] }) },
   { name: "duplicateView", file: "views.json", field: "views", call: () => stageController.duplicateView(viewA) },
   { name: "reorderViews", file: "views.json", field: "views", call: () => stageController.reorderViews([viewB, viewA]) },
+  { name: "deleteBoard", file: "views.json", field: "views", call: (s) => stageController.deleteBoard(s.views.find((v) => v.id === viewA)!.boardId!, null) },
   { name: "deleteView", file: "views.json", field: "views", call: () => stageController.deleteView(viewB) },
   // outputs, in settings.json
   { name: "addOutput", file: "settings.json", field: "outputs", call: () => stageController.addOutput({ name: "Never saved" }) },
   { name: "renameOutput", file: "settings.json", field: "outputs", call: () => stageController.renameOutput(outputA, "Renamed") },
   { name: "reorderOutputs", file: "settings.json", field: "outputs", call: () => stageController.reorderOutputs([outputB, outputA]) },
   { name: "removeOutput", file: "settings.json", field: "outputs", call: () => stageController.removeOutput(outputB) },
+  // views.json saves, then unrouting the screen that showed the view fails.
+  { name: "deleteView's unroute", file: "settings.json", field: "outputs", call: () => stageController.deleteView(viewC) },
 ];
 
 describe("a setter whose save fails", () => {
@@ -182,5 +187,53 @@ describe("a failed save the screens already saw", () => {
     failSave(new Error("ENOSPC: no space left on device"));
     await assert.rejects(renaming, /ENOSPC/);
     assert.ok(!sig().includes("Shown, never saved"), "the screens were left showing a name that was never saved");
+  });
+});
+
+// Saves of one field overlap whenever an operator clicks twice, and on a full
+// disk every one of them fails. Each rollback put back what ITS write found, so
+// the second failure restored the first value, which never reached the disk; and
+// with the same value written twice, the first failure undid the second, which
+// landed. A field goes back only when its own write is the latest one on it, and
+// to what last landed.
+describe("overlapping saves of one field", () => {
+  it("both failing leaves what is on disk, not the first value", async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    await stageController.setShowQr(false);
+    await failWrites(t, "settings.json");
+    const first = stageController.setShowQr(true);
+    const second = stageController.setShowQr(false);
+    await assert.rejects(first);
+    await assert.rejects(second);
+    assert.equal(stageController.getState().showQr, (await settingsStore.load()).showQr, "two failed saves left memory on a value the disk never had");
+  });
+
+  it("both failing on a view leaves the name on disk", async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    await stageController.renameView(viewA, "On disk");
+    await failWrites(t, "views.json");
+    const first = stageController.renameView(viewA, "First, never saved");
+    const second = stageController.renameView(viewA, "Second, never saved");
+    await assert.rejects(first);
+    await assert.rejects(second);
+    const name = stageController.getState().views.find((v) => v.id === viewA)!.name;
+    assert.equal(name, "On disk", "two failed renames left memory on the first, which the disk never had");
+  });
+
+  it("the same value twice, the first failing and the second landing, keeps it", async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    await stageController.setShowQr(false);
+    const real = settingsStore.patch.bind(settingsStore);
+    let calls = 0;
+    t.mock.method(settingsStore, "patch", (p: Parameters<typeof real>[0]) => {
+      calls++;
+      return calls === 1 ? Promise.reject(new Error("ENOSPC: no space left on device")) : real(p);
+    });
+    const first = stageController.setShowQr(true);
+    const second = stageController.setShowQr(true);
+    await assert.rejects(first);
+    await second;
+    assert.equal(stageController.getState().showQr, true, "the first save's failure undid the second, which landed");
+    assert.equal((await settingsStore.load()).showQr, true);
   });
 });

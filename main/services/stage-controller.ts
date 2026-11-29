@@ -458,10 +458,7 @@ export class StageController {
     serviceTypeId: null,
     serviceTypeName: null,
     planMode: "auto",
-    planId: null,
-    planTitle: null,
-    planSeriesTitle: null,
-    planDates: null,
+    ...NO_PLAN,
     views: [{ id: PRIMARY_DISPLAY_ID, name: "Slots", kind: "slots", ndiSource: null, createdAt: "" }],
     outputs: [{ id: PRIMARY_DISPLAY_ID, name: "Display 1", viewId: PRIMARY_DISPLAY_ID }],
     slotsByView: {},
@@ -3657,10 +3654,11 @@ export class StageController {
     const next = tz && tz.trim() ? tz.trim() : null;
     if (next !== null && !isValidTimeZone(next)) throw new Error(`Unknown time zone: ${next}`);
     console.log(`[stage-controller] setTimezone -> ${scrub(next ?? "follow host")} (host is ${scrub(hostTimeZone())})`);
-    await this.commitState({ timezone: next, hostTimezone: hostTimeZone() }, () => settingsStore.patch({ timezone: next }));
+    await this.commitSetting({ timezone: next });
     // After the save (which applies it too): a zone applied before a save that
     // failed moved every schedule while the setting stayed as it was.
     setAppTimeZone(next);
+    this.state = { ...this.state, hostTimezone: hostTimeZone() };
     this.broadcast();
     return this.state;
   }
@@ -3795,9 +3793,8 @@ export class StageController {
   /** Start the hourly update-availability check + scheduled auto-apply. */
   private startUpdateChecks(): void {
     this.stopUpdateChecks();
-    // Initial check shortly after boot, then hourly. Both handles are kept: the
-    // boot one was not, so a restore that paused background work within three
-    // seconds of start still ran a check, which can apply an update mid-restore.
+    // Initial check shortly after boot, then hourly. Both handles are kept, so a
+    // pause cancels the boot check too (stage-controller.update-checks.test.ts).
     this.updateCheckBootTimer = setTimeout(() => {
       this.updateCheckBootTimer = null;
       void this.updateCheckTick();
@@ -4974,59 +4971,60 @@ export class StageController {
     // read-allocate-write happens inside the settings write queue, so two
     // concurrent adds cannot be handed the same id.
     const output = await this.outputWrites.enqueue(async () => {
-      const before = this.state;
       const published = this.lastBroadcastSig;
-      let wrote: Output[] | null = null;
+      // commitState's bookkeeping by hand: here the assignment is inside the write.
+      const claim: { token: symbol | null; outputs: Output[] | null } = { token: null, outputs: null };
       try {
-      const allocated = await settingsStore.allocateIds(
-        "output",
-        (next): { output: Output; outputs: Output[] } => {
-          // Not another screen's address either: `/<id>` and `/<address>` are
-          // one namespace, so an id equal to one would answer for two screens.
-          // A taken number is skipped, and the floor moves past it.
-          const ids = this.state.outputs.map((o) => o.id);
-          const addresses = new Set(this.state.outputs.flatMap((o) => (o.slug ? [o.slug.toLowerCase()] : [])));
-          let id = next(ids);
-          while (addresses.has(id)) id = next(ids);
-          const num = parseInt(id.replace("display-", ""), 10);
-          // Thrown before `this.state` is touched, so nothing has been assigned
-          // or written when it fires.
-          // Every check that depends on other screens or views is made HERE, in
-          // the same synchronous turn as the assignment below: createScreen
-          // checks the same things first so a refusal costs nothing, but by the
-          // time this runs another write may have taken the slug or turned the
-          // view into something else. See commitOutputPatch's `check`.
-          if (slug) {
-            const verdict = validateSlug(slug, [...this.takenSlugs(), id]);
-            if (!verdict.ok) throw new Error(verdict.reason);
-          }
-          if (viewId) this.assertViewIsExpectedKind(this.requireViewToShow(viewId), expectSurface);
-          const created: Output = {
-            id,
-            name: name?.trim() || `Display ${Number.isFinite(num) ? num : this.state.outputs.length + 1}`,
-            viewId: viewId ?? null,
-            ...(slug ? { slug } : {}),
-          };
-          const outputs = [...this.state.outputs, created];
-          // State FIRST, in the same synchronous turn as the read above and
-          // before the write — what createView, duplicateView and
-          // commitOutputPatch all do. Assigning it after the await instead let
-          // this line clobber, in memory, an edit that landed while the write
-          // was in flight. The queue above is what stops the disk half: that
-          // edit's patch used to land AFTER this write and replace the whole
-          // array, so settings.json lost the new display and the screen was
-          // gone at the next restart.
-          this.state = { ...this.state, outputs };
-          wrote = outputs;
-          onAssigned?.(created);
-          return { output: created, outputs };
-        },
-        (a) => ({ outputs: a.outputs }),
-      );
-      return allocated.output;
+        const allocated = await settingsStore.allocateIds(
+          "output",
+          (next): { output: Output; outputs: Output[] } => {
+            // Not another screen's address either: `/<id>` and `/<address>` are
+            // one namespace, so an id equal to one would answer for two screens.
+            // A taken number is skipped, and the floor moves past it.
+            const ids = this.state.outputs.map((o) => o.id);
+            const addresses = new Set(this.state.outputs.flatMap((o) => (o.slug ? [o.slug.toLowerCase()] : [])));
+            let id = next(ids);
+            while (addresses.has(id)) id = next(ids);
+            const num = parseInt(id.replace("display-", ""), 10);
+            // Thrown before `this.state` is touched, so nothing has been assigned
+            // or written when it fires.
+            // Every check that depends on other screens or views is made HERE, in
+            // the same synchronous turn as the assignment below: createScreen
+            // checks the same things first so a refusal costs nothing, but by the
+            // time this runs another write may have taken the slug or turned the
+            // view into something else. See commitOutputPatch's `check`.
+            if (slug) {
+              const verdict = validateSlug(slug, [...this.takenSlugs(), id]);
+              if (!verdict.ok) throw new Error(verdict.reason);
+            }
+            if (viewId) this.assertViewIsExpectedKind(this.requireViewToShow(viewId), expectSurface);
+            const created: Output = {
+              id,
+              name: name?.trim() || `Display ${Number.isFinite(num) ? num : this.state.outputs.length + 1}`,
+              viewId: viewId ?? null,
+              ...(slug ? { slug } : {}),
+            };
+            const outputs = [...this.state.outputs, created];
+            // State FIRST, in the same synchronous turn as the read above and
+            // before the write — what createView, duplicateView and
+            // commitOutputPatch all do. Assigning it after the await instead let
+            // this line clobber, in memory, an edit that landed while the write
+            // was in flight. The queue above is what stops the disk half: that
+            // edit's patch used to land AFTER this write and replace the whole
+            // array, so settings.json lost the new display and the screen was
+            // gone at the next restart.
+            claim.token = this.claimFields({ outputs });
+            claim.outputs = outputs;
+            this.state = { ...this.state, outputs };
+            onAssigned?.(created);
+            return { output: created, outputs };
+          },
+          (a) => ({ outputs: a.outputs }),
+        );
+        if (claim.token && claim.outputs) this.landFields({ outputs: claim.outputs });
+        return allocated.output;
       } catch (err) {
-        // commitState's rule, by hand: the assignment is inside the write here.
-        if (wrote) this.rollBack(before, published, { outputs: wrote }, err, { resolve: true });
+        if (claim.token && claim.outputs) this.rollBack(claim.token, published, { outputs: claim.outputs }, err, { resolve: true });
         throw err;
       }
     });
@@ -5065,11 +5063,10 @@ export class StageController {
    * (setOutputView, setOutputSlug) validates first and then comes
    * here.
    *
-   * Deliberately NOT used by the three remaining `settingsStore.patch({ outputs })`
-   * calls: the legacy migration writes views alongside, removeView unroutes many
-   * outputs at once and touches slots, and removeOutput filters the array rather
-   * than patching one entry. Folding those in would mean a flag argument per
-   * caller, which is how a helper stops being simpler than what it replaced.
+   * One entry, patched. Writes of the whole list (dropView's unroute,
+   * removeOutput, reorderOutputs, stripUnknownOutputGroups) call commitOutputs,
+   * which this ends in; the legacy migration at boot writes views alongside and
+   * patches directly.
    *
    * `recomputeResolved` is not optional and not a caller's choice: an Output
    * field the kiosk reads lives on ResolvedOutput too, so skipping it leaves
@@ -6114,15 +6111,20 @@ export class StageController {
 
   /**
    * Assign `next` into the state, then run the write that persists it. When the
-   * write fails, every field it set that still holds what it set goes back, the
+   * write fails, each field it set goes back to what last landed on disk, the
    * screens are told if a broadcast published the new value in between, and the
    * failure is rethrown to the caller.
    *
    * Memory follows the disk. The store drops its own cache when a write fails
    * (data-store.ts); a state left holding the new value would publish it on the
    * next broadcast and serve it to every hydrate, as saved, until a restart
-   * reverted it. A field another write has changed since is that write's and is
-   * left alone, the rule the store's cache keeps.
+   * reverted it.
+   *
+   * A field goes back only while this write is the latest one on it (see
+   * fieldWrites) and still holds what it set. Saves of one field overlap on a
+   * double click, and on a full disk all of them fail: each restoring what it
+   * found put the first value back, which the disk never had, and with one value
+   * written twice the first failure undid the second, which landed.
    *
    * State first, then the write, on purpose: a read in the same turn (another
    * setter, a check inside the output queue) sees the change, as addOutput's
@@ -6135,30 +6137,72 @@ export class StageController {
     write: () => Promise<unknown>,
     opts: { resolve?: boolean } = {},
   ): Promise<void> {
-    const before = this.state;
     const published = this.lastBroadcastSig;
+    const token = this.claimFields(next);
     this.state = { ...this.state, ...next };
     try {
       await write();
     } catch (err) {
-      this.rollBack(before, published, next, err, opts);
+      this.rollBack(token, published, next, err, opts);
       throw err;
+    }
+    this.landFields(next);
+  }
+
+  /**
+   * Per field with a write in flight: the latest write's token, what last landed
+   * on disk, and how many writes are still out. Dropped when none is.
+   */
+  private readonly fieldWrites = new Map<keyof StageState, { owner: symbol; landed: unknown; out: number }>();
+
+  /** Make a new write the latest on each of its fields, remembering what the
+   *  disk holds for any field nothing was writing yet. */
+  private claimFields(next: Partial<StageState>): symbol {
+    const token = Symbol("write");
+    for (const key of Object.keys(next) as (keyof StageState)[]) {
+      const entry = this.fieldWrites.get(key);
+      if (entry) {
+        entry.owner = token;
+        entry.out++;
+      } else {
+        this.fieldWrites.set(key, { owner: token, landed: this.state[key], out: 1 });
+      }
+    }
+    return token;
+  }
+
+  /** A write landed: what it set is what the disk holds now. */
+  private landFields(wrote: Partial<StageState>): void {
+    for (const key of Object.keys(wrote) as (keyof StageState)[]) {
+      const entry = this.fieldWrites.get(key);
+      if (!entry) continue;
+      entry.landed = wrote[key];
+      if (--entry.out === 0) this.fieldWrites.delete(key);
     }
   }
 
-  /** commitState's undo, for a caller whose assignment happens inside its write (addOutput). */
+  /** commitState's undo: each field this write is still the latest on goes back
+   *  to what last landed, unless something outside commitState changed it since. */
   private rollBack(
-    before: StageState,
+    token: symbol,
     /** lastBroadcastSig when the value was assigned. */
     published: string | null,
     wrote: Partial<StageState>,
     err: unknown,
     opts: { resolve?: boolean } = {},
   ): void {
-    const back = (Object.keys(wrote) as (keyof StageState)[]).filter((key) => this.state[key] === wrote[key]);
-    if (back.length === 0) return;
     const restore: Partial<Record<keyof StageState, unknown>> = {};
-    for (const key of back) restore[key] = before[key];
+    const back: (keyof StageState)[] = [];
+    for (const key of Object.keys(wrote) as (keyof StageState)[]) {
+      const entry = this.fieldWrites.get(key);
+      if (!entry) continue;
+      if (entry.owner === token && this.state[key] === wrote[key]) {
+        restore[key] = entry.landed;
+        back.push(key);
+      }
+      if (--entry.out === 0) this.fieldWrites.delete(key);
+    }
+    if (back.length === 0) return;
     this.state = { ...this.state, ...(restore as Partial<StageState>) };
     console.warn(`[stage-controller] a save failed, so ${scrub(back.join(", "))} went back to what is saved: ${scrub(errorMessage(err))}`);
     if (opts.resolve) this.recomputeResolved();
@@ -6255,6 +6299,10 @@ export class StageController {
    * this one. Reloads every board as the new type's default, which it stays
    * until a plan lands. The one switch behind setServiceType and auto mode's
    * move to another type, so neither leaves a field of the old plan behind.
+   *
+   * State first with no rollback, like applyPlan and clearPlan, on purpose: the
+   * screens follow the plan Planning Center picked even when settings.json
+   * cannot record it, and auto mode chooses again (docs/ops/reliability.md).
    */
   private async applyServiceType(type: { id: string; name: string }): Promise<void> {
     this.state = { ...this.state, serviceTypeId: type.id, serviceTypeName: type.name, ...NO_PLAN };
