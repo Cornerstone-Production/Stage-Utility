@@ -261,7 +261,8 @@ trigger, an operator reaches it on a press.
 **Notes** and **checklists** hold what an operator types. That content is stored
 separately from the layout (in `notes.json`, keyed by object) so it survives
 renaming or rearranging a view, and it is treated as configuration — it rides
-along in every backup.
+along in every backup. A note is saved a moment after you stop typing, and at
+once if you switch view, close the tab or reload the page.
 
 ## Slots
 
