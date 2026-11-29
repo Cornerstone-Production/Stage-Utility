@@ -308,6 +308,24 @@ export class ServiceCueDeployer implements DeployHook {
     };
   }
 
+  /**
+   * Why a deploy should not go now, read now, or null when it may. The one ladder both the
+   * first look and the look just before the upload take, so they cannot name different reasons.
+   * A service under way waits, unless the request overrides it, as the app's own Update now can.
+   * Unknown (just after a restart, or while Planning Center cannot be reached) and the window
+   * around a service wait on their own account, and go ahead when somebody asks.
+   */
+  private holdNow(mode: "auto" | "now", override: boolean): { why: "live" | "unknown" | "window"; windowCloses: number | null; reasons: string[] } | null {
+    const activity = this.deps.serviceActivity();
+    const windowCloses = this.deps.windowCloses();
+    const live = activity.active && !(mode === "now" && override);
+    const unknown = !this.deps.serviceTimesKnown();
+    if (live) return { why: "live", windowCloses, reasons: activity.reasons };
+    if (mode === "auto" && unknown) return { why: "unknown", windowCloses, reasons: activity.reasons };
+    if (mode === "auto" && windowCloses !== null) return { why: "window", windowCloses, reasons: activity.reasons };
+    return null;
+  }
+
   /** What a deploy now would interrupt, read now: null when no service is under way. */
   private liveReasons(): string[] | null {
     const activity = this.deps.serviceActivity();
@@ -404,15 +422,11 @@ export class ServiceCueDeployer implements DeployHook {
       return { kind: "current" };
     }
 
-    const activity = this.deps.serviceActivity();
-    // A service under way waits, unless the request overrides it, as the app's own Update now can.
-    const live = activity.active && !(mode === "now" && override);
+    const change = `build ${pageBuild ?? "unknown"} to ${manifest.build}`;
+    const held = this.holdNow(mode, override);
+    if (held) return this.wait(mode, held.why, held.windowCloses, change, held.reasons);
+    // Past the hold, unknown only matters to an Update the page now that goes ahead of it.
     const unknown = !this.deps.serviceTimesKnown();
-    const windowCloses = this.deps.windowCloses();
-    // Unknown (just after a restart, or while Planning Center cannot be reached), and the window around a service, wait on its own account, and go ahead when somebody asks.
-    if (live || (mode === "auto" && (unknown || windowCloses !== null))) {
-      return this.wait(mode, live ? "live" : unknown ? "unknown" : "window", windowCloses, `build ${pageBuild ?? "unknown"} to ${manifest.build}`, activity.reasons);
-    }
 
     try {
       const client = createCloudflare({ origin: this.apiOrigin, accountId: creds.accountId, token: creds.token, script: manifest.name });
@@ -460,17 +474,8 @@ export class ServiceCueDeployer implements DeployHook {
         if (wait > 0) return { kind: "limited", retryAfterSec: Math.ceil(wait / 1000) };
       }
       // The checks above can take a minute: a service that went live meanwhile is still waited out.
-      if (mode === "auto") {
-        const nowActivity = this.deps.serviceActivity();
-        const nowWindow = this.deps.windowCloses();
-        if (nowActivity.active || nowWindow !== null || !this.deps.serviceTimesKnown()) {
-          return this.wait(mode, nowActivity.active ? "live" : nowWindow !== null ? "window" : "unknown", nowWindow, `build ${pageBuild ?? "unknown"} to ${manifest.build}`, nowActivity.reasons);
-        }
-      } else if (!override) {
-        // Asked for, without the override: a service that went live during the checks is refused, as one live at the start is.
-        const nowActivity = this.deps.serviceActivity();
-        if (nowActivity.active) return this.wait(mode, "live", null, `build ${pageBuild ?? "unknown"} to ${manifest.build}`, nowActivity.reasons);
-      }
+      const held = this.holdNow(mode, override);
+      if (held) return this.wait(mode, held.why, held.windowCloses, change, held.reasons);
       // Gone ahead of a service under way, by override: said every time, never folded into the decision lines.
       const overrode = mode === "now" && override ? this.liveReasons() : null;
       if (overrode) this.log("warn", `Update the page now goes ahead while a service is under way (${overrode.join(", ")}): overridden, as asked`);
