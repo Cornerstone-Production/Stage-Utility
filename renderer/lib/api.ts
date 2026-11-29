@@ -8,6 +8,7 @@
 
 import { errorMessage } from "@main/services/errors";
 import { DEPLOY_NOW_TIMEOUT_MS } from "@main/types/servicecue-deploy";
+import { logToServer } from "./client-log";
 import { isPublicMode } from "./public-mode";
 import { startPublicLive, type PublicLiveDeps } from "./public-live";
 import { readStored } from "./safe-storage";
@@ -284,11 +285,93 @@ async function asWrite<T>(send: () => Promise<T>): Promise<T> {
   }
 }
 
+// ── Leaving the page ─────────────────────────────────────────────────────────
+//
+// A tab close or a reload inside a debounce tears the page down before the timer
+// fires, and React runs no cleanup then, so what was typed in the last moment is
+// gone. Whatever holds such a value registers a flusher here; on `pagehide` the
+// flushers run, and a write sent while the page is leaving goes out as a keepalive
+// request, which the browser carries on after the page has gone. Both work over
+// plain HTTP, and neither reads a Sec-Fetch-* header.
+
+/** What a keepalive request's body may be. Browsers cap the bodies of all keepalive
+ *  requests in flight at once at 64 KiB, and refuse the whole request above it;
+ *  this stays under, for the headers and a log line that may be in flight beside it. */
+const KEEPALIVE_BODY_LIMIT = 60_000;
+
+/** True from `pagehide` until a `pageshow` says the page came back (the back/forward
+ *  cache restores it with its state, so it must not keep sending keepalive requests). */
+let pageLeaving = false;
+
+const leaveFlushers = new Set<() => void>();
+let leaveListenersOn: Window | null = null;
+
+/** Bound lazily, to whichever window exists when something first registers: a module
+ *  that loaded before the DOM (a test's) must not have missed its one chance. */
+function listenForPageLeave(): void {
+  if (typeof window === "undefined" || leaveListenersOn === window) return;
+  leaveListenersOn = window;
+  window.addEventListener("pagehide", () => {
+    pageLeaving = true;
+    // Every flusher runs even if one throws; the first failure is rethrown after,
+    // so it still reaches the console and window.onerror rather than being eaten.
+    let first: unknown;
+    let failed = false;
+    for (const flush of [...leaveFlushers]) {
+      try {
+        flush();
+      } catch (err) {
+        if (!failed) first = err;
+        failed = true;
+      }
+    }
+    if (failed) throw first;
+  });
+  window.addEventListener("pageshow", () => {
+    pageLeaving = false;
+  });
+}
+
+/**
+ * Run `flush` when the page is leaving, before it is gone. `flush` sends what is
+ * still waiting out a debounce, through `invoke`, which makes that a keepalive
+ * request. Returns the function that unregisters it.
+ */
+export function flushOnPageLeave(flush: () => void): () => void {
+  listenForPageLeave();
+  leaveFlushers.add(flush);
+  return () => {
+    leaveFlushers.delete(flush);
+  };
+}
+
+/** The bytes a request body will put on the wire, or null when it is not a kind this knows. */
+function bodyBytes(body: RequestInit["body"]): number | null {
+  if (body === undefined || body === null) return 0;
+  if (typeof body === "string") return new TextEncoder().encode(body).length;
+  if (body instanceof Blob) return body.size;
+  return null;
+}
+
+/** `init`, made a keepalive request when the page is leaving and the write fits one. */
+function whileLeaving(path: string, init?: RequestInit): RequestInit | undefined {
+  if (!pageLeaving || !init?.method || init.method === "GET" || init.keepalive !== undefined) return init;
+  const size = bodyBytes(init.body);
+  if (size === null) return init;
+  if (size > KEEPALIVE_BODY_LIMIT) {
+    // Not dropped: sent as an ordinary request, which the browser may cancel with the page.
+    // Said on /log, so a note that did not survive a reload is not a mystery.
+    logToServer("api", `a ${size}-byte write to ${path} was still pending as the page closed, over the ${KEEPALIVE_BODY_LIMIT}-byte keepalive limit, so it was sent as an ordinary request and may not have arrived`);
+    return init;
+  }
+  return { ...init, keepalive: true };
+}
+
 async function sendAsAsked<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
     res = await fetch(path, {
-      ...init,
+      ...whileLeaving(path, init),
       headers: { "Content-Type": "application/json", ...init?.headers },
       signal: init?.signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
