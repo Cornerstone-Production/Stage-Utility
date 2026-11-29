@@ -18,7 +18,7 @@ import { toast } from "../components/ui";
 import { logToServer } from "./client-log";
 
 /** The refused write, told to the operator and written to /log in the same words. */
-function reportWrite(tag: string, fail: string | undefined, key: string[], err: unknown): void {
+function reportWrite(tag: string, fail: string | undefined, key: readonly string[], err: unknown): void {
   const why = errorMessage(err);
   toast.error(fail ? `${fail}: ${why}` : why);
   // With no prefix the toast is the server's sentence alone, so the line names
@@ -42,7 +42,7 @@ function reportWrite(tag: string, fail: string | undefined, key: string[], err: 
  */
 export async function writeOptimistic<T>(
   queryClient: QueryClient,
-  key: string[],
+  key: readonly string[],
   optimistic: (current: T) => T,
   send: () => Promise<T>,
   opts: { tag: string; fail?: string },
@@ -72,7 +72,7 @@ export async function writeOptimistic<T>(
  */
 export async function writeTo<T>(
   queryClient: QueryClient,
-  key: string[],
+  key: readonly string[],
   send: () => Promise<T>,
   opts: { tag: string; fail?: string; ok?: string },
 ): Promise<T | null> {
