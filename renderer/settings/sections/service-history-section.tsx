@@ -34,7 +34,7 @@ import { sessionWindow, clipToSession, planLaneItems } from "./baptisms/session-
 import { reloadOnBaptismChange } from "./baptisms/reload-on-baptism-change";
 import { TrendsCard } from "./history-trends/trends-card";
 import { useHistoryShown, type RowSpl } from "./history-shown";
-import { trendClock, type TrendClock, type TrendRecording } from "./history-trends/trends";
+import { dayStartMs, trendClock, type TrendClock, type TrendRecording } from "./history-trends/trends";
 import { appZoneOf } from "../../lib/app-zone";
 import { fromZonedTimeInput, toZonedTimeInput } from "../../lib/zoned-time-input";
 import { hostTimeZone, type TimeZone } from "@main/services/app-timezone";
@@ -821,7 +821,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
           serviceTypeId: r.serviceTypeId,
           serviceTypeName: r.serviceTypeName ?? null,
           serviceDate: r.serviceDate,
-          t: Date.parse(r.startsAt ?? `${r.serviceDate}T00:00:00`),
+          t: r.startsAt ? Date.parse(r.startsAt) : dayStartMs(r.serviceDate),
           seriesTitle: r.timeline?.seriesTitle ?? r.attendance?.seriesTitle ?? null,
           peakOccupancy: r.attendance && r.attendance.peakOccupancy > 0 ? r.attendance.peakOccupancy : null,
           peakDb: summary ? peakOn(summary.metrics, soundMetric) : null,
