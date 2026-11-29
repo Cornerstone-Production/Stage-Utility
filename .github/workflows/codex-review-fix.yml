@@ -1,6 +1,13 @@
-# When Codex reviews a pull request, Claude works through its findings: it fixes
-# the ones it can confirm in the code, and replies on the thread with the reason
-# for any it declines. No one has to ask. See docs/contributing.md#codex-review-auto-fix.
+# When Codex reviews a release pull request, Claude works through its findings:
+# it fixes the ones it can confirm in the code, and replies on the thread with
+# the reason for any it declines. See docs/contributing.md#codex-review-auto-fix.
+#
+# Release pull requests only: beta into main, and next or a release/* branch
+# into beta. Codex reviews are paid for in Codex usage, so they are requested by
+# hand (`@codex review`) on releases rather than run on every pull request. A
+# release's head is a long-lived branch nothing pushes to directly, so the fixes
+# go on a branch of their own, codex-fix/pr<N>-r<round>, for a person to open as
+# a pull request into the release's head.
 #
 # Three jobs, so the one that runs a model over review text never holds a token
 # that can write code:
@@ -12,10 +19,12 @@
 #         commits that touch protected files and check the rest (subjects,
 #         public hygiene, lint, type-check). Only commits that pass leave the
 #         job, as a git bundle.
-#   push  refuses protected files again, fast-forwards the PR branch, then
-#         dispatches CI on it. A push made with the workflow token starts no
-#         workflow of its own, so without the dispatch the PR would show the
-#         previous commit's checks.
+#   push  refuses protected files again, pushes the fixes to a new
+#         codex-fix/pr<N>-r<round> branch (never to the release's head), and
+#         comments a link that opens the pull request. A person opens it, so
+#         the pull_request workflows run on it as on any other; the workflow
+#         token could neither open one (the repository does not let Actions
+#         create pull requests) nor start CI on it.
 #
 # Rounds are capped at two per PR. A third Codex review with findings labels the
 # PR `needs-human-review` and stops; from then on nothing here runs on that PR.
@@ -25,8 +34,8 @@
 # Only reviews submitted by the Codex bot account count. Its login is the
 # CODEX_REVIEW_BOT repository variable, falling back to the name below; set the
 # variable if the account that posts Codex's reviews turns out to be named
-# differently. Skipped: PRs from forks (not this repository's branch to push to,
-# and no secrets), PRs opened by a bot, and long-lived head branches.
+# differently. Skipped: PRs from forks (no secrets), PRs opened by a bot, and
+# anything that is not a release pull request.
 #
 # Needs the CLAUDE_CODE_OAUTH_TOKEN repository secret (`claude setup-token`).
 
@@ -85,7 +94,7 @@ jobs:
           REVIEW_ID: ${{ github.event.review.id }}
           REVIEWER: ${{ github.event.review.user.login }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           set -euo pipefail
           skip() { echo "[codex-fix] skip: $1"; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0; }
@@ -93,16 +102,13 @@ jobs:
 
           [ "${REVIEWER,,}" = "${CODEX_BOT,,}" ] || skip "review by $REVIEWER, not $CODEX_BOT"
 
-          # Long-lived branches take changes through a PR of their own, never a
-          # push from here.
-          case "$HEAD_REF" in
-            main|beta|next|release/*) skip "head branch $HEAD_REF is long-lived" ;;
+          # Releases only: beta into main, or next or a release/* branch into
+          # beta. Codex is asked to review these by hand; anything else it
+          # reviewed was not asked for here.
+          case "$HEAD_REF -> $BASE_REF" in
+            "beta -> main"|"next -> beta"|release/*" -> beta") ;;
+            *) skip "$HEAD_REF -> $BASE_REF is not a release pull request" ;;
           esac
-
-          # A run that queued behind another sees the branch that run pushed, and
-          # fixes for an older commit could not be pushed onto it.
-          live_head=$(gh api "repos/$REPO/pulls/$PR" --jq '.head.sha')
-          [ "$live_head" = "$HEAD_SHA" ] || skip "branch moved since the review ($HEAD_SHA -> $live_head)"
 
           # Read live, not from the event: a run that queued behind another must
           # see the labels that run added.
@@ -219,8 +225,10 @@ jobs:
                mention any account.
 
             4. Finish with one comment on the PR (gh pr comment) listing every
-               finding with its outcome, and saying that the commits are pushed by
-               a later step only if lint, type-check and the commit checks pass.
+               finding with its outcome, and saying that a later step pushes the
+               commits to a branch of their own, for a person to open as a pull
+               request into ${{ github.event.pull_request.head.ref }}, only if lint,
+               type-check and the commit checks pass.
 
             Never push, rebase, amend or reset. Never change anything under .github/,
             .claude/ or .husky/, any package.json or lockfile, CLAUDE.md, AGENTS.md,
@@ -349,15 +357,14 @@ jobs:
           gh pr comment "$PR" --repo "$REPO" --body "$body Details: $RUN_URL"
 
   push:
-    name: push the fixes
-    needs: fix
+    name: push the fixes to a branch
+    needs: [gate, fix]
     if: ${{ needs.fix.outputs.commits != '0' && needs.fix.outputs.commits != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: write # push to this PR's branch
-      actions: write # dispatch CI on the pushed commit
-      pull-requests: write # say so on the PR if the push is refused
+      contents: write # push the codex-fix branch
+      pull-requests: write # link the fix branch on the PR, or say why it was refused
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -370,20 +377,23 @@ jobs:
           name: codex-fixes
           path: ${{ runner.temp }}
 
-      - name: Fast-forward the PR branch
+      - name: Push the fixes to their own branch
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
+          ROUND: ${{ needs.gate.outputs.round }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          SERVER: ${{ github.server_url }}
         run: |
           set -euo pipefail
           refuse() {
             echo "::error::$1"
-            gh pr comment "$PR" --repo "$REPO" --body "The fix commits from this round were not pushed: $1. The replies above describe commits that are not on the branch."
+            gh pr comment "$PR" --repo "$REPO" --body "The fix commits from this round were not pushed: $1. The replies above describe commits that are not on any branch."
             exit 1
           }
+          branch="codex-fix/pr$PR-r$ROUND"
 
           git fetch -q "$RUNNER_TEMP/codex-fixes.bundle" codex-fixes:codex-fixes
           git merge-base --is-ancestor "$HEAD_SHA" codex-fixes || refuse "they do not build on the reviewed commit"
@@ -393,18 +403,17 @@ jobs:
           touched=$(git diff --name-only "$HEAD_SHA" codex-fixes | grep -E "$PROTECTED" || true)
           [ -z "$touched" ] || refuse "they change protected files ($(echo "$touched" | paste -sd, -))"
 
-          # Not a force push: if someone pushed to the branch since the review, the
-          # server refuses this.
+          # A new branch, never the release's head, and not a force push: if the
+          # branch is already there from an earlier run, the server refuses this.
           auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
           echo "::add-mask::$auth"
           git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
-            push origin "codex-fixes:refs/heads/$HEAD_REF" \
-            || refuse "\`$HEAD_REF\` changed after Codex's review"
-          echo "[codex-fix] pushed $(git rev-list --count "$HEAD_SHA"..codex-fixes) commit(s) to $HEAD_REF"
+            push origin "codex-fixes:refs/heads/$branch" \
+            || refuse "\`$branch\` already exists"
+          count=$(git rev-list --count "$HEAD_SHA"..codex-fixes)
+          echo "[codex-fix] pushed $count commit(s) to $branch"
 
-      - name: Run CI on the pushed commit
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
-        run: gh workflow run ci.yml --repo "$REPO" --ref "$HEAD_REF"
+          # A person opens the pull request, so the pull_request workflows run on
+          # it. The workflow token can do neither.
+          compare="$SERVER/$REPO/compare/$HEAD_REF...$branch?expand=1"
+          gh pr comment "$PR" --repo "$REPO" --body "Round $ROUND fixes ($count commit(s)) passed lint, type-check and the commit checks and are on \`$branch\`. Open the pull request into \`$HEAD_REF\`: $compare"
