@@ -305,6 +305,21 @@ describe("creating, changing and copying boards", () => {
     assert.equal(ctl.boards.size, before);
   });
 
+  it("a body that is JSON but not an object is refused with a 400 and changes nothing", async () => {
+    // Every body field of a duplicate is optional, so a bare list or null used to read as
+    // an empty object and make a board. The route reads its body through readJsonObject,
+    // which names what it wanted.
+    const before = ctl.boards.size;
+    for (const raw of ["[]", "null", '"a name"']) {
+      await assert.rejects(
+        callRoute(boardRoutes, "/api/boards/b-right/duplicate", { method: "POST", raw }),
+        (err: unknown) => (err as { status?: number }).status === 400,
+        `a ${raw} body was accepted`,
+      );
+    }
+    assert.equal(ctl.boards.size, before);
+  });
+
   it("copies another board's layout into one target", async () => {
     await slotsStore.setDefault("b-right", TYPE, [slot("r1"), slot("r2")]);
     const r = await call(boardRoutes, "/api/boards/b-left/copy-from", "POST", { fromBoardId: "b-right", target: { kind: "default", serviceTypeId: TYPE } });
