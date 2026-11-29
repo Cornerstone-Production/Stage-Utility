@@ -22,7 +22,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { installRenderDom, isPlumbing, mountInAct, settle as sharedSettle } from "../../test-dom.js";
+import { installRenderDom, isPlumbing, mountInAct, settle as sharedSettle, resetClientCaches } from "../../test-dom.js";
 
 const teardown = installRenderDom();
 
@@ -245,8 +245,6 @@ const React = (await import("react")).default;
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { MicSlotsPage } = await import("./mic-slots-page.js");
 const { registerTargetGuard, __setEditingTargetForTests } = await import("../../settings/sections/editing-target.js");
-const { __resetForTests } = await import("../../main/use-stage-state.js");
-const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
 const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
 const { Toaster } = await import("../../components/ui/toast.js");
@@ -261,10 +259,9 @@ async function mount() {
   await settle();
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   cleanup();
-  __resetForTests();
-  __resetReplayCacheForTests();
+  await resetClientCaches();
   __setEditingTargetForTests(null);
   registerTargetGuard("mic-slots", null);
   boards = BOARDS();

@@ -22,27 +22,9 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { installDom, settle } from "../test-dom.js";
+import { installRenderDom, settle } from "../test-dom.js";
 
-const teardown = installDom();
-
-/**
- * jsdom ships no EventSource, and rendering this object reaches one: the
- * checklist reads the current plan through useStageState, which subscribes to
- * the state stream. A stub that connects to nothing is right here — the rows
- * under test arrive by prop, and a live stream would make the test depend on a
- * server.
- */
-class StubEventSource {
-  static readonly CONNECTING = 0;
-  readyState = 0;
-  onmessage: unknown = null;
-  onerror: unknown = null;
-  addEventListener(): void {}
-  removeEventListener(): void {}
-  close(): void {}
-}
-(globalThis as unknown as { EventSource: unknown }).EventSource = StubEventSource;
+const teardown = installRenderDom();
 
 /**
  * No network, for the same reason.

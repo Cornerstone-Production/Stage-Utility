@@ -25,7 +25,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { installRenderDom, settle as sharedSettle } from "../../test-dom.js";
+import { installRenderDom, settle as sharedSettle, resetClientCaches } from "../../test-dom.js";
 
 const teardown = installRenderDom();
 
@@ -109,8 +109,6 @@ const { SlotsPreviewNote, previewNote, positionsFilled } = await import("./slots
 const { useBoardPreview } = await import("../../app/mic-slots/use-board-preview.js");
 const { useEditingTarget } = await import("./editing-target.js");
 const { __setEditingTargetForTests } = await import("./editing-target.js");
-const { __resetForTests } = await import("../../main/use-stage-state.js");
-const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 const { encodeTarget } = await import("./plan-switcher-step.js");
 
 function slot(id: string, position: string, displayName: string | null): Slot {
@@ -192,10 +190,9 @@ const targets = () =>
     return parsed.target ? JSON.stringify(parsed.target) : "";
   });
 
-beforeEach(() => {
+beforeEach(async () => {
   cleanup();
-  __resetForTests();
-  __resetReplayCacheForTests();
+  await resetClientCaches();
   __setEditingTargetForTests(null);
   resolveBodies = [];
   pending = [];
