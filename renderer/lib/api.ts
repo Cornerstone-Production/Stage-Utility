@@ -2068,7 +2068,7 @@ let reportTimer: ReturnType<typeof setTimeout> | null = null;
 // does not help when a POST outlasts it (a slow Pi), and a stale report landing
 // last would drop channels added after it. See subscribe-reporter.ts.
 const subscribeReporter = createSubscribeReporter(
-  () => withRemovalChannels([...directHandlers.keys(), ...sseListeners.map((l) => l.channel)]),
+  () => withRemovalChannels([...directHandlers.keys(), ...sseListeners.map((l) => l.channel)], lastPayload.keys()),
   (channels) => post("/api/events/subscribe", { cid: CLIENT_ID, channels }),
   (err) => console.warn("[sse] subscribe report failed", err),
 );

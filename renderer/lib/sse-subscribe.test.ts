@@ -220,27 +220,36 @@ describe("onNotification on the EventSource path", () => {
       if (String(url).startsWith("/api/events/subscribe") && init?.body) posted.push((JSON.parse(init.body) as { channels: string[] }).channels);
       return { ok: true, json: async () => ({ ok: true }) };
     };
-    try {
-      const off1 = onNotification("attendance:history", () => {});
+    const reported = async () => {
       await new Promise((r) => setTimeout(r, 300)); // reportChannels is debounced
-      assert.ok(posted.at(-1)?.includes("attendance:removed"), `the tab did not ask for the removal channel: ${JSON.stringify(posted.at(-1))}`);
+      return posted.at(-1) ?? [];
+    };
+    const offs: Array<() => void> = [];
+    const replayed = async () => {
+      const seen: unknown[] = [];
+      offs.push(onNotification("attendance:history", (p) => seen.push(p)));
+      await new Promise<void>((r) => queueMicrotask(r));
+      return seen;
+    };
+    try {
+      offs.push(onNotification("attendance:history", () => {}));
+      assert.ok((await reported()).includes("attendance:removed"), `the tab did not ask for the removal channel: ${JSON.stringify(posted.at(-1))}`);
 
       stream().emit("attendance:history", { serviceKey: "st:a" });
       stream().emit("attendance:removed", { serviceKey: "st:other" });
-      const seen: unknown[] = [];
-      const off2 = onNotification("attendance:history", (p) => seen.push(p));
-      await new Promise<void>((r) => queueMicrotask(r));
-      assert.deepEqual(seen, [{ serviceKey: "st:a" }], "another key's removal dropped the cached frame");
-
+      assert.deepEqual(await replayed(), [{ serviceKey: "st:a" }], "another key's removal dropped the cached frame");
       stream().emit("attendance:removed", { serviceKey: "st:a" });
-      const late: unknown[] = [];
-      const off3 = onNotification("attendance:history", (p) => late.push(p));
-      await new Promise<void>((r) => queueMicrotask(r));
-      assert.deepEqual(late, [], "a subscriber mounting after the removal was handed the removed record");
-      off1();
-      off2();
-      off3();
+      assert.deepEqual(await replayed(), [], "a subscriber mounting after the removal was handed the removed record");
+
+      // Every reader gone, the frame still cached: the removal channel is still
+      // asked for, or the server would never send the removal that clears it.
+      stream().emit("attendance:history", { serviceKey: "st:b" });
+      for (const off of offs.splice(0)) off();
+      assert.ok((await reported()).includes("attendance:removed"), "the removal channel was dropped while its list's frame is still cached");
+      stream().emit("attendance:removed", { serviceKey: "st:b" });
+      assert.deepEqual(await replayed(), [], "a page mounting after the removal, with no reader in between, was handed the removed record");
     } finally {
+      for (const off of offs) off();
       (globalThis as { fetch?: unknown }).fetch = realFetch;
     }
   });

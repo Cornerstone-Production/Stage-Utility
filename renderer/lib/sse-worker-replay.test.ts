@@ -241,6 +241,6 @@ describe("onNotification on the shared-worker path", () => {
     offA();
     offB();
     const after = worker.port.sent.at(-1) as { type: string; channels: string[] };
-    assert.ok(!after.channels.includes("service-timeline:removed"), "the removal channel outlived the last reader of its list");
+    assert.ok(!after.channels.includes("service-timeline:removed"), "this tab still asks for the removal channel with no reader of its list and nothing cached (the worker asks for it while it holds the frame)");
   });
 });

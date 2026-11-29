@@ -98,18 +98,22 @@ export const HYDRATED_SET: ReadonlySet<string> = new Set<string>(HYDRATED_CHANNE
  * while it holds the hydrated one, so the removal reaches the cache whoever is
  * listening.
  */
-export const REMOVAL_CHANNELS: ReadonlyMap<string, string> = new Map([
+export const REMOVAL_CHANNELS: ReadonlyMap<string, (typeof HYDRATED_CHANNELS)[number]> = new Map([
   [ATTENDANCE_REMOVED_CHANNEL, "attendance:history"],
   [TIMELINE_REMOVED_CHANNEL, "service-timeline:history"],
 ]);
 
-const removalFor = new Map([...REMOVAL_CHANNELS].map(([removal, hydrated]) => [hydrated, removal]));
+const removalOf: ReadonlyMap<string, string> = new Map([...REMOVAL_CHANNELS].map(([removal, hydrated]) => [hydrated, removal]));
 
-/** `channels`, and the removal channel of each one that has one. */
-export function withRemovalChannels(channels: Iterable<string>): string[] {
+/**
+ * The channels to ask the server for: `channels`, and the removal channel of
+ * each held channel and of each `cached` one. A cached frame needs its removal
+ * after its last reader goes, since it is still replayed to the next.
+ */
+export function withRemovalChannels(channels: Iterable<string>, cached: Iterable<string> = []): string[] {
   const out = new Set(channels);
-  for (const c of [...out]) {
-    const removal = removalFor.get(c);
+  for (const c of [...out, ...cached]) {
+    const removal = removalOf.get(c);
     if (removal) out.add(removal);
   }
   return [...out];

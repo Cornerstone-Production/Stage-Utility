@@ -137,9 +137,11 @@ test("a removal drops the cached history frame for its key, and nothing else", a
   upstream.push("attendance:history", { serviceKey: "st:a" });
   upstream.push("service-timeline:history", { serviceKey: "st:a" });
 
+  const ports = [open.port];
   const lateReplay = (channels: string[]) => {
     const late = fakePort();
     onconnect({ ports: [late.port] });
+    ports.push(late.port);
     late.port.onmessage!({ data: { type: "subscribe", channels } });
     return late.posted.map((m) => `${String(m.channel)} ${(m.data as { serviceKey: string }).serviceKey}`).sort();
   };
@@ -156,6 +158,47 @@ test("a removal drops the cached history frame for its key, and nothing else", a
 
   upstream.push("service-timeline:removed", { serviceKey: "st:a" });
   assert.deepEqual(lateReplay(["service-timeline:history"]), [], "the timeline removal left its cached frame");
+  for (const port of ports) port.onmessage!({ data: { type: "bye" } });
+});
+
+// With no tab holding attendance:history, no tab asks for attendance:removed,
+// and the server sends a client only what it reported. The worker still holds
+// the last frame and replays it, so it keeps asking for the removal channel
+// for as long as that frame is cached.
+test("the worker asks for a removal channel while it holds that list's frame, whoever is listening", async () => {
+  const held = heldFetch();
+  const realFetch = globalThis.fetch;
+  (globalThis as unknown as { fetch: unknown }).fetch = held.fetch;
+  /** Answer every report in order; the channels of the last one sent. */
+  const lastReport = async (): Promise<string[]> => {
+    while (held.outstanding.length > 0) {
+      held.outstanding[0]!.respond();
+      await held.settle();
+    }
+    return (JSON.parse(held.sent.at(-1)!.body) as { channels: string[] }).channels;
+  };
+  try {
+    const onconnect = (globalThis as unknown as { self: { onconnect: (e: { ports: unknown[] }) => void } }).self
+      .onconnect;
+    const home = fakePort();
+    onconnect({ ports: [home.port] });
+    home.port.onmessage!({ data: { type: "subscribe", channels: ["attendance:history", "attendance:removed"] } });
+    FakeUpstreamEventSource.instances.at(-1)!.push("attendance:history", { serviceKey: "st:z" });
+    home.port.onmessage!({ data: { type: "subscribe", channels: [] } }); // Home unmounts
+    assert.ok((await lastReport()).includes("attendance:removed"), "the removal channel was dropped while its list's frame is still replayed");
+
+    FakeUpstreamEventSource.instances.at(-1)!.push("attendance:removed", { serviceKey: "st:z" });
+    const history = fakePort();
+    onconnect({ ports: [history.port] });
+    history.port.onmessage!({ data: { type: "subscribe", channels: ["attendance:history"] } });
+    assert.deepEqual(history.posted, [], "a page opened after the removal was handed the removed record");
+    history.port.onmessage!({ data: { type: "subscribe", channels: [] } });
+    assert.ok(!(await lastReport()).includes("attendance:removed"), "the removal channel outlived the frame it clears");
+    for (const port of [home.port, history.port]) port.onmessage!({ data: { type: "bye" } });
+    await lastReport();
+  } finally {
+    (globalThis as unknown as { fetch: unknown }).fetch = realFetch;
+  }
 });
 
 // The subscribe report. The server overwrites a client's filter with whichever
