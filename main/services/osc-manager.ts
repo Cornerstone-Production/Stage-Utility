@@ -143,8 +143,9 @@ class OscManager {
 
   async setFeedbackPort(port: number): Promise<{ port: number }> {
     const next = clampOscFeedbackPort(port);
-    this.feedbackPort = next;
     await settingsStore.patch({ oscFeedbackPort: next });
+    // After the save, so a failed one leaves the port the disk has (see wireless-manager setMeterRate).
+    this.feedbackPort = next;
     this.bindFeedback();
     return { port: next };
   }

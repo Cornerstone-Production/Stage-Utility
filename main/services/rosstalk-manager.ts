@@ -133,8 +133,10 @@ class RossTalkManager {
   }
 
   async setSimulate(on: boolean): Promise<{ simulate: boolean }> {
-    this.simulate = on;
     await rosstalkStore.saveSimulate(on);
+    // After the save: a failed one must not leave simulation off in memory, where
+    // the next cue would command the switcher, while the disk still says on.
+    this.simulate = on;
     this.broadcastTargets();
     return { simulate: on };
   }
