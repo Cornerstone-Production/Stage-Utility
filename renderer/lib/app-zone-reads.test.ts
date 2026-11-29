@@ -15,6 +15,12 @@
 // helper, so a new site that builds its own wrapper is not caught. The list below
 // is the EXACT set of calls that remain and why each is right, sorted, one per
 // line: a new entry is a decision, and so is a removal.
+//
+// Blind spots, so nobody reads the list as more than it is: a `toLocaleString` on a
+// VARIABLE (only a literal `new Date(...)` receiver is recognised, because numbers
+// share the method), a conditional zone spread (`...(tz ? { timeZone: tz } : {})`
+// is trusted), and a Date method behind a helper. The second half of this file
+// pins the five readings that keep the viewer's zone on purpose.
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -29,7 +35,8 @@ const RENDERER = path.resolve(HERE, "..");
 /** Date methods that answer in the machine's zone. */
 const HOST_ZONE_METHODS = new Set([
   "getDate", "getDay", "getFullYear", "getHours", "getMinutes", "getMonth", "getSeconds",
-  "setDate", "setHours", "toLocaleDateString", "toLocaleTimeString",
+  "getTimezoneOffset", "setDate", "setHours", "setMinutes", "setMonth", "toDateString", "toLocaleDateString",
+  "toLocaleTimeString", "toTimeString",
 ]);
 
 /**
@@ -120,5 +127,33 @@ describe("a date or time of an instant is not read in the browser's zone", () =>
     found.sort();
     assert.deepEqual(LOCAL_BY_CONSTRUCTION, [...LOCAL_BY_CONSTRUCTION].sort(), "the list is not sorted");
     assert.deepEqual(found, LOCAL_BY_CONSTRUCTION);
+  });
+
+  it("the readings that keep the viewer's zone on purpose are exactly these", () => {
+    // They describe THIS session, not the venue (clock-format's viewerZone). Dropping
+    // the call from one moves it to the app's zone with every test green, so the
+    // set is pinned: each is a deliberate choice, and so is a change to the list.
+    const callers: string[] = [];
+    for (const file of walkFiles(RENDERER)) {
+      const rel = path.relative(RENDERER, file).split(path.sep).join("/");
+      const sf = ts.createSourceFile("x.tsx", fs.readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+      const visit = (n: ts.Node): void => {
+        if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "viewerZone") callers.push(rel);
+        ts.forEachChild(n, visit);
+      };
+      visit(sf);
+    }
+    callers.sort();
+    assert.deepEqual(callers, [
+      "app/score-activity.tsx",
+      "app/video-feeds/feed-list.tsx",
+      "app/video-feeds/relay-status.tsx",
+      "components/integrations-panel.tsx",
+      "settings/sections/advanced-section.tsx",
+      "settings/sections/advanced-section.tsx",
+      "settings/sections/advanced-section.tsx",
+      "settings/sections/automation-section.tsx",
+      "settings/sections/automation-section.tsx",
+    ]);
   });
 });
