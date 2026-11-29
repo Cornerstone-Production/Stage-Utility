@@ -111,6 +111,11 @@ export const REMOVAL_CHANNELS: ReadonlyMap<string, (typeof HYDRATED_CHANNELS)[nu
 
 const removalOf: ReadonlyMap<string, string> = new Map([...REMOVAL_CHANNELS].map(([removal, hydrated]) => [hydrated, removal]));
 
+/** Does a removal channel clear this channel's cached frame? */
+export function hasRemovalChannel(channel: string): boolean {
+  return removalOf.has(channel);
+}
+
 /**
  * The channels to ask the server for: `channels`, and the removal channel of
  * each held channel and of each `cached` one. A cached frame needs its removal

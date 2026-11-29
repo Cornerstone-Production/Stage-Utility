@@ -12,7 +12,7 @@ import { isPublicMode } from "./public-mode";
 import { startPublicLive, type PublicLiveDeps } from "./public-live";
 import { readStored } from "./safe-storage";
 import { monotonicNow, serverClock } from "./server-clock";
-import { HYDRATED_CHANNELS, HYDRATED_SET, REMOVAL_CHANNELS, staleByRemoval, withRemovalChannels } from "./sse-channels";
+import { HYDRATED_CHANNELS, HYDRATED_SET, REMOVAL_CHANNELS, hasRemovalChannel, staleByRemoval, withRemovalChannels } from "./sse-channels";
 import { SSE_HEARTBEAT_EVENT, SSE_SILENCE_MS } from "@main/types/sse";
 import { createSubscribeReporter } from "./subscribe-reporter";
 import { uid } from "./uid";
@@ -1930,9 +1930,18 @@ const lastPayload = new Map<string, unknown>();
 
 /** Keep the replay cache current with one frame: a hydrated channel's frame is
  *  cached, and a removal naming the cached frame's key drops it (see
- *  REMOVAL_CHANNELS). */
+ *  REMOVAL_CHANNELS). A frame a removal can clear, newly cached, reports the
+ *  channels again so the removal channel is asked for: a snapshot, or a frame
+ *  that lands after its last reader left, changes no subscription that would. */
 function cacheFrame(channel: string, payload: unknown): void {
-  if (hydratedSet.has(channel)) lastPayload.set(channel, payload);
+  if (hydratedSet.has(channel)) {
+    const fresh = !lastPayload.has(channel);
+    lastPayload.set(channel, payload);
+    if (fresh && hasRemovalChannel(channel)) {
+      if (sseWorker) workerReport();
+      else reportChannels();
+    }
+  }
   const stale = staleByRemoval(channel, payload, (h) => lastPayload.get(h));
   if (stale) lastPayload.delete(stale);
 }
@@ -2459,7 +2468,7 @@ function stopWorkerHeartbeat(): void {
 function workerReport(): void {
   // With each held channel's removal channel: the worker forwards only what a
   // port asked for, and this tab's cache must hear a removal (REMOVAL_CHANNELS).
-  sseWorker?.port.postMessage({ type: "subscribe", channels: withRemovalChannels(workerHandlers.keys()) });
+  sseWorker?.port.postMessage({ type: "subscribe", channels: withRemovalChannels(workerHandlers.keys(), lastPayload.keys()) });
 }
 
 function ensureEventSource(): EventSource {
