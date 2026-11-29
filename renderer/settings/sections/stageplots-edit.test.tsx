@@ -1157,6 +1157,30 @@ describe("the plot editor", () => {
     assert.ok(banner() === null);
   });
 
+  test("Cmd+Z with the confirm dialog open undoes nothing behind it", async () => {
+    DRAFTS_DOWN = true;
+    await mount();
+    const mine = await addFromPalette("box");
+    await click(tabs()[1]);
+    await settle();
+    assert.ok(screen.getByRole("alertdialog"), "the confirm did not open");
+    await act(async () => {
+      fireEvent.keyDown(document.body, { key: "z", metaKey: true });
+    });
+    await settle();
+    assert.ok(drawn(mine), "Cmd+Z undid the plot behind the open dialog");
+  });
+
+  test("Cmd+Z with nothing open still undoes the last change", async () => {
+    await mount();
+    const mine = await addFromPalette("box");
+    await act(async () => {
+      fireEvent.keyDown(document.body, { key: "z", metaKey: true });
+    });
+    await settle();
+    assert.equal(canvas().querySelector(`[data-id="${mine}"]`), null, "Cmd+Z undid nothing");
+  });
+
   // ── Keys, and the right-click menus ───────────────────────────────────────
 
   /** Two boxes, `a` then `b` in drawing order, with `id` selected by a press on it. */
@@ -1348,6 +1372,21 @@ describe("the plot editor", () => {
     assert.match(within(card("Venues")).getByRole("status").textContent!, /\/stageplots\/room-one$/);
     await menu("Open in Stage plots");
     assert.equal(router.state.location.pathname, "/stageplots/manage/room-one");
+  });
+
+  test("a venue's address uses the Public address when one is set", async () => {
+    // As every screen link does: the address a phone or a volunteer is given is
+    // the one the operator set, not whichever the operator's browser happens to use.
+    DOC.venues[0].slug = "room-one";
+    STATE = { publicUrl: "http://stage.example.org" };
+    await mountRouted("/stageplots/edit?venue=v-1");
+    const row = () => within(card("Venues")).getByRole("button", { name: /Room One/ });
+    await act(async () => {
+      fireEvent.contextMenu(row(), { clientX: 30, clientY: 30 });
+    });
+    await click(screen.getByRole("menuitem", { name: "Copy its address" }));
+    await settle();
+    assert.match(within(card("Venues")).getByRole("status").textContent!, /http:\/\/stage\.example\.org\/stageplots\/room-one$/);
   });
 
   test("a 500-item plot re-renders only the dragged item per pointermove", async () => {

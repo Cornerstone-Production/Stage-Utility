@@ -20,7 +20,8 @@ import { ConnectionBadge } from "./connection-badge";
 import { feedId, sameRows, withDefaults } from "./integration-panel-helpers";
 import { useReportUnsavedWork } from "./unsaved-work";
 import { WIDE_PANEL_ATTR } from "./integration-dialog-size";
-import { errorMessage } from "@main/services/errors";
+import { firstFreeNumbered } from "@main/services/first-free";
+import { reportFailure } from "../lib/report-failure";
 
 // ---- ProPresenter extra instances -------------------------------------------
 
@@ -93,7 +94,7 @@ export function ProPresenterInstancesPanel({
       // pollMs included, not left to the field's fallback: the row is saved as
       // it is built, and a buffer a key short of what comes back reads as
       // unsaved work the moment the save lands.
-      { id: feedId(), name: `Auditorium ${prev.length + 2}`, host: "", port: 1025, pollMs: DEFAULT_POLL_MS },
+      { id: feedId(), name: firstFreeNumbered("Auditorium", (candidate) => prev.some((r) => r.name === candidate), prev.length + 2), host: "", port: 1025, pollMs: DEFAULT_POLL_MS },
     ]);
   }
   /** Save, and say whether it landed. A false must not be followed by a close. */
@@ -108,8 +109,7 @@ export function ProPresenterInstancesPanel({
       toast.success("ProPresenter instances saved.");
       return true;
     } catch (err) {
-      console.error("[ProPresenterInstancesPanel:save]", err);
-      toast.error(`Could not save instances: ${errorMessage(err)}`);
+      reportFailure("propresenter", "save instances", err);
       return false;
     } finally {
       setSaving(false);

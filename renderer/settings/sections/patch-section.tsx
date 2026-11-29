@@ -5,6 +5,7 @@ import { UploadIcon, PlusIcon, Trash2Icon, PrinterIcon } from "lucide-react";
 import { errorMessage } from "@main/services/errors";
 import { invoke, onNotification, type ApiError } from "../../lib/api";
 import { useFailedReads } from "../../lib/use-failed-reads";
+import { LeaveGuard } from "../../components/leave-guard";
 import { Button, ErrorNote, Input, SkeletonRows, toast, confirm , UnsavedBanner, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui";
 import { mergeOverrides, diffEndpoints } from "../../lib/patch-resolve";
 import { uid } from "../../lib/uid";
@@ -15,6 +16,8 @@ import { PatchTable } from "./patch-table";
 import { ExportMenu } from "./patch-export";
 import { RippleSwitch, DEFAULT_RIPPLE, type RippleState } from "./patch-ripple-bar";
 import { SheetTabs } from "./patch-sheet-tabs";
+import { firstFreeNumbered } from "@main/services/first-free";
+import { logFailure } from "../../lib/report-failure";
 
 /** The Editing select's value for this week's one-off tweaks. */
 const WEEK = "__week";
@@ -103,6 +106,7 @@ export function PatchSection() {
         // The patch WAS saved (and announced); what failed is the stage plot points following it.
         // The answer carries no file, so read what is stored: the page must not show it as unsaved.
         toast.error(errorMessage(e));
+        logFailure("patch", "update the stage plot points after the patch saved", e);
         try {
           const stored = await invoke<PatchFile>("patch:get");
           setSaved(stored);
@@ -148,7 +152,7 @@ export function PatchSection() {
   }
   function addSheet() {
     const id = uid("sheet");
-    const s: PatchSheet = { id, name: `Sheet ${draft!.sheets.length + 1}`, kind: "custom", devices: [], endpoints: [], variants: [], assignments: emptyAssignments() };
+    const s: PatchSheet = { id, name: firstFreeNumbered("Sheet", (candidate) => draft!.sheets.some((x) => x.name === candidate), draft!.sheets.length + 1), kind: "custom", devices: [], endpoints: [], variants: [], assignments: emptyAssignments() };
     setDraft((d) => (d ? { ...d, sheets: [...d.sheets, s] } : d));
     switchSheet(id);
   }
@@ -206,7 +210,7 @@ export function PatchSection() {
   };
 
   function newVariant() {
-    const v: PatchVariant = { id: uid("var"), name: `Variant ${sheet.variants.length + 1}`, overrides: {} };
+    const v: PatchVariant = { id: uid("var"), name: firstFreeNumbered("Variant", (candidate) => sheet.variants.some((x) => x.name === candidate), sheet.variants.length + 1), overrides: {} };
     setVariants([...sheet.variants, v]);
     setEditingVariantId(v.id);
   }
@@ -223,6 +227,8 @@ export function PatchSection() {
 
   return (
     <div className="flex flex-col gap-4">
+      {/* The editor is a route of its own, so a sidebar link or Back unmounts it and the draft with it. */}
+      <LeaveGuard dirty={dirty} message="The patch has changes that are not saved. Leaving loses them." />
       {dirty && (
         // pointer-events-none on the full-width wrapper so its transparent area
         // doesn't swallow clicks meant for the sticky ripple bar beneath it; only
