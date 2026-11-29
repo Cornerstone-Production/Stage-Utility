@@ -39,10 +39,11 @@ import { freshSlotId } from "./slot-factory";
 import type { MicSlots } from "./use-mic-slots";
 import { QUIET_LINK } from "../../lib/link-classes";
 import { cn } from "../../lib/cn";
+import { formatDate } from "../../lib/clock-format";
 
-function savedOn(iso: string): string {
-  const at = Date.parse(iso);
-  return Number.isFinite(at) ? new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(at) : "";
+/** "Sep 20": the day a preset was saved, on the app's calendar. */
+export function savedOn(iso: string): string {
+  return formatDate(Date.parse(iso), { month: "short", day: "numeric" });
 }
 
 function PresetRow({

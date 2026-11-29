@@ -48,11 +48,11 @@ import {
 } from "./overview-data";
 import { plural } from "@main/services/plural";
 import { QUIET_LINK } from "../../lib/link-classes";
+import { formatDate } from "../../lib/clock-format";
 
+/** An instant's date, on the app's calendar: it sits beside fmtTime's reading of the same instant. */
 function fmtDate(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric" });
+  return formatDate(iso, { weekday: "short", month: "short", day: "numeric", year: "numeric" }) || iso;
 }
 function fmtDay(day: string): string {
   const d = new Date(`${day}T00:00:00`);

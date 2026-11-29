@@ -4,6 +4,7 @@
 // no view", and "offline" would be the wrong word for something nobody routed.
 
 import { formatAge } from "../../../../lib/age-label";
+import { formatClock, formatDate } from "../../../../lib/clock-format";
 import { screenFlashId } from "../../../../settings/sections/outputs-section";
 import { splitByPresence } from "../../readiness";
 import { attentionKey, type AttentionInput, type AttentionItem, type AttentionSource } from "../types";
@@ -13,7 +14,9 @@ export function lastSeenText(at: number | undefined, now: number): string {
   if (at === undefined) return "never connected";
   const sec = (now - at) / 1000;
   if (sec < 24 * 3600) return `last seen ${formatAge(sec, { now: { under: 30, text: "just now" }, ago: true })}`;
-  return `last seen ${new Date(at).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" })}`;
+  // The weekday and the time from one zone, in the app's hour cycle: this is a
+  // moment on the venue's calendar, read against the clock beside it.
+  return `last seen ${formatDate(at, { weekday: "short" })} ${formatClock(at)}`;
 }
 
 export const screenOffline: AttentionSource = {
