@@ -8,7 +8,7 @@
 // {"name":""}, {"name":5} and {"config":"x"} were stored, where OSC and wireless
 // validated.
 
-import { firstFree } from "./first-free.js";
+import { firstFreeNumbered } from "./first-free.js";
 import { isRecord } from "../types/is-record.js";
 
 /** An id no entry in the list has. The routes answer it as 404 (answeringUnknownTarget). */
@@ -51,8 +51,7 @@ export function newTargetName(given: string | undefined, label: string, existing
   const trimmed = given?.trim();
   if (trimmed) return trimmed;
   const names = new Set(existing.map((t) => t.name));
-  const first = existing.length + 1;
-  return firstFree(`${label} ${first}`, (s) => names.has(s), (_base, n) => `${label} ${first + n - 1}`);
+  return firstFreeNumbered(label, (s) => names.has(s), existing.length + 1);
 }
 
 /**
