@@ -440,6 +440,15 @@ count sits on the same line every time, so the second PR to land always
 conflicts with the first. A count is also a weaker guard on its own: two
 additions and one removal leave the number unchanged and the test still green.
 
+## Codex review
+
+Codex reviews release pull requests only (beta into main, and `next` or a
+`release/*` branch into beta), when asked: comment `@codex review` on the pull
+request. Automatic reviews are off, so other pull requests get none. Codex posts
+a GitHub review with each finding as an inline comment tagged by priority (P0,
+P1, ...). It reviews against the `## Code Review Rules` section of
+[AGENTS.md](../AGENTS.md).
+
 ## CodeQL
 
 Code scanning is a workflow in this repository, not GitHub's default setup, so its
