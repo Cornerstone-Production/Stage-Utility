@@ -785,7 +785,6 @@ const FORMAT_STRING_ALLOWED = new Map<string, string>([
   ["live-poller.ts", "`who`, the internal name of the caller that ticked"],
   ["osc-manager.ts", "a port number"],
   ["secrets.ts", "a Node errno code"],
-  ["service-recorder.ts", "`this.label`, the recorder's own constant"],
 ]);
 
 describe("a value never becomes the format string", () => {
@@ -861,14 +860,7 @@ describe("server.ts", () => {
  * naming the error itself: a message passed through a helper (`noteOutage(msg)`)
  * is out of its sight.
  */
-const UNSCRUBBED_ERRORS_LEFT = [
-  // archive/: the history archive's files, being changed on another branch.
-  "services/archive/archive-bundle.ts  argument  err",
-  "services/archive/csv-appender.ts  interpolation  ${errnoCode(err) ?? errorMessage(err)}",
-  "services/archive/csv-appender.ts  interpolation  ${errorMessage(err)}",
-  // service-recorder.ts: the history recorder, being changed on another branch.
-  "services/service-recorder.ts  argument  err",
-];
+const UNSCRUBBED_ERRORS_LEFT: string[] = [];
 
 describe("an error never reaches console unscrubbed anywhere under main/", () => {
   const MAIN = path.join(HERE, "..");

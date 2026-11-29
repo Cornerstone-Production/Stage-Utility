@@ -13,7 +13,7 @@
 
 import { errorMessage, isNotFound } from "../errors.js";
 import { canonicalJson } from "../canonical-json.js";
-import { scrub } from "../scrub.js";
+import { scrub, scrubError } from "../scrub.js";
 import { readFileSync } from "node:fs";
 import type { Dirent } from "node:fs";
 import * as fs from "node:fs/promises";
@@ -543,10 +543,10 @@ export async function importArchive(
         // told the import succeeded while the raw sample layer was absent. Record
         // it and let the caller decide what to say.
         const reason = errorMessage(err);
-        // `dest` carries a name out of the uploaded bundle. Out of the format
-        // string: a `%s` in it would consume `err` and leave the operator with
-        // "could not write" and no reason.
-        console.error("[archive] could not write from the bundle:", dest, err);
+        // `dest` carries a name out of the uploaded bundle, so it is scrubbed, and kept out of
+        // the format string: a `%s` in it would consume the reason and leave the operator
+        // with "could not write" and no reason.
+        console.error(`[archive] could not write from the bundle: ${scrub(dest)} (${scrubError(err)})`);
         rawFilesFailed.push({ file: path.relative(archiveRoot(), dest), reason });
       }
     }
