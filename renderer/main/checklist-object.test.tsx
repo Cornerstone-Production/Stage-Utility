@@ -27,7 +27,7 @@ import { installRenderDom, settle } from "../test-dom.js";
 const teardown = installRenderDom();
 
 /**
- * No network, for the same reason.
+ * No network: a real fetch would outlive the test.
  *
  * useStageState fetches the state on mount. Left real, that request outlives the
  * test, settles after installDom's teardown has removed `window`, and surfaces

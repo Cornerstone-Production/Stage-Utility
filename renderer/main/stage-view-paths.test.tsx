@@ -148,7 +148,8 @@ async function showScreen(
   // the StageState at MODULE level and keeps it after the last consumer
   // unmounts, so without this drop a second showScreen in one case would read
   // the FIRST call's state and assert against it — which is what a blackout, a
-  // lock and a second display each silently did.
+  // lock and a second display each silently did. Only the stage state is dropped
+  // here, on purpose: the replay cache is left alone mid-case.
   __resetForTests();
   let container!: HTMLElement;
   await act(async () => {
