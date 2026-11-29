@@ -321,6 +321,15 @@ export async function settle(options: { turns?: number; ms?: number } = {}): Pro
 }
 
 /**
+ * {@link settle} for a chain: six turns, each its own act scope. The count a
+ * test file used to write out as its own `const settle = () => sharedSettle({ turns: 6 })`;
+ * a test that needs another count or a delay calls `settle({ turns, ms })` itself,
+ * so a local wrapper over it is not needed (settle-wrappers.test.ts holds the
+ * ones left, by name).
+ */
+export const settleChain = (): Promise<void> => settle({ turns: 6 });
+
+/**
  * Mount inside an async act, and return what `render` returned.
  *
  * Testing Library's own `render` is wrapped in a SYNCHRONOUS act, which closes

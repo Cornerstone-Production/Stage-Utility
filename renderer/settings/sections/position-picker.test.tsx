@@ -15,7 +15,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { installRenderDom, settle as sharedSettle } from "../../test-dom.js";
+import { installRenderDom, settleChain as settle } from "../../test-dom.js";
 
 const teardown = installRenderDom();
 
@@ -77,7 +77,6 @@ const { __setEditingTargetForTests } = await import("./editing-target.js");
 const { __resetForTests } = await import("../../main/use-stage-state.js");
 const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 
-const settle = () => sharedSettle({ turns: 6 });
 
 /** Holds the slot's positions the way the editor does, and prints them. */
 function Harness({ initial }: { initial: SlotPositionMatch[] }): React.ReactElement {
