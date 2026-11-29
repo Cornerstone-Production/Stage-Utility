@@ -13,7 +13,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, before, describe, test } from "node:test";
 
-import { eventually, installRenderDom } from "../../test-dom.js";
+import { eventually, installRenderDom, settle } from "../../test-dom.js";
 
 const teardown = installRenderDom();
 const { render, screen, cleanup, fireEvent, act, within } = await import("@testing-library/react");
@@ -22,7 +22,6 @@ const { TooltipProvider } = await import("../../components/ui/tooltip-provider.j
 const { BrandingSection } = await import("./branding-section.js");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 
-const settle = () => new Promise((r) => setTimeout(r, 0));
 after(() => {
   cleanup();
   teardown();
@@ -139,6 +138,20 @@ describe("the identity hero", () => {
     });
     assert.equal(writes.length, 1, "a blank name was sent");
     assert.equal(input.value, "Stage Utility", "a blank name was left in the field");
+  });
+
+  // handleSetBranding answers false once it has toasted the failure. The saved name
+  // did not change, so nothing else would put it back.
+  test("a refused name is put back to the saved one", async () => {
+    const { writes } = mount({}, false);
+    const input = screen.getByRole("textbox", { name: "App name" }) as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "Renamed app" } });
+      fireEvent.blur(input);
+      await settle();
+    });
+    assert.deepEqual(writes, [{ name: "Renamed app" }]);
+    assert.equal(input.value, "Stage Utility", "a refused name was left in the field");
   });
 
   test("Enter commits the name", async () => {
