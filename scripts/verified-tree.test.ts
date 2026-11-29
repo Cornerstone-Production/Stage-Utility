@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { parse } from "yaml";
 
-import { GATE_JOBS, gatePassed, sameButVersion } from "./verified-tree.ts";
+import { GATE_JOBS, gatePassed, sameButVersion, trustedRun } from "./verified-tree.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -119,5 +119,22 @@ describe("gatePassed", () => {
     const tests = wf.jobs["verify-tests"]!;
     const expanded = [checks.name!, ...(tests.strategy?.matrix?.shard ?? []).map((n) => tests.name!.replace("${{ matrix.shard }}", String(n)))];
     assert.deepEqual([...GATE_JOBS].sort(), expanded.sort());
+  });
+});
+
+describe("trustedRun", () => {
+  const sha = "0123456789abcdef0123456789abcdef01234567";
+  const url = "https://github.com/owner/repo/actions/runs/123456";
+  it("keeps a run whose commit and link have GitHub's shapes", () => {
+    assert.deepEqual(trustedRun({ head_sha: sha, html_url: url }), { sha, url });
+  });
+  it("refuses a value that would write a line of its own into $GITHUB_OUTPUT", () => {
+    assert.equal(trustedRun({ head_sha: `${sha}\nverified=true`, html_url: url }), null, "a commit carrying a newline was trusted");
+    assert.equal(trustedRun({ head_sha: sha, html_url: `${url}\nsha=evil` }), null, "a link carrying a newline was trusted");
+  });
+  it("refuses anything that is not GitHub's shape", () => {
+    assert.equal(trustedRun({ head_sha: "main", html_url: url }), null);
+    assert.equal(trustedRun({ head_sha: sha, html_url: "https://example.com/x" }), null);
+    assert.equal(trustedRun({}), null);
   });
 });
