@@ -116,6 +116,48 @@ test("a live push carries no replay flag; a late subscriber's replay does", asyn
   assert.deepEqual(tab2.posted[0], { channel: "pco:live", data: { mode: "item" }, replay: true, at: 1_700_000_000_000 });
 });
 
+// A History record removed (deleted, merged, or an emptied arrival ramp) is
+// announced on attendance:removed / service-timeline:removed, which are events
+// and never replayed. The last attendance:history or service-timeline:history
+// frame IS replayed, so left cached a page opened later was handed the removed
+// record as current and listed it again. A removal for the cached frame's key
+// drops that frame, and only that one: another key's removal, or the other
+// list's, leaves it.
+test("a removal drops the cached history frame for its key, and nothing else", async () => {
+  await import("./sse-shared-worker.js");
+  const onconnect = (globalThis as unknown as { self: { onconnect: (e: { ports: unknown[] }) => void } }).self
+    .onconnect;
+  const open = fakePort();
+  onconnect({ ports: [open.port] });
+  // A History page: both lists and both removal channels, as api.ts reports them.
+  open.port.onmessage!({
+    data: { type: "subscribe", channels: ["attendance:history", "attendance:removed", "service-timeline:history", "service-timeline:removed"] },
+  });
+  const upstream = FakeUpstreamEventSource.instances.at(-1)!;
+  upstream.push("attendance:history", { serviceKey: "st:a" });
+  upstream.push("service-timeline:history", { serviceKey: "st:a" });
+
+  const lateReplay = (channels: string[]) => {
+    const late = fakePort();
+    onconnect({ ports: [late.port] });
+    late.port.onmessage!({ data: { type: "subscribe", channels } });
+    return late.posted.map((m) => `${String(m.channel)} ${(m.data as { serviceKey: string }).serviceKey}`).sort();
+  };
+
+  upstream.push("attendance:removed", { serviceKey: "st:other" });
+  assert.deepEqual(lateReplay(["attendance:history"]), ["attendance:history st:a"], "another key's removal dropped the cached frame");
+
+  upstream.push("attendance:removed", { serviceKey: "st:a" });
+  assert.deepEqual(
+    lateReplay(["attendance:history", "service-timeline:history"]),
+    ["service-timeline:history st:a"],
+    "a page opened after the removal was handed the removed record, or the attendance removal took the timeline frame",
+  );
+
+  upstream.push("service-timeline:removed", { serviceKey: "st:a" });
+  assert.deepEqual(lateReplay(["service-timeline:history"]), [], "the timeline removal left its cached frame");
+});
+
 // The subscribe report. The server overwrites a client's filter with whichever
 // report it handles LAST, and parallel POSTs are handled in no fixed order, so a
 // stale report landing last used to drop a channel added after it. The held-fetch

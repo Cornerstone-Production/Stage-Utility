@@ -19,7 +19,7 @@
 // optional here — they are the price of sharing, and this file went out opt-in
 // until it had them.
 
-import { HYDRATED_SET } from "./sse-channels";
+import { HYDRATED_SET, staleByRemoval } from "./sse-channels";
 import { uid } from "./uid";
 import { SSE_HEARTBEAT_EVENT, SSE_SILENCE_MS } from "../../main/types/sse";
 import { SUBSCRIBE_REPORT_TIMEOUT_MS, createSubscribeReporter } from "./subscribe-reporter";
@@ -116,6 +116,9 @@ function attach(channel: string): void {
     try {
       const data = JSON.parse((e as MessageEvent).data);
       if (HYDRATED_SET.has(channel)) lastPayload.set(channel, { data, at: Date.now() });
+      // A record removed: its frame is no longer anybody's current state.
+      const stale = staleByRemoval(channel, data, (h) => lastPayload.get(h)?.data);
+      if (stale) lastPayload.delete(stale);
       fanout(channel, data);
     } catch {
       /* malformed frame — ignore */

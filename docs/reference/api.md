@@ -854,7 +854,11 @@ it drops the row. Sent by a History delete, by a History merge for the record
 it merged from, and, on `attendance:removed`, for an arrival-ramp record a
 service going back emptied and removed (see
 [Back-to-back services on one plan](../features/attendance-and-history.md#back-to-back-services-on-one-plan)).
-Not sent for SPL records, which no page keeps a live list of.
+Not sent for SPL records, which no page keeps a live list of. The browser asks
+for each removal channel while it holds `attendance:history` or
+`service-timeline:history`, and drops the last frame of that channel it keeps
+for a page that subscribes later when a removal names that frame's record, so
+a page opened after a delete is not handed the deleted record.
 
 `security:host-names` is `{waiting, enforce}`, sent when a new name reaches the
 server or the list or the switch changes; the Host names card and the sidebar's

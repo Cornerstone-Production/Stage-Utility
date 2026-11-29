@@ -220,4 +220,27 @@ describe("onNotification on the shared-worker path", () => {
     assert.equal(calls, 1, "the remaining subscriber was unsubscribed by the other's cleanup");
     offPage();
   });
+
+  test("a tab holding a history channel asks for its removals, and a removal drops its own cached frame", async () => {
+    // The worker forwards a channel only to a port that asked for it, so a tab
+    // holding service-timeline:history alone (a display's timeline) would never
+    // hear the removal that makes its cached frame stale.
+    const ch = "service-timeline:history";
+    const offA = onNotification(ch, () => {});
+    const worker = FakeSharedWorker.instances.at(-1)!;
+    const report = worker.port.sent.at(-1) as { type: string; channels: string[] };
+    assert.ok(report.channels.includes("service-timeline:removed"), `the tab did not ask for the removal channel: ${JSON.stringify(report.channels)}`);
+
+    worker.port.deliver({ channel: ch, data: { serviceKey: "st:a" }, replay: false });
+    worker.port.deliver({ channel: "service-timeline:removed", data: { serviceKey: "st:a" }, replay: false });
+    const late: unknown[] = [];
+    const offB = onNotification(ch, (p) => late.push(p));
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+    assert.deepEqual(late, [], "a subscriber joining after the removal was handed the removed record from this tab's cache");
+
+    offA();
+    offB();
+    const after = worker.port.sent.at(-1) as { type: string; channels: string[] };
+    assert.ok(!after.channels.includes("service-timeline:removed"), "the removal channel outlived the last reader of its list");
+  });
 });

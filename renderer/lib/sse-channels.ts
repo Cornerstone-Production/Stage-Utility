@@ -5,6 +5,9 @@
 // worker cannot import api.ts: that module touches `document` and `localStorage`
 // at module scope, neither of which exists in a worker, and it also references
 // the worker itself — so importing it there would be circular as well as broken.
+// It imports only main/types/history, which imports nothing.
+
+import { ATTENDANCE_REMOVED_CHANNEL, TIMELINE_REMOVED_CHANNEL } from "../../main/types/history";
 
 /**
  * Channels whose last payload is worth caching and replaying to a subscriber that
@@ -83,3 +86,44 @@ export const HYDRATED_CHANNELS = [
 ] as const;
 
 export const HYDRATED_SET: ReadonlySet<string> = new Set<string>(HYDRATED_CHANNELS);
+
+/**
+ * Event channels that say a record is gone, by the hydrated channel whose
+ * cached frame they can make stale. Not hydrated themselves: a removal is an
+ * event. But the last frame of the channel they speak for IS replayed, so a
+ * cache that kept the removed record's frame would hand it to the next
+ * subscriber as current, and a History page opened later would list it again.
+ * Every replay cache (api.ts's and the shared worker's) drops the cached frame
+ * when a removal names its key, and every tab asks for the removal channel
+ * while it holds the hydrated one, so the removal reaches the cache whoever is
+ * listening.
+ */
+export const REMOVAL_CHANNELS: ReadonlyMap<string, string> = new Map([
+  [ATTENDANCE_REMOVED_CHANNEL, "attendance:history"],
+  [TIMELINE_REMOVED_CHANNEL, "service-timeline:history"],
+]);
+
+const removalFor = new Map([...REMOVAL_CHANNELS].map(([removal, hydrated]) => [hydrated, removal]));
+
+/** `channels`, and the removal channel of each one that has one. */
+export function withRemovalChannels(channels: Iterable<string>): string[] {
+  const out = new Set(channels);
+  for (const c of [...out]) {
+    const removal = removalFor.get(c);
+    if (removal) out.add(removal);
+  }
+  return [...out];
+}
+
+/**
+ * The hydrated channel whose cached frame `payload` on `channel` removes, or
+ * null: a removal naming the key of the frame `cached` returns for that
+ * channel. Only that key: a removal of another record leaves the frame.
+ */
+export function staleByRemoval(channel: string, payload: unknown, cached: (hydrated: string) => unknown): string | null {
+  const hydrated = REMOVAL_CHANNELS.get(channel);
+  if (!hydrated) return null;
+  const key = (payload as { serviceKey?: unknown } | null)?.serviceKey;
+  if (typeof key !== "string") return null;
+  return (cached(hydrated) as { serviceKey?: unknown } | null | undefined)?.serviceKey === key ? hydrated : null;
+}

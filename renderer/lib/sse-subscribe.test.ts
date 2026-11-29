@@ -208,6 +208,42 @@ describe("onNotification on the EventSource path", () => {
       });
     });
   });
+
+  test("a removal drops the cached history frame for its key, though only a reader of the record is listening", async () => {
+    // Home's people count holds attendance:history and nothing holds
+    // attendance:removed. The tab still asks for the removal channel, and a
+    // removal for the cached frame's key drops it, so History mounting later
+    // in this tab is not handed the removed record.
+    const posted: string[][] = [];
+    const realFetch = globalThis.fetch;
+    (globalThis as { fetch?: unknown }).fetch = async (url: string, init?: { body?: string }) => {
+      if (String(url).startsWith("/api/events/subscribe") && init?.body) posted.push((JSON.parse(init.body) as { channels: string[] }).channels);
+      return { ok: true, json: async () => ({ ok: true }) };
+    };
+    try {
+      const off1 = onNotification("attendance:history", () => {});
+      await new Promise((r) => setTimeout(r, 300)); // reportChannels is debounced
+      assert.ok(posted.at(-1)?.includes("attendance:removed"), `the tab did not ask for the removal channel: ${JSON.stringify(posted.at(-1))}`);
+
+      stream().emit("attendance:history", { serviceKey: "st:a" });
+      stream().emit("attendance:removed", { serviceKey: "st:other" });
+      const seen: unknown[] = [];
+      const off2 = onNotification("attendance:history", (p) => seen.push(p));
+      await new Promise<void>((r) => queueMicrotask(r));
+      assert.deepEqual(seen, [{ serviceKey: "st:a" }], "another key's removal dropped the cached frame");
+
+      stream().emit("attendance:removed", { serviceKey: "st:a" });
+      const late: unknown[] = [];
+      const off3 = onNotification("attendance:history", (p) => late.push(p));
+      await new Promise<void>((r) => queueMicrotask(r));
+      assert.deepEqual(late, [], "a subscriber mounting after the removal was handed the removed record");
+      off1();
+      off2();
+      off3();
+    } finally {
+      (globalThis as { fetch?: unknown }).fetch = realFetch;
+    }
+  });
 });
 
 // Whether the stream is delivering, which a Screens-card preview reports to its
