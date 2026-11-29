@@ -5,9 +5,10 @@
 // worker cannot import api.ts: that module touches `document` and `localStorage`
 // at module scope, neither of which exists in a worker, and it also references
 // the worker itself — so importing it there would be circular as well as broken.
-// It imports only main/types/history, which imports nothing.
+// Its one import is of types only, so nothing from main/ is bundled with it: the
+// public ServiceCue page shares api.ts and with it this module.
 
-import { ATTENDANCE_REMOVED_CHANNEL, TIMELINE_REMOVED_CHANNEL } from "../../main/types/history";
+import type { ATTENDANCE_REMOVED_CHANNEL, TIMELINE_REMOVED_CHANNEL } from "../../main/types/history";
 
 /**
  * Channels whose last payload is worth caching and replaying to a subscriber that
@@ -98,9 +99,14 @@ export const HYDRATED_SET: ReadonlySet<string> = new Set<string>(HYDRATED_CHANNE
  * while it holds the hydrated one, so the removal reaches the cache whoever is
  * listening.
  */
-export const REMOVAL_CHANNELS: ReadonlyMap<string, (typeof HYDRATED_CHANNELS)[number]> = new Map([
-  [ATTENDANCE_REMOVED_CHANNEL, "attendance:history"],
-  [TIMELINE_REMOVED_CHANNEL, "service-timeline:history"],
+// Keyed by the server's constants' types, so a misspelt channel on either side
+// does not compile.
+export const REMOVAL_CHANNELS: ReadonlyMap<string, (typeof HYDRATED_CHANNELS)[number]> = new Map<
+  typeof ATTENDANCE_REMOVED_CHANNEL | typeof TIMELINE_REMOVED_CHANNEL,
+  (typeof HYDRATED_CHANNELS)[number]
+>([
+  ["attendance:removed", "attendance:history"],
+  ["service-timeline:removed", "service-timeline:history"],
 ]);
 
 const removalOf: ReadonlyMap<string, string> = new Map([...REMOVAL_CHANNELS].map(([removal, hydrated]) => [hydrated, removal]));
