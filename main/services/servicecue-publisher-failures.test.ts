@@ -301,6 +301,30 @@ describe("its settings", () => {
     assert.equal(h.page.requests[0]!.headers.authorization, `Bearer ${"x".repeat(32)}`);
   });
 
+  it("hold it, with the cause, when the token cannot be read, send nothing, and go once it can be read again", async (t) => {
+    const lines = logs(t);
+    const h = await harness();
+    let unreadable = true;
+    Object.defineProperty(h.token, "value", {
+      get: () => {
+        if (unreadable) throw new Error("EACCES: secrets.bin");
+        return TOKEN;
+      },
+    });
+    await h.pub.start();
+    assert.equal(h.pub.status().state, "problem");
+    assert.deepEqual(h.pub.status().lastError, { kind: "config", message: "The publishing token could not be read: EACCES: secrets.bin" });
+    assert.equal(h.page.requests.length, 0, "something was sent with no token");
+    // An error, not the "held" warning an address or a token the rules refuse gets: there is nothing to change, only to fix.
+    assert.deepEqual(lines.filter((l) => l.includes("[publish]")), ["[publish] could not read the publishing token: EACCES: secrets.bin"]);
+
+    unreadable = false;
+    await h.pub.apply();
+    await h.pub.runCycle();
+    assert.equal(h.pub.status().state, "publishing");
+    assert.equal(h.page.requests[0]!.headers.authorization, `Bearer ${TOKEN}`);
+  });
+
   it("start a new run: the old one cannot send to the new address with the new token, and nothing of it is left on the card", async (t) => {
     logs(t);
     const a = await harness();

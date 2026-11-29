@@ -595,6 +595,7 @@ merge without a conflict.
 | `main/services/http-origin.ts` | Host and Origin rules | `isCrossOrigin`, `hostnameOf`, `originFromHost` |
 | `main/services/integration-base.ts` | An integration's connect, reconnect and outage log | `ConnectionLifecycle`, `StatusIntegration` |
 | `main/services/live-service-gate.ts` | Is a service running? Should a recorder record? | `serviceRunning`, `inLiveItem`, `shouldRecordLive` |
+| `main/services/publish-target.ts` | Where a publisher sends, and hiding its token in what it says | `resolvePublishTarget`, `hideSecrets` |
 | `main/services/repeat-log.ts` | Logging a failure once per outage, not once per retry | `OutageLog`, `RepeatLog` |
 | `main/services/retry-after.ts` | A `Retry-After` header | `retryAfterMs` |
 | `main/services/routes/context.ts` | Reading a request body; a numeric query parameter | `readJsonObject` for an object, `readBody` for any JSON value, `queryNumber`; `readBodyOrEmpty`, `readBodyTolerant` and `readObjectBody` for the cases their comments name |

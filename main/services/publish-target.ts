@@ -2,9 +2,8 @@
 //
 // ServiceCue and StagePlots publish to the same public page, with the same address and the same
 // token. This is the one place that works out "is there a page, and may it be used", and hides
-// the token. StagePlots uses it; servicecue-publisher.ts still carries its own copy of the ladder
-// (servicecue-publisher.ts "parsePublishUrl ... checkPublishToken") and moves here once that file
-// is free to change.
+// the token. Both publishers resolve their target here (stageplots-publish-instance.ts
+// publishTarget, servicecue-publisher.ts applyNow), and say a failure each in its own way.
 //
 // This file imports only the pure rules (servicecue-publish-rules.ts), and takes what it reads as
 // seams, so it pulls in neither a store nor the secrets file.
