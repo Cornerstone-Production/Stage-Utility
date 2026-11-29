@@ -69,6 +69,7 @@ type HoldVerdict =
   | { hold: true; why: "no-occurrence" }
   | { hold: boolean; why: "gap" }
   | { hold: false; why: "opening-item" }
+  | { hold: false; why: "ended"; untilMs: number }
   | { hold: boolean; why: "clock"; untilMs: number; startsAtMs: number };
 
 /** Where a tick lands — see placeTick. */
@@ -321,6 +322,10 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
   protected currentKey: string | null = null;
   /** Last live-item tick, for measuring the gap between services. */
   protected lastLiveAt = 0;
+  /** Last tick that saw the service NOT running (Planning Center left item
+   *  mode, or sat past SERVICE END). Later than the last running tick means the
+   *  service stopped, which silence alone (no ticks at all) does not. */
+  private lastStoppedAt = 0;
   /** Re-entrancy latch: the poller fires every tick and onLiveTick awaits I/O. */
   protected busy = false;
   private dirty = false;
@@ -514,6 +519,7 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
     const now = Date.now();
     const gap = this.lastLiveAt === 0 ? Infinity : now - this.lastLiveAt;
     if (running) this.lastLiveAt = now;
+    else this.lastStoppedAt = now;
     return gap;
   }
 
@@ -660,6 +666,23 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
    * one. A reprise of any OTHER item (a song, a step back) is not evidence of
    * that and keeps holding. See openingItemId / captureOpeningItem.
    *
+   * And a service that has ENDED is held only for itself. Once Planning Center
+   * has left the service (the record closed, or a tick saw it not running) and
+   * nothing has run for SERVICE_GAP_MS, an item put on air after the service
+   * last ran (a walk-in loop half an hour before the next service, a slide
+   * check) is the next service's, however far away that starts: holding
+   * reopened the finished record and filed the item there. What still holds is
+   * a brief lull (a mode drop mid-service, back within the gap, on any item),
+   * the airing the service stopped on coming back (it went live before the
+   * service stopped), and silence: no ticks at all, a Planning Center outage
+   * mid-overrun, is no evidence the service ended.
+   *
+   * Judged by the ticks rather than by the record's end alone, because
+   * attendance can still hold the record open on the next service's arrival
+   * ramp. Judged by Planning Center's live_start_at rather than the item id,
+   * because back-to-back services share a plan, so the next service's items
+   * carry the same ids.
+   *
    * Pure: it decides and says nothing. announceHold logs the decision, and only
    * ensureRecord calls that, so occurrenceFor can ask the same question of a tick
    * the recorder has not acted on yet without logging a split that never happens.
@@ -677,6 +700,16 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
     const untilMs = startsAtMs - Date.now();
     const hold = untilMs > SERVICE_GAP_MS;
 
+    // An ended service is held only for itself. Only once a running tick has
+    // been seen: with none since this process started, there is nothing to
+    // say the service stopped.
+    const lastRanMs = Date.now() - gapSinceLive;
+    const ran = Number.isFinite(gapSinceLive);
+    const stopped = this.current?.endedAt != null || this.lastStoppedAt > lastRanMs;
+    const endedLongEnough = ran && stopped && gapSinceLive >= SERVICE_GAP_MS;
+    const airedSinceItRan = live.currentItemId != null && itemLiveSinceMs(live) > lastRanMs;
+    if (hold && endedLongEnough && airedSinceItRan) return { hold: false, why: "ended", untilMs };
+
     // The opening item overrides a hold outright.
     const openingItemId = this.current?.openingItemId ?? null;
     if (hold && openingItemId != null && live.currentItemId === openingItemId) {
@@ -693,6 +726,13 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
     if (verdict.why === "opening-item") {
       console.log(
         `[service-recorder] ${this.label}: "${scrub(live.label ?? live.currentItemTitle ?? live.currentItemId ?? "")}" went live again during the hold — the next service has begun, closing ${this.current?.serviceKey ?? "the open record"} and opening a new record`,
+      );
+      return;
+    }
+    if (verdict.why === "ended") {
+      const ended = this.current?.serviceKey ?? "the open record";
+      console.log(
+        `[service-recorder] ${this.label}: "${scrub(live.label ?? live.currentItemTitle ?? live.currentItemId ?? "")}" went live after the service in ${ended} stopped, ${Math.round(verdict.untilMs / 60_000)} min before service time ${live.serviceTimeId} — the next service's, closing ${ended} and opening a new record`,
       );
       return;
     }
@@ -963,9 +1003,10 @@ export abstract class ItemRecorder<T extends ServiceRecord & { items: SequencedI
    *   - anything else: the tick's own
    *
    * Agreeing with the recorder includes its limits: an item that goes live early
-   * for the next service, more than SERVICE_GAP_MS before its start and after
-   * the previous record closed, reopens that record (see placeTick's hold), and
-   * this answers that record's occurrence too. docs/automation.md says so.
+   * for the next service, more than SERVICE_GAP_MS before its start, within
+   * SERVICE_GAP_MS of the previous service stopping (or the airing it stopped on
+   * coming back), reopens that record (see shouldHoldThroughServiceTimeChange),
+   * and this answers that record's occurrence too. docs/automation.md says so.
    */
   occurrenceFor(live: PcoLiveDTO): string {
     const current = this.current;
