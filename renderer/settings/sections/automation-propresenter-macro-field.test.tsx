@@ -23,20 +23,12 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { installRenderDom } from "../../test-dom.js";
+import { installRenderDom, settle as sharedSettle } from "../../test-dom.js";
+
+import type { Rule } from "@main/types/automation";
+import { rule as ruleOf } from "../../test-fixtures/automation-rules.js";
 
 const teardown = installRenderDom();
-
-interface StubRule {
-  id: string;
-  name: string;
-  enabled: boolean;
-  trigger: { id: string; params: Record<string, string | number> };
-  conditions: never[];
-  action: { id: string; params: Record<string, string | number> };
-  cooldownSec: number;
-  oncePerService: boolean;
-}
 
 /** Cut to what the section reads, with the real action's two enum params. */
 const REGISTRY = {
@@ -61,7 +53,7 @@ const REGISTRY = {
   ],
 };
 
-let RULES: StubRule[] = [];
+let RULES: Rule[] = [];
 /** What the macro option route answers — empty models a booth machine that is off. */
 let MACRO_ITEMS: { value: string; label: string }[] = [];
 /** The instances that did not answer. `null` models a server from before the
@@ -90,20 +82,14 @@ let MACRO_UNREACHABLE: string[] | null = null;
   return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
 };
 
-const { render, cleanup, act, fireEvent, screen } = await import("@testing-library/react");
+const { render, cleanup, fireEvent, screen } = await import("@testing-library/react");
 const React = (await import("react")).default;
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
 const { AutomationSection } = await import("./automation-section.js");
 
 /** Several macrotasks: the queries, their re-renders and the portals are turns. */
-const settle = async () => {
-  for (let i = 0; i < 6; i++) {
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 0));
-    });
-  }
-};
+const settle = () => sharedSettle({ turns: 6 });
 
 let client: InstanceType<typeof QueryClient> | null = null;
 
@@ -121,15 +107,12 @@ async function open(): Promise<void> {
   await settle();
 }
 
-const rule = (macro: string): StubRule => ({
+const rule = (macro: string): Rule => ruleOf({
   id: "rule-1",
   name: "Doors macro",
   enabled: true,
   trigger: { id: "service.live", params: {} },
-  conditions: [],
   action: { id: "propresenter.macro", params: { instance: "default", macro } },
-  cooldownSec: 0,
-  oncePerService: false,
 });
 
 /** The Macro field's options, as plain strings — never as DOM nodes. */

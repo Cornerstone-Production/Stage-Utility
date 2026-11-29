@@ -2,6 +2,7 @@ import { FORM_MASK, isMask } from "@main/services/mask";
 import { errorMessage } from "@main/services/errors";
 import { invoke as ipc, onNotification } from "../lib/api";
 import { useResyncOn } from "@renderer/lib/use-resync-on";
+import { useNameDraft } from "@renderer/lib/use-name-draft";
 import { useState, useEffect, type ChangeEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -37,8 +38,9 @@ import { cn } from "../lib/cn";
 import { WIDE_PANEL_ATTR } from "./integration-dialog-size";
 import { ConnectionBadge } from "./connection-badge";
 import { IpListField } from "./ip-list-field";
-import { numberFieldValue } from "./integration-number-fields";
+import { isSecretField, numberFieldValue } from "./integration-number-fields";
 import { droppedCredentialNotice } from "../lib/dropped-credentials";
+import { logFailure } from "../lib/report-failure";
 
 // ---- single connection card -------------------------------------------------
 
@@ -58,7 +60,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
     const out: Record<string, unknown> = {};
     for (const field of provider.configSchema) {
       const raw = conn.config[field.key];
-      if (field.type === "password" && typeof raw === "string" && raw !== "") {
+      if (isSecretField(field) && typeof raw === "string" && raw !== "") {
         out[field.key] = FORM_MASK;
       } else {
         out[field.key] = raw ?? "";
@@ -67,7 +69,8 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
     return out;
   });
 
-  const [localName, setLocalName] = useState(conn.name);
+  // A refused rename puts the saved name back, and so does an emptied field (useNameDraft).
+  const name = useNameDraft(conn.name, renameConnection);
   const [testResult, setTestResult] = useState<{ ok: boolean; message?: string } | null>(null);
   const [isTesting, setIsTesting] = useState(false);
   const [isRemoving, setIsRemoving] = useState(false);
@@ -84,11 +87,6 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
     .map((f) => conn.config[f.key])
     .find((v) => typeof v === "string" && v.trim()) as string | undefined;
 
-  // Sync local name if the connection updates from outside (e.g. broadcast)
-  useResyncOn([conn.name], () => {
-    setLocalName(conn.name);
-  });
-
   // Sync localConfig when provider changes (new schema) or connection data updates
   useResyncOn([conn.providerId, conn.config, provider], () => {
     if (!provider) {
@@ -98,7 +96,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
     const out: Record<string, unknown> = {};
     for (const field of provider.configSchema) {
       const raw = conn.config[field.key];
-      if (field.type === "password" && typeof raw === "string" && raw !== "") {
+      if (isSecretField(field) && typeof raw === "string" && raw !== "") {
         out[field.key] = FORM_MASK;
       } else {
         out[field.key] = raw ?? "";
@@ -107,19 +105,19 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
     setLocalConfig(out);
   });
 
-  async function handleNameBlur() {
-    const trimmed = localName.trim();
-    if (trimmed === conn.name) return;
+  /** Resolves false when the rename was refused, after saying so. */
+  async function renameConnection(renamed: string): Promise<boolean> {
     try {
       const next = await ipc<WirelessConnection[]>("wireless:updateConnection", {
         id: conn.id,
-        patch: { name: trimmed || conn.name },
+        patch: { name: renamed },
       });
       onUpdate(next);
+      return true;
     } catch (err) {
-      console.error("[WirelessConnectionsPanel:updateName]", err);
       toast.error(`Failed to rename: ${errorMessage(err)}`);
-      setLocalName(conn.name);
+      logFailure("wireless", "rename connection", err, conn.id);
+      return false;
     }
   }
 
@@ -136,8 +134,8 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
       const dropped = droppedCredentialNotice(conn.name, provider?.configSchema ?? [], conn.config, {}, next.find((c) => c.id === conn.id)?.config);
       if (dropped) toast.info(dropped);
     } catch (err) {
-      console.error("[WirelessConnectionsPanel:updateProvider]", err);
       toast.error(`Failed to change provider: ${errorMessage(err)}`);
+      logFailure("wireless", "change provider", err, conn.id);
     }
   }
 
@@ -148,7 +146,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
 
     const v = localConfig[key];
     // Skip if password is still masked
-    if (field.type === "password" && typeof v === "string" && isMask(v)) return;
+    if (isSecretField(field) && typeof v === "string" && isMask(v)) return;
 
     try {
       const sent = { ...conn.config, [key]: v };
@@ -162,8 +160,8 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
       const dropped = droppedCredentialNotice(conn.name, provider.configSchema, conn.config, sent, next.find((c) => c.id === conn.id)?.config);
       if (dropped) toast.info(dropped);
     } catch (err) {
-      console.error("[WirelessConnectionsPanel:updateConfig]", err);
       toast.error(`Failed to save: ${errorMessage(err)}`);
+      logFailure("wireless", "save a setting", err, `${conn.id} ${key}`);
     }
   }
 
@@ -185,8 +183,8 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
       });
       onUpdate(next);
     } catch (err) {
-      console.error("[WirelessConnectionsPanel:updateConfigValue]", key, err);
       toast.error(`Failed to save: ${errorMessage(err)}`);
+      logFailure("wireless", "save a setting", err, `${conn.id} ${key}`);
     }
   }
 
@@ -199,6 +197,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
       onUpdate(next);
     } catch (err) {
       toast.error(`Failed to ${enabled ? "enable" : "disable"}: ${errorMessage(err)}`);
+      logFailure("wireless", enabled ? "enable" : "disable", err, conn.id);
     }
   }
 
@@ -212,6 +211,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
       setTestResult(result);
     } catch (err) {
       setTestResult({ ok: false, message: errorMessage(err) });
+      logFailure("wireless", "test the connection", err, conn.id);
     } finally {
       setIsTesting(false);
     }
@@ -224,6 +224,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
       onRemove(next);
     } catch (err) {
       toast.error(`Failed to remove: ${errorMessage(err)}`);
+      logFailure("wireless", "remove", err, conn.id);
       setIsRemoving(false);
     }
   }
@@ -363,9 +364,9 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
           )}
         </Button>
         <Input
-          value={localName}
-          onChange={(e: ChangeEvent<HTMLInputElement>) => setLocalName(e.target.value)}
-          onBlur={handleNameBlur}
+          value={name.draft}
+          onChange={(e: ChangeEvent<HTMLInputElement>) => name.setDraft(e.target.value)}
+          onBlur={name.commit}
           placeholder="Connection name"
           className="w-36 min-w-0"
           aria-label="Connection name"
@@ -504,6 +505,7 @@ export function WirelessConnectionsPanel({ className }: WirelessConnectionsPanel
       toast.success(`Polling interval set to ${next.ms} ms`);
     } catch (err) {
       toast.error(`Failed to set polling interval: ${errorMessage(err)}`);
+      logFailure("wireless", "set polling interval", err);
       setMeterInput(meterData?.ms ?? 1000);
     }
   }
@@ -532,6 +534,7 @@ export function WirelessConnectionsPanel({ className }: WirelessConnectionsPanel
       applyUpdate(next);
     } catch (err) {
       toast.error(`Failed to add connection: ${errorMessage(err)}`);
+      logFailure("wireless", "add connection", err);
     }
   }
 

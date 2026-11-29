@@ -169,7 +169,7 @@ describe("what is in the bundle", () => {
       "renderer/lib/cn.ts",
       "renderer/lib/drawer-drag.ts",
       "renderer/lib/icon-ink.ts",
-      // The one inline-link style the launcher's empty messages share with the layouts page.
+      // The inline and quiet link styles the launcher and the layouts page share.
       "renderer/lib/link-classes.ts",
       "renderer/lib/live-refresh.ts",
       "renderer/lib/public-build.ts",
@@ -185,7 +185,10 @@ describe("what is in the bundle", () => {
       "renderer/lib/use-failed-reads.ts",
       // The stage plots page's pan and zoom.
       "renderer/lib/use-latest-ref.ts",
+      // The layouts and roles read again when saved; on the public page the Worker's doc notices.
+      "renderer/lib/use-live-servicecue-lists.ts",
       "renderer/lib/use-media-query.ts",
+      "renderer/lib/use-now.ts",
       "renderer/lib/use-resync-on.ts",
       "renderer/lib/use-search-param.ts",
       "renderer/lib/use-theme.ts",
@@ -240,7 +243,9 @@ describe("what is in the bundle", () => {
       // Intl and nothing else.
       "main/services/app-timezone.ts",
       "main/services/clamp.ts",
+      "main/services/duration-format.ts",
       "main/services/errors.ts",
+      "main/services/plural.ts",
       // The address a layout is found under, shared with the server that assigns it.
       "main/services/servicecue-slug.ts",
       // A plot's height and which plot a plan shows: pure, and imports only types.
@@ -250,6 +255,9 @@ describe("what is in the bundle", () => {
       // The size limits stageplots.ts reads: constants only, no imports.
       "main/types/limits.ts",
       "main/types/servicecue-deploy.ts",
+      // The channel name the layouts and roles hook listens on in the building, and a type the
+      // build erases: nothing of the lists crosses it.
+      "main/types/servicecue-lists.ts",
       "main/types/servicecue-publish.ts",
       // The event stream's heartbeat name and silence deadline, which api.ts's own
       // stream reads: three constants.

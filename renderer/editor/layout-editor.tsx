@@ -93,6 +93,7 @@ import { cn } from "../lib/cn";
 import { bindGesture, TOUCH_SLOP_PX, type GestureHandle } from "../lib/pointer-gesture";
 import { useContextMenuState, useContextMenuTrigger } from "../components/ui/context-menu-trigger";
 import { useCoarsePointer } from "../lib/use-media-query";
+import { isMod, isTypingTarget, modalOpen } from "../lib/keyboard-target";
 import { viewSurface } from "@main/types/views";
 import { alignRect, type Guide } from "./alignment";
 import { adoptSavedGridPointers } from "./slots-grid-source";
@@ -103,6 +104,7 @@ import { rectForDrop, localiseToParent, defaultSizeFor, nestedGeometry } from ".
 import { rectFrom } from "./draw-to-create";
 import { ShapePreview, PREVIEW_SHAPES, type PreviewShape } from "./preview-shape";
 import { AlignmentGuides } from "./alignment-guides";
+import { logFailure } from "../lib/report-failure";
 
 /** How close an edge must come before it snaps, in rendered pixels. Small enough
  *  that deliberate placement is never fought, large enough to catch a hand. */
@@ -1907,15 +1909,14 @@ export function LayoutEditor({
     const onKey = (e: KeyboardEvent) => {
       // A dialog, or an open list or menu, over the editor owns the keyboard: Backspace in
       // the Companion pane's large grid must not delete the Button selected behind it.
-      if (document.querySelector('[role="dialog"], [role="listbox"], [role="menu"]')) return;
+      if (modalOpen({ listbox: true })) return;
       if (opensShelfSearch(e, shelfSearchRef.current)) {
         e.preventDefault();
         openShelfSearch();
         return;
       }
-      const t = e.target as HTMLElement | null;
-      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
-      const mod = e.metaKey || e.ctrlKey;
+      if (isTypingTarget(e.target)) return;
+      const mod = isMod(e);
       if ((e.key === "Delete" || e.key === "Backspace") && selectedIds.size > 0) { e.preventDefault(); removeSelected(); }
       else if (mod && (e.key === "d" || e.key === "D")) { e.preventDefault(); duplicateSelected(); }
       else if (mod && (e.key === "c" || e.key === "C") && selectedIds.size > 0) { e.preventDefault(); copySelected(); }
@@ -2037,6 +2038,7 @@ export function LayoutEditor({
       after();
     } catch (err) {
       toast.error(errorMessage(err));
+      logFailure("layout-editor", "save the layout", err);
     }
   }
 

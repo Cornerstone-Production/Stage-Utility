@@ -5,6 +5,7 @@
 // helpers below moved out of remote-server.ts unchanged so nothing imports the
 // server back (route modules stay a leaf of the dependency graph).
 
+import { formatBytes } from "../bytes-format.js";
 import * as http from "http";
 import * as zlib from "node:zlib";
 
@@ -104,6 +105,18 @@ export function queryFlag(url: URL, name: string, fallback: boolean): boolean | 
   return null;
 }
 
+/** A numeric query parameter, or null when it is absent, empty, only
+ *  whitespace, or not a finite number. `Number("")` is 0, so a bare `?since=`
+ *  read with Number alone is a position rather than "not given"; every route
+ *  reads a number through this so that means the same thing everywhere. The
+ *  caller applies its own range, rounding and default. */
+export function queryNumber(url: URL, name: string): number | null {
+  const raw = url.searchParams.get(name);
+  if (raw === null || raw.trim() === "") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+
 export function error(res: http.ServerResponse, message: string, status = 400, code?: string): void {
   json(res, code ? { error: message, code } : { error: message }, status);
 }
@@ -194,7 +207,7 @@ export const MAX_CONFIG_BODY_BYTES = 64 * 1024 * 1024;
 export class BodyTooLargeError extends Error {
   readonly status = 413;
   constructor(limit: number) {
-    super(`Request body exceeds ${Math.round(limit / (1024 * 1024))} MB`);
+    super(`Request body exceeds ${formatBytes(limit, { whole: true })}`);
     this.name = "BodyTooLargeError";
   }
 }
