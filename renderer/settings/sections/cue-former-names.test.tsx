@@ -26,20 +26,12 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { installRenderDom } from "../../test-dom.js";
+import { installRenderDom, settle as sharedSettle } from "../../test-dom.js";
+
+import type { Rule } from "@main/types/automation";
+import { rule as ruleOf } from "../../test-fixtures/automation-rules.js";
 
 const teardown = installRenderDom();
-
-interface StubRule {
-  id: string;
-  name: string;
-  enabled: boolean;
-  trigger: { id: string; params: Record<string, string | number> };
-  conditions: never[];
-  action: { id: string; params: Record<string, string | number> };
-  cooldownSec: number;
-  oncePerService: boolean;
-}
 
 const CALL_TRIGGER_ID = "call.by-name";
 
@@ -61,7 +53,7 @@ const REGISTRY = {
   actions: [{ id: "log.message", label: "Write a log message", params: [] }],
 };
 
-let RULES: StubRule[] = [];
+let RULES: Rule[] = [];
 /** Every request the stub was handed, so a PATCH body can be read back. */
 let requests: { url: string; method: string; body: string | null }[] = [];
 
@@ -86,20 +78,14 @@ let requests: { url: string; method: string; body: string | null }[] = [];
   return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
 };
 
-const { render, cleanup, act, fireEvent, screen } = await import("@testing-library/react");
+const { render, cleanup, fireEvent, screen } = await import("@testing-library/react");
 const React = (await import("react")).default;
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
 const { AutomationSection } = await import("./automation-section.js");
 
 /** Several macrotasks: the queries, their re-renders and the portals are turns. */
-const settle = async () => {
-  for (let i = 0; i < 6; i++) {
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 0));
-    });
-  }
-};
+const settle = () => sharedSettle({ turns: 6 });
 
 let client: InstanceType<typeof QueryClient> | null = null;
 
@@ -119,15 +105,12 @@ async function mount() {
 }
 
 /** A renamed cue: it answers to `screens_on` and still to `projectors_on`. */
-const renamed = (aliases = "projectors_on"): StubRule => ({
+const renamed = (aliases = "projectors_on"): Rule => ruleOf({
   id: "rule-1",
   name: "Screens ON",
   enabled: true,
   trigger: { id: CALL_TRIGGER_ID, params: { name: "screens_on", says: "the screens", aliases } },
-  conditions: [],
   action: { id: "log.message", params: { message: "x" } },
-  cooldownSec: 0,
-  oncePerService: false,
 });
 
 /** The former names the row says, as one string. */
