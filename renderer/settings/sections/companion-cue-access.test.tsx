@@ -24,7 +24,7 @@ let logged: { tag: string; message: string }[] = [];
     logged.push(JSON.parse(String(init?.body)));
     return json({ ok: true });
   }
-  if (url === "/api/cues/tokens" && init?.method === "POST") return json({ secret: "tok_secret_1234", id: "t1" });
+  if (url === "/api/cues/tokens" && init?.method === "POST") return json({ secret: "tokentoken", id: "t1" });
   if (url === "/api/cues/tokens") return json({ tokens: [] });
   if (url === "/api/cues/home-assistant.yaml") return json({});
   throw new Error(`unexpected request ${url}`);
@@ -67,7 +67,7 @@ async function mintAndCopy(copySucceeds: boolean): Promise<void> {
   await act(async () => {
     fireEvent.click([...document.querySelectorAll("button")].find((b) => b.textContent?.includes("Mint")) as HTMLElement);
   });
-  await actUntil(() => text().includes("tok_secret_1234"), () => "the minted token never appeared");
+  await actUntil(() => text().includes("tokentoken"), () => "the minted token never appeared");
   const copy = [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Copy") as HTMLElement;
   await act(async () => {
     fireEvent.click(copy);
@@ -80,13 +80,13 @@ describe("copying the minted token", () => {
     await actUntil(() => /could not copy/i.test(text()), () => "a failed copy never told the operator");
 
     assert.equal(/Copied/.test(text()), false, "said Copied for a copy that did not happen");
-    assert.ok(text().includes("tok_secret_1234"), "the one-time token left the screen after a failed copy");
+    assert.ok(text().includes("tokentoken"), "the one-time token left the screen after a failed copy");
     assert.ok(
       logged.some((l) => l.tag === "companion" && /could not copy/.test(l.message)),
       "the failed copy never reached /log",
     );
     assert.equal(
-      logged.some((l) => l.message.includes("tok_secret_1234")),
+      logged.some((l) => l.message.includes("tokentoken")),
       false,
       "the minted token was written to the log",
     );
