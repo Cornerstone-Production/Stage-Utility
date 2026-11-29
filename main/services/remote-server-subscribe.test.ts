@@ -167,3 +167,21 @@ test("a stream claims its cid only when it is one a client could have minted", a
     claim.mock.restore();
   }
 });
+
+test("a poll with an empty since is a poll with none, and not a position at zero", async () => {
+  // Number("") is 0, so `?since=` read bare is "I have everything up to #0": an
+  // empty answer from a buffer with nothing in it, where no since at all is "I have
+  // nothing" and gets the snapshot. queryNumber, which every other route reads a
+  // number through, says an empty value is not given.
+  // One cid, so every poll after the first is a returning client with a position, not a stranger.
+  const framesFor = async (query: string) => {
+    const r = await server.send("GET", `/api/events/poll?cid=since-reader${query}`);
+    assert.equal(r.status, 200);
+    return (JSON.parse(r.body) as { frames: unknown[] }).frames.length;
+  };
+  const snapshot = await framesFor("");
+  assert.ok(snapshot > 0, "control: a first poll with no since is answered with the snapshot");
+  assert.equal(await framesFor("&since="), snapshot, "an empty since was read as position 0");
+  assert.equal(await framesFor("&since=%20"), snapshot, "a blank since was read as position 0");
+  assert.equal(await framesFor("&since=0"), 0, "control: an explicit 0 is still a position");
+});
