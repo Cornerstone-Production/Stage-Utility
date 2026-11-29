@@ -17,6 +17,8 @@ When reporting, please include:
 
 ## Scope & notes
 
+The [threat model](docs/threat-model.md) lists the assets, trust boundaries and what is in and out of scope.
+
 - **Secrets at rest.** Integration credentials (Planning Center, ProdCom, Smaart, OBS) are
   encrypted with AES-256-GCM and stored in `secrets.bin`. The 32-byte key is generated on
   first run and, **by default, stored next to the encrypted store** in the data directory
