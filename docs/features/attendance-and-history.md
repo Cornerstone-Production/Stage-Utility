@@ -98,7 +98,7 @@ that already held arrival counts of its own before the split keeps them, and
 says so:
 
 ```
-[attendance-recorder] 2 arrival count(s) 100:200:1002 held before 100:200:1001 stopped stay there: they are its own, not the lull's
+[attendance-recorder] 2 arrival count(s) 100:200:1002 held from before 100:200:1001 was stopped stay there: they are its own
 ```
 
 The clock is not the only thing that can end a hold. While held, the item the

@@ -101,7 +101,7 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
     const kept = back ? from.samples.filter((x) => x.phase === "pre" && Date.parse(x.t) < stopMs).length : 0;
     if (kept > 0) {
       console.log(
-        `[attendance-recorder] ${scrub(kept)} arrival count(s) ${scrub(from.serviceKey)} held before ${scrub(into.serviceKey)} stopped stay there: they are its own, not the lull's`,
+        `[attendance-recorder] ${scrub(kept)} arrival count(s) ${scrub(from.serviceKey)} held from before ${scrub(into.serviceKey)} was stopped stay there: they are its own`,
       );
     }
 

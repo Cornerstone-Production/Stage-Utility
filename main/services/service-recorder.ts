@@ -337,8 +337,7 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
     openingItemId: string | null;
     /** Where the lull began: the stop, when a tick saw it, else the split.
      *  Going back returns only what the ramp record took from here on, so a
-     *  record the split resumed keeps what it already held. In memory only,
-     *  like the rest of this: no go-back survives a restart to need it. */
+     *  record the split resumed keeps what it already held. */
     lullFrom: string;
     /** The record the split opened, when it created it rather than resumed one. */
     createdKey?: string;

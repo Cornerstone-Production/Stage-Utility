@@ -423,7 +423,7 @@ describe("after a service ends, before the next one", () => {
     assert.deepEqual(kept.samples.map((x) => [x.t, x.attendance, x.phase]), own.map((x) => [x.t, x.attendance, x.phase]), "the 11am's own counts changed");
     assert.equal(kept.attendanceBaseline, 1500, "the 11am's baseline changed");
     assert.ok(
-      lines.some((l) => l.includes("[attendance-recorder]") && l.includes(`2 arrival count(s) ${keyFor("occ-b")} held`) && l.includes("stay there")),
+      lines.some((l) => l.includes("[attendance-recorder]") && l.includes(`2 arrival count(s) ${keyFor("occ-b")} held from before ${keyFor("occ-a")} was stopped stay there`)),
       lines.join("\n"),
     );
   });
