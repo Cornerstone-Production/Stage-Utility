@@ -45,9 +45,13 @@ held only while that occurrence is still more than ten minutes away, and closed 
 replaced once it has started or is about to. Where no start time is available the
 decision falls back to the gap since the last live item of the running service,
 the same for all three recorders: under ten minutes holds, longer splits. Time
-parked on an item past SERVICE END does not count as the service running. A
-record that has already closed is held only for a plan item coming back; the
-next service's arrival ramp opens that service's own record.
+parked on an item past SERVICE END does not count as the service running. Once a
+record has covered a service, it is held only while a plan item is live: when the
+service ends, by its end header or by the live mode dropping straight into the next
+service's arrival ramp, the ramp opens that service's own record and the finished
+one closes when the service ended. An item that comes back while the next service
+is still more than ten minutes off is the same service resuming, and all three
+recorders return to its record.
 
 Each decision is logged once, whichever way it goes, and a hold that later
 ends in a split logs the split too:
@@ -705,6 +709,24 @@ missing reading is not a quiet service. The line is off by default.
 A service's window is editable if a capture went wrong (**Edit times**),
 individual items can be excluded from the timers, and the service report is
 copyable (**Copy report**).
+
+The Start and End fields, and each item's own, read in the app's
+[time zone](../ops/install-and-config.md#time-zone) (the server's clock when
+none is set), whatever zone the browser is in. When the two differ the form's
+hint names the zone; the rundown's read-only times stay in the browser's. Save
+sends only the fields that changed, so saving an untouched form changes
+nothing. A time is put on the day nearest the one it replaces, and the End on
+the first such time after the Start, so a service that ran past midnight keeps
+its end on the next day.
+
+Moving the window trims what falls outside it: timeline and SPL items that
+start after the new end, and attendance samples beyond the ramp and taper
+either side. Rebuild from raw can bring the items back from the raw rows, but
+not the samples: it re-derives attendance from these same stored samples, so a
+dropped sample is gone for good. So a window that would delete anything is not
+applied straight away: History names what would go and asks, and only **Trim**
+applies it. The server log carries a `[history]` line for
+each trim, with what it dropped, and for each edit refused.
 
 The rundown itself is a table of every item as it ran: number, title, planned
 length, actual, the difference, and the times it started and ended. A table too
