@@ -243,4 +243,71 @@ describe("overlapping saves of one field", () => {
     assert.equal(stageController.getState().showQr, true, "the first save's failure undid the second, which landed");
     assert.equal((await settingsStore.load()).showQr, true);
   });
+
+  it("the first landing and the second failing leaves the first: it is what the disk holds", async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    await stageController.renameView(viewA, "Before both");
+    const real = viewsStore.save.bind(viewsStore);
+    let landFirst!: () => void;
+    let failSecond!: (err: Error) => void;
+    let calls = 0;
+    t.mock.method(viewsStore, "save", (views: Parameters<typeof real>[0]) => {
+      calls++;
+      if (calls === 1) return new Promise<void>((resolve, reject) => { landFirst = () => real(views).then(resolve, reject); });
+      return new Promise<void>((_resolve, reject) => { failSecond = reject; });
+    });
+    const first = stageController.renameView(viewA, "First, saved");
+    const second = stageController.renameView(viewA, "Second, never saved");
+    landFirst();
+    await first;
+    failSecond(new Error("ENOSPC: no space left on device"));
+    await assert.rejects(second);
+    const name = stageController.getState().views.find((v) => v.id === viewA)!.name;
+    assert.equal(name, "First, saved", "the failed second save went back past the first, which landed");
+    assert.equal((await viewsStore.load()).find((v) => v.id === viewA)!.name, "First, saved");
+  });
+});
+
+// A field set outside commitState while a save of it is in flight (a reload from
+// disk after an import, say) belongs to whatever set it: a failing save must not
+// put its own idea of the field back over it.
+describe("a failed save of a field set meanwhile from elsewhere", () => {
+  it("leaves what was set", async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    let failSave!: (err: Error) => void;
+    t.mock.method(viewsStore, "save", () => new Promise<void>((_resolve, reject) => { failSave = reject; }));
+    const renaming = stageController.renameView(viewA, "Never saved");
+    const st = stageController as unknown as { state: State };
+    const reloaded = st.state.views.map((v) => (v.id === viewA ? { ...v, name: "Reloaded from disk" } : v));
+    st.state = { ...st.state, views: reloaded };
+    failSave(new Error("ENOSPC: no space left on device"));
+    await assert.rejects(renaming);
+    assert.equal(stageController.getState().views, reloaded, "a failed save put its idea of the views back over a reload");
+  });
+});
+
+// The update window is derived from the schedule and a service window, and is
+// also set on its own when the windows change, which can happen mid-save while
+// the state holds the unsaved schedule.
+describe("a failed schedule save", () => {
+  it("leaves no warning about the schedule that was never saved", async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    const { serviceWindow } = await import("./service-window.js");
+    const now = Date.now();
+    const day = 24 * 60 * 60_000;
+    serviceWindow.setWindows([0, 3, 6].map((d) => ({ open: now - 60_000 + d * day, close: now + (d + 3) * day })));
+    t.after(() => serviceWindow.setWindows([]));
+    await stageController.setAutoUpdate({ mode: "manual" });
+    assert.equal(stageController.getState().autoUpdateWindow ?? null, null);
+    let failSave!: (err: Error) => void;
+    t.mock.method(settingsStore, "patch", () => new Promise((_resolve, reject) => { failSave = reject; }));
+    const scheduling = stageController.setAutoUpdate({ mode: "auto-install" });
+    // The windows change while the save is in flight.
+    (stageController as unknown as { noteAutoUpdateWindow: () => void }).noteAutoUpdateWindow();
+    assert.ok(stageController.getState().autoUpdateWindow, "no window was computed for the unsaved schedule, so the test proves nothing");
+    failSave(new Error("ENOSPC: no space left on device"));
+    await assert.rejects(scheduling);
+    assert.equal(stageController.getState().autoUpdate.mode, "manual");
+    assert.equal(stageController.getState().autoUpdateWindow ?? null, null, "the Updates card warns about a schedule that was never saved");
+  });
 });

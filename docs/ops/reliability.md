@@ -324,12 +324,12 @@ The "still could not save" line repeats every ten minutes while it fails.
 
 A change to a setting, a view or a screen stays in memory only once it is on disk.
 If the write fails (a read-only data directory, a full disk, a store refusing saves
-after a failed read), the request fails, the change is taken back out of memory,
-and every page is sent the state again, so one that loaded while the save was
-in flight does not keep the change. When saves of one
-field overlap (a second click before the first save finished), the latest one
-decides: if it lands, the field keeps its value, and if it fails too, the field
-goes back to whatever last landed on disk.
+after a failed read), the request fails, and the change is taken back out of
+memory and sent to every page again, so one that loaded while the save was in
+flight does not keep it. When saves of one field overlap (a second click before
+the first save finished), the latest one decides: if it lands, the field keeps
+its value, and if it fails too, the field goes back to whatever last landed on
+disk.
 
 The reason is on `/log`, naming the fields and the errno:
 

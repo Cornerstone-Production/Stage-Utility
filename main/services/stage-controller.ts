@@ -3605,10 +3605,14 @@ export class StageController {
     console.log(`[stage-controller] setAutoUpdate →`, scrub(next));
     // An update owed by the old schedule is not owed by a new one: the new day and hour decide.
     const prev = this.state.autoUpdate;
-    await this.commitState(
-      { autoUpdate: next, autoUpdateWindow: this.autoUpdateWindowOf(next) },
-      () => settingsStore.patch({ autoUpdate: next }),
-    );
+    try {
+      await this.commitSetting({ autoUpdate: next });
+    } finally {
+      // Derived, not saved, and also set by noteAutoUpdateWindow (which can run
+      // mid-save on the unsaved schedule): recomputed from whatever the schedule
+      // is once the save has landed or been put back.
+      this.noteAutoUpdateWindow();
+    }
     // After the save, so a failed one leaves the update owed as it was.
     if (next.mode === "manual" || next.dayOfWeek !== prev.dayOfWeek || next.hour !== prev.hour) this.updateOwed = null;
     this.broadcast();
@@ -6149,6 +6153,11 @@ export class StageController {
   /**
    * Per field with a write in flight: the latest write's token, what last landed
    * on disk, and how many writes are still out. Dropped when none is.
+   *
+   * Assumes writes to one field finish in the order they were issued: each
+   * store's queue runs its writes in order (write-queue.ts), and every outputs
+   * write also goes through outputWrites. A later write failing before an
+   * earlier one landed would put the field back past the earlier one.
    */
   private readonly fieldWrites = new Map<keyof StageState, { owner: symbol; landed: unknown; out: number }>();
 
