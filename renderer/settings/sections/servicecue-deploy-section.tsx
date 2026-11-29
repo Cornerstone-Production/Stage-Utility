@@ -25,7 +25,7 @@ import { GuardedButton } from "./guarded-button";
 import { selectMask, typedTokenOf } from "./servicecue-token";
 import { invoke, isTimeoutError, type ApiError } from "../../lib/api";
 import { cn } from "../../lib/cn";
-import { formatClock } from "../../lib/clock-format";
+import { displayTimeZone, formatClock } from "../../lib/clock-format";
 import type { DeployStatus, PublishSettingsDTO } from "../../../main/types/servicecue-publish-status.js";
 
 type Tone = "ok" | "busy" | "warn" | "bad" | "quiet";
@@ -56,11 +56,11 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 
 /**
  * A time in the app's zone, as the mockup writes it: "21 Oct, 8:14 AM". The one place the zone is
- * resolved: a zone that is missing or that Intl does not know is the host's.
+ * resolved: a zone that is missing or that Intl does not know is the app's.
  */
 function deployedAt(at: number, zone: string | undefined): string {
-  const timeZone = zone && isValidTimeZone(zone) ? zone : undefined;
-  const parts = new Intl.DateTimeFormat("en-US", { day: "numeric", month: "numeric", ...(timeZone ? { timeZone } : {}) }).formatToParts(at);
+  const timeZone = zone && isValidTimeZone(zone) ? zone : displayTimeZone();
+  const parts = new Intl.DateTimeFormat("en-US", { day: "numeric", month: "numeric", timeZone }).formatToParts(at);
   const num = (type: string) => Number(parts.find((p) => p.type === type)?.value);
   return `${num("day")} ${MONTHS[num("month") - 1]}, ${formatClock(at, { timeZone })}`;
 }
@@ -136,7 +136,7 @@ function deployLine(d: DeployStatus, zone: string | undefined, elapsedMs: number
     case "waiting":
       // The status says which: a live service is waited out, and the window around one, and a live state not yet known, are waited on its own account.
       if (d.waitingFor === "window") {
-        const timeZone = zone && isValidTimeZone(zone) ? zone : undefined;
+        const timeZone = zone && isValidTimeZone(zone) ? zone : displayTimeZone();
         return {
           tone: "warn",
           text: `Waiting for the service window to close${d.waitingUntil != null ? ` at ${closesAt(d.waitingUntil, d.now + elapsedMs, timeZone)}` : ""}, then updating${d.bundle ? ` to build ${d.bundle.build} (${d.bundle.version})` : ""}`,

@@ -42,7 +42,7 @@ import { PublicLinkPanel } from "./servicecue-public-link";
 import { VideoRelayFfmpegPanel } from "./video-relay-ffmpeg";
 import { VideoRelayPortsPanel, VIDEO_PORTS_FLASH_ID } from "./video-relay-ports";
 import { useCustomize } from "../../app/customize-mode";
-import { clockOptions, formatClock, formatDate, formatDateTime, viewerZone } from "../../lib/clock-format";
+import { clockOptions, displayTimeZone, formatClock, formatDate, formatDateTime, viewerZone } from "../../lib/clock-format";
 import { appZoneOf } from "../../lib/app-zone";
 import { weekdayOf } from "@main/services/app-timezone";
 import type { BackupSchedule } from "../../../main/services/backup-scheduler";
@@ -192,7 +192,8 @@ const LOCK_CHANNELS: readonly (readonly [string, (payload: unknown) => boolean])
  *  falls in a window still applies, late, and the operator should not have to find that in the log. Weekdays always: the
  *  sentence is about a schedule, not about today. */
 function windowedSchedule(w: { at: number; until: number }, timeZone: string | undefined): string {
-  const when = (ms: number) => `${formatClock(ms, { timeZone })} ${weekdayOf(ms, timeZone)}`;
+  const zone = timeZone ?? displayTimeZone();
+  const when = (ms: number) => `${formatClock(ms, { timeZone: zone })} ${weekdayOf(ms, zone)}`;
   return `${when(w.at)} is inside a service window; the update waits until it closes at ${when(w.until)}.`;
 }
 
