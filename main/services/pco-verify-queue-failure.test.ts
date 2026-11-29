@@ -63,3 +63,30 @@ test("a switch that will not load while the check lands is an error on the tile,
     settingsStore.load = realLoad;
   }
 });
+
+test("credentials that work but a live poller that will not start is an error on the tile, and false", { timeout: 10_000 }, async () => {
+  await settingsStore.patchIntegrationEnabled("planning-center", true);
+  const states = (integrationManager as unknown as { states: Map<string, { connection: string; message: string | null }> }).states;
+  states.set("planning-center", { id: "planning-center", enabled: true, connection: "connecting", message: null, config: {} } as never);
+  const realTypes = pcoService.listServiceTypes.bind(pcoService);
+  const realStart = livePoller.start.bind(livePoller);
+  const realError = console.error;
+  const errors: string[] = [];
+  console.error = (...a: unknown[]) => void errors.push(a.map(String).join(" "));
+  pcoService.listServiceTypes = async () => [];
+  livePoller.start = () => {
+    throw new Error("poller exploded");
+  };
+  try {
+    const verify = (integrationManager as unknown as { verifyPcoCredentials: () => Promise<boolean> }).verifyPcoCredentials.bind(integrationManager);
+    assert.equal(await verify(), false);
+    const tile = states.get("planning-center")!;
+    assert.equal(tile.connection, "error");
+    assert.match(tile.message ?? "", /credentials work.*live poller could not start.*poller exploded/i);
+    assert.ok(errors.some((l) => l.startsWith("[integration-manager] could not restart the live poller")), errors.join(" / "));
+  } finally {
+    console.error = realError;
+    pcoService.listServiceTypes = realTypes;
+    livePoller.start = realStart;
+  }
+});

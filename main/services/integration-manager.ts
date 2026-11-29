@@ -2711,6 +2711,10 @@ class IntegrationManager {
         livePoller.start();
       } catch (err) {
         console.error("[integration-manager] could not restart the live poller:", scrubError(err));
+        // Said on the tile too: the credentials work, and a tile that reads "connected" over a poller that is not running is wrong.
+        this.setConnectionState("planning-center", "error", `Credentials work, but the live poller could not start: ${scrub(errorMessage(err))}`);
+        this.broadcastStates();
+        return false;
       }
       // Started, not awaited: a full lineup fetch must not hold the queue a save waits on.
       if (opts.refresh) {
