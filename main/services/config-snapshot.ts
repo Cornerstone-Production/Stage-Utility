@@ -39,6 +39,7 @@ import { plural } from "./plural.js";
 import { mergeRestoredStagePlots, type LiveStagePlots, type RestoreMode } from "./stageplots-doc.js";
 import { isStagePlotsSecret } from "../types/servicecue-publish.js";
 import type { StagePlotsDoc } from "../types/stageplots.js";
+import { isRecord } from "../types/is-record.js";
 import { atomicWrite } from "./write-queue.js";
 import { StoreReadError } from "./data-store.js";
 import { MAX_CONFIG_BODY_BYTES } from "./routes/context.js";
@@ -411,7 +412,7 @@ async function liveStagePlots(file: string): Promise<LiveStagePlots> {
  * dropped, and counted on the log.
  */
 function linksOnly(json: unknown, httpOrigin: (v: unknown) => string | null): StagePlotsDoc {
-  const o = (v: unknown): Record<string, unknown> | null => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
+  const o = (v: unknown): Record<string, unknown> | null => (isRecord(v) ? v : null);
   const d = o(json);
   let dropped = 0;
   const link = (x: Record<string, unknown> | null) => {
