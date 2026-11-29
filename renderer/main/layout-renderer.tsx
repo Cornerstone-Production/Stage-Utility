@@ -11,6 +11,7 @@ import { useState, useEffect, useLayoutEffect, useMemo, useRef, type CSSProperti
 import { Tooltip } from "../components/ui/tooltip";
 import { advancePeakHold, type PeakHold } from "./peak-hold.js";
 import { useLatestRef } from "@renderer/lib/use-latest-ref";
+import { VisualScale } from "@renderer/lib/visual-scale";
 import { useResyncOn } from "@renderer/lib/use-resync-on";
 import { useServerClock } from "@renderer/lib/server-clock";
 import { invoke } from "../lib/api";
@@ -3551,9 +3552,13 @@ export function LayoutRenderer({
               }
         }
       >
-        {measured && objects.map((o) => (
-          <RenderObject key={o.id} o={o} ctx={ctx} />
-        ))}
+        {measured && (
+          <VisualScale scale={responsive ? 1 : scale}>
+            {objects.map((o) => (
+              <RenderObject key={o.id} o={o} ctx={ctx} />
+            ))}
+          </VisualScale>
+        )}
       </div>
     </div>
   );

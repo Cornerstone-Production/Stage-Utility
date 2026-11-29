@@ -112,6 +112,7 @@ const ALIGN_TOLERANCE_PX = 8;
 
 import { uid, dashboardTemplate, confidenceMonitorTemplate, ultritouchTemplate, ultritouchCanvas, type UltritouchModel, CANVAS_PRESETS, isUltritouchCanvas, canvasAfterPreset } from "./layout-templates";
 import type { PressSettle } from "./button-presses";
+import { VisualScale } from "../lib/visual-scale";
 import { Inspector } from "./inspector";
 import { SavedGroupsLibrary, useSavedGroups } from "./saved-groups";
 import {
@@ -1162,10 +1163,12 @@ export function EditorCanvas({
               position: "absolute", top: 0, left: 0, pointerEvents: "none",
             }}
           >
-            {gridOn && <div style={gridLayer} />}
-            {sorted.map((o) => (
-              <EditorObject key={o.id} o={o} ctx={fullCtx} />
-            ))}
+            <VisualScale scale={scale}>
+              {gridOn && <div style={gridLayer} />}
+              {sorted.map((o) => (
+                <EditorObject key={o.id} o={o} ctx={fullCtx} />
+              ))}
+            </VisualScale>
           </div>
 
           {/* Interaction overlay (rendered px) — edit mode only. Recursive so a

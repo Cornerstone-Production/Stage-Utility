@@ -71,7 +71,7 @@ type HoldVerdict =
   | { hold: boolean; why: "gap" }
   | { hold: false; why: "opening-item" }
   | { hold: false; why: "ended"; untilMs: number }
-  | { hold: false; why: "ramp"; untilMs: number; gapSinceLive: number; lastRanMs: number }
+  | { hold: false; why: "ramp"; untilMs: number | null; gapSinceLive: number; lastRanMs: number }
   | { hold: boolean; why: "clock"; untilMs: number; startsAtMs: number };
 
 /** Where a tick lands — see placeTick. */
@@ -707,13 +707,7 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
     gapSinceLive: number,
   ): HoldVerdict {
     const from = this.current?.serviceTimeId ?? null;
-    if (serviceTimeId == null || from == null) return { hold: true, why: "no-occurrence" }; // no two occurrences to compare
     const startsAtMs = live.serviceTimeStartsAt ? Date.parse(live.serviceTimeStartsAt) : NaN;
-    // An Infinity gap is no running tick in this process: no evidence of one.
-    if (!Number.isFinite(startsAtMs)) return { hold: !Number.isFinite(gapSinceLive) || gapSinceLive < SERVICE_GAP_MS, why: "gap" };
-
-    const untilMs = startsAtMs - Date.now();
-    const hold = untilMs > SERVICE_GAP_MS;
 
     // An ended service is held only for itself. Only once a running tick has
     // been seen: with none since this process started, there is nothing to
@@ -722,6 +716,25 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
     const ran = Number.isFinite(gapSinceLive);
     const stopped = this.current?.endedAt != null || this.stoppedAt > lastRanMs;
     const endedLongEnough = ran && stopped && gapSinceLive >= SERVICE_GAP_MS;
+
+    if (serviceTimeId == null || from == null) {
+      // No two occurrences to compare: the record opened before Planning Center
+      // knew its occurrence, and this is that cache miss resolving. Except with no
+      // item live, once the service this record covered has stopped and had its
+      // gap: that is the next occurrence's arrival ramp, the same as below, and
+      // holding there kept sampling its arrivals into the finished record.
+      const coveredARun = this.current != null && lastRanMs >= Date.parse(this.current.startedAt);
+      if (serviceTimeId != null && endedLongEnough && coveredARun && live.currentItemId == null) {
+        return { hold: false, why: "ramp", untilMs: Number.isFinite(startsAtMs) ? startsAtMs - Date.now() : null, gapSinceLive, lastRanMs };
+      }
+      return { hold: true, why: "no-occurrence" };
+    }
+    // An Infinity gap is no running tick in this process: no evidence of one.
+    if (!Number.isFinite(startsAtMs)) return { hold: !Number.isFinite(gapSinceLive) || gapSinceLive < SERVICE_GAP_MS, why: "gap" };
+
+    const untilMs = startsAtMs - Date.now();
+    const hold = untilMs > SERVICE_GAP_MS;
+
     const airedSinceItRan = live.currentItemId != null && itemLiveSinceMs(live) > lastRanMs;
     if (hold && endedLongEnough && airedSinceItRan) return { hold: false, why: "ended", untilMs };
     // No item at all (attendance on the next service's arrival ramp): the
@@ -759,9 +772,17 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
     }
     if (verdict.why === "ramp") {
       const ended = this.current?.serviceKey ?? "the open record";
-      console.log(
-        `[service-recorder] ${this.label}: the service in ${ended} stopped ${Math.round(verdict.gapSinceLive / 60_000)} min ago, and service time ${live.serviceTimeId} starts in ${Math.round(verdict.untilMs / 60_000)} min — its arrivals are the next service's, closing ${ended} and opening a new record`,
-      );
+      // Two calls, not one with a ternary: the log-injection scan reads each
+      // call's argument and cannot follow a ternary.
+      if (verdict.untilMs == null) {
+        console.log(
+          `[service-recorder] ${this.label}: the service in ${ended} stopped ${Math.round(verdict.gapSinceLive / 60_000)} min ago, and service time ${live.serviceTimeId} has no start time — its arrivals are the next service's, closing ${ended} and opening a new record`,
+        );
+      } else {
+        console.log(
+          `[service-recorder] ${this.label}: the service in ${ended} stopped ${Math.round(verdict.gapSinceLive / 60_000)} min ago, and service time ${live.serviceTimeId} starts in ${Math.round(verdict.untilMs / 60_000)} min — its arrivals are the next service's, closing ${ended} and opening a new record`,
+        );
+      }
       return;
     }
     if (verdict.why !== "clock") return;
