@@ -102,10 +102,14 @@ describe("what the operator set is still there after a restart", () => {
       "taperWindow",
       "timezone",
     ]);
+    // The branding-image migration and setBranding pass a computed object;
+    // commitSetting passes on the literal its callers gave it (read above, at
+    // those calls); clearPlan passes NO_PLAN, whose four keys applyPlan writes
+    // literally too.
     assert.equal(
       dynamic,
-      2,
-      `expected 2 settingsStore.patch() calls taking a computed object rather than a literal, ` +
+      4,
+      `expected 4 settingsStore.patch() calls taking a computed object rather than a literal, ` +
         `found ${dynamic} — a new one is a set of keys this scan cannot see`,
     );
   });
@@ -120,10 +124,13 @@ const withoutComments = (src: string): string =>
     .map((l) => (/^\s*(\/\/|\*|\/\*)/.test(l) ? "" : l))
     .join("\n");
 
-const MARK = "settingsStore.patch(";
+/** The two ways the controller writes settings.json: the store's patch, and
+ *  commitSetting, which assigns the state and patches the same keys. */
+const MARKS = ["settingsStore.patch(", "this.commitSetting("];
 
 /**
- * Every `settingsStore.patch({…})` object in the file, as [start, end) spans.
+ * Every `settingsStore.patch({…})` and `this.commitSetting({…})` object in the
+ * file, as [start, end) spans.
  *
  * A call whose argument is not a literal — `settingsStore.patch(patch)`, from
  * the branding-image migration — is counted instead of read, because its keys
@@ -133,31 +140,33 @@ const MARK = "settingsStore.patch(";
 function patchSpans(src: string): { spans: [number, number][]; dynamic: number } {
   const spans: [number, number][] = [];
   let dynamic = 0;
-  let i = 0;
-  while ((i = src.indexOf(MARK, i)) !== -1) {
-    let j = i + MARK.length;
-    while (/\s/.test(src[j])) j++;
-    if (src[j] !== "{") {
-      dynamic++;
-      i = j;
-      continue;
-    }
-    let depth = 0;
-    let quote = "";
-    let k = j;
-    for (; k < src.length; k++) {
-      const c = src[k];
-      if (quote) {
-        if (c === "\\") k++;
-        else if (c === quote) quote = "";
+  for (const MARK of MARKS) {
+    let i = 0;
+    while ((i = src.indexOf(MARK, i)) !== -1) {
+      let j = i + MARK.length;
+      while (/\s/.test(src[j])) j++;
+      if (src[j] !== "{") {
+        dynamic++;
+        i = j;
         continue;
       }
-      if (c === '"' || c === "'" || c === "`") quote = c;
-      else if (c === "{") depth++;
-      else if (c === "}" && --depth === 0) break;
+      let depth = 0;
+      let quote = "";
+      let k = j;
+      for (; k < src.length; k++) {
+        const c = src[k];
+        if (quote) {
+          if (c === "\\") k++;
+          else if (c === quote) quote = "";
+          continue;
+        }
+        if (c === '"' || c === "'" || c === "`") quote = c;
+        else if (c === "{") depth++;
+        else if (c === "}" && --depth === 0) break;
+      }
+      spans.push([j, k + 1]);
+      i = k + 1;
     }
-    spans.push([j, k + 1]);
-    i = k + 1;
   }
   return { spans, dynamic };
 }

@@ -320,6 +320,25 @@ before it lands loses that service.
 
 The "still could not save" line repeats every ten minutes while it fails.
 
+### When a setting, view or screen will not save
+
+A change to a setting, a view or a screen stays in memory only once it is on disk.
+If the write fails (a read-only data directory, a full disk, a store refusing saves
+after a failed read), the request fails, the change is taken back out of memory,
+and every page goes on showing what the file still holds. A change the screens
+were already sent while the save was in flight is sent back. A field another save
+has changed since belongs to that save and is left as it is.
+
+The reason is on `/log`, naming the fields and the errno:
+
+```
+[stage-controller] a save failed, so views went back to what is saved: ENOSPC: no
+space left on device, rename '…/.views.json.….tmp' -> '…/views.json'
+```
+
+A plan change is the exception: the screens follow the new plan even when
+`settings.json` could not record it, and auto mode chooses again on its next refresh.
+
 ### When a credential could not be moved out of `settings.json`
 
 A box upgrading from a build that stored a credential as ordinary config moves it

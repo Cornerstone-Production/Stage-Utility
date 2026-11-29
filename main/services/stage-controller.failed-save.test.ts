@@ -1,0 +1,186 @@
+// A save that fails leaves memory as it was.
+//
+// The controller's setters assign the new value into its state, then save it. When
+// the save failed (a full disk, or a store refusing saves after an unreadable read)
+// the route answered 500 but the state kept the new value: the next broadcast from
+// any setter published it, and every hydrate served it as saved, until a restart
+// reverted it. The store itself already drops its cache on a failed write
+// (data-store.ts); this is the controller's half. The CLAUDE.md "a failed save read
+// as saved until the next restart lost the work" case.
+//
+// Each row is one setter, driven through the real controller and the real stores.
+// The failing write is a real one: the store's file is replaced by a non-empty
+// directory, so the atomic rename onto it fails as a full disk would, after the
+// temp file was written.
+
+import assert from "node:assert/strict";
+import { after, before, describe, it } from "node:test";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+
+const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-failed-save-"));
+process.env.STAGE_UTILITY_DATA = TMP;
+process.env.HOME = path.join(TMP, "home");
+
+const { stageController } = await import("./stage-controller.js");
+const { settingsStore } = await import("./settings-store.js");
+const { viewsStore } = await import("./views-store.js");
+const { appTimeZone } = await import("./app-timezone.js");
+const { captureConsole } = await import("./fixtures/capture-console.js");
+
+type State = ReturnType<typeof stageController.getState>;
+const ctl = stageController as unknown as { broadcast: () => void };
+const realBroadcast = ctl.broadcast;
+
+/** Make every write to `file` fail until the test ends, with the store's cache warm. */
+async function failWrites(t: { after: (fn: () => Promise<void>) => void }, file: string): Promise<void> {
+  const target = path.join(TMP, file);
+  const aside = `${target}.aside`;
+  await fs.rename(target, aside);
+  await fs.mkdir(target);
+  await fs.writeFile(path.join(target, "keep"), "");
+  t.after(async () => {
+    await fs.rm(target, { recursive: true, force: true });
+    await fs.rename(aside, target);
+  });
+}
+
+let viewA = "";
+let viewB = "";
+let outputA = "";
+let outputB = "";
+
+before(async () => {
+  ctl.broadcast = () => {};
+  // Both stores read once, so the failing file is never READ (a failed read
+  // refuses every later save for the life of the process: data-store.ts).
+  await stageController.setPlanMode("manual");
+  await viewsStore.load();
+  const s1 = await stageController.createView("Screen A", "slots");
+  viewA = s1.views.at(-1)!.id;
+  const s2 = await stageController.createView("Screen B", "custom");
+  viewB = s2.views.at(-1)!.id;
+  outputA = (await stageController.addOutput({ name: "Out A", viewId: viewA })).output.id;
+  outputB = (await stageController.addOutput({ name: "Out B" })).output.id;
+});
+after(async () => {
+  ctl.broadcast = realBroadcast;
+  stageController.pauseBackgroundWork();
+  await fs.rm(TMP, { recursive: true, force: true });
+});
+
+interface Row {
+  name: string;
+  file: "settings.json" | "views.json";
+  field: keyof State;
+  call: (s: State) => Promise<unknown>;
+  /** Anything else the setter changes outside the state, read before and after. */
+  extra?: () => unknown;
+}
+
+const flip = (v: unknown) => !v;
+
+const rows: Row[] = [
+  // settings.json, one field each
+  { name: "setIconColor", file: "settings.json", field: "iconColors", call: () => stageController.setIconColor("display-1", "#ff0000") },
+  { name: "setIconGlyph", file: "settings.json", field: "iconGlyphs", call: () => stageController.setIconGlyph("display-1", "Star") },
+  { name: "setPublicUrl", file: "settings.json", field: "publicUrl", call: () => stageController.setPublicUrl("http://stage.example.org"), extra: () => (stageController as unknown as { publicUrl: string | null }).publicUrl },
+  { name: "setPlanSwitcherMode", file: "settings.json", field: "planSwitcherMode", call: (s) => stageController.setPlanSwitcherMode(s.planSwitcherMode === "upcoming" ? "within-type" : "upcoming") },
+  { name: "setAllowedServiceTypes", file: "settings.json", field: "allowedServiceTypeIds", call: () => stageController.setAllowedServiceTypes(["9"]) },
+  { name: "setPlanMode", file: "settings.json", field: "planMode", call: () => stageController.setPlanMode("auto") },
+  { name: "setShowQr", file: "settings.json", field: "showQr", call: (s) => stageController.setShowQr(flip(s.showQr)) },
+  { name: "setKioskDiscovery", file: "settings.json", field: "kioskDiscovery", call: (s) => stageController.setKioskDiscovery(flip(s.kioskDiscovery)) },
+  { name: "setAutoUpdateMachines", file: "settings.json", field: "autoUpdateMachines", call: (s) => stageController.setAutoUpdateMachines(flip(s.autoUpdateMachines)) },
+  { name: "setOnboardingDismissed", file: "settings.json", field: "onboardingDismissed", call: (s) => stageController.setOnboardingDismissed(flip(s.onboardingDismissed)) },
+  { name: "setNdiEnabled", file: "settings.json", field: "ndiEnabled", call: (s) => stageController.setNdiEnabled(flip(s.ndiEnabled)) },
+  { name: "setAutoUpdate", file: "settings.json", field: "autoUpdate", call: (s) => stageController.setAutoUpdate({ mode: "auto-install", hour: (s.autoUpdate.hour + 1) % 24 }), extra: () => stageController.getState().autoUpdateWindow },
+  { name: "setReconnectSchedule", file: "settings.json", field: "reconnectSchedule", call: (s) => stageController.setReconnectSchedule({ enabled: !s.reconnectSchedule.enabled }) },
+  { name: "setBaptismAutoStart", file: "settings.json", field: "baptismAutoStart", call: (s) => stageController.setBaptismAutoStart({ enabled: !s.baptismAutoStart?.enabled }) },
+  { name: "setTaperWindow", file: "settings.json", field: "taperWindow", call: (s) => stageController.setTaperWindow({ preMin: s.taperWindow.preMin === 30 ? 20 : 30 }) },
+  { name: "setTimezone", file: "settings.json", field: "timezone", call: () => stageController.setTimezone("Asia/Tokyo"), extra: () => appTimeZone() },
+  { name: "setHourCycle", file: "settings.json", field: "hourCycle", call: (s) => stageController.setHourCycle(s.hourCycle === "12h" ? "24h" : "12h") },
+  { name: "setBranding", file: "settings.json", field: "appName", call: () => stageController.setBranding({ name: "Renamed app" }) },
+  { name: "setCaptionChannelColor", file: "settings.json", field: "captionChannelColors", call: () => stageController.setCaptionChannelColor("A", "#00ff00") },
+  { name: "setFollowProdcomColors", file: "settings.json", field: "followProdcomColors", call: (s) => stageController.setFollowProdcomColors(flip(s.followProdcomColors)) },
+  // views.json
+  { name: "createView", file: "views.json", field: "views", call: () => stageController.createView("Never saved") },
+  { name: "renameView", file: "views.json", field: "views", call: () => stageController.renameView(viewA, "Renamed") },
+  { name: "setViewNdiSource", file: "views.json", field: "views", call: () => stageController.setViewNdiSource(viewA, "SOURCE (1)") },
+  { name: "setViewSurface", file: "views.json", field: "views", call: () => stageController.setViewSurface(viewB, "console", { screensConfirmed: true }) },
+  { name: "setViewKind", file: "views.json", field: "views", call: () => stageController.setViewKind(viewB, "slots") },
+  { name: "setViewBoard", file: "views.json", field: "views", call: () => stageController.setViewBoard(viewA, null) },
+  { name: "setViewLayout", file: "views.json", field: "views", call: (s) => stageController.setViewLayout(viewB, { ...s.views.find((v) => v.id === viewB)!.layout!, objects: [] }) },
+  { name: "duplicateView", file: "views.json", field: "views", call: () => stageController.duplicateView(viewA) },
+  { name: "reorderViews", file: "views.json", field: "views", call: () => stageController.reorderViews([viewB, viewA]) },
+  { name: "deleteView", file: "views.json", field: "views", call: () => stageController.deleteView(viewB) },
+  // outputs, in settings.json
+  { name: "addOutput", file: "settings.json", field: "outputs", call: () => stageController.addOutput({ name: "Never saved" }) },
+  { name: "renameOutput", file: "settings.json", field: "outputs", call: () => stageController.renameOutput(outputA, "Renamed") },
+  { name: "reorderOutputs", file: "settings.json", field: "outputs", call: () => stageController.reorderOutputs([outputB, outputA]) },
+  { name: "removeOutput", file: "settings.json", field: "outputs", call: () => stageController.removeOutput(outputB) },
+];
+
+describe("a setter whose save fails", () => {
+  for (const row of rows) {
+    it(`${row.name} leaves ${String(row.field)} as it was, in memory and in the store`, async (t) => {
+      captureConsole(t, "log", "warn", "error");
+      const state = stageController.getState();
+      const was = structuredClone(state[row.field]);
+      const extraWas = row.extra ? structuredClone(row.extra()) : undefined;
+      const storedNow = async () =>
+        row.file === "views.json" ? await viewsStore.load() : (await settingsStore.load())[row.field as keyof Awaited<ReturnType<typeof settingsStore.load>>];
+      // The store, not the state: a field never saved is absent from the file and
+      // a default in memory.
+      const storedWas = structuredClone(await storedNow());
+      await failWrites(t, row.file);
+      await assert.rejects(row.call(state), "the save did not fail, so the row proves nothing");
+      assert.deepEqual(stageController.getState()[row.field], was, `${row.name}: a failed save left the new value in memory, to be broadcast and served as saved`);
+      if (row.extra) assert.deepEqual(row.extra(), extraWas, `${row.name}: a failed save left a change outside the state`);
+      assert.deepEqual(await storedNow(), storedWas, `${row.name}: the store moved on a save that failed`);
+    });
+  }
+});
+
+describe("a failed save with a later write built on it", () => {
+  it("leaves what the later write saved: that write owns the field now", async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    const real = viewsStore.save.bind(viewsStore);
+    let failFirst!: (err: Error) => void;
+    let calls = 0;
+    t.mock.method(viewsStore, "save", (views: Parameters<typeof real>[0]) => {
+      calls++;
+      if (calls === 1) return new Promise<void>((_resolve, reject) => { failFirst = reject; });
+      return real(views);
+    });
+    const renaming = stageController.renameView(viewA, "First, never saved");
+    // Built on the rename, in memory, and saved: the file now holds both.
+    await stageController.setViewNdiSource(viewA, "LATER");
+    failFirst(new Error("ENOSPC: no space left on device"));
+    await assert.rejects(renaming, /ENOSPC/);
+    const view = stageController.getState().views.find((v) => v.id === viewA)!;
+    const saved = (await viewsStore.load()).find((v) => v.id === viewA)!;
+    assert.equal(view.ndiSource, "LATER", "the earlier write's rollback undid a later write that landed");
+    assert.deepEqual(view, saved, "memory and the file disagree after a failed write was followed by one that landed");
+  });
+});
+
+describe("a failed save the screens already saw", () => {
+  it("is taken back off the screens", async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    ctl.broadcast = realBroadcast;
+    t.after(() => {
+      ctl.broadcast = () => {};
+    });
+    const sig = () => (stageController as unknown as { lastBroadcastSig: string | null }).lastBroadcastSig ?? "";
+    let failSave!: (err: Error) => void;
+    t.mock.method(viewsStore, "save", () => new Promise<void>((_resolve, reject) => { failSave = reject; }));
+    const renaming = stageController.renameView(viewA, "Shown, never saved");
+    // Another change's broadcast, while the save is in flight, publishes the new name.
+    ctl.broadcast();
+    assert.ok(sig().includes("Shown, never saved"), "the in-flight name was not published, so the test proves nothing");
+    failSave(new Error("ENOSPC: no space left on device"));
+    await assert.rejects(renaming, /ENOSPC/);
+    assert.ok(!sig().includes("Shown, never saved"), "the screens were left showing a name that was never saved");
+  });
+});
