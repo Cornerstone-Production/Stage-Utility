@@ -3,7 +3,7 @@ import { invoke, onNotification } from "../lib/api";
 import { applyDeviceTelemetry } from "../lib/apply-device-telemetry";
 import { applyAccentVar } from "../lib/apply-accent";
 import { applyFavicon } from "../lib/apply-favicon";
-import { setDisplayHourCycle } from "../lib/clock-format";
+import { setDisplayHourCycle, setDisplayTimeZone } from "../lib/clock-format";
 import { currentSlug, isPreviewSlug } from "./preview-url";
 import { errorMessage } from "@main/services/errors";
 import { DOCS_CHANNEL, type DocsFrameData } from "@main/types/servicecue-publish";
@@ -59,7 +59,7 @@ function publish(next: UseStageStateResult): void {
 /**
  * Take a full StageState — from the hydrate or from a broadcast — as the truth.
  *
- * `setDisplayHourCycle` is called HERE, before the first render that could show
+ * `setDisplayHourCycle` and `setDisplayTimeZone` are called HERE, before the first render that could show
  * a clock, because every surface (operator app and stage display alike) hydrates
  * through this hook: there is exactly one place to keep in sync. With the shared
  * store that is now literally one call per state rather than one per consumer,
@@ -76,6 +76,7 @@ function publish(next: UseStageStateResult): void {
  */
 function adoptState(next: StageState): void {
   setDisplayHourCycle(next.hourCycle);
+  setDisplayTimeZone(next);
   applyAccentVar(next.accentColor);
   // The tab icon follows the custom icon, else the uploaded logo, from a hydrated
   // state only, for the accent's reason: a consumer that has not loaded yet must
