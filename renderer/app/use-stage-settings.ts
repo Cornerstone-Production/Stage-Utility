@@ -23,6 +23,7 @@ import { invoke as ipc, type ApiError, type IpcChannel } from "../lib/api";
 import { errorMessage } from "@main/services/errors";
 import { writeOptimistic, writeTo as writeToKey } from "../lib/optimistic";
 import { toast, confirm } from "../components/ui";
+import { logFailure } from "../lib/report-failure";
 import { useResyncOn } from "@renderer/lib/use-resync-on";
 import { changeViewRole } from "../settings/view-role-change";
 import { askDuplicateView } from "../settings/sections/screen-confirms";
@@ -116,12 +117,12 @@ export function useStageSettings(pinnedViewId?: string) {
    * lists are eight more copies of this body against their own caches.
    */
   async function writeTo<T>(
-    key: string[],
+    key: readonly string[],
     channel: IpcChannel,
     payload?: Record<string, unknown>,
     opts: { fail?: string; ok?: string } = {},
   ): Promise<T | null> {
-    return writeToKey<T>(queryClient, key, () => ipc<T>(channel, payload), opts);
+    return writeToKey<T>(queryClient, key, () => ipc<T>(channel, payload), { tag: "settings", ...opts });
   }
 
   /** The StageState as it stands right now, from the cache every write updates.
@@ -134,7 +135,7 @@ export function useStageSettings(pinnedViewId?: string) {
    *  It is a read at the moment of the click, not a promise about what the
    *  server holds when the write lands. handleSetViewSurface sends the screens it
    *  asked about with its write, so the server can refuse when they are stale. */
-  const stateNow = () => queryClient.getQueryData<StageState>(["stage:getState"]);
+  const stateNow = () => queryClient.getQueryData<StageState>(QUERY_KEYS.stageState);
 
   /** The same, for the writes that return a fresh StageState. */
   async function writeState(
@@ -142,16 +143,16 @@ export function useStageSettings(pinnedViewId?: string) {
     payload?: Record<string, unknown>,
     opts: { fail?: string; ok?: string } = {},
   ): Promise<boolean> {
-    return (await writeTo<StageState>(["stage:getState"], channel, payload, opts)) != null;
+    return (await writeTo<StageState>(QUERY_KEYS.stageState, channel, payload, opts)) != null;
   }
 
   /** The shared optimistic write, with this hook's queryClient bound in. */
   const optimistic = <T,>(
-    key: string[],
+    key: readonly string[],
     project: (current: T) => T,
     send: () => Promise<T>,
     fail?: string,
-  ) => writeOptimistic<T>(queryClient, key, project, send, fail);
+  ) => writeOptimistic<T>(queryClient, key, project, send, { tag: "settings", fail });
 
   const { data: stageState, isLoading: stageLoading } = useStageStateQuery();
   const { data: serviceTypes = [] } = useServiceTypes(stageState);
@@ -210,11 +211,7 @@ export function useStageSettings(pinnedViewId?: string) {
   async function handleRefresh() {
     setIsRefreshing(true);
     try {
-      const next = await ipc<StageState>("stage:refresh");
-      queryClient.setQueryData(["stage:getState"], next);
-      toast.success("Refreshed from Planning Center.");
-    } catch (err) {
-      toast.error(`Refresh failed: ${errorMessage(err)}`);
+      await writeState("stage:refresh", undefined, { fail: "Refresh failed", ok: "Refreshed from Planning Center." });
     } finally {
       setIsRefreshing(false);
     }
@@ -250,6 +247,7 @@ export function useStageSettings(pinnedViewId?: string) {
       else toast.success("You're up to date.");
     } catch (err) {
       toast.error(`Update check failed: ${errorMessage(err)}`);
+      logFailure("settings", "check for updates", err);
     }
   }
 
@@ -264,6 +262,7 @@ export function useStageSettings(pinnedViewId?: string) {
       toast.success("Updating… this page will reload automatically when it's done.");
     } catch (err) {
       toast.error(`Failed to start update: ${errorMessage(err)}`);
+      logFailure("settings", "start update", err);
     }
   }
 
@@ -319,21 +318,17 @@ export function useStageSettings(pinnedViewId?: string) {
     kind: ViewKind,
     surface: "display" | "console" = "display",
   ): Promise<string | null> {
-    try {
-      const next = await ipc<StageState>("views:add", { name, kind, surface });
-      queryClient.setQueryData(["stage:getState"], next);
-      // Select the newly-created view (last in the list).
-      const created = next.views?.[next.views.length - 1];
-      if (created) setSelectedViewId(created.id);
-      return created?.id ?? null;
-    } catch (err) {
-      toast.error(`Failed to add view: ${errorMessage(err)}`);
-      return null;
-    }
+    const next = await writeTo<StageState>(QUERY_KEYS.stageState, "views:add", { name, kind, surface }, { fail: "Failed to add view" });
+    if (!next) return null;
+    // Select the newly-created view (last in the list).
+    const created = next.views?.[next.views.length - 1];
+    if (created) setSelectedViewId(created.id);
+    return created?.id ?? null;
   }
 
-  async function handleRenameView(id: string, name: string) {
-    await writeState("views:rename", { id, name }, { fail: "Failed to rename view" });
+  /** Resolves false when the rename was refused (already toasted), so the name field can put the saved name back. */
+  async function handleRenameView(id: string, name: string): Promise<boolean> {
+    return writeState("views:rename", { id, name }, { fail: "Failed to rename view" });
   }
 
   /** Resolves the copy's id, or null when it could not be made (already toasted). */
@@ -347,12 +342,13 @@ export function useStageSettings(pinnedViewId?: string) {
     try {
       // The answer is the state and the id of the copy this call made.
       const { viewId, ...next } = await ipc<StageState & { viewId?: string }>("views:duplicate", { id, ...how });
-      queryClient.setQueryData(["stage:getState"], next);
+      queryClient.setQueryData(QUERY_KEYS.stageState, next);
       if (viewId) setSelectedViewId(viewId);
       toast.success("View duplicated.");
       return viewId ?? null;
     } catch (err) {
       toast.error(`Failed to duplicate view: ${errorMessage(err)}`);
+      logFailure("settings", "duplicate view", err);
       return null;
     }
   }
@@ -364,13 +360,14 @@ export function useStageSettings(pinnedViewId?: string) {
   async function handleRemoveView(id: string, opts: { ifUnshown?: boolean } = {}): Promise<RemoveViewOutcome> {
     try {
       const next = await ipc<StageState>("views:remove", { id, ...(opts.ifUnshown ? { ifUnshown: true } : {}) });
-      queryClient.setQueryData(["stage:getState"], next);
+      queryClient.setQueryData(QUERY_KEYS.stageState, next);
       return { removed: true };
     } catch (err) {
       const e = err as ApiError;
       const screens = e.code === "view-shown" && Array.isArray(e.body?.screens) ? (e.body.screens as { id: string; name?: string }[]) : null;
       if (screens) return { removed: false, shownOn: screens.map(screenName) };
       toast.error(`Failed to remove view: ${errorMessage(err)}`);
+      logFailure("settings", "remove view", err);
       return { removed: false };
     }
   }
@@ -390,7 +387,7 @@ export function useStageSettings(pinnedViewId?: string) {
   ): Promise<{ rev: number; discarded: boolean }> {
     try {
       const next = await ipc<StageState>("views:setLayout", { id, layout, layoutRev });
-      queryClient.setQueryData(["stage:getState"], next);
+      queryClient.setQueryData(QUERY_KEYS.stageState, next);
       return { rev: revOf(next, id), discarded: false };
     } catch (err) {
       // 409: someone else saved this view since this editor opened it. Neither
@@ -408,17 +405,18 @@ export function useStageSettings(pinnedViewId?: string) {
           // No layoutRev = save unconditionally. Deliberate, and only reachable
           // from the dialog above.
           const next = await ipc<StageState>("views:setLayout", { id, layout });
-          queryClient.setQueryData(["stage:getState"], next);
+          queryClient.setQueryData(QUERY_KEYS.stageState, next);
           toast.success("Layout saved, replacing the other version.");
           return { rev: revOf(next, id), discarded: false };
         }
-        await queryClient.invalidateQueries({ queryKey: ["stage:getState"] });
+        await queryClient.invalidateQueries({ queryKey: QUERY_KEYS.stageState });
         toast.success("Loaded their version. Your changes were discarded.");
         // Not an error to the caller — a chosen outcome. `discarded` tells the
         // editor to restart on the layout it just pulled.
-        return { rev: revOf(queryClient.getQueryData<StageState>(["stage:getState"]), id), discarded: true };
+        return { rev: revOf(queryClient.getQueryData<StageState>(QUERY_KEYS.stageState), id), discarded: true };
       }
       toast.error(`Failed to save layout: ${errorMessage(err)}`);
+      logFailure("settings", "save layout", err);
       throw err;
     }
   }
@@ -469,7 +467,7 @@ export function useStageSettings(pinnedViewId?: string) {
     try {
       // The answer is the state and the id of the screen this call made.
       const { outputId, ...next } = await ipc<StageState & { outputId?: string }>("outputs:add", { ...input });
-      queryClient.setQueryData(["stage:getState"], next);
+      queryClient.setQueryData(QUERY_KEYS.stageState, next);
       return { refused: null, outputId: outputId ?? null };
     } catch (err) {
       return createRefusal(err);
@@ -490,8 +488,9 @@ export function useStageSettings(pinnedViewId?: string) {
     }
   }
 
-  async function handleRenameOutput(id: string, name: string) {
-    await writeState("outputs:rename", { id, name }, { fail: "Failed to rename display" });
+  /** Resolves false when the rename was refused (already toasted), so the name field can put the saved name back. */
+  async function handleRenameOutput(id: string, name: string): Promise<boolean> {
+    return writeState("outputs:rename", { id, name }, { fail: "Failed to rename display" });
   }
 
   /**
@@ -510,7 +509,7 @@ export function useStageSettings(pinnedViewId?: string) {
     alsoSent: Record<string, unknown> = {},
   ): Promise<unknown> {
     return optimistic<StageState>(
-      ["stage:getState"],
+      QUERY_KEYS.stageState,
       (cur) => ({ ...cur, outputs: patchOutput(cur.outputs, id, patch) }),
       () => ipc<StageState>(channel, { id, ...patch, ...alsoSent }),
       fail,
@@ -589,11 +588,12 @@ export function useStageSettings(pinnedViewId?: string) {
         surface,
         ask: confirm,
         send: async (screens) => {
-          queryClient.setQueryData(["stage:getState"], await ipc<StageState>("views:setRole", { id, surface, screens }));
+          queryClient.setQueryData(QUERY_KEYS.stageState, await ipc<StageState>("views:setRole", { id, surface, screens }));
         },
       });
     } catch (err) {
       toast.error(`Failed to change what the view is for: ${errorMessage(err)}`);
+      logFailure("settings", "change what the view is for", err);
     }
   }
 
@@ -604,7 +604,7 @@ export function useStageSettings(pinnedViewId?: string) {
 
   async function handleReorderOutputs(ids: string[]) {
     await optimistic<StageState>(
-      ["stage:getState"],
+      QUERY_KEYS.stageState,
       (cur) => ({ ...cur, outputs: reorderById(cur.outputs, ids) }),
       () => ipc<StageState>("outputs:reorder", { ids }),
       "Failed to reorder displays",
@@ -617,6 +617,7 @@ export function useStageSettings(pinnedViewId?: string) {
       toast.success(id ? "Refresh sent to display." : "Refresh sent to all displays.");
     } catch (err) {
       toast.error(`Failed to refresh display: ${errorMessage(err)}`);
+      logFailure("settings", "refresh display", err);
     }
   }
 

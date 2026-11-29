@@ -18,8 +18,6 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import type { PcoLiveDTO } from "../types/stage.js";
-
 const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-parked-split-"));
 process.env.STAGE_UTILITY_DATA = TMP;
 process.env.HOME = path.join(TMP, "home");
@@ -31,6 +29,8 @@ const { stageController } = await import("./stage-controller.js");
 const { serviceTimelineRecorder } = await import("./service-timeline-recorder.js");
 const { splRecorder } = await import("./spl-recorder.js");
 const { attendanceRecorder } = await import("./attendance-recorder.js");
+const { feedLiveTick, loadLiveConsumers, makeLive } = await import("./fixtures/live-dto.js");
+await loadLiveConsumers();
 const { captureConsole } = await import("./fixtures/capture-console.js");
 const { addBroadcastListener } = await import("./broadcaster.js");
 const { serviceTimelineStore } = await import("./service-timeline-store.js");
@@ -57,7 +57,7 @@ const T0 = Date.parse("2026-11-08T15:00:00.000Z");
 /** Planning Center out of item mode: the service is over. */
 async function tickNoItem(atMs: number, occ: string) {
   mock.timers.setTime(atMs);
-  const live: PcoLiveDTO = {
+  const live = makeLive({
     mode: "none",
     currentItemId: null,
     label: null,
@@ -70,15 +70,13 @@ async function tickNoItem(atMs: number, occ: string) {
     nextItemTitle: null,
     serviceTimeId: occ,
     serviceTimeStartsAt: null,
-  } as PcoLiveDTO;
-  await splRecorder.onLiveTick(live);
-  await attendanceRecorder.onLiveTick(live);
-  await serviceTimelineRecorder.onLiveTick(live);
+  });
+  await feedLiveTick(live);
 }
 
 async function tick(atMs: number, occ: string, itemId: string, opts: { since?: number; serviceEnded?: boolean } = {}) {
   mock.timers.setTime(atMs);
-  const live: PcoLiveDTO = {
+  const live = makeLive({
     mode: "item",
     currentItemId: itemId,
     label: itemId,
@@ -93,10 +91,8 @@ async function tick(atMs: number, occ: string, itemId: string, opts: { since?: n
     serviceTimeStartsAt: null, // no start to compare: the gap decides
     serviceEnded: opts.serviceEnded ?? false,
     beforeServiceStart: false,
-  };
-  await splRecorder.onLiveTick(live);
-  await attendanceRecorder.onLiveTick(live);
-  await serviceTimelineRecorder.onLiveTick(live);
+  });
+  await feedLiveTick(live);
 }
 
 describe("a service parked past SERVICE END, then the next one", () => {
@@ -222,8 +218,13 @@ describe("leaving the service", () => {
     await tickNoItem(T0 + 25 * MIN, "occ-a");
     await new Promise((r) => setImmediate(r)); // closeService follows writeManifest's promise
 
-    assert.deepEqual(manifests.mock.calls.map((c) => (c.arguments[0] as { serviceKey: string }).serviceKey), [keyFor("occ-a")]);
-    assert.deepEqual(released.mock.calls.map((c) => c.arguments[0]), [keyFor("occ-a")]);
+    // Only this test's service counts. An earlier test's close (its record was
+    // closed by a mode drop) chains a real manifest write before closeService,
+    // and under load that write can finish after this test has mocked both, so
+    // its key lands in these calls. Each test has its own plan id.
+    const mine = (key: string) => key.startsWith(`75953:${planId}:`);
+    assert.deepEqual(manifests.mock.calls.map((c) => (c.arguments[0] as { serviceKey: string }).serviceKey).filter(mine), [keyFor("occ-a")]);
+    assert.deepEqual(released.mock.calls.map((c) => c.arguments[0] as string).filter(mine), [keyFor("occ-a")]);
   });
 
   it("does not publish a record deleted in History while its close was saving", async (t) => {

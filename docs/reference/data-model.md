@@ -15,16 +15,16 @@ View kinds:
 | **Slots** | the mic channel grid — its own slot set per service type |
 | **Dashboard** | clock, service countdown, ProPresenter now/next |
 | **Stage** | confidence view — slide text, section, chords, thumbnail, timers |
-| **Captions** | full-screen auto-scrolling transcription |
+| **Captions** | full-screen transcription that follows the newest line; scroll up to read back, and back to the bottom to follow again |
 | **ServiceCue** | the full rundown with note columns, headers, lengths, live countdown |
 | **SPL Rundown** | a compact item-plus-level list for the live service |
 | **Calendar** | a month of [Planning Center Calendar](../integrations/planning-center.md#calendar) events, filtered by calendar and tag |
 | **Custom** | a layout you design in the visual editor |
 
 Every kind also renders inside a custom layout, through the **Embedded view**
-widget — **Calendar** among them. Dashboard, Stage and SPL Rundown are configured
-per display rather than per view, so those three are reached with **Embedded
-screen** instead.
+widget — **Calendar** among them. None needs a screen behind the tile; the SPL
+Rundown names the screen in its header only when there is no plan title and the
+tile follows a screen (**Embedded screen**).
 
 ## Surfaces: displays and consoles
 
@@ -195,7 +195,7 @@ A routed view isn't the only thing a display can render. In order of precedence:
 The strip across the top of a kiosk carries the brand, the plan context and the
 QR link back. Not every view kind draws one: a full-bleed kind gives its content
 the whole panel instead. `KIND_DRAWS_TOP_BAR` in `main/types/views.ts` is the
-single declaration of which do — today slots, custom and dashboard — and both
+single declaration of which do — today slots, custom, dashboard, stage and transcription — and both
 the kiosk and the Screens card read it, so the two cannot disagree. The
 placeholder screens (loading, unrouted, empty, not configured, view missing)
 draw a bar whatever the routing says, because there is no content yet to fill

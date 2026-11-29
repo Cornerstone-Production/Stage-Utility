@@ -10,19 +10,16 @@ import * as net from "node:net";
 
 import type { RossTalkFamily, RossTalkTarget, RossTalkTargetConfig } from "../types/rosstalk.js";
 import { broadcast } from "./broadcaster.js";
-import { ConnectionLifecycle } from "./integration-base.js";
+import { ConnectionLifecycle, OUTPUT_RECONNECT_CEILING_MS } from "./integration-base.js";
 import { ROSSTALK_COMMANDS, formatCommand, sanitiseRaw } from "./rosstalk-commands.js";
 import { rosstalkStore } from "./rosstalk-store.js";
-import { firstFreeNumbered } from "./first-free.js";
+import { newTargetName, requireTarget } from "./target-list.js";
 
 const DEFAULT_PORT = 7788;
-const RECONNECT_BASE_MS = 3000;
-const RECONNECT_MAX_MS = 30000;
 
 /** One target's socket. */
-class RossTalkConnection extends ConnectionLifecycle {
+export class RossTalkConnection extends ConnectionLifecycle {
   private socket: net.Socket | null = null;
-  private backoffAttempt = 0;
   private host: string | null = null;
   private port: number = DEFAULT_PORT;
 
@@ -57,45 +54,47 @@ class RossTalkConnection extends ConnectionLifecycle {
 
   protected async connect(): Promise<void> {
     if (!this.running || !this.host) return;
+    // Every handler below asks whether its socket's run is still current: a
+    // restart destroys this socket, and its `close` lands after start() has set
+    // `running` back to true, so a `running` check queued a reconnect that
+    // opened a second socket over the live one.
+    const run = this.run;
     const sock = net.connect({ host: this.host, port: this.port });
     sock.unref(); // an idle output socket must not hold the process open
     this.socket = sock;
     sock.on("connect", () => {
-      this.backoffAttempt = 0;
+      if (!this.current(run)) return;
+      this.resetBackoff();
       this.report("connected", `Connected to ${this.host}:${this.port}`);
     });
     // Send-only protocol: drain anything the device sends so the buffer can't grow.
     sock.on("data", () => {});
     sock.on("error", (err) => {
-      if (this.attempt === 0) console.warn(`[rosstalk] ${this.host}:${this.port} unreachable (${err.message})`);
+      if (!this.current(run)) return;
+      this.noteOutage(`${this.host}:${this.port} unreachable (${err.message})`);
       this.report("error", `Can't reach ${this.host}:${this.port} — ${err.message}`);
     });
     sock.on("close", () => {
       if (this.socket === sock) this.socket = null;
-      if (this.running) this.scheduleReconnect();
+      if (this.current(run)) this.scheduleReconnect();
     });
   }
 
   /**
-   * Keeps a fixed 30s ceiling rather than the shared window-aware cap. Nothing
+   * A fixed 30s ceiling rather than the shared window-aware cap. Nothing
    * subscribes to an output, so the shared cap reads it as dormant and stretches
    * retries toward 30 minutes — a switcher powered on mid-week would sit
    * unreachable that long. Same reasoning as tsl-service.
    */
-  protected override scheduleReconnect(): void {
-    if (!this.running) return;
-    const delay = Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * 2 ** this.backoffAttempt);
-    this.backoffAttempt++;
-    this.scheduleIn(delay);
-    // A waiting reconnect must not keep the process alive — otherwise a shutdown
-    // (or a test run) hangs until the timer fires. The socket is unref'd for the
-    // same reason in connect().
-    this.unrefPending();
+  protected override get reconnectCeilingMs(): number {
+    return OUTPUT_RECONNECT_CEILING_MS;
   }
 
-  /** Let the event loop exit even with a retry queued or a socket open. */
-  private unrefPending(): void {
-    (this as unknown as { reconnectTimer?: { unref?: () => void } }).reconnectTimer?.unref?.();
+  /** A waiting reconnect must not keep the process alive — otherwise a shutdown
+   *  (or a test run) hangs until the timer fires. The socket is unref'd for the
+   *  same reason in connect(). */
+  protected override get unrefReconnect(): boolean {
+    return true;
   }
 
   write(line: string): void {
@@ -143,7 +142,7 @@ class RossTalkManager {
   async addTarget(params: { name?: string }): Promise<RossTalkTarget[]> {
     const target: RossTalkTarget = {
       id: randomUUID(),
-      name: params.name?.trim() || firstFreeNumbered("RossTalk target", (s) => this.targets.some((t) => t.name === s), this.targets.length + 1),
+      name: newTargetName(params.name, "RossTalk target", this.targets),
       enabled: false, // never dial out until the operator says so
       connection: "disconnected",
       message: null,
@@ -159,9 +158,8 @@ class RossTalkManager {
     id: string;
     patch: Partial<Pick<RossTalkTargetConfig, "name" | "enabled" | "config">>;
   }): Promise<RossTalkTarget[]> {
-    const t = this.targets.find((x) => x.id === params.id);
-    if (!t) throw new Error(`RossTalk: unknown target ${params.id}`);
-    if (params.patch.name !== undefined) t.name = params.patch.name;
+    const t = requireTarget(this.targets, params.id, "RossTalk");
+    if (params.patch.name !== undefined) t.name = params.patch.name.trim() || t.name;
     if (params.patch.enabled !== undefined) t.enabled = params.patch.enabled;
     if (params.patch.config) t.config = { ...t.config, ...params.patch.config };
     await this.persist();
@@ -170,6 +168,7 @@ class RossTalkManager {
   }
 
   async removeTarget(params: { id: string }): Promise<RossTalkTarget[]> {
+    requireTarget(this.targets, params.id, "RossTalk");
     this.conns.get(params.id)?.stop();
     this.conns.delete(params.id);
     this.targets = this.targets.filter((t) => t.id !== params.id);
@@ -179,8 +178,7 @@ class RossTalkManager {
 
   /** Connect only. A probe packet would be a real command, so nothing is sent. */
   async testTarget(params: { id: string }): Promise<{ ok: boolean; message?: string }> {
-    const t = this.targets.find((x) => x.id === params.id);
-    if (!t) throw new Error(`RossTalk: unknown target ${params.id}`);
+    const t = requireTarget(this.targets, params.id, "RossTalk");
     const host = t.config.host?.trim();
     const port = Number(t.config.port) || DEFAULT_PORT;
     if (!host) return { ok: false, message: "No host set" };
@@ -205,8 +203,7 @@ class RossTalkManager {
     targetId: string,
     req: { commandId?: string; params?: Record<string, string | number>; raw?: string },
   ): Promise<{ ok: true; line: string; simulated: boolean }> {
-    const t = this.targets.find((x) => x.id === targetId);
-    if (!t) throw new Error(`RossTalk: unknown target ${targetId}`);
+    const t = requireTarget(this.targets, targetId, "RossTalk");
 
     let line: string;
     if (req.raw !== undefined) {

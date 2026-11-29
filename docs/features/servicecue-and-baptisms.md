@@ -104,6 +104,14 @@ shut once one is; a notice when some category is in no role (see
 link to where it is set up. `/servicecue/presets#landing` opens the Landing page row,
 and keeps opening it on reload.
 
+A saved layout or role reaches every open ServiceCue screen and rundown page at once,
+without a reload: the server announces the save on the shared event stream
+(`servicecue:lists`, no contents on it) and each page reads both lists again. A read that
+failed is retried every minute until it succeeds (in the building; the public page reads when
+the Worker says a document changed), and a failure is a line on
+[the log](../ops/updates-and-logs.md) tagged `[servicecue]`; the screen says so on itself
+while it has no list to fall back on. The rundown itself is read every minute.
+
 **Landing page** opens to a tick box per service type (without Planning Center it says only
 to connect it, with a link to Integrations). Only the ticked types appear on
 the landing page, each with the layouts in the page's order, then All columns; the first
@@ -131,8 +139,10 @@ column there, and a line under the preview says which.
 The card ends in its **Address**, `/servicecue/<service type>/<layout>`, with a **Copy**
 button, and **Used by:** the ServiceCue views set to it, in the order Screens lists them
 (the Delete confirm names the same ones), or "no views yet". The address uses the
-service type in **Preview with**, and **Copy** puts this app's full address on the
-clipboard, falling back to a hidden text field on plain HTTP. Without Planning Center
+service type in **Preview with**, and **Copy** puts the full address on the clipboard,
+falling back to a hidden text field on plain HTTP. Like every screen link, it starts
+with the Public address when one is set, and otherwise with the address this browser
+is using. Without Planning Center
 the address shows `<service type>` and **Copy** is off.
 
 Clock, Time, Max SPL and Item keep their places; only roles move. Role columns move by
