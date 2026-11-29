@@ -1003,9 +1003,10 @@ export abstract class ItemRecorder<T extends ServiceRecord & { items: SequencedI
    *   - anything else: the tick's own
    *
    * Agreeing with the recorder includes its limits: an item that goes live early
-   * for the next service, more than SERVICE_GAP_MS before its start and after
-   * the previous record closed, reopens that record (see placeTick's hold), and
-   * this answers that record's occurrence too. docs/automation.md says so.
+   * for the next service, more than SERVICE_GAP_MS before its start, within
+   * SERVICE_GAP_MS of the previous service stopping (or the airing it stopped on
+   * coming back), reopens that record (see shouldHoldThroughServiceTimeChange),
+   * and this answers that record's occurrence too. docs/automation.md says so.
    */
   occurrenceFor(live: PcoLiveDTO): string {
     const current = this.current;

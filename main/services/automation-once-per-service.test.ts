@@ -37,6 +37,7 @@ type Held = {
   current: unknown;
   currentKey: string | null;
   lastLiveAt: number;
+  lastStoppedAt: number;
   lastItemId: string | null;
   forget(key: string): boolean;
 };
@@ -112,6 +113,7 @@ describe("oncePerService keys on the occurrence the recorders use", () => {
     held.current = null;
     held.currentKey = null;
     held.lastLiveAt = 0;
+    held.lastStoppedAt = 0;
     held.lastItemId = null;
     await automationEngine.init();
     await automationEngine.setSettings({ simulate: true, disarmed: false });
@@ -198,6 +200,26 @@ describe("oncePerService keys on the occurrence the recorders use", () => {
 
     assert.deepEqual(suppressed(), []);
     assert.equal(fires(), 2, "and so does the 11am's");
+  });
+
+  it("an item put live long after the 9am ended is the 11am's, though the 11am is still far off", async () => {
+    // Once the 9am has stopped and nothing has run for ten minutes, an item put
+    // on air is the next service's however far away it starts: the recorder
+    // opens the 11am's record for it, so the engine answers the 11am too. The
+    // 9am opened with Welcome, so this is not the opening-item rule.
+    await onceRule({ id: "pco.item-reached", params: { title: "Countdown" } });
+
+    await poll("2026-08-23T13:45:00.000Z", NINE, null);
+    await poll("2026-08-23T13:50:00.000Z", NINE, { id: "welcome", title: "Welcome" });
+    await poll("2026-08-23T13:55:00.000Z", NINE, { id: "countdown", title: "Countdown" });
+    assert.equal(fires(), 1, "the 9am's countdown runs the cue");
+    await poll("2026-08-23T15:00:00.000Z", NINE, { id: "sermon", title: "Sermon" });
+    await poll("2026-08-23T15:10:00.000Z", ELEVEN, null); // the 9am ends
+    // 10:20, forty minutes before the 11am: the countdown goes up early.
+    await poll("2026-08-23T15:20:00.000Z", ELEVEN, { id: "countdown", title: "Countdown" });
+
+    assert.deepEqual(suppressed(), [], "the 11am never ran it, so nothing is suppressed");
+    assert.equal(fires(), 2, "the early countdown is the 11am's, and runs the cue");
   });
 
   it("a plan with no service time is not taken for the last one that had one", async () => {
