@@ -410,6 +410,28 @@ describe("Publishing", () => {
     await eventually(() => assert.ok(text().includes("Last sent 9 s ago"), text()), 4000);
   });
 
+  test("a copy that did not land says so on /log, and does not read as copied", async () => {
+    // Plain HTTP with no copy command: copyText answers false, as it does in a browser that refuses.
+    const nav = globalThis.navigator as unknown as { clipboard?: unknown };
+    const hadClipboard = Object.getOwnPropertyDescriptor(nav, "clipboard");
+    delete nav.clipboard;
+    const doc = globalThis.document as unknown as { execCommand?: unknown };
+    const hadExec = Object.getOwnPropertyDescriptor(doc, "execCommand");
+    Object.defineProperty(doc, "execCommand", { configurable: true, value: () => false });
+    try {
+      await mount();
+      await act(async () => {
+        await fire.click(screen.getByRole("button", { name: "Copy" }));
+      });
+      await eventually(() => assert.deepEqual(logs, [{ tag: "servicecue", message: "could not copy to the clipboard" }]));
+      assert.equal(screen.queryByRole("button", { name: "Copied" }), null, "a failed copy read as copied");
+    } finally {
+      if (hadClipboard) Object.defineProperty(nav, "clipboard", hadClipboard);
+      if (hadExec) Object.defineProperty(doc, "execCommand", hadExec);
+      else delete doc.execCommand;
+    }
+  });
+
   test("copies the link, and says so", async () => {
     const copied: string[] = [];
     const nav = globalThis.navigator as unknown as { clipboard?: unknown };
