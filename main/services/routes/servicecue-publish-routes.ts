@@ -156,11 +156,6 @@ export async function serviceCuePublishRoutes(c: RouteCtx): Promise<void> {
       return;
     }
     const typed = typeof body.token === "string" && hasSecretValue(body.token) && !isMask(body.token) ? body.token.trim() : null;
-    const why = typed === null ? null : checkPublishToken(typed);
-    if (why) {
-      json(res, { ok: false, kind: "config", message: why } satisfies PublishTestResult);
-      return;
-    }
     // Never a typed address with the saved token: the saved one is read back only for the address it was saved for.
     const token = typed ?? (await readPublishToken(parsed.origin)).trim();
     if (!token) {
@@ -170,6 +165,12 @@ export async function serviceCuePublishRoutes(c: RouteCtx): Promise<void> {
           ? "Enter the publishing token to test a different address."
           : "Enter the publishing token.";
       json(res, { ok: false, kind: "config", message } satisfies PublishTestResult);
+      return;
+    }
+    // A saved token too, as the publisher holds it (publish-target.ts): one saved before the rules, or by hand, is not sent.
+    const why = checkPublishToken(token);
+    if (why) {
+      json(res, { ok: false, kind: "config", message: why } satisfies PublishTestResult);
       return;
     }
     json(res, await testPage(parsed.origin, token));
