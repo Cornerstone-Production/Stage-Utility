@@ -11,6 +11,8 @@ import { useCallback, useLayoutEffect, useState, type SyntheticEvent } from "rea
 
 import { photoSizeFor } from "@main/services/avatar-geometry";
 
+import { FRAME_SCALE_EVENT, useVisualScale } from "./visual-scale";
+
 /** Frames above this document that a real page can nest a preview in, at most. */
 const MAX_FRAME_DEPTH = 8;
 
@@ -90,6 +92,9 @@ export function usePhotoSize(active: boolean): {
   const [box, setBox] = useState<HTMLElement | null>(null);
   // Longest side, in device pixels, the photo has needed so far. 0 = unmeasured.
   const [needed, setNeeded] = useState(0);
+  // The scale() the slot is drawn at, which no ResizeObserver reports. Read in the
+  // effect below, which runs after the commit that applied the new transform.
+  const visualScale = useVisualScale();
   const grow = useCallback((px: number) => {
     if (px > 0) setNeeded((prev) => Math.max(prev, px));
   }, []);
@@ -106,8 +111,15 @@ export function usePhotoSize(active: boolean): {
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(box);
-    return () => ro.disconnect();
-  }, [box, active, grow]);
+    // An iframe scaled by its owner cannot see that owner's transform change; the
+    // owner tells it (see FRAME_SCALE_EVENT).
+    const win = box.ownerDocument.defaultView;
+    win?.addEventListener(FRAME_SCALE_EVENT, measure);
+    return () => {
+      ro.disconnect();
+      win?.removeEventListener(FRAME_SCALE_EVENT, measure);
+    };
+  }, [box, active, grow, visualScale]);
 
   const onLoad = useCallback(
     (e: SyntheticEvent<HTMLImageElement>) => {
