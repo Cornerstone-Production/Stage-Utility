@@ -6,7 +6,7 @@
 import * as net from "net";
 import type { DeviceChannel, DeviceProvider } from "../../types/devices.js";
 import { DeviceProviderBase, blankChannel, type ChannelState } from "./device-provider-base.js";
-import { scrub } from "../../services/scrub.js";
+import { scrub, scrubError } from "../../services/scrub.js";
 
 // Per-channel mutable runtime state.
 export interface ShureConfig {
@@ -271,7 +271,7 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
     try {
       this.socket.write(raw);
     } catch (err) {
-      console.error(`[shure:${this.id}] send error:`, err);
+      console.error(`[shure:${this.id}] send error:`, scrubError(err));
     }
   }
 

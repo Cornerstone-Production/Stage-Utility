@@ -369,7 +369,7 @@ class PvpService extends StatusIntegration<PvpStatusDTO> {
         // Not `report`: the transport-state poll is working, so the integration
         // is not in error. What the operator sees is the "next cue" line absent,
         // which is what this line explains if they come looking.
-        console.warn(`[pvp] playlist tree unavailable (${got.error}) — the next-cue line will stay blank`);
+        console.warn(`[pvp] playlist tree unavailable (${scrub(got.error)}) — the next-cue line will stay blank`);
       }
       return;
     }
@@ -486,7 +486,7 @@ class PvpService extends StatusIntegration<PvpStatusDTO> {
       // refreshSuccessors does not reject today; this is what keeps that from
       // becoming an unhandled rejection if it ever does.
       void this.refreshSuccessors(t, layers).catch((err: unknown) => {
-        console.warn(`[pvp] playlist refresh failed (${errorMessage(err)}) — the next-cue line may be stale`);
+        console.warn(`[pvp] playlist refresh failed (${scrub(errorMessage(err))}) — the next-cue line may be stale`);
       });
     } catch (err) {
       const msg = errorMessage(err);

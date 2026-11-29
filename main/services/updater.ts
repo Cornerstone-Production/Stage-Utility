@@ -45,6 +45,7 @@ import { broadcast } from "./broadcaster.js";
 import { plural } from "./plural.js";
 import { latestOnTrack, newerThan, unpublishedTags } from "./release-tags.js";
 import { appendUpdateLog, updateLogPath } from "./update-log.js";
+import { scrub, scrubError } from "./scrub.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -492,7 +493,7 @@ export class Updater {
         } catch (err) {
           console.warn(
             "[updater] could not read release notes; the update dialog falls back to commit subjects:",
-            errorMessage(err),
+            scrub(errorMessage(err)),
           );
         }
       }
@@ -659,7 +660,7 @@ export class Updater {
         },
       }));
     } catch (err) {
-      console.warn("[updater] could not record the update notice:", err);
+      console.warn("[updater] could not record the update notice:", scrubError(err));
     }
   }
 

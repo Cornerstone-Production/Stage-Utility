@@ -115,7 +115,7 @@ console.log(`[server] data directory: ${scrub(DATA_DIR)}`);
   const systemDir = SYSTEM_DATA_DIRS[process.platform];
   const systemDirHasSettings = !!systemDir && existsSync(path.join(systemDir, "settings.json"));
   const warning = wrongDataDirWarning(DATA_DIR, process.env, process.platform, systemDirHasSettings);
-  if (warning) console.warn(scrub(warning));
+  if (warning) console.warn(scrub(warning, 1000));
 }
 
 // ── Init services ─────────────────────────────────────────────────────────────

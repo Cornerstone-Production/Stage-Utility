@@ -9,6 +9,7 @@ import { adoptLegacyStoreFile } from "./store-file-adoption.js";
 import type { RestoreCheck } from "./restore-check.js";
 import { registerStore, type RenamedFrom, type StoreClass } from "./store-registry.js";
 import { WriteQueue, atomicWrite } from "./write-queue.js";
+import { scrub, scrubError } from "./scrub.js";
 
 /**
  * A store file that is there but could not be read: EACCES, EIO, EMFILE, a
@@ -168,7 +169,7 @@ export class DataStore<T> {
       try {
         listener(previous, data);
       } catch (err) {
-        console.error("[data-store] a listener to a store's saves threw; the save itself landed:", this.filename, errorMessage(err));
+        console.error("[data-store] a listener to a store's saves threw; the save itself landed:", this.filename, scrub(errorMessage(err), 1000));
       }
     }
   }
@@ -244,7 +245,7 @@ export class DataStore<T> {
         movedAside
           ? `[data-store] ${this.filename} could not be parsed (corrupt). Backed up to ${this.filename}.corrupt-* and starting fresh — recover history from that copy.`
           : `[data-store] ${this.filename} could not be parsed (corrupt) and could not be moved aside; starting fresh — copy ${this.filename} somewhere safe before the next save replaces it.`,
-        err,
+        scrubError(err),
       );
       // A save's whole write-plus-rename can complete between the defaults being
       // installed above and the quarantine rename actually running: it is the
@@ -262,7 +263,7 @@ export class DataStore<T> {
           console.error(
             "[data-store] could not rewrite the save that landed during the corrupt-file quarantine; it is still correct in memory but missing on disk until the next save:",
             this.filename,
-            rescueErr,
+            scrubError(rescueErr),
           );
         });
       }
@@ -282,7 +283,7 @@ export class DataStore<T> {
     const failure = new StoreReadError(this.filename, err);
     if (!this.readFailure) {
       console.error(
-        `[data-store] ${failure.message}: ${errorMessage(err)}. ` +
+        `[data-store] ${scrub(failure.message, 1000)}: ${scrub(errorMessage(err), 1000)}. ` +
           "Running on its defaults without saving them, and refusing saves to it until the server restarts. Fix the permissions or the disk, then restart.",
       );
     }

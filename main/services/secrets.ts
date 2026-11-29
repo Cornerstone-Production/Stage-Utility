@@ -10,6 +10,7 @@ import { getUserDataPath } from "./app-paths.js";
 import { externKeyed } from "../types/extern-keyed.js";
 import { errorMessage, isNotFound } from "./errors.js";
 import { WriteQueue, atomicWrite } from "./write-queue.js";
+import { scrub, scrubError } from "./scrub.js";
 
 type SecretsBlob = Record<string, Record<string, string>>;
 
@@ -86,7 +87,7 @@ class SecretsStore {
         `[secrets] secrets.bin could not be read (${(err as NodeJS.ErrnoException)?.code ?? "error"}). ` +
           "Starting with no secrets; the file has been left untouched. Fix the " +
           "permissions or the mount and restart to recover in place.",
-        err,
+        scrubError(err),
       );
       this.cache = emptyBlob();
       return this.cache;
@@ -123,7 +124,7 @@ class SecretsStore {
           "encryption key, or damaged ciphertext. Starting with no secrets; the file " +
           "has been left untouched. Restore the original key and restart to recover " +
           "in place. Re-entering credentials will set it aside as secrets.bin.unreadable-*.",
-        err,
+        scrubError(err),
       );
       this.cache = emptyBlob();
       return this.cache;
@@ -158,7 +159,7 @@ class SecretsStore {
         // flag stays set so the next save tries again.
         console.error(
           `[secrets] could not set the unreadable secrets.bin aside as ${kept}: ` +
-            `${errorMessage(err)}. Writing the new file over it.`,
+            `${scrub(errorMessage(err), 1000)}. Writing the new file over it.`,
         );
       }
     }
@@ -216,7 +217,7 @@ class SecretsStore {
         await this.writeBlob(next);
       } catch (err) {
         console.error(
-          `[secrets] save FAILED (${errorMessage(err)}). Nothing was changed in memory ` +
+          `[secrets] save FAILED (${scrub(errorMessage(err), 1000)}). Nothing was changed in memory ` +
             "either, so the value being read now is the one the file still holds. Fix " +
             "the permissions or the mount and save again.",
         );

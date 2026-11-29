@@ -25,7 +25,7 @@ import { baptismStore } from "./baptism-store.js";
 import { stageController } from "./stage-controller.js";
 import { serviceTimelineRecorder } from "./service-timeline-recorder.js";
 import { sampleArchive } from "./archive/sample-archive.js";
-import { scrub } from "./scrub.js";
+import { scrub, scrubError } from "./scrub.js";
 
 function idleState(mode: BaptismMode): BaptismState {
   return {
@@ -300,7 +300,7 @@ class BaptismTimerService {
         this.persistTimer = null;
         void baptismStore
           .saveCurrent(this.state)
-          .catch((err) => console.error("[baptism-timer] persist failed:", err));
+          .catch((err) => console.error("[baptism-timer] persist failed:", scrubError(err)));
       }, 800);
     }
     return this.state;
@@ -356,7 +356,7 @@ class BaptismTimerService {
         at,
       );
     } catch (err) {
-      console.error("[baptism] raw: emit failed:", event, err);
+      console.error("[baptism] raw: emit failed:", event, scrubError(err));
     }
   }
 
@@ -690,7 +690,7 @@ class BaptismTimerService {
             // operator as a clean finish. The log line stays for /log; the state
             // carries the failure to the screen. It settles after Finish has
             // already returned and pushed, so it needs a commit of its own.
-            console.error("[baptism-timer] session save failed:", err);
+            console.error("[baptism-timer] session save failed:", scrubError(err));
             this.state = {
               ...this.state,
               saveErrors: upsertSaveError(this.state.saveErrors ?? [], {

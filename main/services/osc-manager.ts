@@ -21,6 +21,7 @@ import { oscStore } from "./osc-store.js";
 import { trailing } from "./timers.js";
 import { settingsStore } from "./settings-store.js";
 import { newTargetName, requireTarget, requireTargetIndex } from "./target-list.js";
+import { scrub, scrubError } from "./scrub.js";
 
 const FEEDBACK_THROTTLE_MS = 200;
 
@@ -293,7 +294,7 @@ class OscManager {
   private ensureSendSocket(): void {
     if (this.sendSocket) return;
     const s = dgram.createSocket("udp4");
-    s.on("error", (e) => console.error("[osc] send socket error:", e));
+    s.on("error", (e) => console.error("[osc] send socket error:", scrubError(e)));
     s.bind(); // ephemeral local port
     this.sendSocket = s;
   }
@@ -355,7 +356,7 @@ class OscManager {
     try {
       await this.reportResolve();
     } catch (err) {
-      console.error(`[osc] the hostname resolve pass failed outright: ${errorMessage(err)}`);
+      console.error(`[osc] the hostname resolve pass failed outright: ${scrub(errorMessage(err))}`);
     }
   }
 
@@ -485,7 +486,7 @@ class OscManager {
     // enabled target's card reporting "connected" with feedback silently gone
     // for good.
     s.on("error", (e) => {
-      console.error(`[osc] feedback socket error (port ${this.feedbackPort}):`, e);
+      console.error(`[osc] feedback socket error (port ${this.feedbackPort}):`, scrubError(e));
       this.reportFeedbackBind(errorMessage(e));
       settle();
     });
@@ -499,7 +500,7 @@ class OscManager {
       });
       this.recvSocket = s;
     } catch (err) {
-      console.error("[osc] could not bind feedback port:", err);
+      console.error("[osc] could not bind feedback port:", scrubError(err));
       this.reportFeedbackBind(errorMessage(err));
       settle();
     }

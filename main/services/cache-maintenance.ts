@@ -10,6 +10,7 @@ import { pruneOutputHelperCache } from "./output-helper-download.js";
 import { pkgVersion } from "./updater.js";
 import { tidyStagePlotFiles } from "./stageplots-files.js";
 import { stageplotsStore } from "./stageplots-store.js";
+import { scrubError } from "./scrub.js";
 
 const INITIAL_DELAY_MS = 30_000; // let startup settle first
 const INTERVAL_MS = 24 * 60 * 60 * 1000; // daily
@@ -47,7 +48,7 @@ class CacheMaintenance {
       // keep them for good.
       await pruneOutputHelperCache(getUserDataPath(), pkgVersion());
     } catch (err) {
-      console.error("[cache-maintenance] prune failed:", err);
+      console.error("[cache-maintenance] prune failed:", scrubError(err));
     }
   }
 }

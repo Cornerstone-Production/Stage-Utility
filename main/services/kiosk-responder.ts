@@ -20,7 +20,7 @@ import { heardDuplicate, recheckFromScratch, startDuplicateCheck, stopDuplicateC
 import { recordSeen, scanning, forgetSeen, noteReleased } from "./kiosk-presence.js";
 import { bindingWritesHeld, kioskDevicesStore, findById, touch, updateDevices } from "./kiosk-devices-store.js";
 import { errorMessage } from "./errors.js";
-import { scrub } from "./scrub.js";
+import { scrub, scrubError } from "./scrub.js";
 import { DEFAULT_DISCOVERY_PORT, type DuplicateCheck } from "../types/kiosk.js";
 
 export interface ResponderOptions {
@@ -207,7 +207,7 @@ export function startKioskResponder(opts: ResponderOptions): void {
           // Reported, not swallowed, and not fatal: the probe is still answered
           // below and the next one tries again. Losing a hostname is not worth
           // failing enrolment over.
-          console.warn("[kiosk-responder] could not record device details:", err);
+          console.warn("[kiosk-responder] could not record device details:", scrubError(err));
         }
       }
       // A device that is bound is no longer a candidate to claim.

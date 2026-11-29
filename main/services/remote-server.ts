@@ -6,7 +6,7 @@
 
 import { errorMessage } from "./errors.js";
 import * as fs from "fs/promises";
-import { scrub } from "./scrub.js";
+import { scrub, scrubError } from "./scrub.js";
 import * as http from "http";
 import * as net from "net";
 import * as path from "path";
@@ -319,7 +319,7 @@ export function handlePresenceHeartbeat(
   // display that could not record its size is still a display showing the
   // right thing. Nothing reads the size to decide anything.
   void deps.recordScreen(outputId, body.deviceId, body.screen).then((failed) => {
-    if (failed) console.warn("[displays] could not record screen size:", failed);
+    if (failed) console.warn("[displays] could not record screen size:", scrubError(failed));
   });
   const reports = parseVideoReports(body.video);
   if (reports && reports.length > 0) deps.recordVideo(outputId, reports);
@@ -808,7 +808,7 @@ export class RemoteServer {
     } catch (err) {
       // Reported, never fatal: a server that cannot answer discovery still runs
       // every display already bound to it.
-      console.warn("[remote-server] kiosk discovery did not start:", err);
+      console.warn("[remote-server] kiosk discovery did not start:", scrubError(err));
     }
   }
 
@@ -959,7 +959,7 @@ export class RemoteServer {
           : err.code === "EADDRINUSE"
             ? `port ${FRIENDLY_PORT} still in use (likely a restart releasing it)`
             : err.message;
-        console.warn(`[remote-server] port ${FRIENDLY_PORT} not bound yet — ${why}. Serving :${PORT} and retrying in the background.`);
+        console.warn(`[remote-server] port ${FRIENDLY_PORT} not bound yet — ${scrub(why)}. Serving :${PORT} and retrying in the background.`);
       }
       // Fast retries first (covers the restart-release race), then back off — but
       // never give up, so 80 is reclaimed the moment it frees up.
