@@ -10,20 +10,22 @@
 // stubbed, since checking for an update is the network.
 
 import assert from "node:assert/strict";
-import { afterEach, describe, it, mock } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-update-checks-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-update-checks-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
 const { updater } = await import("./updater.js");
 
 const ctl = stageController as unknown as { startUpdateChecks: () => void };
 
+/** Calls to the stubbed update check, with the clock under the test's hand. */
+let checks: { mock: { callCount: () => number } };
+beforeEach(() => {
+  mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  checks = mock.method(updater, "checkForUpdate", async () => ({ behind: 0 }));
+});
 afterEach(() => {
   stageController.stopUpdateChecks();
   mock.timers.reset();
@@ -32,16 +34,12 @@ afterEach(() => {
 
 describe("the update check's timers", () => {
   it("runs the first check three seconds after start, while nothing has stopped it", () => {
-    mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
-    const checks = mock.method(updater, "checkForUpdate", async () => ({ behind: 0 }));
     ctl.startUpdateChecks();
     mock.timers.tick(3_000);
     assert.equal(checks.mock.callCount(), 1, "the boot check did not run, so the test below proves nothing");
   });
 
   it("runs no boot check once background work is paused", () => {
-    mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
-    const checks = mock.method(updater, "checkForUpdate", async () => ({ behind: 0 }));
     ctl.startUpdateChecks();
     stageController.pauseBackgroundWork();
     mock.timers.tick(3_000);
@@ -54,8 +52,6 @@ describe("the update check's timers", () => {
   });
 
   it("starting again replaces the boot check rather than adding a second", () => {
-    mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
-    const checks = mock.method(updater, "checkForUpdate", async () => ({ behind: 0 }));
     ctl.startUpdateChecks();
     ctl.startUpdateChecks();
     mock.timers.tick(3_000);

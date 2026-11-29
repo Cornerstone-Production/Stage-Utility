@@ -10,13 +10,9 @@
 
 import assert from "node:assert/strict";
 import { after, beforeEach, describe, it } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-plan-select-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-plan-select-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
 const { pcoService } = await import("./pco-service.js");
@@ -65,11 +61,23 @@ beforeEach(async () => {
   ctl.currentPlanSortDate = HELD.sortDate;
   await settingsStore.patch(plan);
 });
-after(async () => {
+after(() => {
   Object.assign(pco, real);
   ctl.broadcast = realBroadcast;
   ctl.loadAllViewRawSlots = realLoadSlots;
-  await fs.rm(TMP, { recursive: true, force: true });
+});
+
+describe("Planning Center answering with no plan", () => {
+  it("clears every field of the plan, in memory and in settings.json", async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    pco.listUpcomingPlans = async () => [];
+    await stageController.selectNextPlan();
+    const s = ctl.state;
+    assert.deepEqual([s.planId, s.planTitle, s.planSeriesTitle, s.planDates], [null, null, null, null], "a field of the old plan was left beside no plan");
+    const saved = await settingsStore.load();
+    assert.deepEqual([saved.planId, saved.planTitle, saved.planSeriesTitle, saved.planDates], [null, null, null, null]);
+    assert.equal(ctl.currentPlanSortDate, null);
+  });
 });
 
 describe("switching the service type", () => {

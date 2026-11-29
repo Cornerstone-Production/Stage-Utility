@@ -102,16 +102,18 @@ describe("what the operator set is still there after a restart", () => {
       "taperWindow",
       "timezone",
     ]);
-    // The branding-image migration and setBranding pass a computed object;
+    // The calls taking a computed object rather than a literal, by the method
+    // they are in, sorted, one per line: a new one is a set of keys this scan
+    // cannot see. init and setBranding pass stored branding images;
     // commitSetting passes on the literal its callers gave it (read above, at
     // those calls); clearPlan passes NO_PLAN, whose four keys applyPlan writes
     // literally too.
-    assert.equal(
-      dynamic,
-      4,
-      `expected 4 settingsStore.patch() calls taking a computed object rather than a literal, ` +
-        `found ${dynamic} — a new one is a set of keys this scan cannot see`,
-    );
+    assert.deepEqual(dynamic, [
+      "clearPlan",
+      "commitSetting",
+      "init",
+      "setBranding",
+    ], "a settings write this scan cannot read the keys of");
   });
 });
 
@@ -137,16 +139,16 @@ const MARKS = ["settingsStore.patch(", "this.commitSetting("];
  * are not in the source to find. The count is asserted, so a new one has to be
  * looked at rather than silently widening the blind spot.
  */
-function patchSpans(src: string): { spans: [number, number][]; dynamic: number } {
+function patchSpans(src: string): { spans: [number, number][]; dynamic: string[] } {
   const spans: [number, number][] = [];
-  let dynamic = 0;
+  const dynamic: string[] = [];
   for (const MARK of MARKS) {
     let i = 0;
     while ((i = src.indexOf(MARK, i)) !== -1) {
       let j = i + MARK.length;
       while (/\s/.test(src[j])) j++;
       if (src[j] !== "{") {
-        dynamic++;
+        dynamic.push(enclosingMethod(src, i));
         i = j;
         continue;
       }
@@ -168,7 +170,18 @@ function patchSpans(src: string): { spans: [number, number][]; dynamic: number }
       i = k + 1;
     }
   }
-  return { spans, dynamic };
+  return { spans, dynamic: dynamic.sort() };
+}
+
+/** The class method a position in the source is inside: the nearest method
+ *  signature above it, indented as a member of the class. */
+function enclosingMethod(src: string, at: number): string {
+  const above = src.slice(0, at).split("\n").reverse();
+  for (const line of above) {
+    const m = /^ {2}(?:(?:private|public|protected|static|async|readonly)\s+)*([A-Za-z_]\w*)\s*[<(]/.exec(line);
+    if (m && !["if", "for", "while", "switch", "return"].includes(m[1]!)) return m[1]!;
+  }
+  return "(top level)";
 }
 
 /** The TOP-LEVEL keys of one object literal — not the ones inside a nested
@@ -203,7 +216,7 @@ function topLevelKeys(objText: string): string[] {
 
 /** Every settings key the controller writes, and how many patch calls this scan
  *  structurally cannot read. */
-function writtenKeys(): { keys: string[]; dynamic: number } {
+function writtenKeys(): { keys: string[]; dynamic: string[] } {
   const src = withoutComments(SRC);
   const { spans, dynamic } = patchSpans(src);
   const keys = new Set(spans.flatMap(([a, b]) => topLevelKeys(src.slice(a, b))));
