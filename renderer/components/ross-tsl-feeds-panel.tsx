@@ -1,6 +1,5 @@
-import { invoke } from "../lib/api";
 import { usePeopleCountState } from "../main/use-people-count-state";
-import { useState, type ChangeEvent } from "react";
+import { type ChangeEvent } from "react";
 import {
   Button,
   Input,
@@ -11,13 +10,10 @@ import {
   SelectValue,
   NumberInput,
   InfoHint,
-  toast,
 } from "./ui";
 import { PlusIcon, TrashIcon, Loader2Icon } from "lucide-react";
-import { feedId, sameRows, withDefaults } from "./integration-panel-helpers";
-import { useReportUnsavedWork } from "./unsaved-work";
+import { feedId, useRepeaterRows } from "./integration-panel-helpers";
 import { WIDE_PANEL_ATTR } from "./integration-dialog-size";
-import { reportFailure } from "../lib/report-failure";
 
 // ---- Ross TSL feeds editor --------------------------------------------------
 
@@ -41,53 +37,23 @@ export function RossTslFeedsPanel({
 }) {
   const people = usePeopleCountState();
   const zones = people?.zones ?? [];
-  // Defaulted on the way in, the same as the ProPresenter instances: prefix and
-  // suffix are optional in storage and always shown as "", so typing into one
-  // and clearing it again wrote a key a feed saved by an older build never had
-  // — and the dialog would then claim unsaved work over an unchanged feed.
-  const initial = withDefaults(
-    Array.isArray(state.config.feeds) ? (state.config.feeds as TslFeed[]) : [],
-    { prefix: "", suffix: "" },
-  );
-  const [feeds, setFeeds] = useState<TslFeed[]>(initial);
-  const [saving, setSaving] = useState(false);
-
-  function update(idx: number, patch: Partial<TslFeed>) {
-    setFeeds((prev) => prev.map((f, i) => (i === idx ? { ...f, ...patch } : f)));
-  }
-  function remove(idx: number) {
-    setFeeds((prev) => prev.filter((_, i) => i !== idx));
-  }
-  function add() {
-    setFeeds((prev) => [
-      ...prev,
-      { id: feedId(), metric: "attendance", zoneId: null, displayIndex: prev.length, prefix: "", suffix: "" },
-    ]);
-  }
-
-  /** Save, and say whether it landed. A false must not be followed by a close. */
-  async function save(): Promise<boolean> {
-    setSaving(true);
-    try {
-      const next = await invoke<IntegrationState>("integrations:setConfig", {
-        id: "ross-tsl",
-        config: { feeds },
-      });
-      onStateChange(next);
-      toast.success("TSL feeds saved.");
-      return true;
-    } catch (err) {
-      reportFailure("tsl", "save feeds", err);
-      return false;
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  // These feeds live here, not in the dialog's form, and `feeds` is not in the
-  // descriptor's configSchema (host + port only) — so the dialog cannot see them
-  // and Escape used to throw a half-built feed away without asking. Report up.
-  useReportUnsavedWork("ross-tsl-feeds", !sameRows(feeds, initial), save);
+  const { rows: feeds, update, remove, add, save, saving } = useRepeaterRows<TslFeed>({
+    integrationId: "ross-tsl",
+    configKey: "feeds",
+    state,
+    onStateChange,
+    // Defaulted on the way in, the same as the ProPresenter instances: prefix and
+    // suffix are optional in storage and always shown as "", so typing into one
+    // and clearing it again wrote a key a feed saved by an older build never had
+    // — and the dialog would then claim unsaved work over an unchanged feed.
+    defaults: { prefix: "", suffix: "" },
+    unsavedId: "ross-tsl-feeds",
+    savedToast: "TSL feeds saved.",
+    logTag: "tsl",
+    failedWhat: "save feeds",
+  });
+  const addFeed = () =>
+    add((prev) => ({ id: feedId(), metric: "attendance", zoneId: null, displayIndex: prev.length, prefix: "", suffix: "" }));
 
   return (
     // Metric + zone + TSL # + prefix + suffix is ~620px of row and the widest
@@ -136,7 +102,7 @@ export function RossTslFeedsPanel({
         </div>
       ))}
       <div className="flex items-center gap-2">
-        <Button variant="transparent" size="small" onClick={add}>
+        <Button variant="transparent" size="small" onClick={addFeed}>
           <PlusIcon className="size-3.5" /> Add feed
         </Button>
         <Button variant="filled" size="small" onClick={save} disabled={saving}>
