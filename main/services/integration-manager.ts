@@ -2687,7 +2687,7 @@ class IntegrationManager {
     } catch (err) {
       answer = { ok: false, message: errorMessage(err) };
     }
-    return this.onPcoQueue(async (on) => {
+    const landed = this.onPcoQueue(async (on) => {
       if (!on) {
         console.log("[integration-manager] Planning Center's credential check answered after it was switched off; ignored");
         return false;
@@ -2720,6 +2720,17 @@ class IntegrationManager {
       }
       return true;
     });
+    try {
+      return await landed;
+    } catch (err) {
+      // The queue could not run it (the saved switch would not load), and both callers `void` this:
+      // the tile says so instead of staying at "connecting", and nothing is left unhandled.
+      const message = errorMessage(err);
+      console.warn(`[integration-manager] Planning Center's credential check could not be applied: ${scrub(message)}`);
+      this.setConnectionState("planning-center", "error", message);
+      this.broadcastStates();
+      return false;
+    }
   }
 
   /**
