@@ -254,6 +254,8 @@ describe("what is in the bundle", () => {
       "main/services/stageplots-doc.ts",
       // renderer/lib/api.ts gives Update the page now its timeout from here: two
       // numbers, and types the build erases.
+      // The size limits stageplots.ts reads: constants only, no imports.
+      "main/types/limits.ts",
       "main/types/servicecue-deploy.ts",
       // The channel name the layouts and roles hook listens on in the building, and a type the
       // build erases: nothing of the lists crosses it.
