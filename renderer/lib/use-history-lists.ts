@@ -12,10 +12,21 @@
 // any push that landed while a read was in flight was overwritten by that
 // read's older answer. Here a push received while a read is in flight is kept
 // aside and laid over the answer when it comes, so the newer record wins.
+//
+// A record deleted from its store arrives on its list's removal channel (see
+// ATTENDANCE_REMOVED_CHANNEL) and is kept aside the same way: the last word per
+// key, a record or its removal, is what the answer gets.
 
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 
-import type { ServiceAttendanceSummary, ServiceTimeline, SplServiceSummary } from "@main/types/history";
+import {
+  ATTENDANCE_REMOVED_CHANNEL,
+  TIMELINE_REMOVED_CHANNEL,
+  type HistoryRecordRemoved,
+  type ServiceAttendanceSummary,
+  type ServiceTimeline,
+  type SplServiceSummary,
+} from "@main/types/history";
 
 import { invoke, onNotification } from "./api";
 import { useFailedReads } from "./use-failed-reads";
@@ -69,9 +80,19 @@ export interface HistoryLists {
   reloadAttendance: () => void;
 }
 
-/** A list read once, then upserted by the live pushes on its channel. */
+const REMOVED = Symbol("removed");
+/** What a push says about a key: this record, or gone. */
+type Pushed<T> = T | typeof REMOVED;
+
+/** Lay one push over a list: the record upserted, or the key's row dropped. */
+function applyPush<T extends { serviceKey: string }>(prev: readonly T[], key: string, rec: Pushed<T>): T[] {
+  return rec === REMOVED ? prev.filter((r) => r.serviceKey !== key) : upsertByServiceKey(prev, rec);
+}
+
+/** A list read once, then kept current by the live pushes on its channel and
+ *  its removal channel. */
 function useLiveList<T extends { serviceKey: string }>(
-  channel: string | null,
+  channels: { upsert: string; removed: string } | null,
   seed: T[] | null | undefined,
 ): {
   value: T[] | null;
@@ -90,20 +111,33 @@ function useLiveList<T extends { serviceKey: string }>(
    *  read is out. A second read sent before the first answered keeps what the
    *  first had kept: a push that arrived before any list was drawn exists
    *  nowhere else. */
-  const pushed = useRef<Map<string, T> | null>(null);
+  const pushed = useRef<Map<string, Pushed<T>> | null>(null);
 
   // A read still out when the page goes is not answered into it.
   useEffect(() => () => { reads.current += 1; }, []);
 
+  // `channels` is a module constant (or null), so this subscribes once.
   useEffect(() => {
-    if (!channel) return;
-    return onNotification(channel, (p) => {
+    if (!channels) return;
+    const take = (key: string, rec: Pushed<T>) => {
+      pushed.current?.set(key, rec); // the last word per key: a record, or its removal
+      set((prev) => (prev ? applyPush(prev, key, rec) : prev));
+    };
+    const offUpsert = onNotification(channels.upsert, (p) => {
       const rec = p as T | null;
-      if (!rec) return;
-      pushed.current?.set(rec.serviceKey, rec);
-      set((prev) => (prev ? upsertByServiceKey(prev, rec) : prev));
+      if (rec) take(rec.serviceKey, rec);
     });
-  }, [channel]);
+    const offRemoved = onNotification(channels.removed, (p) => {
+      // Checked, not trusted: a key that is not a string would drop nothing and
+      // keep a tombstone no answer can match.
+      const key = (p as HistoryRecordRemoved | null)?.serviceKey;
+      if (typeof key === "string") take(key, REMOVED);
+    });
+    return () => {
+      offUpsert();
+      offRemoved();
+    };
+  }, [channels]);
 
   const begin = useCallback(() => {
     pushed.current ??= new Map();
@@ -112,16 +146,19 @@ function useLiveList<T extends { serviceKey: string }>(
   }, []);
   const answer = useCallback((read: number, rows: T[] | null | "keep") => {
     if (read !== reads.current) return false;
-    const late = [...(pushed.current?.values() ?? [])];
+    const late = [...(pushed.current?.entries() ?? [])];
     pushed.current = null;
     set((prev) => {
       const base = rows === "keep" ? (prev ?? []) : (rows ?? []);
-      return late.reduce<T[]>((acc, rec) => upsertByServiceKey(acc, rec), base);
+      return late.reduce<T[]>((acc, [key, rec]) => applyPush(acc, key, rec), base);
     });
     return true;
   }, []);
   return { value, set, begin, answer };
 }
+
+const TIMELINE_CHANNELS = { upsert: "service-timeline:history", removed: TIMELINE_REMOVED_CHANNEL };
+const ATTENDANCE_CHANNELS = { upsert: "attendance:history", removed: ATTENDANCE_REMOVED_CHANNEL };
 
 /**
  * History's lists. `spl` gates the SPL summary read: Home reads it only while a
@@ -130,8 +167,8 @@ function useLiveList<T extends { serviceKey: string }>(
  */
 export function useHistoryLists(opts: { spl: boolean; seed?: HistoryListsSeed }): HistoryLists {
   const { spl: wantSpl, seed } = opts;
-  const timeline = useLiveList<ServiceTimeline>("service-timeline:history", seed?.timeline);
-  const attendance = useLiveList<ServiceAttendanceSummary>("attendance:history", seed?.attendance);
+  const timeline = useLiveList<ServiceTimeline>(TIMELINE_CHANNELS, seed?.timeline);
+  const attendance = useLiveList<ServiceAttendanceSummary>(ATTENDANCE_CHANNELS, seed?.attendance);
   const splSummary = useLiveList<SplServiceSummary>(null, seed?.spl);
   const { failed, fail, clear } = useFailedReads<HistoryList>("history");
 

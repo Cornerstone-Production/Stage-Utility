@@ -845,7 +845,14 @@ the ServiceCue layouts or roles, `{epoch, seq}`: a page reads both lists again o
 `rosstalk:simulated` · `automation:rules` · `cues` · `cues:all` ·
 `automation:settings` · `automation:log` · `patch:updated` · `stageplots:updated` (the whole stage plots document, as `GET /api/stageplots` answers) · `stageplots:drafts` (`{drafts: [{plotId, savedAt}]}`, which plots have a kept draft, never the items; the editor reads `GET /api/stageplots/drafts` on mount) · `kiosk:devices` (`{scanning, seen, health}`; the Screens page and the sidebar's count of screens not set up refetch `/api/devices` on each, and a steady output's health does not push one) ·
 `display:refresh` · `settings:allowedServiceTypeIds-changed` · `baptism:rebuilt` ·
+`attendance:removed` · `service-timeline:removed` ·
 `update:notice` · `propresenter:status:<id>` · `security:host-names`
+
+`attendance:removed` and `service-timeline:removed` are `{serviceKey}`: that
+service's attendance or timing record is gone from its store, so a list holding
+it drops the row. Sent by a History delete, and by a History merge for the record
+it merged from.
+Not sent for SPL records, which no page keeps a live list of.
 
 `security:host-names` is `{waiting, enforce}`, sent when a new name reaches the
 server or the list or the switch changes; the Host names card and the sidebar's

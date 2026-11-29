@@ -192,6 +192,24 @@ export interface ServiceAttendance {
   attendanceUnaligned?: true;
 }
 
+/**
+ * The channels that say a history record is gone from its store, so a page
+ * listing it drops the row: a delete or merge in History (on another screen),
+ * or the arrival-ramp record a go-back emptied. Events, not state, so they are
+ * not hydrated: a page that opens later reads a list without the record. Their
+ * own channels, not a frame on `attendance:history` or
+ * `service-timeline:history`: those are hydrated, replayed to every late
+ * subscriber as the current record, and every reader of them takes a payload
+ * as a record.
+ */
+export const ATTENDANCE_REMOVED_CHANNEL = "attendance:removed";
+export const TIMELINE_REMOVED_CHANNEL = "service-timeline:removed";
+
+/** What a removal channel carries. */
+export interface HistoryRecordRemoved {
+  serviceKey: string;
+}
+
 /** A ServiceAttendance as a list page reads it
  *  (`GET /api/attendance/history?summary=1`): a finished record without its raw
  *  samples. Every figure a History row, the Trends chart or Home shows of one is
