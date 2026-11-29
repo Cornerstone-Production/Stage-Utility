@@ -7,12 +7,11 @@ import { strict as assert } from "node:assert";
 import { test, beforeEach } from "node:test";
 import { captureConsole } from "../fixtures/capture-console.js";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { DEFAULT_VIDEO_PORTS } from "../../types/video.js";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-video-transfer-"));
-process.env.STAGE_UTILITY_DATA = TMP;
+const TMP = tempDataDir("stage-video-transfer-");
 const { callRoute } = await import("./route-harness.js");
 const { videoRoutes } = await import("./video-routes.js");
 const { secretsStore } = await import("../secrets.js");

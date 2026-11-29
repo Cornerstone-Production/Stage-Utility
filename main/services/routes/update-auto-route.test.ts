@@ -9,21 +9,13 @@
 // caught it; only asserting the field survived does.
 
 import assert from "node:assert/strict";
-import { describe, it, after } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { describe, it } from "node:test";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-update-auto-route-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-update-auto-route-", { home: true });
 
 const { systemRoutes } = await import("./system-routes.js");
 const { callRoute } = await import("./route-harness.js");
-
-after(() => {
-  fs.rm(TMP, { recursive: true, force: true }).catch(() => {});
-});
 
 describe("POST /api/update/auto", () => {
   it("persists a new mode, not just enabled/dayOfWeek/hour", async () => {

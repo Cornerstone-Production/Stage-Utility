@@ -4,20 +4,15 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, test } from "node:test";
+import { test } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "patch-store-stamp-last-"));
-process.env.STAGE_UTILITY_DATA = TMP;
+const TMP = tempDataDir("patch-store-stamp-last-");
 const LAST = new Date(8.64e15).toISOString();
 await fs.writeFile(path.join(TMP, "patch.json"), JSON.stringify({ sheets: [], updatedAt: LAST }));
 
 const { patchStore } = await import("./patch-store.js");
-
-after(async () => {
-  await fs.rm(TMP, { recursive: true, force: true });
-});
 
 test("a save over a file stamped at the last moment a Date can hold goes through", async () => {
   const saved = await patchStore.save({ sheets: [], updatedAt: "" });

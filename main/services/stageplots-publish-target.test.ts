@@ -6,23 +6,16 @@
 // had already set up. Each reason now says what it is.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
-import { after, mock, test } from "node:test";
+import { mock, test } from "node:test";
 
 import type { PublishOrigin } from "./servicecue-publish-rules.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stageplots-publish-target-"));
-process.env.STAGE_UTILITY_DATA = TMP;
+tempDataDir("stageplots-publish-target-");
 
 const { NO_PAGE, publishTarget } = await import("./stageplots-publish-instance.js");
 const { savePublishToken, servicecuePublishStore } = await import("./servicecue-publish-store.js");
 const { PUBLISH_MIN_TOKEN_LENGTH } = await import("../types/servicecue-publish.js");
-
-after(async () => {
-  await fs.rm(TMP, { recursive: true, force: true });
-});
 
 const ORIGIN = "https://plots.example.com" as PublishOrigin;
 

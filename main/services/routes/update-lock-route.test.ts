@@ -8,14 +8,10 @@
 // Apply's own 409 had no test at all: only GET /api/update/lock was asserted.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
-import { after, afterEach, beforeEach, describe, it, type TestContext } from "node:test";
+import { afterEach, beforeEach, describe, it, type TestContext } from "node:test";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-update-lock-route-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-update-lock-route-", { home: true });
 
 const { systemRoutes } = await import("./system-routes.js");
 const { callRoute } = await import("./route-harness.js");
@@ -44,7 +40,6 @@ afterEach(() => {
   Object.assign(ctl, was);
   Object.assign(u, real);
 });
-after(() => fs.rm(TMP, { recursive: true, force: true }).catch(() => {}));
 
 const post = (p: string, body: unknown) => callRoute(systemRoutes, p, { method: "POST", body });
 const underWay = () => { ctl.lastLive = { mode: "item", currentItemId: "item-1" }; };
