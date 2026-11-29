@@ -850,8 +850,10 @@ the ServiceCue layouts or roles, `{epoch, seq}`: a page reads both lists again o
 
 `attendance:removed` and `service-timeline:removed` are `{serviceKey}`: that
 service's attendance or timing record is gone from its store, so a list holding
-it drops the row. Sent by a History delete, and by a History merge for the record
-it merged from.
+it drops the row. Sent by a History delete, by a History merge for the record
+it merged from, and, on `attendance:removed`, for an arrival-ramp record a
+service going back emptied and removed (see
+[Back-to-back services on one plan](../features/attendance-and-history.md#back-to-back-services-on-one-plan)).
 Not sent for SPL records, which no page keeps a live list of.
 
 `security:host-names` is `{waiting, enforce}`, sent when a new name reaches the

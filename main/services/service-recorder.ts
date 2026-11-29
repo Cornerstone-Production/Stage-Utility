@@ -1091,6 +1091,10 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
     }
   }
 
+  /** Tell open History pages a record this recorder deleted is gone (see
+   *  dropEmptyRamp). */
+  protected publishRemoved(_record: T): void {}
+
   /** Does this record hold nothing it recorded? Only attendance can say so. */
   protected isEmptyRecord(_record: T): boolean {
     return false;
@@ -1106,16 +1110,17 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
     this.unsaved.delete(record.serviceKey);
     try {
       await this.store.delete(record.serviceKey);
-      console.log(
-        `[service-recorder] ${this.label}: ${scrub(record.serviceKey)} held only the counts it gave back, so it is removed rather than kept as an empty record`,
-      );
-      return true;
     } catch (err) {
       console.error(
         `[service-recorder] ${this.label}: could not remove the emptied ${scrub(record.serviceKey)} (${scrubError(err)}); kept as an empty closed record`,
       );
       return false;
     }
+    this.publishRemoved(record);
+    console.log(
+      `[service-recorder] ${this.label}: ${scrub(record.serviceKey)} held only the counts it gave back, so it is removed rather than kept as an empty record`,
+    );
+    return true;
   }
 
   /**

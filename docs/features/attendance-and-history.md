@@ -484,8 +484,10 @@ A row is a summary that opens the service page; Delete lives on that page's
 header, not on the row. The shared `/history` link shows the same figures.
 
 A record removed anywhere leaves every open History page and Home card at
-once, without a reload: a Delete or a **Merge** on another screen. A service
-open on that record goes back to the list.
+once, without a reload: a Delete or a **Merge** on another screen, or a
+next-service arrival record emptied when a service went back (see
+[Back-to-back services on one plan](#back-to-back-services-on-one-plan)). A
+service open on that record goes back to the list.
 
 A service opens the moment its row is clicked. The header, the rundown and, for
 the visible month, the sound come from the records the list already read, and

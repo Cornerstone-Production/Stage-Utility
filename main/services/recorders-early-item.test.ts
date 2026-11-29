@@ -476,6 +476,79 @@ describe("after a service ends, before the next one", () => {
       assert.equal(rec.current?.endedAt, null, `${name}: the record is open again`);
     }
   });
+
+  // The ramp record a go-back empties is deleted, and a History page already
+  // open would keep its row (with its samples) until reload unless told. Told
+  // only once the delete has happened.
+  describe("a ramp record a go-back empties", () => {
+    /** The removal frames broadcast for the rest of this test, as "channel key". */
+    async function collectRemovals(t: TestContext): Promise<string[]> {
+      const removed: string[] = [];
+      let collecting = true;
+      const { addBroadcastListener } = await import("./broadcaster.js");
+      addBroadcastListener((channel, payload) => {
+        if (collecting && channel.endsWith(":removed")) removed.push(`${channel} ${(payload as { serviceKey: string }).serviceKey}`);
+      });
+      t.after(() => {
+        collecting = false;
+      });
+      return removed;
+    }
+
+    async function goBack(t: TestContext): Promise<string[]> {
+      const { sensourceService } = await import("./sensource-service.js");
+      const rawAt = (ms: number) => 1000 + (10 * (ms - NINE)) / MIN;
+      t.mock.method(sensourceService, "getLatest", () => ({ connected: true, total: { attendance: rawAt(Date.now()), occupancy: 200 } }));
+      const removed = await collectRemovals(t);
+      await tick(NINE, "occ-a", "welcome");
+      const songLive = NINE + 2 * MIN;
+      await airs(songLive, NINE + 74 * MIN, rolling, "song");
+      for (let at = NINE + 76 * MIN; at <= NINE + 88 * MIN; at += 2 * MIN) await tickNoItem(at, "occ-b");
+      await tick(NINE + 90 * MIN, "occ-b", "song", { since: songLive });
+      return removed;
+    }
+
+    it("tells an open History page it is gone", async (t) => {
+      // attendance:history is hydrated: its last frame is replayed to a page
+      // that opens later. That frame must be the service gone back to, never
+      // the removed ramp record.
+      const order: string[] = [];
+      let collecting = true;
+      const { addBroadcastListener } = await import("./broadcaster.js");
+      addBroadcastListener((channel, payload) => {
+        if (collecting && channel.startsWith("attendance:")) order.push(`${channel} ${(payload as { serviceKey: string }).serviceKey}`);
+      });
+      (t as TestContext).after(() => {
+        collecting = false;
+      });
+      const removed = await goBack(t as TestContext);
+      assert.equal(await RECORDERS[1]![1].getRecord(keyFor("occ-b")), null, "precondition: the emptied ramp record was removed");
+      assert.deepEqual(removed, [`attendance:removed ${keyFor("occ-b")}`]);
+      const afterRemoval = order.slice(order.indexOf(`attendance:removed ${keyFor("occ-b")}`) + 1);
+      assert.equal(afterRemoval.at(-1), `attendance:history ${keyFor("occ-a")}`, `the last frame a late page is replayed is not the 9am: ${order.slice(-4).join(" | ")}`);
+    });
+
+    it("says nothing when the delete fails and the empty record is kept", async (t) => {
+      const { attendanceStore } = await import("./attendance-store.js");
+      t.mock.method(attendanceStore, "delete", async () => {
+        throw new Error("disk full");
+      });
+      const removed = await goBack(t as TestContext);
+      assert.ok(await RECORDERS[1]![1].getRecord(keyFor("occ-b")), "precondition: the failed delete kept the record");
+      assert.deepEqual(removed, [], "a record still on disk was announced as gone");
+    });
+
+    it("says nothing for a record History already removed, which History announced", async (t) => {
+      // Reached directly: no tick reaches dropEmptyRamp with the key already
+      // forgotten (forget() on the open ramp record drops it first), so this is
+      // the defensive branch, pinned.
+      const removed = await collectRemovals(t as TestContext);
+      const rec = attendanceRecorder as unknown as { forgotten: Set<string>; dropEmptyRamp(r: { serviceKey: string }): Promise<boolean> };
+      rec.forgotten.add(keyFor("occ-b"));
+      assert.equal(await rec.dropEmptyRamp({ serviceKey: keyFor("occ-b") }), true);
+      assert.deepEqual(removed, []);
+    });
+  });
 });
 
 describe("silence is not an end", () => {
