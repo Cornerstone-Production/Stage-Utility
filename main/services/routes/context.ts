@@ -5,12 +5,14 @@
 // helpers below moved out of remote-server.ts unchanged so nothing imports the
 // server back (route modules stay a leaf of the dependency graph).
 
+import { formatBytes } from "../bytes-format.js";
 import * as http from "http";
 import * as zlib from "node:zlib";
 
 import { errorMessage } from "../errors.js";
 import { isRecord } from "../../types/is-record.js";
 import { PcoUrlRefused } from "../pco-path.js";
+import { isCrossOrigin } from "../http-origin.js";
 import { scrub } from "../scrub.js";
 
 /** Everything a route handler needs about the request in flight. */
@@ -103,8 +105,34 @@ export function queryFlag(url: URL, name: string, fallback: boolean): boolean | 
   return null;
 }
 
+/** A numeric query parameter, or null when it is absent, empty, only
+ *  whitespace, or not a finite number. `Number("")` is 0, so a bare `?since=`
+ *  read with Number alone is a position rather than "not given"; every route
+ *  reads a number through this so that means the same thing everywhere. The
+ *  caller applies its own range, rounding and default. */
+export function queryNumber(url: URL, name: string): number | null {
+  const raw = url.searchParams.get(name);
+  if (raw === null || raw.trim() === "") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+
 export function error(res: http.ServerResponse, message: string, status = 400, code?: string): void {
   json(res, code ? { error: message, code } : { error: message }, status);
+}
+
+/**
+ * Refuse a browser request that comes from another site: a 403 and a
+ * `[remote-server] rejected cross-origin` line, the same line the mutating-method
+ * gate in remote-server.ts writes for the same refusal. True when it refused, so
+ * the route returns. For a read that answers a live secret, which the gate leaves
+ * open by design for LAN peers.
+ */
+export function refuseCrossOrigin(c: Pick<RouteCtx, "req" | "res" | "method" | "pathname">): boolean {
+  if (!isCrossOrigin(c.req.headers.origin, c.req.headers.host)) return false;
+  console.warn(`[remote-server] rejected cross-origin ${scrub(c.method)} ${scrub(c.pathname)} from ${scrub(c.req.headers.origin)}`);
+  error(c.res, "cross-origin request rejected", 403);
+  return true;
 }
 
 /**
@@ -179,7 +207,7 @@ export const MAX_CONFIG_BODY_BYTES = 64 * 1024 * 1024;
 export class BodyTooLargeError extends Error {
   readonly status = 413;
   constructor(limit: number) {
-    super(`Request body exceeds ${Math.round(limit / (1024 * 1024))} MB`);
+    super(`Request body exceeds ${formatBytes(limit, { whole: true })}`);
     this.name = "BodyTooLargeError";
   }
 }

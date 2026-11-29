@@ -7,6 +7,7 @@ import { cn } from "../../lib/cn";
 import { ColorField } from "../../components/ui/color-field";
 import { useResyncOn } from "@renderer/lib/use-resync-on";
 import { useTrailingCommit } from "../../lib/use-trailing-commit";
+import { useNameDraft } from "../../lib/use-name-draft";
 import { errorMessage } from "@main/services/errors";
 import { DEFAULT_ICON_BACKGROUND, NO_TAB_BACKGROUND } from "@main/services/install-metadata";
 import { logToServer } from "../../lib/client-log";
@@ -16,16 +17,15 @@ import { AvatarDialog, EmptySlotDialog, IconDialog, LogoDialog, type EditorSlot,
 import { LogoCropper } from "./logo-cropper";
 import { useSearchParam } from "../../lib/use-search-param";
 import { MAX_APP_NAME } from "@main/services/app-name";
+import { LOGO_LIMIT_LABEL, MAX_LOGO_BYTES } from "@main/types/limits";
 import { LOGO_REQUEST_PARAM, LOGO_REQUEST_VALUE } from "./branding-links";
+import { useLatestRef } from "../../lib/use-latest-ref";
 
 // Convenience presets for the brand accent (any org can also pick a custom hex).
 // Kept non-generic: a considered blue plus a few distinct hues. Semantic status
 // colors (green/red/amber) are separate and never themed.
 const ACCENT_PRESETS = ["#2e6691", "#3b82a6", "#5b9bd8", "#6e56cf", "#0d9488", "#c2410c"];
 
-// Keep in sync with the server-side cap in remote-server.ts (~1.5 MB decoded
-// leaves headroom under the 2 MB data-URL limit).
-const MAX_LOGO_BYTES = 1_500_000;
 const ACCEPTED = "image/png,image/jpeg,image/svg+xml,image/webp";
 const ACCEPTED_TYPES = ACCEPTED.split(",");
 
@@ -47,7 +47,8 @@ export function BrandingSection({
   stageState,
   handlers,
 }: Pick<SectionProps, "stageState" | "handlers">) {
-  const [name, setName] = useState(stageState.appName);
+  // A refused save puts the saved name back (useNameDraft), as the sidebar's field does.
+  const name = useNameDraft(stageState.appName, (renamed) => handlers.handleSetBranding({ name: renamed }));
   /** Which asset's dialog is open. */
   const [dialog, setDialog] = useState<Target | null>(null);
   /** The open dialog's crop editor. */
@@ -79,10 +80,7 @@ export function BrandingSection({
   // depend on `handlers` through this ref, not through their dependency lists: a
   // page that hands down a new `handlers` on a render would otherwise flush the
   // pending save early and defeat the debounce.
-  const handlersRef = useRef(handlers);
-  useEffect(() => {
-    handlersRef.current = handlers;
-  }, [handlers]);
+  const handlersRef = useLatestRef(handlers);
   const commitAccent = useTrailingCommit<string>((next) => {
     handlersRef.current.handleSetBranding({ accentColor: next });
   }, 250);
@@ -118,19 +116,6 @@ export function BrandingSection({
     setAccentDraft(stageState.accentColor ?? "#2e6691");
   });
 
-  useResyncOn([stageState.appName], () => {
-    setName(stageState.appName);
-  });
-
-  function commitName() {
-    const trimmed = name.trim();
-    if (!trimmed || trimmed === stageState.appName) {
-      setName(stageState.appName);
-      return;
-    }
-    handlers.handleSetBranding({ name: trimmed });
-  }
-
   function openPicker(target: Target) {
     pickTarget.current = target;
     fileRef.current?.click();
@@ -144,7 +129,7 @@ export function BrandingSection({
       return;
     }
     if (file.size > MAX_LOGO_BYTES) {
-      toast.error("Image is too large — please use one under 1.5 MB.");
+      toast.error(`Image is too large — please use one under ${LOGO_LIMIT_LABEL}.`);
       return;
     }
     const seq = ++editSeq.current;
@@ -452,9 +437,9 @@ export function BrandingSection({
             <FieldLabel>App name</FieldLabel>
             <Describe>Shown in the sidebar, on every display&apos;s top bar and in the browser tab.</Describe>
             <Input
-              value={name}
-              onChange={(e: ChangeEvent<HTMLInputElement>) => setName(e.target.value)}
-              onBlur={commitName}
+              value={name.draft}
+              onChange={(e: ChangeEvent<HTMLInputElement>) => name.setDraft(e.target.value)}
+              onBlur={name.commit}
               onKeyDown={(e) => {
                 if (e.key === "Enter") (e.target as HTMLInputElement).blur();
               }}

@@ -24,13 +24,14 @@
 // onto Cloudflare's own origin, and a redirect is an error and not a hop. Nothing here puts a
 // token, or a token Cloudflare handed back, in an error: `CloudflareError` is what a caller logs.
 
+import { formatBytes } from "./bytes-format.js";
 import { blake3 } from "@noble/hashes/blake3.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { errorMessage, fetchFailureMessage, isNotFound } from "./errors.js";
-import { readCapped } from "./capped-download.js";
+import { SMALL_JSON_ANSWER_BYTES, readCapped } from "./capped-download.js";
 import { isRecord, isStringList } from "../types/is-record.js";
 import { pinToOrigin } from "./pinned-origin.js";
 import { parseTag } from "./release-tags.js";
@@ -115,8 +116,6 @@ export class CloudflareError extends Error {
 
 /** Longest part of Cloudflare's words that is kept: they reach the log and the card. */
 const MAX_MESSAGE = 400;
-/** The largest answer read: every one is a small JSON document. */
-const MAX_ANSWER_BYTES = 1024 * 1024;
 
 interface Envelope {
   success?: unknown;
@@ -285,7 +284,7 @@ export function readBundle(dir: string, manifest: DeployManifest = readManifest(
       .sort()
       .map((p): BundleFile => {
         const bytes = fs.readFileSync(path.join(publicDir, p));
-        if (bytes.byteLength > MAX_ASSET_BYTES) throw new BundleUnavailable(`${p} is over Cloudflare's ${MAX_ASSET_BYTES / 1024 / 1024} MiB limit for one file`);
+        if (bytes.byteLength > MAX_ASSET_BYTES) throw new BundleUnavailable(`${p} is over Cloudflare's ${formatBytes(MAX_ASSET_BYTES, { whole: true })} limit for one file`);
         return { path: p, bytes, hash: assetHash(bytes, p), contentType: contentTypeOf(p) };
       });
     if (files.length === 0) throw new BundleUnavailable("the page's public/ folder has no files");
@@ -402,7 +401,7 @@ export function createCloudflare(opts: CloudflareOptions): CloudflareClient {
     }
     let body: Envelope | undefined;
     try {
-      const bytes = await readCapped(res, MAX_ANSWER_BYTES);
+      const bytes = await readCapped(res, SMALL_JSON_ANSWER_BYTES);
       const parsed: unknown = bytes ? JSON.parse(bytes.toString("utf8")) : undefined;
       body = isRecord(parsed) ? parsed : undefined;
     } catch {

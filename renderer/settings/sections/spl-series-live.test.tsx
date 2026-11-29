@@ -13,7 +13,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { eventually, installDom } from "../../test-dom.js";
+import { eventually, installDom, settle as sharedSettle } from "../../test-dom.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
@@ -23,6 +23,7 @@ const teardown = installDom();
 const { act, render, cleanup, screen } = await import("@testing-library/react");
 const React = await import("react");
 const { SplDetailOnPage } = await import("../../test-fixtures/spl-detail.js");
+const { unmountAndTeardown } = await import("../../test-dom.js");
 
 const T0 = Date.parse("2026-09-17T20:15:00.000Z");
 const MIN = 60_000;
@@ -124,13 +125,7 @@ function routed(series: (key: string) => { status: number; body?: unknown }): Ro
   return r;
 }
 
-async function settle(): Promise<void> {
-  for (let i = 0; i < 4; i++) {
-    await act(async () => {
-      await Promise.resolve();
-    });
-  }
-}
+const settle = () => sharedSettle({ turns: 4 });
 
 /** The `d` of the raw peak line, or "" when no raw line is drawn. */
 const peakPath = () =>
@@ -154,11 +149,7 @@ beforeEach(() => {
   KEY = `svc${++keyN}:1:1`;
 });
 afterEach(cleanup);
-after(async () => {
-  cleanup();
-  for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
-  teardown();
-});
+after(() => unmountAndTeardown(cleanup, teardown));
 
 describe("switching records", () => {
   test("the previous service's line is gone before the new one arrives", async () => {

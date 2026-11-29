@@ -30,20 +30,12 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { installRenderDom } from "../../test-dom.js";
+import { installRenderDom, settle as sharedSettle } from "../../test-dom.js";
+
+import type { Rule } from "@main/types/automation";
+import { rule as ruleOf } from "../../test-fixtures/automation-rules.js";
 
 const teardown = installRenderDom();
-
-interface StubRule {
-  id: string;
-  name: string;
-  enabled: boolean;
-  trigger: { id: string; params: Record<string, string | number> };
-  conditions: never[];
-  action: { id: string; params: Record<string, string | number> };
-  cooldownSec: number;
-  oncePerService: boolean;
-}
 
 const CALL_TRIGGER_ID = "call.by-name";
 
@@ -67,7 +59,7 @@ const REGISTRY = {
   ],
 };
 
-let RULES: StubRule[] = [];
+let RULES: Rule[] = [];
 
 (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
   const url = String(input);
@@ -84,20 +76,14 @@ let RULES: StubRule[] = [];
   return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
 };
 
-const { render, cleanup, act } = await import("@testing-library/react");
+const { render, cleanup } = await import("@testing-library/react");
 const React = (await import("react")).default;
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
 const { AutomationSection } = await import("./automation-section.js");
 
 /** Several macrotasks: the queries, their re-renders and the portals are turns. */
-const settle = async () => {
-  for (let i = 0; i < 6; i++) {
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 0));
-    });
-  }
-};
+const settle = () => sharedSettle({ turns: 6 });
 
 let client: InstanceType<typeof QueryClient> | null = null;
 
@@ -115,12 +101,11 @@ async function mount() {
 }
 
 /** A cue whose Companion button the last reconcile could not find. */
-const missing = (over: Partial<StubRule> = {}): StubRule => ({
+const missing = (over: Partial<Rule> = {}): Rule => ruleOf({
   id: "rule-1",
   name: "Projectors ON",
   enabled: true,
   trigger: { id: CALL_TRIGGER_ID, params: { name: "projectors_on", says: "the projectors" } },
-  conditions: [],
   action: {
     id: "companion.press",
     params: {
@@ -135,8 +120,6 @@ const missing = (over: Partial<StubRule> = {}): StubRule => ({
       movedFrom: "",
     },
   },
-  cooldownSec: 0,
-  oncePerService: false,
   ...over,
 });
 

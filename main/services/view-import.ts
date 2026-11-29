@@ -7,6 +7,7 @@
 
 import { randomUUID } from "node:crypto";
 import { errorMessage } from "./errors.js";
+import { firstFree } from "./first-free.js";
 
 import { remapBundle } from "./view-remap.js";
 import { collectRefsFrom } from "./view-refs.js";
@@ -26,7 +27,7 @@ import { rosstalkStore } from "./rosstalk-store.js";
 import { saveLayoutImageBytes } from "./layout-image-store.js";
 import { isSafeKey } from "./safe-key.js";
 import { isRecord } from "../types/is-record.js";
-import { hasLegacyGridFields, migrateBoards } from "./slot-boards.js";
+import { hasLegacyGridFields, migrateBoards, withFreshIds } from "./slot-boards.js";
 import { walkLayoutObjects } from "./view-refs.js";
 import { isLayoutShape } from "../types/views.js";
 import type { Slot } from "../types/stage.js";
@@ -159,10 +160,7 @@ function assertBundle(b: unknown): asserts b is ViewBundle {
 /** `Left Display` -> `Left Display (imported)` when taken. */
 function freeName(name: string, taken: Set<string>): string {
   if (!taken.has(name)) return name;
-  let candidate = `${name} (imported)`;
-  let n = 2;
-  while (taken.has(candidate)) candidate = `${name} (imported ${n++})`;
-  return candidate;
+  return firstFree(`${name} (imported)`, (s) => taken.has(s), (_, n) => `${name} (imported ${n})`);
 }
 
 export interface ImportOptions {
@@ -356,7 +354,7 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
         continue;
       }
       // Fresh slot ids: two boards must never share a slot row identity.
-      defaults.set(landing, rows.map((r) => ({ ...r, id: randomUUID() })));
+      defaults.set(landing, withFreshIds(rows, randomUUID));
     }
     const meta = Object.hasOwn(incomingBoards, oldId) ? incomingBoards[oldId] : undefined;
     const name = freeName(meta?.name ?? "Imported board", boardNames);

@@ -240,6 +240,16 @@ others. See [Health from the screens](../integrations/video-feeds.md#health-from
 `PATCH /api/wireless/connections/:id` also accepts `POST`, and takes either the
 fields themselves or `{patch: {…}}`. The same is true of `/api/osc/targets/:id`.
 
+The three target lists (wireless connections, OSC targets and RossTalk targets)
+take an edit the same way. A field that is absent is left alone; `name` must be a
+string with text in it, `enabled` a boolean and `config` an object, or the edit is
+refused with `400` and nothing is stored. An OSC or RossTalk `config` also holds
+only its own fields (`host` text, `port` an integer 1 to 65535, RossTalk's
+`family` `carbonite` or `ultrix`, OSC's `subscribeAddress` text and
+`subscribeIntervalSec` a positive number); a wireless connection's `config` is
+whatever its provider declares. An id the list does not hold answers `404` on an
+update or a remove, and on a wireless or RossTalk test (an OSC test answers `{ok: false}`).
+
 **OSC** — targets are a list of their own rather than integration config.
 
 | Method | Path | Purpose |
@@ -257,7 +267,7 @@ alike. See [RossTalk](../integrations/rosstalk.md) for the command catalogue.
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET / POST | `/api/rosstalk/targets` | List (`{targets, simulate}`) / add (`{name?}`; `201`, answering the list) |
-| PATCH / DELETE | `/api/rosstalk/targets/:id` | Update (the fields themselves in the body) / remove. Both answer the list |
+| PATCH / DELETE | `/api/rosstalk/targets/:id` | Update (the fields themselves in the body, not wrapped in `{patch}`) / remove. Both answer the list |
 | POST | `/api/rosstalk/targets/:id/test` | Open the socket and send nothing |
 | GET | `/api/rosstalk/commands?family=carbonite\|ultrix` | The commands that family accepts, with their parameters |
 | GET / POST | `/api/rosstalk/simulate` | The global simulate switch (**on** out of the box): `{simulate}`; `POST` takes `{simulate: boolean}` |
@@ -582,7 +592,7 @@ the wrong shape is `400` with the reason unless noted.
 | `/api/ndi-enabled` | `{enabled: boolean}` |
 | `/api/kiosk-discovery` | `{enabled: boolean}` — whether the server answers devices looking for one |
 | `/api/server-id/new` | No body. Gives this server a new `serverId` and answers the state, logged on `[stage-controller]`. Only while another server answers discovery with this server's id (`serverIdentity.duplicates` in the state); otherwise `409` with `code: "no-duplicate-server"` and nothing changes ([Two servers with one id](../kiosk-devices.md#two-servers-with-one-id)) |
-| `/api/public-url` | `{url: string \| null}` — the address used for the connect QR and display links; blank or `null` clears it. Taken as `http://` when it names no scheme; anything that is then not an http or https address is refused |
+| `/api/public-url` | `{url: string \| null}` — the address used for the connect QR and display links; blank or `null` clears it. Taken as `http://` when it names no scheme; anything that is then not an http or https address, or that has an `@` in it (a user name or password), is refused |
 | `/api/timezone` | `{timezone: string \| null}` — an IANA zone, or `null` (blank) to follow the host clock; an unknown zone is `400` |
 | `/api/hour-cycle` | `{hourCycle: "12h" \| "24h"}` |
 | `/api/reconnect-schedule` | any of `{enabled, leadMin, tailMin, dormantMin}`, the numbers rounded and clamped (lead and tail 0–1440, dormant 1–1440 minutes) |
@@ -821,7 +831,8 @@ something to change:
 `wireless:channels` · `wireless:chargers` · `calendar:grid` · `displays:presence` · `video:state` ·
 `video:probe` · `messages:state` · `home:snoozes` · `trends:prefs` · `boards:changed` (the last
 write to the slot boards, `{epoch, seq, boards: [{id, meta, targets}]}`; see
-[Network traffic](../ops/network-traffic.md#slot-boards))
+[Network traffic](../ops/network-traffic.md#slot-boards)) · `servicecue:lists` (the last save of
+the ServiceCue layouts or roles, `{epoch, seq}`: a page reads both lists again on a frame)
 
 **Pushed only when something happens:**
 
