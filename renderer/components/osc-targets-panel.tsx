@@ -1,7 +1,6 @@
 import { invoke as ipc, onNotification } from "../lib/api";
 import { useResyncOn } from "@renderer/lib/use-resync-on";
 import { useNameDraft } from "@renderer/lib/use-name-draft";
-import { logToServer } from "../lib/client-log";
 import { useEffect, useState, type ChangeEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -24,6 +23,7 @@ import {
 import { cn } from "../lib/cn";
 import { WIDE_PANEL_ATTR } from "./integration-dialog-size";
 import { errorMessage } from "@main/services/errors";
+import { logFailure } from "../lib/report-failure";
 
 function TargetBadge({ connection, message }: { connection: ConnectionState; message: string | null }) {
   if (connection === "connected") {
@@ -67,8 +67,8 @@ function TargetCard({ target, onChange }: { target: OscTarget; onChange: (t: Osc
       onChange(next);
       return true;
     } catch (err) {
-      logToServer("osc", `could not save target ${target.id}: ${errorMessage(err)}`);
       toast.error(`Failed to save: ${errorMessage(err)}`);
+      logFailure("osc", "save target", err, target.id);
       return false;
     }
   }
@@ -91,6 +91,7 @@ function TargetCard({ target, onChange }: { target: OscTarget; onChange: (t: Osc
       onChange(await ipc<OscTarget[]>("osc:removeTarget", { id: target.id }));
     } catch (err) {
       toast.error(`Failed to remove: ${errorMessage(err)}`);
+      logFailure("osc", "remove", err);
     }
   }
 
@@ -191,6 +192,7 @@ export function OscTargetsPanel({ className }: { className?: string }) {
       applyUpdate(await ipc<OscTarget[]>("osc:addTarget", {}));
     } catch (err) {
       toast.error(`Failed to add target: ${errorMessage(err)}`);
+      logFailure("osc", "add target", err);
     }
   }
 
@@ -203,6 +205,7 @@ export function OscTargetsPanel({ className }: { className?: string }) {
       toast.success(`OSC feedback port set to ${next.port}`);
     } catch (err) {
       toast.error(`Failed to set port: ${errorMessage(err)}`);
+      logFailure("osc", "set port", err);
     }
   }
 
