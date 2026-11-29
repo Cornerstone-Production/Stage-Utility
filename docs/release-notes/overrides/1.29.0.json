@@ -40,6 +40,11 @@
     "reason": "Greys an empty role in the layout card's tray and tags it in the roles list, both rebuilt in this cycle (637fce2a, 78eb67ee); v1.28.1 has neither."
   },
   {
+    "commit": "f4bcac1b",
+    "betaOnly": true,
+    "reason": "Moves where the four-day cap on a service window is cut from, and the cap is new in this cycle (6aac94bf); v1.28.1 had no ceiling to cut from the wrong end."
+  },
+  {
     "commit": "0dff78f4",
     "omit": true,
     "reason": "Photo themes and the OpenAI tile are held out of 1.29.0 and ship in their own release: this commit is in the release's history, and a revert in it takes its change out again."
