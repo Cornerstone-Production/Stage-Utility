@@ -55,7 +55,7 @@ import { DownloadIcon, OctagonXIcon, PlayIcon, PlusIcon } from "lucide-react";
 import { invoke, onNotification } from "../../lib/api";
 import { automationRegistryQuery } from "../../lib/automation-registry";
 import { Button, Switch, toast } from "../../components/ui";
-import { formatClock } from "../../lib/clock-format";
+import { formatClock, viewerZone } from "../../lib/clock-format";
 import { logReadFailure, logToServer } from "../../lib/client-log";
 import { CueAccessCard, CueButtonStatus, ImportPairsDialog } from "./companion-cues";
 import { PageSearchBox, PageTabBar } from "../../components/page-tabs";
@@ -128,7 +128,7 @@ function ActivityLog() {
               className="flex items-baseline gap-2 border-b border-line px-3 py-2 text-caption1 last:border-b-0"
             >
               <span className="shrink-0 font-mono text-caption2 text-fg-subtle">
-                {formatClock(e.at, { seconds: true })}
+                {formatClock(e.at, { seconds: true, timeZone: viewerZone() })}
               </span>
               <span className="shrink-0 font-medium text-fg-muted">{e.ruleName}</span>
               {e.caller && (
@@ -277,7 +277,7 @@ const RUN_TONE: Record<RunResult["outcome"], string> = {
 };
 
 function runResultText(r: RunResult): string {
-  const at = formatClock(r.at, { seconds: true });
+  const at = formatClock(r.at, { seconds: true, timeZone: viewerZone() });
   if (r.outcome === "simulated") return `Simulated at ${at} · nothing was sent`;
   if (r.outcome === "failed") return `Run by hand at ${at} · failed: ${r.detail}`;
   return `Run by hand at ${at} · done`;

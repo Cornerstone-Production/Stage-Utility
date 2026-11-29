@@ -8,7 +8,7 @@ import type { FeedState, ScreenVideoHealth, VideoFeedView, VideoProbeEntry, Vide
 
 import { Button } from "../../components/ui";
 import { cn } from "../../lib/cn";
-import { formatClock } from "../../lib/clock-format";
+import { formatClock, viewerZone } from "../../lib/clock-format";
 import { useNow } from "../../lib/use-now";
 import { bFramesSentence, isObsWhipFeed } from "./b-frames-copy";
 import { plural } from "@main/services/plural";
@@ -106,7 +106,7 @@ export function probeView(
       return { pill: { label: "Ready", tint: "bg-fill text-fg-muted", dot: "bg-live-9" }, line: { text: parts.join(" · "), bad: false } };
     }
     case "failed": {
-      const since = entry.since !== undefined ? ` · since ${formatClock(entry.since)}` : "";
+      const since = entry.since !== undefined ? ` · since ${formatClock(entry.since, { timeZone: viewerZone() })}` : "";
       return {
         pill: { label: "Not answering", tint: "bg-danger-9/11 text-danger-11", dot: "bg-current" },
         line: { text: `${entry.reason ?? "The camera did not answer"}${since}`, bad: true },

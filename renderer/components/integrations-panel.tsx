@@ -58,7 +58,7 @@ import {
 } from "../components/ui";
 import { Loader2Icon, RefreshCwIcon, EraserIcon } from "lucide-react";
 import { cn } from "../lib/cn";
-import { formatClock } from "../lib/clock-format";
+import { formatClock, viewerZone } from "../lib/clock-format";
 import { QUIET_LINK } from "../lib/link-classes";
 
 // ---- helpers ----------------------------------------------------------------
@@ -204,7 +204,7 @@ function fmtSynced(iso: string | null | undefined): string {
   if (!iso) return "Never synced";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "Never synced";
-  return `Synced ${formatClock(d)}`;
+  return `Synced ${formatClock(d, { timeZone: viewerZone() })}`;
 }
 
 /**
