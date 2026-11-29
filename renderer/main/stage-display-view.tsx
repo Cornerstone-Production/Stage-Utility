@@ -96,7 +96,7 @@ export function StageDisplayView() {
     );
   }
 
-  const clock = clockParts(now, { timeZone: state.timezone });
+  const clock = clockParts(now);
 
   const timer = computePcoTimer(pcoLive, now);
   const over = !!timer?.over;

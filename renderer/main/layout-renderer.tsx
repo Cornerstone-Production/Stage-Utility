@@ -1,5 +1,6 @@
 import { clamp } from "@main/services/clamp";
 import { formatSignedHms, pad2 } from "@main/services/duration-format";
+import { zonedParts } from "@main/services/app-timezone";
 import { resolveLayout, type PlacedObject } from "./responsive-layout";
 import { HomeCard, Stat, isHomeCard } from "../app/home/cards";
 import { ActionTile, StepAction } from "../app/home/card-actions";
@@ -64,7 +65,7 @@ import { channelLabel, lineColor } from "./channel-color";
 import { TranscriptFeed } from "./transcript-feed";
 import { LiveControls } from "./live-controls";
 import { Loader2Icon, ZapIcon } from "lucide-react";
-import { displayHourCycle, formatClock } from "../lib/clock-format";
+import { displayHourCycle, displayTimeZone, formatClock } from "../lib/clock-format";
 import { externKeyed } from "@main/types/extern-keyed";
 import { VideoObject } from "./video/video-object";
 import { LyricsObject } from "./lyrics-object";
@@ -465,11 +466,21 @@ function noPlanWord(ctx: Pick<LayoutRenderCtx, "planItemsKnown" | "planItemsFail
   return "No service plan";
 }
 
+/**
+ * The Clock object's reading, in the APP's zone like every other clock.
+ *
+ * Its own assembly rather than `formatClock`, because the object carries its own
+ * choices that a locale's formatter has no way to say: a zero-padded 12h hour
+ * ("02:26:41 PM"), the meridiem on or off, and one plain space before it. What it
+ * must not carry is its own zone: it read `getHours()`, the viewer's, so a Pi
+ * kiosk in UTC drew the wrong evening under a venue set to Chicago.
+ */
 function clockText(now: number, showSeconds: boolean, format: "12h" | "24h", showMeridiem: boolean): string {
-  const d = new Date(now);
-  let h = d.getHours();
-  const m = pad2(d.getMinutes());
-  const s = pad2(d.getSeconds());
+  const z = zonedParts(now, displayTimeZone());
+  let h = z.hour;
+  const m = pad2(z.minute);
+  // Zones differ from UTC by whole minutes, so the second is the instant's own.
+  const s = pad2(Math.floor(now / 1000) % 60);
   if (format === "12h") {
     const ampm = h < 12 ? "AM" : "PM";
     h = ((h + 11) % 12) + 1;
@@ -1074,20 +1085,17 @@ function ObjectBody({ o, ctx }: { o: LayoutObject; ctx: LayoutRenderCtx }) {
         // a made-up time.
         const endMs = projectedServiceEndMs(ctx.pcoLive, ctx.planItems, ctx.now);
         if (endMs == null) return nothingToSay();
-        // The zone the app REASONS in when the operator has set one — a display
-        // driven from a UTC box must read the venue's clock, not the box's. Unset
-        // falls back to the viewer's own zone rather than the server's host zone,
-        // which is what fmtClock does for ServiceCue's projected times: an
-        // unconfigured UTC server would otherwise put every screen an hour(s) out.
-        // hourCycle is deliberately not passed — formatClock reads the app-wide
-        // 12h/24h setting, the same as every other clock in the app.
+        // Zone and hour cycle are deliberately not passed: formatClock reads the
+        // app's zone (the operator's setting, else the server's host zone) and the
+        // app-wide 12h/24h setting, the same as every other clock in the app. A
+        // display driven from a UTC box reads the venue's clock once it is set.
         const drift =
           deltaSec == null
             ? null
             : behind || ahead
               ? `${fmtDuration(Math.abs(deltaSec))} ${behind ? "behind" : "ahead"}`
               : "on plan";
-        return readout(formatClock(endMs, { timeZone: ctx.state.timezone }), {
+        return readout(formatClock(endMs), {
           valueColor: color,
           // `showLabel` keeps one meaning across both modes — "say ahead or
           // behind" — and here the figure comes with it, because the figure is
@@ -1788,10 +1796,6 @@ function SplMeterValue({
   );
 }
 
-function hhmm(iso: string): string {
-  return formatClock(iso);
-}
-
 /** A "nice" integer axis step (1 / 2 / 5 × 10ⁿ, minimum 1) for a target interval
  *  size. Keeps gridline labels round at any scale — 1, 2, 5 … up to thousands. */
 function niceStepInt(target: number): number {
@@ -2042,8 +2046,8 @@ function PeopleGraph({
       <span style={labelStyle(yBot)}>{yLabel(lo)}</span>
 
       {/* x-axis time labels — endpoints + thinned PCO item times */}
-      <span style={{ position: "absolute", left: `${PADL}%`, bottom: 0, color: stroke, opacity: 0.7, fontSize: `${fontPx}px`, lineHeight: 1 }}>{hhmm(history[0].t)}</span>
-      <span style={{ position: "absolute", right: `${PADR}%`, bottom: 0, color: stroke, opacity: 0.7, fontSize: `${fontPx}px`, lineHeight: 1 }}>{hhmm(history[n - 1].t)}</span>
+      <span style={{ position: "absolute", left: `${PADL}%`, bottom: 0, color: stroke, opacity: 0.7, fontSize: `${fontPx}px`, lineHeight: 1 }}>{formatClock(history[0].t)}</span>
+      <span style={{ position: "absolute", right: `${PADR}%`, bottom: 0, color: stroke, opacity: 0.7, fontSize: `${fontPx}px`, lineHeight: 1 }}>{formatClock(history[n - 1].t)}</span>
       {axisMarkers.map((m, i) => (
         <span
           key={`axt-${i}`}
@@ -2053,7 +2057,7 @@ function PeopleGraph({
             whiteSpace: "nowrap", pointerEvents: "none",
           }}
         >
-          {hhmm(m.t)}
+          {formatClock(m.t)}
         </span>
       ))}
 
@@ -2098,7 +2102,7 @@ function PeopleGraph({
             fontWeight: 600, pointerEvents: "none", whiteSpace: "nowrap", zIndex: 2,
           }}
         >
-          <div style={{ opacity: 0.75 }}>{hhmm(history[hIdx].t)}</div>
+          <div style={{ opacity: 0.75 }}>{formatClock(history[hIdx].t)}</div>
           <div>{vals[hIdx].toLocaleString()}</div>
           {nearMarker && <div style={{ opacity: 0.85, maxWidth: `${0.35 * H}px`, overflow: "hidden", textOverflow: "ellipsis" }}>{nearMarker.label}</div>}
         </div>
