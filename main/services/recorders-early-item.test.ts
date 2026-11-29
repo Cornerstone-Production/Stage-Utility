@@ -357,6 +357,109 @@ describe("after a service ends, before the next one", () => {
     assert.ok(!lines.some((l) => l.includes(`after ${keyFor("occ-b")} stopped`)), lines.join("\n"));
   });
 
+  // A record joined without aligning (attendanceUnaligned: an archive import or
+  // a History merge) holds samples in more than one frame. Counts still move
+  // INTO one, by its own baseline: that is the frame this box's counts are in,
+  // and the live sampler writes the next reading there by it anyway, so
+  // declining would only leave a hole in its ramp. They never move OUT of one:
+  // going back moves every arrival count it holds, and its baseline does not
+  // describe another machine's.
+  it("moves the arrivals into an unaligned next-service record by its baseline, and none back out of it", async (t) => {
+    let raw = 1000;
+    const { sensourceService } = await import("./sensource-service.js");
+    t.mock.method(sensourceService, "getLatest", () => ({ connected: true, total: { attendance: raw, occupancy: 200 } }));
+    const { attendanceStore } = await import("./attendance-store.js");
+    const imported = [
+      { t: iso(NINE + 65 * MIN), attendance: 4, occupancy: 150, phase: "pre" as const },
+      { t: iso(NINE + 66 * MIN), attendance: 9, occupancy: 155, phase: "pre" as const },
+    ];
+    await attendanceStore.upsert({
+      serviceKey: keyFor("occ-b"), serviceTypeId: "75953", serviceTypeName: "Service", planId, planTitle: "Early", seriesTitle: null,
+      serviceDate: "2026-11-08", serviceTimeId: "occ-b", serviceTimeStartsAt: iso(ELEVEN), startedAt: iso(NINE + 65 * MIN), endedAt: iso(NINE + 66 * MIN),
+      serviceStartedAt: null, samples: structuredClone(imported), attendanceBaseline: 900, attendanceUnaligned: true, totalAttendance: 0,
+      peakAttendance: 0, peakOccupancy: 0, minOccupancy: null, lastAttendance: 9, lastOccupancy: 155,
+    });
+    await tick(NINE, "occ-a", "welcome");
+    await airs(NINE + 2 * MIN, NINE + 30 * MIN, rolling, "song");
+    const messageLive = NINE + 32 * MIN;
+    await airs(messageLive, NINE + 68 * MIN, rolling, "message");
+    const drop = NINE + 70 * MIN;
+    for (let at = drop; at <= NINE + 84 * MIN; at += 2 * MIN) {
+      raw += 10;
+      await tickNoItem(at, "occ-b");
+    }
+
+    type Counts = { serviceKey: string; samples: { t: string; attendance: number; phase?: string }[]; attendanceBaseline: number | null };
+    const att = RECORDERS[1]![1];
+    assert.equal(att.current?.serviceKey, keyFor("occ-b"), "the split did not happen");
+    const nine = (await att.getRecord(keyFor("occ-a"))) as unknown as Counts;
+    assert.deepEqual(nine.samples.filter((x) => Date.parse(x.t) >= drop).map((x) => x.t), [], "the arrivals stayed in the stopped 9am");
+    const eleven = structuredClone(att.current as unknown as Counts);
+    assert.equal(eleven.attendanceBaseline, 900, "the unaligned record's baseline was changed");
+    assert.deepEqual(eleven.samples.slice(0, 2), imported, "the imported samples were changed");
+    const arrivals = eleven.samples.filter((x) => Date.parse(x.t) >= drop);
+    assert.equal(arrivals[0]?.t, iso(drop), "the arrivals counted after the stop are missing from the 11am");
+    // Counted by its baseline (raw - 900), as the live sampler counts the readings after them.
+    assert.deepEqual(arrivals.map((x) => x.attendance), [110, 120, 130, 140, 150, 160, 170, 180], "the arrivals are not counted by its baseline");
+
+    // The 9am comes back on the item it stopped on: nothing leaves the unaligned 11am.
+    await tick(NINE + 90 * MIN, "occ-b", "message", { since: messageLive });
+    assert.equal(att.current?.serviceKey, keyFor("occ-a"), "did not go back");
+    const back = att.current as unknown as Counts;
+    assert.deepEqual(back.samples.filter((x) => Date.parse(x.t) >= drop && Date.parse(x.t) < NINE + 90 * MIN).map((x) => x.t), [], "counts moved out of a record no one baseline describes");
+    const left = (await att.getRecord(keyFor("occ-b"))) as unknown as Counts;
+    assert.deepEqual(left.samples.map((x) => [x.t, x.attendance]), eleven.samples.map((x) => [x.t, x.attendance]), "the unaligned record's counts changed");
+    assert.equal(left.attendanceBaseline, 900);
+    assert.ok(
+      lines.some((l) => l.includes("[attendance-recorder]") && l.includes(`left in ${keyFor("occ-b")}`) && l.includes(keyFor("occ-a")) && l.includes("without aligning")),
+      lines.join("\n"),
+    );
+  });
+
+  it("takes the lull's counts back into an unaligned stopped record, and the next service still starts from its own count", async (t) => {
+    const { sensourceService } = await import("./sensource-service.js");
+    const rawAt = (ms: number) => 1000 + (10 * (ms - NINE)) / MIN;
+    t.mock.method(sensourceService, "getLatest", () => ({ connected: true, total: { attendance: rawAt(Date.now()), occupancy: 200 } }));
+    const { attendanceStore } = await import("./attendance-store.js");
+    await tick(NINE, "occ-a", "welcome");
+    const songLive = NINE + 2 * MIN;
+    await airs(songLive, NINE + 74 * MIN, rolling, "song");
+    for (let at = NINE + 76 * MIN; at <= NINE + 88 * MIN; at += 2 * MIN) await tickNoItem(at, "occ-b");
+    // Another machine's 9am is joined into this one unaligned while the ramp record is open.
+    const stored = await attendanceStore.get(keyFor("occ-a"));
+    assert.ok(stored, "the 9am was not saved at the split");
+    await attendanceStore.upsert({ ...structuredClone(stored), attendanceUnaligned: true });
+
+    await tick(NINE + 90 * MIN, "occ-b", "song", { since: songLive });
+
+    type Counts = { serviceKey: string; samples: { t: string; attendance: number; phase?: string }[] };
+    const nine = RECORDERS[1]![1].current as unknown as Counts;
+    assert.equal(nine.serviceKey, keyFor("occ-a"), "did not go back");
+    const lull = nine.samples.filter((x) => Date.parse(x.t) >= NINE + 76 * MIN && x.phase === "pre");
+    assert.ok(lull.length > 0, "the lull's counts did not go back to the 9am");
+    assert.deepEqual(lull.filter((x) => x.attendance !== rawAt(Date.parse(x.t)) - rawAt(NINE)), [], "not counted from the 9am's own baseline");
+    assert.equal(await RECORDERS[1]![1].getRecord(keyFor("occ-b")), null, "the emptied ramp record was kept");
+
+    // The 11am begins with its opening item, from its own first count.
+    await tick(NINE + 112 * MIN, "occ-b", "welcome");
+    const eleven = RECORDERS[1]![1].current as unknown as Counts;
+    assert.equal(eleven.serviceKey, keyFor("occ-b"));
+    assert.equal(eleven.samples.find((x) => Date.parse(x.t) >= NINE + 112 * MIN)?.attendance, 0, "the 11am counts the lull's arrivals again");
+  });
+
+  it("moves nothing out of a record that holds attendance joined without aligning", () => {
+    type Sample = { t: string; attendance: number; occupancy: number; phase?: "pre" | "post" };
+    type Att = { serviceKey: string; samples: Sample[]; attendanceBaseline: number | null; attendanceUnaligned?: true };
+    const at = (m: number, attendance: number, phase?: "pre" | "post"): Sample => ({ t: iso(NINE + m * MIN), attendance, occupancy: 100, ...(phase ? { phase } : {}) });
+    const from: Att = { serviceKey: "a", attendanceBaseline: 100, attendanceUnaligned: true, samples: [at(30, 300), at(74, 330, "pre")] };
+    const into: Att = { serviceKey: "b", attendanceBaseline: null, samples: [] };
+    const before = structuredClone({ from, into });
+    const moved = (attendanceRecorder as unknown as { takeAfterStop(f: Att, i: Att, s: string): boolean }).takeAfterStop(from, into, iso(NINE + 70 * MIN));
+
+    assert.equal(moved, false, "counts were moved out of a record no baseline describes");
+    assert.deepEqual({ from, into }, before);
+  });
+
   it("starts a resumed next-service record from its own count after a go-back emptied it", async (t) => {
     // The 11am's record was already there, empty (a split from earlier), so
     // going back empties it rather than removing it. When the 11am really

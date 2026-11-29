@@ -74,6 +74,10 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
     sensourceService.pollNowIfIdle();
   }
 
+  protected override isEmptyRecord(record: ServiceAttendance): boolean {
+    return record.samples.length === 0;
+  }
+
   /**
    * The arrival-ramp counts taken after the outgoing service stopped: while it
    * held the stopped record in case the service came back (see
@@ -81,15 +85,23 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
    * service's. Re-based on the incoming record's own baseline, which is the
    * first of them when it has none, as its other samples are. Going back to a
    * stopped service, the ramp record's counts return to it the same way.
+   *
+   * Moved into a record joined without aligning (attendanceUnaligned) all the
+   * same: its baseline is the frame this box's own counts are in, and the live
+   * sampler writes the next reading into it by that baseline anyway. Never
+   * moved OUT of one: its baseline does not describe every sample in it, and
+   * going back moves every arrival count it holds, another machine's included.
    */
-  protected override isEmptyRecord(record: ServiceAttendance): boolean {
-    return record.samples.length === 0;
-  }
-
   protected override takeAfterStop(from: ServiceAttendance, into: ServiceAttendance, stopIso: string, back = false): boolean {
     const stopMs = Date.parse(stopIso);
     const moving = from.samples.filter((x) => x.phase === "pre" && Date.parse(x.t) >= stopMs);
     if (moving.length === 0) return false;
+    if (from.attendanceUnaligned) {
+      console.log(
+        `[attendance-recorder] ${scrub(moving.length)} count(s) left in ${scrub(from.serviceKey)}, not moved to ${scrub(into.serviceKey)}: it holds attendance joined without aligning (an archive import or a History merge), so no one baseline re-bases them`,
+      );
+      return false;
+    }
     const fromBase = from.attendanceBaseline ?? 0;
     const rawOf = (x: AttendanceSample) => x.attendance + fromBase;
     into.attendanceBaseline ??= rawOf(moving[0]!);
