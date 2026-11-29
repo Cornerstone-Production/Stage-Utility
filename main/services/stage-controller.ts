@@ -2297,15 +2297,12 @@ export class StageController {
     if (this.autoAdvancedFromPlanId === planId) return this.setRolloverHeld(null);
     const retry = this.rolloverRetry?.planId === planId ? this.rolloverRetry : null;
     if (retry && Date.now() < retry.at) return this.setRolloverHeld(null);
-    const endIso = await pcoService
-      .getServiceEnd(this.pcoAppId, this.pcoSecret, this.state.serviceTypeId, planId)
-      .catch(() => null);
+    const ended = await this.planEnd(this.state.serviceTypeId, planId);
     // An end that cannot be read changes nothing: a held plan stays said, and none is
     // said on a guess.
-    if (!endIso) return;
-    const end = Date.parse(endIso);
-    if (!Number.isFinite(end)) return;
-    if (Date.now() < end + StageController.ROLLOVER_GRACE_MS) return this.setRolloverHeld(null);
+    if (!ended) return;
+    if (!ended.over) return this.setRolloverHeld(null);
+    const end = ended.at;
 
     // A service Planning Center still reports running is not over, however long
     // past its planned end it runs: nothing time-based may stop it. No time limit,
@@ -2366,11 +2363,37 @@ export class StageController {
   private async followedPlanOver(): Promise<boolean> {
     if (!this.state.serviceTypeId || !this.state.planId) return false;
     if (this.followedPlanLive()) return false;
-    const endIso = await pcoService
-      .getServiceEnd(this.pcoAppId!, this.pcoSecret!, this.state.serviceTypeId, this.state.planId)
-      .catch(() => null);
-    const end = endIso ? Date.parse(endIso) : NaN;
-    return Number.isFinite(end) && Date.now() > end + StageController.ROLLOVER_GRACE_MS;
+    return (await this.planEnd(this.state.serviceTypeId, this.state.planId))?.over === true;
+  }
+
+  /**
+   * When a plan's service ends, and whether that was more than the rollover grace
+   * ago. Null when Planning Center cannot say: no `ends_at`, a failed read, or a
+   * time that does not parse. The one reading behind the rollover, the scan it
+   * runs and followedPlanOver: three copies disagreed at exactly end + grace, so
+   * the rollover fired, the scan picked the same plan back, and a retry was armed.
+   * Not the live check: each caller asks that in its own place.
+   */
+  private async planEnd(serviceTypeId: string, planId: string): Promise<{ at: number; over: boolean } | null> {
+    // A failed read is "cannot say", which every caller reads as not over: the
+    // plan is kept rather than dropped on a guess. Said once per outage of the
+    // type, not once per live tick.
+    const key = `end:${serviceTypeId}`;
+    let endIso: string | null;
+    try {
+      endIso = await pcoService.getServiceEnd(this.pcoAppId!, this.pcoSecret!, serviceTypeId, planId);
+    } catch (err) {
+      const decision = this.plansOutage.fail(key, errorMessage(err), Date.now());
+      if (decision.log) {
+        console.warn(`[plans] could not read when a plan's service ends, so it is not treated as over: ${scrub(errorMessage(err))}${scrub(decision.note)}`);
+      }
+      return null;
+    }
+    const recovered = this.plansOutage.ok(key, Date.now());
+    if (recovered.log) console.log(`[plans] plan service ends can be read again${scrub(recovered.note)}`);
+    const at = endIso ? Date.parse(endIso) : NaN;
+    if (!Number.isFinite(at)) return null;
+    return { at, over: Date.now() > at + StageController.ROLLOVER_GRACE_MS };
   }
 
   async setPlan(id: string): Promise<StageState> {
@@ -2467,17 +2490,11 @@ export class StageController {
         // into a burst of concurrent /plan_times calls that PCO answered with 429s.
         let nearest: PlanDTO | null = null;
         for (const p of plans) {
-          const endIso = await pcoService
-            .getServiceEnd(this.pcoAppId!, this.pcoSecret!, type.id, p.id)
-            .catch(() => null);
-          if (endIso) {
-            const end = Date.parse(endIso);
+          if ((await this.planEnd(type.id, p.id))?.over) {
             // Never the followed plan while Planning Center reports it live: a
             // service running long is not finished, whatever its planned end.
             const liveNow = p.id === this.state.planId && type.id === this.state.serviceTypeId && this.followedPlanLive();
-            if (!liveNow && Number.isFinite(end) && Date.now() > end + StageController.ROLLOVER_GRACE_MS) {
-              continue; // finished plan still lingering in filter=future — skip it
-            }
+            if (!liveNow) continue; // finished plan still lingering in filter=future — skip it
           }
           nearest = p; // service still upcoming / within grace, or end unknown
           break;

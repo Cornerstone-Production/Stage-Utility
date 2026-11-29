@@ -92,6 +92,10 @@ A read that fails does not move the plan:
   fails with the reason rather than reporting a refresh.
 - A type that fails while the followed plan's type answers is passed over, and
   the plan follows the types that answered.
+- A plan whose service end cannot be read is not treated as over, so it is
+  kept; said once per outage of its type, `[plans] could not read when a plan's
+  service ends …`, and `[plans] plan service ends can be read again` when it
+  recovers.
 - None of this keeps a plan whose service ended more than an hour ago: that one
   moves on as if every type had answered (`[plans] the followed plan … is over`).
   A rollover that cannot move anywhere is tried again after a minute, then after
