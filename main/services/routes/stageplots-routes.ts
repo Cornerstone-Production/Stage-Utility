@@ -146,7 +146,8 @@ import { BodyTooLargeError, type RouteCtx, error, json, queryNumber, readObjectB
 const PREFIX = "/api/stageplots";
 
 /** A refusal raised inside a store update, so the update writes nothing. */
-class Refused extends Error {
+/** Exported for stageplots-refused-reply.test.ts. */
+export class Refused extends Error {
   constructor(
     readonly status: number,
     message: string,
@@ -162,7 +163,8 @@ function newId(prefix: "v" | "p" | "b"): string {
 
 
 
-function answer(res: http.ServerResponse, err: Refused): void {
+/** Exported for stageplots-refused-reply.test.ts. */
+export function answer(res: http.ServerResponse, err: Refused): void {
   json(res, { error: replyShown(err.message), ...err.extra }, err.status);
 }
 
