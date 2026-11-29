@@ -10,6 +10,7 @@ import { describe, it } from "node:test";
 
 import { PUBLISH_MAX_BODY_BYTES } from "../types/servicecue-publish.js";
 import { FakeReceiver, PAGE_STATUS, waitFor } from "./fixtures/publish-receiver.js";
+import { captureLeveledConsole } from "./fixtures/capture-console.js";
 import { startSelfSignedPage } from "./fixtures/self-signed-page.js";
 import { framesOf, harness, installPublisherHooks, logs, publishAll, sleep, TOKEN, type Harness } from "./fixtures/publisher-harness.js";
 
@@ -302,7 +303,7 @@ describe("its settings", () => {
   });
 
   it("hold it, with the cause, when the token cannot be read, send nothing, and go once it can be read again", async (t) => {
-    const lines = logs(t);
+    const lines = captureLeveledConsole(t);
     const h = await harness();
     let unreadable = true;
     Object.defineProperty(h.token, "value", {
@@ -316,7 +317,7 @@ describe("its settings", () => {
     assert.deepEqual(h.pub.status().lastError, { kind: "config", message: "The publishing token could not be read: EACCES: secrets.bin" });
     assert.equal(h.page.requests.length, 0, "something was sent with no token");
     // An error, not the "held" warning an address or a token the rules refuse gets: there is nothing to change, only to fix.
-    assert.deepEqual(lines.filter((l) => l.includes("[publish]")), ["[publish] could not read the publishing token: EACCES: secrets.bin"]);
+    assert.deepEqual(lines.filter((l) => l.includes("[publish]")), ["error [publish] could not read the publishing token: EACCES: secrets.bin"]);
 
     unreadable = false;
     await h.pub.apply();

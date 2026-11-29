@@ -66,6 +66,10 @@ describe("hideSecrets", () => {
     assert.equal(hideSecrets("a SECRET1 b SECRET1 c SECRET2", ["SECRET1", "SECRET2"]), `a ${HIDDEN} b ${HIDDEN} c ${HIDDEN}`);
   });
 
+  test("a one-character secret is still a secret by default", () => {
+    assert.equal(hideSecrets("a b", ["a"]), `${HIDDEN} b`);
+  });
+
   test("an empty secret hides nothing", () => {
     assert.equal(hideSecrets("abc", [""]), "abc");
     assert.equal(hideSecrets("abc", [""], { minLength: 0 }), "abc", "a floor under 1 is 1");
