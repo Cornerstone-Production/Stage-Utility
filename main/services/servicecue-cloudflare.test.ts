@@ -206,6 +206,19 @@ describe("a deploy", () => {
     });
   });
 
+  it("leaves a value under 8 characters in what a failure says, so a short token handed back cannot cut words out of it", async () => {
+    // A session token far shorter than any real one, and an answer quoting it beside the API token.
+    fake.respond = (r) => {
+      if (r.method === "POST" && r.path.endsWith("/assets-upload-session")) return { status: 200, body: { success: true, errors: [], messages: [], result: { jwt: "abc12", buckets: [] } } };
+      if (r.method === "PUT") return failure(400, 10021, `saw ${API_TOKEN}, and the assets token abc12 is not known`);
+      return undefined;
+    };
+    await assert.rejects(client().deploy(readBundle(bundle.dir), "1.28.0"), (err: unknown) => {
+      assert.equal((err as Error).message, "saw [removed], and the assets token abc12 is not known");
+      return true;
+    });
+  });
+
   it("does not follow a redirect, which would carry the token where it pointed", async () => {
     fake.respond = () => ({ status: 302, body: {}, headers: { Location: `${fake.origin}/elsewhere` } });
     await assert.rejects(client().verifyToken(), CloudflareError);

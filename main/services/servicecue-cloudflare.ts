@@ -31,6 +31,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { errorMessage, fetchFailureMessage, isNotFound } from "./errors.js";
+import { hideSecrets, type HideOptions } from "./publish-target.js";
 import { SMALL_JSON_ANSWER_BYTES, readCapped } from "./capped-download.js";
 import { isRecord, isStringList } from "../types/is-record.js";
 import { pinToOrigin } from "./pinned-origin.js";
@@ -116,6 +117,15 @@ export class CloudflareError extends Error {
 
 /** Longest part of Cloudflare's words that is kept: they reach the log and the card. */
 const MAX_MESSAGE = 400;
+
+/**
+ * How this client hides, apart from the publishers' default (publish-target.ts hideSecrets):
+ *  - minLength 8: the tokens Cloudflare hands back mid-deploy are hidden as they arrive, and one
+ *    under 8 characters is left in place, so a short value cannot cut ordinary words out of the
+ *    message. Real ones are JWTs, far longer.
+ *  - mark "[removed]": what the deploy card and the log have always shown for one.
+ */
+const CLOUDFLARE_HIDING: HideOptions = { minLength: 8, mark: "[removed]" };
 
 interface Envelope {
   success?: unknown;
@@ -376,8 +386,7 @@ export function createCloudflare(opts: CloudflareOptions): CloudflareClient {
   /** Secrets this client has handled, taken out of anything it says about a failure. */
   const secrets = new Set<string>([token]);
   const redact = (text: string): string => {
-    let out = text;
-    for (const secret of secrets) if (secret.length >= 8) out = out.split(secret).join("[removed]");
+    const out = hideSecrets(text, secrets, CLOUDFLARE_HIDING);
     return out.length > MAX_MESSAGE ? `${out.slice(0, MAX_MESSAGE)}...` : out;
   };
 

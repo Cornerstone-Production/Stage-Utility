@@ -68,5 +68,11 @@ describe("hideSecrets", () => {
 
   test("an empty secret hides nothing", () => {
     assert.equal(hideSecrets("abc", [""]), "abc");
+    assert.equal(hideSecrets("abc", [""], { minLength: 0 }), "abc", "a floor under 1 is 1");
+  });
+
+  test("a caller's own floor and mark, from any iterable", () => {
+    const secrets = new Set(["short", "a-longer-one"]);
+    assert.equal(hideSecrets("short and a-longer-one", secrets, { minLength: 8, mark: "[removed]" }), "short and [removed]");
   });
 });
