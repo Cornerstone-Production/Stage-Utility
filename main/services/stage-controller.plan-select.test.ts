@@ -1,0 +1,111 @@
+// Choosing a service type and a plan: what the state and settings.json say after.
+//
+// Switching the service type clears the plan. The fields that name a plan are
+// cleared together everywhere else, and the switch left one behind: planDates
+// stayed, so Home showed "No plan selected" over the old plan's dates, and the
+// next boot restored them.
+//
+// Planning Center is stubbed: it is the network. Driven through the real
+// controller and the real settings store on an empty data dir.
+
+import assert from "node:assert/strict";
+import { after, beforeEach, describe, it } from "node:test";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+
+const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-plan-select-"));
+process.env.STAGE_UTILITY_DATA = TMP;
+process.env.HOME = path.join(TMP, "home");
+
+const { stageController } = await import("./stage-controller.js");
+const { pcoService } = await import("./pco-service.js");
+const { settingsStore } = await import("./settings-store.js");
+const { captureConsole } = await import("./fixtures/capture-console.js");
+
+const ctl = stageController as unknown as {
+  state: Record<string, unknown>;
+  pcoAppId: string | null;
+  pcoSecret: string | null;
+  broadcast: () => void;
+  currentPlanSortDate: string | null;
+  loadAllViewRawSlots: (typeId: string | null, planId: string | null) => Promise<void>;
+};
+const pco = pcoService as unknown as Record<string, unknown>;
+const real = {
+  listServiceTypes: pco.listServiceTypes,
+  listUpcomingPlans: pco.listUpcomingPlans,
+  listRecentPlans: pco.listRecentPlans,
+  getServiceEnd: pco.getServiceEnd,
+  listTeamMembers: pco.listTeamMembers,
+  listPersonPrepTags: pco.listPersonPrepTags,
+};
+const realBroadcast = ctl.broadcast;
+const realLoadSlots = ctl.loadAllViewRawSlots;
+
+const HELD = { id: "p-held", title: "Held plan", seriesTitle: "Series", sortDate: "2026-11-16T00:00:00Z", dates: "Nov 16" };
+const WED = { id: "p-wed", title: "Midweek", seriesTitle: null, sortDate: "2026-11-18T00:00:00Z", dates: "Nov 18" };
+
+beforeEach(async () => {
+  ctl.pcoAppId = "app";
+  ctl.pcoSecret = "secret";
+  ctl.broadcast = () => {};
+  ctl.loadAllViewRawSlots = realLoadSlots;
+  pco.listServiceTypes = async () => [
+    { id: "1", name: "Sunday" },
+    { id: "2", name: "Wednesday" },
+  ];
+  pco.listUpcomingPlans = async (_a: string, _s: string, typeId: string) => (typeId === "1" ? [HELD] : [WED]);
+  pco.listRecentPlans = async () => [];
+  pco.getServiceEnd = async () => null;
+  pco.listTeamMembers = async () => [];
+  pco.listPersonPrepTags = async () => [];
+  const plan = { serviceTypeId: "1", serviceTypeName: "Sunday", planId: HELD.id, planTitle: HELD.title, planSeriesTitle: HELD.seriesTitle, planDates: HELD.dates };
+  ctl.state = { ...ctl.state, ...plan, allowedServiceTypeIds: [], planMode: "manual" };
+  ctl.currentPlanSortDate = HELD.sortDate;
+  await settingsStore.patch(plan);
+});
+after(async () => {
+  Object.assign(pco, real);
+  ctl.broadcast = realBroadcast;
+  ctl.loadAllViewRawSlots = realLoadSlots;
+  await fs.rm(TMP, { recursive: true, force: true });
+});
+
+describe("switching the service type", () => {
+  it("clears every field of the plan, in memory and in settings.json", async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    await stageController.setServiceType("2");
+    const noPlan = { planId: null, planTitle: null, planSeriesTitle: null, planDates: null };
+    const s = ctl.state;
+    assert.deepEqual(
+      { planId: s.planId, planTitle: s.planTitle, planSeriesTitle: s.planSeriesTitle, planDates: s.planDates },
+      noPlan,
+      "the old plan's dates were left on the state beside no plan",
+    );
+    assert.equal(ctl.currentPlanSortDate, null, "the old plan's date was left for the next override to carry");
+    const saved = await settingsStore.load();
+    assert.deepEqual(
+      { planId: saved.planId, planTitle: saved.planTitle, planSeriesTitle: saved.planSeriesTitle, planDates: saved.planDates },
+      noPlan,
+      "the old plan's dates were saved beside no plan, for the next boot to restore",
+    );
+  });
+
+  it("never shows no plan beside the old plan's dates while auto mode moves to another type", async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    ctl.state = { ...ctl.state, planMode: "auto" };
+    pco.listUpcomingPlans = async (_a: string, _s: string, typeId: string) => (typeId === "2" ? [WED] : []);
+    // What a broadcast during the switch would publish: the state as the boards reload.
+    const seen: { planId: unknown; planDates: unknown }[] = [];
+    ctl.loadAllViewRawSlots = async (typeId, planId) => {
+      seen.push({ planId: ctl.state.planId, planDates: ctl.state.planDates });
+      return realLoadSlots.call(stageController, typeId, planId);
+    };
+    await stageController.selectGlobalNextPlan();
+    assert.equal(ctl.state.planId, "p-wed");
+    for (const s of seen) {
+      if (s.planId === null) assert.equal(s.planDates, null, "mid-switch, the state named no plan beside the old plan's dates");
+    }
+  });
+});

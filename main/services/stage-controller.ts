@@ -119,6 +119,11 @@ import { cleared } from "./timers.js";
 
 const PRIMARY_DISPLAY_ID = "display-1";
 
+/** The fields that name a plan, as no plan. Every path that clears the plan
+ *  writes all four, in memory and to settings.json: one left behind is the old
+ *  plan's dates shown under "No plan selected", and restored at the next boot. */
+const NO_PLAN = { planId: null, planTitle: null, planSeriesTitle: null, planDates: null } as const;
+
 /**
  * The embedded-view font size that shipped as the palette default, and the one
  * that replaced it.
@@ -764,7 +769,8 @@ export class StageController {
       planId: settings.planId,
       planTitle: settings.planTitle,
       planSeriesTitle: settings.planSeriesTitle ?? null,
-      planDates: settings.planDates ?? null,
+      // Only beside a plan: a type switch used to clear the plan and save its dates.
+      planDates: settings.planId ? (settings.planDates ?? null) : null,
       views,
       outputs,
       showQr,
@@ -1292,28 +1298,7 @@ export class StageController {
     if (!found) throw new Error(`Service type ${id} not found`);
 
     console.log(`[stage-controller] setServiceType → ${scrub(id)} (${scrub(found.name)})`);
-
-    this.state = {
-      ...this.state,
-      serviceTypeId: id,
-      serviceTypeName: found.name,
-      planId: null,
-      planTitle: null,
-      planSeriesTitle: null,
-    };
-    this.teamMembers = [];
-
-    // Reload raw slots for every view with the new service type. No plan yet —
-    // the board is the new type's default until selectNextPlan lands one.
-    await this.loadAllViewRawSlots(id, null);
-
-    await settingsStore.patch({
-      serviceTypeId: id,
-      serviceTypeName: found.name,
-      planId: null,
-      planTitle: null,
-      planSeriesTitle: null,
-    });
+    await this.applyServiceType(found);
 
     if (this.state.planMode === "auto") {
       await this.selectNextPlan();
@@ -2400,14 +2385,7 @@ export class StageController {
 
     if (plans.length === 0) {
       console.log("[stage-controller] selectNextPlan: no upcoming plans");
-      this.state = { ...this.state, planId: null, planTitle: null, planSeriesTitle: null, planDates: null };
-      this.teamMembers = [];
-      this.currentPlanSortDate = null;
-      await settingsStore.patch({ planId: null, planTitle: null, planSeriesTitle: null, planDates: null });
-      // No plan means no override applies — back to the service type's default.
-      await this.loadAllViewRawSlots(this.state.serviceTypeId, null);
-      await this.reResolveAll();
-      this.broadcast();
+      await this.clearPlan();
       return this.state;
     }
 
@@ -2544,21 +2522,7 @@ export class StageController {
     if (!best) {
       // No candidate has any upcoming plans — clear plan, keep service type or set null.
       console.log("[stage-controller] selectGlobalNextPlan — no upcoming plans found across all candidates");
-      this.state = {
-        ...this.state,
-        planId: null,
-        planTitle: null,
-        planSeriesTitle: null,
-        planDates: null,
-        lastRefreshedAt: new Date().toISOString(),
-      };
-      this.teamMembers = [];
-      this.currentPlanSortDate = null;
-      await settingsStore.patch({ planId: null, planTitle: null, planSeriesTitle: null, planDates: null });
-      // No plan means no override applies — back to the service type's default.
-      await this.loadAllViewRawSlots(this.state.serviceTypeId, null);
-      await this.reResolveAll();
-      this.broadcast();
+      await this.clearPlan();
       return this.state;
     }
 
@@ -2571,22 +2535,7 @@ export class StageController {
     );
 
     // Switch service type if needed and reload display slots.
-    if (this.state.serviceTypeId !== best.type.id) {
-      this.state = {
-        ...this.state,
-        serviceTypeId: best.type.id,
-        serviceTypeName: best.type.name,
-        planId: null,
-        planTitle: null,
-        planSeriesTitle: null,
-      };
-      this.teamMembers = [];
-      await this.loadAllViewRawSlots(best.type.id, null);
-      await settingsStore.patch({
-        serviceTypeId: best.type.id,
-        serviceTypeName: best.type.name,
-      });
-    }
+    if (this.state.serviceTypeId !== best.type.id) await this.applyServiceType(best.type);
 
     await this.applyPlan(best.plan);
     return this.state;
@@ -6218,6 +6167,32 @@ export class StageController {
     if (!this.pcoAppId || !this.pcoSecret) {
       throw new Error("PCO not configured — add App ID and Secret in Integrations settings");
     }
+  }
+
+  /**
+   * Follow `type` with no plan yet: a plan of the previous type is no plan of
+   * this one. Reloads every board as the new type's default, which it stays
+   * until a plan lands. The one switch behind setServiceType and auto mode's
+   * move to another type, so neither leaves a field of the old plan behind.
+   */
+  private async applyServiceType(type: { id: string; name: string }): Promise<void> {
+    this.state = { ...this.state, serviceTypeId: type.id, serviceTypeName: type.name, ...NO_PLAN };
+    this.teamMembers = [];
+    this.currentPlanSortDate = null;
+    await this.loadAllViewRawSlots(type.id, null);
+    await settingsStore.patch({ serviceTypeId: type.id, serviceTypeName: type.name, ...NO_PLAN });
+  }
+
+  /** Follow no plan on the current type: Planning Center answered with none. */
+  private async clearPlan(): Promise<void> {
+    this.state = { ...this.state, ...NO_PLAN, lastRefreshedAt: new Date().toISOString() };
+    this.teamMembers = [];
+    this.currentPlanSortDate = null;
+    await settingsStore.patch(NO_PLAN);
+    // No plan means no override applies — back to the service type's default.
+    await this.loadAllViewRawSlots(this.state.serviceTypeId, null);
+    await this.reResolveAll();
+    this.broadcast();
   }
 
   private async applyPlan(plan: PlanDTO): Promise<void> {
