@@ -44,8 +44,9 @@ export async function resolvePublishTarget(seams: PublishTargetSeams): Promise<R
     const cause = errorMessage(err);
     return { ok: false, reason: "unreadable", unset: false, message: `The publishing settings could not be read: ${cause}`, cause };
   }
+  // The file can be edited by hand, so the address may not be text: parsePublishUrl takes anything, and so does unset.
   const parsed = parsePublishUrl(url);
-  if (!parsed.ok) return { ok: false, reason: "address", unset: url.trim() === "", message: parsed.message };
+  if (!parsed.ok) return { ok: false, reason: "address", unset: typeof url !== "string" || url.trim() === "", message: parsed.message };
   let token: string;
   try {
     token = (await seams.loadToken(parsed.origin)).trim();
