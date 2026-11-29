@@ -21,15 +21,15 @@ import { errorMessage } from "@main/services/errors";
 import { logFailure } from "../lib/report-failure";
 
 /** What each field shows when the target has never stored it. */
-const CONFIG_DEFAULTS: Partial<Record<string, unknown>> = { host: "", port: 8000, subscribeAddress: "", subscribeIntervalSec: 9 };
+const CONFIG_DEFAULTS = { host: "", port: 8000, subscribeAddress: "", subscribeIntervalSec: 9 };
 
 function TargetCard({ target, onChange }: { target: OscTarget; onChange: (t: OscTarget[]) => void }) {
   // A refused rename, or an emptied field, puts the saved name back (useNameDraft).
   const name = useNameDraft(target.name, (renamed) => patch({ name: renamed }));
   const [host, setHost] = useState(String(target.config.host ?? ""));
-  const [port, setPort] = useState<number>(Number(target.config.port ?? 8000));
+  const [port, setPort] = useState<number>(Number(target.config.port ?? CONFIG_DEFAULTS.port));
   const [sub, setSub] = useState(String(target.config.subscribeAddress ?? ""));
-  const [subSec, setSubSec] = useState<number>(Number(target.config.subscribeIntervalSec ?? 9));
+  const [subSec, setSubSec] = useState<number>(Number(target.config.subscribeIntervalSec ?? CONFIG_DEFAULTS.subscribeIntervalSec));
   const test = useConnectionTest(
     () => ipc<TestOutcome>("osc:testTarget", { id: target.id }),
     (err) => logFailure("osc", "test target", err, target.id),
@@ -50,7 +50,7 @@ function TargetCard({ target, onChange }: { target: OscTarget; onChange: (t: Osc
   const patchConfig = (p: Record<string, unknown>) => {
     // A Test answers for the address it ran against. A field left as it was is no
     // edit — a blur saves it all the same — so only a changed one takes the answer down.
-    if (Object.entries(p).some(([k, v]) => ((target.config as Record<string, unknown>)[k] ?? CONFIG_DEFAULTS[k]) !== v)) test.invalidate();
+    if (Object.entries(p).some(([k, v]) => ((target.config as Record<string, unknown>)[k] ?? (CONFIG_DEFAULTS as Record<string, unknown>)[k]) !== v)) test.invalidate();
     return patch({ config: p });
   };
 
@@ -187,6 +187,7 @@ export function OscTargetsPanel({ className }: { className?: string }) {
       error={targetsQuery.error}
       onRetry={() => void targetsQuery.refetch()}
       noun="OSC targets"
+      logTag="osc"
       empty={{ title: "No OSC targets", hint: "Add a target device to send OSC from custom-layout buttons." }}
       addLabel="Add target"
       onAdd={handleAdd}

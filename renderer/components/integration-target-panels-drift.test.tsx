@@ -122,7 +122,7 @@ describe("a list read that fails", () => {
     { name: "wireless", mountIt: () => React.createElement(WirelessConnectionsPanel), reads: { ...WL_READS([]), "/api/wireless/connections": new Error("down") }, empty: /No wireless connections/ },
   ];
   for (const c of cases) {
-    test(`on the ${c.name} panel is an error with Retry, never an empty list`, async () => {
+    test(`on the ${c.name} panel is an error with Retry, never an empty list, and is logged`, async () => {
       const f = stubFetchWithLog((url) => {
         const hit = Object.entries(c.reads).find(([suffix]) => url.endsWith(suffix));
         if (hit && hit[1] instanceof Error) return reply(500, { error: "down" });
@@ -133,11 +133,36 @@ describe("a list read that fails", () => {
         await eventually(() => screen.getByRole("button", { name: "Retry" }));
         assert.match(text(document.body), /Couldn.t load/);
         assert.doesNotMatch(text(document.body), c.empty, "a failed read was drawn as an empty list, inviting an Add");
+        assert.ok(f.logs.some((l) => l.tag === c.name.toLowerCase() && /load/.test(l.message)), `no log line for the failed read: ${JSON.stringify(f.logs)}`);
       } finally {
         f.restore();
       }
     });
   }
+});
+
+describe("a failed refresh", () => {
+  test("leaves the rows on screen, on the OSC panel", async () => {
+    let fail = false;
+    const f = stubFetchWithLog((url) => {
+      if (url.endsWith("/api/osc/targets") && fail) return reply(500, { error: "down" });
+      const reads = OSC_READS([OSC_TARGET()]) as Record<string, unknown>;
+      const hit = Object.entries(reads).find(([suffix]) => url.endsWith(suffix));
+      return ok(hit ? hit[1] : {});
+    });
+    try {
+      await mount(React.createElement(OscTargetsPanel));
+      await eventually(() => screen.getByRole("textbox", { name: "Target name" }));
+      fail = true;
+      for (const c of clients) await c.invalidateQueries({ queryKey: ["osc:listTargets"] });
+      await settle();
+      await settle();
+      assert.ok(screen.getByRole("textbox", { name: "Target name" }), "a failed refresh took the list down");
+      assert.equal(screen.queryAllByRole("button", { name: "Retry" }).length, 0);
+    } finally {
+      f.restore();
+    }
+  });
 });
 
 test("the RossTalk panel does not say \"No targets yet\" while its targets are still loading", async () => {
@@ -236,6 +261,10 @@ describe("a Test answer", () => {
       net.restore();
     }
   });
+
+  // A provider change also takes the answer down (wireless handleProviderChange). It
+  // is not unit-tested: it goes through a Radix Select, which jsdom cannot open.
+  // Driven in a browser instead.
 
   test("that the server refuses is logged under [osc], as the wireless panel's is", async () => {
     const net = stub(OSC_READS([OSC_TARGET()]), { "/api/osc/targets/t1/test": () => reply(500, { error: "socket closed" }) });

@@ -176,7 +176,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
    * blur through handleConfigFieldBlur, because a keystroke is not a decision.
    */
   async function handleConfigValueChange(key: string, value: unknown) {
-    test.invalidate();
+    if (!sameJson(conn.config[key] ?? "", value)) test.invalidate();
     setLocalConfig((prev) => ({ ...prev, [key]: value }));
     try {
       const next = await ipc<WirelessConnection[]>("wireless:updateConnection", {
@@ -533,6 +533,7 @@ export function WirelessConnectionsPanel({ className }: WirelessConnectionsPanel
       error={loadError}
       onRetry={retryLoad}
       noun="wireless connections"
+      logTag="wireless"
       empty={{ title: "No wireless connections", hint: "Add a connection to monitor wireless microphone status." }}
       addLabel="Add connection"
       onAdd={handleAdd}

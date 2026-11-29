@@ -1,26 +1,24 @@
 // integration-row-list.tsx — the shell the integration panels that hold a list of
-// targets draw: OSC targets, RossTalk targets and wireless connections.
+// targets draw: OSC targets and wireless connections use IntegrationRowList whole;
+// RossTalk keeps its own card layout and uses listLoadState.
 //
-// Three things were written out three times: the loading spinner, the error with a
-// Retry, and the "Add" row under a divided list. Two panels had also drifted: a
-// failed read was drawn as an EMPTY list on OSC and RossTalk, which invites an Add
-// over a list that is only unread, while wireless said it could not load. A read
-// that is still in flight was drawn as empty on RossTalk too.
-//
-// What stays in each panel: the row, its fields and its handlers, the header field
-// above the list, and the wording of its empty state.
+// A read that is in flight draws a spinner, and one that failed says so with a
+// Retry: neither is drawn as an EMPTY list, which would invite an Add over a list
+// that is only unread. A failed refresh while rows are on screen leaves the rows.
+// The failure is logged under the panel's tag.
 
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { Loader2Icon, PlusIcon, XCircleIcon } from "lucide-react";
 
 import { errorMessage } from "@main/services/errors";
 import { Button, Separator } from "./ui";
+import { logFailure } from "../lib/report-failure";
 
 /** What a list draws instead of its rows while they cannot be drawn: a spinner while
  *  the read is in flight, the reason and a Retry when it failed, nothing otherwise.
  *  The error wins over the spinner only once the read has finished. */
-export function listLoadState(o: { loading: boolean; error: unknown; onRetry: () => void; noun: string }): ReactNode {
-  if (o.error && !o.loading) {
+export function listLoadState(o: { loading: boolean; error: unknown; hasRows: boolean; onRetry: () => void; noun: string }): ReactNode {
+  if (o.error && !o.loading && !o.hasRows) {
     return (
       <div className="flex flex-col items-start gap-2 py-3">
         <span className="flex items-center gap-1.5 text-body text-red-10">
@@ -34,7 +32,7 @@ export function listLoadState(o: { loading: boolean; error: unknown; onRetry: ()
       </div>
     );
   }
-  if (o.loading) {
+  if (o.loading && !o.hasRows) {
     return (
       <div className="flex items-center justify-center py-6">
         <Loader2Icon className="size-5 text-gray-9 animate-spin" />
@@ -42,6 +40,13 @@ export function listLoadState(o: { loading: boolean; error: unknown; onRetry: ()
     );
   }
   return null;
+}
+
+/** Puts a failed list read on /log, once per failure: `could not load {noun}`. */
+export function useLogLoadFailure(tag: string, noun: string, error: unknown): void {
+  useEffect(() => {
+    if (error) logFailure(tag, `load ${noun}`, error);
+  }, [tag, noun, error]);
 }
 
 /** The title-and-hint row above a list, with its one control on the right: the OSC
@@ -67,6 +72,8 @@ interface IntegrationRowListProps<T> {
   onRetry: () => void;
   /** What the list is of, for "Couldn’t load …". */
   noun: string;
+  /** The [tag] a failed read is logged under. */
+  logTag: string;
   empty: { title: string; hint: string };
   addLabel: string;
   onAdd: () => void;
@@ -74,7 +81,8 @@ interface IntegrationRowListProps<T> {
 
 /** Rows divided by a rule, an "Add" under them, and the loading, error and empty states. */
 export function IntegrationRowList<T>(p: IntegrationRowListProps<T>) {
-  const gate = listLoadState(p);
+  useLogLoadFailure(p.logTag, p.noun, p.error);
+  const gate = listLoadState({ ...p, hasRows: p.rows.length > 0 });
   if (gate) return gate;
   const add = (
     <Button variant="filled" size="small" onClick={p.onAdd} className={p.rows.length === 0 ? "mt-1" : "self-start"}>

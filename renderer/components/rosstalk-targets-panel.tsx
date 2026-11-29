@@ -9,7 +9,7 @@ import { useNameDraft } from "@renderer/lib/use-name-draft";
 import { reportFailure } from "../lib/report-failure";
 import { WIDE_PANEL_ATTR } from "./integration-dialog-size";
 import { TargetBadge } from "./connection-badge";
-import { listLoadState } from "./integration-row-list";
+import { listLoadState, useLogLoadFailure } from "./integration-row-list";
 
 const DEFAULT_PORT = 7788;
 
@@ -178,7 +178,8 @@ export function RossTalkTargetsPanel() {
   useEffect(() => onNotification("rosstalk:targets-changed", refresh), [refresh]);
 
   const targets = data?.targets ?? [];
-  const loadState = listLoadState({ loading: isLoading, error, onRetry: () => void refetch(), noun: "RossTalk targets" });
+  useLogLoadFailure("rosstalk", "RossTalk targets", error);
+  const loadState = listLoadState({ loading: isLoading, error, hasRows: targets.length > 0, onRetry: () => void refetch(), noun: "RossTalk targets" });
   const simulate = data?.simulate ?? true;
 
   return (
@@ -224,8 +225,7 @@ export function RossTalkTargetsPanel() {
           targets.map((t) => <TargetCard key={t.id} target={t} onChanged={refresh} />)
         ))}
 
-      {/* Add stays up while the read is loading or failed: it is a write, not a read. */}
-      <div>
+      {!loadState && <div>
         <Button
           variant="filled"
           size="small"
@@ -238,7 +238,7 @@ export function RossTalkTargetsPanel() {
         >
           <PlusIcon className="size-3.5" /> Add target
         </Button>
-      </div>
+      </div>}
     </div>
   );
 }
