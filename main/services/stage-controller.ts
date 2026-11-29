@@ -115,6 +115,7 @@ import { recheckServerId } from "./kiosk-responder.js";
 import { sameDuplicateCheck } from "./kiosk-duplicate-check.js";
 import { clampTextSize, isStorableTextSize, MAX_TEXT_SIZE, MIN_TEXT_SIZE } from "../types/text-size.js";
 import { DEFAULT_VIDEO_MODE, isRotation, isVideoMode, ROTATIONS, VIDEO_MODES } from "../types/output-format.js";
+import { cleared } from "./timers.js";
 
 const PRIMARY_DISPLAY_ID = "display-1";
 
@@ -617,6 +618,8 @@ export class StageController {
   private liveStale = false;
   // Hourly self-update availability check (+ scheduled auto-apply).
   private updateCheckTimer: ReturnType<typeof setInterval> | null = null;
+  /** The first check, three seconds after start, held so a pause cancels it too. */
+  private updateCheckBootTimer: ReturnType<typeof setTimeout> | null = null;
 
   // Hourly auto-refresh of the active plan.
   private autoRefreshTimer: ReturnType<typeof setInterval> | null = null;
@@ -3515,14 +3518,8 @@ export class StageController {
   }
 
   stopSlotsPruning(): void {
-    if (this.slotsPruneBootTimer) {
-      clearTimeout(this.slotsPruneBootTimer);
-      this.slotsPruneBootTimer = null;
-    }
-    if (this.slotsPruneTimer) {
-      clearInterval(this.slotsPruneTimer);
-      this.slotsPruneTimer = null;
-    }
+    this.slotsPruneBootTimer = cleared(this.slotsPruneBootTimer);
+    this.slotsPruneTimer = cleared(this.slotsPruneTimer);
   }
 
   // ── QR visibility ─────────────────────────────────────────────────────
@@ -3832,17 +3829,22 @@ export class StageController {
 
   /** Start the hourly update-availability check + scheduled auto-apply. */
   private startUpdateChecks(): void {
-    if (this.updateCheckTimer) clearInterval(this.updateCheckTimer);
-    // Initial check shortly after boot, then hourly.
-    setTimeout(() => void this.updateCheckTick(), 3_000);
+    this.stopUpdateChecks();
+    // Initial check shortly after boot, then hourly. Both handles are kept: the
+    // boot one was not, so a restore that paused background work within three
+    // seconds of start still ran a check, which can apply an update mid-restore.
+    this.updateCheckBootTimer = setTimeout(() => {
+      this.updateCheckBootTimer = null;
+      void this.updateCheckTick();
+    }, 3_000);
+    // unref, as the prune timers: a one-shot check is never what keeps the process alive.
+    this.updateCheckBootTimer.unref();
     this.updateCheckTimer = setInterval(() => void this.updateCheckTick(), 60 * 60 * 1000);
   }
 
   stopUpdateChecks(): void {
-    if (this.updateCheckTimer) {
-      clearInterval(this.updateCheckTimer);
-      this.updateCheckTimer = null;
-    }
+    this.updateCheckBootTimer = cleared(this.updateCheckBootTimer);
+    this.updateCheckTimer = cleared(this.updateCheckTimer);
   }
 
   /**
@@ -5946,14 +5948,8 @@ export class StageController {
   }
 
   stopAutoRefresh(): void {
-    if (this.autoRefreshTimer) {
-      clearInterval(this.autoRefreshTimer);
-      this.autoRefreshTimer = null;
-    }
-    if (this.rosterRefreshTimer) {
-      clearInterval(this.rosterRefreshTimer);
-      this.rosterRefreshTimer = null;
-    }
+    this.autoRefreshTimer = cleared(this.autoRefreshTimer);
+    this.rosterRefreshTimer = cleared(this.rosterRefreshTimer);
   }
 
   private async autoRefreshTick(): Promise<void> {
@@ -6155,9 +6151,7 @@ export class StageController {
 
   /** Cancel any pending coalesced device-status broadcast (used on shutdown). */
   stopDeviceStatusUpdates(): void {
-    if (this.deviceStatusFlushTimer === null) return;
-    clearTimeout(this.deviceStatusFlushTimer);
-    this.deviceStatusFlushTimer = null;
+    this.deviceStatusFlushTimer = cleared(this.deviceStatusFlushTimer);
   }
 
   // ── Internals ─────────────────────────────────────────────────────────
