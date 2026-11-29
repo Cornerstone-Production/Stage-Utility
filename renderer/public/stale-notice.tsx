@@ -18,13 +18,12 @@ import { useNow } from "../lib/use-now";
 /** How often the notice looks at the clock. It needs to be right to the half-minute. */
 const CHECK_EVERY_MS = 5_000;
 
+/** Its time is drawn in the app's zone (formatClock's default), not the rundown's: the notice
+ *  sits outside the page and cannot see which rundown it shows. On the public page, which
+ *  is told the zone setting but not the host's, an unset zone is the browser's own. */
 export function StaleNotice({ staleAfterMs = PUBLIC_STALE_AFTER_MS }: { staleAfterMs?: number }) {
   const { heardAtMono, watchingSinceMono } = useSyncExternalStore(subscribePublicFreshness, getPublicFreshness, getPublicFreshness);
   const now = useNow(CHECK_EVERY_MS, monotonicNow);
-  // formatClock draws in the app's zone, which the page's header clock reads in,
-  // and not the rundown's: the notice sits outside the page and cannot see which
-  // rundown it shows.
-
   // With nothing ever heard, the silence is counted from when the page began watching.
   const stale = now - (heardAtMono ?? watchingSinceMono) > staleAfterMs;
 

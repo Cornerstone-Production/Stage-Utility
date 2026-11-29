@@ -42,7 +42,7 @@ import { PublicLinkPanel } from "./servicecue-public-link";
 import { VideoRelayFfmpegPanel } from "./video-relay-ffmpeg";
 import { VideoRelayPortsPanel, VIDEO_PORTS_FLASH_ID } from "./video-relay-ports";
 import { useCustomize } from "../../app/customize-mode";
-import { clockOptions, displayTimeZone, formatClock, formatDate, formatDateTime, viewerZone } from "../../lib/clock-format";
+import { clockOptions, displayTimeZone, formatClock, formatDate, formatDateTime, NUMERIC_DATE, viewerZone } from "../../lib/clock-format";
 import { appZoneOf } from "../../lib/app-zone";
 import { weekdayOf } from "@main/services/app-timezone";
 import type { BackupSchedule } from "../../../main/services/backup-scheduler";
@@ -492,7 +492,7 @@ export function UpdatesPanel({
                   <FieldDescription className="mt-0">
                     Running <span className="font-mono">{s.currentTag ?? `v${s.version}`}</span>
                     {s.currentSha ? <> · <span className="font-mono">{s.currentSha}</span></> : null}
-                    {s.currentDate ? <> · <span className="font-mono">{formatDate(s.currentDate, { year: "numeric", month: "numeric", day: "numeric" })}</span></> : null}
+                    {s.currentDate ? <> · <span className="font-mono">{formatDate(s.currentDate, NUMERIC_DATE)}</span></> : null}
                     {s.branch ? ` (${s.branch})` : ""}.
                     {available > 1 ? ` ${available} releases behind.` : ""}
                     {s.lastCheckedAt ? <> Last checked <span className="font-mono">{formatDateTime(s.lastCheckedAt)}</span>.</> : null}

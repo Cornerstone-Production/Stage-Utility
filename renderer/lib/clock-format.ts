@@ -183,6 +183,9 @@ export function formatClock(when: number | string | Date | null | undefined, o: 
   return parts ? joinParts(parts) : "";
 }
 
+/** The all-numeric date ("11/29/2026"), in the browser language's order. */
+export const NUMERIC_DATE = { year: "numeric", month: "numeric", day: "numeric" } as const;
+
 /**
  * A calendar date, in the same zone and with the same fallbacks as the clock
  * beside it: a date and a time written side by side (`Sun, Sep 27 · 11:34 AM`)
@@ -214,5 +217,5 @@ export function formatDate(
 export function formatDateTime(when: number | string | Date | null | undefined, o: ClockOptions = {}): string {
   const time = formatClock(when, { seconds: true, ...o });
   if (!time) return "";
-  return `${formatDate(when, { year: "numeric", month: "numeric", day: "numeric" }, o)}, ${time}`;
+  return `${formatDate(when, NUMERIC_DATE, o)}, ${time}`;
 }
