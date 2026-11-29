@@ -588,6 +588,27 @@ describe("the overrides in docs/release-notes/overrides", () => {
     }
   });
 
+  it("1.29.0 holds back exactly these fixes as beta-only", () => {
+    // A fix to something built in this release cycle is not news to anyone
+    // upgrading from v1.28.1. The trailer cannot be added to a commit already on
+    // `beta`, so each is named here. Matched by the SUBJECT git reports for each
+    // SHA, sorted, one per line: a wrong SHA cannot satisfy it, and two branches
+    // that each add one merge.
+    const list = JSON.parse(fs.readFileSync(path.join(SHIPPED_OVERRIDE_DIR, "1.29.0.json"), "utf8")) as Override[];
+    const held = list.filter((e) => e.betaOnly === true).map((e) => subjectOf(e.commit)).sort();
+    assert.deepEqual(held, [
+      "fix: a service window longer than four days keeps its end, the service, and drops its start",
+      "polish(servicecue): an empty role is greyed in the tray and tagged in the roles list",
+      "polish(servicecue): an open layout card shows its address and who uses it",
+      "polish: F1 the import report says layout, not preset",
+      "polish: F13 the no-Planning-Center Landing page body is the mockup's, and one inline-link style",
+      "polish: F2 a loading layout is not a failure, and the layouts read is one hook",
+      "polish: F5 the launcher's public branches are tested, and Edit layouts does not jump while loading",
+      "polish: F7 the flash id lives in flash.ts, and the snooze key does not depend on landing-type order",
+      "polish: F9 Used by is in Screens' order, and two docs claims say what is true",
+    ]);
+  });
+
   it("1.29.0 leaves out exactly the photo themes commits, and nothing else", () => {
     // Photo themes was held out of 1.29.0 after its commits were on `beta`. A
     // `feat` cannot be held back as beta-only, so each is left out of the notes by
