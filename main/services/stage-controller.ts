@@ -4971,7 +4971,6 @@ export class StageController {
     // read-allocate-write happens inside the settings write queue, so two
     // concurrent adds cannot be handed the same id.
     const output = await this.outputWrites.enqueue(async () => {
-      const published = this.lastBroadcastSig;
       // commitState's bookkeeping by hand: here the assignment is inside the write.
       const claim: { token: symbol | null; outputs: Output[] | null } = { token: null, outputs: null };
       try {
@@ -5024,7 +5023,7 @@ export class StageController {
         if (claim.token && claim.outputs) this.landFields({ outputs: claim.outputs });
         return allocated.output;
       } catch (err) {
-        if (claim.token && claim.outputs) this.rollBack(claim.token, published, { outputs: claim.outputs }, err, { resolve: true });
+        if (claim.token && claim.outputs) this.rollBack(claim.token, { outputs: claim.outputs }, err, { resolve: true });
         throw err;
       }
     });
@@ -6111,9 +6110,8 @@ export class StageController {
 
   /**
    * Assign `next` into the state, then run the write that persists it. When the
-   * write fails, each field it set goes back to what last landed on disk, the
-   * screens are told if a broadcast published the new value in between, and the
-   * failure is rethrown to the caller.
+   * write fails, each field it set goes back to what last landed on disk, every
+   * page is sent the state again, and the failure is rethrown to the caller.
    *
    * Memory follows the disk. The store drops its own cache when a write fails
    * (data-store.ts); a state left holding the new value would publish it on the
@@ -6137,13 +6135,12 @@ export class StageController {
     write: () => Promise<unknown>,
     opts: { resolve?: boolean } = {},
   ): Promise<void> {
-    const published = this.lastBroadcastSig;
     const token = this.claimFields(next);
     this.state = { ...this.state, ...next };
     try {
       await write();
     } catch (err) {
-      this.rollBack(token, published, next, err, opts);
+      this.rollBack(token, next, err, opts);
       throw err;
     }
     this.landFields(next);
@@ -6185,8 +6182,6 @@ export class StageController {
    *  to what last landed, unless something outside commitState changed it since. */
   private rollBack(
     token: symbol,
-    /** lastBroadcastSig when the value was assigned. */
-    published: string | null,
     wrote: Partial<StageState>,
     err: unknown,
     opts: { resolve?: boolean } = {},
@@ -6206,9 +6201,11 @@ export class StageController {
     this.state = { ...this.state, ...(restore as Partial<StageState>) };
     console.warn(`[stage-controller] a save failed, so ${scrub(back.join(", "))} went back to what is saved: ${scrub(errorMessage(err))}`);
     if (opts.resolve) this.recomputeResolved();
-    // Only a broadcast since the assignment can have shown the new value; with
-    // none, the screens never saw it and there is nothing to take back.
-    if (this.lastBroadcastSig !== published) this.broadcast();
+    // Sent even when it matches the last broadcast, which broadcast() would skip:
+    // a page that loaded while the save was in flight was served the new value
+    // in its snapshot, and only a frame takes it back. Once per failed save.
+    this.lastBroadcastSig = null;
+    this.broadcast();
   }
 
   /** A setting named the same in the state and in settings.json, committed. */

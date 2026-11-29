@@ -26,6 +26,7 @@ const { settingsStore } = await import("./settings-store.js");
 const { viewsStore } = await import("./views-store.js");
 const { appTimeZone } = await import("./app-timezone.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
+const { addBroadcastListener } = await import("./broadcaster.js");
 
 type State = ReturnType<typeof stageController.getState>;
 const ctl = stageController as unknown as { broadcast: () => void; updateOwed: string | null };
@@ -170,23 +171,29 @@ describe("a failed save with a later write built on it", () => {
   });
 });
 
-describe("a failed save the screens already saw", () => {
-  it("is taken back off the screens", async (t) => {
+describe("a failed save a page already has", () => {
+  it("is sent again, so a page that loaded mid-save does not keep it", async (t) => {
     captureConsole(t, "log", "warn", "error");
     ctl.broadcast = realBroadcast;
     t.after(() => {
       ctl.broadcast = () => {};
     });
-    const sig = () => (stageController as unknown as { lastBroadcastSig: string | null }).lastBroadcastSig ?? "";
+    const frames: string[] = [];
+    addBroadcastListener((channel, payload) => {
+      if (channel === "stage:state-changed") frames.push(JSON.stringify(payload));
+    });
+    // Everything already sent, so the state after the rollback matches the last frame.
+    ctl.broadcast();
     let failSave!: (err: Error) => void;
     t.mock.method(viewsStore, "save", () => new Promise<void>((_resolve, reject) => { failSave = reject; }));
-    const renaming = stageController.renameView(viewA, "Shown, never saved");
-    // Another change's broadcast, while the save is in flight, publishes the new name.
-    ctl.broadcast();
-    assert.ok(sig().includes("Shown, never saved"), "the in-flight name was not published, so the test proves nothing");
+    const renaming = stageController.renameView(viewA, "Loaded mid-save");
+    // A page loading now is served this snapshot, with the new name, and no frame.
+    assert.ok(JSON.stringify(stageController.getState()).includes("Loaded mid-save"), "the in-flight name is not in a snapshot, so the test proves nothing");
+    frames.length = 0;
     failSave(new Error("ENOSPC: no space left on device"));
     await assert.rejects(renaming, /ENOSPC/);
-    assert.ok(!sig().includes("Shown, never saved"), "the screens were left showing a name that was never saved");
+    assert.equal(frames.length, 1, "no frame took back the name a page that loaded mid-save was served");
+    assert.ok(!frames[0]!.includes("Loaded mid-save"));
   });
 });
 
