@@ -7,7 +7,7 @@
 //
 // Every route must finish responding before it returns (see RouteCtx).
 
-import { errorMessage } from "../errors.js";
+import { replyMessage } from "../reply-error.js";
 import { monthOffsetOf } from "../calendar-grid.js";
 import { stageController } from "../stage-controller.js";
 import { type RouteCtx, json, error, pcoReadFailed } from "./context.js";
@@ -26,7 +26,7 @@ export async function calendarRoutes(c: RouteCtx): Promise<void> {
       try {
         offset = monthOffsetOf(month);
       } catch (err) {
-        error(res, errorMessage(err));
+        error(res, replyMessage(err));
         return;
       }
     }

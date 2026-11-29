@@ -164,6 +164,9 @@ const REQUEST_FACING = [
   // PRODCOM_DEBUG frame and the error text ProdCom sends back, all off its socket
   // or REST replies.
   "prodcom-service.ts",
+  // Its one line carries the error text a route's reply was shortened from, which
+  // can be anything a request caused: scrubbed at the logger.
+  "reply-error.ts",
   // Names a wireless connection or a feed out of a restored bundle, which
   // POST /api/config/import takes from anyone on the LAN.
   "restore-credentials.ts",
@@ -602,6 +605,9 @@ function requestFacingFiles(): string[] {
     // title-fallback warning names a Planning Center plan item TITLE, read back
     // out of the raw archive, and POST /api/history/rebuild is what runs it.
     path.join(HERE, "archive/rebuild.ts"),
+    // Its one line carries the error text a route's reply was shortened from, which
+    // can be anything a request caused: scrubbed at the logger.
+    path.join(HERE, "reply-error.ts"),
     // Its lines name a wireless connection or a feed out of a bundle that
     // POST /api/config/import takes from anyone on the LAN.
     path.join(HERE, "restore-credentials.ts"),

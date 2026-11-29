@@ -2,7 +2,7 @@
 
 import type * as http from "node:http";
 
-import { errorMessage } from "../errors.js";
+import { replyMessage } from "../reply-error.js";
 import { UnknownTargetError } from "../target-list.js";
 import { error } from "./context.js";
 
@@ -17,6 +17,6 @@ export async function answeringUnknownTarget(res: http.ServerResponse, work: () 
     await work();
   } catch (err) {
     if (!(err instanceof UnknownTargetError)) throw err;
-    error(res, errorMessage(err), 404);
+    error(res, replyMessage(err), 404);
   }
 }
