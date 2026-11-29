@@ -458,11 +458,13 @@ describe("a service running past its planned end", () => {
   const STARTED = () => new Date(Date.now() - 3 * 60 * 60_000).toISOString();
   const HELD = { id: "p-held", title: "Held plan", seriesTitle: null, sortDate: "2026-11-16T00:00:00Z", dates: "Nov 16" };
 
+  /** This test's planned end, one per test as Planning Center gives one. */
+  let end = "";
+
   beforeEach(() => {
-    // One end per test, as Planning Center gives one. Read fresh from the clock on
-    // every call it differed by a millisecond between two ticks under load, which
-    // is a changed hold and a second broadcast.
-    const end = LONG_END();
+    // Read fresh from the clock on every call, the end differed by a millisecond
+    // between two ticks under load, which is a changed hold and a second broadcast.
+    end = LONG_END();
     pco.getServiceEnd = async (_a: string, _s: string, _t: string, planId: string) => (planId === "p-held" ? end : null);
     pco.listUpcomingPlans = async (_a: string, _s: string, typeId: string) => (typeId === "1" ? [HELD] : [WED]);
   });
@@ -515,7 +517,7 @@ describe("a service running past its planned end", () => {
     assert.equal(held.planId, "p-held");
     assert.equal(held.planTitle, "Held plan");
     assert.equal(held.planDates, "Nov 16");
-    assert.ok(Math.abs(Date.parse(held.endsAt) - Date.parse(LONG_END())) < 5_000, `endsAt is the planned end: ${held.endsAt}`);
+    assert.equal(held.endsAt, end, "endsAt is not the planned end");
     assert.equal(broadcasts, 1, "every tick broadcast the same hold");
     ctl.lastLive = liveReading("none", STARTED());
     await stageController.maybeAutoAdvance();
