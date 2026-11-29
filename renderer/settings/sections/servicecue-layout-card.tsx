@@ -9,6 +9,7 @@ import { useRef, type ReactNode, type Ref } from "react";
 
 import { Button, ErrorNote, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Tooltip } from "../../components/ui";
 import { cn } from "../../lib/cn";
+import { joinWithAnd } from "../../lib/join-with-and";
 import { useCopyFeedback } from "../../lib/use-copy-feedback";
 import { useAppBaseUrl } from "../../lib/app-base-url";
 import { serviceCueUrl } from "../../main/servicecue-index-view";
@@ -26,7 +27,6 @@ import {
   FOOTER,
   layoutRoles,
   layoutUsers,
-  listOf,
   toggleOn,
   trayItems,
   UNDER_TITLE,
@@ -454,7 +454,7 @@ function Preview({ layout: l, roles, source: p }: { layout: ServiceCueLayout; ro
       </div>
       {skipped.length > 0 && (
         <p className={cn("text-caption1 text-fg-subtle")}>
-          {listOf(skipped.map((r) => r.name))} {skipped.length === 1 ? "has" : "have"} no category in {typeName}, so the preview leaves{" "}
+          {joinWithAnd(skipped.map((r) => r.name))} {skipped.length === 1 ? "has" : "have"} no category in {typeName}, so the preview leaves{" "}
           {skipped.length === 1 ? "it" : "them"} out.
         </p>
       )}
