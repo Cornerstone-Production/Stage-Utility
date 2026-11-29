@@ -440,33 +440,14 @@ count sits on the same line every time, so the second PR to land always
 conflicts with the first. A count is also a weaker guard on its own: two
 additions and one removal leave the number unchanged and the test still green.
 
-## Codex review auto-fix
+## Codex review
 
-Codex reviews release pull requests only: beta into main, and next or a
-`release/*` branch into beta. Automatic reviews are off in Codex's settings; to
-ask for one, comment `@codex review` on the release pull request. When Codex
-submits its review, `codex-review-fix.yml` has Claude work through its inline
-findings. Claude checks
-each one against the code on the branch, commits a fix for those it confirms
-(under the same rules as any commit here), and replies on every thread:
-`Fixed in <sha>`, `Declined` with the reason, or `Left for review` when the fix
-is a decision, touches a protected file, or is too large to make unattended.
-It ends with one comment on the pull request listing each finding's outcome.
-The fixes never go onto the release's head branch: they are pushed to
-`codex-fix/pr<N>-r<round>`, and the workflow comments a link that opens a pull
-request from it into the head branch, for a person to open and review.
-
-| What | How |
-|---|---|
-| Who it answers | Reviews by the account in the `CODEX_REVIEW_BOT` repository variable, `chatgpt-codex-connector[bot]` when unset. A review with no inline comments is skipped. |
-| Where it runs | Release pull requests from this repository, not opened by a bot: `beta` into `main`, `next` into `beta`, or `release/*` into `beta`. Any other review is skipped. A review event runs the workflow as it is in the pull request's merge commit, so a pull request with merge conflicts runs nothing. |
-| How many times | Two rounds per pull request, counted by the `codex-fix-1` and `codex-fix-2` labels. A third review with findings adds `needs-human-review` and stops it; remove the labels to start the count again. |
-| What it can write | Claude's job holds a token that can read the repository and write to the pull request's conversation (comment, but also edit, approve or close through the API; the prompt forbids the last three). Claude runs only git and `gh`, never the project's code. Its commits reach GitHub through a separate job that pushes them to a new `codex-fix/` branch, never to the release's head and never forced. |
-| What it refuses | Commits that change `.github/`, `.claude/`, `.husky/`, any `package.json` or lockfile, `CLAUDE.md`, `AGENTS.md`, `eslint.config.js`, `.npmrc`, or the scripts the checks below run. Both jobs check this, the fix job before any check runs code from the commits, and the push job again before it pushes. If the `codex-fix/` branch already exists, the push is refused. Any refusal is said on the pull request. |
-| Checks | Before pushing, the fix job runs the commit subject check, the public-hygiene check, lint and type-check on Claude's commits, and pushes nothing if one fails. The tests and the other `pull_request` workflows run when a person opens the fix pull request; the workflow token can neither open it nor start them. |
-| Credentials | The `CLAUDE_CODE_OAUTH_TOKEN` repository secret, made with `claude setup-token`. The hygiene check reads the existing `PRIVATE_TERMS` secret. |
-
-Every decision the gate makes is a `[codex-fix]` line in the run's log.
+Codex reviews release pull requests only (beta into main, and `next` or a
+`release/*` branch into beta), when asked: comment `@codex review` on the pull
+request. Automatic reviews are off, so other pull requests get none. Codex posts
+a GitHub review with each finding as an inline comment tagged by priority (P0,
+P1, ...). It reviews against the `## Code Review Rules` section of
+[AGENTS.md](../AGENTS.md).
 
 ## CodeQL
 
