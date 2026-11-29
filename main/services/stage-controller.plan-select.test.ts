@@ -109,3 +109,67 @@ describe("switching the service type", () => {
     }
   });
 });
+
+// The manual picker offers the last 30 days beside the upcoming plans
+// (listPlans), and setPlan looked only in the upcoming ones: choosing a row
+// marked "past" answered "Plan <id> not found". One lookup now serves every
+// "which plan is this id" question, and a failed read is never "no such plan".
+describe("finding a plan by id", () => {
+  const PAST = { id: "p-past", title: "Last week", seriesTitle: null, sortDate: "2026-11-09T00:00:00Z", dates: "Nov 9" };
+
+  it("lets the manual picker choose a past plan it offers", async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    pco.listRecentPlans = async (_a: string, _s: string, typeId: string) => (typeId === "1" ? [PAST] : []);
+    const offered = await stageController.listPlans("1");
+    assert.ok(offered.some((p) => p.id === PAST.id && p.past), "the picker does not offer the past plan, so the test below proves nothing");
+    await stageController.setPlan(PAST.id);
+    assert.equal(ctl.state.planId, PAST.id, "a past plan the picker offered could not be chosen");
+    assert.equal(ctl.state.planDates, PAST.dates);
+    assert.equal((await settingsStore.load()).planId, PAST.id);
+  });
+
+  it("does not read the last 30 days for an upcoming plan", async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    pco.listRecentPlans = async () => {
+      throw new Error("Planning Center returned 503");
+    };
+    await stageController.setPlan(HELD.id);
+    assert.equal(ctl.state.planId, HELD.id, "a failed read of past plans stopped an upcoming plan being chosen");
+  });
+
+  it("says Planning Center could not answer, not that a past plan does not exist", async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    pco.listRecentPlans = async () => {
+      throw new Error("Planning Center returned 503");
+    };
+    await assert.rejects(stageController.setPlan(PAST.id), /503/);
+  });
+
+  it("still refuses an id Planning Center does not have", async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    await assert.rejects(stageController.setPlan("p-nowhere"), /Plan p-nowhere not found/);
+    assert.equal(ctl.state.planId, HELD.id);
+  });
+
+  // A board saved against another plan is checked against Planning Center. When
+  // it cannot say, the save is allowed and the reason logged; a failed read of the
+  // last 30 days was read as "no such plan" and the save refused.
+  it("allows a board saved against a past plan when the last 30 days cannot be read", async (t) => {
+    const warns = captureConsole(t, "warn");
+    pco.listRecentPlans = async () => {
+      throw new Error("Planning Center returned 503");
+    };
+    const check = (ctl as unknown as { assertTargetPlanBelongs: (target: unknown) => Promise<void> }).assertTargetPlanBelongs;
+    await check.call(stageController, { kind: "plan", planId: PAST.id, serviceTypeId: "1" });
+    assert.ok(
+      warns.some((l) => l.includes("[slots] could not check which service type a plan belongs to")),
+      "the allowed save said nothing about why it was not checked",
+    );
+  });
+
+  it("refuses a board saved against a plan of another type", async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    const check = (ctl as unknown as { assertTargetPlanBelongs: (target: unknown) => Promise<void> }).assertTargetPlanBelongs;
+    await assert.rejects(check.call(stageController, { kind: "plan", planId: WED.id, serviceTypeId: "1" }), /Planning Center has no plan p-wed in service type 1/);
+  });
+});

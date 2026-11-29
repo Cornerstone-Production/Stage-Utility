@@ -1315,9 +1315,10 @@ export class StageController {
   /**
    * Plans for the manual picker: the last 30 days, then everything upcoming.
    *
-   * Past plans are here and nowhere else — auto selection and the reconnect
-   * windows use `listUpcomingPlans` directly, so neither can land on a service
-   * that has already happened.
+   * Past plans are here and in findPlan, which looks up any plan this offers so
+   * the picker can choose it. Auto selection and the reconnect windows use
+   * `listUpcomingPlans` directly, so neither can land on a service that has
+   * already happened.
    */
   async listPlans(serviceTypeId: string): Promise<PlanDTO[]> {
     return (await this.readPlans(serviceTypeId)).plans;
@@ -1348,6 +1349,26 @@ export class StageController {
       ],
       recentFailed,
     };
+  }
+
+  /**
+   * A plan of this type by id, from the window the manual picker offers
+   * (listPlans): the upcoming plans, then the last 30 days, read only when the
+   * plan is not upcoming. Null when neither has it.
+   *
+   * NOT readPlans: that one swallows a failed read of the last 30 days, which is
+   * right for a list and wrong for a lookup. Here a failed read throws, so
+   * "Planning Center could not say" is never mistaken for "no such plan".
+   *
+   * @param upcoming the type's upcoming plans, when the caller already holds them.
+   */
+  private async findPlan(serviceTypeId: string, id: string, upcoming?: PlanDTO[]): Promise<PlanDTO | null> {
+    this.assertPco();
+    const ahead = upcoming ?? (await pcoService.listUpcomingPlans(this.pcoAppId!, this.pcoSecret!, serviceTypeId));
+    const found = ahead.find((p) => p.id === id);
+    if (found) return found;
+    const recent = await pcoService.listRecentPlans(this.pcoAppId!, this.pcoSecret!, serviceTypeId);
+    return recent.find((p) => p.id === id) ?? null;
   }
 
   /**
@@ -2114,12 +2135,7 @@ export class StageController {
      * plan was no longer the active one. Nobody would read that as "wrong plan";
      * it just looks like the service has not started.
      */
-    const resolve = async (id: string): Promise<PlanDTO | null> => {
-      const upcoming = plans.find((p) => p.id === id);
-      if (upcoming) return upcoming;
-      const recent = await pcoService.listRecentPlans(this.pcoAppId!, this.pcoSecret!, serviceTypeId);
-      return recent.find((p) => p.id === id) ?? null;
-    };
+    const resolve = (id: string): Promise<PlanDTO | null> => this.findPlan(serviceTypeId, id, plans);
 
     // The plan this page follows when nothing is asked for: the app's own plan on
     // the active type, if it still resolves. When it does not, the default falls
@@ -2360,12 +2376,8 @@ export class StageController {
   async setPlan(id: string): Promise<StageState> {
     this.assertPco();
     if (!this.state.serviceTypeId) throw new Error("No service type selected");
-    const plans = await pcoService.listUpcomingPlans(
-      this.pcoAppId!,
-      this.pcoSecret!,
-      this.state.serviceTypeId,
-    );
-    const found = plans.find((p) => p.id === id);
+    // Any plan the manual picker offers, the last 30 days included.
+    const found = await this.findPlan(this.state.serviceTypeId, id);
     if (!found) throw new Error(`Plan ${id} not found`);
 
     console.log(`[stage-controller] setPlan → ${scrub(id)} (${scrub(found.title)})`);
@@ -2832,9 +2844,9 @@ export class StageController {
       }
       return;
     }
-    let plans: PlanDTO[];
+    let plan: PlanDTO | null;
     try {
-      plans = await this.listPlans(target.serviceTypeId);
+      plan = await this.findPlan(target.serviceTypeId, target.planId);
     } catch (err) {
       console.warn(
         "[slots] could not check which service type a plan belongs to, so the save was allowed:",
@@ -2843,7 +2855,7 @@ export class StageController {
       );
       return;
     }
-    if (!plans.some((p) => p.id === target.planId)) {
+    if (!plan) {
       throw new SlotsNotFoundError(
         `Planning Center has no plan ${target.planId} in service type ${target.serviceTypeId}.`,
       );

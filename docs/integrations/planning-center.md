@@ -99,6 +99,11 @@ A read that fails does not move the plan:
   plan …`), and on the next tick once Planning Center's live state answers again
   (`[pco] live state known again`).
 
+In **Manual** plan mode the Plan page's picker lists the selected service type's
+plans from the last 30 days, marked *past*, then every upcoming one, and any of
+them can be chosen. Auto mode never chooses a past plan, so switching to Auto
+moves off one.
+
 The **Pre-service countdown** option picks what the countdown counts to: *Plan
 start* (matches PCO's green timer, service time minus pre-service items above a
 "service start" header) or *Service start time*. People's photos are proxied at
