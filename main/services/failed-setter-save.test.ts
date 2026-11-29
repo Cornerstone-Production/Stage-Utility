@@ -35,6 +35,7 @@ const { rosstalkManager } = await import("./rosstalk-manager.js");
 const { rosstalkStore } = await import("./rosstalk-store.js");
 const { integrationManager } = await import("./integration-manager.js");
 const { settingsStore } = await import("./settings-store.js");
+const { captureConsole } = await import("./fixtures/capture-console.js");
 
 // "companion" has no applier and no side effect beyond the flag, so a save that
 // lands does nothing else. Seeded directly: integrationManager.init() starts
@@ -100,19 +101,6 @@ const rows: Row[] = [
     value: (n) => (n === 1 ? 19101 : 19102),
     start: 9000,
     reset: () => ((oscManager as unknown as { feedbackPort: number }).feedbackPort = 9000),
-  },
-  {
-    name: "rosstalk setSimulate",
-    file: "rosstalk-settings.json",
-    owner: rosstalkStore,
-    method: "saveSimulate",
-    // Two writes of one boolean cannot be told apart, so the two calls carry the
-    // opposite values: 1 turns simulate off (the start is on), 2 turns it on again.
-    set: (n) => rosstalkManager.setSimulate(n === 2),
-    read: () => rosstalkManager.getSimulate(),
-    value: (n) => n === 2,
-    start: true,
-    reset: () => ((rosstalkManager as unknown as { simulate: boolean }).simulate = true),
   },
   {
     name: "integration setEnabled",
@@ -227,17 +215,81 @@ describe("against the real stores", () => {
     assert.equal((oscManager as unknown as { feedbackPort: number }).feedbackPort, was);
   });
 
-  it("rosstalk: a failed save of simulate stays simulated", async (t) => {
-    assert.equal(rosstalkManager.getSimulate(), true);
-    await failWrites(t, "rosstalk-settings.json");
-    await assert.rejects(rosstalkManager.setSimulate(false));
-    assert.equal(rosstalkManager.getSimulate(), true, "a failed save turned simulation off: the next cue would command the switcher");
-  });
-
   it("integration setEnabled: a failed save leaves the switch where it was", async (t) => {
     assert.equal(states.get("companion")?.enabled, true);
     await failWrites(t, "settings.json");
     await assert.rejects(integrationManager.setEnabled("companion", false));
     assert.equal(states.get("companion")?.enabled, true);
+  });
+});
+
+// RossTalk simulate is not like the other three, on purpose. Simulate ON is the safe
+// state (cues are logged, never sent to the switcher), so turning it on applies at
+// once and stays on even if its save fails; the failure is logged and rethrown. Turning
+// it OFF lets cues command the switcher, so it waits for the save and stays on if the
+// save fails. A save in flight must not undo a newer choice.
+describe("rosstalk setSimulate", () => {
+  const sim = () => rosstalkManager as unknown as { simulate: boolean };
+  beforeEach(() => {
+    sim().simulate = true;
+  });
+
+  it("turning it on applies at once, and stays on when the save fails, saying so on [rosstalk]", async (t) => {
+    sim().simulate = false;
+    const warned = captureConsole(t, "warn");
+    const pending = holdSaves(t, rosstalkStore, "saveSimulate");
+    const call = rosstalkManager.setSimulate(true);
+    assert.equal(rosstalkManager.getSimulate(), true, "simulate ON waited for its save");
+    pending[0].reject(FULL());
+    await assert.rejects(call, /no space left/);
+    assert.equal(rosstalkManager.getSimulate(), true);
+    assert.ok(
+      warned.some((l) => l.includes("[rosstalk]") && /stays on until/.test(l)),
+      `the failed save was not logged: ${warned.join("|")}`,
+    );
+  });
+
+  it("turning it off waits for the save", async (t) => {
+    const pending = holdSaves(t, rosstalkStore, "saveSimulate");
+    const call = rosstalkManager.setSimulate(false);
+    assert.equal(rosstalkManager.getSimulate(), true, "simulate OFF applied before it was saved");
+    pending[0].resolve();
+    await call;
+    assert.equal(rosstalkManager.getSimulate(), false);
+  });
+
+  it("turning it off stays on when the save fails", async (t) => {
+    const pending = holdSaves(t, rosstalkStore, "saveSimulate");
+    const call = rosstalkManager.setSimulate(false);
+    pending[0].reject(FULL());
+    await assert.rejects(call);
+    assert.equal(rosstalkManager.getSimulate(), true);
+  });
+
+  it("an off that lands after a newer on does not turn it back off", async (t) => {
+    const pending = holdSaves(t, rosstalkStore, "saveSimulate");
+    const off = rosstalkManager.setSimulate(false);
+    const on = rosstalkManager.setSimulate(true);
+    pending[0].resolve();
+    pending[1].resolve();
+    await off;
+    await on;
+    assert.equal(rosstalkManager.getSimulate(), true, "a stale off undid the newer on");
+  });
+});
+
+describe("integration setEnabled re-reads the row after the save", () => {
+  it("keeps a change another writer made to the row while the save was out", async (t) => {
+    const pending = holdSaves(t, settingsStore, "patchIntegrationEnabled");
+    states.set("companion", { ...states.get("companion")!, enabled: true, message: "before" } as never);
+    const call = integrationManager.setEnabled("companion", false);
+    // The row moves while the save is in flight, as a connection state change does.
+    states.set("companion", { ...states.get("companion")!, message: "moved" } as never);
+    pending[0].resolve();
+    await call;
+    const row = states.get("companion") as unknown as { enabled: boolean; message: string };
+    assert.equal(row.enabled, false);
+    assert.equal(row.message, "moved", "the save wrote back the row as it was before it started");
+    states.set("companion", { ...row, enabled: true, message: null } as never);
   });
 });

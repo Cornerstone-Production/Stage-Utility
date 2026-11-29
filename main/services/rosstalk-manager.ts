@@ -13,6 +13,8 @@ import { broadcast } from "./broadcaster.js";
 import { ConnectionLifecycle, OUTPUT_RECONNECT_CEILING_MS } from "./integration-base.js";
 import { ROSSTALK_COMMANDS, formatCommand, sanitiseRaw } from "./rosstalk-commands.js";
 import { rosstalkStore } from "./rosstalk-store.js";
+import { errorMessage } from "./errors.js";
+import { scrub } from "./scrub.js";
 import { newTargetName, requireTarget } from "./target-list.js";
 
 const DEFAULT_PORT = 7788;
@@ -132,11 +134,31 @@ class RossTalkManager {
     return this.simulate;
   }
 
+  /** The latest setSimulate call, so a save still out cannot undo a newer choice. */
+  private simulateCall = 0;
+
+  /**
+   * Simulate ON is the safe state (cues are logged, never sent to the switcher), so
+   * turning it on applies at once and stays on even if its save fails: the failure is
+   * logged and rethrown. Turning it OFF lets cues command the switcher, so it waits
+   * for the save and stays on if the save fails. The two failures are not alike: a
+   * lost ON would still be safe, a lost OFF would be a switcher that cues reach while
+   * the disk says otherwise.
+   */
   async setSimulate(on: boolean): Promise<{ simulate: boolean }> {
-    await rosstalkStore.saveSimulate(on);
-    // After the save: a failed one must not leave simulation off in memory, where
-    // the next cue would command the switcher, while the disk still says on.
-    this.simulate = on;
+    const call = ++this.simulateCall;
+    if (on) this.simulate = true;
+    try {
+      await rosstalkStore.saveSimulate(on);
+    } catch (err) {
+      if (on) {
+        this.broadcastTargets();
+        console.warn(`[rosstalk] simulate was turned on but not saved, so it stays on until a restart unless saved: ${scrub(errorMessage(err))}`);
+      }
+      throw err;
+    }
+    // A newer call has the last word: an OFF that lands after a later ON must not undo it.
+    if (!on && call === this.simulateCall) this.simulate = false;
     this.broadcastTargets();
     return { simulate: on };
   }
