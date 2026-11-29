@@ -37,7 +37,7 @@ type Held = {
   current: unknown;
   currentKey: string | null;
   lastLiveAt: number;
-  lastStoppedAt: number;
+  stoppedAt: number;
   lastItemId: string | null;
   forget(key: string): boolean;
 };
@@ -113,7 +113,7 @@ describe("oncePerService keys on the occurrence the recorders use", () => {
     held.current = null;
     held.currentKey = null;
     held.lastLiveAt = 0;
-    held.lastStoppedAt = 0;
+    held.stoppedAt = 0;
     held.lastItemId = null;
     await automationEngine.init();
     await automationEngine.setSettings({ simulate: true, disarmed: false });
