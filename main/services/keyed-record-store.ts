@@ -188,7 +188,7 @@ export class KeyedRecordStore<T extends Keyed> {
       if (!isNotFound(err) && !this.dirFailure) {
         this.dirFailure = new StoreReadError(`The ${this.dirName} folder`, err);
         console.error(
-          `[${this.dirName}] ${this.dirFailure.message}: ${errorMessage(err)}. History from it is missing, and every save to it goes to a .held file beside the one it would replace until the server restarts. Fix the permissions or the disk, then restart.`,
+          `[${this.dirName}] ${scrub(this.dirFailure.message, 1000)}: ${scrub(errorMessage(err), 1000)}. History from it is missing, and every save to it goes to a .held file beside the one it would replace until the server restarts. Fix the permissions or the disk, then restart.`,
         );
       }
     }
@@ -217,7 +217,7 @@ export class KeyedRecordStore<T extends Keyed> {
   private markUnread(name: string, failure: StoreReadError): void {
     if (!this.unread.has(name)) {
       console.error(
-        `[${this.dirName}] ${failure.message}: ${errorMessage(failure.cause)}. Left as it is, missing from history, and a save for that service goes to a .held file beside it until the server restarts. Fix the file, then restart.`,
+        `[${this.dirName}] ${scrub(failure.message, 1000)}: ${scrub(errorMessage(failure.cause), 1000)}. Left as it is, missing from history, and a save for that service goes to a .held file beside it until the server restarts. Fix the file, then restart.`,
       );
     }
     this.unread.set(name, failure);
@@ -229,7 +229,7 @@ export class KeyedRecordStore<T extends Keyed> {
     if (this.legacyFailure) return;
     this.legacyFailure = failure;
     console.error(
-      `[${this.dirName}] ${failure.message}: ${errorMessage(failure.cause)}. The services in it are missing from history, and it is left in place. Fix it, then restart.`,
+      `[${this.dirName}] ${scrub(failure.message, 1000)}: ${scrub(errorMessage(failure.cause), 1000)}. The services in it are missing from history, and it is left in place. Fix it, then restart.`,
     );
   }
 
@@ -338,7 +338,7 @@ export class KeyedRecordStore<T extends Keyed> {
     if (!this.heldLogged.has(name)) {
       this.heldLogged.add(name);
       console.error(
-        `[${this.dirName}] saving ${scrub(record.serviceKey)} to ${held} rather than over ${name}, because ${unread.message}. Both are kept: fix the file, restart, and compare them.`,
+        `[${this.dirName}] saving ${scrub(record.serviceKey)} to ${held} rather than over ${name}, because ${scrub(unread.message, 1000)}. Both are kept: fix the file, restart, and compare them.`,
       );
     }
   }

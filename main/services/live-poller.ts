@@ -31,10 +31,11 @@ import { RepeatLog } from "./repeat-log.js";
 import { serviceWindow } from "./service-window.js";
 import { stageController } from "./stage-controller.js";
 import { Ticker } from "./ticker.js";
+import { scrubError } from "./scrub.js";
 
 /** Fire-and-forget a per-tick side effect, naming it if it fails. */
 function fireAndLog(who: string, p: Promise<unknown>): void {
-  void p.catch((err) => console.error(`[live-poller] ${who} tick failed:`, err));
+  void p.catch((err) => console.error(`[live-poller] ${who} tick failed:`, scrubError(err)));
 }
 
 const LIVE_INTERVAL_MS = 1000;

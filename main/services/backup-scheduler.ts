@@ -23,6 +23,7 @@ import { getUserDataPath } from "./app-paths.js";
 import { configSnapshot } from "./config-snapshot.js";
 import { settingsStore } from "./settings-store.js";
 import { atomicWrite } from "./write-queue.js";
+import { scrub } from "./scrub.js";
 
 export interface BackupSchedule {
   enabled: boolean;
@@ -137,7 +138,7 @@ class BackupScheduler {
       return this.persistResult(sched, { lastRunAt: new Date().toISOString(), lastError: null });
     } catch (err) {
       const msg = errorMessage(err);
-      console.error("[backup] failed:", msg);
+      console.error("[backup] failed:", scrub(msg));
       return this.persistResult(await this.getSchedule(), { lastError: msg });
     } finally {
       this.running = false;

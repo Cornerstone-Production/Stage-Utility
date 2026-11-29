@@ -84,6 +84,9 @@ const REQUEST_FACING = [
   // from Planning Center ids, which arrive in an HTTP response body.
   "attendance-recorder.ts",
   "automation-engine.ts",
+  // Its one line carries the error the boot-time record repair rethrew, which can
+  // quote a stored record: a service key, a file name, the text that failed to parse.
+  "boot-reconcile.ts",
   // Its suppression line names the STORED rule that owns a built-in's cue name
   // — both the rule's name and the cue name are typed into an HTTP body.
   "builtin-cues.ts",
@@ -479,6 +482,9 @@ function requestFacingFiles(): string[] {
     // Its one warning — spans left out of a damaged baptism.csv — names the
     // serviceKey GET /api/baptism/lane took off its query string, verbatim.
     path.join(HERE, "archive/baptism-lane.ts"),
+    // Its one line carries the error the boot-time record repair rethrew, which can
+    // quote a stored record; see REQUEST_FACING.
+    path.join(HERE, "boot-reconcile.ts"),
     // Same exposure as cue-tokens: the built-in it declines to offer is named
     // beside the stored rule that owns the name, and a rule name and a cue name
     // both arrive in an HTTP body.
@@ -814,3 +820,84 @@ describe("a value never becomes the format string", () => {
   });
 });
 
+describe("server.ts", () => {
+  // server.ts is outside main/services, so the walk above never reaches it, and
+  // it is where the boot-time repair's rethrown error was logged raw. A script
+  // that cannot be imported cannot be driven, so this is the one place a source
+  // scan is the right tool: the scan itself is the shared one, matching on the
+  // value reaching the console and not on the word "scrub" appearing anywhere.
+  it("scrubs every value it logs, and keeps a value out of every format string", () => {
+    const source = readFileSync(path.join(HERE, "../../server.ts"), "utf8");
+    assert.ok(consoleCalls(source).length > 0, "the scan found no console calls in server.ts: it is not reading it");
+    const offenders = logOffenders(source).map((o) => describeOffender("server.ts", o));
+    assert.deepEqual(
+      offenders,
+      [],
+      `server.ts logs unscrubbed values, so a newline in one forges a log line:\n  ${offenders.join("\n  ")}`,
+    );
+  });
+
+  it("never hands console a rejection as a bare .catch handler", () => {
+    // `.catch(console.error)` is a console call the scan above cannot see: there
+    // is no `console.error(` in the text. It logs the raw Error, whose stack
+    // carries the message with every newline in it.
+    const source = readFileSync(path.join(HERE, "../../server.ts"), "utf8");
+    assert.deepEqual(source.match(/\.catch\(console\.\w+\)/g) ?? [], []);
+  });
+});
+
+/**
+ * Every place under main/ that hands console an ERROR without scrubbing it, one
+ * entry per line, sorted: the sites that belong to files another change is
+ * working in, left for it, not sites that are fine. A fixed site comes off this
+ * list; a new one cannot go on it without somebody saying why here.
+ *
+ * Narrower than the request-facing scan above on purpose. That one asks "is this
+ * value outside data" and has to be told by hand; this asks the one question the
+ * code answers itself: is the value an Error, an errorMessage() or a `.message`.
+ * An error's text routinely quotes what failed (a file name, a device's reply, a
+ * record's key), and log-buffer renders a raw Error as its stack, so a newline in
+ * the message becomes a second record on /log. It reaches only a console call
+ * naming the error itself: a message passed through a helper (`noteOutage(msg)`)
+ * is out of its sight.
+ */
+const UNSCRUBBED_ERRORS_LEFT = [
+  // archive/: the history archive's files, being changed on another branch.
+  "services/archive/archive-bundle.ts  argument  err",
+  "services/archive/csv-appender.ts  interpolation  ${errnoCode(err) ?? errorMessage(err)}",
+  "services/archive/csv-appender.ts  interpolation  ${errorMessage(err)}",
+  // service-recorder.ts: the history recorder, being changed on another branch.
+  "services/service-recorder.ts  argument  err",
+];
+
+describe("an error never reaches console unscrubbed anywhere under main/", () => {
+  const MAIN = path.join(HERE, "..");
+
+  function sources(dir: string): string[] {
+    return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) return sources(full);
+      return e.name.endsWith(".ts") && !e.name.endsWith(".test.ts") && !e.name.endsWith(".d.ts") ? [full] : [];
+    });
+  }
+
+  const isErrorShaped = (text: string): boolean =>
+    /^(err|error|e|ex|rescueErr|cause|failed)\d*$/.test(text) ||
+    /^String\((err|e|error)\)/.test(text) ||
+    /errorMessage\(|\.message\b|instanceof Error/.test(text);
+
+  it("holds exactly the sites listed above", () => {
+    const found = sources(MAIN)
+      .flatMap((f) =>
+        logOffenders(readFileSync(f, "utf8"))
+          .filter((o) => o.kind !== "format-string" && isErrorShaped(o.text.replace(/^\$\{|\}$/g, "").replace(/scrub\(errorMessage\([^()]*\)(, \d+)?\)/g, "")))
+          .map((o) => `${path.relative(MAIN, f).split(path.sep).join("/")}  ${o.kind}  ${o.text}`),
+      )
+      .sort();
+    assert.deepEqual(found, [...UNSCRUBBED_ERRORS_LEFT].sort());
+  });
+
+  it("keeps the list sorted", () => {
+    assert.deepEqual(UNSCRUBBED_ERRORS_LEFT, [...UNSCRUBBED_ERRORS_LEFT].sort());
+  });
+});
