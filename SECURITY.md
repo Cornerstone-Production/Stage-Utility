@@ -125,7 +125,9 @@ The [threat model](docs/threat-model.md) lists the assets, trust boundaries and 
   off, so confirming never locks them out. The list itself changes only by a request
   whose name is already answered, so a page cannot list its own name for later. The same holds for
   the other routes that can set an answered name: the **Public address**, a config import and a
-  snapshot recall. Until refusal
+  snapshot recall. The one read that
+  answers a secret, a StagePlots venue's public link, is answered only to a name already answered,
+  even while refusal is off. Until refusal
   is on, treat a browser on the app's network that visits untrusted sites as able to reach the
   app.
 
