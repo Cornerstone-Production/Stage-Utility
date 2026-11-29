@@ -15,6 +15,7 @@ import { MEDIAMTX_DISK_BYTES, MEDIAMTX_DOWNLOAD_BYTES, MEDIAMTX_VERSION } from "
 import { Switch } from "../../components/ui";
 import { formatClock } from "../../lib/clock-format";
 import { cn } from "../../lib/cn";
+import { QUIET_LINK } from "../../lib/link-classes";
 
 /** The header pill: the design's "Relay running" style for `running`, and a
  *  quiet/warn/danger tint for every other state — the same tint language
@@ -74,7 +75,7 @@ function Detail({ children }: { children: ReactNode }) {
 function ChangePortsLink({ onChangePorts }: { onChangePorts: () => void }) {
   return (
     <Detail>
-      <button type="button" className="font-medium text-accent hover:underline" onClick={onChangePorts}>
+      <button type="button" className={cn(QUIET_LINK, "font-medium")} onClick={onChangePorts}>
         Change ports in Advanced
       </button>
     </Detail>
