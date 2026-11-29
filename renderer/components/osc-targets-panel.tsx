@@ -1,54 +1,27 @@
 import { invoke as ipc, onNotification } from "../lib/api";
 import { useResyncOn } from "@renderer/lib/use-resync-on";
 import { useNameDraft } from "@renderer/lib/use-name-draft";
-import { useEffect, useState, type ChangeEvent, type ReactNode } from "react";
+import { useEffect, useState, type ChangeEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
   Input,
   Switch,
-  Status,
-  Separator,
   NumberInput,
   InfoHint,
   toast,
 } from "../components/ui";
-import {
-  PlusIcon,
-  TrashIcon,
-  Loader2Icon,
-  CheckCircle2Icon,
-  XCircleIcon,
-} from "lucide-react";
+import { TrashIcon, Loader2Icon } from "lucide-react";
 import { cn } from "../lib/cn";
 import { WIDE_PANEL_ATTR } from "./integration-dialog-size";
+import { TargetBadge } from "./connection-badge";
+import { IntegrationRowList, ListSettingRow } from "./integration-row-list";
+import { TestResult, useConnectionTest, type TestOutcome } from "./test-result";
 import { errorMessage } from "@main/services/errors";
 import { logFailure } from "../lib/report-failure";
 
-function TargetBadge({ connection, message }: { connection: ConnectionState; message: string | null }) {
-  if (connection === "connected") {
-    return (
-      <span className="flex items-center gap-1">
-        <CheckCircle2Icon className="size-3.5 text-green-10 shrink-0" />
-        <span className="text-caption1 text-green-10">Active</span>
-      </span>
-    );
-  }
-  if (connection === "error") {
-    return (
-      <span className="flex items-center gap-1">
-        <XCircleIcon className="size-3.5 text-red-10 shrink-0" />
-        <span className="text-caption1 text-red-10">{message ?? "Error"}</span>
-      </span>
-    );
-  }
-  return (
-    <span className="flex items-center gap-1">
-      <Status variant="warning" />
-      <span className="text-caption1 text-gray-9">Disabled</span>
-    </span>
-  );
-}
+/** What each field shows when the target has never stored it. */
+const CONFIG_DEFAULTS: Partial<Record<string, unknown>> = { host: "", port: 8000, subscribeAddress: "", subscribeIntervalSec: 9 };
 
 function TargetCard({ target, onChange }: { target: OscTarget; onChange: (t: OscTarget[]) => void }) {
   // A refused rename, or an emptied field, puts the saved name back (useNameDraft).
@@ -57,8 +30,10 @@ function TargetCard({ target, onChange }: { target: OscTarget; onChange: (t: Osc
   const [port, setPort] = useState<number>(Number(target.config.port ?? 8000));
   const [sub, setSub] = useState(String(target.config.subscribeAddress ?? ""));
   const [subSec, setSubSec] = useState<number>(Number(target.config.subscribeIntervalSec ?? 9));
-  const [testResult, setTestResult] = useState<{ ok: boolean; message?: string } | null>(null);
-  const [isTesting, setIsTesting] = useState(false);
+  const test = useConnectionTest(
+    () => ipc<TestOutcome>("osc:testTarget", { id: target.id }),
+    (err) => logFailure("osc", "test target", err, target.id),
+  );
 
   /** Resolves false when the save was refused, after saying so. */
   async function patch(p: Record<string, unknown>): Promise<boolean> {
@@ -72,19 +47,12 @@ function TargetCard({ target, onChange }: { target: OscTarget; onChange: (t: Osc
       return false;
     }
   }
-  const patchConfig = (p: Record<string, unknown>) => patch({ config: p });
-
-  async function handleTest() {
-    setIsTesting(true);
-    setTestResult(null);
-    try {
-      setTestResult(await ipc<{ ok: boolean; message?: string }>("osc:testTarget", { id: target.id }));
-    } catch (err) {
-      setTestResult({ ok: false, message: errorMessage(err) });
-    } finally {
-      setIsTesting(false);
-    }
-  }
+  const patchConfig = (p: Record<string, unknown>) => {
+    // A Test answers for the address it ran against. A field left as it was is no
+    // edit — a blur saves it all the same — so only a changed one takes the answer down.
+    if (Object.entries(p).some(([k, v]) => ((target.config as Record<string, unknown>)[k] ?? CONFIG_DEFAULTS[k]) !== v)) test.invalidate();
+    return patch({ config: p });
+  };
 
   async function handleRemove() {
     try {
@@ -107,7 +75,7 @@ function TargetCard({ target, onChange }: { target: OscTarget; onChange: (t: Osc
           aria-label="Target name"
         />
         <div className="flex-1 min-w-0" />
-        <TargetBadge connection={target.connection} message={target.message} />
+        <TargetBadge connection={target.connection} message={target.message} connectedWord="Active" />
         <Switch checked={target.enabled} onCheckedChange={(v) => patch({ enabled: v })} aria-label={`Enable ${target.name}`} />
         <Button variant="transparent" size="small" iconOnly onClick={handleRemove} aria-label="Remove target">
           <TrashIcon className="size-3.5 text-red-10" />
@@ -144,16 +112,11 @@ function TargetCard({ target, onChange }: { target: OscTarget; onChange: (t: Osc
       </div>
 
       <div className="flex items-center gap-2 pl-1">
-        <Button variant="transparent" size="small" onClick={handleTest} disabled={isTesting}>
-          {isTesting ? <Loader2Icon className="size-3.5 text-gray-9 animate-spin" /> : null}
+        <Button variant="transparent" size="small" onClick={test.test} disabled={test.testing}>
+          {test.testing ? <Loader2Icon className="size-3.5 text-gray-9 animate-spin" /> : null}
           Test
         </Button>
-        {testResult !== null && (
-          <span className={cn("text-caption1 flex items-center gap-1", testResult.ok ? "text-green-10" : "text-red-10")}>
-            {testResult.ok ? <CheckCircle2Icon className="size-3.5 shrink-0" /> : <XCircleIcon className="size-3.5 shrink-0" />}
-            {testResult.message ?? (testResult.ok ? "OK" : "Failed")}
-          </span>
-        )}
+        {test.result !== null && <TestResult result={test.result} />}
       </div>
     </div>
   );
@@ -210,50 +173,25 @@ export function OscTargetsPanel({ className }: { className?: string }) {
   }
 
   const portField = (
-    <div className="flex items-center gap-2 pb-3 mb-1 border-b border-gray-a3">
-      <div className="flex flex-col flex-1 min-w-0">
-        <span className="text-body text-gray-12">Feedback port</span>
-        <span className="text-caption1 text-gray-9">Local UDP port devices send OSC feedback to.</span>
-      </div>
+    <ListSettingRow title="Feedback port" hint="Local UDP port devices send OSC feedback to.">
       <NumberInput value={portInput} onChange={setPortInput} onCommit={commitPort} min={1} max={65535} className="w-28" aria-label="OSC feedback port" />
-    </div>
+    </ListSettingRow>
   );
 
-  let body: ReactNode;
-  if (targetsQuery.isLoading) {
-    body = (
-      <div className="flex items-center justify-center py-6">
-        <Loader2Icon className="size-5 text-gray-9 animate-spin" />
-      </div>
-    );
-  } else if (targets.length === 0) {
-    body = (
-      <div className="flex flex-col items-start gap-2 py-1">
-        <span className="text-body text-gray-11">No OSC targets</span>
-        <span className="text-caption1 text-gray-9">Add a target device to send OSC from custom-layout buttons.</span>
-        <Button variant="filled" size="small" onClick={handleAdd} className="mt-1">
-          <PlusIcon className="size-3.5 text-gray-9" />
-          Add target
-        </Button>
-      </div>
-    );
-  } else {
-    body = (
-      <div className="flex flex-col gap-0">
-        {targets.map((t, idx) => (
-          <div key={t.id}>
-            {idx > 0 && <Separator className="my-4" />}
-            <TargetCard target={t} onChange={applyUpdate} />
-          </div>
-        ))}
-        <Separator className="my-4" />
-        <Button variant="filled" size="small" onClick={handleAdd} className="self-start">
-          <PlusIcon className="size-3.5 text-gray-9" />
-          Add target
-        </Button>
-      </div>
-    );
-  }
+  const body = (
+    <IntegrationRowList
+      rows={targets}
+      rowKey={(t) => t.id}
+      renderRow={(t) => <TargetCard target={t} onChange={applyUpdate} />}
+      loading={targetsQuery.isLoading}
+      error={targetsQuery.error}
+      onRetry={() => void targetsQuery.refetch()}
+      noun="OSC targets"
+      empty={{ title: "No OSC targets", hint: "Add a target device to send OSC from custom-layout buttons." }}
+      addLabel="Add target"
+      onAdd={handleAdd}
+    />
+  );
 
   return (
     // Host + port, then subscribe address + interval: ~520px of row that cannot
