@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  addDays,
   appTimeZone,
   hostTimeZone,
   isFollowingHostTimeZone,
@@ -209,5 +210,27 @@ describe("zonedTimeNear", () => {
     // nearest the anchor; 19:00 in UTC is the previous evening's.
     assert.equal(iso(zonedTimeNear(LATE, 19, 0, 0, "America/Chicago")), "2026-11-22T01:00:00.000Z");
     assert.equal(iso(zonedTimeNear(LATE, 19, 0, 0, "UTC")), "2026-11-21T19:00:00.000Z");
+  });
+});
+
+describe("addDays: civil date arithmetic", () => {
+  it("steps across month, year and leap-day boundaries", () => {
+    assert.equal(addDays("2026-03-01", -1), "2026-02-28");
+    assert.equal(addDays("2028-03-01", -1), "2028-02-29");
+    assert.equal(addDays("2026-12-31", 1), "2027-01-01");
+    assert.equal(addDays("2026-09-08", 0), "2026-09-08");
+    assert.equal(addDays("2026-09-08", 7 * 52), "2027-09-07");
+  });
+
+  it("is not moved by a clock change: the day after the 7th is the 8th", () => {
+    // Chicago springs forward on 8 Mar 2026, so the 8th is 23 hours long.
+    assert.equal(addDays("2026-03-07", 1), "2026-03-08");
+    assert.equal(addDays("2026-03-08", 1), "2026-03-09");
+    assert.equal(addDays("2026-11-01", -1), "2026-10-31");
+  });
+
+  it("refuses anything but a bare YYYY-MM-DD", () => {
+    assert.throws(() => addDays("2026-03-07T00:00:00Z", 1), /YYYY-MM-DD/);
+    assert.throws(() => addDays("", 1), /YYYY-MM-DD/);
   });
 });

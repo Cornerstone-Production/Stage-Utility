@@ -19,6 +19,7 @@
 import { pad2 } from "./duration-format.js";
 import type { CalendarDay, CalendarEventDTO, CalendarGrid } from "../types/calendar.js";
 import {
+  addDays,
   appTimeZone,
   startOfZonedDay,
   zonedDateKey,
@@ -53,14 +54,6 @@ const MONTH_NAMES = [
   "November",
   "December",
 ];
-
-/** Civil date arithmetic on a YYYY-MM-DD key. No zone is involved: "the day
- *  after the 14th" is the 15th everywhere, whatever the offsets did in between. */
-function addDays(dateKey: string, n: number): string {
-  const [y, m, d] = dateKey.split("-").map(Number);
-  const t = new Date(Date.UTC(y, m - 1, d) + n * 86_400_000);
-  return `${t.getUTCFullYear()}-${pad2(t.getUTCMonth() + 1)}-${pad2(t.getUTCDate())}`;
-}
 
 /**
  * The anchor's instant, or a throw.
