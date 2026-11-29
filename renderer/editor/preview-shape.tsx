@@ -14,6 +14,7 @@
 // That is the whole trick, and it is why the editor and the kiosk cannot
 // disagree about where an object lands: there is one implementation, not two.
 
+import { VisualScale } from "../lib/visual-scale";
 import { LayoutRenderer } from "../main/layout-renderer";
 import { shouldStack } from "../main/responsive-layout";
 import { fitFor } from "../main/console-fit";
@@ -93,17 +94,19 @@ export function ShapePreview({
           {/* interactive={false}: a preview must never fire a control. The Screens
               page learned this the hard way — every card renders one, and a live
               preview would let looking at the page advance the service. */}
-          <LayoutRenderer
-            layout={layout}
-            viewId={viewId}
-            ndiSource={ndiSource}
-            interactive={false}
-            surface={surface}
-            // A preview is never the real screen a switched-off display would
-            // refuse HLS on, and never a screen in a message group.
-            allowHls
-            screen={null}
-          />
+          <VisualScale scale={scale}>
+            <LayoutRenderer
+              layout={layout}
+              viewId={viewId}
+              ndiSource={ndiSource}
+              interactive={false}
+              surface={surface}
+              // A preview is never the real screen a switched-off display would
+              // refuse HLS on, and never a screen in a message group.
+              allowHls
+              screen={null}
+            />
+          </VisualScale>
         </div>
       </div>
 
