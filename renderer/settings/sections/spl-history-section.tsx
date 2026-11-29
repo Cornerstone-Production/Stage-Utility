@@ -1,8 +1,6 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
 
 import { invoke, onNotification, type ApiError } from "../../lib/api";
-import { toast } from "../../components/ui";
-import { errorMessage } from "@main/services/errors";
 import { combineLeq } from "@main/services/spl-leq";
 import {
   CustomizePopover,
@@ -20,6 +18,7 @@ import {
 import { peakLabel, plottedMetric, type PlotPrefs, type Plotted, writePlotChoice } from "./sound-plot";
 import { useLatestRef } from "../../lib/use-latest-ref";
 import { toastStoreFailure } from "../../lib/store-failure-toast";
+import { reportFailure } from "../../lib/report-failure";
 
 /** Per-metric stat for an item, with legacy single-metric fallback. */
 function metricStat(item: SplItemHistory, key: string, record: ServiceSplHistory): SplMetricStat | null {
@@ -338,7 +337,7 @@ export function SplDetail({
       .catch((err) => {
         if (cancelled) return;
         setSeeded(true);
-        toast.error(`Could not read the saved Smaart metrics: ${errorMessage(err)}`);
+        reportFailure("history", "read the saved Smaart metrics", err);
       });
     return () => {
       cancelled = true;

@@ -17,6 +17,7 @@ import { gridBoardId, pointedGrid } from "@main/services/slot-boards";
 import { Row, RowNumber, RowSelect } from "./inspector-rows";
 import { QUIET_LINK } from "../lib/link-classes";
 import { cn } from "../lib/cn";
+import { logFailure } from "../lib/report-failure";
 
 type GridConfig = Extract<LayoutObjectConfig, { type: "slots-grid" }>;
 
@@ -65,6 +66,7 @@ export function SlotsGridBoard({
       setName("");
     } catch (err) {
       toast.error(`Couldn't create the board: ${errorMessage(err)}`);
+      logFailure("slots", "create the board", err);
     } finally {
       setBusy(false);
     }

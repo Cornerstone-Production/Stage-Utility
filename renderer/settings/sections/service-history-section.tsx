@@ -1211,7 +1211,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         toast.info("This service is still loading — copy the report once its charts appear");
         return;
       }
-      await copyReport(buildReport(det, attendance, spl, linkedBap));
+      await copyReport(buildReport(det, attendance, spl, linkedBap), "history");
     }
     function startEditTimes() {
       // In the APP's zone, the one the server dates the service in. This

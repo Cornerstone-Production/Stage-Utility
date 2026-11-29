@@ -145,7 +145,7 @@ export function BaptismHeader({
   const displayed = hoverFigures ?? shown;
 
   async function onCopyReport() {
-    await copyReport(baptismReportText(state, allFigures));
+    await copyReport(baptismReportText(state, allFigures), "baptism");
   }
 
   function onExport() {
