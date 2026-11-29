@@ -83,7 +83,6 @@ const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query
 const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
 const { AutomationSection } = await import("./automation-section.js");
 
-
 let client: InstanceType<typeof QueryClient> | null = null;
 
 async function open(): Promise<void> {

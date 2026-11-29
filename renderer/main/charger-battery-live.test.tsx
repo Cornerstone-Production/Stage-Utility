@@ -31,7 +31,6 @@ const React = await import("react");
 const { ObjectContent } = await import("./layout-renderer.js");
 const { makeRenderCtx, DEFAULT_STAGE_STATE } = await import("./test-render-ctx.js");
 
-
 after(async () => {
   cleanup();
   await settle();

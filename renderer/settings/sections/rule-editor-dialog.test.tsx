@@ -198,7 +198,6 @@ const { TooltipProvider } = await import("../../components/ui/tooltip-provider.j
 const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
 const { AutomationSection } = await import("./automation-section.js");
 
-
 let client: InstanceType<typeof QueryClient> | null = null;
 
 /**

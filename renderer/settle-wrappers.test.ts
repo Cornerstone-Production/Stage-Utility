@@ -9,10 +9,12 @@
 // so a new wrapper is a decision somebody wrote down here and not a copy.
 //
 // What it reads: every declaration under renderer/ in a *.test.ts(x) file whose
-// name starts with `settle` or `flush` and whose value is a function, found in the
-// syntax tree. A comment or a string naming one does not count, and an alias
+// name starts with `settle` or `flush` and whose value is a function (a function
+// declaration, a method, an arrow or function expression, bare or in parentheses, as a
+// variable or an object property), found in the syntax tree. A comment or a string naming one does not count, and an alias
 // import (`settleChain as settle`) is not a declaration. A wrapper under another
-// name (`tick`, `wait`) is out of its sight; the list is for the names this
+// name (`tick`, `wait`), one wrapped in a call (`flush = wrap(() => …)`) and one in a
+// helper file that is not a *.test.ts are out of its sight; the list is for the names this
 // codebase has used.
 //
 // Each entry is `path  name`, sorted, one per line. Delete one when its file
@@ -92,15 +94,13 @@ const WRAPPER_NAME = /^(settle|flush)/i;
 export function wrappersDeclared(source: string, fileName = "x.test.tsx"): string[] {
   const tree = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, fileName.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   const found: string[] = [];
+  const isFunction = (e: ts.Expression | undefined): boolean => {
+    while (e && ts.isParenthesizedExpression(e)) e = e.expression;
+    return e !== undefined && (ts.isArrowFunction(e) || ts.isFunctionExpression(e));
+  };
   const visit = (node: ts.Node): void => {
-    if (ts.isFunctionDeclaration(node) && node.name && WRAPPER_NAME.test(node.name.text)) found.push(node.name.text);
-    if (
-      ts.isVariableDeclaration(node) &&
-      ts.isIdentifier(node.name) &&
-      WRAPPER_NAME.test(node.name.text) &&
-      node.initializer &&
-      (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))
-    ) {
+    if ((ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) && node.name && ts.isIdentifier(node.name) && WRAPPER_NAME.test(node.name.text)) found.push(node.name.text);
+    if ((ts.isVariableDeclaration(node) || ts.isPropertyAssignment(node)) && ts.isIdentifier(node.name) && WRAPPER_NAME.test(node.name.text) && isFunction(node.initializer)) {
       found.push(node.name.text);
     }
     ts.forEachChild(node, visit);
@@ -118,9 +118,10 @@ describe("a renderer test does not declare its own settle or flush", () => {
       "const settledWeekends = [1].map((d) => d);",
       "const settle2 = () => 1;",
       "async function flushReact() {}",
+      "const flushP = (async () => {}); const o = { settleM: async () => {}, flushK() {} };",
       "describe('x', () => { const settleAct = async () => {}; });",
     ].join("\n");
-    assert.deepEqual(wrappersDeclared(src), ["settle2", "flushReact", "settleAct"]);
+    assert.deepEqual(wrappersDeclared(src), ["settle2", "flushReact", "flushP", "settleM", "flushK", "settleAct"]);
   });
 
   it("holds exactly the wrappers listed above", () => {

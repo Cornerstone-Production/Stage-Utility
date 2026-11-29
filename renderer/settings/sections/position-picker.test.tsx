@@ -77,7 +77,6 @@ const { __setEditingTargetForTests } = await import("./editing-target.js");
 const { __resetForTests } = await import("../../main/use-stage-state.js");
 const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 
-
 /** Holds the slot's positions the way the editor does, and prints them. */
 function Harness({ initial }: { initial: SlotPositionMatch[] }): React.ReactElement {
   const [positions, setPositions] = React.useState(initial);

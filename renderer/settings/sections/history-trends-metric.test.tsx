@@ -165,7 +165,6 @@ after(() => {
   teardown();
 });
 
-
 async function renderHistory(readOnly = false): Promise<ReturnType<typeof render>> {
   let view!: ReturnType<typeof render>;
   await act(async () => {

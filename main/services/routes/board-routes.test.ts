@@ -305,17 +305,29 @@ describe("creating, changing and copying boards", () => {
     assert.equal(ctl.boards.size, before);
   });
 
-  it("a body that is JSON but not an object is refused with a 400 and changes nothing", async () => {
-    // Every body field of a duplicate is optional, so a bare list or null used to read as
-    // an empty object and make a board. The route reads its body through readJsonObject,
-    // which names what it wanted.
+  it("a body that is JSON but not an object is refused with a 400 on every route that reads one, and changes nothing", async () => {
+    // Every body field of a duplicate or copy is optional, so a bare list or null used to read
+    // as an empty object and go ahead. The routes read through readJsonObject, which names
+    // what it wanted. One case per route that reads a body, so a route put back on a
+    // tolerant reader goes red by its own line.
+    const routes: [string, string][] = [
+      ["POST", "/api/boards"],
+      ["POST", "/api/boards/slots"],
+      ["POST", "/api/boards/b-right/promote"],
+      ["POST", "/api/boards/b-right/duplicate"],
+      ["POST", "/api/boards/b-left/copy-from"],
+      ["PATCH", "/api/boards/b-right"],
+      ["DELETE", "/api/boards/b-right"],
+    ];
     const before = ctl.boards.size;
-    for (const raw of ["[]", "null", '"a name"']) {
-      await assert.rejects(
-        callRoute(boardRoutes, "/api/boards/b-right/duplicate", { method: "POST", raw }),
-        (err: unknown) => (err as { status?: number }).status === 400,
-        `a ${raw} body was accepted`,
-      );
+    for (const [method, route] of routes) {
+      for (const raw of ["[]", "null", '"a name"']) {
+        await assert.rejects(
+          callRoute(boardRoutes, route, { method, raw }),
+          (err: unknown) => (err as { status?: number }).status === 400,
+          `${method} ${route} accepted a ${raw} body`,
+        );
+      }
     }
     assert.equal(ctl.boards.size, before);
   });

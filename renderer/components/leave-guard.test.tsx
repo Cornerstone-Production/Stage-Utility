@@ -28,7 +28,6 @@ const { TooltipProvider } = await import("./ui/tooltip-provider.js");
 afterEach(cleanup);
 after(() => teardown());
 
-
 async function mount(flush: () => Promise<boolean>) {
   const root = createRootRoute({
     component: () =>

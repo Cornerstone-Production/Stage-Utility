@@ -49,7 +49,6 @@ const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query
 const { TooltipProvider, Toaster } = await import("../../components/ui/index.js");
 const { AutomationSection } = await import("./automation-section.js");
 
-
 let client: InstanceType<typeof QueryClient> | null = null;
 
 async function mount() {

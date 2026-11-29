@@ -145,7 +145,6 @@ const { TooltipProvider } = await import("../../components/ui/tooltip-provider.j
 const { toast } = await import("../../components/ui/toast.js");
 const { AutomationSection } = await import("./automation-section.js");
 
-
 let client: InstanceType<typeof QueryClient> | null = null;
 
 async function mount(tab: "rules" | "commands" = "rules") {
