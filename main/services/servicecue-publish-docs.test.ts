@@ -56,7 +56,16 @@ describe("what the public may see of the state", () => {
 describe("what the public may see of the live position", () => {
   it("is exactly the fields the public pages read, whatever else the position carries", () => {
     // One field to a line, sorted. Adding one to the projection is a change to what leaves the building, and goes red here.
-    assert.deepEqual([...PUBLIC_LIVE_FIELDS], ["currentItemId", "label", "lengthSec", "liveStartAt", "mode", "serverNow", "targetAt"]);
+    assert.deepEqual([...PUBLIC_LIVE_FIELDS], [
+      "currentItemId",
+      "label",
+      "lengthSec",
+      "liveStartAt",
+      "mode",
+      "serverNow",
+      "serviceEnded",
+      "targetAt",
+    ]);
     const out = publicLive(LIVE);
     assert.deepEqual(Object.keys(out).sort(), [...PUBLIC_LIVE_FIELDS]);
     assert.equal(/canary/i.test(JSON.stringify(out)), false, "a field the public pages do not read was projected");
@@ -67,6 +76,7 @@ describe("what the public may see of the live position", () => {
       liveStartAt: LIVE.liveStartAt,
       mode: LIVE.mode,
       serverNow: LIVE.serverNow,
+      serviceEnded: LIVE.serviceEnded,
       targetAt: LIVE.targetAt,
     });
   });
@@ -76,6 +86,8 @@ describe("what the public may see of the live position", () => {
     assert.equal(liveFingerprint(later), liveFingerprint(publicLive(LIVE)));
     assert.notEqual(liveFingerprint(publicLive({ ...LIVE, currentItemId: "item-2" })), liveFingerprint(publicLive(LIVE)));
     assert.notEqual(liveFingerprint(publicLive({ ...LIVE, mode: "none" })), liveFingerprint(publicLive(LIVE)));
+    // Passing SERVICE END changes nothing else the page reads, and must still push.
+    assert.notEqual(liveFingerprint(publicLive({ ...LIVE, serviceEnded: true })), liveFingerprint(publicLive(LIVE)));
   });
 });
 
