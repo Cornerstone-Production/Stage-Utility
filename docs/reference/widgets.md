@@ -667,11 +667,13 @@ during a service, with no conditions and no cooldown, and it belongs to that
 Button. Its spoken name is the picked button's or action's name, and it follows a re-pick:
 it is what a Button with no label draws, so clearing the label later draws that name. The panel says *Saved as this Button's own command* with the name.
 Picking again on the same Button rewrites that command's action in place: its name
-does not change when the label or the pick does. Pointing the Button at the command
-is an edit like any other, so the layout still needs saving. The command itself
-is written at once and is not part of that edit: **Discard**, **Undo** and a Home
-sheet's **Cancel** put the Button back to the command it named, but not the command's
-action, so a re-pick that is then discarded leaves the Button pressing the new thing. A Button duplicated with its command shares it until
+does not change when the label or the pick does. The pick also points the Button at
+the command in its saved layout, at once, so a pick made as the page closes or
+reloads is kept whole. A pick is therefore not part of the layout's unsaved edits:
+**Discard** and a Home sheet's **Cancel** leave the Button pressing what was picked.
+**Undo** takes the Button back to the command it named in the editor, and saving
+then stores that. A Button that is not saved yet is pointed at its command in the
+editor, and is stored with the layout's **Save**. A Button duplicated with its command shares it until
 one of the two is picked again: that pick leaves the shared command as it is for the
 other and gives this Button a new one, which is made first. If the server refuses
 the rule, the Button is left as it was and the reason is shown under the choice.

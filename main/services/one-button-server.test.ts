@@ -845,6 +845,39 @@ describe("POST /api/automation/owned-press", () => {
     assert.equal((await ownedBy("fresh-1")).length, 1);
   });
 
+  test("the one request binds a saved Button to its command: a page that closes never reads the reply", async () => {
+    // As the browser's keepalive request does: sent, and its reply read by nobody. The Button
+    // is nested in a container, so the bind walks the tree.
+    const held = stageController as unknown as { state: { views: View[] } };
+    held.state = { ...held.state, views: await viewsStore.load() };
+    const revBefore = held.state.views.find((v) => v.id === "v-booth")!.layoutRev;
+    const r = await write({ viewId: "v-booth", objectId: "b-cue" }, { cue: "projectors", label: "Same cue, nested" });
+    assert.equal(r.status, 201);
+    const made = (r.json as { cue: string }).cue;
+    assert.equal(cueOf(await viewsStore.load(), "v-booth", "b-cue"), made, "the stored Button still names its old command");
+    assert.equal(cueOf(stageController.getState().views, "v-booth", "b-cue"), made, "the running state was not told");
+    // Not a layout save: an editor open on this layout saves at the revision it opened.
+    assert.equal(stageController.getState().views.find((v) => v.id === "v-booth")!.layoutRev, revBefore);
+    assert.equal(cueOf(await viewsStore.load(), "home", "h-cue"), "projectors", "another Button naming the old command was moved too");
+  });
+
+  test("a bind that cannot be saved is said in the reply and on a line: the command is made either way", async (t) => {
+    const real = stageController.bindButtonCue.bind(stageController);
+    stageController.bindButtonCue = async () => {
+      throw new Error("disk full");
+    };
+    const lines = captureConsole(t, "warn");
+    try {
+      const r = await write({ viewId: "v-booth", objectId: "fresh-10" });
+      assert.equal(r.status, 201);
+      assert.match((r.json as { warning: string }).warning, /saved layout could not be pointed at it: disk full/);
+    } finally {
+      stageController.bindButtonCue = real;
+    }
+    assert.equal((await ownedBy("fresh-10")).length, 1);
+    assert.ok(lines.some((l) => l.includes("[automation]") && l.includes("disk full")), `nothing was logged: ${JSON.stringify(lines)}`);
+  });
+
   test("a second write for the same Button rewrites its command in place and keeps its name", async () => {
     const first = (await write({ viewId: "v-booth", objectId: "fresh-2" })).json as { cue: string; rule: Rule };
     const again = await write({ viewId: "v-booth", objectId: "fresh-2" }, {

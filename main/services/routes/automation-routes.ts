@@ -202,7 +202,22 @@ function refusedForSetup(req: OwnedPressRequest, issues: RuleIssue[]): OwnedPres
   return { status: 409, body: { error: "This rule needs setup before it can be turned on", code: "invalid-params", issues } };
 }
 
-/** Read the rules, where each command is used and the manifest names fresh, decide, and write once. */
+/**
+ * Point the Button's stored layout at its command, in the same request: the reply of a request
+ * sent as the page closes is read by nobody, so a bind left to the browser never happened. The
+ * command is made either way, so a failure is a warning in the reply and a line, not a refusal.
+ */
+async function bindStored(req: OwnedPressRequest, cue: string): Promise<string | undefined> {
+  try {
+    await stageController.bindButtonCue(req.owner, cue);
+    return undefined;
+  } catch (err) {
+    console.warn(`[automation] ${scrub(cue)} was written, but button ${scrub(req.owner.objectId)} on view ${scrub(req.owner.viewId)} could not be pointed at it in its saved layout: ${scrub(replyMessage(err))}`);
+    return `This Button's command is saved, but its saved layout could not be pointed at it: ${replyMessage(err)}`;
+  }
+}
+
+/** Read the rules, where each command is used and the manifest names fresh, decide, write, and bind the Button. */
 async function writeOwnedPress(req: OwnedPressRequest): Promise<OwnedPressOutcome> {
   automationEngine.assertRulesRead();
   const usage = new Map(Object.entries(cueUsage(await viewsStore.loadStrict())));
@@ -215,12 +230,13 @@ async function writeOwnedPress(req: OwnedPressRequest): Promise<OwnedPressOutcom
     if (issues.length > 0) return refusedForSetup(req, issues);
     await automationEngine.updateRule(plan.id, plan.patch as never);
     const rule = automationEngine.listRules().find((r) => r.id === plan.id)!;
-    return { status: 200, body: { cue: plan.cue, rule: { ...rule, issues: issuesFor(rule) } } };
+    const warning = await bindStored(req, plan.cue);
+    return { status: 200, body: { cue: plan.cue, rule: { ...rule, issues: issuesFor(rule) }, ...(warning ? { warning } : {}) } };
   }
   const issues = issuesFor(plan.rule as unknown as RuleStepsLike);
   if (issues.length > 0) return refusedForSetup(req, issues);
   const made = await automationEngine.addRule(plan.rule);
-  let warning: string | undefined;
+  const warnings: string[] = [];
   if (plan.handOver) {
     // Only now, with this Button's own command made: a handover that came first and then
     // lost the addRule left this Button on the other's rule with nobody owning it.
@@ -228,10 +244,12 @@ async function writeOwnedPress(req: OwnedPressRequest): Promise<OwnedPressOutcom
       await automationEngine.updateRule(plan.handOver.id, { ownedBy: plan.handOver.to });
     } catch (err) {
       console.warn(`[automation] ${scrub(plan.cue)} was made for its Button, but the rule it shared could not be given to the other Button: ${scrub(replyMessage(err))}`);
-      warning = `This Button has its own command now, but the Button that shared the old one could not be given it: ${replyMessage(err)}`;
+      warnings.push(`This Button has its own command now, but the Button that shared the old one could not be given it: ${replyMessage(err)}`);
     }
   }
-  return { status: 201, body: { cue: plan.cue, rule: { ...made, issues }, ...(warning ? { warning } : {}) } };
+  const unbound = await bindStored(req, plan.cue);
+  if (unbound) warnings.push(unbound);
+  return { status: 201, body: { cue: plan.cue, rule: { ...made, issues }, ...(warnings.length ? { warning: warnings.join(" ") } : {}) } };
 }
 
 export async function automationRoutes(c: RouteCtx): Promise<void> {
