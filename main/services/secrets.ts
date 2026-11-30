@@ -67,22 +67,24 @@ function reportNonText(blob: SecretsBlob): void {
  * entry under a key the save sets, or a slot that is not an object when the
  * save sets something into it. Each is named on a tagged line, never its value.
  */
-function putSlot(blob: SecretsBlob, id: string, text: Record<string, string>): void {
+function putSlot(blob: SecretsBlob, id: string, text: Record<string, string>): string[] {
+  const dropped: string[] = [];
   const old = (blob as Record<string, unknown>)[id];
   const setsAny = Object.keys(text).length > 0;
   if (old !== undefined && !isRecord(old)) {
-    if (!setsAny) return;
-    console.error(`[secrets] replaced ${scrub(id)} (${kindOf(old)}, not a slot) in secrets.bin with the credentials being saved.`);
+    if (!setsAny) return dropped;
+    dropped.push(`${scrub(id)} (${kindOf(old)}, not a slot)`);
   }
   const kept = (isRecord(old) ? Object.entries(old) : []).filter(([k, v]) => {
     if (typeof v === "string") return false;
-    if (!(k in text)) return true;
-    console.error(`[secrets] replaced ${scrub(id)}.${scrub(k)} (${kindOf(v)}) in secrets.bin with the text being saved.`);
+    if (!Object.hasOwn(text, k)) return true;
+    dropped.push(`${scrub(id)}.${scrub(k)} (${kindOf(v)})`);
     return false;
   });
   const next = { ...Object.fromEntries(kept), ...text };
   if (Object.keys(next).length === 0) delete blob[id];
   else blob[id] = next as Record<string, string>; // may carry non-text entries the type does not name
+  return dropped;
 }
 
 class SecretsStore {
@@ -266,7 +268,7 @@ class SecretsStore {
    * byte-for-byte what a fresh load from disk would give, and is RETHROWN so the
    * caller can tell a save that landed from one that did not.
    */
-  private async commit(mutate: (blob: SecretsBlob) => void): Promise<void> {
+  private async commit(mutate: (blob: SecretsBlob) => string[]): Promise<void> {
     // Outside the queue: the decrypt has nothing to serialise against, and
     // loadOnce already shares one in-flight read between concurrent callers.
     await this.load();
@@ -279,7 +281,7 @@ class SecretsStore {
       // credential missing, which is the one outcome worse than not saving.
       const base = this.cache ?? (await this.load());
       const next = externKeyed(structuredClone(base));
-      mutate(next);
+      const dropped = mutate(next);
       try {
         await this.writeBlob(next);
       } catch (err) {
@@ -291,6 +293,8 @@ class SecretsStore {
         throw err;
       }
       this.cache = next;
+      // After the bytes are down, so the line is never about a save that failed.
+      for (const what of dropped) console.error(`[secrets] replaced ${what} in secrets.bin with what was saved.`);
     });
   }
 
@@ -343,9 +347,7 @@ class SecretsStore {
    * concurrent write.
    */
   async setManySecrets(entries: Record<string, Record<string, string>>): Promise<void> {
-    await this.commit((blob) => {
-      for (const [id, secrets] of Object.entries(entries)) putSlot(blob, id, secrets);
-    });
+    await this.commit((blob) => Object.entries(entries).flatMap(([id, secrets]) => putSlot(blob, id, secrets)));
   }
 
   /** Same contract as setSecret: a slot is gone from memory only once it is gone

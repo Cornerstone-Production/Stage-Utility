@@ -225,6 +225,27 @@ describe("secrets store", () => {
       assert.deepEqual(await onDisk(), { only: { pin: 1 } });
     });
 
+    it("keeps entries named like Object.prototype members, and leaves a non-slot alone when cleared", async () => {
+      await reload({ good: { constructor: 5, toString: 7, token: "a" }, "not-a-slot": 7 });
+      await secretsStore.setSecrets("good", { token: "b" });
+      await secretsStore.clearSecrets("not-a-slot");
+      await secretsStore.setSecrets("not-a-slot", {});
+      assert.deepEqual(await onDisk(), { good: { constructor: 5, toString: 7, token: "b" }, "not-a-slot": 7 });
+    });
+
+    it("says nothing about a replacement when the save fails", async (t) => {
+      await reload(WRONG);
+      const lines: string[] = [];
+      t.mock.method(console, "error", (...args: unknown[]) => void lines.push(args.map(String).join(" ")));
+      await fs.chmod(TMP, 0o500);
+      try {
+        await assert.rejects(secretsStore.setSecrets("good", { pin: "x" }));
+      } finally {
+        await fs.chmod(TMP, 0o700);
+      }
+      assert.ok(!lines.some((l) => /replaced/.test(l)), lines.join("\n"));
+    });
+
     it("drops an entry only when the save sets that key, and names the key, never the value", async (t) => {
       await reload(WRONG);
       const lines: string[] = [];
@@ -239,6 +260,7 @@ describe("secrets store", () => {
       assert.match(text, /good\.pin/);
       assert.match(text, /text-slot/);
       assert.doesNotMatch(text, /1234|5678|leak-1|leak-2/);
+      assert.doesNotMatch(text, /good\.nested|good\.gone/, "an entry the save did not set was reported dropped");
     });
 
     it("leaves the file as it was across a save of another slot", async () => {
