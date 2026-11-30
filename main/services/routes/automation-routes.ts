@@ -240,7 +240,7 @@ async function writeOwnedPress(req: OwnedPressRequest): Promise<OwnedPressOutcom
   const issues = issuesFor(plan.rule as unknown as RuleStepsLike);
   if (issues.length > 0) return refusedForSetup(req, issues);
   const made = await automationEngine.addRule(plan.rule);
-  const warnings: string[] = [];
+  let handOverFailed: string | undefined;
   if (plan.handOver) {
     // Only now, with this Button's own command made: a handover that came first and then
     // lost the addRule left this Button on the other's rule with nobody owning it.
@@ -248,12 +248,11 @@ async function writeOwnedPress(req: OwnedPressRequest): Promise<OwnedPressOutcom
       await automationEngine.updateRule(plan.handOver.id, { ownedBy: plan.handOver.to });
     } catch (err) {
       console.warn(`[automation] ${scrub(plan.cue)} was made for its Button, but the rule it shared could not be given to the other Button: ${scrub(replyMessage(err))}`);
-      warnings.push(`This Button has its own command now, but the Button that shared the old one could not be given it: ${replyMessage(err)}`);
+      handOverFailed = `This Button has its own command now, but the Button that shared the old one could not be given it: ${replyMessage(err)}`;
     }
   }
-  const unbound = await bindStored(req, plan.cue);
-  if (unbound) warnings.push(unbound);
-  return { status: 201, body: { cue: plan.cue, rule: { ...made, issues }, ...(warnings.length ? { warning: warnings.join(" ") } : {}) } };
+  const warning = [handOverFailed, await bindStored(req, plan.cue)].filter(Boolean).join(" ");
+  return { status: 201, body: { cue: plan.cue, rule: { ...made, issues }, ...(warning ? { warning } : {}) } };
 }
 
 export async function automationRoutes(c: RouteCtx): Promise<void> {

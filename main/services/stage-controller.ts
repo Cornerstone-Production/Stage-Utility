@@ -4559,12 +4559,13 @@ export class StageController {
    * /api/automation/owned-press), in the same request, so the bind lands when the page
    * that asked has closed and never reads the reply. Not a layout save, so `layoutRev`
    * stays: the editor open on the layout binds its draft to the same command and saves
-   * at the revision it opened. False when the stored view has no such Button (one only
-   * in an unsaved draft, which its editor binds) or it names the command already.
+   * at the revision it opened. Nothing is written when the stored view has no such Button
+   * (one only in an unsaved draft, which its editor binds) or it names the command already.
    */
-  async bindButtonCue(owner: OwnedBy, cue: string): Promise<boolean> {
+  async bindButtonCue(owner: OwnedBy, cue: string): Promise<void> {
     return this.layoutWrites.enqueue(async () => {
       const view = this.state.views.find((v) => v.id === owner.viewId);
+      if (!view?.layout) return;
       let bound = false;
       const bind = (o: LayoutObject): LayoutObject => {
         if (o.id === owner.objectId && o.config.type === "cue-button" && o.config.cue !== cue) {
@@ -4573,14 +4574,13 @@ export class StageController {
         }
         return o.children ? { ...o, children: o.children.map(bind) } : o;
       };
-      const objects = view?.layout?.objects.map(bind);
-      if (!view?.layout || !objects || !bound) return false;
+      const objects = view.layout.objects.map(bind);
+      if (!bound) return;
       await this.commitViewPatch(
         view.id,
         { layout: { ...view.layout, objects } },
         `[automation] button ${scrub(owner.objectId)} on view ${scrub(owner.viewId)} now presses ${scrub(cue)}`,
       );
-      return true;
     });
   }
 

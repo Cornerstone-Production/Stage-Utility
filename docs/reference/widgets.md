@@ -673,7 +673,9 @@ reloads is kept whole. A pick is therefore not part of the layout's unsaved edit
 **Discard** and a Home sheet's **Cancel** leave the Button pressing what was picked.
 **Undo** takes the Button back to the command it named in the editor, and saving
 then stores that. A Button that is not saved yet is pointed at its command in the
-editor, and is stored with the layout's **Save**. A Button duplicated with its command shares it until
+editor, and is stored with the layout's **Save**. The pick does not count as a save
+of the layout, so a second editor already open on the same layout and saved after it
+stores the Button as that editor last showed it. A Button duplicated with its command shares it until
 one of the two is picked again: that pick leaves the shared command as it is for the
 other and gives this Button a new one, which is made first. If the server refuses
 the rule, the Button is left as it was and the reason is shown under the choice.
