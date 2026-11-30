@@ -31,13 +31,16 @@ archive's export, inspect and import, the History workbook, and a read of or
 edit to that service, its baptism lane included (its SPL series answers `500`,
 which the chart shows as samples unavailable): see
 [When a recorded file cannot be read](../ops/reliability.md#when-a-recorded-file-cannot-be-read).
-A `500` means this app broke, and only that.
+A `500` means this app broke, and only that. A write that fails is one of those on every
+route, whether the route lets the error through or answers it itself: a full or read-only disk is
+a `500`, never the `400` of a body the caller got wrong, and a route that refuses a body still
+answers `400`.
 
 An error reply's `error` is a sentence for the operator and never names a file on
 the server: a write that fails answers `500` with "The server could not read or
 write its data folder. The log page has the cause.", or says the disk is full, or that it is not allowed to
-use the folder. The cause, path included, is the `[remote-server] handler error`
-line in the log. A message that did carry a path has it shortened, and the whole
+use the folder. The cause, path included, is in the log: the `[remote-server] handler error`
+line, or the `a reply named a file on the server` line when a route answered the failure itself. A message that did carry a path has it shortened, and the whole
 of it is logged as `a reply named a file on the server`.
 
 ## What is protected, and what is not

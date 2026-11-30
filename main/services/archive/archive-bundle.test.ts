@@ -498,6 +498,9 @@ test("merge leaves a CSV this box cannot read as it is, and reports it", { skip:
     ["2026-10-11_st1-pUnread-t1/spl.csv"],
   );
   assert.match(res.rawFilesFailed[0].reason, /EACCES/);
+  // The report is answered to the browser: the code and the reason, with no file on this server named.
+  assert.ok(!res.rawFilesFailed[0].reason.includes(file), `the report names the file: ${res.rawFilesFailed[0].reason}`);
+  assert.ok(!res.rawFilesFailed[0].reason.includes(dir), `the report names the folder: ${res.rawFilesFailed[0].reason}`);
 });
 
 test("an export fails, naming the file and no path, on a raw file it cannot read", { skip: asRoot }, async () => {

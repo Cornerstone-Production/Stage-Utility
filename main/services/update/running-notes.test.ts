@@ -405,3 +405,22 @@ describe("the stored file, as older builds wrote it", () => {
     assert.deepEqual(await updateNoticesStore.load(), { announcedTag: null, justUpdated: null, releaseNotes: null });
   });
 });
+
+describe("notes that could not be kept", () => {
+  test("the answer says so without naming the file it could not write; the log keeps the whole cause", {
+    skip: process.getuid?.() === 0 ? "root can write to a read-only folder" : false,
+  }, async (t) => {
+    // The store's file is a directory with something in it, so the atomic rename onto it fails.
+    await fs.rm(FILE, { force: true });
+    await fs.mkdir(FILE);
+    await fs.writeFile(path.join(FILE, "keep"), "");
+    t.after(async () => {
+      await fs.rm(FILE, { recursive: true, force: true });
+    });
+    const r = await runningReleaseNotes(deps({ byTag: new Map([["v9.8.1", rel("v9.8.1", "a line")]]) }));
+    assert.ok(r.ok && r.source === "fetched", "the notes in hand are still shown");
+    assert.ok(r.ok && r.keepFailed, "the answer does not say they were not kept");
+    assert.ok(!r.keepFailed.includes(TMP), `the answer names the data folder: ${r.keepFailed}`);
+    assert.ok(logged.some((l) => l.includes(TMP)), `the log lost the cause: ${logged.join("\n")}`);
+  });
+});

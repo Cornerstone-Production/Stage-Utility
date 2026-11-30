@@ -37,6 +37,7 @@
 
 import { clockWithDayOf } from "./app-timezone.js";
 import { errorMessage } from "./errors.js";
+import { replyText } from "./reply-error.js";
 import { MASK } from "./mask.js";
 import { plural } from "./plural.js";
 import { parseTag, compareTags } from "./release-tags.js";
@@ -550,7 +551,7 @@ export class ServiceCueDeployer implements DeployHook {
     const message = errorMessage(err);
     this.state = "no-bundle";
     this.bundle = null;
-    this.noBundle = scrub(message, 300);
+    this.noBundle = scrub(replyText(message), 300);
     this.say(`no-bundle:${message}`, `nothing to deploy: ${message}`);
     return { kind: "no-bundle", message: this.noBundle };
   }

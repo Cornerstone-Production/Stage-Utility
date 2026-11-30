@@ -456,6 +456,24 @@ describe("race safety", () => {
     assert.deepEqual(await status(), { status: "idle" });
   });
 
+  test("a saver that fails on a file names no file on the server in the sentence", async () => {
+    installFakes();
+    await startPending();
+    youtubeConnectDeps.saveConnection = async () => {
+      throw new Error("EACCES: permission denied, open '/srv/stage-utility/secrets.bin'");
+    };
+    handlers[TOKEN] = () => ({ status: 200, body: { access_token: "access-1", refresh_token: "refresh-1" } });
+    handlers[CHANNELS] = () => ({ status: 200, body: { items: [{ snippet: { title: "Grace Church" } }] } });
+
+    await advance(5000);
+
+    const shown = await status();
+    const message = "message" in shown ? (shown.message ?? "") : "";
+    assert.ok(message, `no error was reported: ${JSON.stringify(shown)}`);
+    assert.ok(!message.includes("/srv/stage-utility"), `the status names a path: ${message}`);
+    assert.match(message, /EACCES/, "the code is lost");
+  });
+
   test("a rejecting saver surfaces a sentence instead of vanishing silently", async () => {
     installFakes();
     await startPending();

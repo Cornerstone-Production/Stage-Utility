@@ -21,7 +21,7 @@ import type { NotesContent } from "../notes-store.js";
 import { errorMessage } from "../errors.js";
 import { replyMessage } from "../reply-error.js";
 import { isStringList } from "../../types/is-record.js";
-import { type RouteCtx, json, error, BodyTooLargeError, isDisplayKind, MAX_CONFIG_BODY_BYTES, readJsonObject } from "./context.js";
+import { type RouteCtx, json, error, BodyTooLargeError, isDisplayKind, MAX_CONFIG_BODY_BYTES, readJsonObject, replyFailure } from "./context.js";
 import { isLayoutShape, isSlotsLayoutValue, type ViewSurface } from "../../types/views.js";
 import { oscManager } from "../osc-manager.js";
 import { rosstalkManager } from "../rosstalk-manager.js";
@@ -84,7 +84,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
       try {
         json(res, await stageController.setNotes(body.objectId, body.content as NotesContent));
       } catch (err) {
-        error(res, replyMessage(err));
+        replyFailure(res, err);
       }
       return;
     }
@@ -332,7 +332,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         await stageController.reloadViews().catch(() => {});
         // Too large to read is a 413 from the server, not a bad bundle.
         if (err instanceof BodyTooLargeError) throw err;
-        error(res, replyMessage(err));
+        replyFailure(res, err);
       }
       return;
     }
