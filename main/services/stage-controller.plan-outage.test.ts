@@ -458,11 +458,13 @@ describe("a service running past its planned end", () => {
   const STARTED = () => new Date(Date.now() - 3 * 60 * 60_000).toISOString();
   const HELD = { id: "p-held", title: "Held plan", seriesTitle: null, sortDate: "2026-11-16T00:00:00Z", dates: "Nov 16" };
 
+  /** This test's planned end, one per test as Planning Center gives one. */
+  let end = "";
+
   beforeEach(() => {
-    // One end per test, as Planning Center gives one. Read fresh from the clock on
-    // every call it differed by a millisecond between two ticks under load, which
-    // is a changed hold and a second broadcast.
-    const end = LONG_END();
+    // Read fresh from the clock on every call, the end differed by a millisecond
+    // between two ticks under load, which is a changed hold and a second broadcast.
+    end = LONG_END();
     pco.getServiceEnd = async (_a: string, _s: string, _t: string, planId: string) => (planId === "p-held" ? end : null);
     pco.listUpcomingPlans = async (_a: string, _s: string, typeId: string) => (typeId === "1" ? [HELD] : [WED]);
   });
@@ -515,7 +517,7 @@ describe("a service running past its planned end", () => {
     assert.equal(held.planId, "p-held");
     assert.equal(held.planTitle, "Held plan");
     assert.equal(held.planDates, "Nov 16");
-    assert.ok(Math.abs(Date.parse(held.endsAt) - Date.parse(LONG_END())) < 5_000, `endsAt is the planned end: ${held.endsAt}`);
+    assert.equal(held.endsAt, end, "endsAt is not the planned end");
     assert.equal(broadcasts, 1, "every tick broadcast the same hold");
     ctl.lastLive = liveReading("none", STARTED());
     await stageController.maybeAutoAdvance();
@@ -609,5 +611,60 @@ describe("an explicit refresh during a hold", () => {
     };
     await stageController.refresh(false);
     assert.equal(ctl.state.planId, "p-held");
+  });
+});
+
+// "Ended more than the grace ago" was written three times: the rollover counted
+// exactly end + grace as over, the scan it then runs and followedPlanOver did
+// not. At that millisecond the rollover fired, the scan picked the same plan
+// back, and the rollover logged that it could not move and armed a retry.
+describe("the rollover grace boundary", () => {
+  const HELD = { id: "p-held", title: "Held plan", seriesTitle: null, sortDate: "2026-11-16T00:00:00Z", dates: "Nov 16" };
+  const END = Date.parse("2026-11-16T12:00:00Z");
+  const GRACE = 60 * 60 * 1000;
+
+  beforeEach(() => {
+    pco.getServiceEnd = async (_a: string, _s: string, _t: string, planId: string) => (planId === "p-held" ? new Date(END).toISOString() : null);
+    pco.listUpcomingPlans = async (_a: string, _s: string, typeId: string) => (typeId === "1" ? [HELD] : [WED]);
+  });
+
+  it("is one answer: at exactly the end plus the grace, nothing rolls over", async (t) => {
+    const lines = captureConsole(t, "log", "warn", "error");
+    t.mock.method(Date, "now", () => END + GRACE);
+    let typeReads = 0;
+    pco.listServiceTypes = async () => {
+      typeReads++;
+      return [{ id: "1", name: "Sunday" }, { id: "2", name: "Wednesday" }];
+    };
+    await stageController.maybeAutoAdvance();
+    assert.equal(ctl.state.planId, "p-held");
+    assert.equal(typeReads, 0, "the rollover fired at the boundary its own scan does not count as over");
+    assert.equal(ctl.rolloverRetry, null, "a rollover that could not move armed a retry at the boundary");
+    assert.ok(!lines.some((l) => l.includes("still on plan")), "the rollover said it could not move, at the boundary");
+  });
+
+  it("rolls over a millisecond later", async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    t.mock.method(Date, "now", () => END + GRACE + 1);
+    await stageController.maybeAutoAdvance();
+    assert.equal(ctl.state.planId, "p-wed", "a plan over by more than the grace was not rolled over from");
+  });
+
+  it("says once, not every tick, that a plan's end cannot be read, and when it can again", async (t) => {
+    const lines = captureConsole(t, "log", "warn", "error");
+    t.mock.method(Date, "now", () => END + GRACE - 1);
+    const answers = pco.getServiceEnd as (...a: string[]) => Promise<string | null>;
+    pco.getServiceEnd = async () => {
+      throw new Error("Planning Center returned 503");
+    };
+    await stageController.maybeAutoAdvance();
+    await stageController.maybeAutoAdvance();
+    assert.equal(ctl.state.planId, "p-held", "a plan whose end could not be read was rolled over from");
+    const said = lines.filter((l) => l.includes("[plans] could not read when a plan's service ends"));
+    assert.equal(said.length, 1, `said ${said.length} times over two ticks: ${JSON.stringify(said)}`);
+    assert.match(said[0]!, /Planning Center returned 503/);
+    pco.getServiceEnd = answers;
+    await stageController.maybeAutoAdvance();
+    assert.ok(lines.some((l) => l.includes("[plans] plan service ends can be read again")), "the recovery was never said");
   });
 });

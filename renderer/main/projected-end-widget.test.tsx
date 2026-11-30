@@ -22,13 +22,14 @@ const { render, cleanup } = await import("@testing-library/react");
 const React = await import("react");
 const { ObjectContent } = await import("./layout-renderer.js");
 const { makeRenderCtx, DEFAULT_STAGE_STATE } = await import("./test-render-ctx.js");
-const { setDisplayHourCycle } = await import("../lib/clock-format.js");
+const { setDisplayHourCycle, setDisplayTimeZone } = await import("../lib/clock-format.js");
 type LayoutRenderCtx = import("./layout-renderer").LayoutRenderCtx;
 
 after(() => {
   cleanup();
   teardown();
   setDisplayHourCycle(null);
+  setDisplayTimeZone(null);
 });
 
 // 15:00 UTC. Invented ids throughout — nothing here names a real plan or org.
@@ -94,7 +95,8 @@ const TIMELINE: NonNullable<LayoutRenderCtx["serviceTimeline"]> = {
  * test-render-ctx.ts — nine files adopted it in the same work that added this
  * one, which then went in hand-built.
  *
- * `timezone` is the app's configured zone; `null` means "follow the viewer".
+ * `timezone` is the app's configured zone. Clocks read it from the module that
+ * StageState sets (`setDisplayTimeZone`), not from the ctx, so `inZone` sets both.
  */
 function ctx(over: Partial<LayoutRenderCtx> = {}): LayoutRenderCtx {
   return makeRenderCtx({
@@ -108,6 +110,7 @@ function ctx(over: Partial<LayoutRenderCtx> = {}): LayoutRenderCtx {
 /** The app's configured zone, spread into an override. Every other field of the
  *  state stays at makeRenderCtx's quiet default. */
 function inZone(timezone: string): Partial<LayoutRenderCtx> {
+  setDisplayTimeZone({ timezone });
   return { state: { ...DEFAULT_STAGE_STATE, timezone } };
 }
 

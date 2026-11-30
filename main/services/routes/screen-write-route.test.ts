@@ -11,13 +11,11 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { beforeEach, describe, it } from "node:test";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-screen-write-route-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-screen-write-route-", { home: true });
 
 const { viewRoutes } = await import("./view-routes.js");
 const { kioskDeviceRoutes } = await import("./kiosk-device-routes.js");
@@ -179,6 +177,19 @@ describe("POST /api/outputs — the guided creation fields", () => {
       assert.equal(r.status, 400, JSON.stringify(body));
     }
     assert.equal(outputs().length, 4);
+  });
+
+  it("names no file on the server when the failing step was a write", async () => {
+    (stageController as unknown as Record<string, unknown>).setViewShowInSidebar = async () => {
+      throw new Error("EACCES: permission denied, open '/home/pi/.stage-utility/views.json.3.tmp'");
+    };
+    try {
+      const r = await post("/api/outputs", { name: "Doomed", newView: "control", showInSidebar: false });
+      assert.equal(r.status, 500);
+      assert.ok(!r.body.includes("/home/pi"), `the rollback body names a path: ${r.body}`);
+    } finally {
+      delete (stageController as unknown as Record<string, unknown>).setViewShowInSidebar;
+    }
   });
 
   it("answers a failure part-way with a 500 that says what was undone", async () => {

@@ -363,6 +363,31 @@ describe("a service being live", () => {
     assert.equal(d.status().waitingFor, "window");
   });
 
+  it("names the same reason for a hold seen just before the upload as for one seen at the start", async (t) => {
+    captureConsole(t, "log");
+    // One state of the world, read twice: at the start with nothing holding, and again
+    // after the checks with both the times unknown and a window open. The two ladders
+    // are one, so the reason is the one the first read names for that world: unknown.
+    fake.respond = (r) => {
+      if (/\/tokens\/verify$/.test(r.path)) {
+        world.known = false;
+        world.windowCloses = Date.now() + 3_600_000;
+      }
+      return undefined;
+    };
+    const d = makeDeployer();
+    d.consider(BUILD_A);
+    await d.settled();
+    assert.equal(puts(), 0);
+    const late = d.status().waitingFor;
+    fake.respond = () => undefined;
+    d.stop();
+    const early = makeDeployer();
+    early.consider(BUILD_A);
+    await early.settled();
+    assert.equal(late, early.status().waitingFor, "the late check and the early one name different reasons for one world");
+  });
+
   it("stops waiting when the publisher stops", async (t) => {
     captureConsole(t, "log");
     world.live = true;

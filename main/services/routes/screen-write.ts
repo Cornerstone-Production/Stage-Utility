@@ -11,8 +11,8 @@ import { ScreenWriteError, ViewSurfaceChangedError } from "../stage-controller.j
 import { isLayoutShape, type CreateScreenInput } from "../../types/views.js";
 import { StoreReadError } from "../data-store.js";
 import { BindingsRestoring } from "../kiosk-devices-store.js";
-import { errorMessage } from "../errors.js";
-import { error, isDisplayKind, json } from "./context.js";
+import { replyMessage } from "../reply-error.js";
+import { error, isDisplayKind, json, replyShown } from "./context.js";
 
 /** The creation fields a body may carry. A claim that names an existing screen
  *  carries none of them. */
@@ -104,10 +104,10 @@ export function answerScreenWriteFailure(res: http.ServerResponse, err: unknown)
   if (err instanceof ScreenWriteError) {
     json(
       res,
-      { error: err.message, failed: err.failed, rolledBack: err.rolledBack, notRolledBack: err.notRolledBack },
+      { error: replyShown(err.message), failed: err.failed, rolledBack: err.rolledBack, notRolledBack: err.notRolledBack },
       500,
     );
     return;
   }
-  error(res, errorMessage(err));
+  error(res, replyMessage(err));
 }

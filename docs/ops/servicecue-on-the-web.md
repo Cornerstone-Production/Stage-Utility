@@ -13,7 +13,8 @@ How it works is in [ServiceCue publishing protocol](../reference/servicecue-publ
 
 - Everything ServiceCue shows is public: the service types, the layouts, the plans in
   the plan switcher (from the last 7 days through the next 60 days, so last week's
-  rundowns stay public for up to 7 days), the live item, the countdown and the clock, and the whole rundown
+  rundowns stay public for up to 7 days), the live item, whether the service has passed its
+  SERVICE END header, the countdown and the clock, and the whole rundown
   of every plan that is published. **Every note on a published plan is public**, in
   every column: audio and band notes, lighting and video cues, and whatever else is
   written in a plan's item notes. Do not publish a plan whose notes you would not put

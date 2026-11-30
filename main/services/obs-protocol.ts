@@ -20,6 +20,7 @@
 
 import { createHash } from "node:crypto";
 import { toError } from "./errors.js";
+import { scrubError } from "./scrub.js";
 
 /** op codes used by obs-websocket v5. */
 const OP_HELLO = 0;
@@ -276,7 +277,7 @@ export class ObsWebSocketAdapter implements ObsAdapter {
         try {
           cb(evt);
         } catch (err) {
-          console.error("[obs] event listener error:", err);
+          console.error("[obs] event listener error:", scrubError(err));
         }
       }
     }

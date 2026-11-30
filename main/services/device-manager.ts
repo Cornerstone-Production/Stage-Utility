@@ -8,6 +8,7 @@ import type { WirelessConnection } from "../types/devices.js";
 import type { ConnectionState } from "../types/integrations.js";
 import { providerRegistry } from "../providers/registry.js";
 import { stageController } from "./stage-controller.js";
+import { scrub, scrubError } from "./scrub.js";
 
 interface RuntimeEntry {
   provider: DeviceProvider;
@@ -81,7 +82,7 @@ export class DeviceManager {
         try {
           await entry.provider.disconnect();
         } catch (err) {
-          console.error("[device-manager] disconnect error for:", id, err);
+          console.error("[device-manager] disconnect error for:", id, scrubError(err));
         }
         this.entries.delete(id);
       }
@@ -150,7 +151,7 @@ export class DeviceManager {
         console.log(`[device-manager] connected: ${connectionId} (${conn.name})`);
       } catch (err) {
         const msg = errorMessage(err);
-        console.error("[device-manager] connect error for:", connectionId, msg);
+        console.error("[device-manager] connect error for:", connectionId, scrub(msg));
         conn.connection = "error";
         conn.message = `Connection failed: ${msg}`;
       }
@@ -173,7 +174,7 @@ export class DeviceManager {
           });
         }
       } catch (err) {
-        console.error("[device-manager] listChannels error for:", entry.connectionId, err);
+        console.error("[device-manager] listChannels error for:", entry.connectionId, scrubError(err));
       }
     }
     return results;
@@ -193,7 +194,7 @@ export class DeviceManager {
       try {
         await entry.provider.disconnect();
       } catch (err) {
-        console.error("[device-manager] disconnect error for:", id, err);
+        console.error("[device-manager] disconnect error for:", id, scrubError(err));
       }
     }
     this.entries.clear();

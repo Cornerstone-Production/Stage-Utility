@@ -1,64 +1,64 @@
 import { useCallback, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2Icon, Loader2Icon, PlusIcon, TrashIcon, XCircleIcon } from "lucide-react";
+import { Loader2Icon, PlusIcon, TrashIcon } from "lucide-react";
 
 import { invoke, onNotification } from "../lib/api";
-import { Button, InfoHint, Input, NumberInput, Separator, Status, Switch, toast } from "./ui";
+import { Button, InfoHint, Input, NumberInput, Separator, Switch, toast } from "./ui";
 import { useResyncOn } from "@renderer/lib/use-resync-on";
+import { useNameDraft } from "@renderer/lib/use-name-draft";
+import { reportFailure } from "../lib/report-failure";
 import { WIDE_PANEL_ATTR } from "./integration-dialog-size";
+import { TargetBadge } from "./connection-badge";
+import { listLoadState, useLogLoadFailure } from "./integration-row-list";
 
 const DEFAULT_PORT = 7788;
 
-function TargetBadge({ connection, message }: { connection: ConnectionState; message: string | null }) {
-  if (connection === "connected") {
-    return (
-      <span className="flex items-center gap-1">
-        <CheckCircle2Icon className="size-3.5 shrink-0 text-green-10" />
-        <span className="text-caption1 text-green-10">Connected</span>
-      </span>
-    );
+/**
+ * Run one write and answer whether it landed. A failure is toasted and logged under
+ * [rosstalk], never left to reject unhandled, which is what every write on this
+ * panel used to do: no toast, and nothing in /log.
+ */
+async function attempt(verb: string, what: string, fn: () => Promise<void>): Promise<boolean> {
+  try {
+    await fn();
+    return true;
+  } catch (err) {
+    reportFailure("rosstalk", `${verb} ${what}`, err);
+    return false;
   }
-  if (connection === "error") {
-    return (
-      <span className="flex items-center gap-1">
-        <XCircleIcon className="size-3.5 shrink-0 text-red-10" />
-        <span className="text-caption1 text-red-10">{message ?? "Error"}</span>
-      </span>
-    );
-  }
-  return (
-    <span className="flex items-center gap-1">
-      <Status variant="warning" />
-      <span className="text-caption1 text-fg-subtle">Disabled</span>
-    </span>
-  );
 }
 
 function TargetCard({ target, onChanged }: { target: RossTalkTarget; onChanged: () => void }) {
-  const [name, setName] = useState(target.name);
+  // A refused rename, or an emptied field, puts the saved name back (useNameDraft).
+  const name = useNameDraft(target.name, (renamed) => patch({ name: renamed }));
   const [host, setHost] = useState(String(target.config.host ?? ""));
   const [port, setPort] = useState<number>(Number(target.config.port ?? DEFAULT_PORT));
   const [family, setFamily] = useState<RossTalkFamily>(target.config.family ?? "carbonite");
   const [testing, setTesting] = useState(false);
 
   useResyncOn([target], () => {
-    setName(target.name);
     setHost(String(target.config.host ?? ""));
     setPort(Number(target.config.port ?? DEFAULT_PORT));
     setFamily(target.config.family ?? "carbonite");
   });
 
-  async function patch(patchBody: Record<string, unknown>) {
-    await invoke("rosstalk:updateTarget", { id: target.id, patch: patchBody });
-    onChanged();
+  /** Resolves false when the save was refused, after saying so. The name field puts
+   *  the saved name back then; host, port and family keep what was typed. */
+  function patch(patchBody: Record<string, unknown>): Promise<boolean> {
+    return attempt("save", `target "${target.name}"`, async () => {
+      await invoke("rosstalk:updateTarget", { id: target.id, patch: patchBody });
+      onChanged();
+    });
   }
 
   async function test() {
     setTesting(true);
     try {
-      const r = await invoke<{ ok: boolean; message?: string }>("rosstalk:test", { id: target.id });
-      if (r.ok) toast.success(r.message ?? "Reachable");
-      else toast.error(r.message ?? "Could not reach the device");
+      await attempt("test", `target "${target.name}"`, async () => {
+        const r = await invoke<{ ok: boolean; message?: string }>("rosstalk:test", { id: target.id });
+        if (r.ok) toast.success(r.message ?? "Reachable");
+        else toast.error(r.message ?? "Could not reach the device");
+      });
     } finally {
       setTesting(false);
     }
@@ -68,13 +68,13 @@ function TargetCard({ target, onChanged }: { target: RossTalkTarget; onChanged: 
     <div className="flex flex-col gap-2.5 rounded-lg border border-line bg-surface p-3">
       <div className="flex items-center gap-2">
         <Input
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          onBlur={() => name !== target.name && void patch({ name })}
+          value={name.draft}
+          onChange={(e) => name.setDraft(e.target.value)}
+          onBlur={name.commit}
           className="h-7 flex-1 min-w-0 text-footnote font-medium"
           aria-label="Target name"
         />
-        <TargetBadge connection={target.connection} message={target.message} />
+        <TargetBadge connection={target.connection} message={target.message} connectedWord="Connected" />
         <Switch
           checked={target.enabled}
           onCheckedChange={(v) => void patch({ enabled: v })}
@@ -85,10 +85,12 @@ function TargetCard({ target, onChanged }: { target: RossTalkTarget; onChanged: 
           size="small"
           iconOnly
           aria-label="Remove target"
-          onClick={async () => {
-            await invoke("rosstalk:removeTarget", { id: target.id });
-            onChanged();
-          }}
+          onClick={() =>
+            void attempt("remove", `target "${target.name}"`, async () => {
+              await invoke("rosstalk:removeTarget", { id: target.id });
+              onChanged();
+            })
+          }
         >
           <TrashIcon className="size-3.5 text-red-10" />
         </Button>
@@ -161,9 +163,10 @@ function TargetCard({ target, onChanged }: { target: RossTalkTarget; onChanged: 
  */
 export function RossTalkTargetsPanel() {
   const qc = useQueryClient();
-  const { data } = useQuery({
+  const { data, isLoading, error, refetch } = useQuery({
     queryKey: ["rosstalk:targets"],
     queryFn: () => invoke<{ targets: RossTalkTarget[]; simulate: boolean }>("rosstalk:targets"),
+    retry: 1,
   });
   const refresh = useCallback(
     () => void qc.invalidateQueries({ queryKey: ["rosstalk:targets"] }),
@@ -175,6 +178,8 @@ export function RossTalkTargetsPanel() {
   useEffect(() => onNotification("rosstalk:targets-changed", refresh), [refresh]);
 
   const targets = data?.targets ?? [];
+  useLogLoadFailure("rosstalk", "RossTalk targets", error);
+  const loadState = listLoadState({ loading: isLoading, error, hasRows: targets.length > 0, onRetry: () => void refetch(), noun: "RossTalk targets" });
   const simulate = data?.simulate ?? true;
 
   return (
@@ -199,36 +204,41 @@ export function RossTalkTargetsPanel() {
         </div>
         <Switch
           checked={simulate}
-          onCheckedChange={async (v) => {
-            await invoke("rosstalk:setSimulate", { simulate: v });
-            refresh();
-          }}
+          onCheckedChange={(v) =>
+            void attempt("change", "simulate mode", async () => {
+              await invoke("rosstalk:setSimulate", { simulate: v });
+              refresh();
+            })
+          }
           aria-label="Simulate mode"
         />
       </div>
 
       <Separator />
 
-      {targets.length === 0 ? (
-        <p className="text-caption1 text-fg-muted">
-          No targets yet. Add one per Ross device — a Carbonite switcher or an Ultrix router.
-        </p>
-      ) : (
-        targets.map((t) => <TargetCard key={t.id} target={t} onChanged={refresh} />)
-      )}
+      {loadState ??
+        (targets.length === 0 ? (
+          <p className="text-caption1 text-fg-muted">
+            No targets yet. Add one per Ross device — a Carbonite switcher or an Ultrix router.
+          </p>
+        ) : (
+          targets.map((t) => <TargetCard key={t.id} target={t} onChanged={refresh} />)
+        ))}
 
-      <div>
+      {!loadState && <div>
         <Button
           variant="filled"
           size="small"
-          onClick={async () => {
-            await invoke("rosstalk:addTarget", {});
-            refresh();
-          }}
+          onClick={() =>
+            void attempt("add", "a target", async () => {
+              await invoke("rosstalk:addTarget", {});
+              refresh();
+            })
+          }
         >
           <PlusIcon className="size-3.5" /> Add target
         </Button>
-      </div>
+      </div>}
     </div>
   );
 }

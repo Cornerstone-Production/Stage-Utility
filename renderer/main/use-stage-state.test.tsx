@@ -17,7 +17,7 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { eventually, installDom } from "../test-dom.js";
+import { eventually, installDom, settle, resetClientCaches } from "../test-dom.js";
 
 const teardown = installDom();
 
@@ -81,24 +81,8 @@ const requests: string[] = [];
 
 const { render, screen, cleanup, act } = await import("@testing-library/react");
 const React = (await import("react")).default;
-const { useStageState, __resetForTests } = await import("./use-stage-state.js");
-const { __resetReplayCacheForTests } = await import("../lib/api.js");
+const { useStageState } = await import("./use-stage-state.js");
 const { __resetForTests: __resetFavicon, STOCK_FAVICON, STOCK_FAVICON_TYPE } = await import("../lib/apply-favicon.js");
-
-/**
- * Let everything in flight settle BEFORE anything is asserted or torn down.
- *
- * Wrapped in `act` because the hydrate resolves outside React's knowledge and
- * the store notifies its subscribers from there; unwrapped, every case would
- * pass while printing an act warning. And run before `teardown()` for the reason
- * this repo has hit twice: a promise that settles after `window` is gone throws
- * from inside React and fails the FILE while every test in it passes.
- */
-const settle = async () => {
-  await act(async () => {
-    await new Promise((r) => setTimeout(r, 0));
-  });
-};
 
 /** Deliver a `stage:state-changed` frame to whatever subscribed to it. */
 function emitStateChanged(next: unknown): void {
@@ -129,16 +113,12 @@ after(async () => {
   await settle();
   teardown();
 });
-beforeEach(() => {
+beforeEach(async () => {
   cleanup();
-  // The cache is module-level by design, so without this a case would inherit
-  // the previous one's state and pass or fail on test ORDER.
-  __resetForTests();
-  // api.ts replays the last frame of a hydrated channel to a late subscriber, and
-  // that cache outlives __resetForTests. Without this, a case that emits a
-  // broadcast hands the NEXT case's mount a state frame it never asked for, and
-  // "the server was down at page load" quietly stops being testable.
-  __resetReplayCacheForTests();
+  // The state cache is module-level by design, and api.ts replays the last frame
+  // of a hydrated channel to a late subscriber; both outlive a case, so a case
+  // would inherit the previous one's state and pass or fail on test ORDER.
+  await resetClientCaches();
   listeners.clear();
   requests.length = 0;
 });

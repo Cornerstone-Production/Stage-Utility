@@ -1,4 +1,6 @@
 import { clamp } from "@main/services/clamp";
+import { formatSignedHms, pad2 } from "@main/services/duration-format";
+import { zonedParts } from "@main/services/app-timezone";
 import { resolveLayout, type PlacedObject } from "./responsive-layout";
 import { HomeCard, Stat, isHomeCard } from "../app/home/cards";
 import { ActionTile, StepAction } from "../app/home/card-actions";
@@ -53,7 +55,7 @@ import { RossTalkButton } from "./rosstalk-button";
 import { useTranscript } from "./use-transcript";
 import { usePlanItemsStatus } from "./use-plan-items";
 import { useServiceTimeline } from "./use-service-timeline";
-import { computePcoTimer, fmtDuration, projectedServiceEndMs } from "./pco-timer";
+import { fmtDuration, projectedServiceEndMs, secondsToStart } from "./pco-timer";
 import { servicePacing } from "./service-pacing";
 import { EmbeddedView, EmbedFontBox, EmbedNotice } from "./embedded-view";
 import { useEmbedBoxHeight } from "./embed-box";
@@ -62,8 +64,9 @@ import { useExpand } from "./expand-overlay";
 import { channelLabel, lineColor } from "./channel-color";
 import { TranscriptFeed } from "./transcript-feed";
 import { LiveControls } from "./live-controls";
+import { inLiveItem } from "@main/services/live-service-gate";
 import { Loader2Icon, ZapIcon } from "lucide-react";
-import { displayHourCycle, formatClock } from "../lib/clock-format";
+import { displayHourCycle, displayTimeZone, formatClock } from "../lib/clock-format";
 import { externKeyed } from "@main/types/extern-keyed";
 import { VideoObject } from "./video/video-object";
 import { LyricsObject } from "./lyrics-object";
@@ -305,10 +308,6 @@ function panelBody(
   return (panelH) => body(panelH || fallbackH, panelH || fallbackH, "panel");
 }
 
-function pad(n: number): string {
-  return String(n).padStart(2, "0");
-}
-
 /**
  * Box-level CSS (position handled by caller): background, border, radius, and
  * flex alignment derived from text/vertical alignment.
@@ -468,17 +467,27 @@ function noPlanWord(ctx: Pick<LayoutRenderCtx, "planItemsKnown" | "planItemsFail
   return "No service plan";
 }
 
+/**
+ * The Clock object's reading, in the APP's zone like every other clock.
+ *
+ * Its own assembly rather than `formatClock`, because the object carries its own
+ * choices that a locale's formatter has no way to say: a zero-padded 12h hour
+ * ("02:26:41 PM"), the meridiem on or off, and one plain space before it. What it
+ * must not carry is its own zone: it read `getHours()`, the viewer's, so a Pi
+ * kiosk in UTC drew the wrong evening under a venue set to Chicago.
+ */
 function clockText(now: number, showSeconds: boolean, format: "12h" | "24h", showMeridiem: boolean): string {
-  const d = new Date(now);
-  let h = d.getHours();
-  const m = pad(d.getMinutes());
-  const s = pad(d.getSeconds());
+  const z = zonedParts(now, displayTimeZone());
+  let h = z.hour;
+  const m = pad2(z.minute);
+  // Zones differ from UTC by whole minutes, so the second is the instant's own.
+  const s = pad2(Math.floor(now / 1000) % 60);
   if (format === "12h") {
     const ampm = h < 12 ? "AM" : "PM";
     h = ((h + 11) % 12) + 1;
-    return `${pad(h)}:${m}${showSeconds ? `:${s}` : ""}${showMeridiem ? ` ${ampm}` : ""}`;
+    return `${pad2(h)}:${m}${showSeconds ? `:${s}` : ""}${showMeridiem ? ` ${ampm}` : ""}`;
   }
-  return `${pad(h)}:${m}${showSeconds ? `:${s}` : ""}`;
+  return `${pad2(h)}:${m}${showSeconds ? `:${s}` : ""}`;
 }
 
 /**
@@ -567,9 +576,7 @@ const FIT_MIN_GROWTH = 0.3;
 /** Render one object's inner content (the positioned box wraps this). */
 // Format a signed pacing delta — over plan reads "+M:SS", under reads "−M:SS".
 function fmtSignedDuration(sec: number): string {
-  const s = Math.round(sec);
-  if (s === 0) return "0:00";
-  return `${s > 0 ? "+" : "−"}${fmtDuration(Math.abs(s))}`;
+  return formatSignedHms(sec, { days: true });
 }
 
 // 0–5 RF bars as filled/empty blocks, for the wireless-channel tile.
@@ -668,12 +675,6 @@ function Captioned({ caption, ts, children }: { caption?: string | null; ts: CSS
       <span style={{ minHeight: 0, flex: "1 1 auto", width: "100%", display: "flex", flexDirection: "column", justifyContent: "center" }}>{children}</span>
     </div>
   );
-}
-
-/** Seconds until the next service, or null. Same source as the context bar. */
-function homeSecondsToStart(ctx: LayoutRenderCtx): number | null {
-  const t = computePcoTimer(ctx.pcoLive, ctx.now);
-  return t && !t.over ? t.seconds : null;
 }
 
 /**
@@ -1029,7 +1030,7 @@ function ObjectBody({ o, ctx }: { o: LayoutObject; ctx: LayoutRenderCtx }) {
           now={ctx.now}
           onlineOutputIds={ctx.onlineOutputIds}
           onlineKnown={ctx.onlineKnown}
-          secondsToStart={homeSecondsToStart(ctx)}
+          secondsToStart={secondsToStart(ctx.pcoLive, ctx.now)}
           pcoLive={ctx.pcoLive}
           pcoLiveKnown={ctx.pcoLiveKnown}
           interactive={!!live}
@@ -1079,20 +1080,17 @@ function ObjectBody({ o, ctx }: { o: LayoutObject; ctx: LayoutRenderCtx }) {
         // a made-up time.
         const endMs = projectedServiceEndMs(ctx.pcoLive, ctx.planItems, ctx.now);
         if (endMs == null) return nothingToSay();
-        // The zone the app REASONS in when the operator has set one — a display
-        // driven from a UTC box must read the venue's clock, not the box's. Unset
-        // falls back to the viewer's own zone rather than the server's host zone,
-        // which is what fmtClock does for ServiceCue's projected times: an
-        // unconfigured UTC server would otherwise put every screen an hour(s) out.
-        // hourCycle is deliberately not passed — formatClock reads the app-wide
-        // 12h/24h setting, the same as every other clock in the app.
+        // Zone and hour cycle are deliberately not passed: formatClock reads the
+        // app's zone (the operator's setting, else the server's host zone) and the
+        // app-wide 12h/24h setting, the same as every other clock in the app. A
+        // display driven from a UTC box reads the venue's clock once it is set.
         const drift =
           deltaSec == null
             ? null
             : behind || ahead
               ? `${fmtDuration(Math.abs(deltaSec))} ${behind ? "behind" : "ahead"}`
               : "on plan";
-        return readout(formatClock(endMs, { timeZone: ctx.state.timezone }), {
+        return readout(formatClock(endMs), {
           valueColor: color,
           // `showLabel` keeps one meaning across both modes — "say ahead or
           // behind" — and here the figure comes with it, because the figure is
@@ -1248,7 +1246,7 @@ function ObjectBody({ o, ctx }: { o: LayoutObject; ctx: LayoutRenderCtx }) {
       // editor/preview it renders the same buttons but they don't fire.
       return (
         <div className={ctx.interactive ? "w-full h-full" : "w-full h-full pointer-events-none"}>
-          <LiveControls className="w-full h-full" live={ctx.pcoLive?.mode === "item"} />
+          <LiveControls className="w-full h-full" live={!!ctx.pcoLive && inLiveItem(ctx.pcoLive)} />
         </div>
       );
     case "brand-logo": {
@@ -1390,8 +1388,9 @@ function ObjectBody({ o, ctx }: { o: LayoutObject; ctx: LayoutRenderCtx }) {
       if ((ctx.home || o.config?.type === "home-live-status") && timerSource(c) === "service" && (c.nextItem ?? false)) {
         const stat = <Stat label={r.caption ?? ""} value={r.value} sub={r.sub ?? undefined} tone={r.tone ? TIMER_STAT_TONE[r.tone] : undefined} />;
         // Prev / Next on the tile, for an operator on Home with a service live.
-        // Never on a wall: the same Timer is drawn there and has no press.
-        return ctx.home && ctx.interactive && ctx.pcoLive?.mode === "item" ? (
+        // Never on a wall: the same Timer is drawn there and has no press. On an
+        // item, not running: parked past SERVICE END, stepping back is still a press.
+        return ctx.home && ctx.interactive && ctx.pcoLive && inLiveItem(ctx.pcoLive) ? (
           <ActionTile reserveCorner action={<StepAction showPrev={sizeOf(o) !== "s"} />}>{stat}</ActionTile>
         ) : (
           stat
@@ -1793,10 +1792,6 @@ function SplMeterValue({
   );
 }
 
-function hhmm(iso: string): string {
-  return formatClock(iso);
-}
-
 /** A "nice" integer axis step (1 / 2 / 5 × 10ⁿ, minimum 1) for a target interval
  *  size. Keeps gridline labels round at any scale — 1, 2, 5 … up to thousands. */
 function niceStepInt(target: number): number {
@@ -2047,8 +2042,8 @@ function PeopleGraph({
       <span style={labelStyle(yBot)}>{yLabel(lo)}</span>
 
       {/* x-axis time labels — endpoints + thinned PCO item times */}
-      <span style={{ position: "absolute", left: `${PADL}%`, bottom: 0, color: stroke, opacity: 0.7, fontSize: `${fontPx}px`, lineHeight: 1 }}>{hhmm(history[0].t)}</span>
-      <span style={{ position: "absolute", right: `${PADR}%`, bottom: 0, color: stroke, opacity: 0.7, fontSize: `${fontPx}px`, lineHeight: 1 }}>{hhmm(history[n - 1].t)}</span>
+      <span style={{ position: "absolute", left: `${PADL}%`, bottom: 0, color: stroke, opacity: 0.7, fontSize: `${fontPx}px`, lineHeight: 1 }}>{formatClock(history[0].t)}</span>
+      <span style={{ position: "absolute", right: `${PADR}%`, bottom: 0, color: stroke, opacity: 0.7, fontSize: `${fontPx}px`, lineHeight: 1 }}>{formatClock(history[n - 1].t)}</span>
       {axisMarkers.map((m, i) => (
         <span
           key={`axt-${i}`}
@@ -2058,7 +2053,7 @@ function PeopleGraph({
             whiteSpace: "nowrap", pointerEvents: "none",
           }}
         >
-          {hhmm(m.t)}
+          {formatClock(m.t)}
         </span>
       ))}
 
@@ -2103,7 +2098,7 @@ function PeopleGraph({
             fontWeight: 600, pointerEvents: "none", whiteSpace: "nowrap", zIndex: 2,
           }}
         >
-          <div style={{ opacity: 0.75 }}>{hhmm(history[hIdx].t)}</div>
+          <div style={{ opacity: 0.75 }}>{formatClock(history[hIdx].t)}</div>
           <div>{vals[hIdx].toLocaleString()}</div>
           {nearMarker && <div style={{ opacity: 0.85, maxWidth: `${0.35 * H}px`, overflow: "hidden", textOverflow: "ellipsis" }}>{nearMarker.label}</div>}
         </div>
@@ -2813,7 +2808,7 @@ function ViewEmbedObject({
       <div ref={boxRef} className="w-full h-full">{body(ctx.H, boxH || ctx.H, "tile")}</div>
       {/* Each object gates on the states IT resolves — a missing view here, an
           unrouted or blacked-out screen there. The notices EmbeddedView emits
-          for itself (a per-display kind, a recursion refusal, an empty view) are
+          for itself (a recursion refusal, an empty view) are
           gated by neither, deliberately: the alternative is a second copy of its
           kind switch, which is the duplication this file keeps paying for.
           Expanding one of those enlarges the same sentence, which is harmless;

@@ -24,13 +24,15 @@
 // onto Cloudflare's own origin, and a redirect is an error and not a hop. Nothing here puts a
 // token, or a token Cloudflare handed back, in an error: `CloudflareError` is what a caller logs.
 
+import { formatBytes } from "./bytes-format.js";
 import { blake3 } from "@noble/hashes/blake3.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { errorMessage, fetchFailureMessage, isNotFound } from "./errors.js";
-import { readCapped } from "./capped-download.js";
+import { hideSecrets, type HideOptions } from "./publish-target.js";
+import { SMALL_JSON_ANSWER_BYTES, readCapped } from "./capped-download.js";
 import { isRecord, isStringList } from "../types/is-record.js";
 import { pinToOrigin } from "./pinned-origin.js";
 import { parseTag } from "./release-tags.js";
@@ -115,8 +117,15 @@ export class CloudflareError extends Error {
 
 /** Longest part of Cloudflare's words that is kept: they reach the log and the card. */
 const MAX_MESSAGE = 400;
-/** The largest answer read: every one is a small JSON document. */
-const MAX_ANSWER_BYTES = 1024 * 1024;
+
+/**
+ * How this client hides, apart from the publishers' default (publish-target.ts hideSecrets):
+ *  - minLength 8: the tokens Cloudflare hands back mid-deploy are hidden as they arrive, and one
+ *    under 8 characters is left in place, so a short value cannot cut ordinary words out of the
+ *    message. Real ones are JWTs, far longer.
+ *  - mark "[removed]": what the deploy card and the log have always shown for one.
+ */
+const CLOUDFLARE_HIDING: HideOptions = { minLength: 8, mark: "[removed]" };
 
 interface Envelope {
   success?: unknown;
@@ -285,7 +294,7 @@ export function readBundle(dir: string, manifest: DeployManifest = readManifest(
       .sort()
       .map((p): BundleFile => {
         const bytes = fs.readFileSync(path.join(publicDir, p));
-        if (bytes.byteLength > MAX_ASSET_BYTES) throw new BundleUnavailable(`${p} is over Cloudflare's ${MAX_ASSET_BYTES / 1024 / 1024} MiB limit for one file`);
+        if (bytes.byteLength > MAX_ASSET_BYTES) throw new BundleUnavailable(`${p} is over Cloudflare's ${formatBytes(MAX_ASSET_BYTES, { whole: true })} limit for one file`);
         return { path: p, bytes, hash: assetHash(bytes, p), contentType: contentTypeOf(p) };
       });
     if (files.length === 0) throw new BundleUnavailable("the page's public/ folder has no files");
@@ -377,8 +386,7 @@ export function createCloudflare(opts: CloudflareOptions): CloudflareClient {
   /** Secrets this client has handled, taken out of anything it says about a failure. */
   const secrets = new Set<string>([token]);
   const redact = (text: string): string => {
-    let out = text;
-    for (const secret of secrets) if (secret.length >= 8) out = out.split(secret).join("[removed]");
+    const out = hideSecrets(text, secrets, CLOUDFLARE_HIDING);
     return out.length > MAX_MESSAGE ? `${out.slice(0, MAX_MESSAGE)}...` : out;
   };
 
@@ -402,7 +410,7 @@ export function createCloudflare(opts: CloudflareOptions): CloudflareClient {
     }
     let body: Envelope | undefined;
     try {
-      const bytes = await readCapped(res, MAX_ANSWER_BYTES);
+      const bytes = await readCapped(res, SMALL_JSON_ANSWER_BYTES);
       const parsed: unknown = bytes ? JSON.parse(bytes.toString("utf8")) : undefined;
       body = isRecord(parsed) ? parsed : undefined;
     } catch {

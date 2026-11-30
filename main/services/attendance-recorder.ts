@@ -8,8 +8,11 @@
 // keyed `${serviceTypeId}:${planId}:${serviceTimeId ?? YYYY-MM-DD}` and persisted,
 // so a mid-service restart resumes the same record.
 
+import { ATTENDANCE_REMOVED_CHANNEL } from "../types/history.js";
 import type { AttendanceSample, PcoLiveDTO, ServiceAttendance } from "../types/stage.js";
 import { broadcast } from "./broadcaster.js";
+import { announceRemoved } from "./history-removed.js";
+import { scrub } from "./scrub.js";
 import { sampleArchive } from "./archive/sample-archive.js";
 import { attendanceStore } from "./attendance-store.js";
 import { settingsStore, DEFAULT_TAPER_WINDOW } from "./settings-store.js";
@@ -58,6 +61,11 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
     broadcast("attendance:history", record);
   }
 
+  /** Told by dropEmptyRamp once the emptied ramp record is deleted. */
+  protected override publishRemoved(record: ServiceAttendance): void {
+    announceRemoved(ATTENDANCE_REMOVED_CHANNEL, record.serviceKey);
+  }
+
   protected override async resumeRecord(existing: ServiceAttendance): Promise<ServiceAttendance> {
     this.resumedClosed = existing.endedAt != null;
     return existing;
@@ -73,9 +81,64 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
     sensourceService.pollNowIfIdle();
   }
 
-  /** A record that has seen a service tick has covered a service: see the base's hold. */
-  protected override coveredAService(): boolean {
-    return this.current?.serviceStartedAt != null;
+  protected override isEmptyRecord(record: ServiceAttendance): boolean {
+    return record.samples.length === 0;
+  }
+
+  /**
+   * The arrival-ramp counts taken after the outgoing service stopped: while it
+   * held the stopped record in case the service came back (see
+   * shouldHoldThroughServiceTimeChange), the room filling was the next
+   * service's. Re-based on the incoming record's own baseline, which is the
+   * first of them when it has none, as its other samples are. Going back to a
+   * stopped service, the ramp record's counts return to it the same way.
+   *
+   * Moved into a record joined without aligning (attendanceUnaligned) all the
+   * same: its baseline is the frame this box's own counts are in, and the live
+   * sampler writes the next reading into it by that baseline anyway. Never
+   * moved OUT of one: its baseline does not describe every sample in it, and
+   * going back moves every arrival count it holds, another machine's included.
+   */
+  protected override takeAfterStop(from: ServiceAttendance, into: ServiceAttendance, stopIso: string, back = false): boolean {
+    const stopMs = Date.parse(stopIso);
+    const moving = from.samples.filter((x) => x.phase === "pre" && Date.parse(x.t) >= stopMs);
+    // Going back, a record the split resumed keeps the counts it held before
+    // the lull began: they are its own, and stay where they are.
+    const kept = back ? from.samples.filter((x) => x.phase === "pre" && Date.parse(x.t) < stopMs).length : 0;
+    if (kept > 0) {
+      console.log(
+        `[attendance-recorder] ${scrub(kept)} arrival count(s) ${scrub(from.serviceKey)} held from before ${scrub(into.serviceKey)} was stopped stay there: they are its own`,
+      );
+    }
+
+    if (moving.length === 0) return false;
+    if (from.attendanceUnaligned) {
+      console.log(
+        `[attendance-recorder] ${scrub(moving.length)} count(s) left in ${scrub(from.serviceKey)}, not moved to ${scrub(into.serviceKey)}: it holds attendance joined without aligning (an archive import or a History merge), so no one baseline re-bases them`,
+      );
+      return false;
+    }
+    const fromBase = from.attendanceBaseline ?? 0;
+    const rawOf = (x: AttendanceSample) => x.attendance + fromBase;
+    into.attendanceBaseline ??= rawOf(moving[0]!);
+    const base = into.attendanceBaseline;
+    from.samples = from.samples.filter((x) => !moving.includes(x));
+    if (from.samples.length === 0) from.attendanceBaseline = null; // nothing left counted from it
+    into.samples = [...moving.map((x) => ({ ...x, attendance: Math.max(0, rawOf(x) - base) })), ...into.samples].sort(
+      (a, b) => Date.parse(a.t) - Date.parse(b.t),
+    );
+    // Two calls, not one with a ternary: the log-injection scan reads each
+    // call's argument and cannot follow a ternary.
+    if (back) {
+      console.log(
+        `[attendance-recorder] ${scrub(moving.length)} count(s) taken while ${scrub(into.serviceKey)} was stopped went back to it from ${scrub(from.serviceKey)}`,
+      );
+    } else {
+      console.log(
+        `[attendance-recorder] ${scrub(moving.length)} arrival count(s) taken after ${scrub(from.serviceKey)} stopped belong to ${scrub(into.serviceKey)}; moved there`,
+      );
+    }
+    return true;
   }
 
   /** What (if anything) to sample this tick — see attendance-phase.ts. */

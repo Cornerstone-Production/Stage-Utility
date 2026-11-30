@@ -462,7 +462,6 @@ export function AttentionCard({
   now,
   pcoLive,
   pcoLiveKnown,
-  secondsToStart,
   interactive,
 }: {
   /** True on Home itself; see AttentionView. */
@@ -471,9 +470,9 @@ export function AttentionCard({
   now: number;
   pcoLive: PcoLiveDTO | null;
   pcoLiveKnown: boolean;
-  secondsToStart: number | null;
 }) {
-  const mood = homeMode(pcoLiveKnown, pcoLive, secondsToStart);
+  // The grid's own call (home-route.tsx): no seconds-to-start of its own to disagree with.
+  const mood = homeMode(pcoLiveKnown, pcoLive, now);
   if (mood === "unknown") return null;
   return <AttentionBody mood={mood} now={now} state={state} pcoLive={pcoLive} interactive={interactive} />;
 }

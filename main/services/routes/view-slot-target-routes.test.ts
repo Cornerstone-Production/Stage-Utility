@@ -9,14 +9,10 @@
 // the handler fakes and reads back exactly what a client would have received.
 
 import assert from "node:assert/strict";
-import { describe, it, before, beforeEach, after } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { describe, it, before, beforeEach } from "node:test";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-slot-routes-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-slot-routes-", { home: true });
 
 const { viewRoutes } = await import("./view-routes.js");
 const { presetRoutes } = await import("./preset-routes.js");
@@ -84,10 +80,6 @@ const HOST_VIEW = {
 
 before(() => {
   ctl.broadcast = () => {};
-});
-
-after(() => {
-  fs.rm(TMP, { recursive: true, force: true }).catch(() => {});
 });
 
 beforeEach(async () => {

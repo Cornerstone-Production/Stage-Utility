@@ -13,6 +13,9 @@ import { broadcast } from "./broadcaster.js";
 import { ConnectionLifecycle, OUTPUT_RECONNECT_CEILING_MS } from "./integration-base.js";
 import { ROSSTALK_COMMANDS, formatCommand, sanitiseRaw } from "./rosstalk-commands.js";
 import { rosstalkStore } from "./rosstalk-store.js";
+import { errorMessage } from "./errors.js";
+import { scrub } from "./scrub.js";
+import { newTargetName, requireTarget } from "./target-list.js";
 
 const DEFAULT_PORT = 7788;
 
@@ -131,9 +134,31 @@ class RossTalkManager {
     return this.simulate;
   }
 
+  /** The latest setSimulate call, so a save still out cannot undo a newer choice. */
+  private simulateCall = 0;
+
+  /**
+   * Simulate ON is the safe state (cues are logged, never sent to the switcher), so
+   * turning it on applies at once and stays on even if its save fails: the failure is
+   * logged and rethrown. Turning it OFF lets cues command the switcher, so it waits
+   * for the save and stays on if the save fails. The two failures are not alike: a
+   * lost ON would still be safe, a lost OFF would be a switcher that cues reach while
+   * the disk says otherwise.
+   */
   async setSimulate(on: boolean): Promise<{ simulate: boolean }> {
-    this.simulate = on;
-    await rosstalkStore.saveSimulate(on);
+    const call = ++this.simulateCall;
+    if (on) this.simulate = true;
+    try {
+      await rosstalkStore.saveSimulate(on);
+    } catch (err) {
+      if (on) {
+        this.broadcastTargets();
+        console.warn(`[rosstalk] simulate was turned on but not saved, so it stays on until a restart unless saved: ${scrub(errorMessage(err))}`);
+      }
+      throw err;
+    }
+    // A newer call has the last word: an OFF that lands after a later ON must not undo it.
+    if (!on && call === this.simulateCall) this.simulate = false;
     this.broadcastTargets();
     return { simulate: on };
   }
@@ -141,7 +166,7 @@ class RossTalkManager {
   async addTarget(params: { name?: string }): Promise<RossTalkTarget[]> {
     const target: RossTalkTarget = {
       id: randomUUID(),
-      name: params.name?.trim() || `RossTalk target ${this.targets.length + 1}`,
+      name: newTargetName(params.name, "RossTalk target", this.targets),
       enabled: false, // never dial out until the operator says so
       connection: "disconnected",
       message: null,
@@ -157,9 +182,8 @@ class RossTalkManager {
     id: string;
     patch: Partial<Pick<RossTalkTargetConfig, "name" | "enabled" | "config">>;
   }): Promise<RossTalkTarget[]> {
-    const t = this.targets.find((x) => x.id === params.id);
-    if (!t) throw new Error(`RossTalk: unknown target ${params.id}`);
-    if (params.patch.name !== undefined) t.name = params.patch.name;
+    const t = requireTarget(this.targets, params.id, "RossTalk");
+    if (params.patch.name !== undefined) t.name = params.patch.name.trim() || t.name;
     if (params.patch.enabled !== undefined) t.enabled = params.patch.enabled;
     if (params.patch.config) t.config = { ...t.config, ...params.patch.config };
     await this.persist();
@@ -168,6 +192,7 @@ class RossTalkManager {
   }
 
   async removeTarget(params: { id: string }): Promise<RossTalkTarget[]> {
+    requireTarget(this.targets, params.id, "RossTalk");
     this.conns.get(params.id)?.stop();
     this.conns.delete(params.id);
     this.targets = this.targets.filter((t) => t.id !== params.id);
@@ -177,8 +202,7 @@ class RossTalkManager {
 
   /** Connect only. A probe packet would be a real command, so nothing is sent. */
   async testTarget(params: { id: string }): Promise<{ ok: boolean; message?: string }> {
-    const t = this.targets.find((x) => x.id === params.id);
-    if (!t) throw new Error(`RossTalk: unknown target ${params.id}`);
+    const t = requireTarget(this.targets, params.id, "RossTalk");
     const host = t.config.host?.trim();
     const port = Number(t.config.port) || DEFAULT_PORT;
     if (!host) return { ok: false, message: "No host set" };
@@ -203,8 +227,7 @@ class RossTalkManager {
     targetId: string,
     req: { commandId?: string; params?: Record<string, string | number>; raw?: string },
   ): Promise<{ ok: true; line: string; simulated: boolean }> {
-    const t = this.targets.find((x) => x.id === targetId);
-    if (!t) throw new Error(`RossTalk: unknown target ${targetId}`);
+    const t = requireTarget(this.targets, targetId, "RossTalk");
 
     let line: string;
     if (req.raw !== undefined) {

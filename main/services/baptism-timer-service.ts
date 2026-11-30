@@ -14,6 +14,7 @@
 import { getSystemErrorMessage, getSystemErrorName } from "node:util";
 
 import { baptismSessionId } from "../types/stage.js";
+import { inLiveItem } from "./live-service-gate.js";
 import type { BaptismMode, BaptismPerson, BaptismRawEvent, BaptismSaveError, BaptismSession, BaptismState } from "../types/stage.js";
 import { settingsStore } from "./settings-store.js";
 import { baptismTriggersStore } from "./baptism-triggers-store.js";
@@ -25,6 +26,7 @@ import { baptismStore } from "./baptism-store.js";
 import { stageController } from "./stage-controller.js";
 import { serviceTimelineRecorder } from "./service-timeline-recorder.js";
 import { sampleArchive } from "./archive/sample-archive.js";
+import { scrub, scrubError } from "./scrub.js";
 
 function idleState(mode: BaptismMode): BaptismState {
   return {
@@ -191,9 +193,11 @@ class BaptismTimerService {
    * not start itself out of nowhere and can reset if it was wrong.
    */
   async onLiveTick(live: PcoLiveDTO): Promise<void> {
-    this.liveItem =
-      live.mode === "item" && live.currentItemId ? { id: live.currentItemId, title: live.label ?? "" } : null;
-    if (live.mode !== "item" || !live.currentItemId) return;
+    if (!inLiveItem(live)) {
+      this.liveItem = null;
+      return;
+    }
+    this.liveItem = { id: live.currentItemId, title: live.label ?? "" };
     if (live.currentItemId === this.lastAutoItemId) return; // only on a change
 
     const [settings, triggers] = await Promise.all([
@@ -229,7 +233,7 @@ class BaptismTimerService {
       if (this.lastWarnedItemId !== live.currentItemId) {
         this.lastWarnedItemId = live.currentItemId;
         console.warn(
-          `[baptism] auto-start: "${live.label ?? live.currentItemId}" is bound to the ` +
+          `[baptism] auto-start: "${scrub(live.label ?? live.currentItemId)}" is bound to the ` +
             `${action === "start-baptisms" ? "baptisms" : "testimonies"} but the timer is in ` +
             `${this.state.mode} mode and stayed in "${before}" — ignored`,
         );
@@ -244,8 +248,8 @@ class BaptismTimerService {
     // exists to stop happening.
     console.log(
       action === "start-testimonies"
-        ? `[baptism] auto-start: started testimonies from "${live.label ?? ""}"`
-        : `[baptism] auto-start: armed baptisms from "${live.label ?? ""}" — no clock runs until the first press`,
+        ? `[baptism] auto-start: started testimonies from "${scrub(live.label ?? "")}"`
+        : `[baptism] auto-start: armed baptisms from "${scrub(live.label ?? "")}" — no clock runs until the first press`,
     );
     this.state = { ...this.state, autoStartedFrom: live.label ?? null };
     this.commit();
@@ -299,7 +303,7 @@ class BaptismTimerService {
         this.persistTimer = null;
         void baptismStore
           .saveCurrent(this.state)
-          .catch((err) => console.error("[baptism-timer] persist failed:", err));
+          .catch((err) => console.error("[baptism-timer] persist failed:", scrubError(err)));
       }, 800);
     }
     return this.state;
@@ -355,7 +359,7 @@ class BaptismTimerService {
         at,
       );
     } catch (err) {
-      console.error("[baptism] raw: emit failed:", event, err);
+      console.error("[baptism] raw: emit failed:", event, scrubError(err));
     }
   }
 
@@ -689,7 +693,7 @@ class BaptismTimerService {
             // operator as a clean finish. The log line stays for /log; the state
             // carries the failure to the screen. It settles after Finish has
             // already returned and pushed, so it needs a commit of its own.
-            console.error("[baptism-timer] session save failed:", err);
+            console.error("[baptism-timer] session save failed:", scrubError(err));
             this.state = {
               ...this.state,
               saveErrors: upsertSaveError(this.state.saveErrors ?? [], {

@@ -5,8 +5,9 @@
 
 
 import { errorMessage } from "./errors.js";
+import { replyMessage } from "./reply-error.js";
 import * as fs from "fs/promises";
-import { scrub } from "./scrub.js";
+import { scrub, scrubError } from "./scrub.js";
 import * as http from "http";
 import * as net from "net";
 import * as path from "path";
@@ -33,7 +34,6 @@ import { serverPort } from "./server-port.js";
 import { buildVersionPayload, describePortHolder, rawPortHolder } from "./port-holder.js";
 import { getUserDataPath } from "./app-paths.js";
 import { getLanIp } from "./lan-ip.js";
-import { isCrossOrigin } from "./http-origin.js";
 import { hostNames } from "./host-names.js";
 import { escapeHtml } from "./html-escape.js";
 import { hostNameRoutes } from "./routes/host-name-routes.js";
@@ -73,7 +73,7 @@ import { CHARGER_BAYS_CHANNEL, WIRELESS_STATUS_CHANNEL } from "../types/devices.
 import { updater } from "./updater.js";
 import { SERVER_VERSION } from "./server-version.js";
 
-import { type RouteCtx, json, error, readBodyOrEmpty, MAX_IMAGE_BODY_BYTES } from "./routes/context.js";
+import { type RouteCtx, json, error, queryNumber, readBodyOrEmpty, refuseCrossOrigin, MAX_IMAGE_BODY_BYTES } from "./routes/context.js";
 import { statusRoutes } from "./routes/status-routes.js";
 import { clientLogRoutes } from "./routes/client-log-routes.js";
 import { historyRoutes } from "./routes/history-routes.js";
@@ -111,6 +111,8 @@ import { boardsChangedState } from "./boards-changed.js";
 import { homeSnoozes } from "./home-snoozes.js";
 import { TRENDS_PREFS_CHANNEL } from "../types/trends-prefs.js";
 import { trendsPrefs } from "./trends-prefs.js";
+import { SERVICECUE_LISTS_CHANNEL } from "../types/servicecue-lists.js";
+import { serviceCueListsState } from "./servicecue-lists-changed.js";
 import { calendarBroadcaster, CALENDAR_CHANNEL } from "./calendar-broadcaster.js";
 import { plural } from "./plural.js";
 import { SSE_HEARTBEAT_FRAME, SSE_HEARTBEAT_MS } from "../types/sse.js";
@@ -318,7 +320,7 @@ export function handlePresenceHeartbeat(
   // display that could not record its size is still a display showing the
   // right thing. Nothing reads the size to decide anything.
   void deps.recordScreen(outputId, body.deviceId, body.screen).then((failed) => {
-    if (failed) console.warn("[displays] could not record screen size:", failed);
+    if (failed) console.warn("[displays] could not record screen size:", scrubError(failed));
   });
   const reports = parseVideoReports(body.video);
   if (reports && reports.length > 0) deps.recordVideo(outputId, reports);
@@ -595,6 +597,11 @@ export function writeHelloBurst(res: EventSink): void {
   // default until somebody chose again.
   // The LITERAL with `satisfies`, as above.
   sseWrite(res, "trends:prefs" satisfies typeof TRENDS_PREFS_CHANNEL, trendsPrefs.state());
+  // The last save of the ServiceCue layouts or roles. A screen re-reads both when a
+  // frame reaches it, and this one is what tells a screen that lost its stream across
+  // a save (a reconnect, a restart, which a restore always is) to read them again.
+  // The LITERAL with `satisfies`, as above.
+  sseWrite(res, "servicecue:lists" satisfies typeof SERVICECUE_LISTS_CHANNEL, serviceCueListsState());
 }
 
 /** The hello burst as frames, for a client on the polling transport. */
@@ -802,7 +809,7 @@ export class RemoteServer {
     } catch (err) {
       // Reported, never fatal: a server that cannot answer discovery still runs
       // every display already bound to it.
-      console.warn("[remote-server] kiosk discovery did not start:", err);
+      console.warn("[remote-server] kiosk discovery did not start:", scrubError(err));
     }
   }
 
@@ -953,7 +960,7 @@ export class RemoteServer {
           : err.code === "EADDRINUSE"
             ? `port ${FRIENDLY_PORT} still in use (likely a restart releasing it)`
             : err.message;
-        console.warn(`[remote-server] port ${FRIENDLY_PORT} not bound yet — ${why}. Serving :${PORT} and retrying in the background.`);
+        console.warn(`[remote-server] port ${FRIENDLY_PORT} not bound yet — ${scrub(why)}. Serving :${PORT} and retrying in the background.`);
       }
       // Fast retries first (covers the restart-release race), then back off — but
       // never give up, so 80 is reclaimed the moment it frees up.
@@ -1057,11 +1064,7 @@ export class RemoteServer {
     // Enforcement, independent of the preflight: writes must be same-origin. A
     // request with no Origin is not a browser's cross-site request (Companion,
     // curl, a script), so it passes — see isCrossOrigin.
-    if (MUTATING_METHODS.has(req.method ?? "") && isCrossOrigin(req.headers.origin, req.headers.host)) {
-      console.warn(`[remote-server] rejected cross-origin ${scrub(req.method)} ${scrub(pathname)} from ${scrub(req.headers.origin)}`);
-      error(res, "cross-origin request rejected", 403);
-      return;
-    }
+    if (MUTATING_METHODS.has(req.method ?? "") && refuseCrossOrigin({ req, res, method: req.method ?? "", pathname })) return;
 
     try {
       await this.handleRequest(req, res, pathname, url, req.method ?? "GET");
@@ -1073,7 +1076,7 @@ export class RemoteServer {
       // The reader paused an over-limit body rather than destroying the socket,
       // so the response reaches the client; closing after it releases the rest.
       if (status === 413) res.setHeader("Connection", "close");
-      error(res, msg, status, code);
+      error(res, replyMessage(err), status, code);
     }
   };
 
@@ -1113,7 +1116,7 @@ export class RemoteServer {
       try {
         json(res, { url: await saveLayoutImage(body.dataUrl) });
       } catch (err) {
-        error(res, errorMessage(err));
+        error(res, replyMessage(err));
       }
       return;
     }
@@ -1235,9 +1238,7 @@ export class RemoteServer {
         error(res, `cid is required, at most ${MAX_CID_LENGTH} characters`, 400);
         return;
       }
-      const sinceRaw = _url.searchParams.get("since");
-      const sinceNum = sinceRaw === null ? null : Number(sinceRaw);
-      const since = sinceNum !== null && Number.isFinite(sinceNum) ? sinceNum : null;
+      const since = queryNumber(_url, "since");
       // Held while this client keeps polling; the hub's expiry releases it.
       channelReports.claim(cid, POLL_CLAIM);
       const chans = channelReports.get(cid);

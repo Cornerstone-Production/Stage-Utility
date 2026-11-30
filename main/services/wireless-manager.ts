@@ -5,6 +5,7 @@
 import { randomUUID } from "crypto";
 
 import { scrub } from "./scrub.js";
+import { newTargetName, requireTarget, requireTargetIndex } from "./target-list.js";
 
 import type { WirelessConnection } from "../types/devices.js";
 import type { ConnectionState, IntegrationDescriptor } from "../types/integrations.js";
@@ -16,7 +17,7 @@ import { settingsStore } from "./settings-store.js";
 import { clampMeterRate } from "./settings-rules.js";
 import {
   allCredentialKeys,
-  mergeSecrets,
+  foldSecrets,
   publicConfig,
   splitConfig,
   wirelessCredentialTarget,
@@ -97,8 +98,10 @@ class WirelessManager {
     // that pegs a core on a Pi and floods the LAN with device polls.
     const next = clampMeterRate(ms);
     console.log(`[wireless] setMeterRate → ${scrub(next)}ms`);
-    this.meterRateMs = next;
     await settingsStore.patch({ wirelessMeterRateMs: next });
+    // After the save, so a failed one leaves the rate the disk has. Saves to the
+    // store settle in the order they were made, so overlapping calls end on the last.
+    this.meterRateMs = next;
     deviceManager.setMeterRate(next);
     // Reconnect all gear so the new metering interval takes effect immediately.
     await deviceManager.stop();
@@ -132,10 +135,9 @@ class WirelessManager {
   }
 
   async addConnection(params: { name?: string; providerId?: string }): Promise<WirelessConnection[]> {
-    const index = this.connections.length + 1;
     const conn: WirelessConnection = {
       id: randomUUID(),
-      name: params.name?.trim() || `Connection ${index}`,
+      name: newTargetName(params.name, "Connection", this.connections),
       providerId: params.providerId ?? "none",
       enabled: false,
       connection: "disconnected",
@@ -155,11 +157,15 @@ class WirelessManager {
     id: string;
     patch: Partial<Pick<WirelessConnection, "name" | "providerId" | "enabled" | "config">>;
   }): Promise<WirelessConnection[]> {
-    const idx = this.connections.findIndex((c) => c.id === params.id);
-    if (idx === -1) throw new Error(`wireless:updateConnection — unknown id: ${params.id}`);
-
-    const conn = this.connections[idx];
+    const conn = requireTarget(this.connections, params.id, "Wireless");
     const patch = params.patch;
+    // What the connection was, to put back if the save fails. Without it the
+    // in-memory copy kept a change the store never got, and the next unrelated
+    // save wrote it — a cleared password gone with no line saying so.
+    const before = { ...conn, config: { ...conn.config } };
+    // Credential lines are written once the save has succeeded: until then
+    // nothing was cleared.
+    const clearedLines: { level: "log" | "warn"; line: string }[] = [];
     // Where its credential goes now, before the patch moves anything.
     const targetBefore = wirelessCredentialTarget(conn.providerId, conn.config);
 
@@ -169,12 +175,23 @@ class WirelessManager {
     if (patch.config !== undefined) {
       // The form posts back the mask it was shown, so a patch that only changes
       // the IP still carries "••••" in the password field. Merging that verbatim
-      // would hand the driver the mask as its password. mergeSecrets resolves it
+      // would hand the driver the mask as its password. foldSecrets resolves it
       // against what is stored: mask keeps, "" clears, anything else replaces.
       const stored = await secretsStore.getSecrets(wirelessSecretSlot(conn.id));
-      const merged = mergeSecrets(conn.providerId, patch.config, stored);
+      const fold = foldSecrets(conn.providerId, patch.config, stored);
+      const merged = fold.next;
+      if (fold.cleared.length > 0) {
+        clearedLines.push({ level: "log", line: `[wireless] cleared the stored ${scrub(fold.cleared.join(", "))} on ${scrub(conn.name)}` });
+      }
+      // Key names and types, never values: these are credential slots.
+      for (const { key, type } of fold.ignored) {
+        console.warn(
+          `[wireless] ignoring a non-string credential on ${scrub(conn.name)}: ${scrub(key)} arrived as ${scrub(type)}. ` +
+            "The stored value is unchanged.",
+        );
+      }
       // Rebuild from the credential-free parts of BOTH, then add back only what
-      // mergeSecrets kept. Spreading the patch over conn.config cannot clear a
+      // foldSecrets kept. Spreading the patch over conn.config cannot clear a
       // credential — an object that merely lacks the key does not delete it — so
       // clearing a password left the old one live in memory: the API kept
       // reporting it as set and the driver kept authenticating with it.
@@ -197,26 +214,33 @@ class WirelessManager {
       const dropped = allCredentialKeys().filter((k) => hasSecretValue(conn.config[k]) && !isTypedSecret(patch.config?.[k]));
       for (const key of dropped) delete conn.config[key];
       if (dropped.length > 0) {
-        console.warn(
-          `[wireless] cleared the stored ${scrub(dropped.join(", "))} on ${scrub(conn.name)}: its address changed ` +
+        clearedLines.push({
+          level: "warn",
+          line:
+            `[wireless] cleared the stored ${scrub(dropped.join(", "))} on ${scrub(conn.name)}: its address changed ` +
             `from ${scrub(describeTarget(targetBefore))} to ${scrub(describeTarget(targetAfter))}, and it is never sent ` +
             "to an address it was not entered for. Enter it again if the new one needs it.",
-        );
+        });
       }
     }
 
     // The keys come off the request body, so a key holding a newline would
     // otherwise write a second, forged line to /log.
     console.log(`[wireless] updateConnection — ${scrub(conn.id)} patch keys: ${scrub(Object.keys(patch).join(", "))}`);
-    await this.persist();
+    try {
+      await this.persist();
+    } catch (err) {
+      Object.assign(conn, before);
+      throw err;
+    }
+    for (const { level, line } of clearedLines) console[level](line);
     await deviceManager.applyConnections(this.connections);
     this.broadcast();
     return this.listConnections();
   }
 
   async removeConnection(params: { id: string }): Promise<WirelessConnection[]> {
-    const idx = this.connections.findIndex((c) => c.id === params.id);
-    if (idx === -1) throw new Error(`wireless:removeConnection — unknown id: ${params.id}`);
+    const idx = requireTargetIndex(this.connections, params.id, "Wireless");
 
     console.log(`[wireless] removeConnection — ${scrub(params.id)}`);
     this.connections.splice(idx, 1);
@@ -232,8 +256,7 @@ class WirelessManager {
   }
 
   async testConnection(params: { id: string }): Promise<{ ok: boolean; message?: string }> {
-    const conn = this.connections.find((c) => c.id === params.id);
-    if (!conn) throw new Error(`wireless:testConnection — unknown id: ${params.id}`);
+    const conn = requireTarget(this.connections, params.id, "Wireless");
 
     if (conn.providerId === "none") {
       return { ok: true, message: "No hardware driver — placeholder connection" };

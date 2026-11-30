@@ -1,8 +1,10 @@
 import { FORM_MASK, isMask } from "@main/services/mask";
+import { sameJson } from "@main/services/canonical-json";
 import { errorMessage } from "@main/services/errors";
 import { invoke as ipc, onNotification } from "../lib/api";
 import { useResyncOn } from "@renderer/lib/use-resync-on";
-import { useState, useEffect, type ChangeEvent, type ReactNode } from "react";
+import { useNameDraft } from "@renderer/lib/use-name-draft";
+import { useState, useEffect, type ChangeEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
@@ -19,26 +21,20 @@ import {
   SelectItem,
   SelectValue,
   Switch,
-  Separator,
   NumberInput,
   InfoHint,
   toast,
 } from "../components/ui";
-import {
-  PlusIcon,
-  TrashIcon,
-  Loader2Icon,
-  CheckCircle2Icon,
-  XCircleIcon,
-  ChevronRightIcon,
-  ChevronDownIcon,
-} from "lucide-react";
+import { TrashIcon, Loader2Icon, ChevronRightIcon, ChevronDownIcon } from "lucide-react";
 import { cn } from "../lib/cn";
 import { WIDE_PANEL_ATTR } from "./integration-dialog-size";
 import { ConnectionBadge } from "./connection-badge";
+import { IntegrationRowList, ListSettingRow } from "./integration-row-list";
+import { TestResult, useConnectionTest, type TestOutcome } from "./test-result";
 import { IpListField } from "./ip-list-field";
-import { numberFieldValue } from "./integration-number-fields";
+import { isSecretField, numberFieldValue } from "./integration-number-fields";
 import { droppedCredentialNotice } from "../lib/dropped-credentials";
+import { logFailure } from "../lib/report-failure";
 
 // ---- single connection card -------------------------------------------------
 
@@ -58,7 +54,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
     const out: Record<string, unknown> = {};
     for (const field of provider.configSchema) {
       const raw = conn.config[field.key];
-      if (field.type === "password" && typeof raw === "string" && raw !== "") {
+      if (isSecretField(field) && typeof raw === "string" && raw !== "") {
         out[field.key] = FORM_MASK;
       } else {
         out[field.key] = raw ?? "";
@@ -67,9 +63,12 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
     return out;
   });
 
-  const [localName, setLocalName] = useState(conn.name);
-  const [testResult, setTestResult] = useState<{ ok: boolean; message?: string } | null>(null);
-  const [isTesting, setIsTesting] = useState(false);
+  // A refused rename puts the saved name back, and so does an emptied field (useNameDraft).
+  const name = useNameDraft(conn.name, renameConnection);
+  const test = useConnectionTest(
+    () => ipc<TestOutcome>("wireless:testConnection", { id: conn.id }),
+    (err) => logFailure("wireless", "test the connection", err, conn.id),
+  );
   const [isRemoving, setIsRemoving] = useState(false);
 
   // Collapse configured connections by default so the list stays compact — a
@@ -84,11 +83,6 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
     .map((f) => conn.config[f.key])
     .find((v) => typeof v === "string" && v.trim()) as string | undefined;
 
-  // Sync local name if the connection updates from outside (e.g. broadcast)
-  useResyncOn([conn.name], () => {
-    setLocalName(conn.name);
-  });
-
   // Sync localConfig when provider changes (new schema) or connection data updates
   useResyncOn([conn.providerId, conn.config, provider], () => {
     if (!provider) {
@@ -98,7 +92,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
     const out: Record<string, unknown> = {};
     for (const field of provider.configSchema) {
       const raw = conn.config[field.key];
-      if (field.type === "password" && typeof raw === "string" && raw !== "") {
+      if (isSecretField(field) && typeof raw === "string" && raw !== "") {
         out[field.key] = FORM_MASK;
       } else {
         out[field.key] = raw ?? "";
@@ -107,23 +101,25 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
     setLocalConfig(out);
   });
 
-  async function handleNameBlur() {
-    const trimmed = localName.trim();
-    if (trimmed === conn.name) return;
+  /** Resolves false when the rename was refused, after saying so. */
+  async function renameConnection(renamed: string): Promise<boolean> {
     try {
       const next = await ipc<WirelessConnection[]>("wireless:updateConnection", {
         id: conn.id,
-        patch: { name: trimmed || conn.name },
+        patch: { name: renamed },
       });
       onUpdate(next);
+      return true;
     } catch (err) {
-      console.error("[WirelessConnectionsPanel:updateName]", err);
       toast.error(`Failed to rename: ${errorMessage(err)}`);
-      setLocalName(conn.name);
+      logFailure("wireless", "rename connection", err, conn.id);
+      return false;
     }
   }
 
   async function handleProviderChange(providerId: string) {
+    // A Test answers for the device it ran against; a different provider is a different device.
+    test.invalidate();
     try {
       const next = await ipc<WirelessConnection[]>("wireless:updateConnection", {
         id: conn.id,
@@ -136,8 +132,8 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
       const dropped = droppedCredentialNotice(conn.name, provider?.configSchema ?? [], conn.config, {}, next.find((c) => c.id === conn.id)?.config);
       if (dropped) toast.info(dropped);
     } catch (err) {
-      console.error("[WirelessConnectionsPanel:updateProvider]", err);
       toast.error(`Failed to change provider: ${errorMessage(err)}`);
+      logFailure("wireless", "change provider", err, conn.id);
     }
   }
 
@@ -148,8 +144,11 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
 
     const v = localConfig[key];
     // Skip if password is still masked
-    if (field.type === "password" && typeof v === "string" && isMask(v)) return;
+    if (isSecretField(field) && typeof v === "string" && isMask(v)) return;
 
+    // A blur on a field left as it was is saved all the same, and is no edit: only a
+    // changed one takes down the answer of a Test that ran against the old value.
+    if (!sameJson(conn.config[key] ?? "", v)) test.invalidate();
     try {
       const sent = { ...conn.config, [key]: v };
       const next = await ipc<WirelessConnection[]>("wireless:updateConnection", {
@@ -162,8 +161,8 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
       const dropped = droppedCredentialNotice(conn.name, provider.configSchema, conn.config, sent, next.find((c) => c.id === conn.id)?.config);
       if (dropped) toast.info(dropped);
     } catch (err) {
-      console.error("[WirelessConnectionsPanel:updateConfig]", err);
       toast.error(`Failed to save: ${errorMessage(err)}`);
+      logFailure("wireless", "save a setting", err, `${conn.id} ${key}`);
     }
   }
 
@@ -177,6 +176,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
    * blur through handleConfigFieldBlur, because a keystroke is not a decision.
    */
   async function handleConfigValueChange(key: string, value: unknown) {
+    if (!sameJson(conn.config[key] ?? "", value)) test.invalidate();
     setLocalConfig((prev) => ({ ...prev, [key]: value }));
     try {
       const next = await ipc<WirelessConnection[]>("wireless:updateConnection", {
@@ -185,8 +185,8 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
       });
       onUpdate(next);
     } catch (err) {
-      console.error("[WirelessConnectionsPanel:updateConfigValue]", key, err);
       toast.error(`Failed to save: ${errorMessage(err)}`);
+      logFailure("wireless", "save a setting", err, `${conn.id} ${key}`);
     }
   }
 
@@ -199,21 +199,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
       onUpdate(next);
     } catch (err) {
       toast.error(`Failed to ${enabled ? "enable" : "disable"}: ${errorMessage(err)}`);
-    }
-  }
-
-  async function handleTest() {
-    setIsTesting(true);
-    setTestResult(null);
-    try {
-      const result = await ipc<{ ok: boolean; message?: string }>("wireless:testConnection", {
-        id: conn.id,
-      });
-      setTestResult(result);
-    } catch (err) {
-      setTestResult({ ok: false, message: errorMessage(err) });
-    } finally {
-      setIsTesting(false);
+      logFailure("wireless", enabled ? "enable" : "disable", err, conn.id);
     }
   }
 
@@ -224,6 +210,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
       onRemove(next);
     } catch (err) {
       toast.error(`Failed to remove: ${errorMessage(err)}`);
+      logFailure("wireless", "remove", err, conn.id);
       setIsRemoving(false);
     }
   }
@@ -363,9 +350,9 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
           )}
         </Button>
         <Input
-          value={localName}
-          onChange={(e: ChangeEvent<HTMLInputElement>) => setLocalName(e.target.value)}
-          onBlur={handleNameBlur}
+          value={name.draft}
+          onChange={(e: ChangeEvent<HTMLInputElement>) => name.setDraft(e.target.value)}
+          onBlur={name.commit}
           placeholder="Connection name"
           className="w-36 min-w-0"
           aria-label="Connection name"
@@ -416,28 +403,12 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
 
           {/* Test row */}
           <div className="flex items-center gap-2">
-            <Button variant="transparent" size="small" onClick={handleTest} disabled={isTesting}>
-              {isTesting ? <Loader2Icon className="size-3.5 text-gray-9 animate-spin" /> : null}
+            <Button variant="transparent" size="small" onClick={test.test} disabled={test.testing}>
+              {test.testing ? <Loader2Icon className="size-3.5 text-gray-9 animate-spin" /> : null}
               Test
             </Button>
-            {testResult !== null && (
-              <span
-                className={cn(
-                  "text-caption1 flex items-center gap-1",
-                  testResult.ok ? "text-green-10" : "text-red-10",
-                )}
-              >
-                {testResult.ok ? (
-                  <CheckCircle2Icon className="size-3.5 text-green-10 shrink-0" />
-                ) : (
-                  <XCircleIcon className="size-3.5 text-red-10 shrink-0" />
-                )}
-                {testResult.ok
-                  ? (testResult.message ?? "OK")
-                  : (testResult.message ?? "Failed")}
-              </span>
-            )}
-            {conn.message && !testResult && (
+            {test.result !== null && <TestResult result={test.result} />}
+            {conn.message && !test.result && (
               <span className="text-caption1 text-gray-9">{conn.message}</span>
             )}
           </div>
@@ -504,6 +475,7 @@ export function WirelessConnectionsPanel({ className }: WirelessConnectionsPanel
       toast.success(`Polling interval set to ${next.ms} ms`);
     } catch (err) {
       toast.error(`Failed to set polling interval: ${errorMessage(err)}`);
+      logFailure("wireless", "set polling interval", err);
       setMeterInput(meterData?.ms ?? 1000);
     }
   }
@@ -532,18 +504,13 @@ export function WirelessConnectionsPanel({ className }: WirelessConnectionsPanel
       applyUpdate(next);
     } catch (err) {
       toast.error(`Failed to add connection: ${errorMessage(err)}`);
+      logFailure("wireless", "add connection", err);
     }
   }
 
   // Polling-interval control — shown above the connection list regardless of state.
   const meterRateField = (
-    <div className="flex items-center gap-2 pb-3 mb-1 border-b border-gray-a3">
-      <div className="flex flex-col flex-1 min-w-0">
-        <span className="text-body text-gray-12">Polling interval</span>
-        <span className="text-caption1 text-gray-9">
-          How often all wireless gear is queried for status.
-        </span>
-      </div>
+    <ListSettingRow title="Polling interval" hint="How often all wireless gear is queried for status.">
       <NumberInput
         value={meterInput}
         onChange={setMeterInput}
@@ -554,66 +521,24 @@ export function WirelessConnectionsPanel({ className }: WirelessConnectionsPanel
         className="w-44"
         aria-label="Polling interval in milliseconds"
       />
-    </div>
+    </ListSettingRow>
   );
 
-  let body: ReactNode;
-  if (loadError && !isLoading) {
-    body = (
-      <div className="flex flex-col items-start gap-2 py-3">
-        <span className="flex items-center gap-1.5 text-body text-red-10">
-          <XCircleIcon className="size-4 shrink-0" />
-          Couldn’t load wireless connections.
-        </span>
-        <span className="text-caption1 text-gray-9">
-          {errorMessage(loadError)}
-        </span>
-        <Button variant="filled" size="small" onClick={retryLoad} className="mt-1">
-          Retry
-        </Button>
-      </div>
-    );
-  } else if (isLoading) {
-    body = (
-      <div className="flex items-center justify-center py-6">
-        <Loader2Icon className="size-5 text-gray-9 animate-spin" />
-      </div>
-    );
-  } else if (connections.length === 0) {
-    body = (
-      <div className="flex flex-col items-start gap-2 py-1">
-        <span className="text-body text-gray-11">No wireless connections</span>
-        <span className="text-caption1 text-gray-9">
-          Add a connection to monitor wireless microphone status.
-        </span>
-        <Button variant="filled" size="small" onClick={handleAdd} className="mt-1">
-          <PlusIcon className="size-3.5 text-gray-9" />
-          Add connection
-        </Button>
-      </div>
-    );
-  } else {
-    body = (
-      <div className="flex flex-col gap-0">
-        {connections.map((conn, idx) => (
-          <div key={conn.id}>
-            {idx > 0 && <Separator className="my-4" />}
-            <ConnectionCard
-              conn={conn}
-              providers={providers}
-              onUpdate={applyUpdate}
-              onRemove={applyUpdate}
-            />
-          </div>
-        ))}
-        <Separator className="my-4" />
-        <Button variant="filled" size="small" onClick={handleAdd} className="self-start">
-          <PlusIcon className="size-3.5 text-gray-9" />
-          Add connection
-        </Button>
-      </div>
-    );
-  }
+  const body = (
+    <IntegrationRowList
+      rows={connections}
+      rowKey={(c) => c.id}
+      renderRow={(conn) => <ConnectionCard conn={conn} providers={providers} onUpdate={applyUpdate} onRemove={applyUpdate} />}
+      loading={isLoading}
+      error={loadError}
+      onRetry={retryLoad}
+      noun="wireless connections"
+      logTag="wireless"
+      empty={{ title: "No wireless connections", hint: "Add a connection to monitor wireless microphone status." }}
+      addLabel="Add connection"
+      onAdd={handleAdd}
+    />
+  );
 
   return (
     // Name + provider + host + status + switch + delete is ~560px of row that

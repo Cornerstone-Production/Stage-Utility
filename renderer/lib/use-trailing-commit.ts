@@ -3,9 +3,11 @@
 // The colour wheel commits from onPointerMove, unthrottled. Writing each of those
 // persisted to disk, rebuilt and broadcast state to every display. Only where the
 // pointer STOPS is wanted, and it must not be lost: a value still pending when the
-// component unmounts is committed then, not dropped with the timer.
+// component unmounts, or the page is closed, is committed then, not dropped with the timer.
 
 import { useCallback, useEffect, useRef } from "react";
+import { flushOnPageLeave } from "./api";
+import { useLatestRef } from "./use-latest-ref";
 
 /** How long to wait again while `waitWhile` says a save is still running. */
 const WAIT_RETRY_MS = 250;
@@ -18,7 +20,8 @@ export interface TrailingCommitContext {
 /**
  * Returns `schedule(value)`: commit `value` after `ms` of quiet, replacing any value
  * still waiting. While `waitWhile()` is true the commit waits (a commit landing during a
- * save would otherwise be dropped or race it). Unmounting flushes what is pending at once.
+ * save would otherwise be dropped or race it). Unmounting, and the page leaving (a tab
+ * close or reload, where React runs no cleanup), flush what is pending at once.
  *
  * `onCommit` and `waitWhile` are read at fire time through a ref, so a parent handing
  * down a new function each render neither flushes early nor commits through a stale one.
@@ -28,10 +31,7 @@ export function useTrailingCommit<T>(
   ms: number,
   options: { waitWhile?: () => boolean } = {},
 ): (value: T) => void {
-  const live = useRef({ onCommit, waitWhile: options.waitWhile });
-  useEffect(() => {
-    live.current = { onCommit, waitWhile: options.waitWhile };
-  });
+  const live = useLatestRef({ onCommit, waitWhile: options.waitWhile });
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Boxed, so a pending `undefined` or `null` is still a pending value.
   const pending = useRef<{ value: T } | null>(null);
@@ -49,18 +49,24 @@ export function useTrailingCommit<T>(
       pending.current = null;
       live.current.onCommit(value, { unmounting: false });
     }, delay);
-  }, []);
+  }, [live]);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    /** Send what is pending, now. Both the unmount and the page leaving end here. */
+    const flush = () => {
       if (timer.current) clearTimeout(timer.current);
       timer.current = null;
       const box = pending.current;
       pending.current = null;
       if (box) live.current.onCommit(box.value, { unmounting: true });
-    },
-    [],
-  );
+    };
+    // A tab close or a reload runs no unmount, so the page leaving flushes too.
+    const stopListening = flushOnPageLeave(flush);
+    return () => {
+      stopListening();
+      flush();
+    };
+  }, [live]);
 
   return useCallback(
     (value: T) => {

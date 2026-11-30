@@ -320,6 +320,27 @@ before it lands loses that service.
 
 The "still could not save" line repeats every ten minutes while it fails.
 
+### When a setting, view or screen will not save
+
+A change to a setting, a view or a screen stays in memory only once it is on disk.
+If the write fails (a read-only data directory, a full disk, a store refusing saves
+after a failed read), the request fails, and the change is taken back out of
+memory and sent to every page again, so one that loaded while the save was in
+flight does not keep it. When saves of one field overlap (a second click before
+the first save finished), the latest one decides: if it lands, the field keeps
+its value, and if it fails too, the field goes back to whatever last landed on
+disk.
+
+The reason is on `/log`, naming the fields and the errno:
+
+```
+[stage-controller] a save failed, so views went back to what is saved: ENOSPC: no
+space left on device, rename '…/.views.json.….tmp' -> '…/views.json'
+```
+
+A plan change is the exception: the screens follow the new plan even when
+`settings.json` could not record it, and auto mode chooses again on its next refresh.
+
 ### When a credential could not be moved out of `settings.json`
 
 A box upgrading from a build that stored a credential as ordinary config moves it
@@ -439,7 +460,9 @@ others are resumed, nothing is written, and `[config-snapshot]` names which.
   this build does not keep, and an image outside the two image folders, is
   skipped and logged.
 - A public URL that is not an http or https address, which builds before 1.27.0
-  saved without checking, is restored as none and logged rather than refused.
+  saved without checking, or that has an `@` in it (a user name or password), is
+  restored as none and logged rather than refused. The line does not show an
+  address with an `@` in it.
 - A snapshot listing more than 500 files, or more than 2000 images, is refused
   outright. No backup the app writes comes near either.
 

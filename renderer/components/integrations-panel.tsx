@@ -14,7 +14,7 @@ import { ScoresTeamsPanel } from "../settings/panels/scores-teams-panel";
 import { RossTalkTargetsPanel } from "./rosstalk-targets-panel";
 import { CompanionInfoPanel } from "./companion-info-panel";
 import { CompanionOutboundCard } from "./companion-outbound-card";
-import { TestResult } from "./test-result";
+import { TestResult, useConnectionTest, type TestOutcome } from "./test-result";
 import { CaptionColorsPanel } from "./caption-colors-panel";
 import { YouTubeConnectRow } from "./youtube-connect-row";
 import { SenSourceScopePicker } from "./sensource-scope-picker";
@@ -23,7 +23,7 @@ import { ProPresenterInstancesPanel } from "./propresenter-instances-panel";
 import { ConnectionBadge } from "./connection-badge";
 import { IpListField } from "./ip-list-field";
 import { integrationDialogClass } from "./integration-dialog-size";
-import { initialConfig, numberFieldValue } from "./integration-number-fields";
+import { initialConfig, isSecretField, numberFieldValue } from "./integration-number-fields";
 import { useUpdateStatus } from "../app/queries";
 import { docsUrl } from "../lib/docs-url";
 import { droppedCredentialNotice } from "../lib/dropped-credentials";
@@ -58,7 +58,8 @@ import {
 } from "../components/ui";
 import { Loader2Icon, RefreshCwIcon, EraserIcon } from "lucide-react";
 import { cn } from "../lib/cn";
-import { formatClock } from "../lib/clock-format";
+import { formatClock, viewerZone } from "../lib/clock-format";
+import { QUIET_LINK } from "../lib/link-classes";
 
 // ---- helpers ----------------------------------------------------------------
 
@@ -203,7 +204,7 @@ function fmtSynced(iso: string | null | undefined): string {
   if (!iso) return "Never synced";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "Never synced";
-  return `Synced ${formatClock(d)}`;
+  return `Synced ${formatClock(d, { timeZone: viewerZone() })}`;
 }
 
 /**
@@ -281,7 +282,7 @@ function VideoFeedsLinkPanel() {
   return (
     <p className="px-1 py-2 text-callout text-fg-muted">
       Feeds and the relay's status live on their own page; its ports are in Advanced.{" "}
-      <AppLink to="/video-feeds" className="text-accent hover:underline">
+      <AppLink to="/video-feeds" className={QUIET_LINK}>
         Open Video feeds
       </AppLink>
     </p>
@@ -437,10 +438,15 @@ export function IntegrationDialog({
   const [localConfig, setLocalConfig] = useState<Record<string, unknown>>(
     () => initialConfig(descriptor, state),
   );
-  /** Counts field edits, so a Test that finishes after one is not shown. */
-  const edits = useRef(0);
-  const [testResult, setTestResult] = useState<{ ok: boolean; message?: string } | null>(null);
-  const [isTesting, setIsTesting] = useState(false);
+  const connectionTest = useConnectionTest(
+    async () => {
+      const result = await ipc<TestOutcome>("integrations:test", { id: descriptor.id });
+      console.log("[IntegrationsPanel:test]", descriptor.id, result);
+      return result;
+    },
+    (err) => console.error("[IntegrationsPanel:test] error", err),
+  );
+  const { result: testResult, testing: isTesting, test: handleTest } = connectionTest;
   const [isSaving, setIsSaving] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
@@ -480,8 +486,7 @@ export function IntegrationDialog({
 
   function setField(key: string, value: unknown) {
     // A Test answers for the settings it ran against: an edit makes the answer stale, so it goes.
-    setTestResult(null);
-    edits.current++;
+    connectionTest.invalidate();
     setLocalConfig((prev) => ({ ...prev, [key]: value }));
   }
 
@@ -496,7 +501,7 @@ export function IntegrationDialog({
       const config: Record<string, unknown> = {};
       for (const field of descriptor.configSchema) {
         const v = localConfig[field.key];
-        if ((field.type === "password" || field.type === "oauth-device") && typeof v === "string" && isMask(v)) {
+        if (isSecretField(field) && typeof v === "string" && isMask(v)) {
           // User hasn't changed this password — omit so the backend keeps the original
           continue;
         }
@@ -514,8 +519,7 @@ export function IntegrationDialog({
       setLocalConfig(initialConfig(descriptor, next));
       // The saved settings are not the ones the last Test ran against, and a Test still
       // running was started against the old ones.
-      setTestResult(null);
-      edits.current++;
+      connectionTest.invalidate();
       // A password left unchanged that comes back empty was cleared by the
       // server because the address moved: see dropped-credentials.ts.
       const dropped = droppedCredentialNotice(`${descriptor.label} settings saved`, descriptor.configSchema, pristine, config, next.config);
@@ -574,23 +578,6 @@ export function IntegrationDialog({
       toast.error(`Could not clear the transcript: ${errorMessage(err)}`);
     } finally {
       setIsClearing(false);
-    }
-  }
-
-  async function handleTest() {
-    setIsTesting(true);
-    setTestResult(null);
-    const editsAtStart = edits.current;
-    try {
-      const result = await ipc<{ ok: boolean; message?: string }>("integrations:test", { id: descriptor.id });
-      console.log("[IntegrationsPanel:test]", descriptor.id, result);
-      // A field edited while the Test ran: its answer is already about settings that are not on screen.
-      if (edits.current === editsAtStart) setTestResult(result);
-    } catch (err) {
-      console.error("[IntegrationsPanel:test] error", err);
-      setTestResult({ ok: false, message: errorMessage(err) });
-    } finally {
-      setIsTesting(false);
     }
   }
 
@@ -887,7 +874,7 @@ export function IntegrationDialog({
                   size="small"
                   disabled={!schemaDirty || isSaving}
                   onClick={() => {
-                    setTestResult(null);
+                    connectionTest.clear();
                     setLocalConfig(initialConfig(descriptor, state));
                   }}
                 >

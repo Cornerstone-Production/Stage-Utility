@@ -10,20 +10,9 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { installDom } from "../../test-dom.js";
+import { installRenderDom, settle } from "../../test-dom.js";
 
-const teardown = installDom();
-
-class StubEventSource {
-  static readonly CONNECTING = 0;
-  readyState = 0;
-  onmessage: unknown = null;
-  onerror: unknown = null;
-  addEventListener(): void {}
-  removeEventListener(): void {}
-  close(): void {}
-}
-(globalThis as unknown as { EventSource: unknown }).EventSource = StubEventSource;
+const teardown = installRenderDom();
 
 (globalThis as unknown as { fetch: unknown }).fetch = async () => {
   const payload = { scanning: false, seen: [], matches: {}, bound: [], error: null };
@@ -38,7 +27,6 @@ const { TooltipProvider } = await import("../../components/ui/tooltip-provider.j
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
-const settle = () => new Promise((r) => setTimeout(r, 0));
 after(async () => { await settle(); teardown(); });
 beforeEach(() => { cleanup(); });
 afterEach(async () => { cleanup(); await settle(); });

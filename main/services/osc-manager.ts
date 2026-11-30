@@ -18,7 +18,10 @@ import type { OscArg, OscFeedbackDTO, OscTarget, OscTargetConfig } from "../type
 import { broadcast } from "./broadcaster.js";
 import { decodePacket, encodeMessage } from "./osc-codec.js";
 import { oscStore } from "./osc-store.js";
+import { trailing } from "./timers.js";
 import { settingsStore } from "./settings-store.js";
+import { newTargetName, requireTarget, requireTargetIndex } from "./target-list.js";
+import { scrub, scrubError } from "./scrub.js";
 
 const FEEDBACK_THROTTLE_MS = 200;
 
@@ -49,8 +52,12 @@ class OscManager {
   private feedbackPort = 9000;
   private feedback: Record<string, number | string | boolean> = {};
   private subTimers = new Map<string, ReturnType<typeof setInterval>>();
-  private dirty = false;
-  private throttleTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly feedbackThrottle = trailing(FEEDBACK_THROTTLE_MS, () => {
+    const settle = this.settleBroadcast; // before the broadcast: a re-entrant schedule makes a new one
+    broadcast("osc:feedback", this.getFeedback());
+    settle();
+  });
+  private settleBroadcast: () => void = () => {};
   /** The throttled `osc:feedback` broadcast in flight, if any. See
    *  whenBroadcastSettled(). Never rejects, same reasoning as `resolving` and
    *  `listening` below. */
@@ -136,8 +143,9 @@ class OscManager {
 
   async setFeedbackPort(port: number): Promise<{ port: number }> {
     const next = clampOscFeedbackPort(port);
-    this.feedbackPort = next;
     await settingsStore.patch({ oscFeedbackPort: next });
+    // After the save, so a failed one leaves the port the disk has (see wireless-manager setMeterRate).
+    this.feedbackPort = next;
     this.bindFeedback();
     return { port: next };
   }
@@ -193,10 +201,8 @@ class OscManager {
       clearInterval(this.resolveTimer);
       this.resolveTimer = null;
     }
-    if (this.throttleTimer) {
-      clearTimeout(this.throttleTimer);
-      this.throttleTimer = null;
-    }
+    this.feedbackThrottle.cancel();
+    this.settleBroadcast();
     this.closeRecv();
     if (this.sendSocket) {
       try {
@@ -211,10 +217,9 @@ class OscManager {
   }
 
   async addTarget(params: { name?: string }): Promise<OscTarget[]> {
-    const index = this.targets.length + 1;
     const target: OscTarget = {
       id: randomUUID(),
-      name: params.name?.trim() || `OSC target ${index}`,
+      name: newTargetName(params.name, "OSC target", this.targets),
       enabled: false,
       connection: "disconnected",
       message: null,
@@ -230,8 +235,7 @@ class OscManager {
     id: string;
     patch: Partial<Pick<OscTargetConfig, "name" | "enabled" | "config">>;
   }): Promise<OscTarget[]> {
-    const t = this.targets.find((c) => c.id === params.id);
-    if (!t) throw new Error(`osc:updateTarget — unknown id: ${params.id}`);
+    const t = requireTarget(this.targets, params.id, "OSC");
     const p = params.patch;
     if (p.name !== undefined) t.name = p.name.trim() || t.name;
     if (p.enabled !== undefined) t.enabled = p.enabled;
@@ -242,8 +246,7 @@ class OscManager {
   }
 
   async removeTarget(params: { id: string }): Promise<OscTarget[]> {
-    const idx = this.targets.findIndex((c) => c.id === params.id);
-    if (idx === -1) throw new Error(`osc:removeTarget — unknown id: ${params.id}`);
+    const idx = requireTargetIndex(this.targets, params.id, "OSC");
     this.targets.splice(idx, 1);
     // Drop any feedback values held for the removed target.
     const prefix = `${params.id}::`;
@@ -292,7 +295,7 @@ class OscManager {
   private ensureSendSocket(): void {
     if (this.sendSocket) return;
     const s = dgram.createSocket("udp4");
-    s.on("error", (e) => console.error("[osc] send socket error:", e));
+    s.on("error", (e) => console.error("[osc] send socket error:", scrubError(e)));
     s.bind(); // ephemeral local port
     this.sendSocket = s;
   }
@@ -354,7 +357,7 @@ class OscManager {
     try {
       await this.reportResolve();
     } catch (err) {
-      console.error(`[osc] the hostname resolve pass failed outright: ${errorMessage(err)}`);
+      console.error(`[osc] the hostname resolve pass failed outright: ${scrub(errorMessage(err))}`);
     }
   }
 
@@ -484,7 +487,7 @@ class OscManager {
     // enabled target's card reporting "connected" with feedback silently gone
     // for good.
     s.on("error", (e) => {
-      console.error(`[osc] feedback socket error (port ${this.feedbackPort}):`, e);
+      console.error(`[osc] feedback socket error (port ${this.feedbackPort}):`, scrubError(e));
       this.reportFeedbackBind(errorMessage(e));
       settle();
     });
@@ -498,7 +501,7 @@ class OscManager {
       });
       this.recvSocket = s;
     } catch (err) {
-      console.error("[osc] could not bind feedback port:", err);
+      console.error("[osc] could not bind feedback port:", scrubError(err));
       this.reportFeedbackBind(errorMessage(err));
       settle();
     }
@@ -643,20 +646,10 @@ class OscManager {
   }
 
   private scheduleBroadcast(): void {
-    this.dirty = true;
-    if (this.throttleTimer) return;
-    let settle = (): void => {};
+    if (!this.feedbackThrottle.schedule()) return;
     this.broadcastSettled = new Promise((resolve) => {
-      settle = resolve;
+      this.settleBroadcast = resolve;
     });
-    this.throttleTimer = setTimeout(() => {
-      this.throttleTimer = null;
-      if (this.dirty) {
-        this.dirty = false;
-        broadcast("osc:feedback", this.getFeedback());
-      }
-      settle();
-    }, FEEDBACK_THROTTLE_MS);
   }
 
   /**

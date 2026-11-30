@@ -33,6 +33,13 @@ which the chart shows as samples unavailable): see
 [When a recorded file cannot be read](../ops/reliability.md#when-a-recorded-file-cannot-be-read).
 A `500` means this app broke, and only that.
 
+An error reply's `error` is a sentence for the operator and never names a file on
+the server: a write that fails answers `500` with "The server could not read or
+write its data folder. The log page has the cause.", or says the disk is full, or that it is not allowed to
+use the folder. The cause, path included, is the `[remote-server] handler error`
+line in the log. A message that did carry a path has it shortened, and the whole
+of it is logged as `a reply named a file on the server`.
+
 ## What is protected, and what is not
 
 The app is a LAN appliance with no user accounts, and **every route below is
@@ -72,12 +79,12 @@ stage-plot image, 25 MB for a stage-plot PDF), 64 MB for a bundle (`/api/config/
 | GET  | `/api/state` | Current `StageState`. Its `listRevisions` (`{boot, sidebar, bar}`) counts the saves of the sidebar arrangement and of the context bar (one count for both sets). The answer to a save and the `stage:state-changed` broadcast of it carry the same count, so a client holding its own answer can tell that save's echo from another client's later change. Counted per server run: `boot` is new on every start, and a different `boot` is newer |
 | GET  | `/api/service-types` | PCO service types |
 | GET  | `/api/team-positions` | Team positions, `{teamId, teamName, positionName}[]`, for the service type selected in the app. `?serviceTypeId=…` answers for that type instead (`400` unless the value is a Planning Center id: 1-20 digits). `?all=1` (or `all=true`) answers for every service type as `{positions, failed}`: each position also carries `serviceTypeId` and `serviceTypeName`, and `failed` names the types that could not be read, which are skipped rather than failing the call. `all=0` and `all=false` mean the default; any other `all` value is `400`. Types are read one at a time and each read is cached |
-| GET  | `/api/plans?serviceTypeId=…` | Plans for a service type |
+| GET  | `/api/plans?serviceTypeId=…` | Plans for a service type: the last 30 days, oldest first and each with `past: true`, then every upcoming plan |
 | GET  | `/api/plans/upcoming?days=…` | Every allowed service type's plans from the last 7 days to `days` ahead (whole days; default 60, capped at 365, and anything that is not a whole day above zero takes the default), sorted by date, each with `{serviceTypeId, serviceTypeName, planId, title, sortDate, dates, isCurrent}`. Cached for five minutes, or thirty seconds when a service type could not be read (it is left out and logged, and asked for again at the next refresh). `incompleteTypeIds` names the types that could not be read in full, whether the type or only its recent plans, so a reader keeping its own copy does not take their missing plans for deleted ones; it is absent when every type was read. `cacheAgeMs` and the `X-Plans-Cache-Age-Ms` header say how old the list is. Always `200` — when Planning Center cannot be reached the body carries `unavailable` with the reason, and the last good list if there is one; that answer is held for thirty seconds before Planning Center is asked again. Requests that arrive while a read is in flight share it |
 | GET  | `/api/pco/attachments` | Files on the active plan (plan + item level) |
 | GET  | `/api/pco/attachment?match=…` | Stream the active plan's file matching a filename substring (proxied + cached). The `200` carries an `ETag` naming the attachment id and its version (`updated_at`, else size), and `If-None-Match` with it is a `304` with no body and no download; `Cache-Control: private, max-age=300`. `404` when none matches, when Planning Center is not configured, or when no plan is selected; `502` when Planning Center will not give the file up; `500` when reading the plan's attachment list throws, or when the cached file is still missing after being looked up a second time (a newer version of the file was written while this one was being read) |
 | POST | `/api/service-type` | Set the active service type: `{id}` (`400` without one). Answers the state |
-| POST | `/api/plan` | Set the active plan: `{id}` (`400` without one). Answers the state |
+| POST | `/api/plan` | Set the active plan: `{id}` (`400` without one), any plan `/api/plans` lists for the active service type, past ones included. Answers the state |
 | POST | `/api/plan/next` | Jump to the next plan (auto mode) |
 | POST | `/api/plan/mode` | `{mode: "auto" \| "manual"}`; anything else is `400`. Answers the state |
 | POST | `/api/refresh` | Re-fetch from Planning Center. Answers the state. In auto plan mode, while the followed plan is held because its service type cannot be read, a `500` whose error reads `holding the followed plan: <type> could not be read — <reason>` ([Which plan the screens follow](../integrations/planning-center.md#which-plan-the-screens-follow)) |
@@ -242,6 +249,16 @@ others. See [Health from the screens](../integrations/video-feeds.md#health-from
 `PATCH /api/wireless/connections/:id` also accepts `POST`, and takes either the
 fields themselves or `{patch: {…}}`. The same is true of `/api/osc/targets/:id`.
 
+The three target lists (wireless connections, OSC targets and RossTalk targets)
+take an edit the same way. A field that is absent is left alone; `name` must be a
+string with text in it, `enabled` a boolean and `config` an object, or the edit is
+refused with `400` and nothing is stored. An OSC or RossTalk `config` also holds
+only its own fields (`host` text, `port` an integer 1 to 65535, RossTalk's
+`family` `carbonite` or `ultrix`, OSC's `subscribeAddress` text and
+`subscribeIntervalSec` a positive number); a wireless connection's `config` is
+whatever its provider declares. An id the list does not hold answers `404` on an
+update or a remove, and on a wireless or RossTalk test (an OSC test answers `{ok: false}`).
+
 **OSC** — targets are a list of their own rather than integration config.
 
 | Method | Path | Purpose |
@@ -259,7 +276,7 @@ alike. See [RossTalk](../integrations/rosstalk.md) for the command catalogue.
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET / POST | `/api/rosstalk/targets` | List (`{targets, simulate}`) / add (`{name?}`; `201`, answering the list) |
-| PATCH / DELETE | `/api/rosstalk/targets/:id` | Update (the fields themselves in the body) / remove. Both answer the list |
+| PATCH / DELETE | `/api/rosstalk/targets/:id` | Update (the fields themselves in the body, not wrapped in `{patch}`) / remove. Both answer the list |
 | POST | `/api/rosstalk/targets/:id/test` | Open the socket and send nothing |
 | GET | `/api/rosstalk/commands?family=carbonite\|ultrix` | The commands that family accepts, with their parameters |
 | GET / POST | `/api/rosstalk/simulate` | The global simulate switch (**on** out of the box): `{simulate}`; `POST` takes `{simulate: boolean}` |
@@ -413,7 +430,7 @@ thing.
 | GET | `/api/history/live?serviceKey=<key>` | Read-only (`400` without `serviceKey`): `{ live }`, whether any recorder is actively writing this key right now — the same check `assertNotLive` refuses on for the routes in this section that edit a recording (not every route here checks it — milestones and `/api/log/client` never do, and Reset pacing requires the opposite, a LIVE service). A client asks this before offering an action the server would otherwise 409, rather than guessing from a record it already holds |
 | POST | `/api/history/window` | Move a recording's start/end, trimming items and samples outside it: `{serviceKey, startedAt?, endedAt?, trim?}`, ISO strings; an absent stamp is left as it is. An edit that would delete any timeline item, SPL item, attendance sample or item time correction is refused with `409` and `{ error, code: "trims-data" }`, the message naming what would go, and nothing changes; send it again with `trim: true` to apply it. `400` without a string `serviceKey`, for a stamp that is not a time, or for an end not after the start (`code: "invalid-window"`). Answers `{ok: true}` |
 | POST | `/api/history/recalc` | Re-derive attendance aggregates from the stored samples: `{serviceKey}`. Answers `{ok: true}` |
-| POST | `/api/history/rebuild` | Recompute the timing, SPL, attendance and baptism summaries for `serviceKey` from the [raw rows](../data-archive.md). Answers `{ timeline, spl, attendance, baptism, baptismDetail?, failed }`, each of the first four `{ rebuilt, items, missing }`; `409` while the service is recording or when there are no raw rows at all — both carry a body of `{ error, code }`, `code` being `"live"` for the first and `"no-raw-rows"` for the second (see `/api/baptism/rebuild` below) — `500` for any other failure (no detail in the body — the reason is on the server's own log) |
+| POST | `/api/history/rebuild` | Recompute the timing, SPL, attendance and baptism summaries for `serviceKey` from the [raw rows](../data-archive.md). Answers `{ timeline, spl, attendance, baptism, baptismDetail?, failed, gapRepair }`, each of the first four `{ rebuilt, items, missing }`, and `gapRepair` what the boot repair's rule then did to a gap a boot-time close left (`none`, `repaired`, `left`, `waiting` while an attendance record cannot be read, or `failed`; see [What gets recorded](../features/attendance-and-history.md#what-gets-recorded)); `409` while the service is recording or when there are no raw rows at all — both carry a body of `{ error, code }`, `code` being `"live"` for the first and `"no-raw-rows"` for the second (see `/api/baptism/rebuild` below) — `500` for any other failure (no detail in the body — the reason is on the server's own log) |
 | POST | `/api/history/item-counted` | Override whether one item counts toward the service timers: `{serviceKey, itemId, counted}`. Answers `{ok: true}` |
 | POST | `/api/history/item-times` | Correct one run of one item's recorded start/end. `{ serviceKey, itemId, sequence, startedAt?, endedAt? }` — ISO strings, `null` clears that override, an absent field leaves it alone. Answers the updated record with the correction applied |
 | POST | `/api/history/merge` | Merge `sourceKey` into `targetKey` and delete the source, raw samples included. Answers `{ok: true, …}` with what each of the three stores did |
@@ -457,7 +474,7 @@ Two things to know:
 | POST | `/api/servicecue/roles/seed` | One role per note category on a service type that no role covers, `{serviceTypeId}`; answers with every role. Adds only; never rewrites a role you have. **Make a role for each** calls it once per landing-page type, one at a time. Each call writes a `[servicecue]` line: the roles made, why none were, or a Planning Center read that failed |
 | GET | `/api/servicecue/publish` | The [public link](../features/servicecue-and-baptisms.md#on-the-web): `{enabled, url, token, status, deploy}`. `url` is the page's origin. `token` is `"••••"` when one is stored for that address and `""` when none is; the token itself is never returned. `status` is `{enabled, state, lastSentAt, lastError, sourceProblem, counts: {types, plans, layouts}, now}`: `state` is `"off"`, `"publishing"` or `"problem"`, `lastSentAt` the last request the page accepted (epoch ms, `null` before the first), `counts.plans` the upcoming plans, `now` the server's clock when it was built, `lastError` is `{kind, status?, message}` while `state` is `"problem"` and `null` otherwise, and `sourceProblem` is `{message}` while a Planning Center read for the page failed the last time it ran (`null` while it works, while publishing is off, and while Planning Center is not connected). `sourceProblem` does not change `state`: the page is still reached. `kind` is one of `auth`, `blocked`, `limited`, `no-token`, `server`, `rejected`, `redirect`, `unreachable`, `intercepted` (a certificate this server would not trust, as a firewall or web filter that intercepts TLS presents), `protocol`, `config`. `deploy` is how keeping the page itself up to date stands: `{state, accountId, token, bundle, noBundle, runningVersion, page, files, waitingFor, waitingUntil, liveReasons, error, now}`. `state` is `"off"` (no Cloudflare API token for this page), `"unchecked"` (a token, and the page's build not read yet), `"current"`, `"updating"`, `"waiting"` (a service is under way, the service window around one is open, or the live state is not known yet after a restart: `waitingFor` is `"live"`, `"window"` or `"unknown"` while waiting, `null` otherwise, and `waitingUntil` the epoch ms the window closes while it is `"window"`, `null` otherwise), `"failed"`, `"newer"` (the page was deployed from a newer version than `runningVersion`, and is left alone), `"other-build"` (deployed from `runningVersion` by another build, and left alone) or `"no-bundle"` (this build carries no copy of the page, or its bundle failed: `noBundle` says why). `accountId` is the Cloudflare account ID and `token` is `"••••"` when an API token is stored for this page's address and `""` when none is, the token never being returned. `bundle` is `{build, version}` of the copy this build carries and `page` is `{build, version, at}` of what the page serves (`version` is `null` for a page deployed by hand, `at` the epoch ms it went live). `liveReasons` is what updating the page now would interrupt, as `GET /api/update/lock` names it (`["A PCO service is live", "SPL is recording"]`), read with this status, or `null` when no service is under way. `files` is `{uploaded, held}`: the files the last deploy uploaded (the number to upload while `state` is `"updating"`) and the files Cloudflare already held. `error` is `{message, code, status, step, at, refused, retryAt, unsure?}` for the last failure, with Cloudflare's own error code and words (`retryAt` is `null` once `refused`, a `401` or `403`, which is not tried again until the token changes; `unsure` is `true` when the deploy got no answer and what Cloudflare holds could not be read either, so the page may have taken it, and absent otherwise) |
 | POST | `/api/servicecue/publish` | `{enabled?, url?, token?}`; a field left out is left alone. `url` must be `https://` (`http://` for `localhost` and `127.0.0.1` only when the server runs with `STAGE_UTILITY_PUBLISH_ALLOW_LOCAL=1`), and is kept as its origin. The token is stored encrypted with that address, has to be 32 or more printable ASCII characters with no space, and is never read back for another address: a `url` that differs from the saved one, in a request with no `token`, clears it. A token with no address, a request that would leave publishing on without both, or a token or address the rules refuse is `400` naming the rule and changes nothing. Clearing the `url` switches publishing off. A `token` of `"••••"` means "leave it". Saves are applied one at a time. Switching off, or moving to another address, asks the old page to drop what it was sent, and the answer carries `dropped: {ok: true}` or `{ok: false, message}`. Moving to another address, or clearing it, also removes the Cloudflare account ID and API token saved for the old one, and the answer then carries `deployRemoved: true`. `503` with `{error}`, changing nothing, while a config restore is landing. Answers the same shape as `GET`. Saving another address also moves every published [stage plots](../features/stageplots.md#publishing) venue to it under a new link, and removes the old links from the old page with its token, in the background; what that could not do is `notice` on `GET /api/stageplots`. |
-| POST | `/api/servicecue/publish/test` | `{url?, token?}`. Asks the page for its status and answers `200` either way: `{ok: true, message}` naming how many documents and images it holds, or `{ok: false, kind, status?, message}` with the `kind`s of `lastError`. `config` is an address or token that was never sent. With neither field it tests the saved address with the saved token, which is only ever sent to the address it was saved with: testing another `url` needs a `token` in the request |
+| POST | `/api/servicecue/publish/test` | `{url?, token?}`. Asks the page for its status and answers `200` either way: `{ok: true, message}` naming how many documents and images it holds, or `{ok: false, kind, status?, message}` with the `kind`s of `lastError`. `config` is an address or token that was never sent, a saved token the publishing rules refuse included. With neither field it tests the saved address with the saved token, which is only ever sent to the address it was saved with: testing another `url` needs a `token` in the request |
 | POST | `/api/servicecue/publish/deploy-credentials` | `{accountId?, token?}`: the Cloudflare account ID (32 hex digits) and API token the server [keeps the page up to date](../ops/servicecue-on-the-web.md#keeping-it-up-to-date) with, saved encrypted for the page's address (`400` when none is set) and never returned. A field left out is left alone, a `token` of `"••••"` means "leave it", an `accountId` sent alone changes the account and keeps the token, a token with no account (or the reverse) is `400`. A `token` of `""`, or an `accountId` of `""`, clears both: updating the page from this server stops. Changing the page address with `POST /api/servicecue/publish` drops them. Answers the same shape as `GET /api/servicecue/publish` |
 | POST | `/api/servicecue/publish/deploy` | `{confirmDowngrade?, override?}`: "Update the page now". One deploy at a time: a request during one joins it. Answers the publish `GET` shape when the page was deployed (with `serviceState: "unknown"` added when it went ahead on this request with the live state unknown, as after a restart or with Planning Center unreachable; a service under way is gone ahead of only with `override`), with `already: "current"` added when it already was this build and nothing was uploaded; one request in a minute deploys, and another answers `429` with `code: "too-soon"` and a `Retry-After`. `400` `{error, code: "no-token"}` with no credentials; `409` with `code` `"no-bundle"` (this build has no copy of the page), `"service-live"` (a service is under way, as `GET /api/update/lock` reports it, with its `reasons`; `{"override": true}` deploys anyway, as `POST /api/update/apply` does, and is logged; the service window alone does not refuse), `"newer"` (the page was deployed from a newer version, with `pageVersion` and `runningVersion`) or `"other-build"` (the same version, another build, with `pageBuild` and `pageVersion`); a body of `{"confirmDowngrade": true}` replaces a page left alone; `502` with `code: "failed"` and Cloudflare's words, and an `error` that ends "It is unchanged.", or "Whether the page took it is not known." with `deploy.error.unsure: true` when the upload got no answer and what Cloudflare holds could not be read to tell. Every refusal carries `deploy`, the status above |
 
@@ -549,7 +566,11 @@ The import answers what it did and, separately, what it could not do:
 `rawFilesFailed` names archive members it could not write, and
 `itemTimeEditsDropped` names per service any item time corrections whose run
 lost the merge — the local run wins, so the correction describing the run that
-did not survive goes with it. Both are empty on a clean import.
+did not survive goes with it. Both are empty on a clean import. `gapsRepaired`
+names imported services whose records a boot-time close had left half-closed,
+repaired by the boot repair's rule (see
+[What gets recorded](../features/attendance-and-history.md#what-gets-recorded)),
+and `gapRepairFailed` is why it could not run or save, else `null`.
 
 **`/api/update/apply`, `/api/update/track` and `/api/update/restart` answer `409`** —
 `{error: "locked", locked: true, reasons}` — while a service is under way, as
@@ -581,7 +602,7 @@ the wrong shape is `400` with the reason unless noted.
 | `/api/ndi-enabled` | `{enabled: boolean}` |
 | `/api/kiosk-discovery` | `{enabled: boolean}` — whether the server answers devices looking for one |
 | `/api/server-id/new` | No body. Gives this server a new `serverId` and answers the state, logged on `[stage-controller]`. Only while another server answers discovery with this server's id (`serverIdentity.duplicates` in the state); otherwise `409` with `code: "no-duplicate-server"` and nothing changes ([Two servers with one id](../kiosk-devices.md#two-servers-with-one-id)) |
-| `/api/public-url` | `{url: string \| null}` — the address used for the connect QR and display links; blank or `null` clears it. Taken as `http://` when it names no scheme; anything that is then not an http or https address is refused |
+| `/api/public-url` | `{url: string \| null}` — the address used for the connect QR and display links; blank or `null` clears it. Taken as `http://` when it names no scheme; anything that is then not an http or https address, or that has an `@` in it (a user name or password), is refused |
 | `/api/timezone` | `{timezone: string \| null}` — an IANA zone, or `null` (blank) to follow the host clock; an unknown zone is `400` |
 | `/api/hour-cycle` | `{hourCycle: "12h" \| "24h"}` |
 | `/api/reconnect-schedule` | any of `{enabled, leadMin, tailMin, dormantMin}`, the numbers rounded and clamped (lead and tail 0–1440, dormant 1–1440 minutes) |
@@ -820,7 +841,8 @@ something to change:
 `wireless:channels` · `wireless:chargers` · `calendar:grid` · `displays:presence` · `video:state` ·
 `video:probe` · `messages:state` · `home:snoozes` · `trends:prefs` · `boards:changed` (the last
 write to the slot boards, `{epoch, seq, boards: [{id, meta, targets}]}`; see
-[Network traffic](../ops/network-traffic.md#slot-boards))
+[Network traffic](../ops/network-traffic.md#slot-boards)) · `servicecue:lists` (the last save of
+the ServiceCue layouts or roles, `{epoch, seq}`: a page reads both lists again on a frame)
 
 **Pushed only when something happens:**
 
@@ -830,7 +852,19 @@ write to the slot boards, `{epoch, seq, boards: [{id, meta, targets}]}`; see
 `rosstalk:simulated` · `automation:rules` · `cues` · `cues:all` ·
 `automation:settings` · `automation:log` · `patch:updated` · `stageplots:updated` (the whole stage plots document, as `GET /api/stageplots` answers) · `stageplots:drafts` (`{drafts: [{plotId, savedAt}]}`, which plots have a kept draft, never the items; the editor reads `GET /api/stageplots/drafts` on mount) · `kiosk:devices` (`{scanning, seen, health}`; the Screens page and the sidebar's count of screens not set up refetch `/api/devices` on each, and a steady output's health does not push one) ·
 `display:refresh` · `settings:allowedServiceTypeIds-changed` · `baptism:rebuilt` ·
+`attendance:removed` · `service-timeline:removed` ·
 `update:notice` · `propresenter:status:<id>` · `security:host-names`
+
+`attendance:removed` and `service-timeline:removed` are `{serviceKey}`: that
+service's attendance or timing record is gone from its store, so a list holding
+it drops the row. Sent by a History delete, by a History merge for the record
+it merged from, and, on `attendance:removed`, for an arrival-ramp record a
+service going back emptied and removed (see
+[Back-to-back services on one plan](../features/attendance-and-history.md#back-to-back-services-on-one-plan)).
+Not sent for SPL records, which no page keeps a live list of. A browser keeping
+the last `attendance:history` or `service-timeline:history` frame to hand a
+page that subscribes later asks for the matching removal channel, and drops
+that frame when a removal names its record.
 
 `security:host-names` is `{waiting, enforce}`, sent when a new name reaches the
 server or the list or the switch changes; the Host names card and the sidebar's

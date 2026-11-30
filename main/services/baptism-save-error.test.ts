@@ -130,7 +130,9 @@ describe("a session save that fails reaches the operator", () => {
       assert.equal(failed.phase, "idle", "and it is the finished session's push, the one on the operator's screen");
       assert.equal(errorEntry(timer.getState(), sessionId)?.reason, REASON);
       assert.equal(log.lines.length, 1, "the [baptism-timer] session save failed: line is still written");
-      assert.equal(log.lines[0]![1], FS_ERROR, "and the log line keeps the whole error, path and all");
+      const logged = String(log.lines[0]![1]);
+      assert.ok(logged.includes((FS_ERROR as Error).message), "and the log line keeps the whole error, path and all");
+      assert.doesNotMatch(logged, /\n/, "as one line: it is scrubbed, so a newline in the error cannot forge another");
 
       // The next press must not wipe a failure the operator may not have seen.
       const beforeUndo = pushes.length;

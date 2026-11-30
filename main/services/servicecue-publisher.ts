@@ -64,7 +64,8 @@ import {
 } from "./servicecue-publish-docs.js";
 import { createPushClient, FAILURE_LOG_MAX, failureForLog, mayHaveLanded, PUBLISH_REQUEST_TIMEOUT_MS, problemOf, type PageStatus, type PushClient, type PushFailure, type PushResult } from "./servicecue-publish-client.js";
 import type { DeployHook } from "./servicecue-deployer.js";
-import { checkPublishToken, parsePublishUrl, type PublishOrigin } from "./servicecue-publish-rules.js";
+import { resolvePublishTarget } from "./publish-target.js";
+import type { PublishOrigin } from "./servicecue-publish-rules.js";
 import type { ServiceCuePublishSettings } from "./servicecue-publish-store.js";
 import type {
   PcoLiveDTO,
@@ -78,6 +79,7 @@ import type {
 } from "../types/stage.js";
 import type { CategoryRole } from "../types/servicecue-roles.js";
 import type { PublishProblem, PublisherStatus, SourceProblem } from "../types/servicecue-publish-status.js";
+import { WriteQueue } from "./write-queue.js";
 import { backoffMs } from "./timers.js";
 import { FIXED_DOC_KEYS, FRAME_DOCS, PUBLISH_UPCOMING_DAYS, assetContentType, isFrameChannel, rundownKey, type FrameChannel, type PublicState } from "../types/servicecue-publish.js";
 
@@ -257,7 +259,7 @@ class Run {
   heldForPco = false;
 
   // Work in flight.
-  tail: Promise<unknown> = Promise.resolve();
+  readonly requests = new WriteQueue();
   trickling: Promise<void> | null = null;
   flushing: Promise<void> = Promise.resolve();
   readonly pending = new Set<FrameChannel>();
@@ -285,7 +287,7 @@ export class ServiceCuePublisher {
   private listening = false;
   /** Has this process ever had a request accepted by a page? If not, there is nothing out there for it to drop. */
   private everSent = false;
-  private applying: Promise<unknown> = Promise.resolve();
+  private readonly applying = new WriteQueue();
 
   /** When this server last deployed the page. */
   private deployedAt = 0;
@@ -339,9 +341,7 @@ export class ServiceCuePublisher {
    * it answered comes back so the card can say so if it could not.
    */
   apply(opts: { dropCopy?: boolean } = {}): Promise<{ dropped?: DropResult }> {
-    const run = this.applying.then(() => this.applyNow(opts));
-    this.applying = run.catch(() => undefined);
-    return run;
+    return this.applying.enqueue(() => this.applyNow(opts));
   }
 
   private async applyNow(opts: { dropCopy?: boolean }): Promise<{ dropped?: DropResult }> {
@@ -364,22 +364,19 @@ export class ServiceCuePublisher {
       return opts.dropCopy ? { dropped: await this.dropOldCopy(was) } : {};
     }
 
-    const parsed = parsePublishUrl(this.settings.url);
-    if (!parsed.ok) return this.holdForConfig(parsed.message);
-    let token: string;
-    try {
-      token = (await this.deps.loadToken(parsed.origin)).trim();
-    } catch (err) {
-      this.configProblem = { kind: "config", message: `The publishing token could not be read: ${errorMessage(err)}` };
-      console.error(`[publish] could not read the publishing token: ${scrub(errorMessage(err))}`);
+    // The settings were read above, so the address comes from them: an unreadable result here is the token.
+    const target = await resolvePublishTarget({ loadUrl: async () => this.settings.url, loadToken: (origin) => this.deps.loadToken(origin) });
+    if (!target.ok) {
+      if (target.reason !== "unreadable") return this.holdForConfig(target.message);
+      // Nothing to change, only to fix: said as an error, not as the "held" warning.
+      this.configProblem = { kind: "config", message: target.message };
+      console.error(`[publish] could not read the publishing token: ${scrub(target.cause)}`);
       return {};
     }
-    const why = token === "" ? "No publishing token is set." : checkPublishToken(token);
-    if (why !== null) return this.holdForConfig(why);
 
     // Moving to another page leaves the old one holding its last rundown, and only this process knows the token that can clear it.
-    const dropped = was && was.origin !== parsed.origin ? await this.dropOldCopy(was) : undefined;
-    this.begin({ origin: parsed.origin, token });
+    const dropped = was && was.origin !== target.origin ? await this.dropOldCopy(was) : undefined;
+    this.begin({ origin: target.origin, token: target.token });
     return dropped ? { dropped } : {};
   }
 
@@ -504,12 +501,7 @@ export class ServiceCuePublisher {
       if (this.run === run) this.after(run, item, result);
       return result;
     };
-    const next = run.tail.then(go, go);
-    run.tail = next.then(
-      () => undefined,
-      () => undefined,
-    );
-    return next;
+    return run.requests.enqueue(go);
   }
 
   private after(run: Run, item: string, r: PushResult): void {

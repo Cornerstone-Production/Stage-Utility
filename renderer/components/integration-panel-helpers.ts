@@ -1,6 +1,13 @@
 // Shared by the repeater panels an integration dialog can hold.
 
+import { useState } from "react";
+
+import { sameJson } from "@main/services/canonical-json";
+import { invoke } from "../lib/api";
+import { reportFailure } from "../lib/report-failure";
 import { uid } from "../lib/uid";
+import { toast } from "./ui";
+import { useReportUnsavedWork } from "./unsaved-work";
 
 /** A stable key for a newly added repeater row. Shared because the Ross TSL
  *  feeds panel and the ProPresenter instances panel both mint row ids; uid()
@@ -19,21 +26,7 @@ export function feedId(): string {
  *  to save. Shared because the Ross TSL feeds panel and the ProPresenter
  *  instances panel both answer this question. */
 export function sameRows(a: unknown, b: unknown): boolean {
-  return JSON.stringify(stable(a)) === JSON.stringify(stable(b));
-}
-
-/** Key-sorted, undefined-free copy of a JSON-shaped value. */
-function stable(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(stable);
-  if (value !== null && typeof value === "object") {
-    const src = value as Record<string, unknown>;
-    const out: Record<string, unknown> = {};
-    for (const key of Object.keys(src).sort()) {
-      if (src[key] !== undefined) out[key] = stable(src[key]);
-    }
-    return out;
-  }
-  return value;
+  return sameJson(a, b);
 }
 
 /** A saved repeater row in the shape its editor works in.
@@ -56,4 +49,63 @@ export function withDefaults<T extends object>(rows: readonly T[], defaults: Par
     }
     return out;
   });
+}
+
+/** What a buffered repeater panel is told about itself. */
+interface RepeaterRowsOptions<T extends object> {
+  /** The integration the rows belong to, and the config key they are stored under. */
+  integrationId: string;
+  configKey: string;
+  state: IntegrationState;
+  onStateChange: (next: IntegrationState) => void;
+  /** Optional fields the editor always shows; see withDefaults. */
+  defaults: Partial<T>;
+  /** The id the panel reports its unsaved buffer under. */
+  unsavedId: string;
+  /** The success toast ("TSL feeds saved."). */
+  savedToast: string;
+  /** The [tag] and wording of the failure: `could not ${failedWhat}`. */
+  logTag: string;
+  failedWhat: string;
+}
+
+/**
+ * The buffer, the row edits, the Save and the unsaved-work report of a repeater
+ * panel that holds its rows behind a Save button: the Ross TSL feeds and the extra
+ * ProPresenter instances. What differs between them is the row, its editor and its
+ * nouns, and those stay in the panels.
+ *
+ * `save` says whether it landed, because a false must not be followed by a close.
+ * The rows live here and not in the dialog's form, and the key is not in the
+ * descriptor's configSchema, so the dialog cannot see them: the panel reports the
+ * buffer upward through useReportUnsavedWork or Escape throws a half-built row away.
+ */
+export function useRepeaterRows<T extends { id: string }>(o: RepeaterRowsOptions<T>) {
+  const saved = o.state.config[o.configKey];
+  const initial = withDefaults(Array.isArray(saved) ? (saved as T[]) : [], o.defaults);
+  const [rows, setRows] = useState<T[]>(initial);
+  const [saving, setSaving] = useState(false);
+
+  const update = (idx: number, patch: Partial<T>) => setRows((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+  const remove = (idx: number) => setRows((prev) => prev.filter((_, i) => i !== idx));
+  /** `make` sees the rows so far, to number or name the new one. */
+  const add = (make: (prev: readonly T[]) => T) => setRows((prev) => [...prev, make(prev)]);
+
+  async function save(): Promise<boolean> {
+    setSaving(true);
+    try {
+      const next = await invoke<IntegrationState>("integrations:setConfig", { id: o.integrationId, config: { [o.configKey]: rows } });
+      o.onStateChange(next);
+      toast.success(o.savedToast);
+      return true;
+    } catch (err) {
+      reportFailure(o.logTag, o.failedWhat, err);
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  useReportUnsavedWork(o.unsavedId, !sameRows(rows, initial), save);
+  return { rows, update, remove, add, save, saving };
 }

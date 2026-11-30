@@ -39,6 +39,20 @@ between tabs.
 | **Cooldown** | seconds before this rule may fire again (default 30) |
 | **Once per service** | fire at most once per service occurrence |
 
+A service occurrence is the one History records: the Planning Center service time
+(two services on one plan are two occurrences), or the service's date when Planning
+Center names no service time. A service that runs past its planned end stays the
+same occurrence until History closes it, although Planning Center has already moved
+its current service time on to the next service, so a rule that fires in the
+overrun can still fire in the next service. One limit comes with that, shared
+with History: for ten minutes after a service ends, a plan item that goes live
+more than ten minutes before the next service's start reopens the service that
+ended, unless it is the item that service opened with, and a rule firing then
+counts against the service that ended. So does the item the service stopped on,
+coming back on the same airing. An item put live after those ten minutes is the
+next service's (see
+[Back-to-back services on one plan](features/attendance-and-history.md#back-to-back-services-on-one-plan)).
+
 ![The Automation page: Simulate and Disarm above the tabs, and the Commands tab listing each command with its badges, the screens it is used on and a Run button](images/automation-rules.png)
 
 A rule is made with **New command** (Commands tab) or **New rule** (Rules tab),
@@ -109,8 +123,8 @@ stage message's groups are required, so a blank one needs setup.
 
 | | Fires when |
 |---|---|
-| Service goes live | the plan moves from pre-service into the rundown |
-| Service ends | the plan finishes |
+| Service goes live | the plan moves from pre-service into the rundown. Not when Live steps back above the plan's **SERVICE END** header, and so not when it goes straight from one service parked past SERVICE END to the next service on the same plan either: stop Live, or let it fall back to the countdown, between the two |
+| Service ends | the plan reaches its **SERVICE END** header, or Live leaves the plan while the service runs. Leaving Live after SERVICE END does not fire it again, but stepping back above SERVICE END and past it again does: tick **Once per service** to fire it once |
 | Plan reaches an item | the live item's title starts matching your text |
 | Plan item is due | an item's scheduled moment passes — see [Firing an item on time](#firing-an-item-on-time) |
 | People count rises above | attendance or occupancy crosses a threshold upward |
@@ -221,8 +235,12 @@ Conditions cannot be negated — the list is a plain AND — which is why **a se
 is live** and **no service is live** are two separate entries rather than one with
 a switch. They are not opposites. **No service is live** fails closed: it holds only
 when Planning Center says nothing is on, so it refuses while a service is running or
-about to start (within the hour before it), and when Planning Center is configured
-and cannot be read at all. With no Planning Center configured there is nothing to
+about to start (within the hour before it, or up to half an hour past a start nobody
+has begun in Live), and when Planning Center is configured and cannot be read at all.
+A service is running while a plan item is live above the plan's **SERVICE END**
+header, the moment the recorders close on: Live parked on a trailing item past it is
+a service that has ended, so **a service is live** stops holding and **no service is
+live** lets teardown through. With no Planning Center configured there is nothing to
 check and it holds. It is what a command carries so it cannot be run during setup or
 mid-service.
 
@@ -236,7 +254,9 @@ condition holds rather than blocking, so a half-built rule does not silently nev
 fire — with one deliberate exception: a ProVideoPlayer layer condition with no
 layer named does **not** hold, because "some layer, I did not say which" would
 qualify a rule against a layer nobody chose. That question is **ProVideoPlayer has
-something on screen**, which exists separately. None of them hold while PVP has
+something on screen**, which exists separately. For the same reason a layer name
+two PVP layers share does not hold either (see
+[ProVideoPlayer](integrations/provideoplayer.md#rules)). None of them hold while PVP has
 never connected, either: unreachable is unknown, not empty. "Baptism phase is" does not hold at all until the timer has run — including
 for "idle", because before it runs we do not know that it is idle.
 
@@ -723,7 +743,8 @@ the second colon, so a layer called `Lower Thirds: Speaker` is written
 the reading, exactly as it stops the action: the state then reads unknown with
 `No PVP layer called "<name>"` rather than reporting the layer as shown. Two
 layers of one name read unknown too — PVP allows the duplicate, and a switch
-that silently picked one of them would report a layer nobody chose.
+that silently picked one of them would report a layer nobody chose. The action
+refuses the same name, so the switch and the command fail together.
 
 `app:youtube.live` and `app:resi.live` are read-only: there is no action here that
 starts or stops a broadcast on either platform. Bind a pair to one when the command

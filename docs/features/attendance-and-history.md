@@ -15,6 +15,23 @@ last in-service attendance sample when one came after the last item change;
 otherwise the item that was on air keeps no length, since nothing measured it.
 If the service is still live, the next tick reopens the record and that item.
 
+Versions before 1.29.0 closed those records differently: an SPL record's item on
+air was left running and the rundown's had no length, so the Actual total left it
+out. The first start of a version with the repair puts such records right once, by
+the same rule, on the one item that was on air when the record was closed (after a
+step back, an earlier one): an open item gets the end above, a rundown item gets
+its length when attendance counted people past its start, and the record's end
+moves to match (never earlier, so an end set in Edit times stays). A rundown
+nothing measured is left as it is, and so is a record holding more than one such
+item, or an item with no length that was not on air at the end. While an
+attendance record cannot be read, nothing is repaired and it waits for the next
+start. Records that arrive later get the same repair: an archive import repairs
+the services it brings in, and Rebuild from raw keeps an unknown length unknown
+and then repairs it. Each record it changes is copied first, as it was, to a
+`.before-repair` file beside it in `spl-history/` or `service-timeline/`, and each
+record with the gap it changes or leaves is named on a `[reconcile]` line. Open
+records are not touched.
+
 While Planning Center reports a service live, **nothing time-based can stop it
 being recorded** — no clock, calendar or time zone. A recording ends only when the
 plan leaves item mode or reaches its service-end marker. Wall-clock checks apply
@@ -45,13 +62,32 @@ held only while that occurrence is still more than ten minutes away, and closed 
 replaced once it has started or is about to. Where no start time is available the
 decision falls back to the gap since the last live item of the running service,
 the same for all three recorders: under ten minutes holds, longer splits. Time
-parked on an item past SERVICE END does not count as the service running. Once a
-record has covered a service, it is held only while a plan item is live: when the
-service ends, by its end header or by the live mode dropping straight into the next
-service's arrival ramp, the ramp opens that service's own record and the finished
-one closes when the service ended. An item that comes back while the next service
-is still more than ten minutes off is the same service resuming, and all three
-recorders return to its record.
+parked on an item past SERVICE END does not count as the service running. A
+record that has already closed is held only for a plan item coming back; the
+next service's arrival ramp opens that service's own record.
+
+Once Planning Center has left a service and nothing has run for ten minutes, a
+plan item put live after that (a walk-in loop or a slide check half an hour
+before the next service) belongs to the next service and opens its record, even
+though that service is still more than ten minutes away. The finished service is
+reopened only within those ten minutes, or by the item it stopped on coming back
+on the same airing. Ticks that stop altogether, as in a Planning Center outage,
+are not taken for the service ending. Attendance follows the same rule with no
+item at all: after Planning Center leaves a service inside the next one's arrival
+window, the finished record is held for ten minutes in case the service comes
+back, then closed at the moment Planning Center left it, and the arrivals go to
+the next service's record, including those counted while it was held. If Planning Center then comes back on the item it
+stopped on while the next service is still more than ten minutes away,
+attendance goes back to the finished service's record, with the counts taken
+meanwhile, as the other two do. Counts are never moved out of a record joined
+without aligning, by an archive import or a History **Merge** (see
+[Export and import](../data-archive.md#export-and-import)): it can hold another
+machine's counts too, which its start count does not describe, so they stay in
+it, and an `[attendance-recorder]` line names both records. The next service,
+if it resumes that record, counts from its start count, so it includes the
+arrivals taken while the stopped service ran again. Counts moved into such a
+record are counted from its start count, like the readings recorded into it
+afterwards.
 
 Each decision is logged once, whichever way it goes, and a hold that later
 ends in a split logs the split too:
@@ -60,6 +96,17 @@ ends in a split logs the split too:
 [service-recorder] service-timeline-recorder: service time 1001 → 1002, holding the open record (next occurrence starts in 25 min)
 [service-recorder] service-timeline-recorder: service time 1001 → 1002 starts in 10 min, closing 100:200:1001 and opening a new record
 [service-recorder] attendance-recorder: service time 1001 → 1002 began at 11:00:00, closing 100:200:1001 and opening a new record
+[service-recorder] spl-recorder: "Walk-in loop" went live after the service in 100:200:1001 stopped, 40 min before service time 1002 — the next service's, closing 100:200:1001 and opening a new record
+[service-recorder] attendance-recorder: the service in 100:200:1001 stopped 10 min ago, and service time 1002 starts in 40 min — its arrivals are the next service's, closing 100:200:1001 and opening a new record
+```
+
+Going back takes only the counts from the moment Planning Center left the
+service (or, when no tick saw it leave, from the split). A next-service record
+that already held arrival counts of its own before the split keeps them, and
+says so:
+
+```
+[attendance-recorder] 2 arrival count(s) 100:200:1002 held from before 100:200:1001 was stopped stay there: they are its own
 ```
 
 The clock is not the only thing that can end a hold. While held, the item the
@@ -306,7 +353,8 @@ one nothing was recorded on. Moving off puts the sentence back. It replaces a
 line that is already there rather than being drawn over the plot, so nothing
 covers the lines and the card does not change height.
 
-**Right-click** a tile, a legend entry or the plot for a menu: *Hide <type>*, a
+**Right-click** a tile, a legend entry or the plot (or tap and hold it on a touch
+screen) for a menu: *Hide <type>*, a
 tick per service type, and *Show all*. A hidden type leaves the tiles, the chart
 and the readout together; its legend entry stays, dimmed, and clicking it brings
 the type back. The choice is remembered per browser.
@@ -451,6 +499,12 @@ header row, not blended across a service type.
 
 A row is a summary that opens the service page; Delete lives on that page's
 header, not on the row. The shared `/history` link shows the same figures.
+
+A record removed anywhere leaves every open History page and Home card at
+once, without a reload: a Delete or a **Merge** on another screen, or a
+next-service arrival record emptied when a service went back (see
+[Back-to-back services on one plan](#back-to-back-services-on-one-plan)). A
+service open on that record goes back to the list.
 
 A service opens the moment its row is clicked. The header, the rundown and, for
 the visible month, the sound come from the records the list already read, and
@@ -721,12 +775,14 @@ its end on the next day.
 
 Moving the window trims what falls outside it: timeline and SPL items that
 start after the new end, and attendance samples beyond the ramp and taper
-either side. Rebuild from raw can bring the items back from the raw rows, but
-not the samples: it re-derives attendance from these same stored samples, so a
-dropped sample is gone for good. So a window that would delete anything is not
-applied straight away: History names what would go and asks, and only **Trim**
-applies it. The server log carries a `[history]` line for
-each trim, with what it dropped, and for each edit refused.
+either side. A timeline or SPL item still running at the new end is cut off
+there; its recorded sound levels are kept as they were. Rebuild from raw can
+bring the items back from the raw rows, but not the samples: it re-derives
+attendance from these same stored samples, so a dropped sample is gone for
+good. So a window that would delete anything is not applied straight away:
+History names what would go and asks, and only **Trim** applies it. The server
+log carries a `[history]` line for each trim, with what it dropped, and for
+each edit refused.
 
 The rundown itself is a table of every item as it ran: number, title, planned
 length, actual, the difference, and the times it started and ended. A table too
@@ -795,7 +851,8 @@ Two recordings of the same service — a run that overran its planned end and
 rolled its tail into the next occurrence — can be merged back together, in either
 direction. Attendance is stored per-service, so the two curves are re-expressed
 against a common start before they are joined; the merged trend reads as one
-continuous service rather than restarting at the seam.
+continuous service rather than restarting at the seam. Each merged record ends
+at the later of the two recordings' ends.
 
 ## Attendance metrics
 

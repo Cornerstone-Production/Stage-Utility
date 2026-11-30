@@ -59,7 +59,7 @@ function fetchAdvances(): void {
   let n = 0;
   (stageController as unknown as Controller).fetchLive = () => {
     fetchCalls++;
-    return Promise.resolve({ ...LAST_LIVE, mode: "item", label: `item ${n++}` });
+    return Promise.resolve({ ...LAST_LIVE, mode: "item", currentItemId: "item-1", label: `item ${n++}` }); // item mode always carries its id
   };
 }
 
@@ -164,6 +164,24 @@ describe("live-poller clock keepalive", () => {
       16,
       "one frame per tick and nothing else; a 17th is the keepalive duplicating a push one second old",
     );
+  });
+
+  it("pushes a change to serviceEnded alone: passing SERVICE END is news to every reader", async (t) => {
+    // The bar, Home, ServiceCue (public page too) and automation all end the
+    // service on it. Moving the SERVICE END header under a parked Live changes
+    // nothing else in the reading, and was held back until the next keepalive.
+    let n = 0;
+    (stageController as unknown as Controller).fetchLive = () => {
+      fetchCalls++;
+      return Promise.resolve({ ...LAST_LIVE, mode: "item", currentItemId: "buffer", label: "Stream Buffer", serviceEnded: n++ > 0 });
+    };
+    fakeClock(t);
+    livePoller.start();
+    await settle();
+    t.mock.timers.tick(1_000);
+    await settle();
+    assert.equal(frames.length, 2, "the flip to serviceEnded was not pushed");
+    assert.equal((frames[1]?.payload as { serviceEnded?: boolean }).serviceEnded, true);
   });
 
   it("stops with the poller, leaving no interval behind", async (t) => {

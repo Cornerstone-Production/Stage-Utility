@@ -3,17 +3,15 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
 
 import sharp from "sharp";
 
 import { serveOnSocket, type SocketServer } from "../fixtures/socket-server.js";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stageplots-routes-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stageplots-routes-", { home: true });
 
 const { callRoute } = await import("./route-harness.js");
 const { stageplotsRoutes } = await import("./stageplots-routes.js");
@@ -36,7 +34,6 @@ before(async () => {
 });
 after(async () => {
   await server.close();
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 beforeEach(async () => {
@@ -418,10 +415,12 @@ describe("stage plot routes", () => {
     assert.deepEqual(saidName, ['[stageplots] upload refused: "(no name)" the background needs a name']);
     const saidPage = await warnings(() => upload("/api/stageplots/backgrounds?name=p.png&original=0000000000000000&page=x&pages=2", jpg));
     assert.deepEqual(saidPage, ['[stageplots] upload refused: "p.png" ?page= must be a page number']);
+    const saidEmptyPage = await warnings(() => upload("/api/stageplots/backgrounds?name=p.png&original=0000000000000000&page=&pages=2", jpg));
+    assert.deepEqual(saidEmptyPage, ['[stageplots] upload refused: "p.png" ?page= must be a page number']);
     const saidCap = await warnings(() =>
       callRoute(stageplotsRoutes, "/api/stageplots/backgrounds?name=big.jpg", { method: "POST", raw: new Uint8Array(13 * 1024 * 1024) }).catch(() => null),
     );
-    assert.deepEqual(saidCap, ['[stageplots] upload refused: "big.jpg" is over the 12288 KB cap']);
+    assert.deepEqual(saidCap, ['[stageplots] upload refused: "big.jpg" is over the 12.0 MB cap']);
   });
 
   test("after a damaged stageplots.json, old originals do not block a new PDF", async () => {

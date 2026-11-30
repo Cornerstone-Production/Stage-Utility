@@ -524,7 +524,7 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
         this.eventsError = eventsError;
         if (eventsError) {
           console.warn(
-            `[resi] broadcast list unavailable (${eventsError}) — encoder names fall back to ids and the elapsed clock to what we observed`,
+            `[resi] broadcast list unavailable (${scrub(eventsError)}) — encoder names fall back to ids and the elapsed clock to what we observed`,
           );
         } else {
           console.log("[resi] broadcast list readable again — encoder names and reported start times are back");

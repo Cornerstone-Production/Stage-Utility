@@ -5,13 +5,10 @@
 // it, wrote "nothing owed" over the failure, and the removed device's name was never stamped.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 import { after, test } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "patch-overlap-"));
-process.env.STAGE_UTILITY_DATA = TMP;
+tempDataDir("patch-overlap-");
 
 const { patchStore, PatchLinksNotUpdated } = await import("./patch-store.js");
 type PatchFile = import("../types/patch.js").PatchFile;
@@ -20,7 +17,6 @@ const quiet = console.error;
 console.error = () => undefined;
 after(async () => {
   console.error = quiet;
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 const file = (name: string): PatchFile => ({

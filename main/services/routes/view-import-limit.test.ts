@@ -5,22 +5,15 @@
 // before any byte is read, so nothing else needs setting up.
 
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
-import * as fsp from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { test } from "node:test";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-const TMP = await fsp.mkdtemp(path.join(os.tmpdir(), "view-import-limit-"));
-process.env.STAGE_UTILITY_DATA = TMP;
+tempDataDir("view-import-limit-");
 
 const { viewRoutes } = await import("./view-routes.js");
 const { callRoute } = await import("./route-harness.js");
 const { BodyTooLargeError, MAX_CONFIG_BODY_BYTES } = await import("./context.js");
 const { handlerErrorStatus } = await import("../remote-server.js");
-
-after(async () => {
-  await fsp.rm(TMP, { recursive: true, force: true });
-});
 
 test("a view import over the config cap is a 413", async () => {
   await assert.rejects(

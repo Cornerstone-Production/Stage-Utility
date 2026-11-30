@@ -104,6 +104,14 @@ shut once one is; a notice when some category is in no role (see
 link to where it is set up. `/servicecue/presets#landing` opens the Landing page row,
 and keeps opening it on reload.
 
+A saved layout or role reaches every open ServiceCue screen and rundown page at once,
+without a reload: the server announces the save on the shared event stream
+(`servicecue:lists`, no contents on it) and each page reads both lists again. A read that
+failed is retried every minute until it succeeds (in the building; the public page reads when
+the Worker says a document changed), and a failure is a line on
+[the log](../ops/updates-and-logs.md) tagged `[servicecue]`; the screen says so on itself
+while it has no list to fall back on. The rundown itself is read every minute.
+
 **Landing page** opens to a tick box per service type (without Planning Center it says only
 to connect it, with a link to Integrations). Only the ticked types appear on
 the landing page, each with the layouts in the page's order, then All columns; the first
@@ -131,8 +139,10 @@ column there, and a line under the preview says which.
 The card ends in its **Address**, `/servicecue/<service type>/<layout>`, with a **Copy**
 button, and **Used by:** the ServiceCue views set to it, in the order Screens lists them
 (the Delete confirm names the same ones), or "no views yet". The address uses the
-service type in **Preview with**, and **Copy** puts this app's full address on the
-clipboard, falling back to a hidden text field on plain HTTP. Without Planning Center
+service type in **Preview with**, and **Copy** puts the full address on the clipboard,
+falling back to a hidden text field on plain HTTP. Like every screen link, it starts
+with the Public address when one is set, and otherwise with the address this browser
+is using. Without Planning Center
 the address shows `<service type>` and **Copy** is off.
 
 Clock, Time, Max SPL and Item keep their places; only roles move. Role columns move by
@@ -338,6 +348,10 @@ you are browsing or the next plan of a service type the app is not on, shows its
 own **Starts in** countdown instead, and none once it has started. Planning
 Center's live position never moves a page that is browsing.
 
+Live parked on an item past the plan's **SERVICE END** header is a service that
+has ended, as it is to the recorders: the Live badge and the Remaining and Over
+timer go, and the live highlight stays on the item Live sits on.
+
 The top of the menu takes a pasted Planning Center plan link
 (`…/plans/<id>`, with or without a trailing `/live` or `/edit`): Enter opens that
 plan. A link to a plan of another service type opens that type's page on it.
@@ -441,7 +455,8 @@ What the public sees is what ServiceCue shows here:
   public for up to 7 days
 - the live position and the SPL peaks, for the plan the page offers and only that one.
   Of the live position that is the current item's id, label and length, the countdown
-  target, the mode and the clock; of the SPL recording, each item's id and peak. While
+  target, the mode, whether Live has passed the plan's **SERVICE END** header, and the
+  clock; of the SPL recording, each item's id and peak. While
   nothing on the landing page is live or recording they are `null`
 - the brand logo and accent color, the hour cycle and the time zone the app's clocks
   run in (the configured zone, or the server's own while none is set, so the page's

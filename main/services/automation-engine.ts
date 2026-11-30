@@ -11,8 +11,10 @@
 import { errorMessage } from "./errors.js";
 import { randomUUID } from "node:crypto";
 import { scrub } from "./scrub.js";
+import { secretsMatch } from "./secret-compare.js";
 
 import type { AutomationSettings, ConditionCtx, OwnedBy, Rule } from "../types/automation.js";
+import type { PcoLiveDTO } from "../types/stage.js";
 import { addBroadcastListener, addChannelDemandSource, broadcast } from "./broadcaster.js";
 import { AUTOMATION_ACTIONS } from "./automation-actions.js";
 import { missingSentence, readFingerprint } from "./companion-fingerprint.js";
@@ -49,6 +51,8 @@ import { cueStates, type CueCommand, type CueStateName } from "./cue-states.js";
 import { notePressForLearning } from "./companion-state-probe.js";
 import { cueLive } from "./cue-live.js";
 import { calledCueName, cueKey, parseAliases } from "./cue-aliases.js";
+import { serviceOccurrence } from "./service-key.js";
+import { countdownStartMs, serviceRunning } from "./live-service-gate.js";
 import { splRecorder } from "./spl-recorder.js";
 import { stageController } from "./stage-controller.js";
 import { plural } from "./plural.js";
@@ -127,13 +131,6 @@ export type RunNowResult =
   | { status: 200; body: { outcome: RunOutcome; detail: string } }
   | { status: 404 | 409 | 428; body: { error: string } };
 
-/** ISO timestamp -> epoch ms, or null when absent or unparseable. */
-function parseMs(iso: string | null | undefined): number | null {
-  if (!iso) return null;
-  const t = Date.parse(iso);
-  return Number.isFinite(t) ? t : null;
-}
-
 /** How long a handed-out confirmation stays good. Long enough to say "yes",
  *  short enough that walking away cancels it. */
 const CONFIRM_WINDOW_MS = 30_000;
@@ -147,10 +144,12 @@ class AutomationEngine {
   private prev = new Map<string, unknown>();
   private lastFiredAt = new Map<string, number>();
   private firedForService = new Map<string, string>();
-  /** Latest service occurrence id, taken from the pco:live payload when one flows.
+  /** The last pco:live snapshot off the bus, for oncePerService's occurrence.
    *  Preferred over stageController so the engine stays drivable by a broadcast
-   *  alone — which is what makes oncePerService testable without the controller. */
-  private serviceKeyFromBus: string | null = null;
+   *  alone — which is what makes oncePerService testable without the controller.
+   *  The whole snapshot, not only a non-empty service-time id: keeping the last
+   *  non-empty id let a plan with no service time inherit the previous one's. */
+  private liveFromBus: PcoLiveDTO | null = null;
   /** ruleId -> the confirmation handed out and when it lapses. In memory only:
    *  a confirmation must not survive a restart, which is thirty seconds of
    *  nobody watching turning into a cue that fires on a call made yesterday. */
@@ -201,7 +200,7 @@ class AutomationEngine {
     this.lastFiredAt.clear();
     this.firedForService.clear();
     this.pendingConfirm.clear();
-    this.serviceKeyFromBus = null;
+    this.liveFromBus = null;
 
     // Said once per process however many times init runs: a Button that owned a
     // rule went with a views save, and the rule was kept.
@@ -789,7 +788,7 @@ class AutomationEngine {
     if (rule.confirmRequired) {
       const pending = this.pendingConfirm.get(rule.id);
       const presented = String(opts.confirm ?? "").trim();
-      const valid = !!pending && pending.expiresAt > now && presented !== "" && presented === pending.token;
+      const valid = !!pending && pending.expiresAt > now && presented !== "" && secretsMatch(presented, pending.token);
       if (!valid) {
         const token = randomUUID();
         this.pendingConfirm.set(rule.id, { token, expiresAt: now + CONFIRM_WINDOW_MS });
@@ -940,11 +939,10 @@ class AutomationEngine {
   }
 
   private async handleBroadcast(channel: string, payload: unknown, now: number): Promise<void> {
-    // Track the live service occurrence straight off the bus, before any early
-    // return — oncePerService keys on it and must not depend on evaluation order.
+    // Track the live snapshot straight off the bus, before any early return —
+    // oncePerService keys on it and must not depend on evaluation order.
     if (channel === "pco:live" && payload && typeof payload === "object") {
-      const id = (payload as { serviceTimeId?: unknown }).serviceTimeId;
-      if (typeof id === "string" && id) this.serviceKeyFromBus = id;
+      this.liveFromBus = payload as PcoLiveDTO;
     }
 
     const triggers = triggersForChannel(channel);
@@ -1099,11 +1097,15 @@ class AutomationEngine {
       pcoLive: live
         ? {
             mode: live.mode,
+            // Not marked stale: a reading kept through failed Planning Center
+            // reads still counts, so "no service is live" stays closed through
+            // an outage that starts mid-service rather than letting teardown in.
+            running: serviceRunning(live),
             serviceTimeId: live.serviceTimeId ?? null,
-            // The countdown target first: in "preservice" it is when things
-            // actually begin, which is earlier than the service time by the
-            // length of the pre-roll items above the SERVICE START header.
-            startsAtMs: parseMs(live.targetAt ?? live.serviceTimeStartsAt),
+            // The countdown's start (live-service-gate.ts countdownStartMs): the
+            // target first, which pre-roll items above the SERVICE START header
+            // put before the service time. Only a countdown has one.
+            startsAtMs: countdownStartMs(live),
           }
         : null,
       pcoConfigured,
@@ -1122,10 +1124,11 @@ class AutomationEngine {
     };
   }
 
-  /** Identifies one service occurrence, for oncePerService. Prefers what the bus
-   *  just carried; falls back to the controller when no pco:live has flowed yet. */
+  /** The service occurrence oncePerService counts by (see serviceOccurrence).
+   *  Prefers what the bus just carried; falls back to the controller when no
+   *  pco:live has flowed yet. */
   private serviceKey(): string | null {
-    return this.serviceKeyFromBus ?? stageController.getLastLive()?.serviceTimeId ?? null;
+    return serviceOccurrence(this.liveFromBus ?? stageController.getLastLive());
   }
 
   /**

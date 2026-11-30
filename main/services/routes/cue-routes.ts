@@ -36,7 +36,7 @@
 // Every route must finish responding before it returns (see RouteCtx).
 
 import { type RouteCtx, error, json, readBodyOrEmpty, readJsonObject } from "./context.js";
-import { errorMessage } from "../errors.js";
+import { replyMessage } from "../reply-error.js";
 import { scrub } from "../scrub.js";
 import { automationEngine } from "../automation-engine.js";
 import { companionApi } from "../companion-api.js";
@@ -55,6 +55,7 @@ import { runCompanionReconcile } from "../companion-reconcile.js";
 import { bearerOf, cueTokens, isSameOriginBrowser, refusalReason } from "../cue-tokens.js";
 import { CALL_TRIGGER_ID } from "../automation-triggers.js";
 import { homeAssistantYaml } from "../home-assistant-yaml.js";
+import { originFromHost } from "../http-origin.js";
 import { attachmentDisposition } from "../export-filename.js";
 import { cueStates, cueStatesBody } from "../cue-states.js";
 import { cueManifest } from "../cue-manifest.js";
@@ -103,13 +104,25 @@ async function requireCaller(
 }
 
 
+/** Where the YAML points when neither the LAN address nor the Host header gives one. */
+const FALLBACK_BASE_URL = "http://localhost:8788";
+
 /** Where Home Assistant should send its calls. A LAN IP, never a name. */
 function baseUrlFor(c: RouteCtx): string {
   const lan = stageController.getState().lanUrl;
   if (lan) return lan;
   // Falls back to whatever the caller reached us on, which at worst is the same
-  // address they already typed.
-  return `http://${c.req.headers.host ?? "localhost:8788"}`;
+  // address they already typed. The header is the client's, so it is held to
+  // the same rule as the installer stamp and the History export.
+  const host = c.req.headers.host;
+  const origin = originFromHost(host, false);
+  if (origin) return origin;
+  if (host) {
+    // Not the header itself: it is what was just refused. The address is
+    // written out rather than interpolated, so the line holds no value at all.
+    console.warn("[cues] the Home Assistant YAML was asked for with a Host header that is not a host name; its addresses use http://localhost:8788");
+  }
+  return FALLBACK_BASE_URL;
 }
 
 export async function cueRoutes(c: RouteCtx): Promise<void> {
@@ -135,7 +148,7 @@ export async function cueRoutes(c: RouteCtx): Promise<void> {
       // The secret is in this response and nowhere else, ever again.
       json(res, { token: minted.token, secret: minted.secret }, 201);
     } catch (err) {
-      error(res, errorMessage(err), 400);
+      error(res, replyMessage(err), 400);
     }
     return;
   }
@@ -657,7 +670,7 @@ async function addPairRules(
       await automationEngine.addRule(rule);
       out.created.push(name);
     } catch (err) {
-      out.skipped.push({ name, why: errorMessage(err) });
+      out.skipped.push({ name, why: replyMessage(err) });
     }
   }
 }
@@ -771,7 +784,7 @@ async function importButtons(raw: unknown[]): Promise<ImportResult> {
       await automationEngine.addRule(rule);
       created.push(slug);
     } catch (err) {
-      skipped.push({ name: slug, why: errorMessage(err) });
+      skipped.push({ name: slug, why: replyMessage(err) });
     }
   }
 

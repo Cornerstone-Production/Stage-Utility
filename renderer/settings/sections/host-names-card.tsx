@@ -34,6 +34,8 @@ import {
 } from "../../components/ui";
 import { useHostNames, useHostNamesChange } from "../../app/host-names-query";
 import { settingText, type AdvancedSettingId } from "./advanced-settings";
+import { logFailure } from "../../lib/report-failure";
+import { formatDateTime } from "../../lib/clock-format";
 
 const SOURCE_LABEL: Record<AcceptedSource | HostNamesView["automatic"][number]["source"], string> = {
   machine: "This machine",
@@ -71,11 +73,6 @@ function SourceTag({ source }: { source: keyof typeof SOURCE_LABEL }) {
   );
 }
 
-function when(iso: string): string {
-  const t = Date.parse(iso);
-  return Number.isFinite(t) ? new Date(t).toLocaleString() : "";
-}
-
 /**
  * `title` replaces the card's heading (the Search tab names the tab it came from),
  * and `show` narrows the card to the rows a search matched; both default to the
@@ -104,6 +101,7 @@ export function HostNamesCard({
       return true;
     } catch (err) {
       toast.error(errorMessage(err));
+      logFailure("host-names", "change a host-name setting", err);
       return false;
     } finally {
       setBusy(false);
@@ -209,7 +207,7 @@ export function HostNamesCard({
                   <span className="min-w-0 flex-1">
                     <span className="block truncate font-mono text-caption1 text-fg">{s.name}</span>
                     <span className="block text-caption2 text-fg-subtle">
-                      {plural(s.count, "request")} · last {when(s.lastSeen)} from {s.lastFrom} · {s.client}
+                      {plural(s.count, "request")} · last {formatDateTime(s.lastSeen)} from {s.lastFrom} · {s.client}
                     </span>
                   </span>
                   <Button variant="accent" size="small" disabled={busy} onClick={() => void send({ accept: s.name })}>
@@ -320,7 +318,7 @@ export function HostNamesCard({
                 <span className="min-w-0 flex-1">
                   <span className="block truncate font-mono text-caption1 text-fg">{s.name}</span>
                   <span className="block text-caption2 text-fg-subtle">
-                    First seen {when(s.firstSeen)} · last seen {when(s.lastSeen)} · {plural(s.count, "request")}
+                    First seen {formatDateTime(s.firstSeen)} · last seen {formatDateTime(s.lastSeen)} · {plural(s.count, "request")}
                   </span>
                 </span>
                 <Checkbox
