@@ -107,6 +107,7 @@ settings. A field that is there and not valid is refused with a `400` naming it.
 | `accentColor` | the Branding accent, which tints the rundown's detail line and badges | `#rrggbb`, or `null` |
 | `appLogo` | the header's logo, and the tab icon | `/branding-images/<an asset name>`, or `null` |
 | `appLogoMonochrome` | whether that logo is recolored to the theme | `true` or `false` |
+| `emptySlotLogo` | the image the landing page draws above its list, ahead of the logo | `/branding-images/<an asset name>`, or `null` |
 | `hourCycle` | 12 or 24 hour, for every clock on the page | `"12h"` or `"24h"` |
 | `pcoConfigured` | whether Planning Center is connected; the page asks for nothing until it says so | `true` or `false` |
 | `timezone` | the zone the header clock reads in | a time zone the runtime's `Intl` knows, or `null` |
@@ -136,7 +137,7 @@ frames.
 ### Assets
 
 An image is stored by name and served at `/branding-images/<name>`, the path the app
-serves its own branding images at, so a state whose `appLogo` is
+serves its own branding images at, so a state whose `appLogo` or `emptySlotLogo` is
 `/branding-images/<name>` resolves on the public host unchanged. A name is 1 to 100 of
 letters, digits, `.`, `_` and `-`, and not only dots. The type is one of `image/png`,
 `image/jpeg`, `image/webp`, `image/gif` and `image/svg+xml`.
