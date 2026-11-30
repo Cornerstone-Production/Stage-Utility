@@ -85,8 +85,14 @@ export function readPresentedCertificate(host: string, port: number, timeoutMs: 
         // unsent, and a device then logs a failed handshake on every read. A
         // peer that never closes its side is ended by the timeout below.
         socket.end();
-        if (cert) resolve(describe(cert));
-        else reject(new Error("the server presented no certificate"));
+        if (!cert) return reject(new Error("the server presented no certificate"));
+        // In a socket callback, so a certificate this cannot describe (a key
+        // type it cannot export) is the read's failure, not an uncaught one.
+        try {
+          resolve(describe(cert));
+        } catch (err) {
+          reject(err instanceof Error ? err : new Error(String(err)));
+        }
       },
     );
     socket.once("timeout", () => socket.destroy(new Error(`no answer within ${timeoutMs / 1000}s`)));

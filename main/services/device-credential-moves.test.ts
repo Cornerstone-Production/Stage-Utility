@@ -11,15 +11,15 @@
 // Driven through wirelessManager.updateConnection and videoService.updateFeed
 // and importFeeds, the bodies of their routes. Connections stay disabled and no
 // relay is attached, so nothing is dialled, apart from the enabled Spectera
-// cases, which dial loopback HTTPS servers on certificates made for the run. The
-// import's ordinary cases are driven through its route in
-// video-transfer-routes.test.ts.
+// cases, which dial loopback HTTPS servers on certificates made for the run, and
+// the provider switch, which runs fake drivers. The import's ordinary cases are
+// driven through its route in video-transfer-routes.test.ts.
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { beforeEach, describe, test } from "node:test";
+import { beforeEach, describe, mock, test } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
 import { makeCertificate, startSelfSignedServer } from "./fixtures/self-signed-page.js";
 import { until } from "./fixtures/within.js";
@@ -356,8 +356,9 @@ describe("a Spectera connection's remembered certificate", () => {
     const id = list[list.length - 1]!.id;
     await wirelessManager.updateConnection({ id, patch: { config: { host: "spectera-a.example", password: "entered-for-a" } } });
     const c = certificateFromPem(pem);
-    const report = wirelessManager as unknown as { onCertificate(id: string, e: unknown): Promise<void> };
-    await report.onCertificate(id, { pin: { certPem: c.pem, certSha256: c.certSha256, spkiSha256: c.spkiSha256, trustedAt: TRUSTED_AT } });
+    const report = wirelessManager as unknown as { onCertificate(id: string, e: unknown, from: unknown): Promise<void> };
+    const from = { providerId: "sennheiser-spectera", config: { host: "spectera-a.example", password: "entered-for-a" } };
+    await report.onCertificate(id, { pin: { certPem: c.pem, certSha256: c.certSha256, spkiSha256: c.spkiSha256, trustedAt: TRUSTED_AT } }, from);
     assert.equal(listed(id)?.certificate?.sha256, c.certSha256, "precondition: the certificate was remembered");
     return id;
   }
@@ -457,6 +458,54 @@ describe("a Spectera connection's remembered certificate", () => {
         await stop();
       }
     });
+  });
+
+  /** A base station that streams: a session, then nothing, held open. */
+  const streaming = (pair = makeCertificate()) =>
+    startSelfSignedServer((req, res) => {
+      if (req.method === "GET" && req.url === "/api/ssc/state/subscriptions") {
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.write(`data: ${JSON.stringify({ sessionUUID: "s" })}\n\n`);
+        return;
+      }
+      res.writeHead(200).end("{}");
+    }, pair);
+
+  test("a slow save of the certificate does not put back the state the connection had when it began", async () => {
+    // The pin's save replaced the row with a copy made before it, so a state
+    // reported while the save was out (connected, on a slow SD card) was lost
+    // and the panel read "connecting" for ever.
+    const station = await streaming();
+    const id = (await wirelessManager.addConnection({ name: `Slow ${Math.random()}`, providerId: "sennheiser-spectera" })).at(-1)!.id;
+    await wirelessManager.updateConnection({ id, patch: { config: { host: "localhost", port: station.port, password: "pw" } } });
+    const real = secretsStore.setManySecrets.bind(secretsStore);
+    const slow = mock.method(secretsStore, "setManySecrets", async (...args: Parameters<typeof real>) => {
+      await new Promise((r) => setTimeout(r, 300));
+      return real(...args);
+    });
+    try {
+      await wirelessManager.updateConnection({ id, patch: { enabled: true } });
+      await until(() => listed(id)?.certificate != null, "the certificate to be saved");
+      assert.equal(listed(id)?.connection, "connected", "the certificate's save put back a state from before it");
+    } finally {
+      slow.mock.restore();
+      await wirelessManager.updateConnection({ id, patch: { enabled: false } });
+      await station.close();
+    }
+  });
+
+  test("one read at the old address is not remembered for the new one", async () => {
+    // A read finishing while a move is saved: its certificate is the old
+    // address's, and must not become the moved connection's.
+    const id = (await wirelessManager.addConnection({ name: `Moved ${Math.random()}`, providerId: "sennheiser-spectera" })).at(-1)!.id;
+    const oldConfig = { host: "spectera-a.example", password: "entered-for-a" };
+    await wirelessManager.updateConnection({ id, patch: { config: oldConfig } });
+    await wirelessManager.updateConnection({ id, patch: { config: { host: "spectera-b.example", password: MASK } } });
+    const c = certificateFromPem(SEEDED.cert);
+    const report = wirelessManager as unknown as { onCertificate(id: string, e: unknown, from: unknown): Promise<void> };
+    await report.onCertificate(id, { pin: { certPem: c.pem, certSha256: c.certSha256, spkiSha256: c.spkiSha256, trustedAt: TRUSTED_AT } }, { providerId: "sennheiser-spectera", config: oldConfig });
+    assert.equal(listed(id)?.certificate, null, "the old address's certificate was remembered for the new one");
+    assert.ok(warned.some((l) => l.startsWith("[spectera]") && l.includes("read at spectera-a.example")), warned.join("\n"));
   });
 
   test("is remembered from the first connection and saved, without reconnecting it", async () => {

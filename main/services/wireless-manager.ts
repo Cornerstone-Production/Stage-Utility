@@ -10,6 +10,7 @@ import { SavedList } from "./saved-list.js";
 import { newTargetName, requireTarget } from "./target-list.js";
 
 import type { CertificateEvent, TlsPin, WirelessConnection, WirelessConnectionView } from "../types/devices.js";
+import type { ConnectedWith } from "./device-manager.js";
 import { pinFromStored } from "../providers/wireless/tls-certificate.js";
 import type { ConnectionState, IntegrationDescriptor } from "../types/integrations.js";
 import { providerRegistry } from "../providers/registry.js";
@@ -56,9 +57,17 @@ class WirelessManager {
     tag: "wireless",
     noun: "wireless connection",
     read: () => this.connections,
-    // No live state to carry over: applyConnections(), run after every edit, sets every row's.
+    // The runtime fields are the driver's, not the edit's: one reported while the
+    // save was out (a state, a certificate change) is on the row being replaced,
+    // and is carried over. applyConnections(), run after an edit, then sets them.
     write: (list) => {
-      this.connections = list;
+      const live = new Map(this.connections.map((c) => [c.id, c]));
+      this.connections = list.map((c) => {
+        const was = live.get(c.id);
+        if (!was) return c;
+        const { connection, message, certificateChange } = was;
+        return { ...c, connection, message, ...(certificateChange !== undefined ? { certificateChange } : {}) };
+      });
     },
     save: (next, current) => this.persist(next, current),
   });
@@ -127,7 +136,7 @@ class WirelessManager {
       this.patchRuntimeState(connId, state);
       this.broadcast();
     });
-    deviceManager.setCertificateListener((connId, event) => void this.onCertificate(connId, event));
+    deviceManager.setCertificateListener((connId, event, from) => void this.onCertificate(connId, event, from));
 
     console.log(`[wireless] init complete — ${scrub(this.connections.length)} connection(s), meterRate=${scrub(this.meterRateMs)}ms`);
   }
@@ -276,9 +285,9 @@ class WirelessManager {
         }
         // The certificate was the old address's too: the next connection
         // remembers whatever the new one presents.
+        // A change it was showing ends when the old driver disconnects.
         if (conn.tlsPin) clearedLines.push({ level: "warn", line: `[spectera] ${scrub(conn.name)}: address changed; remembered certificate forgotten` });
         delete conn.tlsPin;
-        conn.certificateChange = null;
       }
 
       // The keys come off the request body, so a key holding a newline would
@@ -352,7 +361,7 @@ class WirelessManager {
    * or saw one for another key in its place (runtime only). The panel hears
    * either way.
    */
-  private async onCertificate(connId: string, event: CertificateEvent): Promise<void> {
+  private async onCertificate(connId: string, event: CertificateEvent, from: ConnectedWith): Promise<void> {
     if ("change" in event) {
       const conn = this.connections.find((c) => c.id === connId);
       if (!conn) return;
@@ -361,7 +370,17 @@ class WirelessManager {
       return;
     }
     const pin: TlsPin = event.pin;
-    const saving = this.saved.edit((list) => list.map((c) => (c.id === connId ? { ...c, tlsPin: pin } : c)));
+    // Read at the address the driver was connected to. A move saved since (this
+    // edit waits behind it) means it is that address's, not the connection's.
+    const readAt = wirelessCredentialTarget(from.providerId, from.config);
+    const saving = this.saved.edit((list) =>
+      list.map((c) => {
+        if (c.id !== connId) return c;
+        if (!credentialTargetMoved(readAt, wirelessCredentialTarget(c.providerId, c.config))) return { ...c, tlsPin: pin };
+        console.warn(`[spectera] ${scrub(c.name)}: a certificate read at ${scrub(describeTarget(readAt))} arrived after the address changed; not remembered`);
+        return c;
+      }),
+    );
     this.pinSaves.set(connId, saving);
     try {
       await saving;
