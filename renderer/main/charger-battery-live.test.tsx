@@ -9,7 +9,7 @@
 import { strict as assert } from "node:assert";
 import { after, test } from "node:test";
 
-import { installRenderDom, isPlumbing, settle as sharedSettle } from "../test-dom.js";
+import { installRenderDom, isPlumbing, settleChain as settle } from "../test-dom.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installRenderDom();
@@ -30,8 +30,6 @@ const { render, cleanup, act } = await import("@testing-library/react");
 const React = await import("react");
 const { ObjectContent } = await import("./layout-renderer.js");
 const { makeRenderCtx, DEFAULT_STAGE_STATE } = await import("./test-render-ctx.js");
-
-const settle = () => sharedSettle({ turns: 6 });
 
 after(async () => {
   cleanup();

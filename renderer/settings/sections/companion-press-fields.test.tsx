@@ -26,7 +26,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { installRenderDom, settle as sharedSettle } from "../../test-dom.js";
+import { installRenderDom, settleChain as settle } from "../../test-dom.js";
 
 const teardown = installRenderDom();
 
@@ -56,7 +56,6 @@ const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query
 const { CompanionPressFields, typedCoordinate } = await import("./companion-cues.js");
 
 /** Several macrotasks: the query, its re-render and the portal are separate turns. */
-const settle = () => sharedSettle({ turns: 6 });
 
 /** A cue whose button the last reconcile could not find. */
 const MISSING_PARAMS: Record<string, string | number> = {

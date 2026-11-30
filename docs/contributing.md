@@ -575,7 +575,8 @@ auto-update and the page deploy were held all week.
 ### Canonical modules
 
 Sorted by module path, one row per module, so two changes that each add a row
-merge without a conflict.
+merge without a conflict. `scripts/canonical-modules.test.ts` holds each row to the
+code: the module exists and exports every name in its Call column.
 
 | Module | Answers | Call |
 |---|---|---|
@@ -627,7 +628,7 @@ merge without a conflict.
 | `renderer/lib/use-now.ts` | Re-rendering on a clock | `useNow` |
 | `renderer/lib/use-trailing-commit.ts` | A debounced save that is not lost on unmount | `useTrailingCommit` |
 | `renderer/lib/zoned-time-input.ts` | A time typed into a field, in the app zone | `toZonedTimeInput`, `fromZonedTimeInput` |
-| `renderer/test-dom.ts` | A renderer test waiting for React | `settle` |
+| `renderer/test-dom.ts` | A renderer test waiting for React | `settle`, and `settleChain` for six turns; a test does not declare its own wrapper |
 
 ## Live data and storage
 

@@ -20,7 +20,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { installRenderDom, isPlumbing, settle as sharedSettle } from "../../test-dom.js";
+import { installRenderDom, isPlumbing, settleChain as settle } from "../../test-dom.js";
 
 const teardown = installRenderDom();
 
@@ -135,7 +135,6 @@ const { serverZoneApartFromBrowser } = await import("../../test-fixtures/zones.j
 
 /** Several macrotasks: the state hydrate, the two queries and the re-renders
  *  they cause are separate turns, and one tick left the result order-dependent. */
-const settle = () => sharedSettle({ turns: 6 });
 
 /** Prints what the editor's hook resolved to, beside the switcher itself. */
 function Probe(): React.ReactElement {
