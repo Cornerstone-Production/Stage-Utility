@@ -165,6 +165,7 @@ export function docKeyForRequest(pathname: string, search: string): string | nul
  *   accentColor        the Branding accent, which tints the rundown's detail line and badges
  *   appLogo            the header's logo, and the tab icon
  *   appLogoMonochrome  whether that logo is recolored to the theme
+ *   emptySlotLogo      the image the landing page draws above its list, ahead of the logo
  *   hourCycle          12 or 24 hour, for every clock on the page
  *   pcoConfigured      whether Planning Center is connected: the page asks for nothing until it says so
  *   timezone           the zone the header clock reads in
@@ -177,6 +178,7 @@ export interface PublicState {
   accentColor: string | null;
   appLogo: string | null;
   appLogoMonochrome: boolean;
+  emptySlotLogo: string | null;
   hourCycle: "12h" | "24h";
   pcoConfigured: boolean;
   timezone: string | null;
@@ -187,6 +189,7 @@ export const PUBLIC_STATE_FIELDS = [
   "accentColor",
   "appLogo",
   "appLogoMonochrome",
+  "emptySlotLogo",
   "hourCycle",
   "pcoConfigured",
   "timezone",

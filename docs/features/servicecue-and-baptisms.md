@@ -33,6 +33,12 @@ An empty launcher says why and links to the fix: **Connect Planning Center** goe
 Integrations, and with no service types enabled the message goes to the layouts page with
 Landing page open.
 
+The tablet's `/servicecue` and the public page draw a brand image centred above the list:
+the Branding page's **Empty slot image**, recolored to the theme, else the **Logo** as it is
+set to draw. With an image shown it stands in for the page's heading. With neither set, or
+an image that cannot load, the heading **ServiceCue** and its line sit at the top instead.
+The sidebar's `/servicecue/manage` shows neither, since the shell already titles it.
+
 Configure it on the **ServiceCue layouts** page (`/servicecue/presets`, **Edit layouts** on the
 launcher), with a live preview. The layouts and category roles are this app's own and can be edited before Planning Center
 is connected; the preview, which reads a plan, says to connect it. So do the
@@ -458,7 +464,7 @@ What the public sees is what ServiceCue shows here:
   target, the mode, whether Live has passed the plan's **SERVICE END** header, and the
   clock; of the SPL recording, each item's id and peak. While
   nothing on the landing page is live or recording they are `null`
-- the brand logo and accent color, the hour cycle and the time zone the app's clocks
+- the brand logo, the empty slot image and the accent color, the hour cycle and the time zone the app's clocks
   run in (the configured zone, or the server's own while none is set, so the page's
   clocks never fall back to the visitor's zone)
 
