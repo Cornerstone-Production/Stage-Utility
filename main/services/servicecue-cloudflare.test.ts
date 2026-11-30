@@ -331,11 +331,27 @@ describe("reading what is deployed", () => {
   it("reads past a version a secret made, to the build it kept, and when that build went up", async () => {
     // A secret write is a version of its own with none of the annotations: without this, a page whose
     // token was just made here reads as deployed by hand, and a newer page is deployed over.
-    fake.history = [{ tag: BUILD_A, message: "Stage Utility 1.27.0", at: "2099-01-01T00:00:00.000Z" }];
-    fake.deployed = { tag: BUILD_B, message: "Stage Utility 1.28.0", at: "2099-02-01T00:00:00.000Z" };
+    fake.history = [{ tag: BUILD_A, message: "Stage Utility 1.27.0", at: "2099-01-01T00:00:00.000Z", trigger: "upload" }];
+    fake.deployed = { tag: BUILD_B, message: "Stage Utility 1.28.0", at: "2099-02-01T00:00:00.000Z", trigger: "upload" };
     await client().setSecret("PUBLISH_TOKEN", "x".repeat(43));
     await client().setSecret("PUBLISH_TOKEN", "y".repeat(43));
     assert.deepEqual(await client().deployedPage(), { build: BUILD_B, version: "1.28.0", at: Date.parse("2099-02-01T00:00:00.000Z") });
+  });
+
+  it("does not read past a version deployed by hand: its code is its own, whatever came before it", async () => {
+    // `wrangler deploy` with no --tag is an upload with no build on it, over one of ours: deployed by hand, deployed over.
+    fake.history = [{ tag: BUILD_A, message: "Stage Utility 1.30.0", at: "2099-01-01T00:00:00.000Z", trigger: "upload" }];
+    fake.deployed = { at: "2099-02-01T00:00:00.000Z", trigger: "upload" };
+    assert.deepEqual({ ...(await client().deployedPage()), at: null }, { build: null, version: null, at: null });
+    // A secret set over the hand deploy does not reach past it either.
+    await client().setSecret("PUBLISH_TOKEN", "x".repeat(43));
+    assert.deepEqual({ ...(await client().deployedPage()), at: null }, { build: null, version: null, at: null });
+  });
+
+  it("reads past no version that does not say what made it", async () => {
+    fake.history = [{ tag: BUILD_A, message: "Stage Utility 1.30.0", at: "2099-01-01T00:00:00.000Z", trigger: "upload" }];
+    fake.deployed = { at: "2099-02-01T00:00:00.000Z" };
+    assert.deepEqual({ ...(await client().deployedPage()), at: null }, { build: null, version: null, at: null });
   });
 
   it("knows nothing when no version before the one a secret made has a build", async () => {

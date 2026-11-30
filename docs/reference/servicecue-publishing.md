@@ -411,9 +411,12 @@ The requests are `wrangler deploy`'s, made with `fetch` from `main/services/serv
 
 The version recorded in the message is what the next server reads back, from the deployment's
 version annotations, for the no-downgrade rule. A secret set on the Worker (`wrangler secret put`,
-or **Generate new token**) is a version of its own, served at once, with no annotations: the
-server then reads back through `GET /accounts/:id/workers/scripts/:name/versions`, newest first,
-to the newest older version that has them, at most ten.
+or **Generate new token**) is a version of its own, served at once, with no annotations: while the
+served version's `workers/triggered_by` annotation is `secret`, the server reads back through
+`GET /accounts/:id/workers/scripts/:name/versions`, newest first, past each such version to the
+newest that has a build, at most ten. Any other version with no build, or one that does not say
+what made it, is a page deployed by hand. `workers/triggered_by` is what wrangler's `versions list`
+reads; Cloudflare's API reference does not document it.
 
 **Generate new token** (`POST /api/servicecue/publish/generate-token`, [API](api.md)) sets
 `PUBLISH_TOKEN` with `PUT /accounts/:id/workers/scripts/:name/secrets`, body

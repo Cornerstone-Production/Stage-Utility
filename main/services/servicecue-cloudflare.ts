@@ -339,6 +339,11 @@ export interface DeployedFiles {
 /** How many versions before the served one are read for the build a secret's version kept. */
 const VERSIONS_LOOKED_BACK = 10;
 
+/** What made a version, as its `workers/triggered_by` annotation says: "secret" for a secret set on the Worker. */
+function triggerOf(detail: unknown): unknown {
+  return isRecord(detail) && isRecord(detail.annotations) ? detail.annotations["workers/triggered_by"] : undefined;
+}
+
 /** The build and version this server annotated a version with: its own annotations, then its deployment's. */
 function annotated(detail: unknown, deployment?: unknown): { build: string | null; version: string | null } {
   const notes = [isRecord(detail) ? detail.annotations : undefined, deployment].filter(isRecord);
@@ -478,24 +483,31 @@ export function createCloudflare(opts: CloudflareOptions): CloudflareClient {
     const id = versions[0]?.version_id;
     if (typeof id !== "string") return { build: null, version: null, at };
     const readVersion = (versionId: string) => call(step, "GET", `${scriptPath}/versions/${encodeURIComponent(versionId)}`);
-    const served = annotated(await readVersion(id), latest.annotations);
+    let detail = await readVersion(id);
+    const served = annotated(detail, latest.annotations);
     if (served.build !== null) return { ...served, at };
-    // A secret set on the Worker (setSecret, or `wrangler secret put`) is a version of its own, served at once, with
-    // none of this server's annotations: it runs the code of the version it was made from. The build is then the
-    // newest version before it that has them, and `at` is when that one went up. Cloudflare's List Versions:
-    // "The first version in the list is the latest version", and its items carry no annotations, so each is read
-    // in turn, at most VERSIONS_LOOKED_BACK of them; none with a build is a page deployed by hand, as before.
+    // A secret set on the Worker (setSecret, or `wrangler secret put`) is a version of its own, served at once, with none
+    // of this server's annotations, running the code of the version before it. So the build is read back past such
+    // versions, and only past them: anything else with no build (a `wrangler deploy` by hand, a rollback) is a page
+    // deployed by hand, read as null. What made a version is `workers/triggered_by`, which wrangler's `versions list`
+    // reads ("upload", "secret", "rollback", "promotion"); Cloudflare's API reference does not document it, so a version
+    // that does not carry it stops the walk too. The list is newest first ("The first version in the list is the
+    // latest version") and its items carry no annotations, so each is read, at most VERSIONS_LOOKED_BACK of them.
     // https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/versions/methods/list/
+    if (triggerOf(detail) !== "secret") return { ...served, at };
     const list = await call(step, "GET", `${scriptPath}/versions`);
     const items = isRecord(list) && Array.isArray(list.items) ? list.items.filter(isRecord) : [];
     const index = items.findIndex((v) => v.id === id);
     if (index < 0) return { ...served, at };
     for (const item of items.slice(index + 1, index + 1 + VERSIONS_LOOKED_BACK)) {
-      if (typeof item.id !== "string") continue;
-      const found = annotated(await readVersion(item.id));
-      if (found.build === null) continue;
-      const made = isRecord(item.metadata) && typeof item.metadata.created_on === "string" ? Date.parse(item.metadata.created_on) : NaN;
-      return { ...found, at: Number.isFinite(made) ? made : at };
+      if (typeof item.id !== "string") break;
+      detail = await readVersion(item.id);
+      const found = annotated(detail);
+      if (found.build !== null) {
+        const made = isRecord(item.metadata) && typeof item.metadata.created_on === "string" ? Date.parse(item.metadata.created_on) : NaN;
+        return { ...found, at: Number.isFinite(made) ? made : at };
+      }
+      if (triggerOf(detail) !== "secret") break;
     }
     return { ...served, at };
   }

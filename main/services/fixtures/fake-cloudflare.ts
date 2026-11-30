@@ -38,6 +38,8 @@ export interface FakeVersion {
   tag?: string;
   message?: string;
   at: string;
+  /** What made it, as Cloudflare annotates `workers/triggered_by`: "upload" for a script PUT, "secret" for a secret. Absent: not said. */
+  trigger?: string;
 }
 
 export interface FakeAnswer {
@@ -246,7 +248,7 @@ export class FakeCloudflare {
       }
       this.puts.push({ query: query.toString(), metadata, parts });
       const annotations = metadata.annotations as Record<string, string> | undefined;
-      this.serve({ tag: annotations?.["workers/tag"], message: annotations?.["workers/message"], at: new Date().toISOString() });
+      this.serve({ tag: annotations?.["workers/tag"], message: annotations?.["workers/message"], at: new Date().toISOString(), trigger: "upload" });
       return this.ok({ id: `version-${this.puts.length}` });
     }
 
@@ -254,7 +256,7 @@ export class FakeCloudflare {
       const { name, text, type } = (req.json ?? {}) as { name?: unknown; text?: unknown; type?: unknown };
       if (typeof name !== "string" || typeof text !== "string" || type !== "secret_text") return failure(400, 10001, "a secret needs a name, its text and type secret_text");
       this.secrets.set(name, text);
-      this.serve({ at: new Date().toISOString() });
+      this.serve({ at: new Date().toISOString(), trigger: "secret" });
       this.onSecret(name, text);
       return this.ok({ name, type });
     }
@@ -277,6 +279,7 @@ export class FakeCloudflare {
       const annotations: Record<string, string> = {};
       if (this.serveAnnotations && v.tag) annotations["workers/tag"] = v.tag;
       if (this.serveAnnotations && v.message) annotations["workers/message"] = v.message;
+      if (v.trigger) annotations["workers/triggered_by"] = v.trigger;
       return this.ok({ id: version[1], annotations });
     }
     return failure(404, 7003, "no route");
