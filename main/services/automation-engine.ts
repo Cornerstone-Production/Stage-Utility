@@ -56,6 +56,7 @@ import { countdownStartMs, serviceRunning } from "./live-service-gate.js";
 import { splRecorder } from "./spl-recorder.js";
 import { stageController } from "./stage-controller.js";
 import { plural } from "./plural.js";
+import { SavedList } from "./saved-list.js";
 import { cueUsage, ownedByProblem, watchOwnedRules } from "./button-ownership.js";
 
 /**
@@ -137,6 +138,22 @@ const CONFIRM_WINDOW_MS = 30_000;
 
 class AutomationEngine {
   private rules: Rule[] = [];
+  /**
+   * Every change to `rules` after init goes through here: see saved-list.ts. The
+   * rules are never changed in place. At init `rules` IS the store's copy, so an
+   * edit made in place changed what the store hands the next reader before the
+   * save had landed, and a failed save left it there.
+   */
+  private readonly saved = new SavedList<Rule>({
+    tag: "automation",
+    noun: "rule",
+    read: () => this.rules,
+    write: (list) => {
+      this.rules = list;
+    },
+    save: (next) => automationStore.saveRules([...next]),
+    switchOff: (r) => ({ ...r, enabled: false }),
+  });
   /** Set at init when the rules file could not be read: see assertRulesRead(). */
   private rulesUnread: StoreReadError | null = null;
   private settings: AutomationSettings = { simulate: true, disarmed: false };
@@ -455,9 +472,10 @@ class AutomationEngine {
     this.assertRulesRead();
     // A client that clears an owner by sending null on a create means "none".
     const next = withOwner({ ...rule, id: randomUUID() }, (rule as { ownedBy?: unknown }).ownedBy);
-    this.assertCueValid(next, null);
-    this.rules.push(next);
-    await automationStore.saveRules(this.rules);
+    await this.saved.edit((list) => {
+      this.assertCueValid(next, null, list);
+      return [...list, next];
+    });
     const cue = calledCueName(next.trigger);
     console.log(
       `[automation] rule added "${scrub(next.name)}" (${scrub(next.id)})${cue ? ` as cue "${scrub(cue)}"` : ""}` +
@@ -467,23 +485,49 @@ class AutomationEngine {
     return next;
   }
 
+  /**
+   * Switching a rule off takes it out of service, so it stops firing at once and
+   * stays off if its save fails (see saved-list.ts). Every other change, switching
+   * one on included, waits for its save.
+   */
   async updateRule(id: string, patch: RulePatch): Promise<Rule[]> {
     this.assertRulesRead();
-    const r = this.rules.find((x) => x.id === id);
-    if (!r) throw new Error(`Automation: unknown rule ${id}`);
     // The merged rule is what must be valid, and what is then applied: `ownedBy`
     // is merged once, by withOwner, for the check and for the write alike.
-    const { ownedBy, ...rest } = patch;
-    const merged = withOwner({ ...r, ...rest }, ownedBy);
-    this.assertCueValid(merged, id);
-    const cueBefore = calledCueName(r.trigger);
-    const ownerBefore = r.ownedBy;
-    if (!("ownedBy" in merged)) delete r.ownedBy;
-    Object.assign(r, merged);
-    await automationStore.saveRules(this.rules);
-    console.log(`[automation] rule updated "${scrub(r.name)}" (${scrub(id)})${scrub(ownerNote(ownerBefore, r.ownedBy))}`);
+    const merge = (list: readonly Rule[], r: Rule): Rule => {
+      const { ownedBy, ...rest } = patch;
+      const merged = withOwner({ ...r, ...rest }, ownedBy);
+      this.assertCueValid(merged, id, list);
+      return merged;
+    };
+    const asked = this.rules.find((x) => x.id === id);
+    if (!asked) throw new Error(`Automation: unknown rule ${id}`);
+    // Checked against the rules now, so a patch refused outright switches nothing off.
+    merge(this.rules, asked);
+    // What its turn saved: the rule before and after, or nothing if a newer removal took it.
+    const turn: { saved?: { before: Rule; after: Rule } } = {};
+    const change = (list: readonly Rule[]): readonly Rule[] => {
+      const r = list.find((x) => x.id === id);
+      if (!r) return list;
+      const after = merge(list, r);
+      turn.saved = { before: r, after };
+      return list.map((x) => (x.id === id ? after : x));
+    };
+    // Whatever the rule reads now: a switch-on still saving would otherwise land
+    // after this and put it back in service.
+    if (patch.enabled === false) {
+      const saving = this.saved.withdraw(id, "disable", change);
+      this.rulesChanged();
+      await saving;
+    } else {
+      await this.saved.edit(change);
+    }
+    if (!turn.saved) return this.listRules();
+    const { before, after: r } = turn.saved;
+    console.log(`[automation] rule updated "${scrub(r.name)}" (${scrub(id)})${scrub(ownerNote(before.ownedBy, r.ownedBy))}`);
     // A cue's name is a URL somebody else holds. When it changes or goes, "a console
     // button reads Unbound" needs a line to be traced back to.
+    const cueBefore = calledCueName(before.trigger);
     const cueAfter = calledCueName(r.trigger);
     if (cueBefore && cueBefore !== cueAfter) {
       console.log(
@@ -494,26 +538,26 @@ class AutomationEngine {
     return this.listRules();
   }
 
+  /** Out of service at once, like switching it off: see updateRule. */
   async removeRule(id: string): Promise<Rule[]> {
     this.assertRulesRead();
-    // The name has to be read before the filter — afterwards the rule is gone and
+    // The name has to be read before the removal — afterwards the rule is gone and
     // the log line that says which 300 rules went is the only record left.
     const gone = this.rules.find((r) => r.id === id);
-    this.rules = this.rules.filter((r) => r.id !== id);
-    await automationStore.saveRules(this.rules);
-    if (gone) {
-      // A cue's name is a URL somebody else holds, and Buttons name it: say which went and how many are left pressing nothing.
-      const cue = calledCueName(gone.trigger);
-      const pressing = cue ? (cueUsage(stageController.getState().views)[cueKey(cue)] ?? []).length : 0;
-      if (cue) {
-        console.log(
-          `[automation] rule removed "${scrub(gone.name)}" (${scrub(id)}) as cue "${scrub(cue)}", ${scrub(plural(pressing, "Button still names", "Buttons still name"))} it`,
-        );
-      } else {
-        console.log(`[automation] rule removed "${scrub(gone.name)}" (${scrub(id)})`);
-      }
-    }
+    if (!gone) return this.listRules();
+    const saving = this.saved.withdraw(id, "remove");
     this.rulesChanged();
+    await saving;
+    // A cue's name is a URL somebody else holds, and Buttons name it: say which went and how many are left pressing nothing.
+    const cue = calledCueName(gone.trigger);
+    const pressing = cue ? (cueUsage(stageController.getState().views)[cueKey(cue)] ?? []).length : 0;
+    if (cue) {
+      console.log(
+        `[automation] rule removed "${scrub(gone.name)}" (${scrub(id)}) as cue "${scrub(cue)}", ${scrub(plural(pressing, "Button still names", "Buttons still name"))} it`,
+      );
+    } else {
+      console.log(`[automation] rule removed "${scrub(gone.name)}" (${scrub(id)})`);
+    }
     return this.listRules();
   }
 

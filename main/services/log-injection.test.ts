@@ -237,6 +237,9 @@ const REQUEST_FACING = [
   // typed into a POST /api/video/feeds body.
   "routes/video-routes.ts",
   "routes/view-routes.ts",
+  // Its one line names a target or rule whose removal or switch-off was not
+  // saved; the name arrives in the body of the request that made it.
+  "saved-list.ts",
   // Its one warning names the screen whose embedded views run past the cap; the id is
   // scrubbed, and a reply request is what asks the question.
   "screen-reach.ts",
@@ -611,6 +614,9 @@ function requestFacingFiles(): string[] {
     // Its lines name a wireless connection or a feed out of a bundle that
     // POST /api/config/import takes from anyone on the LAN.
     path.join(HERE, "restore-credentials.ts"),
+    // Its one line names a target or rule whose removal or switch-off was not
+    // saved; the name arrives in the body of the request that made it.
+    path.join(HERE, "saved-list.ts"),
     // Its one warning names the screen whose embedded views run past the cap; the id is
     // scrubbed, and a reply request is what asks the question.
     path.join(HERE, "screen-reach.ts"),
