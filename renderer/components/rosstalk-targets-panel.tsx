@@ -31,16 +31,18 @@ async function attempt(verb: string, what: string, fn: () => Promise<void>): Pro
 function TargetCard({ target, onChanged }: { target: RossTalkTarget; onChanged: () => void }) {
   // A refused rename, or an emptied field, puts the saved name back (useNameDraft).
   const name = useNameDraft(target.name, (renamed) => patch({ name: renamed }));
-  const [host, setHost] = useState(String(target.config.host ?? ""));
-  const [port, setPort] = useState<number>(Number(target.config.port ?? DEFAULT_PORT));
-  const [family, setFamily] = useState<RossTalkFamily>(target.config.family ?? "carbonite");
+  // Each field follows its own saved value and nothing else, so another field's save
+  // answering, or a connection coming up, never puts back what is being typed.
+  const savedHost = String(target.config.host ?? "");
+  const savedPort = Number(target.config.port ?? DEFAULT_PORT);
+  const savedFamily: RossTalkFamily = target.config.family ?? "carbonite";
+  const [host, setHost] = useState(savedHost);
+  const [port, setPort] = useState(savedPort);
+  const [family, setFamily] = useState(savedFamily);
   const [testing, setTesting] = useState(false);
-
-  useResyncOn([target], () => {
-    setHost(String(target.config.host ?? ""));
-    setPort(Number(target.config.port ?? DEFAULT_PORT));
-    setFamily(target.config.family ?? "carbonite");
-  });
+  useResyncOn([savedHost], () => setHost(savedHost));
+  useResyncOn([savedPort], () => setPort(savedPort));
+  useResyncOn([savedFamily], () => setFamily(savedFamily));
 
   /** Resolves false when the save was refused, after saying so. The name field puts
    *  the saved name back then; host, port and family keep what was typed. */
@@ -103,7 +105,7 @@ function TargetCard({ target, onChanged }: { target: RossTalkTarget; onChanged: 
             value={host}
             placeholder="192.168.1.50"
             onChange={(e) => setHost(e.target.value)}
-            onBlur={() => host !== (target.config.host ?? "") && void patch({ config: { host } })}
+            onBlur={() => host !== savedHost && void patch({ config: { host } })}
             className="h-7 text-footnote"
           />
         </label>

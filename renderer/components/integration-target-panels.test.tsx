@@ -397,3 +397,43 @@ describe("the RossTalk panel's Test", () => {
     }
   });
 });
+
+describe("a field typed in while another save answers", () => {
+  // A save refetches the list, and the RossTalk card rebuilt host, port and device
+  // from the server's copy whenever the target changed at all: a host typed but not
+  // yet left snapped back to the saved one, and leaving it then saved nothing.
+  /** A RossTalk list whose port the PATCH moves, as the server's would. */
+  function rossTalkNet() {
+    let target = RT_TARGET();
+    const patches: unknown[] = [];
+    const f = stubFetchWithLog((url, init) => {
+      const method = init?.method ?? "GET";
+      if (method === "PATCH" && url.endsWith("/api/rosstalk/targets/r1")) {
+        const body = JSON.parse(String(init?.body)) as { config?: Record<string, unknown> };
+        patches.push(body);
+        target = RT_TARGET({ config: { ...target.config, ...body.config }, connection: "connected" });
+        return ok({});
+      }
+      if (url.endsWith("/api/rosstalk/targets")) return ok({ targets: [target], simulate: false });
+      return ok({});
+    });
+    return { patches, restore: f.restore };
+  }
+
+  test("RossTalk keeps a host typed when the port's save answers, and saves it when left", async () => {
+    const net = rossTalkNet();
+    try {
+      await mount(React.createElement(RossTalkTargetsPanel));
+      const host = await eventually(() => screen.getByRole("textbox", { name: "Host" }) as HTMLInputElement);
+      fireEvent.change(host, { target: { value: "192.0.2.99" } });
+      fireEvent.change(screen.getByRole("textbox", { name: "Port" }), { target: { value: "8443" } });
+      await settle({ turns: 3 });
+      assert.equal(host.value, "192.0.2.99", "the port's save answering put the saved host back");
+      fireEvent.blur(host);
+      await settle({ turns: 3 });
+      assert.deepEqual(net.patches, [{ config: { port: 8443 } }, { config: { host: "192.0.2.99" } }]);
+    } finally {
+      net.restore();
+    }
+  });
+});
