@@ -78,8 +78,8 @@ function setPco(live: Record<string, unknown> | null, planTitle: string | null =
 
 /** PCO answering, with nothing on. The baseline every cue needs to run. */
 const setQuiet = () => setPco({ mode: "none", serviceTimeId: null, targetAt: null, serviceTimeStartsAt: null });
-/** A plan item live. */
-const setLive = (planTitle: string) => setPco({ mode: "item", serviceTimeId: "st-1" }, planTitle);
+/** A plan item live (item mode always carries the item's id); `over` changes what the test is about. */
+const setLive = (planTitle: string, over: Record<string, unknown> = {}) => setPco({ mode: "item", currentItemId: "i1", serviceTimeId: "st-1", ...over }, planTitle);
 
 /**
  * Whether the Planning Center integration counts as set up.
@@ -590,6 +590,18 @@ describe("guards on a call", () => {
     const r = await call("nothing_by_that_name");
     assert.equal(r.status, 404);
     assert.equal((r.json as { reason: string }).reason, "unknown");
+  });
+
+  test("Live parked past SERVICE END is not a live service: the teardown cue runs", async () => {
+    // The engine reads the controller's live reading through live-service-gate.ts
+    // serviceRunning, as the recorders do. Parked on the trailing item below
+    // SERVICE END the service is over, and every cue carrying "no service is
+    // live" was refused until somebody moved Live.
+    await withCue();
+    setLive("The Gospel Way", { currentItemId: "buffer", serviceEnded: true });
+    const r = await call("projectors_on");
+    assert.equal(r.status, 200, `refused: ${JSON.stringify(r.json)}`);
+    assert.equal(presses.length, 1);
   });
 
   test("a live service is 409, with a sentence an assistant can say", async () => {
@@ -2853,7 +2865,7 @@ describe("a bound cue does not press when the device is already there", () => {
       oncePerService: false,
     });
     const at = Date.parse("2026-07-26T10:00:00Z");
-    const live = (mode: string) => ({ mode, currentItemTitle: null, serviceTimeId: "st1" });
+    const live = (mode: string) => ({ mode, currentItemId: mode === "item" ? "i1" : null, currentItemTitle: null, serviceTimeId: "st1" });
     await automationEngine.__handleBroadcast("pco:live", live("preservice"), at);
     await automationEngine.__handleBroadcast("pco:live", live("item"), at + 1000);
     assert.equal(presses.length, 1, "the triggered rule did not press");
