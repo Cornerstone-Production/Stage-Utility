@@ -246,7 +246,8 @@ describe("what is in the bundle", () => {
       "main/services/duration-format.ts",
       "main/services/errors.ts",
       // Is a service running: pco-timer.ts and servicecue-body.tsx ask the gate the
-      // recorders ask. Pure; its one value import is app-timezone.ts.
+      // recorders ask. Pure. It also imports is-record.ts, for asPcoLive, which no
+      // public file calls, so the build drops it and it is not listed.
       "main/services/live-service-gate.ts",
       "main/services/plural.ts",
       // The address a layout is found under, shared with the server that assigns it.
