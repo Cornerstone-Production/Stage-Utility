@@ -57,6 +57,12 @@ export async function copyText(text: string, container?: HTMLElement | null): Pr
   }
 }
 
+/** A copy that did not land: an error toast, and a line on /log under `tag` that never names the text. */
+export function reportCopyFailed(fail: string, tag: string): void {
+  toast.error(fail);
+  logToServer(tag, "could not copy to the clipboard");
+}
+
 /**
  * {@link copyText}, and say which way it went: `ok` as a success toast, `fail` as
  * an error toast and a line on /log under `tag`. Returns the result, for a caller
@@ -71,9 +77,6 @@ export async function copyWithToast(
 ): Promise<boolean> {
   const copied = await copyText(text, container);
   if (copied) toast.success(ok);
-  else {
-    toast.error(fail);
-    logToServer(tag, "could not copy to the clipboard");
-  }
+  else reportCopyFailed(fail, tag);
   return copied;
 }

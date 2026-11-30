@@ -489,7 +489,7 @@ The **Publish** card, at the foot of the editor's left column, is per venue:
 | | |
 |---|---|
 | **Off** | **Publish *venue***. Nothing is sent until it is pressed |
-| **Published** | When it was last published, the link with **Copy**, **Show on the landing page**, **Regenerate…**, **Unpublish…**, the backgrounds not yet published with **Publish now**, and the last error |
+| **Published** | When it was last published, the link with **Copy**, **Show on the landing page**, **Regenerate…**, **Unpublish…**, the backgrounds not yet published with **Publish now**, and the last error (it never names a file on the server; the log has the full text) |
 | **Old links still live** | Under either state, and on its own when no venue is selected: "*n* old links still live on *host*", with **Remove now** when that page is the one set up, and "Set that page up again to remove it" when not. See [Old links](#old-links) |
 
 - **Publish** makes the secret on the server, sends every background the venue's plots
@@ -523,7 +523,8 @@ The **Publish** card, at the foot of the editor's left column, is per venue:
 - **Deleting** a published venue unpublishes it first. A link the page does not take
   down waits as an old link, and the delete says so.
 - **Copy** copies the link. Over plain HTTP, where the browser has no clipboard API, it
-  selects the link for copying by hand if the older copy command does not work.
+  selects the link for copying by hand if the older copy command does not work. A copy
+  that fails shows an error and writes a `[stageplots]` line to the log.
 
 The page shows the plot each venue had for the followed plan when it was last published,
 and republishes when the plan moves, so it follows the week as `/stageplots` does. Dates

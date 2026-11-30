@@ -198,7 +198,7 @@ export function PublishCard({
   /** What the server said beside a success: a copy left on a page this server cannot reach. Kept until another venue. */
   const [notice, setNotice] = useState<string | null>(null);
   // No timer: the status stays until another venue or link, and a failed copy selects the field.
-  const { state: copyState, copy: copyLink, reset: resetCopy } = useCopyFeedback(null);
+  const { state: copyState, copy: copyLink, reset: resetCopy } = useCopyFeedback({ fail: "Couldn't copy the link — select it and copy it by hand", tag: "stageplots" }, null);
   const copy = copyState === "failed" ? "select" : copyState;
   const fieldRef = useRef<HTMLInputElement>(null);
 

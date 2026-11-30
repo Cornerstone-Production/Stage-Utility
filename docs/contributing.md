@@ -622,7 +622,7 @@ code: the module exists and exports every name in its Call column.
 | `renderer/lib/retry-delay.ts` | The next delay of a backing-off retry | `nextRetryDelay` |
 | `renderer/lib/safe-storage.ts` | Reading and writing `localStorage` | `readStored`, `writeStored` |
 | `renderer/lib/uid.ts` | A new id in the browser | `uid` |
-| `renderer/lib/use-copy-feedback.ts` | A Copy button's copied or failed state | `useCopyFeedback` |
+| `renderer/lib/use-copy-feedback.ts` | A Copy button's copied or failed state (a failed copy is a toast and a `/log` line) | `useCopyFeedback` |
 | `renderer/lib/use-element-size.ts` | An element's measured size | `useElementSize` |
 | `renderer/lib/use-latest-ref.ts` | A value a once-subscribed callback reads | `useLatestRef` |
 | `renderer/lib/use-name-draft.ts` | A name field that saves when it is left | `useNameDraft` |

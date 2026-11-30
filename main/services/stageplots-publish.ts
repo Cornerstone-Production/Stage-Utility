@@ -61,6 +61,7 @@ import { randomBytes } from "node:crypto";
 import { errorMessage } from "./errors.js";
 import { hideSecrets } from "./publish-target.js";
 import { plural } from "./plural.js";
+import { replyText } from "./reply-error.js";
 import { scrub } from "./scrub.js";
 import { createPushClient, mayHaveLanded, type PushClient, type PushFailure, type PushResult } from "./servicecue-publish-client.js";
 import { backoffMs } from "./timers.js";
@@ -189,9 +190,11 @@ function say(level: Level, secrets: readonly string[], message: string): void {
   console[level](`[stageplots] ${scrub(hide(message, secrets), ERROR_CHARS)}`);
 }
 
-/** A venue's last error, as hide() makes it. */
+/** A venue's last error, as hide() makes it, with no file on the server named: a caught error's
+ *  text carries the data folder's path, and this is saved on the venue, shown on its card and
+ *  carried by backups. The log line beside every call has the full text. */
 function errorAt(at: string, message: string, secrets: readonly string[]): { at: string; message: string } {
-  return { at, message: hide(message, secrets) };
+  return { at, message: hide(replyText(message), secrets) };
 }
 
 // ── What is published ────────────────────────────────────────────────────────
