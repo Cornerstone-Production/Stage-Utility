@@ -353,8 +353,8 @@ Taking something out of service is the exception: removing or switching off a
 RossTalk target, an OSC target or a rule applies at once and stays applied if its
 save fails. A full disk cannot keep a rule firing,
 or a switcher reachable, after the operator stopped it. The change is saved with
-the next edit to that list, or on its own as soon as any write to the data
-directory lands, since that is the disk taking writes again. Until one lands, a
+the next edit to that list, or on its own as soon as any other store's save
+lands, since that is the disk taking writes again. Until one lands, a
 restart brings the target or rule back. RossTalk's simulate switch works the same
 way: turning it on applies at once, turning it off waits for its save. Each says
 so under its own tag:
@@ -362,11 +362,11 @@ so under its own tag:
 ```
 [rosstalk] RossTalk target "Switcher" is removed but that was not saved, so it stays
 removed until a restart, unless it is saved once the disk takes a write: ENOSPC: no space left on device
-[rosstalk] 1 RossTalk target(s) taken out of service earlier, whose save had failed, are saved now
+[rosstalk] RossTalk target(s) taken out of service earlier are saved now
 ```
 
-If that later save fails as well, `… are still not saved: <reason>` is said once
-for each new reason.
+If that later save fails as well, `… are still not saved: <reason>` is said once,
+not again until a save lands.
 
 A wireless connection's password is saved to `secrets.bin` along with the
 connection. If the connection does not save, the password is put back as it was,

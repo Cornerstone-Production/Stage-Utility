@@ -664,6 +664,26 @@ describe("against the real stores", () => {
         remove: (id: string) => automationEngine.removeRule(id),
       },
     ];
+    it("a file that stays unwritable is said once, not once per write that lands elsewhere", async (t) => {
+      const warned = captureConsole(t, "warn");
+      captureConsole(t, "log");
+      const id = (await oscManager.addTarget({ name: `Kept ${Math.random()}` })).at(-1)!.id;
+      const heal = await failWrites(t, "osc-targets.json");
+      await assert.rejects(oscManager.removeTarget({ id }));
+      // The owed save each landed write queues has run once a no-op queued after it has.
+      const drained = () =>
+        internals<{ queue: { enqueue: (fn: () => Promise<void>) => Promise<void> } }>(oscManager).saved.queue.enqueue(async () => {});
+      for (let i = 0; i < 3; i++) {
+        await rosstalkStore.saveSimulate(true);
+        await drained();
+      }
+      assert.equal(warned.filter((l) => /still not saved/.test(l)).length, 1, `said more than once: ${warned.join("|")}`);
+      await heal();
+      await rosstalkStore.saveSimulate(true);
+      await drained();
+      assert.ok(!(await onDisk("osc-targets.json")).includes(id));
+    });
+
     for (const c of cases) {
       it(c.name, async (t) => {
         captureConsole(t, "warn");

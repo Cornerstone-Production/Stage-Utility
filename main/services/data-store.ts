@@ -56,7 +56,7 @@ const anySavedListeners: (() => void)[] = [];
  * Call `listener` after any store's write lands: the disk takes writes again.
  * For a holder of a change whose own save failed (saved-list.ts), which has
  * nothing else to tell it when the disk has room. Runs synchronously after the
- * write, like onSaved(), and must not do I/O of its own.
+ * write, like onSaved(), so it may queue I/O but must not do any before returning.
  */
 export function onAnyStoreSaved(listener: () => void): void {
   anySavedListeners.push(listener);

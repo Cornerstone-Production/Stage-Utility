@@ -9,11 +9,9 @@
 // The exception is taking an entry out of service (removing it, or switching it
 // off): that applies at once and stays applied if its save fails, so a full disk
 // cannot keep a rule firing or a switcher reachable after the operator stopped it.
-// The failure is logged and rethrown. The change rides the next save to the list,
-// and is saved on its own as soon as any store's write lands, since that is the
-// disk taking writes again; until one of those lands a restart brings the entry
-// back. RossTalk simulate ON (rosstalk-manager.ts setSimulate) makes the same
-// choice.
+// The failure is logged and rethrown, and the change is saved with the next
+// write that lands (saveOwed); until one does, a restart brings the entry back.
+// RossTalk simulate ON (rosstalk-manager.ts setSimulate) makes the same choice.
 
 import { onAnyStoreSaved } from "./data-store.js";
 import { errorMessage } from "./errors.js";
@@ -46,8 +44,9 @@ export class SavedList<T extends { id: string; name: string }> {
   private seq = 0;
   /** A save of what a failed withdrawal left owed is queued or out. */
   private owedSaving = false;
-  /** The last failure that save said, so a file that stays unwritable is said once. */
-  private owedFailure = "";
+  /** That save's failure has been said: a file that stays unwritable is said once
+   *  until it saves, not once per write that lands elsewhere. */
+  private owedFailureSaid = false;
 
   constructor(private readonly opts: SavedListOptions<T>) {
     onAnyStoreSaved(() => this.saveOwed());
@@ -61,20 +60,19 @@ export class SavedList<T extends { id: string; name: string }> {
   private saveOwed(): void {
     if (this.withdrawn.size === 0 || this.owedSaving) return;
     this.owedSaving = true;
-    let owed = 0;
+    let saved = false;
     void this.edit((list) => {
-      owed = this.withdrawn.size;
-      return owed > 0 ? [...list] : list;
+      saved = this.withdrawn.size > 0;
+      return saved ? [...list] : list;
     }).then(
       () => {
-        this.owedFailure = "";
-        if (owed > 0) console.log(`[${scrub(this.opts.tag)}] ${scrub(owed)} ${scrub(this.opts.noun)}(s) taken out of service earlier, whose save had failed, are saved now`);
+        this.owedFailureSaid = false;
+        if (saved) console.log(`[${scrub(this.opts.tag)}] ${scrub(this.opts.noun)}(s) taken out of service earlier are saved now`);
       },
       (err: unknown) => {
-        const why = errorMessage(err);
-        if (why === this.owedFailure) return;
-        this.owedFailure = why;
-        console.warn(`[${scrub(this.opts.tag)}] ${scrub(this.opts.noun)}(s) taken out of service are still not saved: ${scrub(why)}`);
+        if (this.owedFailureSaid) return;
+        this.owedFailureSaid = true;
+        console.warn(`[${scrub(this.opts.tag)}] ${scrub(this.opts.noun)}(s) taken out of service are still not saved: ${scrub(errorMessage(err))}`);
       },
     ).finally(() => {
       this.owedSaving = false;
