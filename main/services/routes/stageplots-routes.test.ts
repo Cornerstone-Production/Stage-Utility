@@ -1327,6 +1327,20 @@ describe("publishing: POST /api/stageplots/venues/:id/publish and the rest", () 
       const link = await call("GET", `/api/stageplots/venues/${id}/link`);
       assert.deepEqual(link.json, { url: `${origin.origin}/stageplots/${secret}` });
       assert.equal(link.headers["Cache-Control"], "no-store", "the link may be cached, and outlive a regenerate");
+      // Only to a name already answered, refusal on or off: a page that rebinds its own name must not read it.
+      const asHost = (host: string) => callRoute(stageplotsRoutes, `/api/stageplots/venues/${id}/link`, { headers: { host } });
+      const seen403 = await warnings(async () => {
+        const evil = await asHost("evil.example.com:8788");
+        assert.equal(evil.status, 403);
+        assert.equal(evil.body.includes(secret), false, "the refusal carries the secret");
+        assert.match((evil.json as { error: string }).error, /host name/i);
+      });
+      assert.ok(seen403.some((l) => l.includes("evil.example.com")), seen403.join(" / "));
+      const { hostNames } = await import("../host-names.js");
+      await hostNames.add("stage.example.org", "added");
+      for (const host of ["192.168.1.20:8788", "localhost:8788", "[::1]:8788", "stage.example.org:8788"]) {
+        assert.equal((await asHost(host)).status, 200, host);
+      }
       await answer("POST", `/api/stageplots/venues/${id}/unpublish`);
       assert.deepEqual((await call("GET", `/api/stageplots/venues/${id}/link`)).json, { url: null });
       assert.equal((await call("GET", "/api/stageplots/venues/v-000000000000/link")).status, 404);

@@ -2687,7 +2687,7 @@ class IntegrationManager {
     } catch (err) {
       answer = { ok: false, message: errorMessage(err) };
     }
-    return this.onPcoQueue(async (on) => {
+    const landed = this.onPcoQueue(async (on) => {
       if (!on) {
         console.log("[integration-manager] Planning Center's credential check answered after it was switched off; ignored");
         return false;
@@ -2711,6 +2711,10 @@ class IntegrationManager {
         livePoller.start();
       } catch (err) {
         console.error("[integration-manager] could not restart the live poller:", scrubError(err));
+        // Said on the tile too: the credentials work, and a tile that reads "connected" over a poller that is not running is wrong.
+        this.setConnectionState("planning-center", "error", `Credentials work, but the live poller could not start: ${scrub(errorMessage(err))}`);
+        this.broadcastStates();
+        return false;
       }
       // Started, not awaited: a full lineup fetch must not hold the queue a save waits on.
       if (opts.refresh) {
@@ -2720,6 +2724,17 @@ class IntegrationManager {
       }
       return true;
     });
+    try {
+      return await landed;
+    } catch (err) {
+      // The queue could not run it (the saved switch would not load), and both callers `void` this:
+      // the tile says so instead of staying at "connecting", and nothing is left unhandled.
+      const message = errorMessage(err);
+      console.warn(`[integration-manager] Planning Center's credential check could not be applied: ${scrub(message)}`);
+      this.setConnectionState("planning-center", "error", message);
+      this.broadcastStates();
+      return false;
+    }
   }
 
   /**
