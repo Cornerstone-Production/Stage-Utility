@@ -57,7 +57,7 @@ class OscManager {
     write: (list) => {
       this.targets = list;
     },
-    save: (next) => oscStore.save(next.map(configOf)),
+    save: (next) => oscStore.save(next.map((t) => ({ ...configOf(t), offMeansOff: true }))),
     switchOff: (t) => ({ ...t, enabled: false }),
   });
   private sendSocket: dgram.Socket | null = null;
@@ -112,53 +112,12 @@ class OscManager {
     console.log("[osc] init");
     const settings = await settingsStore.load();
     this.feedbackPort = settings.oscFeedbackPort ?? 9000;
-    const cfgs = settings.oscTargetsSwitchedOn ? await oscStore.load() : await this.switchOnOnce(await oscStore.load());
+    const cfgs = await oscStore.load();
     this.targets = cfgs.map(idleTarget);
     this.ensureSendSocket();
     this.reapply();
     this.bindFeedback();
     console.log(`[osc] init complete — ${this.targets.length} target(s), feedback port ${this.feedbackPort}`);
-  }
-
-  /**
-   * The first start since send() reads a target's switch: every stored target is
-   * switched on, so one left off (as every new target used to be made) does not go
-   * silent, and the settings flag records the pass so a target switched off after
-   * it stays off. Only `enabled` changes. A save that fails leaves the targets as
-   * they are and the pass for the next start: said, and not thrown, because this is
-   * a boot step with nobody above it who could act and a full disk must not stop
-   * the server starting.
-   */
-  private async switchOnOnce(cfgs: OscTargetConfig[]): Promise<OscTargetConfig[]> {
-    // A file that could not be read served its defaults: no targets, so recording
-    // the pass would leave the real ones off for good once it reads again; or no
-    // flag, though the pass may have run, so switching on would undo the
-    // operator's offs.
-    const unreadable = oscStore.refusingSaves() ?? settingsStore.refusingSaves();
-    if (unreadable || oscStore.loadedFromCorrupt || settingsStore.loadedFromCorrupt()) {
-      console.warn(`[osc] switching the stored targets on waits for a start that can read them: ${scrub(unreadable?.message ?? "a file was corrupt")}`);
-      return cfgs;
-    }
-    const off = cfgs.filter((c) => !c.enabled);
-    const next = off.length > 0 ? cfgs.map((c) => (c.enabled ? c : { ...c, enabled: true })) : cfgs;
-    try {
-      // The targets first: a crash before the flag only runs a pass that changes nothing.
-      if (off.length > 0) await oscStore.save(next);
-    } catch (err) {
-      console.warn(`[osc] switching the stored targets on was not saved, so it is tried again at the next start: ${scrub(errorMessage(err))}`);
-      return cfgs;
-    }
-    // The targets are on, on disk: what runs now. A flag that did not save runs a
-    // pass at the next start that finds them on already.
-    await settingsStore.patch({ oscTargetsSwitchedOn: true }).catch((err: unknown) => {
-      console.warn(`[osc] the targets are switched on, but that the pass ran was not saved, so it runs again at the next start: ${scrub(errorMessage(err))}`);
-    });
-    if (off.length > 0) {
-      console.log(
-        `[osc] switched on ${scrub(off.length)} target(s) left off, once, since a target switched off is now sent nothing: ${scrub(off.map((c) => c.name).join(", "))}`,
-      );
-    }
-    return next;
   }
 
   // ── Public API ─────────────────────────────────────────────────────────

@@ -22,13 +22,14 @@ manager uses Node's built-in `dgram` plus a hand-rolled OSC codec.
   before it is switched on. A new target is made switched on.
 
   Earlier releases sent to a switched-off target all the same, and made new
-  targets off. The first start after updating from one switches every stored
-  target on, once, so none of those goes silent, and logs `[osc] switched on N target(s)
-  left off, once, …` naming them. A target switched off after that stays off.
-  Only the switch changes; nothing else in `osc-targets.json` is touched. A
-  start that cannot read that file or `settings.json` leaves the pass for one
-  that can. A target file recovered by hand from a `.corrupt-*` copy after the
-  pass has run keeps its targets as they were: switch them on in Integrations.
+  targets off. Every target saved since carries `"offMeansOff": true`; one
+  without it was written by an earlier release and is read as switched on, so
+  none of those goes silent, with `[osc] osc-targets.json: switched on N
+  target(s) an earlier release left off, …` naming them. A target switched off
+  since stays off, and a restored backup's targets carry their own answer, so
+  a backup without `osc-targets.json` leaves the switches as they are. Only the
+  switch changes, and `osc-targets.json` keeps what it has (the line repeats at
+  each start) until a target is next saved.
 - **Feedback:** one shared UDP socket listens on the feedback port (default
   `9000`). Incoming OSC is stored per `targetId::address` (and under a `*`
   wildcard so a button can match regardless of which target replied) and
