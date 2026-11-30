@@ -298,9 +298,9 @@ jobs:
               echo
               echo "No version was minted and no artifacts were built."
               echo
-              echo "Only \`feat\`, \`fix\`, \`perf\`, \`polish\` or a breaking change trigger a release."
+              echo "Only \`feat\`, \`add\`, \`fix\`, \`perf\`, \`polish\` or a breaking change trigger a release."
               echo "\`build\`, \`chore\`, \`ci\`, \`docs\`, \`refactor\`, \`test\` and \`revert\` do not, and"
-              echo "neither does a \`feat\`/\`fix\`/\`perf\`/\`polish\` scoped to the release tooling itself"
+              echo "neither does a \`feat\`/\`add\`/\`fix\`/\`perf\`/\`polish\` scoped to the release tooling itself"
               echo "(\`release\`, \`ci\`, \`dx\`, \`test\`) — they ride along with the next one"
               echo "that does. See docs/contributing.md."
               echo
@@ -317,7 +317,7 @@ jobs:
               if [ "$TOTAL" -gt 40 ]; then echo "… and $((TOTAL - 40)) more"; fi
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
-            echo "::notice title=No release::Nothing user-visible since ${LAST:-the beginning} — $TOTAL commit(s), none of them feat/fix/perf/polish. They will ship with the next release."
+            echo "::notice title=No release::Nothing user-visible since ${LAST:-the beginning} — $TOTAL commit(s), none of them feat/add/fix/perf/polish. They will ship with the next release."
             exit 0
           fi
 

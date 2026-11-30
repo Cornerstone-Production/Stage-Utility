@@ -30,8 +30,9 @@ import { isMain } from "./is-main.ts";
 import { BETA_ONLY_TRAILER, parseSubject } from "../main/services/commit-subject.ts";
 import COMMIT_TYPE_FILE from "../main/services/commit-types.json" with { type: "json" };
 
-const PATCH_TYPES = new Set<string>(COMMIT_TYPE_FILE.patch);
-const FEAT_TYPES = new Set<string>(COMMIT_TYPE_FILE.minor);
+/** A capability (`feat`, and the patch-level `add`) is what a beta-only fix repairs; it is never beta-only itself. */
+const FEAT_TYPES = new Set<string>(COMMIT_TYPE_FILE.capability);
+const PATCH_TYPES = new Set<string>(COMMIT_TYPE_FILE.patch.filter((t) => !FEAT_TYPES.has(t)));
 const typeOf = (subject: string) => parseSubject(subject)?.type ?? "";
 
 function git(args: string[]): string {
@@ -129,7 +130,7 @@ function main() {
   const flagged = findBetaOnlyCandidates(base, stableTag);
 
   if (flagged.length === 0) {
-    console.log(`Checked every ${COMMIT_TYPE_FILE.patch.join("/")} commit against ${stableTag} — none looked beta-only.`);
+    console.log(`Checked every ${[...PATCH_TYPES].join("/")} commit against ${stableTag} — none looked beta-only.`);
     return;
   }
 
