@@ -56,6 +56,7 @@ import type { DeployCredentials } from "./servicecue-deploy-store.js";
 import type { ServiceActivity } from "./service-activity.js";
 import { backoffMs } from "./servicecue-publisher.js";
 import type { DeployError, DeployState, DeployStatus } from "../types/servicecue-publish-status.js";
+import { cleared } from "./timers.js";
 
 /** What the publisher asks of this. */
 export interface DeployHook {
@@ -344,8 +345,7 @@ export class ServiceCueDeployer implements DeployHook {
   }
 
   private clearTimer(): void {
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = null;
+    this.timer = cleared(this.timer);
   }
 
   private arm(ms: number): void {

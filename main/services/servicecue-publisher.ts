@@ -80,7 +80,7 @@ import type {
 import type { CategoryRole } from "../types/servicecue-roles.js";
 import type { PublishProblem, PublisherStatus, SourceProblem } from "../types/servicecue-publish-status.js";
 import { WriteQueue } from "./write-queue.js";
-import { backoffMs } from "./timers.js";
+import { backoffMs, cleared } from "./timers.js";
 import { FIXED_DOC_KEYS, FRAME_DOCS, PUBLISH_UPCOMING_DAYS, assetContentType, isFrameChannel, rundownKey, type FrameChannel, type PublicState } from "../types/servicecue-publish.js";
 
 // ── Cadence ──────────────────────────────────────────────────────────────────
@@ -556,8 +556,7 @@ export class ServiceCuePublisher {
     run.failures.clear();
     run.problem = null;
     run.retryAt = 0;
-    if (run.retryTimer) clearTimeout(run.retryTimer);
-    run.retryTimer = null;
+    run.retryTimer = cleared(run.retryTimer);
   }
 
   /** A failure waiting can fix: back off, say so once, and probe with a heartbeat when the wait is over. */

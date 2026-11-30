@@ -19,6 +19,7 @@
 
 import type { DuplicateCheck, DuplicateServer } from "../types/kiosk.js";
 import { scrub } from "./scrub.js";
+import { cleared } from "./timers.js";
 
 const RECHECK_MS = 60_000;
 const REPLY_WINDOW_MS = 3_000;
@@ -129,8 +130,7 @@ export function recheckFromScratch(): void {
 function checkNow(): void {
   const o = opts;
   if (!o) return;
-  if (windowTimer) clearTimeout(windowTimer);
-  windowTimer = null;
+  windowTimer = cleared(windowTimer);
   const round = ++started;
   inFlight = true;
   void o.send().then((failure) => {

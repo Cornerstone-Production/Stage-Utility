@@ -1,10 +1,18 @@
 // timers.ts — clearing a timer held in a nullable field, and how long to wait
 // before the next try.
 
-/** Clears `timer` if one is set, and returns null to store in its place:
+/** Clears the `setTimeout` handle `timer` if one is set, and returns null to store in its place:
  *  `this.retryTimer = cleared(this.retryTimer)`. */
 export function cleared(timer: NodeJS.Timeout | null): null {
   if (timer) clearTimeout(timer);
+  return null;
+}
+
+/** `cleared` for a `setInterval` handle. Node accepts either clear on either handle, but a
+ *  test that mocks `setTimeout` alone leaves a real interval running if it is cleared through
+ *  the mocked `clearTimeout`, so each kind is cleared by its own function. */
+export function clearedInterval(timer: NodeJS.Timeout | null): null {
+  if (timer) clearInterval(timer);
   return null;
 }
 

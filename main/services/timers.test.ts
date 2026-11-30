@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 
-import { trailing } from "./timers.js";
+import { cleared, clearedInterval, trailing } from "./timers.js";
 
 describe("trailing", () => {
   beforeEach(() => mock.timers.enable({ apis: ["setTimeout"] }));
@@ -51,5 +51,25 @@ describe("trailing", () => {
     mock.timers.tick(100);
     mock.timers.tick(100);
     assert.equal(flushed, 2);
+  });
+});
+
+describe("cleared and clearedInterval", () => {
+  // A test that mocks setTimeout alone clears a real interval through the mocked clearTimeout, which
+  // cannot see it: the interval runs on and the process never exits (output-reconnect.test.ts hung on it).
+  // So each kind goes through its own clear function.
+  test("each handle is cleared by its own function, and null comes back with or without one", (t) => {
+    const clearTimeoutSpy = t.mock.method(globalThis, "clearTimeout", () => {});
+    const clearIntervalSpy = t.mock.method(globalThis, "clearInterval", () => {});
+    const timeout = {} as NodeJS.Timeout;
+    const interval = {} as NodeJS.Timeout;
+    assert.equal(cleared(timeout), null);
+    assert.equal(clearedInterval(interval), null);
+    assert.deepEqual(clearTimeoutSpy.mock.calls.map((c) => c.arguments[0]), [timeout]);
+    assert.deepEqual(clearIntervalSpy.mock.calls.map((c) => c.arguments[0]), [interval]);
+    assert.equal(cleared(null), null);
+    assert.equal(clearedInterval(null), null);
+    assert.equal(clearTimeoutSpy.mock.calls.length, 1, "cleared(null) cleared something");
+    assert.equal(clearIntervalSpy.mock.calls.length, 1, "clearedInterval(null) cleared something");
   });
 });

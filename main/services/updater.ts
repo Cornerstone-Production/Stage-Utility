@@ -46,6 +46,7 @@ import { plural } from "./plural.js";
 import { latestOnTrack, newerThan, unpublishedTags } from "./release-tags.js";
 import { appendUpdateLog, updateLogPath } from "./update-log.js";
 import { scrub, scrubError } from "./scrub.js";
+import { clearedInterval } from "./timers.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -1052,10 +1053,7 @@ export class Updater {
 
   private stopProgressPolling(): void {
     this.watchdog.end();
-    if (this.progressTimer) {
-      clearInterval(this.progressTimer);
-      this.progressTimer = null;
-    }
+    this.progressTimer = clearedInterval(this.progressTimer);
   }
 
   private broadcast(): void {
