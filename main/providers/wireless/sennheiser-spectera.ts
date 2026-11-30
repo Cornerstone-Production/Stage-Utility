@@ -4,14 +4,8 @@
 // Transport differs from EW-DX/EW-G4 (which are UDP/45): Spectera's API is REST over
 // HTTPS on port 443 with HTTP Basic Auth — username is the fixed `controlSennheiser`,
 // the password is set on the base station via its WebUI / LinkDesk (API access is
-// disabled until a password exists). Pure-LAN. The base station's certificate is
-// one it made itself, so no CA vouches for it: the driver remembers it on the first
-// connection, and every request carrying the password goes through a PinnedAgent
-// (tls-certificate.ts) that hands it a connection only when the presented key is
-// the remembered one. Trust follows the key, not the certificate's dates: a
-// certificate re-issued for the same key is used and remembered in its place, and
-// one for another key is refused before the password is sent until the operator
-// trusts it.
+// disabled until a password exists). Pure-LAN. Its certificate is remembered on first
+// use and required, by its key, of every request carrying the password: tls-certificate.ts.
 // Live updates arrive on an SSE stream:
 //   GET  /api/ssc/state/subscriptions          → text/event-stream, yields a sessionUUID
 //   PUT  /api/ssc/state/subscriptions/{uuid}    → the resource paths we want pushed
@@ -32,7 +26,7 @@ import { createSseReader, keepSocketAlive, SSE_MAX_BUFFER, type SseEvent, type S
 
 import type { CertificateChange, DeviceChannel, DeviceProvider, TlsPin, TrustOutcome } from "../../types/devices.js";
 import { DeviceProviderBase, blankChannel, type ChannelState } from "./device-provider-base.js";
-import { PinnedAgent, pinFromStored, presentedInstead, readPresentedCertificate, type PresentedCertificate } from "./tls-certificate.js";
+import { PinnedAgent, pinFromStored, pinOf, presentedInstead, readPresentedCertificate, type PresentedCertificate } from "./tls-certificate.js";
 
 const DEBUG = !!process.env.SPECTERA_DEBUG;
 const DEFAULT_PORT = 443;
@@ -155,7 +149,7 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
     if (!this.running || !host) return { ok: false, reason: "The connection is not running." };
     let cert: PresentedCertificate;
     try {
-      cert = await readPresentedCertificate(host, this.port, this.timeoutMs);
+      cert = await this.presented(host);
     } catch (err) {
       console.warn(`[spectera] ${this.where()} could not be reached to trust its certificate: ${scrub(errorMessage(err))}`);
       return { ok: false, reason: `The base station could not be reached: ${errorMessage(err)}` };
@@ -291,7 +285,7 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
     const attempt = this.attempt;
     const current = () => this.running && attempt === this.attempt;
     try {
-      const cert = await readPresentedCertificate(host, this.port, this.timeoutMs);
+      const cert = await this.presented(host);
       return current() ? cert : null;
     } catch (err) {
       if (!current()) return null;
@@ -302,9 +296,14 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
     }
   }
 
+  /** The certificate `host` presents now. Each caller handles a failure its own way. */
+  private presented(host: string): Promise<PresentedCertificate> {
+    return readPresentedCertificate(host, this.port, this.timeoutMs);
+  }
+
   /** Remember `cert` as the one every credentialed request requires, and tell the manager. */
   private remember(cert: PresentedCertificate, trustedAt: string): void {
-    const pin = { certPem: cert.pem, certSha256: cert.certSha256, spkiSha256: cert.spkiSha256, trustedAt };
+    const pin = pinOf(cert, trustedAt);
     this.setPin(pin);
     this.emitCertificate({ pin });
   }
@@ -669,7 +668,6 @@ function short(sha256: string): string {
 function changeFrom(cert: PresentedCertificate, pin: TlsPin | null): CertificateChange {
   return { presentedSha256: cert.certSha256, presentedValidFrom: cert.validFrom, rememberedSha256: pin?.certSha256 ?? "", rememberedAt: pin?.trustedAt ?? "" };
 }
-
 
 /**
  * Hang up on a request this driver no longer wants: the stream, or a check on it.

@@ -11,7 +11,7 @@ import { newTargetName, requireTarget } from "./target-list.js";
 
 import type { CertificateEvent, TlsPin, WirelessConnection, WirelessConnectionView } from "../types/devices.js";
 import type { ConnectedWith } from "./device-manager.js";
-import { pinFromStored } from "../providers/wireless/tls-certificate.js";
+import { pinFromStored, toStoredPin } from "../providers/wireless/tls-certificate.js";
 import type { ConnectionState, IntegrationDescriptor } from "../types/integrations.js";
 import { providerRegistry } from "../providers/registry.js";
 import { broadcast } from "./broadcaster.js";
@@ -460,7 +460,7 @@ class WirelessManager {
           enabled,
           config: splitConfig(config).safe,
           // The certificate and when it was trusted; its fingerprints are worked out on load.
-          ...(tlsPin ? { tlsPin: "unreadable" in tlsPin ? tlsPin.unreadable : { certPem: tlsPin.certPem, trustedAt: tlsPin.trustedAt } } : {}),
+          ...(tlsPin ? { tlsPin: "unreadable" in tlsPin ? tlsPin.unreadable : toStoredPin(tlsPin) } : {}),
         })),
       );
     } catch (err) {

@@ -169,7 +169,7 @@ export class DeviceManager {
         this.connectionStateListener?.(connectionId, newState);
       });
       const connectedWith: ConnectedWith = { providerId: conn.providerId, config: { ...conn.config } };
-      provider.onCertificate((event) => this.certificateListener?.(connectionId, event, connectedWith));
+      provider.onCertificate?.((event) => this.certificateListener?.(connectionId, event, connectedWith));
 
       conn.connection = "connecting";
       conn.message = null;

@@ -15,10 +15,9 @@ import { oscManager } from "../osc-manager.js";
 import * as youtubeConnect from "../youtube-connect.js";
 import { isRecord } from "../../types/is-record.js";
 import { answeringUnknownTarget } from "./unknown-target.js";
+import { SHA256_FINGERPRINT } from "../../providers/wireless/tls-certificate.js";
 import { OSC_CONFIG_RULES, parseTargetPatch, wrappedPatch } from "../target-list.js";
 
-/** A certificate's SHA-256 as Node's fingerprint256 gives it. */
-const SHA256_FINGERPRINT = /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/;
 
 export async function integrationRoutes(c: RouteCtx): Promise<void> {
   const { req, res, pathname, method } = c;

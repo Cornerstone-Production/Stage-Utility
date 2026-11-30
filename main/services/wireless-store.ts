@@ -2,8 +2,7 @@
 // enabled, config, and a remembered certificate). Runtime fields
 // (connection/message/certificateChange) are never persisted.
 
-import { pinFromStored } from "../providers/wireless/tls-certificate.js";
-import type { StoredTlsPin } from "../types/devices.js";
+import { pinFromStored, toStoredPin } from "../providers/wireless/tls-certificate.js";
 import { DataStore } from "./data-store.js";
 import { checked, optional, refuse, targetEntries } from "./restore-check.js";
 import { splitConfig } from "./wireless-credentials.js";
@@ -40,7 +39,7 @@ export const wirelessStore = new DataStore<WirelessConnectionConfig[]>("wireless
       if (tlsPin === undefined) return entry;
       const pin = pinFromStored(tlsPin);
       if (!pin) refuse(`wireless connection ${i + 1}'s remembered certificate is not a certificate with a date it was trusted`);
-      return { ...entry, tlsPin: { certPem: (tlsPin as StoredTlsPin).certPem, trustedAt: pin.trustedAt } };
+      return { ...entry, tlsPin: toStoredPin(pin) };
     }),
   ),
 });

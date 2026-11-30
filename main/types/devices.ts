@@ -156,9 +156,9 @@ export interface DeviceProvider {
   onStatus(cb: (s: DeviceStatus) => void): void;
   /** Register a callback that fires whenever the provider's connection state transitions. */
   onConnectionStateChange(cb: (state: ConnectionState) => void): void;
-  /** Register a callback for a certificate learned or changed. A provider that
-   *  remembers no certificate never calls it. */
-  onCertificate(cb: (event: CertificateEvent) => void): void;
+  /** Register a callback for a certificate learned or changed. Only a provider
+   *  that remembers a certificate has this. */
+  onCertificate?(cb: (event: CertificateEvent) => void): void;
   /** Read the certificate presented now and trust it if it is still `sha256`.
    *  Only a provider that remembers a certificate has this. */
   trustPresented?(sha256: string): Promise<TrustOutcome>;

@@ -43,16 +43,6 @@ export function droppedCredentialMessage(what: string, labels: readonly string[]
   );
 }
 
-/**
- * What a save that forgot a Spectera base station's remembered certificate says:
- * beside a cleared password, and alone when none was stored. The copy lives here
- * only, so it can change in one place (the alone case is pending sign-off).
- */
-const CERTIFICATE_FORGOTTEN = {
-  withPassword: "The remembered certificate was forgotten too.",
-  alone: (what: string) => `${what}: the remembered certificate was forgotten because the address changed.`,
-};
-
 /** The notice for a save, or null when it cleared nothing: `droppedCredentialFields` and `droppedCredentialMessage` in one.
  *  `certificateForgotten`: the save also forgot a Spectera base station's
  *  remembered certificate, which the server drops by the same rule. */
@@ -65,7 +55,7 @@ export function droppedCredentialNotice(
   certificateForgotten = false,
 ): string | null {
   const dropped = droppedCredentialFields(schema, before, sent, after);
-  if (dropped.length === 0) return certificateForgotten ? CERTIFICATE_FORGOTTEN.alone(what) : null;
+  if (dropped.length === 0) return certificateForgotten ? `${what}: the remembered certificate was forgotten because the address changed.` : null;
   const message = droppedCredentialMessage(what, dropped.map((f) => f.label));
-  return certificateForgotten ? `${message} ${CERTIFICATE_FORGOTTEN.withPassword}` : message;
+  return certificateForgotten ? `${message} The remembered certificate was forgotten too.` : message;
 }

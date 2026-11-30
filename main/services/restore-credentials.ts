@@ -31,7 +31,7 @@ import { scrub } from "./scrub.js";
 import { secretsStore } from "./secrets.js";
 import { feedSecretSlot } from "./video/feed-id.js";
 import { pullCredentialTarget } from "./video/feed-input.js";
-import { pinFromStored } from "../providers/wireless/tls-certificate.js";
+import { pinFromStored, toStoredPin } from "../providers/wireless/tls-certificate.js";
 import { wirelessCredentialTarget, wirelessSecretSlot } from "./wireless-credentials.js";
 import { isRecord } from "../types/is-record.js";
 
@@ -122,7 +122,7 @@ export async function keepRememberedCertificates(restored: unknown): Promise<unk
     const pin = pinFromStored(was?.tlsPin);
     if (!was || !pin || credentialTargetMoved(target(was), target(e as Entry))) return e;
     console.log(`[config-snapshot] ${scrub(was.name)}: the backup remembers no certificate for it, so the one this box remembers is kept`);
-    return { ...e, tlsPin: { certPem: pin.certPem, trustedAt: pin.trustedAt } };
+    return { ...e, tlsPin: toStoredPin(pin) };
   });
 }
 

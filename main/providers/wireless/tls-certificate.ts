@@ -3,19 +3,19 @@
 // A base station answers with a certificate it made itself, which no CA has
 // signed, and which outlives its validity dates: a factory certificate is not
 // renewed until a reset, and a Pi's clock can be wrong. Node's own check refuses
-// all of that before anything can be learned or compared, so every connection
-// here is made with that check off, in one place (connectUnverified), and is
-// decided by the key instead: the reader hangs up as soon as it has the
-// certificate, and the pinned agent hands a connection to an HTTP request only
-// when the presented public key is the remembered one. Neither writes a byte of
-// application data before that decision.
+// all of that before anything can be learned or compared. So every connection
+// here is made with that check off, in one place (connectUnverified), and the
+// remembered public key decides instead: the reader hangs up as soon as it has
+// the certificate, and the pinned agent hands a connection to an HTTP request
+// only when the presented key is the remembered one. Nothing is written before
+// that decision. The pin is the key; the certificate's SHA-256 is what is shown.
 
 import { createHash, X509Certificate } from "node:crypto";
 import * as https from "node:https";
 import type { Duplex } from "node:stream";
 import * as tls from "node:tls";
 
-import type { TlsPin } from "../../types/devices.js";
+import type { StoredTlsPin, TlsPin } from "../../types/devices.js";
 
 /** A certificate as the driver compares and remembers it. */
 export interface PresentedCertificate {
@@ -27,6 +27,9 @@ export interface PresentedCertificate {
   /** When it became valid, ISO. */
   validFrom: string;
 }
+
+/** A certificate's SHA-256 as fingerprint256 gives it: 32 colon-separated upper-case hex bytes. */
+export const SHA256_FINGERPRINT = /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/;
 
 function describe(cert: X509Certificate): PresentedCertificate {
   return {
@@ -46,6 +49,16 @@ export function certificateFromPem(pem: string): PresentedCertificate {
   return describe(new X509Certificate(pem));
 }
 
+/** `cert` remembered, trusted since `trustedAt`. */
+export function pinOf(cert: PresentedCertificate, trustedAt: string): TlsPin {
+  return { certPem: cert.pem, certSha256: cert.certSha256, spkiSha256: cert.spkiSha256, trustedAt };
+}
+
+/** A pin as a file keeps it: the certificate and its date, never its fingerprints. */
+export function toStoredPin(pin: StoredTlsPin): StoredTlsPin {
+  return { certPem: pin.certPem, trustedAt: pin.trustedAt };
+}
+
 /**
  * A remembered certificate with its fingerprints, from what a store or a caller
  * holds (`{ certPem, trustedAt }`), or null when that is not a certificate. The
@@ -56,8 +69,7 @@ export function pinFromStored(stored: unknown): TlsPin | null {
   const { certPem, trustedAt } = stored as Record<string, unknown>;
   if (typeof certPem !== "string" || typeof trustedAt !== "string") return null;
   try {
-    const cert = certificateFromPem(certPem);
-    return { certPem: cert.pem, certSha256: cert.certSha256, spkiSha256: cert.spkiSha256, trustedAt };
+    return pinOf(certificateFromPem(certPem), trustedAt);
   } catch {
     return null; // not a certificate: the caller decides what that means
   }
@@ -77,12 +89,11 @@ export function presentedInstead(err: unknown): PresentedCertificate | null {
 }
 
 /**
- * A TLS connection to `host:port` with Node's certificate check off, the one
- * such connection in main/. `decide` is called once: with the certificate when
- * the handshake completes and before anything is written, or with the failure
- * (no answer within `timeoutMs`, the TCP connect included; a failed handshake).
- * `keep()` takes the connection over from the timeout, for a caller that goes on
- * using it.
+ * A TLS connection to `host:port` with Node's certificate check off (see the
+ * header). `decide` is called once: with the certificate when the handshake
+ * completes, or with the failure (no answer within `timeoutMs`, the TCP connect
+ * included; a failed handshake). `keep()` takes the connection over from the
+ * timeout, for a caller that goes on using it.
  */
 function connectUnverified(
   host: string,
@@ -97,10 +108,6 @@ function connectUnverified(
     decide(err, cert);
   };
   const socket = tls.connect(
-    // `timeout` as an option, not setTimeout() afterwards: the option also covers
-    // the TCP connect, which is where a powered-off box behind a router hangs.
-    // The check is off because the key decides, not the chain or the dates (see
-    // the header); what is presented is compared before anything is sent.
     { host, port, timeout: timeoutMs, rejectUnauthorized: false },
     () => {
       const peer = socket.getPeerX509Certificate();
@@ -150,14 +157,11 @@ export function readPresentedCertificate(host: string, port: number, timeoutMs: 
 }
 
 /**
- * The agent every credentialed request to a base station goes through.
- *
- * Each connection is handed to its request only when the presented public key
- * is `spkiSha256`, whatever the certificate's dates or issuer, and the
- * certificate is reported through `onMatch` (a re-issue for the same key is one
- * the caller may want to remember). Anything else is closed before a byte of the request is written,
- * and the request fails with NotRemembered, carrying what was presented.
- * keepAlive is off: every request is its own connection, and its own check.
+ * The agent every credentialed request to a base station goes through: a
+ * connection is handed to its request only when the presented key is
+ * `spkiSha256` (see the header), and the certificate is reported through
+ * `onMatch`. Anything else fails the request with NotRemembered, carrying what
+ * was presented. keepAlive is off: every request is its own connection and check.
  */
 export class PinnedAgent extends https.Agent {
   /** Connections still in their handshake, which no request holds yet. */
