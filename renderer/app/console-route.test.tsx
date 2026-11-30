@@ -124,6 +124,10 @@ describe("the console page of a custom layout", () => {
 });
 
 describe("the console editor's save", () => {
+  /** Answer the editor's saves of NEVER_SAVED with `respond`; everything else falls through. */
+  const onSave = (respond: (body: { layoutRev?: number }) => unknown) => (u: string, init?: RequestInit) =>
+    init?.method === "PATCH" && u.includes(`/api/views/${NEVER_SAVED.id}`) ? respond(JSON.parse(String(init.body))) : undefined;
+
   /** Open the editor, delete the one object so there is something to save, and press Save. */
   async function editAndSave(): Promise<void> {
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
@@ -141,37 +145,29 @@ describe("the console editor's save", () => {
   }
 
   test("the first save carries the revision the editor opened, so a save made since is not overwritten", async () => {
-    const sent: Record<string, unknown>[] = [];
-    await openConsole(NEVER_SAVED.id, (u, init) => {
-      if (init?.method !== "PATCH" || !u.includes(`/api/views/${NEVER_SAVED.id}`)) return undefined;
-      sent.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+    const sent: { layoutRev?: number }[] = [];
+    await openConsole(NEVER_SAVED.id, onSave((body) => {
+      sent.push(body);
       return ok({ views: [CALENDAR, CUSTOM, { ...NEVER_SAVED, layout, layoutRev: 1 }], outputs: [] });
-    });
+    }));
     await editAndSave();
     await eventually(() => assert.equal(sent.length, 1, "the save was never sent"));
     assert.equal(sent[0]!.layoutRev, 0, "the first save went out with no revision: the server writes it over anything");
   });
 
   test("a first save refused as stale asks the operator, rather than saving or dropping it", async () => {
-    await openConsole(NEVER_SAVED.id, (u, init) => {
-      if (init?.method !== "PATCH" || !u.includes(`/api/views/${NEVER_SAVED.id}`)) return undefined;
-      // What the server answers a save whose revision is behind (view-routes.ts).
-      return reply(409, { error: "This view was changed by someone else while you were editing it (you started from revision 0, it is now 1).", code: "layout-conflict", currentRev: 1 });
-    });
+    // What the server answers a save whose revision is behind (view-routes.ts).
+    await openConsole(NEVER_SAVED.id, onSave(() => reply(409, { error: "This view was changed by someone else while you were editing it (you started from revision 0, it is now 1).", code: "layout-conflict", currentRev: 1 })));
     await editAndSave();
     await eventually(() => assert.ok(screen.getByText("Someone else changed this view"), "no conflict dialog"));
     assert.ok(screen.getByRole("button", { name: "Keep theirs" }));
   });
 
   test("an Overwrite the server then refuses says so, rather than failing quietly", async () => {
-    await openConsole(NEVER_SAVED.id, (u, init) => {
-      if (init?.method !== "PATCH" || !u.includes(`/api/views/${NEVER_SAVED.id}`)) return undefined;
-      const body = JSON.parse(String(init.body)) as { layoutRev?: number };
-      // The first save is stale; the Overwrite (no revision) then fails on the server.
-      return body.layoutRev === undefined
-        ? reply(500, { error: "disk full" })
-        : reply(409, { error: "Changed by someone else.", code: "layout-conflict", currentRev: 1 });
-    });
+    // The first save is stale; the Overwrite (no revision) then fails on the server.
+    await openConsole(NEVER_SAVED.id, onSave((body) => body.layoutRev === undefined
+      ? reply(500, { error: "disk full" })
+      : reply(409, { error: "Changed by someone else.", code: "layout-conflict", currentRev: 1 })));
     await editAndSave();
     fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Overwrite theirs" })));
     await eventually(() => assert.match(document.body.textContent ?? "", /Failed to save layout: disk full/, "the failed Overwrite told the operator nothing"));

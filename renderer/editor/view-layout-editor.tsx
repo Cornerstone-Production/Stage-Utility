@@ -1,11 +1,6 @@
 // The layout editor on a saved view: the view detail panel's and a console's.
-//
-// Every save carries the revision this editor opened, the first one included, so
-// a save built on a layout someone else has since replaced is refused and the
-// operator is asked (handleSetViewLayout's conflict dialog) rather than having
-// their work, or the other person's, silently lost. A view never saved has no
-// `layoutRev`, which is revision 0: sent as nothing, the server would write the
-// save over anything.
+// Every save carries the revision this editor opened, so a save built on a layout
+// someone else has since replaced gets handleSetViewLayout's conflict dialog.
 
 import { useState } from "react";
 import { LayoutEditor } from "./layout-editor";
@@ -29,8 +24,10 @@ export function ViewLayoutEditor({
 }) {
   // The revision THIS editing session started from. Not read off the live `view`
   // at save time: that moves the moment anyone else saves, so every save would
-  // look up to date. Advanced only by this editor's own saves. The caller keys
-  // this component by view, so it never carries one view's revision to another.
+  // look up to date. Advanced only by this editor's own saves. A view never saved
+  // has no `layoutRev`: that is revision 0, and sent as nothing the server would
+  // write over anything. Callers key this component by view, so it never carries
+  // one view's revision to another.
   const [sessionRev, setSessionRev] = useState(view.layoutRev ?? 0);
   // Remounting on it restarts the canvas on the layout in state, when a conflict
   // is resolved by keeping the other version.

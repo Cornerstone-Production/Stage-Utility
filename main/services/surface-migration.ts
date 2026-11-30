@@ -49,8 +49,6 @@ export interface MigrationResult {
  */
 function controlsIn(objects: readonly LayoutObject[] | undefined): string[] {
   const found = new Set<string>();
-  // Children by the property, not by type === "container": anything that grows
-  // children later is covered.
   walkLayoutObjects(objects ?? [], (o) => {
     // The object's type lives on its `config`, not the object itself.
     const type = o.config?.type;

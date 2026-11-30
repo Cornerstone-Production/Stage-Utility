@@ -78,10 +78,7 @@ export function ConsoleRoute() {
     return (
       <div className="h-full min-h-0 pt-3">
         <ViewLayoutEditor
-          // Keyed by the view, so the revision it saves at belongs to the console
-          // it was read from. Carried across a tab switch it would send one
-          // console's revision as another's, and a save built on nobody's layout
-          // is exactly what that revision exists to refuse.
+          // Keyed by the view: switching console tabs keeps this route mounted.
           key={view.id}
           view={view}
           templates={s.layoutTemplates}
