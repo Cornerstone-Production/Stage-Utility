@@ -436,6 +436,20 @@ describe("OSC targets are switched on", () => {
     assert.equal(made?.enabled, true);
   });
 
+  test("a start that read settings.json from defaults leaves the targets as they are", async (t) => {
+    captureConsole(t, "log");
+    captureConsole(t, "warn");
+    // A corrupt settings.json is set aside and served as the defaults: no flag,
+    // though the pass may well have run. Switching on then would undo the operator's offs.
+    const OFF = "cdcdcdcd-0000-4000-8000-000000000008";
+    await setTargets([{ id: OFF, name: "Operator off", enabled: false, config: { host: IP_HOST, port: 8000 } }]);
+    const real = await settingsStore.load();
+    t.mock.method(settingsStore, "load", async () => ({ ...real, oscFeedbackPort: PORT, oscTargetsSwitchedOn: undefined }));
+    t.mock.method(settingsStore, "loadedFromCorrupt", () => true);
+    await oscManager.init();
+    assert.equal(oscManager.listTargets().find((x) => x.id === OFF)?.enabled, false, "a settings file read from defaults switched the operator's off back on");
+  });
+
   // Last: a store that failed to read refuses saves for the rest of the process.
   test("a start that could not read the targets leaves the pass for one that can", async (t) => {
     captureConsole(t, "log");

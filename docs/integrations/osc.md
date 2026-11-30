@@ -25,7 +25,10 @@ manager uses Node's built-in `dgram` plus a hand-rolled OSC codec.
   targets off. The first start after updating from one switches every stored
   target on, once, so none of those goes silent, and logs `[osc] switched on N target(s)
   left off, once, …` naming them. A target switched off after that stays off.
-  Only the switch changes; nothing else in `osc-targets.json` is touched.
+  Only the switch changes; nothing else in `osc-targets.json` is touched. A
+  start that cannot read that file or `settings.json` leaves the pass for one
+  that can. A target file recovered by hand from a `.corrupt-*` copy after the
+  pass has run keeps its targets as they were: switch them on in Integrations.
 - **Feedback:** one shared UDP socket listens on the feedback port (default
   `9000`). Incoming OSC is stored per `targetId::address` (and under a `*`
   wildcard so a button can match regardless of which target replied) and

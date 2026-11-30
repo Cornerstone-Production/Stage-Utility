@@ -280,6 +280,11 @@ export const settingsStore = {
     return store.refusingSaves();
   },
 
+  /** settings.json was corrupt and set aside, so what load() serves is the defaults: see DataStore.loadedFromCorrupt. */
+  loadedFromCorrupt(): boolean {
+    return store.loadedFromCorrupt;
+  },
+
   // There is deliberately no `save`. A whole-object write is a read-modify-write
   // that is not serialized against anything, so it undoes every field written
   // between the read and the write -- and one of those fields is idFloors, the

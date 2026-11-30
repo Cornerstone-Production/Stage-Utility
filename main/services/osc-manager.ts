@@ -130,11 +130,13 @@ class OscManager {
    * the server starting.
    */
   private async switchOnOnce(cfgs: OscTargetConfig[]): Promise<OscTargetConfig[]> {
-    // A file that could not be read served no targets, so recording the pass now
-    // would leave the real ones off for good once it reads again.
+    // A file that could not be read served its defaults: no targets, so recording
+    // the pass would leave the real ones off for good once it reads again; or no
+    // flag, though the pass may have run, so switching on would undo the
+    // operator's offs.
     const unreadable = oscStore.refusingSaves() ?? settingsStore.refusingSaves();
-    if (unreadable || oscStore.loadedFromCorrupt) {
-      console.warn(`[osc] switching the stored targets on waits for a start that can read them: ${scrub(unreadable?.message ?? "osc-targets.json was corrupt")}`);
+    if (unreadable || oscStore.loadedFromCorrupt || settingsStore.loadedFromCorrupt()) {
+      console.warn(`[osc] switching the stored targets on waits for a start that can read them: ${scrub(unreadable?.message ?? "a file was corrupt")}`);
       return cfgs;
     }
     const off = cfgs.filter((c) => !c.enabled);
@@ -142,11 +144,15 @@ class OscManager {
     try {
       // The targets first: a crash before the flag only runs a pass that changes nothing.
       if (off.length > 0) await oscStore.save(next);
-      await settingsStore.patch({ oscTargetsSwitchedOn: true });
     } catch (err) {
       console.warn(`[osc] switching the stored targets on was not saved, so it is tried again at the next start: ${scrub(errorMessage(err))}`);
       return cfgs;
     }
+    // The targets are on, on disk: what runs now. A flag that did not save runs a
+    // pass at the next start that finds them on already.
+    await settingsStore.patch({ oscTargetsSwitchedOn: true }).catch((err: unknown) => {
+      console.warn(`[osc] the targets are switched on, but that the pass ran was not saved, so it runs again at the next start: ${scrub(errorMessage(err))}`);
+    });
     if (off.length > 0) {
       console.log(
         `[osc] switched on ${scrub(off.length)} target(s) left off, once, since a target switched off is now sent nothing: ${scrub(off.map((c) => c.name).join(", "))}`,
