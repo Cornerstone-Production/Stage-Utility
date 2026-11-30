@@ -397,3 +397,44 @@ describe("the RossTalk panel's Test", () => {
     }
   });
 });
+
+describe("an open OSC card follows a change made in another window", () => {
+  // The card seeded host, port and the subscribe fields from the first list it saw and
+  // never looked again, so another window's edit never reached it and a blur saved the
+  // stale value over that edit. Each field follows its own saved value.
+  const moved = { host: "192.0.2.77", port: 9001, subscribeAddress: "/xremote", subscribeIntervalSec: 5 };
+
+  test("each field shows what another window saved", async () => {
+    const net = stub(OSC_READS([OSC_TARGET()]));
+    try {
+      await mount(React.createElement(OscTargetsPanel));
+      await eventually(() => screen.getByRole("textbox", { name: "Host" }));
+      await eventually(() => assert.ok(FakeEventSource.last, "the panel opened no stream"));
+      FakeEventSource.last!.push("osc:targets-changed", [OSC_TARGET({ config: moved })]);
+      await settle({ turns: 3 });
+      const shown = (name: string) => (screen.getByRole("textbox", { name }) as HTMLInputElement).value;
+      assert.deepEqual(
+        [shown("Host"), shown("Port"), shown("Subscribe address"), shown("Subscribe interval seconds")],
+        ["192.0.2.77", "9001", "/xremote", "5"],
+      );
+    } finally {
+      net.restore();
+    }
+  });
+
+  test("a field being typed in keeps its draft when another field changes elsewhere", async () => {
+    const net = stub(OSC_READS([OSC_TARGET()]));
+    try {
+      await mount(React.createElement(OscTargetsPanel));
+      const host = await eventually(() => screen.getByRole("textbox", { name: "Host" }) as HTMLInputElement);
+      await eventually(() => assert.ok(FakeEventSource.last, "the panel opened no stream"));
+      fireEvent.change(host, { target: { value: "192.0.2.99" } });
+      FakeEventSource.last!.push("osc:targets-changed", [OSC_TARGET({ config: { host: "192.0.2.2", port: 9001 } })]);
+      await settle({ turns: 3 });
+      assert.equal(host.value, "192.0.2.99", "another field's change put the saved host back");
+      assert.equal((screen.getByRole("textbox", { name: "Port" }) as HTMLInputElement).value, "9001");
+    } finally {
+      net.restore();
+    }
+  });
+});

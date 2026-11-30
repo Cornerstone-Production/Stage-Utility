@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type Dispatch, type SetStateAction } from "react";
 
 /**
  * Run `reset` during render on mount and whenever any of `deps` changes,
@@ -38,4 +38,12 @@ export function useResyncOn(deps: readonly unknown[], reset: () => void): void {
     setLast(deps);
     reset();
   }
+}
+
+/** State that starts as `saved` and goes back to it whenever `saved` changes: a
+ *  field draft that follows its own stored value and nothing else. */
+export function useSavedState<T>(saved: T): [T, Dispatch<SetStateAction<T>>] {
+  const [value, setValue] = useState(saved);
+  useResyncOn([saved], () => setValue(saved));
+  return [value, setValue];
 }
