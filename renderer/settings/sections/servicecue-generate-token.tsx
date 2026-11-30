@@ -307,8 +307,8 @@ export type SetupCredentials = { accountId: string; token?: string } | null;
 
 /**
  * Setup's "Make the token from this server": the Cloudflare fields, and Generate token. Nothing is saved
- * until Generate token, which saves the address and these, then makes the token; no confirm, since there
- * is no token to replace.
+ * until Generate token, which saves the address and these, then makes the token, asking first only when
+ * a token is already saved (publishing switched off keeps it).
  */
 export function MakeTokenHere({
   deploy,

@@ -20,11 +20,12 @@ import { alerts, ok, reply, stubFetchWithLog } from "../../test-fixtures/fetch-l
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
+const { render, screen, cleanup, fireEvent, act, within } = await import("@testing-library/react");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const React = await import("react");
 const { PublicLinkCard, PublicLinkStatusRow, ProblemText, sentAgo } = await import("./servicecue-public-link.js");
 const { TooltipProvider } = await import("../../components/ui/index.js");
+const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
 const { RouterContextProvider } = await import("@tanstack/react-router");
 const { routerAt } = await import("../../test-fixtures/router.js");
 const { FORM_MASK, MASK } = await import("../../../main/services/mask.js");
@@ -198,7 +199,7 @@ function inApp(card: React.ReactElement): React.ReactElement {
   router = routerAt("/servicecue/manage", "/servicecue/manage", INTEGRATIONS);
   return React.createElement(
     RouterContextProvider,
-    { router, children: React.createElement(QueryClientProvider, { client }, React.createElement(TooltipProvider, null, card)) } as never,
+    { router, children: React.createElement(QueryClientProvider, { client }, React.createElement(TooltipProvider, null, card, React.createElement(ConfirmHost))) } as never,
   );
 }
 
@@ -411,6 +412,22 @@ describe("Not set up, making the token here", () => {
     assert.equal(sw().disabled, false, "the switch cannot be turned on with the token made here");
     assert.equal(screen.queryByRole("button", { name: "Paste a token instead" }), null);
     assert.equal(text().includes(CF_TOKEN), false);
+  });
+
+  test("asks first when a token is already saved, though publishing is off, and keeping it sends nothing", async () => {
+    server.dto = { ...off(), url: ORIGIN, token: MASK };
+    await mount();
+    await openIt();
+    await fire.change(screen.getByLabelText("Cloudflare account ID"), { target: { value: ACCOUNT } });
+    await fire.change(screen.getByLabelText("API token"), { target: { value: CF_TOKEN } });
+    await fire.click(screen.getByRole("button", { name: "Generate token" }));
+    const d = await screen.findByRole("alertdialog");
+    assert.match(d.textContent ?? "", /Replace the publishing token\?/);
+    await act(async () => {
+      fireEvent.click(within(d).getByRole("button", { name: "Keep the current token" }));
+      await settle();
+    });
+    assert.deepEqual(server.posts, [], "the saved token was replaced without asking");
   });
 
   test("a refused Cloudflare connection is said in the block, and no token is made", async () => {

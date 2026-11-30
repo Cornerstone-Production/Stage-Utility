@@ -492,7 +492,8 @@ export function PublicLinkCard({
    */
   function generateHere(credentials: SetupCredentials) {
     void generation.run({
-      confirmFirst: false,
+      // Off is not always setup: publishing switched off keeps its token, which this would replace.
+      confirmFirst: tokenStored,
       before: async () => {
         adopt(await invoke<PublishSettingsDTO>("servicecue:setPublish", { url: addr.trim() }));
         if (credentials) adopt(await invoke<PublishSettingsDTO>("servicecue:setDeployCredentials", credentials));
