@@ -74,6 +74,26 @@ export class PatchLinksNotUpdated extends Error {
   }
 }
 
+/** Entries of `unfollowed` kept before the oldest are folded together. */
+const MAX_UNFOLLOWED = 4;
+
+/** What a retry stamps from a replaced patch: each sheet's devices (their names and colours) and nothing else. */
+function forStamping(file: PatchFile): PatchFile {
+  return { updatedAt: file.updatedAt, sheets: file.sheets.map((s) => ({ ...s, endpoints: [], variants: [], assignments: emptyAssignments() })) };
+}
+
+/** Two replaced patches as one, `newer` winning: a sheet, and a device on it, as the newer one has it. A sheet or device only the older has stays. */
+function foldPatches(older: PatchFile, newer: PatchFile): PatchFile {
+  const sheets = new Map(older.sheets.map((s) => [s.id, s]));
+  for (const s of newer.sheets) {
+    const was = sheets.get(s.id);
+    const devices = new Map((was?.devices ?? []).map((d) => [d.id, d]));
+    for (const d of s.devices) devices.set(d.id, d);
+    sheets.set(s.id, { ...s, devices: [...devices.values()] });
+  }
+  return { updatedAt: newer.updatedAt, sheets: [...sheets.values()] };
+}
+
 /**
  * What a saved patch owes others before it is announced. `before` is the files it replaced, oldest
  * first: the one this save replaced, preceded by the ones earlier saves whose followers failed
@@ -86,13 +106,24 @@ class PatchStore {
   /**
    * The patch each save whose follower failed replaced, by the order the saves were stored in, until a later save's
    * followers all succeed with it in hand. Keyed per save so two saves in flight at once cannot overwrite each other's
-   * entry: a success clears only the entries it was handed. Held in memory: a restart forgets it.
+   * entry: a success clears only the entries it was handed. Held in memory: a restart forgets it. Each is cut down to
+   * what a retry stamps (forStamping), and past MAX_UNFOLLOWED the oldest are folded into one (foldPatches), so a
+   * follower that keeps failing holds a bounded amount, not a patch per save.
    */
   private unfollowed = new Map<number, PatchFile>();
   /** Counts saves in the order their writes landed, to key `unfollowed`. */
   private saves = 0;
   /** The last file save() stored, for a reader that must not act on a patch older than one just saved. */
   private lastSaved: PatchFile | null = null;
+
+  private remember(seq: number, replaced: PatchFile): void {
+    this.unfollowed.set(seq, forStamping(replaced));
+    while (this.unfollowed.size > MAX_UNFOLLOWED) {
+      const [oldest, second] = [...this.unfollowed.keys()].sort((a, b) => a - b);
+      this.unfollowed.set(second!, foldPatches(this.unfollowed.get(oldest)!, this.unfollowed.get(second!)!));
+      this.unfollowed.delete(oldest!);
+    }
+  }
 
   /** Run, awaited, after every save and before patch:updated goes out. A hook that throws is said on [patch], and save() throws PatchLinksNotUpdated once the patch is stored and announced. */
   onSaved(hook: SavedHook): void {
@@ -175,7 +206,8 @@ class PatchStore {
     this.lastSaved = next;
     const replaced = this.read(before);
     const taken = [...this.unfollowed.keys()].sort((a, b) => a - b);
-    const befores = [...taken.map((k) => this.unfollowed.get(k)!), replaced];
+    const handed = taken.map((k) => [k, this.unfollowed.get(k)!] as const);
+    const befores = [...handed.map(([, f]) => f), replaced];
     let failed: unknown = null;
     for (const hook of this.savedHooks) {
       try {
@@ -185,8 +217,10 @@ class PatchStore {
         failed ??= err;
       }
     }
-    if (failed === null) for (const k of taken) this.unfollowed.delete(k);
-    else this.unfollowed.set(seq, replaced);
+    // Only an entry still the one handed out: remember() may have folded a later failure into it meanwhile.
+    if (failed === null) {
+      for (const [k, f] of handed) if (this.unfollowed.get(k) === f) this.unfollowed.delete(k);
+    } else this.remember(seq, replaced);
     broadcast("patch:updated", next);
     if (failed !== null) throw new PatchLinksNotUpdated(failed);
     return next;
