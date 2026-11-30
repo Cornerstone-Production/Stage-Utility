@@ -28,6 +28,12 @@ export function publicState(state: StageState, effectiveTimeZone: string): Publi
   const out: Record<string, unknown> = {};
   for (const field of PUBLIC_STATE_FIELDS) out[field] = state[field];
   out.timezone = effectiveTimeZone;
+  // An image is sent only as the address of a stored file, which the page can hold. Anything
+  // else (a data URL from an install that has not migrated yet) the Worker refuses, and with it
+  // the whole state, so it goes as null: the page draws no image rather than stopping updates.
+  for (const field of ["appLogo", "emptySlotLogo"] as const) {
+    if (Object.hasOwn(out, field) && brandingAssetName(out[field]) === null) out[field] = null;
+  }
   return out as unknown as PublicState;
 }
 

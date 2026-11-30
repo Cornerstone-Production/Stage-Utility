@@ -35,7 +35,7 @@
 //
 // Every route must finish responding before it returns (see RouteCtx).
 
-import { type RouteCtx, error, json, readBodyOrEmpty, readJsonObject } from "./context.js";
+import { type RouteCtx, error, json, readBodyOrEmpty, readJsonObject, replyFailure } from "./context.js";
 import { replyMessage } from "../reply-error.js";
 import { scrub } from "../scrub.js";
 import { automationEngine } from "../automation-engine.js";
@@ -148,7 +148,7 @@ export async function cueRoutes(c: RouteCtx): Promise<void> {
       // The secret is in this response and nowhere else, ever again.
       json(res, { token: minted.token, secret: minted.secret }, 201);
     } catch (err) {
-      error(res, replyMessage(err), 400);
+      replyFailure(res, err);
     }
     return;
   }
@@ -769,10 +769,12 @@ async function importButtons(raw: unknown[]): Promise<ImportResult> {
       continue;
     }
 
+    // A button offered with a command name and no label is named by its command, never "".
+    const name = spoken || slug;
     const rule: Omit<Rule, "id"> = {
-      name: spoken,
+      name,
       enabled: true,
-      trigger: { id: CALL_TRIGGER_ID, params: { name: slug, says: spoken } },
+      trigger: { id: CALL_TRIGGER_ID, params: { name: slug, says: name } },
       conditions: [{ id: "service.is-not-live", params: {} }],
       action: { id: "companion.press", params: pressParamsFor(button, label) },
       cooldownSec: IMPORT_COOLDOWN_SEC,

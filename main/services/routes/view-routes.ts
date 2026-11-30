@@ -19,13 +19,11 @@ import {
 } from "../layout-library.js";
 import type { NotesContent } from "../notes-store.js";
 import { errorMessage } from "../errors.js";
-import { replyMessage } from "../reply-error.js";
+import { replyMessage, replyStatus } from "../reply-error.js";
 import { scrub } from "../scrub.js";
 import { isStringList } from "../../types/is-record.js";
-import { type RouteCtx, json, error, BodyTooLargeError, isDisplayKind, MAX_CONFIG_BODY_BYTES, readJsonObject } from "./context.js";
+import { type RouteCtx, json, error, BodyTooLargeError, isDisplayKind, MAX_CONFIG_BODY_BYTES, readJsonObject, replyFailure } from "./context.js";
 import { isLayoutShape, isSlotsLayoutValue, type ViewSurface } from "../../types/views.js";
-import { oscManager } from "../osc-manager.js";
-import { rosstalkManager } from "../rosstalk-manager.js";
 import type { ViewKind, LayoutDTO, LayoutObject, Slot, ViewSlotsLayout, SlotsPreviewTarget, SlotsScope } from "../../types/stage.js";
 import { readSlotsTarget, INVALID_TARGET, TARGET_ERROR } from "../slots-target-body.js";
 import { LayoutConflictError, SlotsNotFoundError, stageController, ViewNotFoundError, ViewScreensChangedError, ViewShownError } from "../stage-controller.js";
@@ -101,7 +99,7 @@ async function viewRoutesNow(c: RouteCtx): Promise<void> {
       try {
         json(res, await stageController.setNotes(body.objectId, body.content as NotesContent));
       } catch (err) {
-        error(res, replyMessage(err));
+        replyFailure(res, err);
       }
       return;
     }
@@ -296,34 +294,6 @@ async function viewRoutesNow(c: RouteCtx): Promise<void> {
           : {};
         const report = await applyViewBundle(wrapped ? body.bundle : body, opts);
 
-        // Telling the managers is the ROUTE's job, not the merge service's.
-        // Both hold their targets in memory and write that array back on the
-        // next edit, so a store written without telling them leaves the imported
-        // target not live AND erased the first time any target is touched.
-        //
-        // It lives here because reloadTargets opens sockets, and a service whose
-        // job is "merge this data" must not: doing it inside applyViewBundle
-        // left three UDP handles open in every unit test that imported a target,
-        // which hung the whole suite on CI while passing locally, where
-        // something already held the port.
-        //
-        // A reload that fails does not fail the import — the data is already
-        // correct on disk — but it is reported rather than logged.
-        for (const [kind, reload] of [
-          ["osc", () => oscManager.reloadTargets()],
-          ["rosstalk", () => rosstalkManager.reloadTargets()],
-        ] as const) {
-          if (!report.targetsAdded.some((t) => t.kind === kind)) continue;
-          try {
-            await reload();
-          } catch (reloadErr) {
-            report.skipped.push(
-              `${kind.toUpperCase()} targets were saved but are not live until a restart: ` +
-              `${replyMessage(reloadErr)}`,
-            );
-          }
-        }
-
         // BEFORE the reply, not in a finally after it. The importer writes to
         // several stores directly, so the controller's in-memory views are stale
         // either way — and a stale list is not merely wrong on screen, it is what
@@ -334,8 +304,8 @@ async function viewRoutesNow(c: RouteCtx): Promise<void> {
         // below, which called error() → json() → writeHead() on a finished
         // response: ERR_HTTP_HEADERS_SENT thrown from inside an async catch, an
         // unhandled rejection, and the process gone. Doing it here means a
-        // failure is something the operator READS, in the same shape
-        // reloadTargets uses twelve lines above.
+        // failure is something the operator READS, in the import's own
+        // skipped list.
         await stageController.reloadViews().catch((reloadErr: unknown) => {
           report.skipped.push(reloadFailureNotice(reloadErr));
         });
@@ -347,7 +317,7 @@ async function viewRoutesNow(c: RouteCtx): Promise<void> {
         const reloadFailure = await stageController.reloadViews().then(() => null, reloadFailureNotice);
         // Too large to read is a 413 from the server, not a bad bundle.
         if (err instanceof BodyTooLargeError) throw err;
-        error(res, reloadFailure ? `${replyMessage(err)} ${reloadFailure}` : replyMessage(err));
+        error(res, [replyMessage(err), reloadFailure].filter(Boolean).join(" "), replyStatus(err, 400));
       }
       return;
     }

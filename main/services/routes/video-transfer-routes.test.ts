@@ -212,10 +212,12 @@ test("preview names the local feeds the file does not have", async () => {
   assert.deepEqual(p.absent, ["BOX"]);
 });
 
-test("a password difference carries no values, and is compared only when the file has one", async () => {
+test("a file's password is never compared with this server's: the preview answers the same for a right and a wrong one, and the import writes it", async () => {
+  // An answer that differed by whether they matched would let a caller guess the
+  // stored password a file at a time.
   const box = await add(PULL);
-  const different = { id: box, name: "BOX", source: PULL.source, password: "file-pass-99" };
-  const p = (await preview(bundleOf([different]))).json as Json;
+  const wrong = { id: box, name: "BOX", source: PULL.source, password: "file-pass-99" };
+  const p = (await preview(bundleOf([wrong]))).json as Json;
   assert.equal(p.hasPasswords, true);
   assert.equal(p.feeds[0].status, "differs");
   assert.deepEqual(p.feeds[0].differences, [{ field: "password" }]);
@@ -223,8 +225,9 @@ test("a password difference carries no values, and is compared only when the fil
   assert.equal(wire.includes("file-pass-99"), false);
   assert.equal(wire.includes("cam-pass-1"), false);
 
-  const same = (await preview(bundleOf([{ ...different, password: "cam-pass-1" }]))).json as Json;
-  assert.equal(same.feeds[0].status, "same");
+  const right = bundleOf([{ ...wrong, password: "cam-pass-1" }]);
+  assert.equal(JSON.stringify((await preview(right)).json), wire);
+  assert.equal(((await apply({ bundle: right })).json as Json).passwordsWritten, 1);
   const none = (await preview(bundleOf([{ id: box, name: "BOX", source: PULL.source }]))).json as Json;
   assert.equal(none.feeds[0].status, "same", "a file with no password says nothing about this server's");
 });

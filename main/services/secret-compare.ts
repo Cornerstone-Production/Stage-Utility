@@ -18,8 +18,12 @@ import crypto from "node:crypto";
  * how much of it was right. timingSafeEqual needs equal lengths and throws
  * otherwise, so each side is hashed first: the digests are always 32 bytes, and
  * the length of a stored secret is not something a caller can probe either.
+ *
+ * Nothing stored never matches, nor does a non-string from a hand-edited
+ * secrets.bin, which would otherwise throw with the value in the error.
  */
-export function secretsMatch(presented: string, stored: string): boolean {
+export function secretsMatch(presented: string, stored: string | undefined): boolean {
+  if (typeof stored !== "string") return false;
   const digest = (s: string) => crypto.createHash("sha256").update(s, "utf8").digest();
   return crypto.timingSafeEqual(digest(presented), digest(stored));
 }

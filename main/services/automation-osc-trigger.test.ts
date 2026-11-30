@@ -260,13 +260,6 @@ async function onlyRule(params: Record<string, string | number>): Promise<void> 
 describe("a rule driven by real inbound OSC", () => {
   before(async () => {
     oscDeps.lookup = async () => [];
-    await fs.writeFile(
-      path.join(TMP, "osc-targets.json"),
-      JSON.stringify([
-        { id: TARGET_ID, name: "Desk", enabled: true, config: { host: DESK_IP, port: 8000 } },
-      ]),
-      "utf8",
-    );
     // An OS-assigned port, so this never contends with a real instance on
     // udp/9000 — nothing here needs the socket, but init binds one regardless.
     // bindEphemeralFeedbackPort() asks the manager's own socket, not a probe
@@ -274,7 +267,7 @@ describe("a rule driven by real inbound OSC", () => {
     // rebind later — that gap is exactly what let two test files racing under
     // CI's parallel workers land on the same port (see osc-manager.ts).
     await oscManager.bindEphemeralFeedbackPort();
-    await oscManager.reloadTargets();
+    await oscManager.importTargets([{ id: TARGET_ID, name: "Desk", enabled: true, config: { host: DESK_IP, port: 8000 } }]);
   });
 
   beforeEach(async () => {

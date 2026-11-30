@@ -921,42 +921,49 @@ export class ServiceCuePublisher {
 
   // ── Images ─────────────────────────────────────────────────────────────────
 
+  /** The logo and the empty slot image, as stored files; one file used for both is sent once. */
   private wantedAssets(): string[] {
-    const name = brandingAssetName(this.deps.source.state().appLogo);
-    return name ? [name] : [];
+    const state = this.deps.source.state();
+    const names = [brandingAssetName(state.appLogo), brandingAssetName(state.emptySlotLogo)];
+    return [...new Set(names.filter((n): n is string => n !== null))].sort();
   }
 
   private async syncAssets(run: Run): Promise<void> {
     const wanted = this.wantedAssets();
-    // A refusal is remembered by name, and forgotten once the logo is another file.
+    // A refusal is remembered by name, and forgotten once the image is another file.
     for (const name of [...run.assets.refused]) if (!wanted.includes(name)) run.assets.refused.delete(name);
     for (const name of wanted) {
       if (run.assets.sent.has(name) || run.assets.refused.has(name) || !this.alive(run)) continue;
       let image: { data: Uint8Array; mime: string } | null;
       try {
         image = await this.deps.source.brandingImage(name);
-        run.outage.forget("read:logo");
+        run.outage.forget(`read:image:${name}`);
       } catch (err) {
-        const note = this.news(run, "read:logo", errorMessage(err));
-        if (note !== null) console.warn(`[publish] could not read the logo ${scrub(name)}: ${scrub(errorMessage(err))}; the page keeps what it has${scrub(note)}`);
+        const note = this.news(run, `read:image:${name}`, errorMessage(err));
+        if (note !== null) console.warn(`[publish] could not read the branding image ${scrub(name)}: ${scrub(errorMessage(err))}; the page keeps what it has${scrub(note)}`);
         continue;
       }
-      if (!image) continue;
+      if (!image) {
+        const note = this.news(run, `missing:image:${name}`, "missing");
+        if (note !== null) console.warn(`[publish] the branding image ${scrub(name)} is not on disk; it is left off the page${scrub(note)}`);
+        continue;
+      }
+      run.outage.forget(`missing:image:${name}`);
       if (assetContentType(image.mime) === null) {
         run.assets.refused.add(name);
-        console.warn(`[publish] the logo ${scrub(name)} is ${scrub(image.mime)}, a type the page does not take; it is left off the page`);
+        console.warn(`[publish] the branding image ${scrub(name)} is ${scrub(image.mime)}, a type the page does not take; it is left off the page`);
         continue;
       }
       const r = await this.send(run, `asset:${name}`, (c) => c.putAsset(name, image.data, image.mime), () => run.assets.sent.has(name));
       if (r.ok) {
         run.assets.sent.add(name);
         run.unsure.assets.delete(name);
-      } else if (this.noteLost(run, `asset:${name}`, `the logo ${name}`, r)) {
+      } else if (this.noteLost(run, `asset:${name}`, `the branding image ${name}`, r)) {
         // Not counted as sent, so it goes again while it is wanted; and if it is not, the list of what to keep takes it off.
         run.unsure.assets.add(name);
       } else if (r.kind === "refused") {
         run.assets.refused.add(name);
-        console.warn(`[publish] not sent: the logo ${scrub(name)}, and it is left off the page — ${scrub(failureForLog(r.message, r.detail), FAILURE_LOG_MAX)}`);
+        console.warn(`[publish] not sent: the branding image ${scrub(name)}, and it is left off the page — ${scrub(failureForLog(r.message, r.detail), FAILURE_LOG_MAX)}`);
       }
     }
   }

@@ -14,7 +14,12 @@ manager uses Node's built-in `dgram` plus a hand-rolled OSC codec.
   An optional per-target subscribe/keepalive message (e.g. an X32 `/xremote`)
   can be sent on connect and repeated at an interval.
 - **Send:** a button POSTs to `/api/osc/send` with `{ targetId, address, args }`;
-  the manager encodes and sends it over one shared UDP socket.
+  the manager encodes and sends it over one shared UDP socket. A target that is
+  switched off is sent nothing: the request fails with `osc:send — target
+  "<name>" is switched off`, and an automation rule sending to it records that as its
+  failure. Switching a target off also stops its subscribe keepalive. **Test**
+  still sends its one probe to a target that is off, so an address can be checked
+  before it is switched on.
 - **Feedback:** one shared UDP socket listens on the feedback port (default
   `9000`). Incoming OSC is stored per `targetId::address` (and under a `*`
   wildcard so a button can match regardless of which target replied) and

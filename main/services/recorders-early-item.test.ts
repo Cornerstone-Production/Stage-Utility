@@ -678,6 +678,12 @@ describe("after a service ends, before the next one", () => {
         lines.join("\n"),
       );
       assert.ok(lines.some((l) => l.includes(`came back on the airing ${keyFor("occ-a")} stopped on`)), lines.join("\n"));
+      // The announcement of the second split names the service that stopped, not the 11am's ramp record.
+      assert.ok(!lines.some((l) => l.includes(`the service in ${keyFor("occ-b")} stopped`)), lines.join("\n"));
+      assert.ok(
+        lines.some((l) => l.includes(`the service in ${keyFor("occ-a")} stopped`) && l.includes(`closing ${keyFor("occ-b")} and opening`)),
+        lines.join("\n"),
+      );
     });
   }
 
