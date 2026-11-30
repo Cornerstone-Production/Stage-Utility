@@ -31,6 +31,7 @@ import { scrub } from "./scrub.js";
 import { secretsStore } from "./secrets.js";
 import { feedSecretSlot } from "./video/feed-id.js";
 import { pullCredentialTarget } from "./video/feed-input.js";
+import { pinFromStored } from "../providers/wireless/tls-certificate.js";
 import { wirelessCredentialTarget, wirelessSecretSlot } from "./wireless-credentials.js";
 import { isRecord } from "../types/is-record.js";
 
@@ -133,7 +134,13 @@ export async function clearCredentialsARestoreMoves(files: ReadonlyMap<string, u
 
   const wireless = files.get("wireless-connections.json");
   if (wireless !== undefined) {
-    const target = (e: Entry) => wirelessCredentialTarget(providerOf(e), configOf(e));
+    // The certificate a connection requires is part of where its password goes:
+    // a bundle that kept the address and swapped the certificate would hand the
+    // password to whatever presents the new one.
+    const target = (e: Entry) => ({
+      ...wirelessCredentialTarget(providerOf(e), configOf(e)),
+      certificate: pinFromStored(e.tlsPin)?.certSha256 ?? null,
+    });
     await clearReplaced(entriesOf(await readLive("wireless-connections.json")), entriesOf(wireless), wirelessSecretSlot, target, (was, now) =>
       was !== undefined && !credentialTargetMoved(target(was), target(now)),
     );

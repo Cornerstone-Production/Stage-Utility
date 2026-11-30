@@ -224,6 +224,16 @@ describe("config restore checks", () => {
     assert.deepEqual(await snapshotDir(), before, "a refused restore changed a file");
   });
 
+  test("refuses a wireless connection whose remembered certificate is not a certificate", async () => {
+    // Every credentialed request to the base station is built with it, so one
+    // that cannot be read must not reach the file.
+    const notOne = [{ id: "w1", name: "Rack", providerId: "sennheiser-spectera", enabled: false, config: {}, tlsPin: { certPem: "not a certificate", trustedAt: "2026-09-14T10:00:00.000Z" } }];
+    const err = await configSnapshot.apply(bundleOf({ "wireless-connections.json": notOne })).then(() => null, (e: unknown) => e);
+    assert.ok(err instanceof RestoreRefusedError, `expected a refusal, got ${String(err)}`);
+    assert.match(err.message, /wireless connection 1's remembered certificate is not a certificate/);
+    assert.deepEqual(await readOnDisk("wireless-connections.json"), GOOD["wireless-connections.json"]);
+  });
+
   for (const [name, bad] of Object.entries(BAD)) {
     test(`refuses a bad ${name}`, async () => {
       const err = await configSnapshot.apply(bundleOf({ [name]: bad.value })).then(() => null, (e: unknown) => e);

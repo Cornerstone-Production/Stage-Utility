@@ -11,6 +11,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
+import { makeCertificate } from "./fixtures/self-signed-page.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-restore-credentials-", { home: true });
@@ -117,4 +118,20 @@ test("a restore whose bundle leaves a store out leaves that store's credentials 
     assert.equal(await has(slot), true, `${slot} was cleared by a restore that did not touch it`);
   }
   assert.deepEqual(warned.filter((l) => l.includes("cleared the stored credential")), []);
+});
+
+test("a restore that keeps a base station's address but swaps the certificate it requires clears its password", async () => {
+  // The certificate is what makes the address mean anything: a bundle that
+  // kept it and pinned another would hand the password to whatever presents
+  // the new one.
+  const [remembered, swapped] = [makeCertificate().cert, makeCertificate().cert];
+  const pinned = (id: string, host: string, certPem: string) => ({ ...spectera(id, host), tlsPin: { certPem, trustedAt: "2026-09-14T10:00:00.000Z" } });
+  await wirelessStore.save([pinned("stays", "base-a.example", remembered), pinned("moves", "base-b.example", remembered), spectera("dropped", "base-c.example")]);
+  await configSnapshot.apply(
+    snapshotOf({ "wireless-connections.json": [pinned("stays", "base-a.example", remembered), pinned("moves", "base-b.example", swapped)] }),
+  );
+  assert.equal(await has(wirelessSecretSlot("stays")), true, "a restore that left the certificate as it was cleared the password");
+  assert.equal(await has(wirelessSecretSlot("moves")), false, "the password survived a restore that swapped the certificate it goes to");
+  const line = warned.find((l) => l.includes("cleared the stored credential of Base moves"));
+  assert.ok(line?.includes("(certificate "), `the line should say the certificate is what moved: ${line}`);
 });
