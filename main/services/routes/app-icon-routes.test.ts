@@ -195,6 +195,13 @@ describe("a home-screen colour on its own, with an icon set", () => {
     assert.ok(branding().includes("[branding] home-screen icon colour set to #123456 without redrawing the images; Branding redraws them when it next opens"), "nothing on /log said the colour was saved alone");
   });
 
+  test("both colours in one request are both on /log", async () => {
+    assert.equal((await post({ iconTabBackground: "#111111", iconBackground: "#222222" })).status, 200);
+    const line = branding().at(-1) ?? "";
+    assert.match(line, /tab icon background set to #111111/, "the log line left out the tab colour");
+    assert.match(line, /home-screen icon colour set to #222222/, "the log line left out the home-screen colour");
+  });
+
   test("an icon saved before the drawn colour was recorded keeps the mismatch on disk, so a restart does not forget it", async () => {
     const { settingsStore } = await import("../settings-store.js");
     await post({ icon: iconInput({ background: "#2e6691" }) });

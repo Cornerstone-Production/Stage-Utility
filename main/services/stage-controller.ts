@@ -3992,10 +3992,13 @@ export class StageController {
       console.log(
         `[branding] custom tab and home-screen icon set, home-screen background ${scrub(partial.icon.background)}, tab background ${scrub(partial.icon.tabBackground ?? NO_TAB_BACKGROUND)}`,
       );
-    } else if (partial.iconTabBackground !== undefined) {
-      console.log(`[branding] tab icon background set to ${scrub(partial.iconTabBackground)}`);
-    } else if (partial.iconBackground !== undefined) {
-      console.log(`[branding] home-screen icon colour set to ${scrub(partial.iconBackground)} without redrawing the images; Branding redraws them when it next opens`);
+    } else if (partial.iconTabBackground !== undefined || partial.iconBackground !== undefined) {
+      const said: string[] = [];
+      if (partial.iconTabBackground !== undefined) said.push(`tab icon background set to ${partial.iconTabBackground}`);
+      if (partial.iconBackground !== undefined) {
+        said.push(`home-screen icon colour set to ${partial.iconBackground} without redrawing the images; Branding redraws them when it next opens`);
+      }
+      console.log(`[branding] ${scrub(said.join("; "))}`);
     } else if (partial.icon === null) {
       console.log("[branding] custom tab and home-screen icon removed; the tab follows the logo and phones show the built-in icon");
     }
