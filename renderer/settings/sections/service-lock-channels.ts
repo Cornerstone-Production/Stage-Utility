@@ -1,14 +1,13 @@
 // service-lock-channels.ts — when the Advanced page re-reads the update lock.
 
 import { asPcoLive, serviceRunning } from "@main/services/live-service-gate";
-import { isRecord } from "@main/types/is-record";
 
 /** A recorder's record is open (still recording) when it exists and its
  *  `endedAt` has not been stamped — the same field name and meaning on
  *  ServiceSplHistory, ServiceAttendance and ServiceTimeline alike (all extend
  *  ServiceRecord in main/services/service-recorder.ts). */
 function isRecordOpen(payload: unknown): boolean {
-  return isRecord(payload) && payload.endedAt == null;
+  return !!payload && typeof payload === "object" && (payload as { endedAt?: string | null }).endedAt == null;
 }
 
 /**
