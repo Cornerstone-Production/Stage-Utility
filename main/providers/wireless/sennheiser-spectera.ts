@@ -51,12 +51,12 @@ const RECONNECT_MAX_MS = 3_600_000; // internal ceiling; the service-window sche
  * accepted and never answered, which used to sit at "connecting" for ever.
  */
 const STREAM_IDLE_MS = 20_000;
-/** How long the check on a quiet stream may take before the box counts as gone. */
-const PROBE_TIMEOUT_MS = 10_000;
 /** TCP keep-alive on the stream: the slow backstop, see keepSocketAlive. */
 const STREAM_KEEPALIVE_MS = 10_000;
-/** How long a TLS connection to the base station may take, the TCP connect included. */
-const CONNECT_TIMEOUT_MS = 10_000;
+/** How long the base station may take: to connect and finish the handshake (the
+ *  agent's and the reader's bound, the TCP connect included), and then to answer
+ *  the check on a quiet stream. */
+const TIMEOUT_MS = 10_000;
 // Resource branches we ask the base station to push.
 const SUBSCRIBE_PATHS = ["/api/mts/paired/all", "/api/rf/channels", "/api/audio/links"];
 
@@ -98,7 +98,7 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
   private lastByteAt = 0;
   /** Instance fields, not constants, so a test can shorten them. */
   private idleMs = STREAM_IDLE_MS;
-  private probeTimeoutMs = PROBE_TIMEOUT_MS;
+  private timeoutMs = TIMEOUT_MS;
   private sse: SseReader = newSseReader();
   private sessionUuid: string | null = null;
   private reconnectMs = RECONNECT_BASE_MS;
@@ -151,7 +151,7 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
     if (!this.running || !host) return { ok: false, reason: "The connection is not running." };
     let cert: PresentedCertificate;
     try {
-      cert = await readPresentedCertificate(host, this.port, CONNECT_TIMEOUT_MS);
+      cert = await readPresentedCertificate(host, this.port, this.timeoutMs);
     } catch (err) {
       console.warn(`[spectera] ${this.where()} could not be reached to trust its certificate: ${scrub(errorMessage(err))}`);
       return { ok: false, reason: `The base station could not be reached: ${errorMessage(err)}` };
@@ -286,7 +286,7 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
     const attempt = this.attempt;
     const current = () => this.running && attempt === this.attempt;
     try {
-      const cert = await readPresentedCertificate(host, this.port, CONNECT_TIMEOUT_MS);
+      const cert = await readPresentedCertificate(host, this.port, this.timeoutMs);
       return current() ? cert : null;
     } catch (err) {
       if (!current()) return null;
@@ -308,7 +308,7 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
   private setPin(pin: TlsPin | null): void {
     this.pin = pin;
     if (!pin) this.agent = null;
-    else if (this.agent?.spkiSha256 !== pin.spkiSha256) this.agent = new PinnedAgent(pin.spkiSha256, CONNECT_TIMEOUT_MS, (cert) => this.onRememberedKey(cert));
+    else if (this.agent?.spkiSha256 !== pin.spkiSha256) this.agent = new PinnedAgent(pin.spkiSha256, this.timeoutMs, (cert) => this.onRememberedKey(cert));
   }
 
   /** The remembered key answered. A certificate re-issued for it is remembered
@@ -376,7 +376,7 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
   /**
    * Ask a quiet base station whether it is still there. Any HTTP answer, of
    * any status, proves it is up and the stream is simply quiet; no answer
-   * within `probeTimeoutMs` means it is gone. A base station that rebooted
+   * within `timeoutMs` means it is gone. A base station that rebooted
    * answers this but resets the old stream's socket on the next TCP keep-alive.
    */
   private checkBaseStation(uuid: string): void {
@@ -385,10 +385,9 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
     const stream = this.req;
     const sentAt = Date.now();
     const probe = https.request(
-      // `timeout` as an option, not setTimeout() afterwards: the option also
-      // covers the TCP connect, which is where a powered-off box behind a
-      // router hangs — setTimeout() starts only once the socket has connected.
-      { ...this.requestOptions(agent, `/api/ssc/state/subscriptions/${encodeURIComponent(uuid)}`, "GET"), timeout: this.probeTimeoutMs },
+      // The agent bounds the connect and the handshake (timeoutMs); this
+      // `timeout` starts once it hands the request a connection, and bounds the wait for an answer.
+      { ...this.requestOptions(agent, `/api/ssc/state/subscriptions/${encodeURIComponent(uuid)}`, "GET"), timeout: this.timeoutMs },
       (res) => {
         res.resume();
         if (this.probe !== probe) return;
@@ -397,7 +396,7 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
       },
     );
     this.probe = probe;
-    probe.on("timeout", () => probe.destroy(new Error(`no answer within ${this.probeTimeoutMs / 1000}s`)));
+    probe.on("timeout", () => probe.destroy(new Error(`no answer within ${this.timeoutMs / 1000}s`)));
     probe.on("error", (err: Error) => {
       if (this.probe !== probe) return;
       this.probe = null;

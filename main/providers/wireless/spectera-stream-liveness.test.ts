@@ -87,12 +87,13 @@ after(async () => {
 
 type Watch = { p: SennheiserSpectera; states: ConnectionState[]; statuses: DeviceStatus[]; certs: CertificateEvent[] };
 
-async function watch(m: Mode, probeTimeoutMs = 120, cfg: Record<string, unknown> = {}): Promise<Watch> {
+/** `timeoutMs` bounds the connect and handshake (the agent's) and the wait for the check's answer. */
+async function watch(m: Mode, timeoutMs = 500, cfg: Record<string, unknown> = {}): Promise<Watch> {
   mode = m;
   const p = new SennheiserSpectera();
-  const knobs = p as unknown as { idleMs: number; probeTimeoutMs: number; reconnectMs: number };
+  const knobs = p as unknown as { idleMs: number; timeoutMs: number; reconnectMs: number };
   knobs.idleMs = 120;
-  knobs.probeTimeoutMs = probeTimeoutMs;
+  knobs.timeoutMs = timeoutMs;
   // Retries as soon as the service window allows, so a case can watch several.
   knobs.reconnectMs = 1;
   const states: ConnectionState[] = [];
