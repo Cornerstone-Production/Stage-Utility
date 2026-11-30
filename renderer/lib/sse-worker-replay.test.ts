@@ -281,8 +281,11 @@ describe("onNotification on the shared-worker path", () => {
     const offHeld = onNotification("pco:live", (p) => held.push(p));
     worker.port.deliver({ channel: "pco:live", data: { mode: "item" }, replay: false });
 
+    assert.ok((worker.port.sent.at(-1) as { channels: string[] }).channels.includes("attendance:removed"), "precondition: the tab did not ask for the cached frame's removal channel");
     stream(false);
     stream(true);
+    const shrunk = worker.port.sent.at(-1) as { channels: string[] };
+    assert.ok(!shrunk.channels.includes("attendance:removed"), "the tab still asks for the removal channel of a frame it dropped");
     const late: unknown[] = [];
     const offLate = onNotification(ch, (p) => late.push(p));
     const alsoHeld: unknown[] = [];
