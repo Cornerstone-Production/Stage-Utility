@@ -89,7 +89,7 @@ export function cloudflareFetch(origin: CloudflareOrigin, url: CloudflareUrl, in
 /** The step whose request swaps the Worker. */
 export const UPLOAD_WORKER_STEP = "upload the Worker";
 /** The step that sets a secret on the Worker. */
-export const SET_SECRET_STEP = "set the secret";
+const SET_SECRET_STEP = "set the secret";
 
 /** One request's failure: the HTTP status and Cloudflare's own code and words, when it gave them. */
 export class CloudflareError extends Error {
@@ -123,16 +123,8 @@ export class CloudflareError extends Error {
   }
 }
 
-/** What a caller reports of a failure, to the card and in its answer: Cloudflare's words, its code, the HTTP status and the step. */
-export interface CloudflareFailure {
-  message: string;
-  code: number | null;
-  status: number | null;
-  step: string;
-}
-
 /** One failure as every caller reports it, so the deploy's and the generate's words cannot drift apart. `hide` is a secret the caller holds that the words may quote. */
-export function failureOf(err: CloudflareError, hide: Iterable<string> = []): CloudflareFailure {
+export function failureOf(err: CloudflareError, hide: Iterable<string> = []) {
   return { message: scrub(hideSecrets(err.message, hide, CLOUDFLARE_HIDING), 300), code: err.code, status: err.status, step: err.step };
 }
 
@@ -500,13 +492,9 @@ export function createCloudflare(opts: CloudflareOptions): CloudflareClient {
     let detail = await readVersion(id);
     const served = annotated(detail, latest.annotations);
     if (served.build !== null) return { ...served, at };
-    // A secret set on the Worker (setSecret, or `wrangler secret put`) is a version of its own, served at once, with none
-    // of this server's annotations, running the code of the version before it. So the build is read back past such
-    // versions, and only past them: anything else with no build (a `wrangler deploy` by hand, a rollback) is a page
-    // deployed by hand, read as null. What made a version is `workers/triggered_by`, which wrangler's `versions list`
-    // reads ("upload", "secret", "rollback", "promotion"); Cloudflare's API reference does not document it, so a version
-    // that does not carry it stops the walk too. The list is newest first ("The first version in the list is the
-    // latest version") and its items carry no annotations, so each is read, at most VERSIONS_LOOKED_BACK of them.
+    // A secret's version (setSecret, `wrangler secret put`) carries no build but runs the code before it: read back past
+    // those, and only those, by `workers/triggered_by: secret`, which wrangler reads and Cloudflare's API reference does
+    // not document, so a version without it stops the walk. Newest first, items without annotations, so one read each:
     // https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/versions/methods/list/
     if (triggerOf(detail) !== "secret") return { ...served, at };
     const list = await call(step, "GET", `${scriptPath}/versions`);

@@ -83,7 +83,6 @@ export function logShortened(full: string, shown: string): void {
  * secret the error may quote.
  */
 export function replyMessage(err: unknown, hide: (text: string) => string = (text) => text): string {
-  // `hide` takes a secret the caller holds out of the reply and out of the line logged here alike.
   const full = hide(errorMessage(err));
   const declared = (err as { status?: unknown } | null)?.status;
   const code = typeof declared === "number" ? undefined : fileCode(err);
