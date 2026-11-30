@@ -32,7 +32,7 @@ function TargetCard({ target, onChanged }: { target: RossTalkTarget; onChanged: 
   // A refused rename, or an emptied field, puts the saved name back (useNameDraft).
   const name = useNameDraft(target.name, (renamed) => patch({ name: renamed }));
   // Each field follows its own saved value and nothing else, so another field's save
-  // answering, or a connection coming up, never puts back what is being typed.
+  // answering does not put back what is being typed in this one.
   const savedHost = String(target.config.host ?? "");
   const savedPort = Number(target.config.port ?? DEFAULT_PORT);
   const savedFamily: RossTalkFamily = target.config.family ?? "carbonite";
