@@ -217,11 +217,11 @@ async function bindStored(req: OwnedPressRequest, cue: string): Promise<string |
   }
 }
 
-/** Read the rules, where each command is used and the manifest names fresh, decide, write, and bind the Button. */
+/** Read the rules, where each command is used and (for a new command) the manifest names fresh, decide, write, and bind the Button. */
 async function writeOwnedPress(req: OwnedPressRequest): Promise<OwnedPressOutcome> {
   automationEngine.assertRulesRead();
   const usage = new Map(Object.entries(cueUsage(await viewsStore.loadStrict())));
-  const plan = planOwnedPress(req, { rules: automationEngine.listRules(), usage, manifest: await cueManifest() });
+  const plan = await planOwnedPress(req, { rules: automationEngine.listRules(), usage, manifest: () => cueManifest() });
   if (plan.kind === "update") {
     const existing = automationEngine.listRules().find((r) => r.id === plan.id)!;
     const issues = issuesFor({ ...existing, ...plan.patch } as unknown as RuleStepsLike);

@@ -33,6 +33,7 @@ const { companionDeps } = await import("./companion-api.js");
 const { buttonCueRule } = await import("./cue-naming.js");
 const { planActionButtonMigration } = await import("./action-button-migration.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
+const { cueManifestDeps } = await import("./cue-manifest.js");
 
 type Pass = (views: View[], outputs: Output[]) => Promise<{ views: View[]; outputs: Output[] }>;
 const runLoadPass = (stageController as unknown as { applySurfaceMigration: Pass }).applySurfaceMigration.bind(
@@ -880,10 +881,23 @@ describe("POST /api/automation/owned-press", () => {
 
   test("a second write for the same Button rewrites its command in place and keeps its name", async () => {
     const first = (await write({ viewId: "v-booth", objectId: "fresh-2" })).json as { cue: string; rule: Rule };
-    const again = await write({ viewId: "v-booth", objectId: "fresh-2" }, {
-      cue: first.cue,
-      target: { name: "Write a log message", action: logMessage("changed") },
-    });
+    // A rewrite keeps its name, so it does not build the manifest (which can ask Companion) to pick one.
+    const realRules = cueManifestDeps.rules;
+    let manifestBuilt = 0;
+    cueManifestDeps.rules = () => {
+      manifestBuilt += 1;
+      return realRules();
+    };
+    let again;
+    try {
+      again = await write({ viewId: "v-booth", objectId: "fresh-2" }, {
+        cue: first.cue,
+        target: { name: "Write a log message", action: logMessage("changed") },
+      });
+    } finally {
+      cueManifestDeps.rules = realRules;
+    }
+    assert.equal(manifestBuilt, 0, "the rewrite built the manifest");
     assert.equal(again.status, 200);
     assert.equal((again.json as { cue: string }).cue, first.cue);
     const rules = await ownedBy("fresh-2");
