@@ -63,6 +63,8 @@ const ELEVEN = NINE + 120 * MIN;
 const START = new Map([
   ["occ-a", NINE],
   ["occ-b", ELEVEN],
+  // A third service time, half an hour after the 11am.
+  ["occ-c", ELEVEN + 30 * MIN],
 ]);
 
 async function tickNoItem(atMs: number, occ: string) {
@@ -148,7 +150,7 @@ describe("after a service ends, before the next one", () => {
 
   afterEach(() => {
     for (const [, rec] of RECORDERS) {
-      for (const occ of ["occ-a", "occ-b"]) rec.forget(keyFor(occ));
+      for (const occ of ["occ-a", "occ-b", "occ-c"]) rec.forget(keyFor(occ));
       rec.current = null;
       rec.currentKey = null;
     }
@@ -615,6 +617,56 @@ describe("after a service ends, before the next one", () => {
     assert.equal(restore(record, before, iso(NINE + 76 * MIN)), true);
     assert.deepEqual([record.endedAt, record.totalAttendance], [iso(NINE + 90 * MIN), 1500], "a record stored open was written back open");
   });
+
+  // Planning Center rolls on to a third service time while the 11am's ramp
+  // record holds the lull, so attendance splits again. That record opened after
+  // the 9am stopped and has no stop of its own: the airing that comes back is
+  // still the 9am's, and attendance goes back to the 9am with the other two.
+  for (const stored of [false, true]) {
+    it(`goes back to the stopped service, not the ramp record split again onto a later service time${stored ? ", which resumed one" : ""}`, async (t) => {
+      const { sensourceService } = await import("./sensource-service.js");
+      const rawAt = (ms: number) => 1000 + (10 * (ms - NINE)) / MIN;
+      t.mock.method(sensourceService, "getLatest", () => ({ connected: true, total: { attendance: rawAt(Date.now()), occupancy: 200 } }));
+      const own = [
+        { t: iso(NINE + 60 * MIN), attendance: 0, occupancy: 90, phase: "pre" as const },
+        { t: iso(NINE + 61 * MIN), attendance: 6, occupancy: 95, phase: "pre" as const },
+      ];
+      if (stored) {
+        const { attendanceStore } = await import("./attendance-store.js");
+        await attendanceStore.upsert({
+          serviceKey: keyFor("occ-c"), serviceTypeId: "75953", serviceTypeName: "Service", planId, planTitle: "Early", seriesTitle: null,
+          serviceDate: "2026-11-08", serviceTimeId: "occ-c", serviceTimeStartsAt: iso(START.get("occ-c")!), startedAt: iso(NINE + 60 * MIN),
+          endedAt: iso(NINE + 61 * MIN), serviceStartedAt: null, samples: structuredClone(own), attendanceBaseline: 1600, totalAttendance: 1606,
+          peakAttendance: 0, peakOccupancy: 0, minOccupancy: null, lastAttendance: 0, lastOccupancy: 0,
+        });
+      }
+      await tick(NINE, "occ-a", "welcome");
+      const songLive = NINE + 2 * MIN;
+      await airs(songLive, NINE + 74 * MIN, rolling, "song");
+      for (let at = NINE + 76 * MIN; at <= NINE + 88 * MIN; at += 2 * MIN) await tickNoItem(at, "occ-b");
+      const second = NINE + 90 * MIN;
+      for (let at = second; at <= NINE + 98 * MIN; at += 2 * MIN) await tickNoItem(at, "occ-c");
+      assert.equal(RECORDERS[1]![1].current?.serviceKey, keyFor("occ-c"), "precondition: attendance did not split onto the third service time");
+      await tick(NINE + 100 * MIN, "occ-c", "song", { since: songLive });
+
+      for (const [name, rec] of RECORDERS) assert.equal(rec.current?.serviceKey, keyFor("occ-a"), `${name}: not back on the 9am`);
+      type Counts = { samples: { t: string; attendance: number; phase?: string }[] };
+      const nine = RECORDERS[1]![1].current as unknown as Counts;
+      const back = nine.samples.filter((x) => x.phase === "pre" && Date.parse(x.t) >= second).map((x) => x.t);
+      assert.deepEqual(back, [90, 92, 94, 96, 98].map((m) => iso(NINE + m * MIN)), "the counts the third service time's record took did not go back to the 9am");
+      const third = (await RECORDERS[1]![1].getRecord(keyFor("occ-c"))) as unknown as Counts | null;
+      if (stored) assert.deepEqual(third?.samples.map((x) => [x.t, x.attendance]), own.map((x) => [x.t, x.attendance]), "the third service time's own counts changed");
+      else assert.equal(third, null, "the emptied ramp record the second split made was kept");
+      // The 11am's ramp record keeps what it took, and /log says so.
+      const eleven = (await RECORDERS[1]![1].getRecord(keyFor("occ-b"))) as unknown as Counts | null;
+      assert.deepEqual(eleven?.samples.map((x) => x.t), [76, 78, 80, 82, 84, 86, 88].map((m) => iso(NINE + m * MIN)), "the 11am's ramp record's counts moved");
+      assert.ok(
+        lines.some((l) => l.includes(`${keyFor("occ-b")} opened after ${keyFor("occ-a")} stopped; if that service comes back, the counts ${keyFor("occ-b")} took stay in it`)),
+        lines.join("\n"),
+      );
+      assert.ok(lines.some((l) => l.includes(`came back on the airing ${keyFor("occ-a")} stopped on`)), lines.join("\n"));
+    });
+  }
 
   it("does not go back to a record deleted in History while it was being looked up", async (t) => {
     await tick(NINE, "occ-a", "welcome");

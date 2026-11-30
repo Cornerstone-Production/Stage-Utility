@@ -330,19 +330,23 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
   private stoppedAt = 0;
   /** The record attendance split off when the next service's arrival ramp
    *  began, and when its service last ran, until the next item goes live: if
-   *  that item is the airing the service stopped on, it goes back there. */
+   *  that item is the airing the service stopped on, it goes back there. Set
+   *  only by a split from the record that stopped; a later split, of a ramp
+   *  record that opened after the stop, leaves it as it is. */
   private splitOnRamp: {
     key: string;
     lastRanMs: number;
     openingItemId: string | null;
-    /** Where the lull began: the stop, when a tick saw it, else the split.
-     *  Going back returns only what the ramp record took from here on, so a
-     *  record the split resumed keeps what it already held. */
+    /** Where the lull began: the stop. Going back returns only what the ramp
+     *  record took from here on, so a record the split resumed keeps what it
+     *  already held. */
     lullFrom: string;
-    /** The record the split opened, when it created it rather than resumed one. */
+    /** The record a split opened, when it created it rather than resumed one. */
     createdKey?: string;
-    /** The record the split opened as it was stored, when it resumed one:
-     *  going back puts back what the lull changed in it (restoreAfterGoBack). */
+    /** The record a split opened, when it resumed one: a shallow copy taken
+     *  before it reopened, so its own fields are as stored (its arrays are the
+     *  live record's). Going back puts back what the lull changed in it
+     *  (restoreAfterGoBack). */
     resumedAs?: T;
   } | null = null;
   /** Re-entrancy latch: the poller fires every tick and onLiveTick awaits I/O. */
@@ -1004,13 +1008,22 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
         this.stoppedAt > Date.now() - gapSinceLive &&
         this.stoppedAt >= Date.parse(this.current.startedAt); // a stop before this record opened is another's
       const stopIso = stoppedSinceItRan ? new Date(this.stoppedAt).toISOString() : undefined;
-      if (place.verdict?.why === "ramp") {
+      // A go-back is armed only by the record that stopped. A ramp record
+      // opened after the stop, split again onto a later service time, has no
+      // stop of its own: the airing that would come back is the stopped
+      // service's, and the go-back already armed for it is kept. The counts
+      // that ramp record took stay in it, and that is logged.
+      if (place.verdict?.why === "ramp" && stopIso) {
         this.splitOnRamp = {
           key: this.current.serviceKey,
           lastRanMs: place.verdict.lastRanMs,
           openingItemId: this.current.openingItemId ?? null,
-          lullFrom: stopIso ?? new Date().toISOString(),
+          lullFrom: stopIso,
         };
+      } else if (place.verdict?.why === "ramp" && this.splitOnRamp) {
+        console.log(
+          `[service-recorder] ${this.label}: ${scrub(this.current.serviceKey)} opened after ${scrub(this.splitOnRamp.key)} stopped; if that service comes back, the counts ${scrub(this.current.serviceKey)} took stay in it`,
+        );
       }
       this.finalizeRecord(stopIso);
       const outgoing = this.current;
