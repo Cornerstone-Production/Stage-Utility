@@ -898,6 +898,37 @@ describe("POST /api/automation/owned-press", () => {
     assert.ok(lines.some((l) => l.includes("[automation]") && l.includes("disk full")), `nothing was logged: ${JSON.stringify(lines)}`);
   });
 
+  test("a refused new command leaves the shared one with this Button: the handover comes after the make", async () => {
+    const first = (await write({ viewId: "v-booth", objectId: "fresh-8" })).json as { cue: string; rule: Rule };
+    const real = automationEngine.addRule.bind(automationEngine);
+    automationEngine.addRule = async () => {
+      throw new Error("refused");
+    };
+    try {
+      const r = await write({ viewId: "v-booth", objectId: "fresh-8" }, {
+        cue: first.cue,
+        draftButtons: [{ viewId: "v-booth", objectId: "copy-of-fresh-8", cue: first.cue }],
+      });
+      assert.equal(r.status, 400);
+    } finally {
+      automationEngine.addRule = real;
+    }
+    assert.deepEqual((await ownedBy("fresh-8")).map((x) => x.id), [first.rule.id], "the old command left this Button before the new one existed");
+    assert.equal((await ownedBy("copy-of-fresh-8")).length, 0);
+  });
+
+  test("a rewrite that leaves a required field blank is refused, not saved turned off", async () => {
+    const first = (await write({ viewId: "v-booth", objectId: "fresh-9" })).json as { cue: string; rule: Rule };
+    const r = await write({ viewId: "v-booth", objectId: "fresh-9" }, {
+      cue: first.cue,
+      target: { name: "Write a log message", action: { id: "log.message", params: {} } },
+    });
+    assert.equal(r.status, 409);
+    const [rule] = await ownedBy("fresh-9");
+    assert.equal(rule!.enabled, true);
+    assert.equal(rule!.action.params.message, "hello");
+  });
+
   test("two requests for one Button at once make one command, not two", async () => {
     const owner = { viewId: "v-booth", objectId: "fresh-4" };
     const [a, b] = await Promise.all([write(owner), write(owner)]);

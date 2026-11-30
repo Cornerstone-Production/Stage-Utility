@@ -641,8 +641,8 @@ left blank is marked, as in the rule editor ([Needs setup](../automation.md#need
 and the Button keeps what it pressed before until every required field is filled in. A typed
 field is saved a moment after you stop typing, at once if you switch pane, and at once if you
 close the tab or reload the page. The command is made or rewritten in one request, so it can
-leave with the closing page; the Button itself is bound to a command made that way only when the
-layout is saved. An action
+leave with the closing page; a command made for a Button as the page closes is not bound to it (the reply
+dies with the page, and the layout is saved separately), so it can be left unbound; the next pick on that Button reuses it. An action
 that has since been removed or renamed still shows its stored id, marked as not
 found, so the Button stays editable. **Press a Companion button** is not listed
 here: it is the Companion choice.

@@ -50,9 +50,11 @@ interface Sent {
 
 function serve(opts: Parameters<typeof serveButtons>[0] = {}) {
   const sent: Sent[] = [];
+  const requests: string[] = [];
   const s = serveButtons({
     ...opts,
     extra: (url, init) => {
+      if (!url.includes("/api/log/client")) requests.push(`${init?.method ?? "GET"} ${url.replace(/^https?:\/\/[^/]+/, "")}`);
       if (init?.method === "POST" && url.endsWith("/api/automation/owned-press")) {
         sent.push({ keepalive: init.keepalive, body: JSON.parse(String(init.body)) });
       }
@@ -60,7 +62,7 @@ function serve(opts: Parameters<typeof serveButtons>[0] = {}) {
     },
   });
   restores.push(s.restore);
-  return { ...s, sent };
+  return { ...s, sent, requests };
 }
 
 function mount(initial: ButtonConfig) {
@@ -89,6 +91,7 @@ test("closing the tab inside a typed field's delay sends the field, once, as a k
   fireEvent.change(message(container), { target: { value: "ab" } });
   await tick();
   assert.equal(s.sent.length, 0, "written before the delay was over");
+  const before = s.requests.length;
   await pagehide();
   await eventually(() => assert.equal(s.sent.length, 1, "the field typed just before the tab closed was not sent"));
   assert.equal(s.sent[0]!.keepalive, true, "not a keepalive request: an ordinary one is cancelled with the page");
@@ -97,6 +100,9 @@ test("closing the tab inside a typed field's delay sends the field, once, as a k
   // The one request is the whole write: it rewrote the rule, and nothing else was needed.
   await tick();
   assert.deepEqual([s.patches.length, s.posts.length], [1, 0]);
+  // ONE request is the whole write: a page that is closing sends only the first of a sequence.
+  // Reads that follow the write's landing (a refresh) come after it; none may come before.
+  assert.equal(s.requests[before], "POST /api/automation/owned-press", "a read went ahead of the write, and only the first request of a sequence leaves");
   cleanup();
   await tick();
   assert.equal(s.sent.length, 1, "the unmount sent it a second time");

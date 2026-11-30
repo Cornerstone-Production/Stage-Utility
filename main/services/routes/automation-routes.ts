@@ -19,10 +19,9 @@ import {
   type StepSpecLookup,
 } from "../automation-param-validation.js";
 import { reservedCueNames } from "../builtin-cues.js";
-import { ownerHolds } from "../button-ownership.js";
+import { cueUsage, ownerHolds } from "../button-ownership.js";
 import { viewsStore } from "../views-store.js";
 import { cueManifest } from "../cue-manifest.js";
-import { cueUsage } from "../button-ownership.js";
 import { planOwnedPress, type DraftButton, type OwnedPressRequest } from "../owned-press-plan.js";
 import type { OwnedBy } from "../../types/automation.js";
 import { bearerOf, cueTokens, isSameOriginBrowser, refusalReason } from "../cue-tokens.js";
@@ -197,6 +196,12 @@ type OwnedPressOutcome =
   | { status: 200 | 201; body: unknown }
   | { status: 409; body: Record<string, unknown> };
 
+/** The 409 both branches answer with, and a line: a keepalive reply is read by nobody. */
+function refusedForSetup(req: OwnedPressRequest, issues: RuleIssue[]): OwnedPressOutcome {
+  console.warn(`[automation] refused a command for button ${scrub(req.owner.objectId)} on view ${scrub(req.owner.viewId)}: ${scrub(fieldsNeedAttention(issues.length))}`);
+  return { status: 409, body: { error: "This rule needs setup before it can be turned on", code: "invalid-params", issues } };
+}
+
 /** Read the rules, where each command is used and the manifest names fresh, decide, and write once. */
 async function writeOwnedPress(req: OwnedPressRequest): Promise<OwnedPressOutcome> {
   automationEngine.assertRulesRead();
@@ -205,15 +210,15 @@ async function writeOwnedPress(req: OwnedPressRequest): Promise<OwnedPressOutcom
   if (plan.kind === "update") {
     const existing = automationEngine.listRules().find((r) => r.id === plan.id)!;
     const issues = issuesFor({ ...existing, ...plan.patch } as unknown as RuleStepsLike);
-    await automationEngine.updateRule(plan.id, forcedOff(plan.patch, issues) as never);
+    // Refused as a make is: a stale tab's action list can be older than this server's, and a
+    // Button's command must not be saved turned off under it.
+    if (issues.length > 0) return refusedForSetup(req, issues);
+    await automationEngine.updateRule(plan.id, plan.patch as never);
     const rule = automationEngine.listRules().find((r) => r.id === plan.id)!;
-    logSavedOff(rule.name, issues);
     return { status: 200, body: { cue: plan.cue, rule: { ...rule, issues: issuesFor(rule) } } };
   }
   const issues = issuesFor(plan.rule as unknown as RuleStepsLike);
-  if (issues.length > 0) {
-    return { status: 409, body: { error: "This rule needs setup before it can be turned on", code: "invalid-params", issues } };
-  }
+  if (issues.length > 0) return refusedForSetup(req, issues);
   const made = await automationEngine.addRule(plan.rule);
   let warning: string | undefined;
   if (plan.handOver) {
@@ -414,6 +419,7 @@ export async function automationRoutes(c: RouteCtx): Promise<void> {
       json(res, out.body, out.status);
     } catch (err) {
       // A duplicate or refused command name is the caller's problem, as on POST /rules.
+      console.warn(`[automation] could not write a command for button ${scrub(request.owner.objectId)} on view ${scrub(request.owner.viewId)}: ${scrub(replyMessage(err))}`);
       error(res, replyMessage(err), 400);
     }
     return;
