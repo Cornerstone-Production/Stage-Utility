@@ -73,7 +73,10 @@ describe("pco triggers", () => {
     // Prev and Next stay live past SERVICE END, so Live can step back above it
     // and forward again. The trigger reads two readings and holds no memory.
     const t = AUTOMATION_TRIGGERS["pco.service-ended"];
-    assert.equal(t.didFire(live(), live({ currentItemId: "buffer", serviceEnded: true }), {}, NOW), true);
+    const benediction = live({ currentItemId: "benediction" });
+    const buffer = live({ currentItemId: "buffer", serviceEnded: true });
+    const fired = [[benediction, buffer], [buffer, benediction], [benediction, buffer]].map(([a, b]) => t.didFire(a, b, {}, NOW));
+    assert.deepEqual(fired, [true, false, true], "past SERVICE END, back above it, past it again");
   });
 
   test("service-started does not fire on Live opened past SERVICE END, or stepping back above it", () => {
