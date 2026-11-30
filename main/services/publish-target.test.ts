@@ -61,12 +61,31 @@ describe("resolvePublishTarget", () => {
   });
 });
 
+describe("resolvePublishTarget on a settings file edited by hand", () => {
+  test("an address that is not text is no address, and does not throw", async () => {
+    for (const url of [undefined, null, 42]) {
+      const r = await resolvePublishTarget({ loadUrl: async () => url as unknown as string, loadToken: async () => GOOD });
+      assert.deepEqual(r, { ok: false, reason: "address", unset: true, message: "Enter the page address." }, String(url));
+    }
+  });
+});
+
 describe("hideSecrets", () => {
   test("hides every occurrence of every secret", () => {
     assert.equal(hideSecrets("a SECRET1 b SECRET1 c SECRET2", ["SECRET1", "SECRET2"]), `a ${HIDDEN} b ${HIDDEN} c ${HIDDEN}`);
   });
 
+  test("a one-character secret is still a secret by default", () => {
+    assert.equal(hideSecrets("a b", ["a"]), `${HIDDEN} b`);
+  });
+
   test("an empty secret hides nothing", () => {
     assert.equal(hideSecrets("abc", [""]), "abc");
+    assert.equal(hideSecrets("abc", [""], { minLength: 0 }), "abc", "a floor under 1 is 1");
+  });
+
+  test("a caller's own floor and mark, from any iterable", () => {
+    const secrets = new Set(["short", "a-longer-one"]);
+    assert.equal(hideSecrets("short and a-longer-one", secrets, { minLength: 8, mark: "[removed]" }), "short and [removed]");
   });
 });
