@@ -19,6 +19,7 @@ import {
 } from "../layout-library.js";
 import type { NotesContent } from "../notes-store.js";
 import { errorMessage } from "../errors.js";
+import { replyMessage } from "../reply-error.js";
 import { isStringList } from "../../types/is-record.js";
 import { type RouteCtx, json, error, BodyTooLargeError, isDisplayKind, MAX_CONFIG_BODY_BYTES, readJsonObject } from "./context.js";
 import { isLayoutShape, isSlotsLayoutValue, type ViewSurface } from "../../types/views.js";
@@ -83,7 +84,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
       try {
         json(res, await stageController.setNotes(body.objectId, body.content as NotesContent));
       } catch (err) {
-        error(res, errorMessage(err));
+        error(res, replyMessage(err));
       }
       return;
     }
@@ -301,7 +302,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
           } catch (reloadErr) {
             report.skipped.push(
               `${kind.toUpperCase()} targets were saved but are not live until a restart: ` +
-              `${errorMessage(reloadErr)}`,
+              `${replyMessage(reloadErr)}`,
             );
           }
         }
@@ -321,7 +322,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         await stageController.reloadViews().catch((reloadErr: unknown) => {
           report.skipped.push(
             `Everything was imported, but the running server did not pick the views up: ` +
-            `${errorMessage(reloadErr)} — restart it before editing them.`,
+            `${replyMessage(reloadErr)} — restart it before editing them.`,
           );
         });
         json(res, report);
@@ -331,7 +332,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         await stageController.reloadViews().catch(() => {});
         // Too large to read is a 413 from the server, not a bad bundle.
         if (err instanceof BodyTooLargeError) throw err;
-        error(res, errorMessage(err));
+        error(res, replyMessage(err));
       }
       return;
     }

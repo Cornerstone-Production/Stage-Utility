@@ -98,8 +98,10 @@ class WirelessManager {
     // that pegs a core on a Pi and floods the LAN with device polls.
     const next = clampMeterRate(ms);
     console.log(`[wireless] setMeterRate → ${scrub(next)}ms`);
-    this.meterRateMs = next;
     await settingsStore.patch({ wirelessMeterRateMs: next });
+    // After the save, so a failed one leaves the rate the disk has. Saves to the
+    // store settle in the order they were made, so overlapping calls end on the last.
+    this.meterRateMs = next;
     deviceManager.setMeterRate(next);
     // Reconnect all gear so the new metering interval takes effect immediately.
     await deviceManager.stop();

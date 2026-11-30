@@ -2,7 +2,7 @@
 //
 // Every route must finish responding before it returns (see RouteCtx).
 
-import { errorMessage } from "../errors.js";
+import { replyMessage } from "../reply-error.js";
 import { type RouteCtx, json, error, readBodyOrEmpty, readJsonObject } from "./context.js";
 import { ROSSTALK_COMMANDS, commandsForFamily } from "../rosstalk-commands.js";
 import { rosstalkManager } from "../rosstalk-manager.js";
@@ -83,7 +83,7 @@ export async function rosstalkRoutes(c: RouteCtx): Promise<void> {
       );
     } catch (err) {
       // A rejected command is operator error, not a server fault.
-      error(res, errorMessage(err), 400);
+      error(res, replyMessage(err), 400);
     }
     return;
   }

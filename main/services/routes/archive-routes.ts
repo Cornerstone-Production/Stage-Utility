@@ -6,7 +6,7 @@
 // "3 new, 41 already here" catches an archive from the wrong box while it is still
 // a click away, where a confirmation dialog would be dismissed unread.
 
-import { errorMessage } from "../errors.js";
+import { replyMessage } from "../reply-error.js";
 import { buildArchive, importArchive, inspectArchive } from "../archive/archive-bundle.js";
 import { StoreReadError } from "../data-store.js";
 import { ServiceNotSavedError } from "../history-edit.js";
@@ -28,7 +28,7 @@ export function archiveExportFilename(at: number): string {
  */
 function failUpload(res: RouteCtx["res"], err: unknown): void {
   if (err instanceof BodyTooLargeError || err instanceof StoreReadError || err instanceof ServiceNotSavedError) throw err;
-  error(res, errorMessage(err));
+  error(res, replyMessage(err));
 }
 
 export async function archiveRoutes({ req, res, pathname, method }: RouteCtx): Promise<void> {

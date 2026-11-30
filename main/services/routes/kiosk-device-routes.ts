@@ -18,6 +18,7 @@ import { stageController } from "../stage-controller.js";
 import type { CreateScreenInput } from "../../types/views.js";
 import { answerScreenWriteFailure, CREATE_SCREEN_FIELDS, readCreateScreenBody, refuseMode } from "./screen-write.js";
 import { errorMessage } from "../errors.js";
+import { replyMessage } from "../reply-error.js";
 import { StoreReadError } from "../data-store.js";
 import { createReadStream } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -594,7 +595,7 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
     } catch (err) {
       // Not the caller's mistake: the dispatcher answers these 503.
       if (err instanceof StoreReadError || err instanceof BindingsRestoring) throw err;
-      error(res, errorMessage(err));
+      error(res, replyMessage(err));
     }
     return;
   }
@@ -634,7 +635,7 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
     } catch (err) {
       // Not the caller's mistake: the dispatcher answers these 503.
       if (err instanceof StoreReadError || err instanceof BindingsRestoring) throw err;
-      error(res, errorMessage(err));
+      error(res, replyMessage(err));
     }
     return;
   }

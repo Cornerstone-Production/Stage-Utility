@@ -36,7 +36,7 @@
 // Every route must finish responding before it returns (see RouteCtx).
 
 import { type RouteCtx, error, json, readBodyOrEmpty, readJsonObject } from "./context.js";
-import { errorMessage } from "../errors.js";
+import { replyMessage } from "../reply-error.js";
 import { scrub } from "../scrub.js";
 import { automationEngine } from "../automation-engine.js";
 import { companionApi } from "../companion-api.js";
@@ -148,7 +148,7 @@ export async function cueRoutes(c: RouteCtx): Promise<void> {
       // The secret is in this response and nowhere else, ever again.
       json(res, { token: minted.token, secret: minted.secret }, 201);
     } catch (err) {
-      error(res, errorMessage(err), 400);
+      error(res, replyMessage(err), 400);
     }
     return;
   }
@@ -670,7 +670,7 @@ async function addPairRules(
       await automationEngine.addRule(rule);
       out.created.push(name);
     } catch (err) {
-      out.skipped.push({ name, why: errorMessage(err) });
+      out.skipped.push({ name, why: replyMessage(err) });
     }
   }
 }
@@ -784,7 +784,7 @@ async function importButtons(raw: unknown[]): Promise<ImportResult> {
       await automationEngine.addRule(rule);
       created.push(slug);
     } catch (err) {
-      skipped.push({ name: slug, why: errorMessage(err) });
+      skipped.push({ name: slug, why: replyMessage(err) });
     }
   }
 

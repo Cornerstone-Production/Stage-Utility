@@ -33,6 +33,13 @@ which the chart shows as samples unavailable): see
 [When a recorded file cannot be read](../ops/reliability.md#when-a-recorded-file-cannot-be-read).
 A `500` means this app broke, and only that.
 
+An error reply's `error` is a sentence for the operator and never names a file on
+the server: a write that fails answers `500` with "The server could not read or
+write its data folder. The log page has the cause.", or says the disk is full, or that it is not allowed to
+use the folder. The cause, path included, is the `[remote-server] handler error`
+line in the log. A message that did carry a path has it shortened, and the whole
+of it is logged as `a reply named a file on the server`.
+
 ## What is protected, and what is not
 
 The app is a LAN appliance with no user accounts, and **every route below is

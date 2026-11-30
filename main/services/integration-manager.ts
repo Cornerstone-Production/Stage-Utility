@@ -1821,12 +1821,13 @@ class IntegrationManager {
     const state = this.states.get(id);
     if (!state) throw new Error(`Unknown integration: ${id}`);
 
-    this.states.set(id, { ...state, enabled });
-
     // Merged inside the write queue, for the reason spelled out in the config
     // save above: a nested spread built from a load() outside the queue is a
     // read-modify-write, and two integrations toggled at once lose one of them.
     await settingsStore.patchIntegrationEnabled(id, enabled);
+    // After the save, so a failed one leaves the switch the disk has. Read again,
+    // not the row read above: the row may have moved while the save was out.
+    this.states.set(id, { ...(this.states.get(id) ?? state), enabled });
 
     if (id === "wireless") {
       // Master toggle: re-apply connections without reloading from disk.

@@ -10,6 +10,7 @@ import * as http from "http";
 import * as zlib from "node:zlib";
 
 import { errorMessage } from "../errors.js";
+import { logShortened, replyText } from "../reply-error.js";
 import { isRecord } from "../../types/is-record.js";
 import { PcoUrlRefused } from "../pco-path.js";
 import { isCrossOrigin } from "../http-origin.js";
@@ -117,8 +118,21 @@ export function queryNumber(url: URL, name: string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+/**
+ * `message` as a reply may say it: no file path, no stack frame (reply-error.ts).
+ * The full text goes to the log when anything was taken out, so a route that
+ * answers with a caught error's message and logs nothing of its own still leaves
+ * the cause where an operator can read it.
+ */
+export function replyShown(message: string): string {
+  const shown = replyText(message);
+  logShortened(message, shown);
+  return shown;
+}
+
 export function error(res: http.ServerResponse, message: string, status = 400, code?: string): void {
-  json(res, code ? { error: message, code } : { error: message }, status);
+  const shown = replyShown(message);
+  json(res, code ? { error: shown, code } : { error: shown }, status);
 }
 
 /**

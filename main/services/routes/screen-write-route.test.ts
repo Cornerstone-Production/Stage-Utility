@@ -179,6 +179,19 @@ describe("POST /api/outputs — the guided creation fields", () => {
     assert.equal(outputs().length, 4);
   });
 
+  it("names no file on the server when the failing step was a write", async () => {
+    (stageController as unknown as Record<string, unknown>).setViewShowInSidebar = async () => {
+      throw new Error("EACCES: permission denied, open '/home/pi/.stage-utility/views.json.3.tmp'");
+    };
+    try {
+      const r = await post("/api/outputs", { name: "Doomed", newView: "control", showInSidebar: false });
+      assert.equal(r.status, 500);
+      assert.ok(!r.body.includes("/home/pi"), `the rollback body names a path: ${r.body}`);
+    } finally {
+      delete (stageController as unknown as Record<string, unknown>).setViewShowInSidebar;
+    }
+  });
+
   it("answers a failure part-way with a 500 that says what was undone", async () => {
     (stageController as unknown as Record<string, unknown>).setViewShowInSidebar = async () => { throw new Error("disk full"); };
     try {

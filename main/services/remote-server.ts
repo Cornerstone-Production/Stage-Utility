@@ -5,6 +5,7 @@
 
 
 import { errorMessage } from "./errors.js";
+import { replyMessage } from "./reply-error.js";
 import * as fs from "fs/promises";
 import { scrub, scrubError } from "./scrub.js";
 import * as http from "http";
@@ -1075,7 +1076,7 @@ export class RemoteServer {
       // The reader paused an over-limit body rather than destroying the socket,
       // so the response reaches the client; closing after it releases the rest.
       if (status === 413) res.setHeader("Connection", "close");
-      error(res, msg, status, code);
+      error(res, replyMessage(err), status, code);
     }
   };
 
@@ -1115,7 +1116,7 @@ export class RemoteServer {
       try {
         json(res, { url: await saveLayoutImage(body.dataUrl) });
       } catch (err) {
-        error(res, errorMessage(err));
+        error(res, replyMessage(err));
       }
       return;
     }

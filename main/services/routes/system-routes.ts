@@ -5,7 +5,7 @@
 // Extracted verbatim from remote-server.ts's route chain; a bare `return` still
 // means "handled, stop" (see RouteCtx). Ordering within this module is preserved.
 
-import { errorMessage } from "../errors.js";
+import { replyMessage } from "../reply-error.js";
 import { scrub } from "../scrub.js";
 import { isStringList } from "../../types/is-record.js";
 import { type RouteCtx, json, error, readBody, readBodyOrEmpty, readJsonObject, MAX_CONFIG_BODY_BYTES } from "./context.js";
@@ -115,7 +115,7 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       try {
         json(res, await updater.applyUpdate());
       } catch (err) {
-        error(res, errorMessage(err));
+        error(res, replyMessage(err));
       }
       return;
     }
@@ -129,7 +129,7 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       try {
         json(res, await updater.switchTrack(body.branch));
       } catch (err) {
-        error(res, errorMessage(err));
+        error(res, replyMessage(err));
       }
       return;
     }
@@ -139,7 +139,7 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       try {
         json(res, updater.restart());
       } catch (err) {
-        error(res, errorMessage(err));
+        error(res, replyMessage(err));
       }
       return;
     }
@@ -209,7 +209,7 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       try {
         json(res, await stageController.setTimezone(tz));
       } catch (err) {
-        error(res, errorMessage(err));
+        error(res, replyMessage(err));
       }
       return;
     }
@@ -219,7 +219,7 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       try {
         json(res, await stageController.setHourCycle(body.hourCycle as "12h" | "24h"));
       } catch (err) {
-        error(res, errorMessage(err));
+        error(res, replyMessage(err));
       }
       return;
     }
@@ -258,7 +258,7 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
         const applied = await configSnapshot.apply(bundle, { replacesOriginal });
         json(res, restartResponse(applied, scheduleRestart()));
       } catch (err) {
-        error(res, errorMessage(err));
+        error(res, replyMessage(err));
       }
       return;
     }
@@ -305,7 +305,7 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
         const applied = await configSnapshot.recall(snapRecallMatch[1], { replacesOriginal });
         json(res, restartResponse(applied, scheduleRestart()));
       } catch (err) {
-        error(res, errorMessage(err));
+        error(res, replyMessage(err));
       }
       return;
     }

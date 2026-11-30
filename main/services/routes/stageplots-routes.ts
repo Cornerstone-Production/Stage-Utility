@@ -140,12 +140,14 @@ import {
   venueSlugProblem,
 } from "../stageplots-store.js";
 import { megabytes } from "../../types/limits.js";
-import { BodyTooLargeError, type RouteCtx, error, json, queryNumber, readObjectBody, readRawBody } from "./context.js";
+import { replyMessage } from "../reply-error.js";
+import { BodyTooLargeError, type RouteCtx, error, json, queryNumber, readObjectBody, readRawBody, replyShown } from "./context.js";
 
 const PREFIX = "/api/stageplots";
 
 /** A refusal raised inside a store update, so the update writes nothing. */
-class Refused extends Error {
+/** Exported for stageplots-refused-reply.test.ts. */
+export class Refused extends Error {
   constructor(
     readonly status: number,
     message: string,
@@ -161,8 +163,9 @@ function newId(prefix: "v" | "p" | "b"): string {
 
 
 
-function answer(res: http.ServerResponse, err: Refused): void {
-  json(res, { error: err.message, ...err.extra }, err.status);
+/** Exported for stageplots-refused-reply.test.ts. */
+export function answer(res: http.ServerResponse, err: Refused): void {
+  json(res, { error: replyShown(err.message), ...err.extra }, err.status);
 }
 
 /**
@@ -650,7 +653,7 @@ async function draftsAfter(what: string, fn: () => Promise<unknown>): Promise<st
     await fn();
     return null;
   } catch (err) {
-    return `${what}: ${errorMessage(err)}`;
+    return `${what}: ${replyMessage(err)}`;
   }
 }
 
@@ -998,7 +1001,7 @@ async function publishAction(c: RouteCtx, action: string, id: string, run: (id: 
   // A notice rides beside the venue: something done that the operator should know about (a copy
   // left on a page this server can no longer reach).
   if (r.ok) json(c.res, { ...venueView(r.venue), ...(r.notice ? { notice: r.notice } : {}) });
-  else json(c.res, { error: r.error }, r.status);
+  else json(c.res, { error: replyShown(r.error) }, r.status);
 }
 
 /** Show a published venue on its page's landing page, or take it off. */
