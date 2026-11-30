@@ -1011,6 +1011,55 @@ describe("DELETE /api/views/:id?ifUnshown=1 — delete a view only if no screen 
   });
 });
 
+// reloadViews reads views.json back into the state after an import. A write whose save is still
+// waiting in the store's queue has put its change in the state and not yet in the file, so a read
+// then is older than the state, and assigning it puts the change back for good: the file goes on
+// to hold it, and every page shows the old list until the next write.
+describe("reloadViews while a view write's save is still waiting", () => {
+  const ROWS: [string, () => Promise<unknown>, (list: View[]) => boolean][] = [
+    ["setViewLayout (in a viewWrites turn)", () => stageController.setViewLayout("wall-a", { ...layout, objects: [] }), (l) => l.find((v) => v.id === "wall-a")?.layoutRev === 1],
+    ["renameView", () => stageController.renameView("wall-a", "Renamed"), (l) => l.find((v) => v.id === "wall-a")?.name === "Renamed"],
+    ["reorderViews", () => stageController.reorderViews(["ctl-a", "wall-a"]), (l) => l[0]?.id === "ctl-a"],
+    ["setViewHideChrome", () => stageController.setViewHideChrome("wall-a", true), (l) => l.find((v) => v.id === "wall-a")?.hideChrome === true],
+    ["setViewSurface", () => stageController.setViewSurface("wall-a", "console", { screensConfirmed: true }), (l) => l.find((v) => v.id === "wall-a")?.surface === "console"],
+    ["setViewBoard", () => stageController.setViewBoard("slots-a", "b-two"), (l) => l.find((v) => v.id === "slots-a")?.boardId === "b-two"],
+  ];
+  for (const [name, write, landed] of ROWS) {
+    it(`${name}: the change is still there once the reload has run`, async () => {
+      const internals = ctl as unknown as { boards: Map<string, unknown> };
+      internals.boards.set("b-one", { id: "b-one", name: "One", columnWidthIn: 5 });
+      internals.boards.set("b-two", { id: "b-two", name: "Two", columnWidthIn: 5 });
+      ctl.state = { ...ctl.state, views: [...views(), { id: "slots-a", name: "Mics", kind: "slots", surface: "display", boardId: "b-one", createdAt: NOW }] as unknown as View[] };
+      await viewsStore.save(views());
+      let release!: () => void;
+      const gate = new Promise<void>((r) => { release = r; });
+      let saving!: () => void;
+      const saveStarted = new Promise<void>((r) => { saving = r; });
+      // An earlier write to the file still going: the save below waits behind it in the store's queue.
+      const queue = viewsStore as unknown as { enqueue(fn: () => Promise<void>): Promise<void> };
+      const earlier = queue.enqueue(() => gate);
+      const realSave = viewsStore.save.bind(viewsStore);
+      viewsStore.save = (list: View[]) => { saving(); return realSave(list); };
+      try {
+        const writing = write();
+        await saveStarted;
+        const reloading = stageController.reloadViews();
+        // Not released until the reload has had every turn it can take while the save waits.
+        await new Promise((r) => setTimeout(r, 20));
+        release();
+        await Promise.all([earlier, writing, reloading]);
+      } finally {
+        release();
+        viewsStore.save = realSave;
+        internals.boards.delete("b-one");
+        internals.boards.delete("b-two");
+      }
+      assert.equal(landed(views()), true, "the reload put the old list back over the write");
+      assert.equal(landed((await viewsStore.load()) as View[]), true, "views.json lost the write");
+    });
+  }
+});
+
 describe("POST /api/views/:id/duplicate — answers the copy it made", () => {
   it("answers the id of the copy beside the state, so a client need not look for the newest view", async () => {
     const r = await post("/api/views/wall-a/duplicate", { name: "Lobby loop 2" });

@@ -294,10 +294,11 @@ async function viewRoutesNow(c: RouteCtx): Promise<void> {
           : {};
         const report = await applyViewBundle(wrapped ? body.bundle : body, opts);
 
-        // BEFORE the reply, not in a finally after it. The importer writes to
-        // several stores directly, so the controller's in-memory views are stale
-        // either way — and a stale list is not merely wrong on screen, it is what
-        // the next rename or delete writes back, erasing whatever did land.
+        // BEFORE the reply, not in a finally after it. The import writes to stores
+        // the controller also holds in memory (views, slot boards, notes), so the
+        // controller is behind the files — and a stale list is not merely wrong on
+        // screen, it is what the next rename or delete writes back, erasing whatever
+        // did land.
         //
         // It used to be `finally { await reloadViews() }`, which ran after the
         // response was already written. A rejection there escaped to the catch
