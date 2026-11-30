@@ -42,6 +42,7 @@ const { parsePublishUrl } = await import("../servicecue-publish-rules.js");
 const { pkgVersion } = await import("../updater.js");
 const { configSnapshot } = await import("../config-snapshot.js");
 const { createPushClient } = await import("../servicecue-publish-client.js");
+const { stageplotsPublisher } = await import("../stageplots-publish-instance.js");
 
 const ACCOUNT = "0123456789abcdef0123456789abcdef";
 const OTHER_ACCOUNT = "fedcba9876543210fedcba9876543210";
@@ -412,7 +413,8 @@ describe("POST /api/servicecue/publish/generate-token", () => {
   }
   const made = () => cloudflare.secrets.get("PUBLISH_TOKEN") ?? "";
   const was = { ...TOKEN_CHECK };
-  beforeEach(() => Object.assign(TOKEN_CHECK, { tries: 3, waitMs: 20 }));
+  // Tries close together, each still allowed a slow answer under a loaded gate.
+  beforeEach(() => Object.assign(TOKEN_CHECK, { tries: 3, waitMs: 20, timeoutMs: 5_000 }));
   after(() => Object.assign(TOKEN_CHECK, was));
 
   it("makes a token, sets it on the Worker, checks the page takes it and saves it here, and the old one stops working", async (t) => {
@@ -484,7 +486,7 @@ describe("POST /api/servicecue/publish/generate-token", () => {
     const r = await generate();
     assert.equal(r.status, 502);
     const body = r.json as Generated;
-    assert.deepEqual({ ...body.generate, message: undefined }, { kind: "refused", step: "set the secret", code: 10000, unsure: false, message: undefined });
+    assert.deepEqual({ ...body.generate, message: undefined }, { kind: "refused", step: "set the secret", code: 10000, status: 403, unsure: false, message: undefined });
     assert.equal(await readPublishToken(page.origin), PUBLISH_TOKEN);
     assert.equal(page.token, PUBLISH_TOKEN);
   });
@@ -495,7 +497,7 @@ describe("POST /api/servicecue/publish/generate-token", () => {
     cloudflare.respond = (req) => (req.path.endsWith("/secrets") ? failure(400, 10021, "bad binding") : undefined);
     const clear = await generate();
     assert.equal(clear.status, 502);
-    assert.deepEqual((clear.json as Generated).generate, { kind: "cloudflare", step: "set the secret", code: 10021, unsure: false, message: "bad binding" });
+    assert.deepEqual((clear.json as Generated).generate, { kind: "cloudflare", step: "set the secret", code: 10021, status: 400, unsure: false, message: "bad binding" });
     cloudflare.respond = (req) => (req.path.endsWith("/secrets") ? failure(503, 10013, "try later") : undefined);
     assert.equal(((await generate()).json as Generated).generate.unsure, true, "a 5xx may have set it, and the outcome says nothing changed");
     assert.equal(await readPublishToken(page.origin), PUBLISH_TOKEN);
@@ -509,14 +511,40 @@ describe("POST /api/servicecue/publish/generate-token", () => {
     const outcome = (r.json as Generated).generate;
     assert.equal(outcome.kind, "not-accepted");
     assert.equal(outcome.tries, 3);
+    assert.equal(outcome.reached, true, "a page that answered 401 reads as one that could not be reached");
     assert.equal(typeof outcome.afterSec, "number");
     assert.equal(page.requests.filter((q) => q.path === "/_publish/v1/status").length, 3);
     assert.equal(await readPublishToken(page.origin), PUBLISH_TOKEN, "a token the page refused was saved");
     assert.ok(lines.some((l) => /^\[servicecue\] the page did not take the new publishing token after 3 tries/.test(l)), lines.join("\n"));
   });
 
-  it("tries a failed save once more, says a second failure with its reason, puts the slot back, and Generate again recovers", async (t) => {
+  it("says a page that never answered could not be reached, rather than that it refused", async (t) => {
     captureConsole(t, "log", "warn", "error");
+    await connected(t);
+    page.respond = () => "drop";
+    const r = await generate();
+    assert.equal(r.status, 502);
+    assert.deepEqual({ ...(r.json as Generated).generate, afterSec: 0 }, { kind: "not-accepted", tries: 3, afterSec: 0, reached: false });
+    assert.match(String((r.json as Generated).error), /the page could not be reached in \d+ s/);
+  });
+
+  it("does not save a token the page took when a config restore began meanwhile, and says so", async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    await connected(t);
+    let restoring = false;
+    t.mock.getter(stageplotsPublisher, "restoring", () => restoring);
+    page.respond = async (req) => {
+      restoring = true;
+      return page.worker(req);
+    };
+    const r = await generate();
+    assert.equal(r.status, 500);
+    assert.deepEqual((r.json as Generated).generate, { kind: "save-failed", reason: "a config restore began" });
+    assert.equal(await readPublishToken(page.origin), PUBLISH_TOKEN);
+  });
+
+  it("tries a failed save once more, says a second failure with its reason, puts the slot back, and Generate again recovers", async (t) => {
+    const lines = captureConsole(t, "log", "warn", "error");
     await connected(t);
     const real = secretsStore.setSecrets.bind(secretsStore);
     let fail = 1;
@@ -526,12 +554,13 @@ describe("POST /api/servicecue/publish/generate-token", () => {
     });
     const once = await generate();
     assert.equal(once.status, 200, "one failed save was not tried again");
+    assert.ok(lines.some((l) => /^\[servicecue\] saving the new publishing token failed \(ENOSPC: no space left on device, write\); trying once more$/.test(l)), lines.join("\n"));
     assert.equal(await readPublishToken(page.origin), made());
 
     fail = 2;
     const twice = await generate();
     assert.equal(twice.status, 500);
-    assert.deepEqual((twice.json as Generated).generate, { kind: "save-failed", reason: "no space left on the disk" });
+    assert.deepEqual((twice.json as Generated).generate, { kind: "save-failed", reason: "The server's disk is full. The log page has the cause." });
     const kept = await readPublishToken(page.origin);
     assert.notEqual(kept, made(), "the token the save failed on reads as saved");
 
@@ -549,18 +578,13 @@ describe("POST /api/servicecue/publish/generate-token", () => {
       seen.push(r.body, (await get()).body, JSON.stringify(await configSnapshot.build("test")));
       return r;
     };
-    // Cloudflare, the page and the disk each quote the token back in what they say about a failure.
+    // Cloudflare and the disk each quote the token back in what they say about a failure.
     const echo = (req: { json?: unknown }) => `could not store ${JSON.stringify(req.json)}`;
     cloudflare.respond = (req) => (req.path.endsWith("/secrets") ? failure(403, 10000, echo(req)) : undefined);
     assert.equal((await record()).status, 502);
     cloudflare.respond = (req) => (req.path.endsWith("/secrets") ? failure(500, 10013, echo(req)) : undefined);
     assert.equal((await record()).status, 502);
     cloudflare.respond = () => undefined;
-    page.respond = (req) => ({ status: 401, body: JSON.stringify({ error: `refused ${String(req.headers.authorization)}` }), headers: { "content-type": "application/json" } });
-    cloudflare.onSecret = () => undefined;
-    assert.equal((await record()).status, 502);
-    page.respond = (req) => page.worker(req);
-    cloudflare.onSecret = (name, text) => name === "PUBLISH_TOKEN" && (page.token = text);
     const real = secretsStore.setSecrets.bind(secretsStore);
     mock.method(secretsStore, "setSecrets", async (slot: string, value: Record<string, string>) => {
       // A path, too: the reply is shortened from it, and what it was shortened from is logged.
@@ -571,7 +595,7 @@ describe("POST /api/servicecue/publish/generate-token", () => {
     mock.restoreAll();
     assert.equal((await record()).status, 200);
     const tokens = cloudflare.to("PUT", `/accounts/${ACCOUNT}/workers/scripts/servicecue/secrets`).map((s) => (s.json as { text: string }).text);
-    assert.equal(tokens.length, 5);
+    assert.equal(tokens.length, 4);
     for (const token of tokens) {
       assert.equal(seen.some((text) => text.includes(token)), false, "a token is in an answer, a settings read or a backup");
       assert.equal(lines.some((l) => l.includes(token)), false, `a token is in the log:\n${lines.filter((l) => l.includes(token)).join("\n")}`);

@@ -40,6 +40,7 @@ import { hideSecrets, type HideOptions } from "./publish-target.js";
 import { SMALL_JSON_ANSWER_BYTES, readCapped } from "./capped-download.js";
 import { isRecord, isStringList } from "../types/is-record.js";
 import { pinToOrigin } from "./pinned-origin.js";
+import { scrub } from "./scrub.js";
 import { parseTag } from "./release-tags.js";
 import { isViewerBuildId } from "../types/servicecue-publish.js";
 import { CLOUDFLARE_REQUEST_TIMEOUT_MS as REQUEST_TIMEOUT_MS, type DeployBinding, type DeployManifest } from "../types/servicecue-deploy.js";
@@ -120,6 +121,19 @@ export class CloudflareError extends Error {
     const answer = this.status === null ? "no answer" : `HTTP ${this.status}`;
     return `at "${this.step}" (${answer}${this.code === null ? "" : `, code ${this.code}`}): ${this.message}`;
   }
+}
+
+/** What a caller reports of a failure, to the card and in its answer: Cloudflare's words, its code, the HTTP status and the step. */
+export interface CloudflareFailure {
+  message: string;
+  code: number | null;
+  status: number | null;
+  step: string;
+}
+
+/** One failure as every caller reports it, so the deploy's and the generate's words cannot drift apart. `hide` is a secret the caller holds that the words may quote. */
+export function failureOf(err: CloudflareError, hide: Iterable<string> = []): CloudflareFailure {
+  return { message: scrub(hideSecrets(err.message, hide, CLOUDFLARE_HIDING), 300), code: err.code, status: err.status, step: err.step };
 }
 
 /** Longest part of Cloudflare's words that is kept: they reach the log and the card. */

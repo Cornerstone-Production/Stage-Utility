@@ -321,12 +321,12 @@ describe("Generate new token", () => {
   test("a page that never takes it, and a save that fails, say publishing is stopped, and the pill says so too", async () => {
     const cases: [{ status: number; json: unknown }, string][] = [
       [
-        refusal(502, { kind: "not-accepted", tries: 5, afterSec: 30 }),
+        refusal(502, { kind: "not-accepted", tries: 5, afterSec: 30, reached: true }),
         "Cloudflare set the new token, but the page still refused it after 30 s, so it was not saved here. Publishing is stopped: the page no longer takes the old token. Generate again to set and check a fresh one. Generate again",
       ],
       [
-        refusal(500, { kind: "save-failed", reason: "no space left on the disk" }),
-        "The page took the new token, but saving it here failed twice: no space left on the disk. Publishing is stopped until a token is saved. Generate again once there is room. Generate again",
+        refusal(500, { kind: "save-failed", reason: "The server's disk is full. The log page has the cause." }),
+        "The page took the new token, but saving it here failed twice: The server's disk is full. The log page has the cause. Publishing is stopped until a token is saved. Generate again once it can be saved. Generate again",
       ],
     ];
     for (const [answer, words] of cases) {

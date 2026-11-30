@@ -47,6 +47,7 @@ import {
   CloudflareError,
   cloudflareOrigin,
   createCloudflare,
+  failureOf,
   readBundle,
   readManifest,
   type CloudflareClient,
@@ -611,14 +612,7 @@ export class ServiceCueDeployer implements DeployHook {
     if (err instanceof BundleUnavailable) return this.noCopy(err);
     const failure = err instanceof CloudflareError ? err : new CloudflareError(errorMessage(err), null, null, "deploy");
     const where = read ? "reading what is deployed failed" : "the update failed";
-    const outcome = {
-      kind: "failed",
-      message: scrub(failure.message, 300),
-      code: failure.code,
-      status: failure.status,
-      step: failure.step,
-      ...(unsure ? { unsure: true as const } : {}),
-    } as const;
+    const outcome = { kind: "failed", ...failureOf(failure), ...(unsure ? { unsure: true as const } : {}) } as const;
     if (generation !== this.generation) {
       this.log("warn", `${where} ${failure.describe()}; that was with credentials since replaced, so it is ignored`);
       if (this.state === "updating") this.state = this.creds ? "unchecked" : "off";

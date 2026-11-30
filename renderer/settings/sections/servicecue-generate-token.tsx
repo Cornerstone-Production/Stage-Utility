@@ -16,7 +16,7 @@
 
 import { errorMessage } from "@main/services/errors";
 import { FORM_MASK, isMask } from "@main/services/mask";
-import { DISK_FULL, TOKEN_CHECK_TRIES, type DeployStatus, type GenerateOutcome, type PublishSettingsDTO, type TokenProgress } from "@main/types/servicecue-publish-status";
+import { TOKEN_CHECK_TRIES, type DeployStatus, type GenerateOutcome, type PublishSettingsDTO, type TokenProgress } from "@main/types/servicecue-publish-status";
 import { AlertCircleIcon, CheckIcon, Loader2Icon, XIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
@@ -184,7 +184,7 @@ function FailureNote({ outcome, onAgain }: { outcome: NotedFailure; onAgain: () 
     case "not-accepted":
       words = (
         <>
-          Cloudflare set the new token, but the page still refused it after <Mono>{outcome.afterSec} s</Mono>, so it was not saved here. Publishing
+          Cloudflare set the new token, but the page {outcome.reached ? "still refused it after" : "could not be reached in"} <Mono>{outcome.afterSec} s</Mono>, so it was not saved here. Publishing
           is stopped: the page no longer takes the old token. Generate again to set and check a fresh one.
         </>
       );
@@ -193,7 +193,7 @@ function FailureNote({ outcome, onAgain }: { outcome: NotedFailure; onAgain: () 
       words = (
         <>
           The page took the new token, but saving it here failed twice: {bare(outcome.reason)}. Publishing is stopped until a token is saved.{" "}
-          {outcome.reason === DISK_FULL ? "Generate again once there is room." : "Generate again once it can be saved."}
+          Generate again once it can be saved.
         </>
       );
       break;

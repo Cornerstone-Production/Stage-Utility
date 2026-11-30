@@ -14,13 +14,6 @@ export const CLOUDFLARE_REQUEST_TIMEOUT_MS = 60_000;
  */
 export const DEPLOY_NOW_TIMEOUT_MS = 6 * CLOUDFLARE_REQUEST_TIMEOUT_MS;
 
-/**
- * How long the card waits on "Generate new token": the secret request at its ceiling, then the page asked
- * for about 30 s and the token saved, inside a second ceiling. The card follows the steps on the settings it
- * polls meanwhile.
- */
-export const GENERATE_TOKEN_TIMEOUT_MS = 2 * CLOUDFLARE_REQUEST_TIMEOUT_MS;
-
 /** One binding, in the shape Cloudflare's upload metadata takes. */
 export type DeployBinding =
   | { type: "assets"; name: string }

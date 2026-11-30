@@ -36,7 +36,7 @@ import {
   savePublishToken,
   servicecuePublishStore,
 } from "../servicecue-publish-store.js";
-import { BundleUnavailable, CloudflareError, cloudflareOrigin, createCloudflare, readManifest } from "../servicecue-cloudflare.js";
+import { BundleUnavailable, CloudflareError, cloudflareOrigin, createCloudflare, failureOf, readManifest } from "../servicecue-cloudflare.js";
 import { deployerDeps, servicecueDeployer, servicecuePublisher } from "../servicecue-publisher-instance.js";
 import { stageplotsPublisher } from "../stageplots-publish-instance.js";
 import {
@@ -47,7 +47,7 @@ import {
   saveDeployCredentials,
   DEPLOY_SECRET_SLOT,
 } from "../servicecue-deploy-store.js";
-import { DISK_FULL, TOKEN_CHECK_TRIES, type GenerateOutcome, type PublishSettingsDTO, type PublishTestResult, type TokenProgress } from "../../types/servicecue-publish-status.js";
+import { TOKEN_CHECK_TRIES, type GenerateOutcome, type PublishSettingsDTO, type PublishTestResult, type TokenProgress } from "../../types/servicecue-publish-status.js";
 import { type RouteCtx, json, error, readJsonObject } from "./context.js";
 
 /** The token stored for the page at `url`, masked. */
@@ -71,32 +71,31 @@ async function settingsDto(dropped?: PublishSettingsDTO["dropped"], deployRemove
   };
 }
 
-/** How a page is asked about a token it was just given: Cloudflare spreads the new version over a few seconds, so about 30 s in all. A seam for tests. */
-export const TOKEN_CHECK = { tries: TOKEN_CHECK_TRIES, waitMs: 7_500 };
+/** The page's own answer to a status request, as the card reads it. `timeoutMs`: a ceiling of the caller's for the request. */
+async function testPage(origin: PublishOrigin, token: string, timeoutMs?: number): Promise<PublishTestResult> {
+  const r = await createPushClient({ origin, token, ...(timeoutMs ? { timeoutMs } : {}) }).status();
+  if (!r.ok) {
+    // The operator asked: said once each time, and with what Node said, which the card does not show.
+    console.warn(`[publish] the connection test did not reach the page — ${scrub(failureForLog(r.message, r.detail), FAILURE_LOG_MAX)}`);
+    return { ok: false, ...problemOf(r) };
+  }
+  return { ok: true, message: `Reached the page: it holds ${plural(r.page.docs.length, "document")} and ${plural(r.page.assets.length, "image")}.` };
+}
 
 /**
- * The page's own answer to a status request, as the card reads it. Asked up to `tries` times, a try
- * starting every `waitMs` and waiting no longer than that, until it answers; only the last failure is
- * logged, as `what`. The token is hidden from the line, in case the page quotes it back.
+ * How a page is asked about a token it was just given: Cloudflare spreads the new version over a few seconds, so a
+ * try starts every `waitMs`, each allowed `timeoutMs`, about 30 s in all. A seam for tests, which wait less.
  */
-async function testPage(
-  origin: PublishOrigin,
-  token: string,
-  ask: { what: string; tries?: number; waitMs?: number; onTry?: (n: number) => void } = { what: "the connection test" },
-): Promise<PublishTestResult> {
-  const tries = ask.tries ?? 1;
+export const TOKEN_CHECK = { tries: TOKEN_CHECK_TRIES, waitMs: 7_500, timeoutMs: 7_500 };
+
+/** testPage, tried until the page answers or TOKEN_CHECK's tries run out; the last answer. */
+async function waitForPage(origin: PublishOrigin, token: string, onTry: (n: number) => void): Promise<PublishTestResult> {
   for (let n = 1; ; n++) {
-    ask.onTry?.(n);
+    onTry(n);
     const started = Date.now();
-    const r = await createPushClient({ origin, token, ...(ask.waitMs ? { timeoutMs: ask.waitMs } : {}) }).status();
-    if (r.ok) return { ok: true, message: `Reached the page: it holds ${plural(r.page.docs.length, "document")} and ${plural(r.page.assets.length, "image")}.` };
-    if (n >= tries) {
-      // The operator asked: said once each time, and with what Node said, which the card does not show.
-      const said = hideSecrets(`${ask.what} did not reach the page — ${failureForLog(r.message, r.detail)}`, [token]);
-      console.warn(`[publish] ${scrub(said, FAILURE_LOG_MAX)}`);
-      return { ok: false, ...problemOf(r) };
-    }
-    await new Promise((resolve) => setTimeout(resolve, Math.max(0, (ask.waitMs ?? 0) - (Date.now() - started))));
+    const answer = await testPage(origin, token, TOKEN_CHECK.timeoutMs);
+    if (answer.ok || n >= TOKEN_CHECK.tries) return answer;
+    await new Promise((resolve) => setTimeout(resolve, Math.max(0, TOKEN_CHECK.waitMs - (Date.now() - started))));
   }
 }
 
@@ -352,47 +351,25 @@ let generating: TokenProgress | null = null;
 /** The secret the page reads its token from (publish/servicecue/src/env.ts). */
 const PAGE_TOKEN_SECRET = "PUBLISH_TOKEN";
 
-/** What each outcome of generate-token answers with: the compiler holds this to every one. */
-const GENERATE_STATUS: Record<GenerateOutcome["kind"], number> = {
-  ok: 200,
-  "no-address": 400,
-  "no-cloudflare": 400,
-  "no-bundle": 409,
-  busy: 409,
-  restoring: 503,
-  refused: 502,
-  cloudflare: 502,
-  "not-accepted": 502,
-  "save-failed": 500,
+/** What a refusal answers with, by outcome: its status, and the `error` a caller that is not the card reads. The compiler holds this to every outcome. */
+const GENERATE_REFUSAL: { [K in Exclude<GenerateOutcome["kind"], "ok">]: { status: number; error: (o: GenerateOutcome & { kind: K }) => string } } = {
+  "no-address": { status: 400, error: () => "Set the page address first." },
+  "no-cloudflare": { status: 400, error: () => "Connect Cloudflare first: enter the account ID and API token under Keep the page up to date." },
+  "no-bundle": { status: 409, error: (o) => `This server's build has no copy of the page, which names the Worker to set the token on: ${o.message}` },
+  busy: { status: 409, error: () => "A new token is being made already." },
+  restoring: { status: 503, error: () => "A config restore is under way; try again once the server is back." },
+  refused: { status: 502, error: (o) => `Cloudflare did not set the new token: ${o.message}` },
+  cloudflare: { status: 502, error: (o) => `Cloudflare did not set the new token: ${o.message}` },
+  "not-accepted": { status: 502, error: (o) => `Cloudflare set the new token, but the page ${o.reached ? "still refused it" : "could not be reached"} in ${o.afterSec} s, so it was not saved here.` },
+  "save-failed": { status: 500, error: (o) => `The page took the new token, but saving it here failed: ${o.reason}` },
 };
-
-/** What a refusal says, for a caller that reads `error`; the card draws the outcome itself. */
-function generateError(o: Exclude<GenerateOutcome, { kind: "ok" }>): string {
-  switch (o.kind) {
-    case "no-address":
-      return "Set the page address first.";
-    case "no-cloudflare":
-      return "Connect Cloudflare first: enter the account ID and API token under Keep the page up to date.";
-    case "no-bundle":
-      return `This server's build has no copy of the page, which names the Worker to set the token on: ${o.message}`;
-    case "busy":
-      return "A new token is being made already.";
-    case "restoring":
-      return "A config restore is under way; try again once the server is back.";
-    case "refused":
-    case "cloudflare":
-      return `Cloudflare did not set the new token: ${o.message}`;
-    case "not-accepted":
-      return `Cloudflare set the new token, but the page still refused it after ${o.afterSec} s, so it was not saved here.`;
-    case "save-failed":
-      return `The page took the new token, but saving it here failed twice: ${o.reason}.`;
-  }
-}
 
 /** The outcome, its status, and the settings as they now are. Never the token: no outcome carries it. */
 async function answerGenerate(c: RouteCtx, outcome: GenerateOutcome): Promise<void> {
   const dto = { ...(await settingsDto()), generate: outcome };
-  json(c.res, outcome.kind === "ok" ? dto : { ...dto, error: generateError(outcome), code: outcome.kind }, GENERATE_STATUS[outcome.kind]);
+  if (outcome.kind === "ok") return json(c.res, dto);
+  const refusal = GENERATE_REFUSAL[outcome.kind] as { status: number; error: (o: GenerateOutcome) => string };
+  json(c.res, { ...dto, error: refusal.error(outcome), code: outcome.kind }, refusal.status);
 }
 
 /**
@@ -434,33 +411,43 @@ async function generateToken(): Promise<GenerateOutcome> {
       "warn",
       `the new publishing token was not set on the Worker '${script}' ${err.describe()}. ${unsure ? "Whether it was is not known: if it was, the page no longer takes the token saved here." : "Nothing changed: the current token still works."}`,
     );
-    return { kind: err.refused ? "refused" : "cloudflare", message: scrub(hideSecrets(err.message, [token]), 300), step: err.step, code: err.code, unsure };
+    return { kind: err.refused ? "refused" : "cloudflare", ...failureOf(err, [token]), unsure };
   }
   say("log", `the new publishing token is set on the Worker '${script}'; asking the page whether it takes it`);
 
   const progress = (step: TokenProgress["step"], tries = 0) => {
     if (generating) generating = { step, tries };
   };
+  const triesSoFar = () => generating?.tries ?? 0;
   progress("check");
   const asked = Date.now();
-  let tries = 0;
-  const check = await testPage(origin, token, { what: "the new publishing token's check", ...TOKEN_CHECK, onTry: (n) => progress("check", (tries = n)) });
+  const check = await waitForPage(origin, token, (n) => progress("check", n));
   if (!check.ok) {
     const afterSec = Math.round((Date.now() - asked) / 1000);
-    say("warn", `the page did not take the new publishing token after ${plural(tries, "try", "tries")} over ${afterSec} s: it was not saved here, and publishing is stopped until a token is (${check.message})`);
-    return { kind: "not-accepted", tries, afterSec };
+    // Refused is the page answering; anything with no answer at all is a page that could not be reached.
+    const reached = check.status !== undefined;
+    say("warn", `the page did not take the new publishing token after ${plural(triesSoFar(), "try", "tries")} over ${afterSec} s: it was not saved here, and publishing is stopped until a token is (${check.message})`);
+    return { kind: "not-accepted", tries: triesSoFar(), afterSec, reached };
   }
-  say("log", `the page took the new publishing token on try ${tries} of ${TOKEN_CHECK.tries}`);
+  say("log", `the page took the new publishing token on try ${triesSoFar()} of ${TOKEN_CHECK.tries}`);
 
-  progress("save", tries);
+  progress("save", triesSoFar());
+  const hide = (text: string) => hideSecrets(text, [token]);
+  // A restore that began while the page was asked would be undone by this save, or undo it.
+  if (stageplotsPublisher.restoring) {
+    say("error", "the page took the new publishing token, but a config restore began, so it was not saved here. Publishing is stopped until a token is saved");
+    return { kind: "save-failed", reason: "a config restore began" };
+  }
   const previous = await secretsStore.getSecrets(PUBLISH_SECRET_SLOT);
   try {
-    await savePublishToken(origin, token).catch(() => savePublishToken(origin, token));
+    await savePublishToken(origin, token).catch((first: unknown) => {
+      say("warn", `saving the new publishing token failed (${errorMessage(first)}); trying once more`);
+      return savePublishToken(origin, token);
+    });
   } catch (err) {
     await restoreSlot(PUBLISH_SECRET_SLOT, previous, "token");
-    const reason = (err as NodeJS.ErrnoException | null)?.code === "ENOSPC" ? DISK_FULL : replyMessage(err, (text) => hideSecrets(text, [token]));
     say("error", `the page took the new publishing token, but saving it here failed twice: ${errorMessage(err)}. Publishing is stopped until a token is saved`);
-    return { kind: "save-failed", reason: hideSecrets(reason, [token]) };
+    return { kind: "save-failed", reason: replyMessage(err, hide) };
   }
   say("log", "the new publishing token is saved: ServiceCue and StagePlots publish with it from the next send");
   // The ServiceCue run holds the token it started with. Stage plots read it at each send; the old token reaches nothing
