@@ -85,7 +85,7 @@ describe("POST /api/automation/rules body shape", () => {
     }
   }
 
-  for (const [label, name] of [["blank", ""], ["only spaces", "   "], ["not text", 5]] as const) {
+  for (const [label, name] of [["missing", undefined], ["blank", ""], ["only spaces", "   "], ["not text", 5]] as const) {
     test(`a name that is ${label} is 400 and creates nothing`, async () => {
       const res = await post(rule({ name }));
       assert.equal(res.status, 400);

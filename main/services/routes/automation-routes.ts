@@ -82,8 +82,8 @@ function normalizeSteps(
   body: Record<string, unknown>,
   forCreate: boolean,
 ): { body: Record<string, unknown> } | { problem: string } {
-  // A name of only spaces lists as an empty row in Automation, with nothing to find it by.
-  if ("name" in body && (typeof body.name !== "string" || !body.name.trim())) {
+  // Required on a create. A name of only spaces lists as an empty row in Automation.
+  if ((forCreate || "name" in body) && (typeof body.name !== "string" || !body.name.trim())) {
     return { problem: "body.name must be text that is not blank" };
   }
   const out = { ...body };
@@ -392,8 +392,8 @@ export async function automationRoutes(c: RouteCtx): Promise<void> {
   if (method === "POST" && pathname === "/api/automation/rules") {
     const body = await readRuleBody(req, res, true);
     if (!body) return;
-    if (typeof body.name !== "string" || !body.trigger || !body.action) {
-      error(res, "body.name, body.trigger and body.action are required");
+    if (!body.trigger || !body.action) {
+      error(res, "body.trigger and body.action are required");
       return;
     }
     const issues = issuesFor(body as unknown as RuleStepsLike);
