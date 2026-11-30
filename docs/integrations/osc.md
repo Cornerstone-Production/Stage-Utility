@@ -19,7 +19,13 @@ manager uses Node's built-in `dgram` plus a hand-rolled OSC codec.
   "<name>" is switched off`, and an automation rule sending to it records that as its
   failure. Switching a target off also stops its subscribe keepalive. **Test**
   still sends its one probe to a target that is off, so an address can be checked
-  before it is switched on.
+  before it is switched on. A new target is made switched on.
+
+  Earlier releases sent to a switched-off target all the same, and made new
+  targets off. The first start after updating from one switches every stored
+  target on, once, so none of those goes silent, and logs `[osc] switched on N target(s)
+  left off, once, …` naming them. A target switched off after that stays off.
+  Only the switch changes; nothing else in `osc-targets.json` is touched.
 - **Feedback:** one shared UDP socket listens on the feedback port (default
   `9000`). Incoming OSC is stored per `targetId::address` (and under a `*`
   wildcard so a button can match regardless of which target replied) and

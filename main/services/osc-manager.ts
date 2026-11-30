@@ -112,12 +112,39 @@ class OscManager {
     console.log("[osc] init");
     const settings = await settingsStore.load();
     this.feedbackPort = settings.oscFeedbackPort ?? 9000;
-    const cfgs = await oscStore.load();
+    const cfgs = settings.oscTargetsSwitchedOn ? await oscStore.load() : await this.switchOnOnce(await oscStore.load());
     this.targets = cfgs.map(idleTarget);
     this.ensureSendSocket();
     this.reapply();
     this.bindFeedback();
     console.log(`[osc] init complete — ${this.targets.length} target(s), feedback port ${this.feedbackPort}`);
+  }
+
+  /**
+   * The first start since send() reads a target's switch: every stored target is
+   * switched on, so one left off (as every new target used to be made) does not go
+   * silent, and the settings flag records the pass so a target switched off after
+   * it stays off. Only `enabled` changes. A save that fails leaves the targets as
+   * they are and the pass for the next start: said, and not thrown, because this is
+   * a boot step with nobody above it who could act and a full disk must not stop
+   * the server starting.
+   */
+  private async switchOnOnce(cfgs: OscTargetConfig[]): Promise<OscTargetConfig[]> {
+    const off = cfgs.filter((c) => !c.enabled);
+    const next = off.length > 0 ? cfgs.map((c) => (c.enabled ? c : { ...c, enabled: true })) : cfgs;
+    try {
+      if (off.length > 0) await oscStore.save(next);
+      await settingsStore.patch({ oscTargetsSwitchedOn: true });
+    } catch (err) {
+      console.warn(`[osc] switching the stored targets on was not saved, so it is tried again at the next start: ${scrub(errorMessage(err))}`);
+      return cfgs;
+    }
+    if (off.length > 0) {
+      console.log(
+        `[osc] switched on ${scrub(off.length)} target(s) left off, once, since a target switched off is now sent nothing: ${scrub(off.map((c) => c.name).join(", "))}`,
+      );
+    }
+    return next;
   }
 
   // ── Public API ─────────────────────────────────────────────────────────
@@ -227,7 +254,7 @@ class OscManager {
       {
         id: randomUUID(),
         name: newTargetName(params.name, "OSC target", list),
-        enabled: false,
+        enabled: true,
         connection: "disconnected",
         message: null,
         config: { port: 8000 },
