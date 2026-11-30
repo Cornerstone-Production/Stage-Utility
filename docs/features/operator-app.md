@@ -702,7 +702,7 @@ image.
 | **Recolor to match theme** | shown once a logo is set; the tab and home-screen icon dialog has the same switch, because the icon follows it. For a single-color logo: recolors it to light, dark and the kiosk's own gray. Off shows the logo's colors exactly as uploaded |
 | **Logo** | click it in the identity canvas. PNG, JPG, SVG or WebP, up to 1.5 MB, with **Upload** (**Replace** once set) and **Remove**, and the square crop edited in the dialog. Shown next to the app name and, unless a tab icon is set, used as the browser tab icon on every page. With **Recolor to match theme** on, the tab icon is the logo recolored to contrast with the browser's light or dark setting (a custom browser theme can differ from it); with it off, it is the logo as uploaded |
 | **Tab and home-screen icon** | the image behind the browser tab, bookmarks, and the icon on a phone or tablet home screen. Until one is set the tab shows your logo and phones show the built-in Stage Utility icon. The tab and the home screen have their own background |
-| **Empty slot image** | centered in an empty mic slot on a kiosk, recolored to the display's gray. Same **Upload**, **Remove** and crop editor |
+| **Empty slot image** | centered in an empty mic slot on a kiosk, recolored to the display's gray, and above the list on the [ServiceCue landing page](servicecue-and-baptisms.md), recolored to the theme (in place of the logo there). Same **Upload**, **Remove** and crop editor |
 | **Default avatar** | shown for a scheduled person with no photo in Planning Center, in place of their initials, recolored to match the theme. A built-in silhouette is the fallback when unset |
 
 The connect QR toggle is the last card on this page — see

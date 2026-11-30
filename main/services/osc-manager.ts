@@ -58,6 +58,7 @@ class OscManager {
       this.targets = list;
     },
     save: (next) => oscStore.save(next.map(configOf)),
+    switchOff: (t) => ({ ...t, enabled: false }),
   });
   private sendSocket: dgram.Socket | null = null;
   private recvSocket: dgram.Socket | null = null;
@@ -121,22 +122,11 @@ class OscManager {
 
   // ── Public API ─────────────────────────────────────────────────────────
 
-  /**
-   * Re-read targets from disk and reapply.
-   *
-   * For a writer that legitimately bypasses this manager — the view importer
-   * merges targets in as part of a bundle. Without this the manager keeps its
-   * stale in-memory array, so an imported target is not live AND the next
-   * save writes that array back over the file, erasing it. Queued behind the
-   * edits already out, so none of them puts its older list back after it; the
-   * importer's own read and write of the file are not (view-import.ts).
-   */
-  async reloadTargets(): Promise<void> {
-    await this.saved.reload(async () =>
-      (await oscStore.load()).map(idleTarget),
-    );
-    this.reapply();
-    this.bindFeedback();
+  /** Add the targets a view import carries that are not here: see SavedList.addMissing. */
+  async importTargets(incoming: readonly OscTargetConfig[]): Promise<{ added: OscTarget[]; kept: OscTarget[] }> {
+    const result = await this.saved.addMissing(incoming.map(idleTarget));
+    if (result.added.length > 0) this.reapply();
+    return result;
   }
 
   listTargets(): OscTarget[] {
@@ -248,9 +238,9 @@ class OscManager {
   }
 
   /**
-   * Waits for its save, switching off included: send() does not read `enabled`,
-   * so an OSC target's switch takes nothing out of service but its subscribe
-   * keepalive. Removing it does (see removeTarget).
+   * Switching a target off is taking it out of service, so it applies at once and
+   * stays off if its save fails (see saved-list.ts). Every other change, switching
+   * one on included, waits for its save.
    */
   async updateTarget(params: {
     id: string;
@@ -258,7 +248,7 @@ class OscManager {
   }): Promise<OscTarget[]> {
     requireTarget(this.targets, params.id, "OSC");
     const p = params.patch;
-    await this.saved.edit((list) => {
+    const change = (list: readonly OscTarget[]): readonly OscTarget[] => {
       // Gone by its turn only if a newer removal took it, which wins.
       const t = list.find((x) => x.id === params.id);
       if (!t) return list;
@@ -267,14 +257,15 @@ class OscManager {
       if (p.enabled !== undefined) next.enabled = p.enabled;
       if (p.config !== undefined) next.config = { ...t.config, ...p.config };
       return list.map((x) => (x.id === t.id ? next : x));
-    });
+    };
+    await this.saved.update(params.id, p.enabled === false, change, () => this.reapply());
     this.reapply();
     return this.listTargets();
   }
 
   /**
-   * Out of service at once: nothing sends to it from the moment it is removed,
-   * and it stays removed if its save fails (see saved-list.ts).
+   * Out of service at once, like switching it off: nothing sends to it from the
+   * moment it is removed, and it stays removed if its save fails (see saved-list.ts).
    */
   async removeTarget(params: { id: string }): Promise<OscTarget[]> {
     requireTarget(this.targets, params.id, "OSC");
@@ -306,6 +297,7 @@ class OscManager {
   async send(targetId: string, address: string, args: OscArg[] = []): Promise<{ ok: boolean }> {
     const t = this.targets.find((c) => c.id === targetId);
     if (!t) throw new Error(`osc:send — unknown target: ${targetId}`);
+    if (!t.enabled) throw new Error(`osc:send — target "${t.name}" is switched off`);
     const { host, port } = this.addrOf(t);
     if (!host || !port) throw new Error(`osc:send — target "${t.name}" has no host/port`);
     if (!address.startsWith("/")) throw new Error("OSC address must start with '/'");

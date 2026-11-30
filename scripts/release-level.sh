@@ -12,6 +12,11 @@
 # main/services/internal-scopes.json, shared with the notes generator and the
 # update dialog) changes nothing an operator can see, so it neither triggers a
 # release nor picks its level. A breaking change counts whatever its scope.
+#
+# A commit named with "as" in any docs/release-notes/overrides/*.json counts at
+# the type it names (scripts/release-overrides.ts applies it, and refuses one
+# that would raise the level), so a feat too small to name a release after can
+# be counted as an add and leave the release a patch.
 set -euo pipefail
 
 range="${1:-}"
@@ -24,7 +29,10 @@ const t = require('$root/main/services/commit-types.json');
 [scopes, t.minor, t.patch, [...t.minor, ...t.patch, ...t.invisible]].map((a) => a.join('|')).join('\n')")
 { read -r internal; read -r minor; read -r patch; read -r breakable; } <<<"$config"
 
-subjects=$(git log --no-merges --format='%s' ${range:+"$range"})
+# Through release-overrides.ts, which applies every `as` override whose commit
+# is in the range: a commit re-typed there releases at its new level. By
+# assignment, so a refused override (one that would raise a level) fails here.
+subjects=$(node --no-warnings "$root/scripts/release-overrides.ts" subjects ${range:+"$range"})
 bodies=$(git log --no-merges --format='%b' ${range:+"$range"})
 # `|| true`: grep -v exits 1 when it filters everything out, which under
 # pipefail would read as the script failing rather than as "nothing visible".

@@ -146,7 +146,8 @@ const STATE = () =>
     views: [
       { id: "v-left", name: "Left Display", kind: "slots", boardId: "b-left", createdAt: "", ...(leftDisplayWidth ? { slotsLayout: { displayWidthIn: leftDisplayWidth } } : {}) },
       { id: "v-right", name: "Right Display", kind: "slots", boardId: "b-right", createdAt: "" },
-      ...(withWidgets ? [{ id: "v-pad", name: "Stage Pad", kind: "custom", createdAt: "", layoutRev: padRev, layout: padLayout ?? PAD_LAYOUT() }] : []),
+      // No `layoutRev` until its first save, as the server sends a view never saved.
+      ...(withWidgets ? [{ id: "v-pad", name: "Stage Pad", kind: "custom", createdAt: "", ...(padRev ? { layoutRev: padRev } : {}), layout: padLayout ?? PAD_LAYOUT() }] : []),
     ],
   }) as unknown as StageState;
 

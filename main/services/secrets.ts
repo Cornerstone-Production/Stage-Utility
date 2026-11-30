@@ -28,6 +28,27 @@ type SecretsBlob = Record<string, Record<string, string>>;
  */
 const emptyBlob = (): SecretsBlob => externKeyed({} as SecretsBlob);
 
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/**
+ * Say, once per load, which entries of the parsed file are not text: a slot that
+ * is not an object, or a field that is not a string. A hand-edited or damaged
+ * secrets.bin decrypts and parses fine, so this is the one place that sees it.
+ * Names only, never a value (these are credentials). The entries stay in the
+ * cache, and so in the file: reads skip them (getSecrets) and a save carries
+ * them along, because an operator's data is not ours to tidy away.
+ */
+function reportNonText(blob: SecretsBlob): void {
+  for (const [id, slot] of Object.entries(blob as Record<string, unknown>)) {
+    const bad = isRecord(slot)
+      ? Object.entries(slot).filter(([, v]) => typeof v !== "string").map(([k, v]) => `${id}.${k} (${v === null ? "null" : typeof v})`)
+      : [`${id} (${slot === null ? "null" : typeof slot}, not a slot)`];
+    for (const what of bad) {
+      console.error(`[secrets] ${scrub(what, 200)} in secrets.bin is not text, so it reads as absent. The file has been left untouched.`);
+    }
+  }
+}
+
 class SecretsStore {
   private cache: SecretsBlob | null = null;
   private filePath: string | null = null;
@@ -99,11 +120,15 @@ class SecretsStore {
       // hand-edited or restored, and a top-level "__proto__" or "constructor"
       // key in it would otherwise be reachable by inheritance from every other
       // lookup into the blob.
-      this.cache = externKeyed(
-        JSON.parse(
-          (await backend.isAvailable()) ? await backend.decrypt(raw) : raw.toString("utf-8"),
-        ) as SecretsBlob,
+      const parsed: unknown = JSON.parse(
+        (await backend.isAvailable()) ? await backend.decrypt(raw) : raw.toString("utf-8"),
       );
+      // A file that is not an object at all (a number, an array) used to become
+      // an empty blob that the next save overwrote. It is damage, like any
+      // other, and takes the same path: unreadable, kept aside before a save.
+      if (!isRecord(parsed)) throw new Error("secrets.bin does not hold a JSON object (damaged, not a key problem)");
+      this.cache = externKeyed(parsed as SecretsBlob);
+      reportNonText(this.cache);
       return this.cache;
     } catch (err) {
       // The file exists and did not yield secrets. Two very different causes look
@@ -202,16 +227,14 @@ class SecretsStore {
     // loadOnce already shares one in-flight read between concurrent callers.
     await this.load();
     return this.writes.enqueue(async () => {
-      // A copy, one level deep. Every mutator below REPLACES a slot rather than
-      // editing one in place, but copying the slots too means that stays a
-      // property of this function rather than a rule the next mutator has to
-      // know about.
+      // A deep copy, so no mutator can edit a cached slot in place, and so a slot
+      // that is not an object (see reportNonText) is written back as it was
+      // rather than respread.
       // Re-read rather than `?? {}` if the cache is somehow gone by the time our
       // turn comes: starting from empty here would write a blob with every other
       // credential missing, which is the one outcome worse than not saving.
       const base = this.cache ?? (await this.load());
-      const next = emptyBlob();
-      for (const [id, slot] of Object.entries(base)) next[id] = { ...slot };
+      const next = externKeyed(structuredClone(base));
       mutate(next);
       try {
         await this.writeBlob(next);
@@ -227,12 +250,13 @@ class SecretsStore {
     });
   }
 
-  /** One integration's slot. A COPY: the cache only ever changes through
+  /** One integration's slot. A COPY, of its text fields: the cache only ever changes through
    *  commit(), so handing out the live object would let a caller edit it into
    *  disagreeing with the file without ever writing. */
   async getSecrets(integrationId: string): Promise<Record<string, string>> {
-    const blob = await this.load();
-    return { ...(blob[integrationId] ?? {}) };
+    const slot: unknown = (await this.load())[integrationId];
+    // Text only: anything else in the file reads as absent (see reportNonText).
+    return Object.fromEntries(isRecord(slot) ? Object.entries(slot).filter(([, v]) => typeof v === "string") : []) as Record<string, string>;
   }
 
   /**
@@ -259,7 +283,8 @@ class SecretsStore {
    *  nothing in memory — see commit(). */
   async setSecret(integrationId: string, key: string, value: string): Promise<void> {
     await this.commit((blob) => {
-      blob[integrationId] = { ...(blob[integrationId] ?? {}), [key]: value };
+      const slot = blob[integrationId] as unknown;
+      blob[integrationId] = { ...(isRecord(slot) ? (slot as Record<string, string>) : {}), [key]: value };
     });
   }
 

@@ -481,7 +481,8 @@ export function humaniseCueName(cue: string): string {
  * rules list that the operator may have worded for reading, not saying, and
  * GET /api/cues has always answered with the humanised cue name, which a Home
  * Assistant integration holds live. (Falling back to the rule's name instead is
- * the one-line alternative here.)
+ * the one-line alternative here.) A Button's own command is the exception: the manifest
+ * reads its rule's name when `says` is blank (see cueManifest).
  *
  * Here rather than in cue-manifest.ts, which is where it was, because the rule
  * editor names the switch an operator is about to hide and cue-manifest reaches

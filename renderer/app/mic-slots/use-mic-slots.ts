@@ -758,7 +758,7 @@ export function useMicSlots() {
       }
     };
     walk(layout.objects);
-    const next = await attempt(what, () => ipc<StageState>("views:setLayout", { id: t.viewId, layout, layoutRev: view.layoutRev }));
+    const next = await attempt(what, () => ipc<StageState>("views:setLayout", { id: t.viewId, layout, layoutRev: view.layoutRev ?? 0 }));
     if (next) takeState(next);
     return !!next;
   }

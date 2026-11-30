@@ -487,6 +487,28 @@ describe("the images", () => {
     assert.equal(JSON.parse(h.page.docs.get("state")!).appLogo, "/branding-images/0123456789abcdef.png");
   });
 
+  it("sends the empty slot image beside the logo, and the state names it", async () => {
+    const h = await harness();
+    h.source.data.images.set("0123456789abcdef.png", PNG);
+    h.source.data.images.set("fedcba9876543210.webp", { data: new Uint8Array([2]), mime: "image/webp" });
+    h.source.data.state = fixtureState({ appLogo: "/branding-images/0123456789abcdef.png", emptySlotLogo: "/branding-images/fedcba9876543210.webp" });
+    await publishAll(h);
+    await h.pub.runCycle();
+    assert.deepEqual(h.page.assets().map((a) => a.name).sort(), ["0123456789abcdef.png", "fedcba9876543210.webp"]);
+    assert.deepEqual(h.page.manifests().at(-1)!.assets, ["0123456789abcdef.png", "fedcba9876543210.webp"]);
+    assert.equal(JSON.parse(h.page.docs.get("state")!).emptySlotLogo, "/branding-images/fedcba9876543210.webp");
+  });
+
+  it("sends one file once when it is both the logo and the empty slot image", async () => {
+    const h = await harness();
+    h.source.data.images.set("0123456789abcdef.png", PNG);
+    h.source.data.state = fixtureState({ appLogo: "/branding-images/0123456789abcdef.png", emptySlotLogo: "/branding-images/0123456789abcdef.png" });
+    await publishAll(h);
+    await h.pub.runCycle();
+    assert.deepEqual(h.page.assets().map((a) => a.name), ["0123456789abcdef.png"]);
+    assert.deepEqual(h.page.manifests().at(-1)!.assets, ["0123456789abcdef.png"]);
+  });
+
   it("sends the logo once when a cycle and a state frame both find the page without it", async () => {
     const h = await harness();
     h.source.data.images.set("0123456789abcdef.png", PNG);
@@ -536,7 +558,7 @@ describe("the images", () => {
     await refused.pub.runCycle();
     await refused.pub.runCycle();
     assert.equal(refused.page.assets().length, 1, "a refused image was offered again");
-    assert.equal(lines.filter((l) => /not sent: the logo 0123456789abcdef\.png\b.*refused it \(415\)/.test(l)).length, 1, JSON.stringify(lines));
+    assert.equal(lines.filter((l) => /not sent: the branding image 0123456789abcdef\.png\b.*refused it \(415\)/.test(l)).length, 1, JSON.stringify(lines));
     assert.equal(refused.pub.status().state, "publishing", "one image the page would not take is not the page being down");
 
     const bmp = await harness();
@@ -544,19 +566,35 @@ describe("the images", () => {
     await publishAll(bmp);
     await bmp.pub.runCycle();
     assert.equal(bmp.page.assets().length, 0);
-    assert.equal(lines.filter((l) => /the logo 0123456789abcdef\.png is image\/bmp, a type the page does not take/.test(l)).length, 1, JSON.stringify(lines));
+    assert.equal(lines.filter((l) => /the branding image 0123456789abcdef\.png is image\/bmp, a type the page does not take/.test(l)).length, 1, JSON.stringify(lines));
   });
 
-  it("says once that a logo could not be read, and keeps going", async (t) => {
+  it("says once that a logo could not be read, while the empty slot image reads fine, and keeps going", async (t) => {
+    // Remembered per file: the empty slot image reading fine must not make the logo's failure news again.
     const lines = logs(t);
     const h = await harness();
-    h.source.brandingImage = async () => {
-      throw new Error("EIO: i/o error");
+    h.source.data.images.set("fedcba9876543210.webp", { data: new Uint8Array([2]), mime: "image/webp" });
+    h.source.data.state = fixtureState({ emptySlotLogo: "/branding-images/fedcba9876543210.webp" });
+    const was = h.source.brandingImage;
+    h.source.brandingImage = async (name) => {
+      if (name === "0123456789abcdef.png") throw new Error("EIO: i/o error");
+      return was(name);
     };
     await publishAll(h);
     await h.pub.runCycle();
-    assert.equal(lines.filter((l) => /could not read the logo 0123456789abcdef\.png: EIO/.test(l)).length, 1, JSON.stringify(lines));
+    await h.pub.runCycle();
+    assert.equal(lines.filter((l) => /could not read the branding image 0123456789abcdef\.png: EIO/.test(l)).length, 1, JSON.stringify(lines));
+    assert.deepEqual(h.page.assets().map((a) => a.name), ["fedcba9876543210.webp"]);
     assert.ok(h.page.putKeys().includes("servicecue-config"));
+  });
+
+  it("says once that an image's file is not on disk, and leaves it off the page", async (t) => {
+    const lines = logs(t);
+    const h = await harness();
+    await publishAll(h);
+    await h.pub.runCycle();
+    assert.equal(h.page.assets().length, 0);
+    assert.equal(lines.filter((l) => /the branding image 0123456789abcdef\.png is not on disk; it is left off the page/.test(l)).length, 1, JSON.stringify(lines));
   });
 });
 

@@ -2,9 +2,9 @@
 //
 // Every route must finish responding before it returns (see RouteCtx).
 
-import { replyMessage } from "../reply-error.js";
 import { isRecord } from "../../types/is-record.js";
-import { type RouteCtx, error, json, readObjectBody } from "./context.js";
+import { type RouteCtx, error, json, readObjectBody, replyFailure } from "./context.js";
+import { replyMessage } from "../reply-error.js";
 import { AUTOMATION_ACTIONS } from "../automation-actions.js";
 import { invokeAction } from "../action-invoke.js";
 import { AUTOMATION_CONDITIONS } from "../automation-conditions.js";
@@ -57,7 +57,7 @@ function issuesFor(rule: RuleStepsLike): RuleIssue[] {
 /** One trigger, condition or action as the engine reads it: a string `id` and a
  *  params object. A missing `params` is `{}`; anything else wrong is the sentence. */
 function stepOf(field: string, v: unknown): { id: string; params: Record<string, unknown> } | string {
-  if (!isRecord(v) || typeof v.id !== "string" || v.id === "") {
+  if (!isRecord(v) || typeof v.id !== "string" || !v.id.trim()) {
     return `body.${field} must be an object with a string id`;
   }
   if (v.params === undefined) return { ...v, id: v.id, params: {} };
@@ -66,7 +66,7 @@ function stepOf(field: string, v: unknown): { id: string; params: Record<string,
 }
 
 /**
- * The steps of a rule body, checked and normalised BEFORE anything reads them:
+ * The name and steps of a rule body, checked and normalised BEFORE anything reads them:
  * the engine, ruleIssues and the validators all assume trigger and action are
  * objects and conditions an array, so a body that is not is the caller's
  * mistake, a 400 here, not a TypeError out of them.
@@ -82,6 +82,10 @@ function normalizeSteps(
   body: Record<string, unknown>,
   forCreate: boolean,
 ): { body: Record<string, unknown> } | { problem: string } {
+  // Required on a create. A name of only spaces lists as an empty row in Automation.
+  if ((forCreate || "name" in body) && (typeof body.name !== "string" || !body.name.trim())) {
+    return { problem: "body.name must be text that is not blank" };
+  }
   const out = { ...body };
   for (const key of ["trigger", "action"] as const) {
     if (!(key in body)) continue;
@@ -202,11 +206,26 @@ function refusedForSetup(req: OwnedPressRequest, issues: RuleIssue[]): OwnedPres
   return { status: 409, body: { error: "This rule needs setup before it can be turned on", code: "invalid-params", issues } };
 }
 
-/** Read the rules, where each command is used and the manifest names fresh, decide, and write once. */
+/**
+ * Point the Button's stored layout at its command, in the same request: the reply of a request
+ * sent as the page closes is read by nobody, so a bind left to the browser never happened. The
+ * command is made either way, so a failure is a warning in the reply and a line, not a refusal.
+ */
+async function bindStored(req: OwnedPressRequest, cue: string): Promise<string | undefined> {
+  try {
+    await stageController.bindButtonCue(req.owner, cue);
+    return undefined;
+  } catch (err) {
+    console.warn(`[automation] ${scrub(cue)} was written, but button ${scrub(req.owner.objectId)} on view ${scrub(req.owner.viewId)} could not be pointed at it in its saved layout: ${scrub(replyMessage(err))}`);
+    return `This Button's command is saved, but its saved layout could not be pointed at it: ${replyMessage(err)}`;
+  }
+}
+
+/** Read the rules, where each command is used and (for a new command) the manifest names fresh, decide, write, and bind the Button. */
 async function writeOwnedPress(req: OwnedPressRequest): Promise<OwnedPressOutcome> {
   automationEngine.assertRulesRead();
   const usage = new Map(Object.entries(cueUsage(await viewsStore.loadStrict())));
-  const plan = planOwnedPress(req, { rules: automationEngine.listRules(), usage, manifest: await cueManifest() });
+  const plan = await planOwnedPress(req, { rules: automationEngine.listRules(), usage, manifest: () => cueManifest() });
   if (plan.kind === "update") {
     const existing = automationEngine.listRules().find((r) => r.id === plan.id)!;
     const issues = issuesFor({ ...existing, ...plan.patch } as unknown as RuleStepsLike);
@@ -215,12 +234,13 @@ async function writeOwnedPress(req: OwnedPressRequest): Promise<OwnedPressOutcom
     if (issues.length > 0) return refusedForSetup(req, issues);
     await automationEngine.updateRule(plan.id, plan.patch as never);
     const rule = automationEngine.listRules().find((r) => r.id === plan.id)!;
-    return { status: 200, body: { cue: plan.cue, rule: { ...rule, issues: issuesFor(rule) } } };
+    const warning = await bindStored(req, plan.cue);
+    return { status: 200, body: { cue: plan.cue, rule: { ...rule, issues: issuesFor(rule) }, ...(warning ? { warning } : {}) } };
   }
   const issues = issuesFor(plan.rule as unknown as RuleStepsLike);
   if (issues.length > 0) return refusedForSetup(req, issues);
   const made = await automationEngine.addRule(plan.rule);
-  let warning: string | undefined;
+  let handOverFailed: string | undefined;
   if (plan.handOver) {
     // Only now, with this Button's own command made: a handover that came first and then
     // lost the addRule left this Button on the other's rule with nobody owning it.
@@ -228,9 +248,10 @@ async function writeOwnedPress(req: OwnedPressRequest): Promise<OwnedPressOutcom
       await automationEngine.updateRule(plan.handOver.id, { ownedBy: plan.handOver.to });
     } catch (err) {
       console.warn(`[automation] ${scrub(plan.cue)} was made for its Button, but the rule it shared could not be given to the other Button: ${scrub(replyMessage(err))}`);
-      warning = `This Button has its own command now, but the Button that shared the old one could not be given it: ${replyMessage(err)}`;
+      handOverFailed = `This Button has its own command now, but the Button that shared the old one could not be given it: ${replyMessage(err)}`;
     }
   }
+  const warning = [handOverFailed, await bindStored(req, plan.cue)].filter(Boolean).join(" ");
   return { status: 201, body: { cue: plan.cue, rule: { ...made, issues }, ...(warning ? { warning } : {}) } };
 }
 
@@ -370,8 +391,8 @@ export async function automationRoutes(c: RouteCtx): Promise<void> {
   if (method === "POST" && pathname === "/api/automation/rules") {
     const body = await readRuleBody(req, res, true);
     if (!body) return;
-    if (typeof body.name !== "string" || !body.trigger || !body.action) {
-      error(res, "body.name, body.trigger and body.action are required");
+    if (!body.trigger || !body.action) {
+      error(res, "body.trigger and body.action are required");
       return;
     }
     const issues = issuesFor(body as unknown as RuleStepsLike);
@@ -397,7 +418,7 @@ export async function automationRoutes(c: RouteCtx): Promise<void> {
       json(res, { ...rule, issues }, 201);
     } catch (err) {
       // A duplicate or malformed cue name is the caller's problem, not a 500.
-      error(res, replyMessage(err), 400);
+      replyFailure(res, err);
     }
     return;
   }
@@ -420,7 +441,7 @@ export async function automationRoutes(c: RouteCtx): Promise<void> {
     } catch (err) {
       // A duplicate or refused command name is the caller's problem, as on POST /rules.
       console.warn(`[automation] could not write a command for button ${scrub(request.owner.objectId)} on view ${scrub(request.owner.viewId)}: ${scrub(replyMessage(err))}`);
-      error(res, replyMessage(err), 400);
+      replyFailure(res, err);
     }
     return;
   }
@@ -473,7 +494,7 @@ export async function automationRoutes(c: RouteCtx): Promise<void> {
       logSavedOff(rule.name, issues);
       json(res, { ...rule, issues: issuesFor(rule) });
     } catch (err) {
-      error(res, replyMessage(err), 400);
+      replyFailure(res, err);
     }
     return;
   }
