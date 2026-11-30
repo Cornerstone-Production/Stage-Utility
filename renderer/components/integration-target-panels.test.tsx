@@ -31,6 +31,8 @@ const { TooltipProvider, Toaster } = await import("./ui/index.js");
 const { OscTargetsPanel } = await import("./osc-targets-panel.js");
 const { RossTalkTargetsPanel } = await import("./rosstalk-targets-panel.js");
 const { WirelessConnectionsPanel } = await import("./wireless-connections-panel.js");
+const { toggleIntegration } = await import("./integrations-panel.js");
+const { onNotification } = await import("../lib/api.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
 const clients: InstanceType<typeof QueryClient>[] = [];
@@ -327,6 +329,52 @@ describe("a save's reply read after a newer push", () => {
         assert.ok(!body.includes(p.older), `the reply's older state replaced the push's: ${body}`);
       } finally {
         release();
+        net.restore();
+      }
+    });
+  }
+});
+
+describe("an integration switched on", () => {
+  // The same rule for the integration states, which share their channel with
+  // every integration's connection pushes: the toggle's reply is set only if no
+  // push arrived while it was out.
+  const STATE = (connection: string) => ({ id: "obs", enabled: true, configured: true, connection, message: null, config: {} });
+  for (const [what, pushed, applied] of [
+    ["takes its reply when no push arrived while it was out", false, [STATE("connecting")]],
+    ["leaves its reply when a push arrived while it was out", true, []],
+  ] as const) {
+    test(what, async () => {
+      const channel = "integrations:state-changed";
+      let release = () => {};
+      const held = new Promise<void>((r) => (release = r));
+      const net = stub({}, {
+        "POST /api/integrations/obs/enabled": async () => {
+          await held;
+          return ok(STATE("connecting"));
+        },
+      });
+      let heard = 0;
+      const off = onNotification(channel, () => heard++);
+      try {
+        // Until the stream is listening, a push reaches nobody.
+        await eventually(() => {
+          FakeEventSource.last!.push(channel, [STATE("disconnected")]);
+          assert.ok(heard > 0, "the stream is not listening yet");
+        });
+        const got: unknown[] = [];
+        const toggled = toggleIntegration("obs", true, { label: "OBS", setBusy: () => {}, onStateChange: (s) => got.push(s) });
+        await settle();
+        if (pushed) FakeEventSource.last!.push(channel, [STATE("connected")]);
+        release();
+        await toggled;
+        assert.deepEqual(net.calls, ["POST /api/integrations/obs/enabled"]);
+        assert.deepEqual(got, applied);
+      } finally {
+        release();
+        off();
+        // The stream reports the channel it dropped; let that land on the stub.
+        await settle();
         net.restore();
       }
     });
