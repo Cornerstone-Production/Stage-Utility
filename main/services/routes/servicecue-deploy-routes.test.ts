@@ -563,7 +563,8 @@ describe("POST /api/servicecue/publish/generate-token", () => {
     cloudflare.onSecret = (name, text) => name === "PUBLISH_TOKEN" && (page.token = text);
     const real = secretsStore.setSecrets.bind(secretsStore);
     mock.method(secretsStore, "setSecrets", async (slot: string, value: Record<string, string>) => {
-      if (slot === "servicecue-publish") throw new Error(`could not write ${value.token}`);
+      // A path, too: the reply is shortened from it, and what it was shortened from is logged.
+      if (slot === "servicecue-publish") throw new Error(`could not write ${value.token} to /private/tmp/stage/secrets.bin.tmp`);
       return real(slot, value);
     });
     assert.equal((await record()).status, 500);

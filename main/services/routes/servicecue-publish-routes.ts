@@ -458,7 +458,7 @@ async function generateToken(): Promise<GenerateOutcome> {
     await savePublishToken(origin, token).catch(() => savePublishToken(origin, token));
   } catch (err) {
     await restoreSlot(PUBLISH_SECRET_SLOT, previous, "token");
-    const reason = (err as NodeJS.ErrnoException | null)?.code === "ENOSPC" ? DISK_FULL : replyMessage(err);
+    const reason = (err as NodeJS.ErrnoException | null)?.code === "ENOSPC" ? DISK_FULL : replyMessage(err, (text) => hideSecrets(text, [token]));
     say("error", `the page took the new publishing token, but saving it here failed twice: ${errorMessage(err)}. Publishing is stopped until a token is saved`);
     return { kind: "save-failed", reason: hideSecrets(reason, [token]) };
   }
