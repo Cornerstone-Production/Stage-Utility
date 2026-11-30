@@ -21,16 +21,20 @@ manager uses Node's built-in `dgram` plus a hand-rolled OSC codec.
   still sends its one probe to a target that is off, so an address can be checked
   before it is switched on. A new target is made switched on.
 
-  Earlier releases sent to a switched-off target all the same, and made new
-  targets off. Every target saved since carries `"offMeansOff": true`; one
-  without it was written by an earlier release and is read as switched on, so
-  none of those goes silent, with `[osc] osc-targets.json: switched on N
-  target(s) an earlier release left off, …` naming them. A target switched off
-  since stays off, and a restored backup's targets and a view export's carry
-  their own answer: a backup without `osc-targets.json` leaves the switches as
-  they are, and a view exported by an earlier release adds its targets on
-  (`[osc] view import: switched on …`). Only the switch changes, and `osc-targets.json` keeps what it has (the line repeats at
-  each start) until a target is next saved.
+  Releases before 1.29.1-beta.3 sent to a switched-off target all the same,
+  and made new targets off. Every target saved now carries
+  `"offMeansOff": true`; one without it was saved by an earlier release
+  and is read as switched on, so none of those goes silent, with `[osc]
+  osc-targets.json: switched on N target(s) an earlier release saved switched
+  off: …` naming them. On 1.29.1-beta.3 alone, off already silenced a target
+  but saved no mark, so a target switched off there comes back on and has to
+  be switched off again. A target switched off since stays off. A restored
+  backup's targets and a view export's carry their own answer: a backup
+  without `osc-targets.json` leaves the switches as they are, and a view
+  exported by an earlier release adds its targets on (`[osc] view import:
+  switched on …`, naming only those it added). Only the switch changes, and
+  `osc-targets.json` keeps what it has (the line repeats at each start) until
+  a target is next saved.
 - **Feedback:** one shared UDP socket listens on the feedback port (default
   `9000`). Incoming OSC is stored per `targetId::address` (and under a `*`
   wildcard so a button can match regardless of which target replied) and

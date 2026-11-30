@@ -182,13 +182,21 @@ describe("importing a bundle", () => {
   test("a target exported switched off by a release that still sent to it arrives on, and one exported since stays off", async (t) => {
     const logged = captureConsole(t, "log");
     const target = { name: "Earlier", enabled: false, config: { host: "192.168.1.50", port: 8000 } };
+    // One already here is kept as it is, so the line must not name it.
+    await oscManager.importTargets([{ ...target, id: "osc-here", name: "Here", offMeansOff: true }]);
     await applyViewBundle(bundle({
-      targets: { osc: [{ ...target, id: "osc-earlier" }, { ...target, id: "osc-since", name: "Since", offMeansOff: true }], rosstalk: [] },
+      targets: { osc: [
+        { ...target, id: "osc-earlier" },
+        { ...target, id: "osc-since", name: "Since", offMeansOff: true },
+        { ...target, id: "osc-here", name: "Here" },
+      ], rosstalk: [] },
     }));
     const enabled = (id: string) => oscManager.listTargets().find((x) => x.id === id)?.enabled;
     assert.equal(enabled("osc-earlier"), true, "a target exported before off meant off arrived switched off, and goes silent");
     assert.equal(enabled("osc-since"), false, "a target switched off since the upgrade arrived on");
-    assert.ok(logged.some((l) => l.startsWith("[osc]") && l.includes("Earlier") && !l.includes("Since")), `no [osc] line names only it: ${logged.join("|")}`);
+    assert.equal(enabled("osc-here"), false, "an import switched on a target that was already here");
+    const lines = logged.filter((l) => l.startsWith("[osc]"));
+    assert.ok(lines.length === 1 && lines[0].includes("Earlier") && !/Since|Here/.test(lines[0]), `no [osc] line names only it: ${lines.join("|")}`);
   });
 
   test("a target switched off here travels off: an export made since keeps its switch", async () => {

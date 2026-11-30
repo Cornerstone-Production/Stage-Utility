@@ -458,6 +458,25 @@ describe("OSC targets are switched on", () => {
     await oscManager.whenListening();
   });
 
+  test("a restored backup's targets carry their own answer", async (t) => {
+    const logged = captureConsole(t, "log");
+    captureConsole(t, "warn");
+    const target = { enabled: false, config: { host: IP_HOST, port: 8000 } };
+    const SINCE = "efefefef-0000-4000-8000-00000000000a";
+    const EARLIER = "efefefef-0000-4000-8000-00000000000b";
+    await configSnapshot.apply({ kind: "stage-utility-config", version: 1, createdAt: "2026-07-26T00:00:00.000Z", files: { "osc-targets.json": [
+      { ...target, id: SINCE, name: "Off since", offMeansOff: true },
+      { ...target, id: EARLIER, name: "Off earlier" },
+    ] } });
+    await oscStore.reload();
+    await oscManager.init();
+    const enabled = (id: string) => oscManager.listTargets().find((x) => x.id === id)?.enabled;
+    assert.equal(enabled(SINCE), false, "a backup's target switched off since the upgrade was restored on");
+    assert.equal(enabled(EARLIER), true, "a backup's target an earlier release left off was restored off, and goes silent");
+    assert.ok(logged.some((l) => l.startsWith("[osc] osc-targets.json") && l.includes("Off earlier") && !l.includes("Off since")), `no [osc] line names only it: ${logged.join("|")}`);
+    await oscManager.whenListening();
+  });
+
   test("a new target is made switched on", async () => {
     const made = (await oscManager.addTarget({ name: "New desk" })).find((x) => x.name === "New desk");
     assert.equal(made?.enabled, true);

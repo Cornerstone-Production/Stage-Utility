@@ -8,30 +8,34 @@ import { checked, targetEntries } from "./restore-check.js";
 import { scrub } from "./scrub.js";
 
 /**
- * Targets an earlier release wrote, read as switched on. That release sent to a
- * switched-off target all the same (and made every new target off), so one it
- * left off would go silent now that off means off. Every target saved since
- * carries `offMeansOff`, so one switched off after the upgrade stays off, and a
- * restored backup or an imported view carries its own answer. Only `enabled`
- * changes, in memory: a file keeps what it has until the next save. Total over
- * whatever it is handed, because a file or a view export can hold anything.
+ * Targets an earlier release saved, read as switched on. Until a switched-off
+ * target was sent nothing (1.29.1-beta.3), off did not silence a target, and
+ * every new one was made off, so one saved off then would go silent now. Every
+ * target saved since carries `offMeansOff`, so one switched off after the
+ * upgrade stays off, and a restored backup or an imported view carries its own
+ * answer. Only `enabled` changes, in memory: a file keeps what it has until the
+ * next save. Total over whatever it is handed, because a file or a view export
+ * can hold anything.
  *
- * @param from Where the targets came from, for the `[osc]` line naming them.
+ * @returns the list as read, and the targets it switched on.
  */
-export function readAsSwitchedOn(list: OscTargetConfig[], from: string): OscTargetConfig[] {
-  if (!Array.isArray(list)) return list;
-  const switched: unknown[] = [];
-  const out = list.map((t) => {
+export function readAsSwitchedOn(list: OscTargetConfig[]): { list: OscTargetConfig[]; switchedOn: OscTargetConfig[] } {
+  if (!Array.isArray(list)) return { list, switchedOn: [] };
+  const switchedOn: OscTargetConfig[] = [];
+  const read = list.map((t) => {
     if (!isRecord(t) || t.offMeansOff === true) return t;
-    if (t.enabled !== true) switched.push(t.name);
+    if (t.enabled !== true) switchedOn.push(t);
     return { ...t, enabled: true, offMeansOff: true as const };
   });
-  if (switched.length > 0) {
-    console.log(
-      `[osc] ${scrub(from)}: switched on ${switched.length} target(s) an earlier release left off, which it still sent to: ${scrub(switched.join(", "))}`,
-    );
-  }
-  return out;
+  return { list: read, switchedOn };
+}
+
+/** The `[osc]` line naming the targets readAsSwitchedOn switched on, read from `from`. */
+export function logSwitchedOn(from: string, targets: readonly OscTargetConfig[]): void {
+  if (targets.length === 0) return;
+  console.log(
+    `[osc] ${scrub(from)}: switched on ${scrub(targets.length)} target(s) an earlier release saved switched off: ${scrub(targets.map((t) => t.name).join(", "))}`,
+  );
 }
 
 /**
@@ -43,5 +47,9 @@ export function readAsSwitchedOn(list: OscTargetConfig[], from: string): OscTarg
  */
 export const oscStore = new DataStore<OscTargetConfig[]>("osc-targets.json", [], "config", {
   restoreCheck: checked((raw) => targetEntries(raw, "the OSC targets")),
-  normalize: (list) => readAsSwitchedOn(list, "osc-targets.json"),
+  normalize: (raw) => {
+    const { list, switchedOn } = readAsSwitchedOn(raw);
+    logSwitchedOn("osc-targets.json", switchedOn);
+    return list;
+  },
 });
