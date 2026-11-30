@@ -22,6 +22,8 @@ process.env.HOME = path.join(TMP, "home");
 
 const { oscManager, oscDeps } = await import("./osc-manager.js");
 const { decodePacket, encodeMessage } = await import("./osc-codec.js");
+const { oscStore } = await import("./osc-store.js");
+const { settingsStore } = await import("./settings-store.js");
 
 const BY_IP = "11111111-1111-4111-8111-111111111111";
 const BY_NAME = "22222222-2222-4222-8222-222222222222";
@@ -404,5 +406,74 @@ describe("which targets send() reaches", () => {
     await oscManager.send(ID, "/on-2");
     await received(2);
     assert.deepEqual(arrived, ["/on-1", "/on-2"], "a message reached a target that was switched off");
+  });
+});
+
+describe("OSC targets are switched on", () => {
+  // send() used to ignore the switch, so a target left off (as every new one was
+  // made) still received every press. Now that off means off, the first start
+  // after the upgrade switches every stored target on, once; a target switched
+  // off after that stays off.
+  test("once, at the first start: a target switched off later stays off through a restart", async (t) => {
+    const logged = captureConsole(t, "log");
+    const OFF = "ffffffff-0000-4000-8000-000000000006";
+    await setTargets([{ id: OFF, name: "Left off", enabled: false, config: { host: IP_HOST, port: 8000 } }]);
+    // init() binds the feedback port from settings: this file's own, never 9000.
+    await settingsStore.patch({ oscFeedbackPort: PORT });
+    await oscManager.init();
+    assert.equal(oscManager.listTargets().find((x) => x.id === OFF)?.enabled, true, "a stored target left off was not switched on");
+    assert.equal((await oscStore.load()).find((x) => x.id === OFF)?.enabled, true, "the switch-on was not saved");
+    assert.ok(logged.some((l) => l.startsWith("[osc]") && l.includes("Left off")), `no [osc] line names it: ${logged.join("|")}`);
+
+    await oscManager.updateTarget({ id: OFF, patch: { enabled: false } });
+    await oscManager.init();
+    assert.equal(oscManager.listTargets().find((x) => x.id === OFF)?.enabled, false, "the restart switched the operator's choice back on");
+    await oscManager.whenListening();
+  });
+
+  test("a new target is made switched on", async () => {
+    const made = (await oscManager.addTarget({ name: "New desk" })).find((x) => x.name === "New desk");
+    assert.equal(made?.enabled, true);
+  });
+
+  test("a start that read settings.json from defaults leaves the targets as they are", async (t) => {
+    captureConsole(t, "log");
+    captureConsole(t, "warn");
+    // A corrupt settings.json is set aside and served as the defaults: no flag,
+    // though the pass may well have run. Switching on then would undo the operator's offs.
+    const OFF = "cdcdcdcd-0000-4000-8000-000000000008";
+    await setTargets([{ id: OFF, name: "Operator off", enabled: false, config: { host: IP_HOST, port: 8000 } }]);
+    const real = await settingsStore.load();
+    t.mock.method(settingsStore, "load", async () => ({ ...real, oscFeedbackPort: PORT, oscTargetsSwitchedOn: undefined }));
+    t.mock.method(settingsStore, "loadedFromCorrupt", () => true);
+    await oscManager.init();
+    assert.equal(oscManager.listTargets().find((x) => x.id === OFF)?.enabled, false, "a settings file read from defaults switched the operator's off back on");
+  });
+
+  // Last: a store that failed to read refuses saves for the rest of the process.
+  test("a start that could not read the targets leaves the pass for one that can", async (t) => {
+    captureConsole(t, "log");
+    captureConsole(t, "warn");
+    captureConsole(t, "error");
+    // Stored off, with a field this build does not know and its own key order:
+    // only `enabled` may change.
+    const OFF = "abababab-0000-4000-8000-000000000007";
+    const stored = { config: { port: 8000, host: IP_HOST }, enabled: false, name: "Unread", id: OFF, extra: "kept" };
+    await settingsStore.patch({ oscFeedbackPort: PORT, oscTargetsSwitchedOn: undefined });
+    await fs.writeFile(path.join(TMP, "osc-targets.json"), JSON.stringify([stored]), "utf8");
+    await fs.chmod(path.join(TMP, "osc-targets.json"), 0o000);
+    await oscStore.reload();
+    await oscManager.init();
+    assert.notEqual((await settingsStore.get()).oscTargetsSwitchedOn, true, "the pass was recorded without reading the targets");
+    // A later start can read it, and switches it on.
+    await fs.chmod(path.join(TMP, "osc-targets.json"), 0o644);
+    t.mock.method(oscStore, "refusingSaves", () => null);
+    let saved: unknown = null;
+    t.mock.method(oscStore, "save", async (next: unknown) => {
+      saved = next;
+    });
+    t.mock.method(oscStore, "load", async () => [stored]);
+    await oscManager.init();
+    assert.deepEqual(saved, [{ ...stored, enabled: true }], "the pass changed more than the switch");
   });
 });
