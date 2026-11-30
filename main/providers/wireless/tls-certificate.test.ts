@@ -84,9 +84,13 @@ describe("reading a presented certificate", () => {
     const silent = net.createServer((socket) => held.push(socket));
     await new Promise<void>((resolve) => silent.listen(0, resolve));
     try {
-      const started = Date.now();
-      await assert.rejects(readPresentedCertificate("localhost", (silent.address() as net.AddressInfo).port, 200), /no answer within 0.2s/);
-      assert.ok(Date.now() - started < 2_000, "the read outlived its timeout");
+      // Bounded here too, so a read with no timeout fails this case instead of hanging the file.
+      const read = readPresentedCertificate("localhost", (silent.address() as net.AddressInfo).port, 200);
+      const outcome = await Promise.race([
+        read.then(() => "answered", (err: Error) => err.message),
+        new Promise<string>((r) => setTimeout(() => r("still waiting after 3s"), 3_000)),
+      ]);
+      assert.match(outcome, /no answer within 0.2s/, `the read was not given up on: ${outcome}`);
     } finally {
       for (const s of held) s.destroy();
       silent.close();

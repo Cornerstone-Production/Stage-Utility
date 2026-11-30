@@ -16,9 +16,9 @@
 //
 // The certificate cases swap what that server presents: a certificate for
 // another key (a factory reset, or another device at the address), one
-// re-issued for the same key, and one the remembered certificate issued. What
-// matters is what reaches the server, so each counts the requests it records
-// and the Authorization headers on them.
+// re-issued for the same key, and one for the same key that expired in 2021.
+// What matters is what reaches the server, so each counts the requests it
+// records and the Authorization headers on them.
 
 import assert from "node:assert/strict";
 import { after, afterEach, before, describe, it } from "node:test";
