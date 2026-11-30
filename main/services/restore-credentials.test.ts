@@ -183,3 +183,12 @@ test("a restore that brings an earlier certificate for the same key keeps the pa
   await configSnapshot.apply(snapshotOf({ "wireless-connections.json": [pinned(earlier.cert)] }));
   assert.equal(await has(wirelessSecretSlot("stays")), true, "a backup from before a same-key re-issue cleared the password");
 });
+
+test("a restore with no certificate for a base station it moves does not carry this box's certificate to the new address", async () => {
+  const remembered = makeCertificate().cert;
+  await wirelessStore.save([{ ...spectera("moves", "base-b.example"), tlsPin: { certPem: remembered, trustedAt: "2026-09-14T10:00:00.000Z" } }]);
+  await configSnapshot.apply(snapshotOf({ "wireless-connections.json": [spectera("moves", "elsewhere.example")] }));
+  const written = JSON.parse(await fs.readFile(path.join(getUserDataPath(), "wireless-connections.json"), "utf8")) as { id: string; tlsPin?: unknown }[];
+  assert.equal(written.find((c) => c.id === "moves")?.tlsPin, undefined, "the old address's certificate was written for the new one");
+  assert.equal(await has(wirelessSecretSlot("moves")), false);
+});
