@@ -29,7 +29,7 @@ import { saveLayoutImageBytes } from "./layout-image-store.js";
 import { isSafeKey } from "./safe-key.js";
 import { isRecord } from "../types/is-record.js";
 import { hasLegacyGridFields, migrateBoards, withFreshIds } from "./slot-boards.js";
-import { walkLayoutObjects } from "./view-refs.js";
+import { walkLayoutObjects } from "./layout-walk.js";
 import { isLayoutShape } from "../types/views.js";
 import type { Slot } from "../types/stage.js";
 import type { ViewBundle, ImportReport } from "../types/view-bundle.js";

@@ -21,7 +21,7 @@ import { secretsStore } from "../secrets.js";
 import { serverPort } from "../server-port.js";
 import { stageController } from "../stage-controller.js";
 import { cleared } from "../timers.js";
-import { walkLayoutObjects } from "../view-refs.js";
+import { walkLayoutObjects } from "../layout-walk.js";
 import { viewsStore } from "../views-store.js";
 import { audioFieldsOf, resolveAudioFields } from "./audio-input.js";
 import { classifyAudio, listenPathName, planAudio, resolveAudio, type ConverterWhy, type ListenCapability } from "./audio-listen.js";

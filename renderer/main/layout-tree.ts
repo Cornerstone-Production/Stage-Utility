@@ -6,6 +6,8 @@
 // returns new arrays/objects along the changed path (structural sharing), which
 // is what makes the editor's snapshot-based undo correct.
 
+import { mapLayoutObjects } from "@main/services/layout-walk";
+
 /** A rect in fractions (0..1). Used both for parent-local coords and, after the
  *  ancestor fold, for absolute canvas-space coords. */
 export interface FracRect {
@@ -28,25 +30,15 @@ export function findById(nodes: LayoutObject[], id: string | null): LayoutObject
   return null;
 }
 
-/** Return a new tree with `fn` applied to the node matching `id` (others kept by
- *  reference). Recurses into children so nested nodes update too. */
+/** Return a new tree with `fn` applied to the node matching `id` (everything
+ *  off the changed path kept by reference). Recurses into children so nested
+ *  nodes update too. */
 export function mapById(
   nodes: LayoutObject[],
   id: string,
   fn: (o: LayoutObject) => LayoutObject,
 ): LayoutObject[] {
-  let changed = false;
-  const out = nodes.map((n) => {
-    let next = n;
-    if (n.id === id) next = fn(n);
-    else if (n.children?.length) {
-      const children = mapById(n.children, id, fn);
-      if (children !== n.children) next = { ...n, children };
-    }
-    if (next !== n) changed = true;
-    return next;
-  });
-  return changed ? out : nodes;
+  return mapLayoutObjects(nodes, (o) => (o.id === id ? fn(o) : o));
 }
 
 /** Remove the node with `id` from anywhere in the tree. Returns the new tree and

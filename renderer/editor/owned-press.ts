@@ -18,6 +18,7 @@
 
 import { calledCueName, cueKey } from "@main/services/cue-aliases";
 import { errorMessage } from "@main/services/errors";
+import { walkLayoutObjects } from "@main/services/layout-walk";
 import { ownedRuleFor, type DraftButton, type PressTarget } from "@main/services/owned-press-plan";
 import type { OwnedBy, Rule } from "@main/types/automation";
 import type { LayoutObject } from "@main/types/views";
@@ -61,16 +62,12 @@ type Wrote = { ok: true; cue: string; rule: Rule; warning?: string } | { ok: fal
  */
 export function draftButtons(objects: readonly LayoutObject[], viewId: string): DraftButton[] {
   const out: DraftButton[] = [];
-  const visit = (list: readonly LayoutObject[]) => {
-    for (const o of list) {
-      const c = o.config as { type?: string; cue?: unknown };
-      if (c.type === "cue-button" && typeof c.cue === "string" && cueKey(c.cue) !== "") {
-        out.push({ viewId, objectId: o.id, cue: c.cue });
-      }
-      if (o.children?.length) visit(o.children);
+  walkLayoutObjects(objects, (o) => {
+    const c = o.config as { type?: string; cue?: unknown };
+    if (c.type === "cue-button" && typeof c.cue === "string" && cueKey(c.cue) !== "") {
+      out.push({ viewId, objectId: o.id, cue: c.cue });
     }
-  };
-  visit(objects);
+  });
   return out;
 }
 

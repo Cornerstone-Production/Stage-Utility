@@ -88,6 +88,7 @@ import { displayType, readTimerObject } from "../main/timer-config";
 import { invoke } from "../lib/api";
 import { fitFor } from "../main/console-fit";
 import { HOME_VIEW_ID } from "@main/services/home-view";
+import { walkLayoutObjects } from "@main/services/layout-walk";
 import { useInspectorWidth } from "../lib/use-sidebar-width";
 import { cn } from "../lib/cn";
 import { bindGesture, TOUCH_SLOP_PX, type GestureHandle } from "../lib/pointer-gesture";
@@ -919,8 +920,7 @@ export function EditorCanvas({
     // container (so nothing can be dropped INTO a locked container either).
     const excluded = new Set<string>();
     const dragged = findById(objects, o.id);
-    const collect = (n: LayoutObject) => { excluded.add(n.id); n.children?.forEach(collect); };
-    if (dragged) collect(dragged);
+    if (dragged) walkLayoutObjects([dragged], (n) => excluded.add(n.id));
     const targets: DropTarget[] = [];
     forEachWithRect(objects, (n) => {
       if (n.o.config.type === "container" && !excluded.has(n.o.id) && !isLockedInTree(objects, n.o.id)) targets.push({ id: n.o.id, abs: n.abs, depth: n.depth });

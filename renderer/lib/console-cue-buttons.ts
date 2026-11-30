@@ -17,6 +17,7 @@
 
 import { cueKey } from "@main/services/cue-aliases";
 import { errorMessage } from "@main/services/errors";
+import { mapLayoutObjects } from "@main/services/layout-walk";
 import { screensListViews } from "@main/services/home-view";
 import { plural } from "@main/services/plural";
 import { viewIsConsole, type LayoutDTO, type LayoutObject, type View } from "@main/types/views";
@@ -249,19 +250,15 @@ export function withCueRepointed(
 ): { layout: LayoutDTO; count: number } {
   const names = new Set(from.map(cueKey));
   let count = 0;
-  const walk = (objects: readonly LayoutObject[]): LayoutObject[] =>
-    objects.map((o) => {
-      const before = count;
-      const children = o.children?.length ? walk(o.children) : o.children;
-      const hit =
-        objectIds.has(o.id) &&
-        (o.config as { type?: string }).type === "cue-button" &&
-        names.has(cueKey((o.config as { cue?: unknown }).cue));
-      if (hit) count++;
-      if (!hit && count === before) return o;
-      return { ...o, ...(children ? { children } : {}), ...(hit ? { config: { ...o.config, cue: to } } : {}) };
-    });
-  const objects = walk(layout.objects);
+  const objects = mapLayoutObjects(layout.objects, (o) => {
+    const hit =
+      objectIds.has(o.id) &&
+      (o.config as { type?: string }).type === "cue-button" &&
+      names.has(cueKey((o.config as { cue?: unknown }).cue));
+    if (!hit) return o;
+    count++;
+    return { ...o, config: { ...o.config, cue: to } };
+  });
   return count === 0 ? { layout, count } : { layout: { ...layout, objects }, count };
 }
 

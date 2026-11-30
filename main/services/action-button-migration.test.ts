@@ -85,6 +85,17 @@ describe("a stored Run an action Button that cannot be converted", () => {
   });
 });
 
+describe("a layout with a container and no Run an action Button", () => {
+  test("the plan hands back the same views array, which the caller reads as nothing to save", () => {
+    const clock = { id: "c-1", x: 0, y: 0, w: 0.1, h: 0.1, z: 1, config: { type: "clock" } };
+    const group = { id: "g-1", x: 0, y: 0, w: 1, h: 1, z: 1, config: { type: "container" }, children: [clock, { ...clock, id: "c-2" }] };
+    const views = [view([group, { ...clock, id: "c-3" }])];
+    const plan = planActionButtonMigration(views, [], () => undefined);
+    assert.equal(plan.views, views);
+    assert.equal(plan.count, 0);
+  });
+});
+
 describe("deleting a command that Buttons still press", () => {
   test("the log names the command and how many Buttons still name it", async (t) => {
     await automationStore.saveRules([]);

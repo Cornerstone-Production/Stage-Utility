@@ -13,7 +13,7 @@
 
 import type { LayoutObject, LayoutObjectConfig, Slot, SlotBoardMeta, SlotsLayout, View } from "../types/stage.js";
 import type { SlotsFile, SlotsOverride } from "./slots-store.js";
-import { walkLayoutObjects } from "./view-refs.js";
+import { walkLayoutObjects } from "./layout-walk.js";
 import { canonicalJson } from "./canonical-json.js";
 
 /** Copies of `rows` with a new id on each, for rows being copied to another board:
