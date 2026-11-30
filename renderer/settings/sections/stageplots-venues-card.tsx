@@ -52,7 +52,7 @@ export function VenuesCard({
 }) {
   const [error, setError] = useState<string | null>(null);
   // The status is for reading once, so it stays up longer than a button label: it goes after a few seconds.
-  const { state: copyState, copiedText, copy: copyToClipboard } = useCopyFeedback(COPIED_MS);
+  const { state: copyState, copiedText, copy: copyToClipboard } = useCopyFeedback({ fail: "Couldn't copy the address — it is shown under the header to copy by hand", tag: "stageplots" }, COPIED_MS);
   const copied =
     copyState === "copied" ? `Copied ${copiedText}` : copyState === "failed" ? `Copy this address by hand: ${copiedText}` : null;
   const { menu, open: openMenu, close: closeMenu } = useContextMenuState();

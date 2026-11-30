@@ -198,6 +198,20 @@ export function zonedWallTime(
 }
 
 /**
+ * The instant a clock in `tz` reads the same time `n` civil days after `ms`.
+ *
+ * "A week from now" across a clock change is 167 or 169 hours, not 168: a span of
+ * civil days ends where the clock says it does. A time that falls in a fall-back
+ * hour on the day it lands is its first reading, as zonedWallTime says.
+ */
+export function addZonedDays(ms: number, n: number, tz: TimeZone = appTimeZone()): number {
+  const p = zonedParts(ms, tz);
+  // zonedParts reads to the minute. Every zone's offset is whole minutes, so the
+  // rest of the minute carries over as it is.
+  return zonedWallTime(addDays(zonedDateKey(ms, tz), n), p.hour, p.minute, 0, tz) + (ms % 60_000);
+}
+
+/**
  * The instant nearest `anchorMs` at which a clock in `tz` reads
  * `hour:minute:second`.
  *

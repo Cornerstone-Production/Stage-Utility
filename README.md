@@ -50,6 +50,7 @@ the operator app and a phone remote from one port.
 | [API reference](docs/reference/api.md) | the HTTP surface |
 | [ServiceCue publishing protocol](docs/reference/servicecue-publishing.md) | what a server sends to the public ServiceCue Worker, and what it answers |
 | [Code scanning](docs/reference/code-scanning.md) | how credentialed requests and cached downloads are kept to their own origin |
+| [Threat model](docs/threat-model.md) | what is protected from whom, and what a security review covers |
 | [Contributing](docs/contributing.md) | commit convention, branching, releases |
 | [Project structure](docs/contributing-appendix.md) | orientation in the codebase |
 | [App shell redesign](docs/design/app-shell-redesign.md) | why the operator shell, consoles and in-place editing are shaped the way they are |

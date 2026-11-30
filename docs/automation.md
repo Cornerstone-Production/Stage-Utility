@@ -123,8 +123,8 @@ stage message's groups are required, so a blank one needs setup.
 
 | | Fires when |
 |---|---|
-| Service goes live | the plan moves from pre-service into the rundown |
-| Service ends | the plan finishes |
+| Service goes live | the plan moves from pre-service into the rundown. Not when Live steps back above the plan's **SERVICE END** header, and so not when it goes straight from one service parked past SERVICE END to the next service on the same plan either: stop Live, or let it fall back to the countdown, between the two |
+| Service ends | the plan reaches its **SERVICE END** header, or Live leaves the plan while the service runs. Leaving Live after SERVICE END does not fire it again, but stepping back above SERVICE END and past it again does: tick **Once per service** to fire it once |
 | Plan reaches an item | the live item's title starts matching your text |
 | Plan item is due | an item's scheduled moment passes — see [Firing an item on time](#firing-an-item-on-time) |
 | People count rises above | attendance or occupancy crosses a threshold upward |
@@ -235,8 +235,12 @@ Conditions cannot be negated — the list is a plain AND — which is why **a se
 is live** and **no service is live** are two separate entries rather than one with
 a switch. They are not opposites. **No service is live** fails closed: it holds only
 when Planning Center says nothing is on, so it refuses while a service is running or
-about to start (within the hour before it), and when Planning Center is configured
-and cannot be read at all. With no Planning Center configured there is nothing to
+about to start (within the hour before it, or up to half an hour past a start nobody
+has begun in Live), and when Planning Center is configured and cannot be read at all.
+A service is running while a plan item is live above the plan's **SERVICE END**
+header, the moment the recorders close on: Live parked on a trailing item past it is
+a service that has ended, so **a service is live** stops holding and **no service is
+live** lets teardown through. With no Planning Center configured there is nothing to
 check and it holds. It is what a command carries so it cannot be run during setup or
 mid-service.
 

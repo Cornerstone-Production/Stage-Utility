@@ -171,6 +171,23 @@ that would never be applied, which reads as handled and is not.
 A prerelease reads no override file. It keeps every fix regardless, because
 somebody on the beta track has been running the broken version.
 
+#### Leaving a commit out of a release's notes
+
+A feature can be built on `beta` and then held out of the release it was heading
+for: a `revert:` lands in the same release and the change is not in it. The
+original commits are still in the history, and a `feat` cannot be held back as
+beta-only, so the notes would announce something the release does not have. An
+override entry with `"omit": true` in place of `"betaOnly"` leaves the commit out
+of every section and counts it nowhere, since nothing was held back:
+
+```json
+{ "commit": "22bf4ddf", "omit": true, "reason": "Held out of this release and shipped in its own; a revert in it takes the change out again." }
+```
+
+It takes any visible commit, `feat` included, and it is a hard failure when the
+commit is not one in the release's range, as above. An entry has `betaOnly` or
+`omit`, never both. A prerelease reads no file, so a beta still lists the commit.
+
 ## Releases
 
 Automated from the commit types above, by `.github/workflows/release.yml`. Your
@@ -440,6 +457,15 @@ count sits on the same line every time, so the second PR to land always
 conflicts with the first. A count is also a weaker guard on its own: two
 additions and one removal leave the number unchanged and the test still green.
 
+## Codex review
+
+Codex reviews release pull requests only (beta into main, and `next` or a
+`release/*` branch into beta), when asked: comment `@codex review` on the pull
+request. Automatic reviews are off, so other pull requests get none. Codex posts
+a GitHub review with each finding as an inline comment tagged by priority (P0,
+P1, ...). It reviews against the `## Code Review Rules` section of
+[AGENTS.md](../AGENTS.md).
+
 ## CodeQL
 
 Code scanning is a workflow in this repository, not GitHub's default setup, so its
@@ -580,7 +606,7 @@ code: the module exists and exports every name in its Call column.
 
 | Module | Answers | Call |
 |---|---|---|
-| `main/services/app-timezone.ts` | What day or hour is it? | `zonedDateKey`, `zonedParts`, `startOfZonedDay`, `addDays` (civil days; never `instant ± n * 24h`) |
+| `main/services/app-timezone.ts` | What day or hour is it? | `zonedDateKey`, `zonedParts`, `startOfZonedDay`, `addDays` (civil days; never `instant ± n * 24h`), `addZonedDays` (the same clock time n civil days on) |
 | `main/services/broadcaster.ts` | Is anyone watching this SSE channel? | `channelHasSubscribers` |
 | `main/services/bytes-format.ts` | A byte count | `formatBytes` |
 | `main/services/canonical-json.ts` | Do two records say the same thing? | `canonicalJson`, `sameJson` |
@@ -595,7 +621,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/first-free.ts` | A name or id not already taken | `firstFree`, `firstFreeNumbered` |
 | `main/services/http-origin.ts` | Host and Origin rules | `isCrossOrigin`, `hostnameOf`, `originFromHost` |
 | `main/services/integration-base.ts` | An integration's connect, reconnect and outage log | `ConnectionLifecycle`, `StatusIntegration` |
-| `main/services/live-service-gate.ts` | Is a service running? Should a recorder record? | `serviceRunning`, `inLiveItem`, `shouldRecordLive` |
+| `main/services/live-service-gate.ts` | Is a service running, or is Live on an item? Did one start or stop? Is a start near? Should a recorder record? | `serviceRunning`, `inLiveItem`, `serviceStarted`, `serviceStopped`, `nearStart` with `countdownStartMs`, `shouldRecordLive`; `asPcoLive` for a pco:live channel payload |
 | `main/services/publish-target.ts` | Where a publisher sends, and hiding its token in what it says | `resolvePublishTarget`, `hideSecrets` |
 | `main/services/repeat-log.ts` | Logging a failure once per outage, not once per retry | `OutageLog`, `RepeatLog` |
 | `main/services/reply-error.ts` | What a failure says to the caller: no path, no stack | `replyMessage` for a thrown value, `replyText` for a message in hand; a route's `error()` already runs its message through it |
@@ -622,7 +648,7 @@ code: the module exists and exports every name in its Call column.
 | `renderer/lib/retry-delay.ts` | The next delay of a backing-off retry | `nextRetryDelay` |
 | `renderer/lib/safe-storage.ts` | Reading and writing `localStorage` | `readStored`, `writeStored` |
 | `renderer/lib/uid.ts` | A new id in the browser | `uid` |
-| `renderer/lib/use-copy-feedback.ts` | A Copy button's copied or failed state | `useCopyFeedback` |
+| `renderer/lib/use-copy-feedback.ts` | A Copy button's copied or failed state (a failed copy is a toast and a `/log` line) | `useCopyFeedback` |
 | `renderer/lib/use-element-size.ts` | An element's measured size | `useElementSize` |
 | `renderer/lib/use-latest-ref.ts` | A value a once-subscribed callback reads | `useLatestRef` |
 | `renderer/lib/use-name-draft.ts` | A name field that saves when it is left | `useNameDraft` |

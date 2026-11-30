@@ -60,7 +60,8 @@ after(async () => {
 });
 
 const NOW = Date.parse("2026-07-26T10:00:00Z");
-const live = (mode: string) => ({ mode, currentItemTitle: null, serviceTimeId: "st1" });
+// Item mode always carries the live item's id (pco-service.ts getLive).
+const live = (mode: string) => ({ mode, currentItemId: mode === "item" ? "i1" : null, currentItemTitle: null, serviceTimeId: "st1" });
 
 async function ruleFiringOnServiceStart(over: Record<string, unknown> = {}) {
   const rules = await automationEngine.listRules();

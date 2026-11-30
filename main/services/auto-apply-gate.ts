@@ -30,7 +30,7 @@
 
 import type { AutoUpdateSettings } from "../types/stage.js";
 import { isUpdateMode } from "../types/state.js";
-import { zonedParts, type TimeZone, type ZonedParts } from "./app-timezone.js";
+import { addZonedDays, zonedParts, type TimeZone, type ZonedParts } from "./app-timezone.js";
 
 export interface AutoApplyInput {
   cfg: AutoUpdateSettings;
@@ -74,6 +74,16 @@ export function scheduledTimes(cfg: AutoUpdateSettings, fromMs: number, toMs: nu
     if (p.minute === 0 && p.hour === cfg.hour && (cfg.dayOfWeek == null || p.weekday === cfg.dayOfWeek)) out.push(t);
   }
   return out;
+}
+
+/**
+ * The scheduled hours in the coming week: from `nowMs` up to the same clock time
+ * seven civil days on, in `tz`. A weekly schedule is set in the app zone, so its
+ * week is the zone's: 168 hours is an hour short across a fall-back change, and
+ * for the hour after each scheduled time next week's fell off the end.
+ */
+export function scheduledTimesThisWeek(cfg: AutoUpdateSettings, nowMs: number, tz?: TimeZone): number[] {
+  return scheduledTimes(cfg, nowMs, addZonedDays(nowMs, 7, tz), tz);
 }
 
 /**

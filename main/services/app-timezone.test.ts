@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import {
   addDays,
+  addZonedDays,
   appTimeZone,
   hostTimeZone,
   isFollowingHostTimeZone,
@@ -232,5 +233,20 @@ describe("addDays: civil date arithmetic", () => {
   it("refuses anything but a bare YYYY-MM-DD", () => {
     assert.throws(() => addDays("2026-03-07T00:00:00Z", 1), /YYYY-MM-DD/);
     assert.throws(() => addDays("", 1), /YYYY-MM-DD/);
+  });
+});
+
+describe("addZonedDays", () => {
+  it("is the same clock time n civil days on, across a clock change", () => {
+    // 03:30:12.5 CDT on 25 Oct; a week on is 03:30:12.5 CST, 169 hours later.
+    const now = Date.parse("2026-10-25T08:30:12.500Z");
+    assert.equal(addZonedDays(now, 7, "America/Chicago"), Date.parse("2026-11-01T09:30:12.500Z"));
+    // And 167 hours across spring-forward.
+    assert.equal(addZonedDays(Date.parse("2026-03-01T09:00:00Z"), 7, "America/Chicago"), Date.parse("2026-03-08T08:00:00Z"));
+  });
+
+  it("is n times 24 hours in a week with no change", () => {
+    assert.equal(addZonedDays(EVENING, 7, "America/Chicago"), EVENING + 7 * 86_400_000);
+    assert.equal(addZonedDays(EVENING, -1, "America/Chicago"), EVENING - 86_400_000);
   });
 });
