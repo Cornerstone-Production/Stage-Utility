@@ -1026,7 +1026,7 @@ describe("DELETE /api/views/:id?ifUnshown=1 — delete a view only if no screen 
 // to hold it, and every page shows the old list until the next write.
 describe("reloadViews while a view write's save is still waiting", () => {
   const ROWS: [string, () => Promise<unknown>, (list: View[]) => boolean][] = [
-    ["setViewLayout (in a viewWrites turn)", () => stageController.setViewLayout("wall-a", { ...layout, objects: [] }), (l) => l.find((v) => v.id === "wall-a")?.layoutRev === 1],
+    ["setViewLayout (in a viewWrites turn)", () => stageController.setViewLayout("wall-a", { ...layout, objects: [] } as never), (l) => l.find((v) => v.id === "wall-a")?.layoutRev === 1],
     ["renameView", () => stageController.renameView("wall-a", "Renamed"), (l) => l.find((v) => v.id === "wall-a")?.name === "Renamed"],
     ["reorderViews", () => stageController.reorderViews(["ctl-a", "wall-a"]), (l) => l[0]?.id === "ctl-a"],
     ["setViewHideChrome", () => stageController.setViewHideChrome("wall-a", true), (l) => l.find((v) => v.id === "wall-a")?.hideChrome === true],
@@ -1067,6 +1067,28 @@ describe("reloadViews while a view write's save is still waiting", () => {
       assert.equal(landed((await viewsStore.load()) as View[]), true, "views.json lost the write");
     });
   }
+});
+
+describe("reloadViews while a write begins after it has started waiting", () => {
+  it("keeps a rename made while the reload waits on an earlier save", async () => {
+    await viewsStore.save(views());
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const queue = viewsStore as unknown as { enqueue(fn: () => Promise<void>): Promise<void> };
+    const earlier = queue.enqueue(() => gate);
+    let reloading: Promise<unknown>;
+    let renaming: Promise<unknown>;
+    try {
+      reloading = stageController.reloadViews();
+      await new Promise((r) => setTimeout(r, 20));
+      renaming = stageController.renameView("wall-a", "Renamed");
+      await new Promise((r) => setTimeout(r, 20));
+    } finally {
+      release();
+    }
+    await Promise.all([earlier, reloading, renaming]);
+    assert.equal(views().find((v) => v.id === "wall-a")?.name, "Renamed", "the reload put the old list back over a write that began while it waited");
+  });
 });
 
 describe("POST /api/views/:id/duplicate — answers the copy it made", () => {

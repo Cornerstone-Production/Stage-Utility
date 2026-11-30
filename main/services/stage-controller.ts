@@ -5879,9 +5879,16 @@ export class StageController {
    * page still shows the old list, because `broadcast()` sends `this.state`.
    */
   async reloadViews(): Promise<StageState> {
-    // A write's change is in the state before its save is in the cache `load` reads.
-    await viewsStore.settled();
-    const views = await viewsStore.load();
+    // A write's change is in the state before its save is in the cache `load` reads: wait for the
+    // saves queued, and go round again if a write began meanwhile, so nothing awaits between the
+    // read and the assignment below.
+    let before: View[];
+    let views: View[];
+    do {
+      before = this.state.views;
+      await viewsStore.settled();
+      views = await viewsStore.load();
+    } while (this.state.views !== before);
     this.state = { ...this.state, views };
     // An import adds boards as well as views, and the rows of every board an
     // imported screen or widget shows are on disk but not yet in memory.
