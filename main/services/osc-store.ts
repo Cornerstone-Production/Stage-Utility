@@ -38,6 +38,16 @@ export function logSwitchedOn(from: string, targets: readonly OscTargetConfig[])
   );
 }
 
+let switchedOnByRead: OscTargetConfig[] = [];
+
+/** What the last read of osc-targets.json switched on, as the file had it, once:
+ *  osc-manager init names them, or keeps them off (see bridgeBeta4). */
+export function takeSwitchedOnByRead(): OscTargetConfig[] {
+  const taken = switchedOnByRead;
+  switchedOnByRead = [];
+  return taken;
+}
+
 /**
  * This IS the DataStore — there is no wrapper.
  *
@@ -49,7 +59,7 @@ export const oscStore = new DataStore<OscTargetConfig[]>("osc-targets.json", [],
   restoreCheck: checked((raw) => targetEntries(raw, "the OSC targets")),
   normalize: (raw) => {
     const { list, switchedOn } = readAsSwitchedOn(raw);
-    logSwitchedOn("osc-targets.json", switchedOn);
+    switchedOnByRead = switchedOn;
     return list;
   },
 });

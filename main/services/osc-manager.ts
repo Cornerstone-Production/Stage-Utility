@@ -17,9 +17,9 @@ import { isIP } from "node:net";
 import type { OscArg, OscFeedbackDTO, OscTarget, OscTargetConfig } from "../types/osc.js";
 import { broadcast } from "./broadcaster.js";
 import { decodePacket, encodeMessage } from "./osc-codec.js";
-import { oscStore } from "./osc-store.js";
+import { logSwitchedOn, oscStore, takeSwitchedOnByRead } from "./osc-store.js";
 import { trailing } from "./timers.js";
-import { settingsStore } from "./settings-store.js";
+import { settingsStore, type SettingsData } from "./settings-store.js";
 import { SavedList } from "./saved-list.js";
 import { configOf, idleTarget, newTargetName, requireTarget } from "./target-list.js";
 import { scrub, scrubError } from "./scrub.js";
@@ -112,12 +112,41 @@ class OscManager {
     console.log("[osc] init");
     const settings = await settingsStore.load();
     this.feedbackPort = settings.oscFeedbackPort ?? 9000;
-    const cfgs = await oscStore.load();
+    const cfgs = await this.bridgeBeta4(settings, await oscStore.load(), takeSwitchedOnByRead());
     this.targets = cfgs.map(idleTarget);
     this.ensureSendSocket();
     this.reapply();
     this.bindFeedback();
     console.log(`[osc] init complete — ${this.targets.length} target(s), feedback port ${this.feedbackPort}`);
+  }
+
+  /**
+   * 1.29.1-beta.4 switched every stored target on once and recorded that in
+   * settings.json, without marking the targets. A target off there was switched
+   * off by the operator after that pass, so it stays off and is saved with the
+   * mark; then the flag goes. A save that fails leaves the flag, so the next
+   * start does this again, and the targets are off in memory meanwhile.
+   */
+  private async bridgeBeta4(settings: SettingsData, cfgs: OscTargetConfig[], switchedOn: OscTargetConfig[]): Promise<OscTargetConfig[]> {
+    if ((settings as { oscTargetsSwitchedOn?: unknown }).oscTargetsSwitchedOn !== true) {
+      logSwitchedOn("osc-targets.json", switchedOn);
+      return cfgs;
+    }
+    // An unreadable file served no targets: the flag waits for a start that reads them.
+    if (oscStore.refusingSaves() || oscStore.loadedFromCorrupt) {
+      console.warn("[osc] keeping 1.29.1-beta.4's switched-off targets off waits for a start that can read osc-targets.json");
+      return cfgs;
+    }
+    const off = new Set(switchedOn.map((t) => t.id));
+    const next = cfgs.map((c) => (off.has(c.id) ? { ...c, enabled: false } : c));
+    try {
+      if (off.size > 0) await oscStore.save(next);
+      await settingsStore.patch({ oscTargetsSwitchedOn: undefined } as Partial<SettingsData>);
+      if (off.size > 0) console.log(`[osc] kept ${scrub(off.size)} target(s) switched off on 1.29.1-beta.4 off: ${scrub(switchedOn.map((t) => t.name).join(", "))}`);
+    } catch (err) {
+      console.warn(`[osc] keeping 1.29.1-beta.4's switched-off targets off was not saved, so it runs again at the next start: ${scrub(errorMessage(err))}`);
+    }
+    return next;
   }
 
   // ── Public API ─────────────────────────────────────────────────────────

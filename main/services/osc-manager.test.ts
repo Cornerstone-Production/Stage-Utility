@@ -25,6 +25,7 @@ const { decodePacket, encodeMessage } = await import("./osc-codec.js");
 const { oscStore } = await import("./osc-store.js");
 const { settingsStore } = await import("./settings-store.js");
 const { configSnapshot } = await import("./config-snapshot.js");
+type SettingsData = import("./settings-store.js").SettingsData;
 
 const BY_IP = "11111111-1111-4111-8111-111111111111";
 const BY_NAME = "22222222-2222-4222-8222-222222222222";
@@ -474,6 +475,22 @@ describe("OSC targets are switched on", () => {
     assert.equal(enabled(SINCE), false, "a backup's target switched off since the upgrade was restored on");
     assert.equal(enabled(EARLIER), true, "a backup's target an earlier release left off was restored off, and goes silent");
     assert.ok(logged.some((l) => l.startsWith("[osc] osc-targets.json") && l.includes("Off earlier") && !l.includes("Off since")), `no [osc] line names only it: ${logged.join("|")}`);
+    await oscManager.whenListening();
+  });
+
+  test("on a 1.29.1-beta.4 install, whose one-time pass already ran, a target switched off since stays off and the flag goes", async (t) => {
+    const logged = captureConsole(t, "log");
+    // As beta.4 left it: the pass recorded in settings.json, and a target the
+    // operator switched off after it, saved without the mark.
+    const OFF = "bcbcbcbc-0000-4000-8000-00000000000c";
+    await fs.writeFile(path.join(TMP, "osc-targets.json"), JSON.stringify([{ id: OFF, name: "Off on beta.4", enabled: false, config: { host: IP_HOST, port: 8000 } }]), "utf8");
+    await settingsStore.patch({ oscFeedbackPort: PORT, oscTargetsSwitchedOn: true } as Partial<SettingsData>);
+    await oscStore.reload();
+    await oscManager.init();
+    assert.equal(oscManager.listTargets().find((x) => x.id === OFF)?.enabled, false, "the upgrade switched beta.4's off back on");
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(TMP, "osc-targets.json"), "utf8")).map((x: { offMeansOff?: true }) => x.offMeansOff), [true], "the off was not saved with the mark");
+    assert.equal("oscTargetsSwitchedOn" in JSON.parse(await fs.readFile(path.join(TMP, "settings.json"), "utf8")), false, "the flag is still in settings.json");
+    assert.ok(logged.some((l) => l.startsWith("[osc]") && l.includes("Off on beta.4")), `no [osc] line names it: ${logged.join("|")}`);
     await oscManager.whenListening();
   });
 
