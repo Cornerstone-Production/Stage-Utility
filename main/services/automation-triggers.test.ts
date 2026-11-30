@@ -69,6 +69,13 @@ describe("pco triggers", () => {
     assert.equal(t.didFire(parked, live({ mode: "none", currentItemId: null }), {}, NOW), false, "leaving Live after SERVICE END ended it twice");
   });
 
+  test("service-ended fires again each time Live passes SERVICE END: Once per service is what limits it", () => {
+    // Prev and Next stay live past SERVICE END, so Live can step back above it
+    // and forward again. The trigger reads two readings and holds no memory.
+    const t = AUTOMATION_TRIGGERS["pco.service-ended"];
+    assert.equal(t.didFire(live(), live({ currentItemId: "buffer", serviceEnded: true }), {}, NOW), true);
+  });
+
   test("service-started does not fire on Live opened past SERVICE END, or stepping back above it", () => {
     const t = AUTOMATION_TRIGGERS["pco.service-started"];
     const parked = live({ currentItemId: "buffer", serviceEnded: true });

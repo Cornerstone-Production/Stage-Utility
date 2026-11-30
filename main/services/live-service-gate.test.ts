@@ -172,6 +172,15 @@ describe("serviceStarted and serviceStopped", () => {
     assert.equal(serviceStarted(none, parked), false);
   });
 
+  it("the next occurrence's first item, straight from the last one parked past SERVICE END, is a start", () => {
+    // Two services on one plan: the recorders open a new record there
+    // (recorders-parked-split.test.ts), and "Service ends" fired at the first
+    // one's SERVICE END, so the second one starting must be seen too.
+    const second = live(at, { currentItemId: "welcome", serviceTimeId: "st-2" });
+    assert.equal(serviceStarted(parked, second), true, "the second service started unseen");
+    assert.equal(serviceStopped(parked, second), false);
+  });
+
   it("a stop is the running service passing SERVICE END or leaving the plan, once", () => {
     assert.equal(serviceStopped(running, parked), true);
     assert.equal(serviceStopped(running, none), true);

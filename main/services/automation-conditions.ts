@@ -262,7 +262,7 @@ export const AUTOMATION_CONDITIONS: Record<string, ConditionDef> = externKeyed({
     id: "service.is-not-live",
     label: "No service is live",
     channel: null,
-    help: "Nothing is running or about to start. Refuses while a service is live, or within the hour before one.",
+    help: "Nothing is running or about to start. Refuses while a service is live, within the hour before one, and for half an hour past a start nobody has begun in Live. Holds once Live is parked past SERVICE END.",
     params: [],
     holds: (ctx, _params, now) => serviceQuietness(ctx, now) === "quiet",
   },

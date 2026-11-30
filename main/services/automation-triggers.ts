@@ -1170,7 +1170,7 @@ export const AUTOMATION_TRIGGERS: Record<string, TriggerDef> = externKeyed({
     label: "Service goes live",
     channel: "pco:live",
     params: [],
-    help: "Fires the moment PCO Live moves from pre-service into the plan. Not when Live steps back above SERVICE END.",
+    help: "Fires the moment PCO Live moves from pre-service into the plan, or on to the next service time's items after SERVICE END. Not when Live steps back above SERVICE END.",
     // The gate's edge (live-service-gate.ts serviceStarted), shared with Home's snoozes.
     didFire: (prev, next) => serviceStarted(liveOf(prev), liveOf(next)),
   }),
@@ -1178,7 +1178,7 @@ export const AUTOMATION_TRIGGERS: Record<string, TriggerDef> = externKeyed({
   "pco.service-ended": def({
     id: "pco.service-ended",
     label: "Service ends",
-    help: "The plan reaches its SERVICE END header, or Live leaves the plan while it runs. Once per service.",
+    help: "The plan reaches its SERVICE END header, or Live leaves the plan while it runs. Each time Live passes SERVICE END; use Once per service to fire it once.",
     channel: "pco:live",
     params: [],
     // The recorders close at the same moment (live-service-gate.ts serviceStopped).
