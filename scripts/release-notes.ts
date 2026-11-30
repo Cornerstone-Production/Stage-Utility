@@ -76,15 +76,18 @@ function upgradeNotice(v: string): string {
   }
 }
 
-/** A minor type announces a capability: New. */
-const MINOR_TYPES = new Set(COMMIT_TYPE_FILE.minor);
+/**
+ * A capability type announces something an operator can now do: New. `feat` is
+ * minor and `add` is patch, but both are news, and neither is ever "beta-only".
+ */
+const NEW_TYPES = new Set(COMMIT_TYPE_FILE.capability);
 
 /**
- * A patch type is a bug fix, an improvement, or both, and any of them can be held
- * back as beta-only. `fix` alone has the Fixed section; every other patch type is
+ * Every other patch type is a bug fix, an improvement, or both, and any of them
+ * can be held back as beta-only. `fix` alone has the Fixed section; the rest are
  * listed under Improved.
  */
-const PATCH_TYPES = new Set(COMMIT_TYPE_FILE.patch);
+const PATCH_TYPES = new Set(COMMIT_TYPE_FILE.patch.filter((t) => !NEW_TYPES.has(t)));
 const FIX_TYPE = "fix";
 
 /**
@@ -345,7 +348,7 @@ for (const { sha, subject, body } of entries) {
     console.error(`[release-notes] ${sha.slice(0, 9)} left out of the notes — ${override.reason}`);
     continue;
   }
-  if (!bang && MINOR_TYPES.has(type) && key) featScopes.add(key);
+  if (!bang && NEW_TYPES.has(type) && key) featScopes.add(key);
 
   const trailer = BETA_ONLY_TRAILER.test(body);
   // Only a patch-level commit is ever held back, so an override on anything else
@@ -421,7 +424,7 @@ for (const entry of parsed) {
   seen.add(line);
 
   if (bang) breaking.push(line);
-  else if (MINOR_TYPES.has(type)) features.push(line);
+  else if (NEW_TYPES.has(type)) features.push(line);
   else if (type === FIX_TYPE) {
     if (isBuildOutFix(entry, oldScopes)) buildOutFixes++;
     else fixes.push(line);

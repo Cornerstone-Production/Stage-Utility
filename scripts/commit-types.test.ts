@@ -27,9 +27,17 @@ const MINOR = [
 ];
 // oxfmt-ignore
 const PATCH = [
+  "add",
   "fix",
   "perf",
   "polish",
+];
+// The types that add a capability, whatever their level: listed under New, never
+// held back as beta-only.
+// oxfmt-ignore
+const CAPABILITY = [
+  "add",
+  "feat",
 ];
 // oxfmt-ignore
 const INVISIBLE = [
@@ -107,15 +115,21 @@ describe("main/services/commit-types.json", () => {
   it("lists the types by level, exactly", () => {
     assert.deepEqual(COMMIT_TYPE_FILE.minor, MINOR);
     assert.deepEqual(COMMIT_TYPE_FILE.patch, PATCH);
+    assert.deepEqual(COMMIT_TYPE_FILE.capability, CAPABILITY);
     assert.deepEqual(COMMIT_TYPE_FILE.invisible, INVISIBLE);
     assert.deepEqual(COMMIT_TYPE_FILE.legacy, LEGACY);
     assert.deepEqual(COMMIT_TYPE_FILE.revert, ["revert"]);
   });
 
   it("keeps every list sorted", () => {
-    for (const list of [COMMIT_TYPE_FILE.minor, COMMIT_TYPE_FILE.patch, COMMIT_TYPE_FILE.invisible, COMMIT_TYPE_FILE.legacy]) {
+    for (const list of [COMMIT_TYPE_FILE.minor, COMMIT_TYPE_FILE.patch, COMMIT_TYPE_FILE.capability, COMMIT_TYPE_FILE.invisible, COMMIT_TYPE_FILE.legacy]) {
       assert.deepEqual(list, [...list].sort());
     }
+  });
+
+  it("a capability is a type that releases, at minor or patch", () => {
+    const releasing = [...COMMIT_TYPE_FILE.minor, ...COMMIT_TYPE_FILE.patch];
+    for (const t of COMMIT_TYPE_FILE.capability) assert.ok(releasing.includes(t), t);
   });
 });
 
@@ -160,6 +174,12 @@ describe("release-level.sh reads the levels from the shared list", () => {
         assert.equal(levelOf(`${t}(${scope}): machinery`), "none", `${t}(${scope})`);
       }
     }
+  });
+
+  it("an add is a patch: a small capability does not raise the release to a minor", () => {
+    repo.commit("add(x): a small capability");
+    repo.commit("fix(z): a bug");
+    assert.equal(repo.level("HEAD~2..HEAD"), "patch");
   });
 
   it("a feat anywhere in the range keeps it a minor, whatever lands after", () => {

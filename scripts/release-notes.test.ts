@@ -420,8 +420,9 @@ describe("an override for a Beta-only decision that can no longer be made in the
     ], () => runNotes(VERSION, "v1.0.0", repo.dir));
     assert.notEqual(r.status, 0);
     assert.match(r.stderr, /which is not a non-breaking .+ commit in/);
-    // And it says what an override CAN name: every patch type the shared list has.
-    for (const t of COMMIT_TYPE_FILE.patch) assert.match(r.stderr, new RegExp(`\\b${t}:`), `${t} is not named`);
+    // And it says what an override CAN name: every patch type the shared list has
+    // but a capability, which is never beta-only.
+    for (const t of COMMIT_TYPE_FILE.patch.filter((t) => !COMMIT_TYPE_FILE.capability.includes(t))) assert.match(r.stderr, new RegExp(`\\b${t}:`), `${t} is not named`);
   });
 
   it("an override naming something that is not a fix stops the release", () => {
@@ -772,6 +773,24 @@ describe("a change to the release tooling itself is not user-visible", () => {
   });
 });
 
+describe("add is a small capability: New in the notes, patch in the level", () => {
+  const repo = buildRepo();
+  after(() => fs.rmSync(repo.dir, { recursive: true, force: true }));
+  // Past v1.1.0, on the old `patch` scope. The trailer is there to prove it is
+  // ignored: a capability is never "beta-only", whatever its level.
+  repo.commit("tokenAdd", "add(patch): generate the publishing token from setup", "Beta-only: true");
+  repo.commit("laterFix", "fix(patch): the token field keeps its value");
+  repo.git("tag", "v1.1.1");
+
+  it("lists an add under New, not Improved or Fixed, and holds none of it back", () => {
+    const out = notesFor("1.1.1", "v1.1.0", repo.dir);
+    assert.match(sectionText(out, "New"), /generate the publishing token from setup/);
+    assert.doesNotMatch(sectionText(out, "Improved"), /publishing token/);
+    assert.doesNotMatch(sectionText(out, "Fixed"), /publishing token from setup/);
+    assert.doesNotMatch(out, /further improvement/, "an add was counted as a held-back improvement");
+  });
+});
+
 describe("perf is an improvement, not a bug fix", () => {
   const repo = buildRepo();
   after(() => fs.rmSync(repo.dir, { recursive: true, force: true }));
@@ -956,12 +975,13 @@ describe("every commit type the shared list names is routed by its level", () =>
   const where = (words: string) =>
     ["Breaking", "New", "Improved", "Fixed"].filter((s) => sectionText(out, s).includes(`**patch** — ${words}`));
 
-  it("a minor type is New", () => {
-    for (const t of COMMIT_TYPE_FILE.minor) assert.deepEqual(where(`the ${t} commit`), ["New"], t);
+  it("a capability type is New, at either level", () => {
+    for (const t of COMMIT_TYPE_FILE.capability) assert.deepEqual(where(`the ${t} commit`), ["New"], t);
+    for (const t of COMMIT_TYPE_FILE.minor) assert.ok(COMMIT_TYPE_FILE.capability.includes(t), `${t} is minor and not New`);
   });
 
-  it("fix is Fixed and every other patch type is Improved", () => {
-    for (const t of COMMIT_TYPE_FILE.patch) {
+  it("fix is Fixed and every other patch type that is not a capability is Improved", () => {
+    for (const t of COMMIT_TYPE_FILE.patch.filter((t) => !COMMIT_TYPE_FILE.capability.includes(t))) {
       assert.deepEqual(where(`the ${t} commit`), [t === "fix" ? "Fixed" : "Improved"], t);
     }
   });

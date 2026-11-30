@@ -24,7 +24,7 @@ type(scope): subject
   `recorders`, `layout`, `layout-editor`, `advanced`, `server`, `pco`, `updater`,
   `types`, `rosstalk`.
 - **scope, when it names the machinery** — `release`, `ci`, `dx` and `test` name
-  this project's own tooling. A `feat`, `fix`, `perf` or `polish` under one of them
+  this project's own tooling. A `feat`, `add`, `fix`, `perf` or `polish` under one of them
   is typed honestly and still invisible to every operator, so it appears in no
   release notes and mints no release. The list is
   `main/services/internal-scopes.json`, read by the notes generator, the update
@@ -40,7 +40,8 @@ explaining *why* in the body is worth keeping.
 
 | Type | Meaning | Version bump |
 |---|---|---|
-| `feat` | A new capability a user can see | **minor** |
+| `feat` | A new capability a user can see, of the kind a release is named for | **minor** |
+| `add` | A small new capability that does not change what the release is about | **patch** |
 | `fix` | A bug fix | **patch** |
 | `perf` | Faster or lighter with no behavior change | **patch** |
 | `polish` | A visible refinement with no new capability: spacing, layout, wording | **patch** |
@@ -76,7 +77,7 @@ in the store instead, the way the data-dir rename was.
 
 The release flow reads these to decide the version, so the type is not cosmetic. A
 `feat` shipped as `fix` produces a version number that lies about what changed. When
-in doubt: could a user tell? Then it is `feat`, `fix`, `perf` or `polish`. Could only
+in doubt: could a user tell? Then it is `feat`, `add`, `fix`, `perf` or `polish`. Could only
 a developer tell? Then it is `refactor`, `docs`, `test`, `build`, `ci` or `chore`.
 
 The minor number is for capabilities. A change that makes something that already
@@ -85,6 +86,11 @@ exists look or behave better, and lets nobody do anything they could not before,
 like `fix` and `perf`, and it is listed under **Improved** in the release notes,
 beside `perf`. A release whose only releasable commits are `polish`, `fix` and `perf`
 is X.Y.Z+1; any `feat` among them makes it a minor.
+
+A new capability is `feat` when it is something the release is about, the line a
+reader would put in its title, and `add` when it is a small one beside the release's
+real work: a button that generates a token the operator used to paste. `add` is
+listed under **New** like `feat`, releases as a patch, and is never Beta-only.
 
 ### Merge commits
 
@@ -199,7 +205,7 @@ commit type is what picks the version, so it is worth getting right.
 | `main` | the release `X.Y.Z`, tagged, published as the latest GitHub release |
 
 A push containing only `docs`/`chore`/`refactor`/`test`/`ci`/`build`/`revert`, or only
-`feat`/`fix`/`perf`/`polish` commits scoped to the tooling (`release`, `ci`, `dx`,
+`feat`/`add`/`fix`/`perf`/`polish` commits scoped to the tooling (`release`, `ci`, `dx`,
 `test`), produces **no release at all**, so documentation churn and
 release-machinery fixes do not mint versions. The rule is
 `scripts/release-level.sh`. Otherwise the level is the highest severity among
