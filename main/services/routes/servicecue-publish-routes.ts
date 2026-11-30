@@ -92,7 +92,8 @@ async function testPage(
     if (r.ok) return { ok: true, message: `Reached the page: it holds ${plural(r.page.docs.length, "document")} and ${plural(r.page.assets.length, "image")}.` };
     if (n >= tries) {
       // The operator asked: said once each time, and with what Node said, which the card does not show.
-      console.warn(`[publish] ${ask.what} did not reach the page — ${scrub(hideSecrets(failureForLog(r.message, r.detail), [token]), FAILURE_LOG_MAX)}`);
+      const said = hideSecrets(`${ask.what} did not reach the page — ${failureForLog(r.message, r.detail)}`, [token]);
+      console.warn(`[publish] ${scrub(said, FAILURE_LOG_MAX)}`);
       return { ok: false, ...problemOf(r) };
     }
     await new Promise((resolve) => setTimeout(resolve, Math.max(0, (ask.waitMs ?? 0) - (Date.now() - started))));
