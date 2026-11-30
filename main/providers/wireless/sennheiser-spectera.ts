@@ -4,8 +4,13 @@
 // Transport differs from EW-DX/EW-G4 (which are UDP/45): Spectera's API is REST over
 // HTTPS on port 443 with HTTP Basic Auth — username is the fixed `controlSennheiser`,
 // the password is set on the base station via its WebUI / LinkDesk (API access is
-// disabled until a password exists). Pure-LAN; the base station's cert is typically
-// self-signed, so TLS verification is relaxed. Live updates arrive on an SSE stream:
+// disabled until a password exists). Pure-LAN. The base station's certificate is
+// one it made itself, so no CA vouches for it: the driver remembers it on the first
+// connection (tls-certificate.ts reads it) and every request carrying the password
+// requires exactly that certificate, with Node's checks on. Trust follows the key:
+// a certificate re-issued for the same key is remembered in its place, and one for
+// another key is refused before the password is sent until the operator trusts it.
+// Live updates arrive on an SSE stream:
 //   GET  /api/ssc/state/subscriptions          → text/event-stream, yields a sessionUUID
 //   PUT  /api/ssc/state/subscriptions/{uuid}    → the resource paths we want pushed
 //
@@ -18,11 +23,15 @@
 
 import { clamp } from "../../services/clamp.js";
 import * as https from "node:https";
+import type { PeerCertificate } from "node:tls";
+import { sameJson } from "../../services/canonical-json.js";
+import { errorMessage, untrustedCertificateCode } from "../../services/errors.js";
 import { scrub } from "../../services/scrub.js";
 import { createSseReader, keepSocketAlive, SSE_MAX_BUFFER, type SseEvent, type SseReader } from "../../services/sse-reader.js";
 
-import type { DeviceChannel, DeviceProvider } from "../../types/devices.js";
+import type { CertificateChange, DeviceChannel, DeviceProvider, TlsPin, TrustOutcome } from "../../types/devices.js";
 import { DeviceProviderBase, blankChannel, type ChannelState } from "./device-provider-base.js";
+import { pinFromStored, readPresentedCertificate, type PresentedCertificate } from "./tls-certificate.js";
 
 const DEBUG = !!process.env.SPECTERA_DEBUG;
 const DEFAULT_PORT = 443;
@@ -45,6 +54,9 @@ const STREAM_IDLE_MS = 20_000;
 const PROBE_TIMEOUT_MS = 10_000;
 /** TCP keep-alive on the stream: the slow backstop, see keepSocketAlive. */
 const STREAM_KEEPALIVE_MS = 10_000;
+/** The code on our own refusal, from checkServerIdentity: a certificate that chains
+ *  to the remembered one without being it. */
+const NOT_REMEMBERED = "ERR_SPECTERA_CERTIFICATE_NOT_REMEMBERED";
 // Resource branches we ask the base station to push.
 const SUBSCRIBE_PATHS = ["/api/mts/paired/all", "/api/rf/channels", "/api/audio/links"];
 
@@ -66,10 +78,20 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
   private port = DEFAULT_PORT;
   private password = "";
   private running = false;
+  /** The certificate every credentialed request requires. Null until the first
+   *  connection remembers one. */
+  private pin: TlsPin | null = null;
+  /** The certificate for another key presented in its place, while it is. */
+  private change: CertificateChange | null = null;
+  /** Bumped by every attempt to open the stream, and by disconnect(): a
+   *  certificate read that finds it moved belongs to an attempt that is over. */
+  private attempt = 0;
 
   private req: ReturnType<typeof https.request> | null = null;
   /** The check sent on a quiet stream, while one is in flight. */
   private probe: ReturnType<typeof https.request> | null = null;
+  /** The subscription sent on this stream, while it is in flight. */
+  private subscription: ReturnType<typeof https.request> | null = null;
   /** When the stream last carried a byte. A check that fails after the stream
    *  has spoken again is stale, not a verdict. */
   private lastByteAt = 0;
@@ -97,6 +119,12 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
     this.host = target.host;
     this.port = target.port;
     this.password = typeof cfg.password === "string" ? cfg.password : "";
+    // Handed over by the device manager from the connection, never from the
+    // form; its fingerprints are worked out from the certificate again.
+    this.pin = pinFromStored(cfg.tlsPin);
+    // Anything still open belongs to the old settings, and a request it makes
+    // must not go out under the new ones.
+    this.abortStream();
     this.forgetFailures();
     this.running = true;
     this.openStream();
@@ -104,10 +132,47 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
 
   async disconnect(): Promise<void> {
     this.running = false;
+    this.attempt++;
     this.clearReconnect();
     this.abortStream();
     this.markOffline();
+    this.setChange(null);
     this.setState("disconnected");
+  }
+
+  /**
+   * The operator trusts the certificate the panel showed them, `sha256`. It is
+   * read again, and remembered only if it is still the one presented: what they
+   * confirmed is what the password goes to. The stream then reconnects at once.
+   */
+  async trustPresented(sha256: string): Promise<TrustOutcome> {
+    const host = this.host;
+    if (!this.running || !host) return { ok: false, reason: "The connection is not running." };
+    let cert: PresentedCertificate;
+    try {
+      cert = await readPresentedCertificate(host, this.port, this.probeTimeoutMs);
+    } catch (err) {
+      console.warn(`[spectera] ${this.where()} could not be reached to trust its certificate: ${scrub(errorMessage(err))}`);
+      return { ok: false, reason: `The base station could not be reached: ${errorMessage(err)}` };
+    }
+    if (!this.running) return { ok: false, reason: "The connection was turned off." };
+    if (cert.certSha256 !== sha256) {
+      console.warn(
+        `[spectera] ${this.where()} now presents ${short(cert.certSha256)}, not the ${short(sha256)} the operator trusted; nothing changed`,
+      );
+      // So the dialog's next open shows what is there now.
+      const pin = this.pin;
+      if (pin && cert.spkiSha256 !== pin.spkiSha256) this.setChange(changeFrom(cert, pin));
+      return { ok: false, reason: "The base station is now showing a different certificate." };
+    }
+    this.remember(cert, new Date().toISOString());
+    this.setChange(null);
+    console.log(`[spectera] ${this.where()} new certificate trusted by the operator (${short(cert.certSha256)})`);
+    this.abortStream();
+    this.clearReconnect();
+    this.reconnectMs = RECONNECT_BASE_MS;
+    this.openStream();
+    return { ok: true };
   }
 
   async listChannels(): Promise<DeviceChannel[]> {
@@ -120,15 +185,31 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
     return "Basic " + Buffer.from(`${USERNAME}:${this.password}`).toString("base64");
   }
 
-  /** Every request this driver makes: the stream, the subscription, the check. */
-  private requestOptions(path: string, method: string, headers: Record<string, string | number> = {}): https.RequestOptions {
+  /**
+   * Every request this driver makes, all of them carrying the password: the
+   * stream, the subscription, the check. Each requires the remembered
+   * certificate, so anything else ends the handshake before a byte is sent.
+   *
+   * `ca` makes it the only certificate trusted, Node's checks left on.
+   * allowPartialTrustChain lets that be a certificate a CA issued, not only a
+   * self-signed one. checkServerIdentity takes the place of the hostname
+   * check, which a base station reached by IP under a factory name cannot pass,
+   * and still compares the fingerprint, so a certificate the remembered one
+   * issued is refused too.
+   */
+  private requestOptions(pin: TlsPin, path: string, method: string, headers: Record<string, string | number> = {}): https.RequestOptions {
     return {
       host: this.host ?? undefined,
       port: this.port,
       path,
       method,
       headers: { Authorization: this.authHeader(), ...headers },
-      rejectUnauthorized: false, // base station uses a self-signed cert
+      ca: [pin.certPem],
+      allowPartialTrustChain: true,
+      checkServerIdentity: (_host: string, cert: PeerCertificate) =>
+        cert.fingerprint256 === pin.certSha256
+          ? undefined
+          : Object.assign(new Error(`presented ${short(cert.fingerprint256)}, not the remembered certificate`), { code: NOT_REMEMBERED }),
       agent: false,
     };
   }
@@ -138,13 +219,21 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
       if (!this.host) this.setState("error");
       return;
     }
+    this.attempt++;
     this.setState("connecting");
+    const pin = this.pin;
+    if (!pin) {
+      void this.rememberPresented();
+      return;
+    }
     this.sse = newSseReader();
     this.sessionUuid = null;
 
     const req = https.request(
-      this.requestOptions("/api/ssc/state/subscriptions", "GET", { Accept: "text/event-stream" }),
+      this.requestOptions(pin, "/api/ssc/state/subscriptions", "GET", { Accept: "text/event-stream" }),
       (res) => {
+        // Past the handshake: the remembered certificate answered.
+        this.setChange(null);
         if (res.statusCode === 401 || res.statusCode === 403) {
           this.reportFailure(
             "auth",
@@ -181,6 +270,10 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
     );
     this.req = req;
     req.on("error", (err: NodeJS.ErrnoException) => {
+      if (untrustedCertificateCode(err) !== null || err.code === NOT_REMEMBERED) {
+        void this.onCertificateRefused(pin, err);
+        return;
+      }
       this.reportFailure(`error ${err.code ?? err.message}`, `${this.where()} stream failed: ${scrub(err.message)}`);
       this.onStreamClosed();
     });
@@ -189,6 +282,88 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
     // connection and never replies is bounded too.
     this.armStreamWatchdog();
     req.end();
+  }
+
+  // ── The remembered certificate ──────────────────────────────────────────────
+
+  /**
+   * The certificate presented now, or null when this attempt is over or the
+   * read failed. A failed read is an ordinary connection failure: reported,
+   * and the stream retried.
+   */
+  private async readPresented(): Promise<PresentedCertificate | null> {
+    const host = this.host;
+    if (!host) return null;
+    const attempt = this.attempt;
+    const current = () => this.running && attempt === this.attempt;
+    try {
+      const cert = await readPresentedCertificate(host, this.port, this.probeTimeoutMs);
+      return current() ? cert : null;
+    } catch (err) {
+      if (!current()) return null;
+      const e = err as NodeJS.ErrnoException;
+      this.reportFailure(`error ${e.code ?? e.message}`, `${this.where()} stream failed: ${scrub(errorMessage(err))}`);
+      this.onStreamClosed();
+      return null;
+    }
+  }
+
+  /** Remember `cert` as the one every credentialed request requires, and tell the manager. */
+  private remember(cert: PresentedCertificate, trustedAt: string): void {
+    this.pin = { certPem: cert.pem, certSha256: cert.certSha256, spkiSha256: cert.spkiSha256, trustedAt };
+    this.emitCertificate({ pin: this.pin });
+  }
+
+  private setChange(next: CertificateChange | null): void {
+    if (sameJson(next, this.change)) return;
+    this.change = next;
+    this.emitCertificate({ change: next });
+  }
+
+  /** No certificate remembered yet: the first connection, or one saved before
+   *  this driver remembered any. Read it, remember it, then open the stream. */
+  private async rememberPresented(): Promise<void> {
+    const cert = await this.readPresented();
+    if (!cert) return;
+    this.remember(cert, new Date().toISOString());
+    console.log(`[spectera] ${this.where()} certificate remembered (SHA-256 ${short(cert.certSha256)})`);
+    this.openStream();
+  }
+
+  /**
+   * The stream was refused at the handshake: the base station did not present
+   * `pin`. Trust follows the key, so what it presents now decides.
+   */
+  private async onCertificateRefused(pin: TlsPin, err: NodeJS.ErrnoException): Promise<void> {
+    this.abortStream();
+    const cert = await this.readPresented();
+    if (!cert) return;
+    if (cert.certSha256 === pin.certSha256) {
+      // The remembered certificate itself, refused: outside its dates, say.
+      // Nothing changed and nothing is there to trust, so it is retried as any
+      // failure is, not re-remembered in a loop.
+      this.reportFailure(
+        `certificate ${err.code ?? ""}`,
+        `${this.where()} presented its remembered certificate and it was refused (${scrub(err.message)})`,
+      );
+      this.onStreamClosed();
+      return;
+    }
+    if (cert.spkiSha256 === pin.spkiSha256) {
+      this.remember(cert, pin.trustedAt);
+      this.setChange(null);
+      console.log(`[spectera] ${this.where()} certificate re-issued with the same key (now ${short(cert.certSha256)}); still trusted`);
+      this.openStream();
+      return;
+    }
+    this.setChange(changeFrom(cert, pin));
+    // Per certificate, so a third one presented later is news.
+    this.reportFailure(
+      `certificate ${cert.certSha256}`,
+      `${this.where()} presented a different certificate (${short(cert.certSha256)}, remembered ${short(pin.certSha256)}); ` +
+        "refused before sending the password",
+    );
+    this.onStreamClosed();
   }
 
   private armStreamWatchdog(): void {
@@ -217,14 +392,15 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
    * answers this but resets the old stream's socket on the next TCP keep-alive.
    */
   private checkBaseStation(uuid: string): void {
-    if (!this.host || this.probe) return;
+    const pin = this.pin;
+    if (!this.host || !pin || this.probe) return;
     const stream = this.req;
     const sentAt = Date.now();
     const probe = https.request(
       // `timeout` as an option, not setTimeout() afterwards: the option also
       // covers the TCP connect, which is where a powered-off box behind a
       // router hangs — setTimeout() starts only once the socket has connected.
-      { ...this.requestOptions(`/api/ssc/state/subscriptions/${encodeURIComponent(uuid)}`, "GET"), timeout: this.probeTimeoutMs },
+      { ...this.requestOptions(pin, `/api/ssc/state/subscriptions/${encodeURIComponent(uuid)}`, "GET"), timeout: this.probeTimeoutMs },
       (res) => {
         res.resume();
         if (this.probe !== probe) return;
@@ -272,18 +448,13 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
   }
 
   private abortStream(): void {
-    // The watchdog and any check in flight belong to this stream.
+    // The watchdog, and any check or subscription in flight, belong to this
+    // stream: a subscription left running would reach the base station after a
+    // disconnect.
     this.stopLinkTimers();
-    if (this.probe) {
-      const probe = this.probe;
-      this.probe = null;
-      discardRequest(probe);
-    }
-    if (this.req) {
-      const req = this.req;
-      this.req = null;
-      discardRequest(req);
-    }
+    const open = [this.probe, this.subscription, this.req];
+    this.probe = this.subscription = this.req = null;
+    for (const req of open) if (req) discardRequest(req);
   }
 
   // Parse the text/event-stream: events separated by a blank line; each has
@@ -323,14 +494,16 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
   }
 
   private sendSubscription(uuid: string): void {
-    if (!this.host) return;
+    const pin = this.pin;
+    if (!this.host || !pin) return;
     const body = JSON.stringify({ subscribe: SUBSCRIBE_PATHS, requested: SUBSCRIBE_PATHS });
     const put = https.request(
-      this.requestOptions(`/api/ssc/state/subscriptions/${encodeURIComponent(uuid)}`, "PUT", {
+      this.requestOptions(pin, `/api/ssc/state/subscriptions/${encodeURIComponent(uuid)}`, "PUT", {
         "Content-Type": "application/json",
         "Content-Length": Buffer.byteLength(body),
       }),
       (res) => {
+        if (this.subscription === put) this.subscription = null;
         if (DEBUG) console.log(`[spectera] subscribe → status ${res.statusCode}`);
         // A refused subscription leaves the stream open and "connected" with no
         // telemetry on it, which nothing else would ever explain.
@@ -346,7 +519,9 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
         res.resume();
       },
     );
+    this.subscription = put;
     put.on("error", (err: NodeJS.ErrnoException) => {
+      if (this.subscription === put) this.subscription = null;
       this.reportFailure(
         `subscribe ${err.code ?? err.message}`,
         `${this.where()} telemetry subscription failed: ${scrub(err.message)}`,
@@ -479,6 +654,16 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
 }
 
 // ── helpers ───────────────────────────────────────────────────────────────────
+
+/** A fingerprint as a log line gives it: its first four bytes. */
+function short(sha256: string): string {
+  return `${sha256.slice(0, 11)}…`;
+}
+
+function changeFrom(cert: PresentedCertificate, pin: TlsPin): CertificateChange {
+  return { presentedSha256: cert.certSha256, presentedValidFrom: cert.validFrom, rememberedSha256: pin.certSha256, rememberedAt: pin.trustedAt };
+}
+
 
 /**
  * Hang up on a request this driver no longer wants: the stream, or a check on it.

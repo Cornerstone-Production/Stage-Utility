@@ -64,6 +64,9 @@ export interface SelfSignedServer {
   requests: SeenRequest[];
   /** Present `pair` from the next connection on, as a device whose certificate changed. */
   present(pair: CertificatePair): void;
+  /** How many connections are open: none once a client has hung up and every
+   *  request it sent has been recorded. */
+  openConnections(): Promise<number>;
   close(): Promise<void>;
 }
 
@@ -96,6 +99,7 @@ export async function startSelfSignedServer(handler: http.RequestListener, pair:
     port,
     requests,
     present: (next) => server.setSecureContext(next),
+    openConnections: () => new Promise((resolve, reject) => server.getConnections((err, n) => (err ? reject(err) : resolve(n)))),
     close: () =>
       new Promise<void>((resolve) => {
         server.closeAllConnections();

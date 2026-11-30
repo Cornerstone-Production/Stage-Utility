@@ -12,6 +12,8 @@
 import { createHash, X509Certificate } from "node:crypto";
 import * as tls from "node:tls";
 
+import type { TlsPin } from "../../types/devices.js";
+
 /** A certificate as the driver compares and remembers it. */
 export interface PresentedCertificate {
   pem: string;
@@ -39,6 +41,23 @@ function describe(cert: X509Certificate): PresentedCertificate {
  */
 export function certificateFromPem(pem: string): PresentedCertificate {
   return describe(new X509Certificate(pem));
+}
+
+/**
+ * A remembered certificate with its fingerprints, from what a store or a caller
+ * holds (`{ certPem, trustedAt }`), or null when that is not a certificate. The
+ * fingerprints are always worked out again here: see certificateFromPem.
+ */
+export function pinFromStored(stored: unknown): TlsPin | null {
+  if (!stored || typeof stored !== "object") return null;
+  const { certPem, trustedAt } = stored as Record<string, unknown>;
+  if (typeof certPem !== "string" || typeof trustedAt !== "string") return null;
+  try {
+    const cert = certificateFromPem(certPem);
+    return { certPem: cert.pem, certSha256: cert.certSha256, spkiSha256: cert.spkiSha256, trustedAt };
+  } catch {
+    return null; // not a certificate: the caller decides what that means
+  }
 }
 
 /**

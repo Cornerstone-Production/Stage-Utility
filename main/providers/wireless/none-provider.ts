@@ -1,7 +1,7 @@
 // NoneProvider — the default wireless provider. It is inert: no TCP connections,
 // no data emitted. Selecting it leaves the connection in "disconnected" state.
 
-import type { DeviceChannel, DeviceProvider, DeviceStatus } from "../../types/devices.js";
+import type { CertificateEvent, DeviceChannel, DeviceProvider, DeviceStatus } from "../../types/devices.js";
 import type { ConnectionState } from "../../types/integrations.js";
 
 export class NoneProvider implements DeviceProvider {
@@ -26,6 +26,10 @@ export class NoneProvider implements DeviceProvider {
 
   onConnectionStateChange(_cb: (state: ConnectionState) => void): void {
     // Never transitions — inert placeholder.
+  }
+
+  onCertificate(_cb: (event: CertificateEvent) => void): void {
+    // Dials nothing, so remembers no certificate.
   }
 
   getConnectionState(): ConnectionState {
