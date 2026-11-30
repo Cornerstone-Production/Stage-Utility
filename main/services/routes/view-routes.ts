@@ -27,7 +27,7 @@ import { oscManager } from "../osc-manager.js";
 import { rosstalkManager } from "../rosstalk-manager.js";
 import type { ViewKind, LayoutDTO, LayoutObject, Slot, ViewSlotsLayout, SlotsPreviewTarget, SlotsScope } from "../../types/stage.js";
 import { readSlotsTarget, INVALID_TARGET, TARGET_ERROR } from "../slots-target-body.js";
-import { LayoutConflictError, SlotsNotFoundError, stageController, ViewScreensChangedError, ViewShownError } from "../stage-controller.js";
+import { LayoutConflictError, SlotsNotFoundError, stageController, ViewNotFoundError, ViewScreensChangedError, ViewShownError } from "../stage-controller.js";
 import { isSelectionList } from "../../types/calendar.js";
 import { calendarBroadcaster } from "../calendar-broadcaster.js";
 import { attachmentDisposition, datedExportFilename } from "../export-filename.js";
@@ -54,7 +54,17 @@ function slotsFailure(res: RouteCtx["res"], err: unknown): void {
   error(res, err.message, err.status);
 }
 
+/** Every write to a view that is not there is a 404 with the one sentence, whichever route asked. */
 export async function viewRoutes(c: RouteCtx): Promise<void> {
+  try {
+    await viewRoutesNow(c);
+  } catch (err) {
+    if (!(err instanceof ViewNotFoundError)) throw err;
+    error(c.res, err.message, 404, err.code);
+  }
+}
+
+async function viewRoutesNow(c: RouteCtx): Promise<void> {
   const { req, res, pathname, method, url } = c;
     if (method === "GET" && pathname === "/api/displays") {
       json(res, stageController.getDisplays());

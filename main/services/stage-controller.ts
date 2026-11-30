@@ -376,6 +376,15 @@ export class NoDuplicateServerError extends Error {
   }
 }
 
+/** A write to a view that is not there (never was, or was deleted): the views router answers 404. */
+export class ViewNotFoundError extends Error {
+  readonly code = "view-not-found";
+  constructor() {
+    super("That view was not found: it may have been deleted.");
+    this.name = "ViewNotFoundError";
+  }
+}
+
 export class LayoutConflictError extends Error {
   readonly code = "layout-conflict";
   constructor(
@@ -653,7 +662,9 @@ export class StageController {
   private outputWrites = new WriteQueue();
 
   /** Layout saves, one at a time — see setViewLayout. */
-  private layoutWrites = new WriteQueue();
+  /** Every view write that awaits between finding its view and committing it, and every delete,
+   *  one at a time: a delete that landed in the await made the write answer 200 and keep nothing. */
+  private viewWrites = new WriteQueue();
 
   /** Save-all, one at a time, so a rev checked is still the rev written over. */
   private boardWrites = new WriteQueue();
@@ -4293,7 +4304,10 @@ export class StageController {
   /** The view with this id, or a throw naming the operation (`views:rename`) that asked. */
   private requireView(id: string, what: string): View {
     const view = this.state.views.find((v) => v.id === id);
-    if (!view) throw new Error(`${what} — view ${id} not found`);
+    if (!view) {
+      console.log(`[stage-controller] ${scrub(what)} refused: view ${scrub(id)} not found`);
+      throw new ViewNotFoundError();
+    }
     return view;
   }
 
@@ -4372,6 +4386,10 @@ export class StageController {
   }
 
   async setViewKind(id: string, kind: ViewKind): Promise<StageState> {
+    return this.viewWrites.enqueue(() => this.setViewKindNow(id, kind));
+  }
+
+  private async setViewKindNow(id: string, kind: ViewKind): Promise<StageState> {
     const current = this.requireView(id, "views:setKind");
     // A console is live on every screen showing it, so it may only become a kind
     // that still has something to operate.
@@ -4423,6 +4441,10 @@ export class StageController {
    * display width; the board keeps its column width for the others.
    */
   async setViewSlotsLayout(id: string, slotsLayout: ViewSlotsLayout | null): Promise<StageState> {
+    return this.viewWrites.enqueue(() => this.setViewSlotsLayoutNow(id, slotsLayout));
+  }
+
+  private async setViewSlotsLayoutNow(id: string, slotsLayout: ViewSlotsLayout | null): Promise<StageState> {
     const view = this.requireView(id, "views:setSlotsLayout");
     const displayWidthIn = slotsLayout ? positiveOrNull(slotsLayout.displayWidthIn) : null;
     const columnWidthIn = slotsLayout ? positiveOrNull(slotsLayout.columnWidthIn) : null;
@@ -4451,6 +4473,10 @@ export class StageController {
 
   /** Pick which saved ServiceCue layout a "script" View renders. */
   async setViewServiceCueLayout(id: string, serviceCueLayoutId: string | null): Promise<StageState> {
+    return this.viewWrites.enqueue(() => this.setViewServiceCueLayoutNow(id, serviceCueLayoutId));
+  }
+
+  private async setViewServiceCueLayoutNow(id: string, serviceCueLayoutId: string | null): Promise<StageState> {
     this.requireView(id, "views:setServiceCueLayout");
     const refused = await this.serviceCueLayoutRefusal(serviceCueLayoutId);
     if (refused) throw new Error(`views:setServiceCueLayout — ${refused}`);
@@ -4511,15 +4537,11 @@ export class StageController {
    * nothing can change it between that check and this save's own write.
    */
   async setViewLayout(id: string, layout: LayoutDTO, expectedRev?: number): Promise<StageState> {
-    return this.layoutWrites.enqueue(() => this.setViewLayoutNow(id, layout, expectedRev));
+    return this.viewWrites.enqueue(() => this.setViewLayoutNow(id, layout, expectedRev));
   }
 
   private async setViewLayoutNow(id: string, layout: LayoutDTO, expectedRev?: number): Promise<StageState> {
-    const current = this.state.views.find((v) => v.id === id);
-    if (!current) {
-      console.log(`[stage-controller] setViewLayout id=${scrub(id)} refused: the view is gone`);
-      throw new SlotsNotFoundError("This view no longer exists, so its layout was not saved.");
-    }
+    const current = this.requireView(id, "views:setLayout");
     const rev = current.layoutRev ?? 0;
     if (expectedRev !== undefined && expectedRev !== rev) {
       console.log(`[stage-controller] setViewLayout id=${scrub(id)} refused: the editor opened rev=${scrub(expectedRev)}, it is at rev=${scrub(rev)}`);
@@ -4847,6 +4869,13 @@ export class StageController {
    * a screen shows it.
    */
   async deleteView(id: string, opts: { ifUnshown?: boolean } = {}): Promise<StageState> {
+    // Judged in its turn, after any write to a view in flight: a second delete of the
+    // same view, or one of the last two, is refused by what the first left, not by what
+    // it found when it asked.
+    return this.viewWrites.enqueue(() => this.deleteViewNow(id, opts));
+  }
+
+  private async deleteViewNow(id: string, opts: { ifUnshown?: boolean }): Promise<StageState> {
     this.requireView(id, "views:delete");
     // Home does not count. It is seeded on every install and invisible in every
     // list, so counting it turned "you cannot delete your last view" into "you
@@ -4861,7 +4890,7 @@ export class StageController {
     }
     this.viewsBeingDeleted.add(id);
     try {
-      return await this.dropView(id);
+      return await this.dropViewNow(id);
     } finally {
       this.viewsBeingDeleted.delete(id);
     }
@@ -4883,7 +4912,7 @@ export class StageController {
   private async dropView(id: string): Promise<StageState> {
     // Behind any layout save in flight, as saves are behind each other: a delete that
     // landed between a save's check and its write made the save answer 200 and keep nothing.
-    return this.layoutWrites.enqueue(() => this.dropViewNow(id));
+    return this.viewWrites.enqueue(() => this.dropViewNow(id));
   }
 
   private async dropViewNow(id: string): Promise<StageState> {

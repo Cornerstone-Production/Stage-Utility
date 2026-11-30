@@ -185,16 +185,16 @@ describe("the console editor's save", () => {
   });
 
   test("Save & close on a save the server refuses toasts the reason once, and the dialog stays open", async () => {
-    // A view that is gone: view-routes.ts answers 404 and says why.
-    await openConsole(NEVER_SAVED.id, onSave(() => reply(404, { error: "This view was deleted, so its layout was not saved." })));
+    // A view that is gone: the server answers 404 (ViewNotFoundError) with this sentence.
+    await openConsole(NEVER_SAVED.id, onSave(() => reply(404, { error: "That view was not found: it may have been deleted.", code: "view-not-found" })));
     if (has("Edit")) fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     const shelf = await eventually(() => screen.getByRole("region", { name: "Widgets" }));
     fireEvent.click(within(shelf).getAllByRole("button", { name: /^Clock:/ })[0]!);
     fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Done" })));
     fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Save & close" })));
-    await eventually(() => assert.match(document.body.textContent ?? "", /was deleted/, "the operator was told nothing"));
+    await eventually(() => assert.match(document.body.textContent ?? "", /may have been deleted/, "the operator was told nothing"));
     await settle();
-    assert.equal((document.body.textContent ?? "").match(/was deleted/g)?.length, 1, "one failed save was toasted more than once");
+    assert.equal((document.body.textContent ?? "").match(/may have been deleted/g)?.length, 1, "one failed save was toasted more than once");
     assert.ok(screen.queryByRole("button", { name: "Save & close" }), "the dialog closed, and the editor with it, on a save that failed");
   });
 });
