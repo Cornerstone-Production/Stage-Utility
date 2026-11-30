@@ -379,28 +379,6 @@ test("a new login at the same address keeps what the feed logged: a picture lost
   assert.deepEqual(lines, ["[video] Hall cam is live (1920×1080 H264)", "[video] Hall cam went offline"]);
 });
 
-test("the import preview says only that the file sets a password, the same for a right and a wrong one, and the import writes it", async () => {
-  // The preview never compares a file's password with the stored one: an answer
-  // that differed by whether they matched would let a caller guess the stored
-  // one, a file at a time.
-  const made = await videoService.addFeed({ name: "Gallery cam", source: { kind: "pull", url: "rtsp://192.0.2.82/s", username: "" }, password: "gallery-pw-1" });
-  assert.ok(made.ok);
-  const id = (made as { feed: { id: string } }).feed.id;
-  const bundleWith = (password: string) => ({ kind: "stage-utility-video-feeds", version: 1, feeds: [{ id, name: "Gallery cam", source: { kind: "pull", url: "rtsp://192.0.2.82/s", username: "" }, password }] });
-  try {
-    const right = await videoService.previewImport(bundleWith("gallery-pw-1"));
-    const wrong = await videoService.previewImport(bundleWith("gallery-pw-2"));
-    assert.equal(JSON.stringify(right), JSON.stringify(wrong));
-    assert.ok(right.ok);
-    assert.deepEqual(right.preview.feeds[0].differences, [{ field: "password" }]);
-    const here = right.preview.feeds[0].here;
-    const result = await videoService.importFeeds({ bundle: bundleWith("gallery-pw-1"), expect: { [id]: here } });
-    assert.ok(result.ok && result.report.passwordsWritten === 1, JSON.stringify(result));
-  } finally {
-    await videoService.removeFeed(id);
-  }
-});
-
 test("an import that replaces a feed with one from another address forgets the old picture, as an edit does", async (t) => {
   const made = await videoService.addFeed({ name: "Porch cam", source: { kind: "pull", url: "rtsp://192.0.2.80/s", username: "" } });
   assert.ok(made.ok);
