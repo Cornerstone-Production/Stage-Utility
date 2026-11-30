@@ -2066,9 +2066,10 @@ export function LayoutEditor({
               saving={saving}
               onSave={() =>
                 void save().catch((err: unknown) => {
-                  // The save itself has told the operator when it failed; a refused press write has not.
-                  if (!(err instanceof PressWriteFailed)) throw err;
-                  toast.error(err.message);
+                  // The save itself has told the operator, and logged, when it failed
+                  // (handleSetViewLayout): rethrown here it reached nobody, only an
+                  // unhandled rejection. A refused press write has told nobody.
+                  if (err instanceof PressWriteFailed) toast.error(err.message);
                 })
               }
               onDiscard={discardChanges}

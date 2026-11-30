@@ -34,7 +34,7 @@ const { render, cleanup, screen, fireEvent } = await import("@testing-library/re
 const React = (await import("react")).default;
 const { createRootRoute, createRoute, createRouter, createMemoryHistory, RouterProvider } = await import("@tanstack/react-router");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider, ConfirmHost } = await import("../components/ui/index.js");
+const { TooltipProvider, ConfirmHost, Toaster } = await import("../components/ui/index.js");
 const { ConsoleRoute } = await import("./console-route.js");
 
 let restoreFetch = () => {};
@@ -90,7 +90,7 @@ async function openConsole(id: string, answer: (url: string, init?: RequestInit)
     React.createElement(
       QueryClientProvider,
       { client: new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }) },
-      React.createElement(TooltipProvider, null, React.createElement(RouterProvider, { router }), React.createElement(ConfirmHost)),
+      React.createElement(TooltipProvider, null, React.createElement(RouterProvider, { router }), React.createElement(ConfirmHost), React.createElement(Toaster)),
     ),
   );
   await settle();
@@ -161,5 +161,19 @@ describe("the console editor's save", () => {
     await editAndSave();
     await eventually(() => assert.ok(screen.getByText("Someone else changed this view"), "no conflict dialog"));
     assert.ok(screen.getByRole("button", { name: "Keep theirs" }));
+  });
+
+  test("an Overwrite the server then refuses says so, rather than failing quietly", async () => {
+    await openConsole(NEVER_SAVED.id, (u, init) => {
+      if (init?.method !== "PATCH" || !u.includes(`/api/views/${NEVER_SAVED.id}`)) return undefined;
+      const body = JSON.parse(String(init.body)) as { layoutRev?: number };
+      // The first save is stale; the Overwrite (no revision) then fails on the server.
+      return body.layoutRev === undefined
+        ? reply(500, { error: "disk full" })
+        : reply(409, { error: "Changed by someone else.", code: "layout-conflict", currentRev: 1 });
+    });
+    await editAndSave();
+    fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Overwrite theirs" })));
+    await eventually(() => assert.match(document.body.textContent ?? "", /Failed to save layout: disk full/, "the failed Overwrite told the operator nothing"));
   });
 });
