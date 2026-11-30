@@ -11,7 +11,7 @@
 // Every name below is invented. This is a public repository.
 
 import { strict as assert } from "node:assert";
-import { afterEach, beforeEach, describe, test } from "node:test";
+import { afterEach, beforeEach, describe, mock, test } from "node:test";
 
 import type { PendingRemovalView, Venue, VenuePublish, VenueView } from "@main/types/stageplots";
 
@@ -112,6 +112,7 @@ const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query
 const { PublishCard, PendingLinksCard, shortSecret } = await import("./stageplots-publish-card.js");
 const { PUBLISH_QUERY_KEY } = await import("./servicecue-publish-query.js");
 const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
+const { toast } = await import("../../components/ui/index.js");
 const { setDisplayHourCycle } = await import("../../lib/clock-format.js");
 
 async function mount() {
@@ -334,6 +335,26 @@ describe("the Publish card, published", () => {
     assert.equal(document.activeElement, field, "the link was not focused for copying");
     assert.equal(field.selectionEnd! - field.selectionStart!, field.value.length, "the link was not selected whole");
     assert.match(text(), /Selected: press Ctrl\+C \(⌘C on a Mac\) to copy it\./);
+  });
+
+  test("a copy that did not land is a toast and a line on /log, as well as the hand-copy field", async () => {
+    VENUE.publish = published();
+    delete (navigator as { clipboard?: unknown }).clipboard;
+    Object.defineProperty(window, "isSecureContext", { configurable: true, value: false });
+    (document as unknown as { execCommand: () => boolean }).execCommand = () => false;
+    const toasts: string[] = [];
+    const lines: string[] = [];
+    // logToServer writes the same line to the console before it posts it.
+    const mocks = [mock.method(toast, "error", (m: string) => void toasts.push(m)), mock.method(console, "warn", (m: string) => void lines.push(m))];
+    try {
+      await mount();
+      await click(screen.getByRole("button", { name: "Copy link" }));
+    } finally {
+      for (const m of mocks) m.mock.restore();
+    }
+    assert.equal(toasts.length, 1);
+    assert.match(toasts[0]!, /Couldn't copy the link/);
+    assert.ok(lines.includes("[stageplots] could not copy to the clipboard"), `no line on /log: ${JSON.stringify(lines)}`);
   });
 
   test("Regenerate… asks in the mockup's words, does nothing on Cancel, and regenerates on its button", async () => {

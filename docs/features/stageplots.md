@@ -523,7 +523,8 @@ The **Publish** card, at the foot of the editor's left column, is per venue:
 - **Deleting** a published venue unpublishes it first. A link the page does not take
   down waits as an old link, and the delete says so.
 - **Copy** copies the link. Over plain HTTP, where the browser has no clipboard API, it
-  selects the link for copying by hand if the older copy command does not work.
+  selects the link for copying by hand if the older copy command does not work. A copy
+  that fails shows an error and writes a `[stageplots]` line to the log.
 
 The page shows the plot each venue had for the followed plan when it was last published,
 and republishes when the plan moves, so it follows the week as `/stageplots` does. Dates

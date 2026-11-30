@@ -366,7 +366,7 @@ function RowColor({ layout: l, roles, onUpdate }: { layout: ServiceCueLayout; ro
 function CardFooter({ layout: l, source: p, views }: { layout: ServiceCueLayout; source: PreviewSource; views: LayoutCardProps["views"] }) {
   const typeName = p.types.find((t) => t.id === p.typeId)?.name;
   const path = typeName ? serviceCueUrl(typeName, l.id, l.slug) : `/servicecue/<service type>/${l.slug ?? l.id}`;
-  const { state: copy, copy: copyAddress } = useCopyFeedback();
+  const { state: copy, copy: copyAddress } = useCopyFeedback({ fail: "Couldn't copy the address — select it and copy it by hand", tag: "servicecue" });
   const users = views ? layoutUsers(l, views) : null;
   const base = useAppBaseUrl();
   const onCopy = () => copyAddress(`${base}${path}`);
