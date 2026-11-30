@@ -59,7 +59,7 @@ function fetchAdvances(): void {
   let n = 0;
   (stageController as unknown as Controller).fetchLive = () => {
     fetchCalls++;
-    return Promise.resolve({ ...LAST_LIVE, mode: "item", label: `item ${n++}` });
+    return Promise.resolve({ ...LAST_LIVE, mode: "item", currentItemId: "item-1", label: `item ${n++}` }); // item mode always carries its id
   };
 }
 

@@ -61,8 +61,13 @@ export function isServiceNearNow(live: PcoLiveDTO, nowMs: number = Date.now()): 
 
 /** Planning Center is in one of this plan's items: the reading of "live" every
  *  recorder trusts. `preservice` is not it: every plan with a service time gets
- *  that countdown, days ahead. */
-export function inLiveItem(live: PcoLiveDTO): boolean {
+ *  that countdown, days ahead.
+ *
+ *  Not the same as running: Live parked on a trailing item past SERVICE END is
+ *  on an item. Ask this for what acts on the item Live sits on (Prev/Next, the
+ *  live row, the poll cadence, baptism auto-start); ask serviceRunning for
+ *  whether a service is under way. */
+export function inLiveItem<T extends Pick<PcoLiveDTO, "mode" | "currentItemId">>(live: T): live is T & { currentItemId: string } {
   return live.mode === "item" && !!live.currentItemId;
 }
 
