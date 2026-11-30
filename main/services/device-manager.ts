@@ -2,6 +2,7 @@
 // connection. Channels from all connected providers are namespaced as
 // `${connectionId}::${providerChannelId}` before reaching StageController.
 
+import { sameJson } from "./canonical-json.js";
 import { errorMessage } from "./errors.js";
 import type { DeviceChannel, DeviceProvider } from "../types/devices.js";
 import type { WirelessConnection } from "../types/devices.js";
@@ -14,6 +15,10 @@ interface RuntimeEntry {
   provider: DeviceProvider;
   connectionId: string;
   connectionName: string;
+  /** What the provider was connected with: a connection whose provider or
+   *  settings differ from these is reconnected. */
+  providerId: string;
+  config: Record<string, unknown>;
 }
 
 export class DeviceManager {
@@ -67,25 +72,21 @@ export class DeviceManager {
     // connection name (unambiguous) rather than an arbitrary sort-order index.
     stageController.setConnectionNames(new Map(connections.map((c) => [c.id, c.name])));
 
-    // Determine which connection ids should be active.
-    const enabledWithDriver = new Set<string>();
-    for (const conn of connections) {
-      if (conn.enabled && providerRegistry.hasDriver(conn.providerId)) {
-        enabledWithDriver.add(conn.id);
-      }
-    }
-
-    // Disconnect entries that are no longer needed.
+    // The connections that should be running, and each entry that should not:
+    // removed, disabled, or connected with a provider or settings it no longer
+    // has. A running driver keeps the address and password it was connected
+    // with, so an edit reaches it only by reconnecting.
+    const wanted = new Map(connections.filter((c) => c.enabled && providerRegistry.hasDriver(c.providerId)).map((c) => [c.id, c]));
     for (const [id, entry] of this.entries) {
-      if (!enabledWithDriver.has(id)) {
-        console.log(`[device-manager] disconnecting removed/disabled connection: ${id}`);
-        try {
-          await entry.provider.disconnect();
-        } catch (err) {
-          console.error("[device-manager] disconnect error for:", id, scrubError(err));
-        }
-        this.entries.delete(id);
+      const conn = wanted.get(id);
+      if (conn && conn.providerId === entry.providerId && sameJson(conn.config, entry.config)) continue;
+      console.log(`[device-manager] ${conn ? "reconnecting changed" : "disconnecting removed/disabled"} connection: ${id}`);
+      try {
+        await entry.provider.disconnect();
+      } catch (err) {
+        console.error("[device-manager] disconnect error for:", id, scrubError(err));
       }
+      this.entries.delete(id);
     }
 
     // Connect new/updated enabled connections.
@@ -105,7 +106,7 @@ export class DeviceManager {
         continue;
       }
 
-      // Real driver — check if already connected with the same config.
+      // Real driver, already connected with these settings.
       const existing = this.entries.get(conn.id);
       if (existing) {
         // Already connected; update name in case it changed.
@@ -145,7 +146,7 @@ export class DeviceManager {
 
       try {
         await provider.connect({ ...conn.config, meterRateMs: this.meterRateMs });
-        this.entries.set(connectionId, { provider, connectionId, connectionName });
+        this.entries.set(connectionId, { provider, connectionId, connectionName, providerId: conn.providerId, config: { ...conn.config } });
         conn.connection = provider.getConnectionState();
         conn.message = null;
         console.log(`[device-manager] connected: ${connectionId} (${conn.name})`);

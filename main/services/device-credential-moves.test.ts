@@ -7,8 +7,9 @@
 // handed the password to whatever answered at the new one, on the next dial.
 // Driven through wirelessManager.updateConnection and videoService.updateFeed
 // and importFeeds, the bodies of their routes. Connections stay disabled and no
-// relay is attached, so nothing is dialled. The import's ordinary cases are
-// driven through its route in video-transfer-routes.test.ts.
+// relay is attached, so nothing is dialled, apart from the one enabled Spectera
+// case, which dials two loopback HTTPS servers made for the run. The import's
+// ordinary cases are driven through its route in video-transfer-routes.test.ts.
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
@@ -16,6 +17,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { beforeEach, describe, test } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
+import { startSelfSignedServer } from "./fixtures/self-signed-page.js";
+import { until } from "./fixtures/within.js";
 
 const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-device-credential-moves-"));
 process.env.STAGE_UTILITY_DATA = TMP;
@@ -79,6 +82,31 @@ describe("a Spectera connection", () => {
     const id = await connection({ host: "spectera-a.example", password: "entered-for-a" });
     await wirelessManager.updateConnection({ id, patch: { name: "Renamed" } });
     assert.equal(await password(id), "entered-for-a");
+  });
+
+  test("moved while it is running, dials the new address with the password entered for it", async () => {
+    // The device manager left a running driver alone whatever its settings
+    // became, so a moved base station kept being dialled at the old address
+    // with the old password until the server restarted.
+    const seen = { a: [] as string[], b: [] as string[] };
+    const station = (into: string[]) =>
+      startSelfSignedServer((req, res) => {
+        into.push(req.headers.authorization ?? "");
+        res.writeHead(401).end();
+      });
+    const [a, b] = [await station(seen.a), await station(seen.b)];
+    const id = await connection({ host: "localhost", port: a.port, password: "entered-for-a" });
+    try {
+      await wirelessManager.updateConnection({ id, patch: { enabled: true } });
+      await until(() => seen.a.length > 0, "the first base station to be dialled");
+      await wirelessManager.updateConnection({ id, patch: { config: { host: "localhost", port: b.port, password: "entered-for-b" } } });
+      await until(() => seen.b.length > 0, "the moved connection to dial its new address");
+      const sent = Buffer.from(seen.b[0]!.replace(/^Basic /, ""), "base64").toString();
+      assert.equal(sent, "controlSennheiser:entered-for-b", "the new address was sent some other password");
+    } finally {
+      await wirelessManager.updateConnection({ id, patch: { enabled: false } });
+      await Promise.all([a.close(), b.close()]);
+    }
   });
 
   test("switched to another provider at the same address loses it: the password was for the base station", async () => {
