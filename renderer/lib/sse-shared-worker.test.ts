@@ -346,3 +346,49 @@ test("every tab hears the shared stream open, go quiet, come back and drop, a ne
   t.mock.timers.tick(SSE_SILENCE_MS);
   assert.equal(FakeUpstreamEventSource.instances.length, before + 2, "a second stall was not reopened");
 });
+
+// The server re-sends every hydrated channel when a stream connects (the hello
+// burst), but the worker listens only for the channels some port asked for. A
+// frame it still held for replay with no reader (the History page closed) was
+// neither refreshed by a new stream's burst nor cleared, so a page opened after
+// the gap was handed the frame from before it: a record replaced or removed
+// while the stream was down, the removal that said so never heard. Every
+// reconnect passes through a new EventSource (the silence reopen, the backoff,
+// a wake) or the browser's own retry of the same one, so both are driven.
+test("a stream that comes back refreshes a cached frame nobody is reading, on a new connection and on the browser's own retry", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const onconnect = (globalThis as unknown as { self: { onconnect: (e: { ports: unknown[] }) => void } }).self
+    .onconnect;
+  const ch = "service-timeline:history";
+  const page = fakePort();
+  onconnect({ ports: [page.port] });
+  page.port.onmessage!({ data: { type: "subscribe", channels: [ch] } });
+  FakeUpstreamEventSource.instances.at(-1)!.push(ch, { serviceKey: "st:before" });
+  page.port.onmessage!({ data: { type: "subscribe", channels: [] } }); // the page closes; the frame stays cached
+  /** What a page opened now is replayed on the channel. */
+  const late = (): unknown[] => {
+    const p = fakePort();
+    onconnect({ ports: [p.port] });
+    p.port.onmessage!({ data: { type: "subscribe", channels: [ch] } });
+    p.port.onmessage!({ data: { type: "bye" } });
+    return p.posted.map((m) => (m.data as { serviceKey: string } | null)?.serviceKey ?? null);
+  };
+  type Upstream = FakeUpstreamEventSource & { onopen: () => void; onerror: () => void };
+
+  // The stream is gone for good, and a tab coming back to the foreground reopens it.
+  const first = FakeUpstreamEventSource.instances.at(-1)! as Upstream;
+  first.close();
+  page.port.onmessage!({ data: { type: "wake" } });
+  const second = FakeUpstreamEventSource.instances.at(-1)! as Upstream;
+  assert.notEqual(second, first, "precondition: the wake did not open a new stream");
+  second.onopen();
+  second.push(ch, { serviceKey: "st:after" }); // its hello burst
+  assert.deepEqual(late(), ["st:after"], "a page opened after a new stream was handed the frame from before it");
+
+  // The browser retries the same stream: an error, open again, a new burst.
+  second.onerror();
+  second.onopen();
+  second.push(ch, null); // nothing recording now
+  assert.deepEqual(late(), [null], "a page opened after the stream's own retry was handed the frame from before it");
+  page.port.onmessage!({ data: { type: "bye" } });
+});

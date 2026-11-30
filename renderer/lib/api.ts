@@ -2029,6 +2029,19 @@ function cacheFrame(channel: string, payload: unknown): void {
   if (stale) lastPayload.delete(stale);
 }
 
+/** The shared worker's stream came back. It forwards the new stream's hello
+ *  burst only for the channels this tab asked for, so a frame cached here for
+ *  no reader (one that landed after its last reader left) was not refreshed by
+ *  it: forget it, as the last reader's leaving does. The next reader is a 0 to
+ *  1 change the worker replays from its own cache, which the burst refreshed. */
+function dropUnreadFrames(): void {
+  let dropped = false;
+  for (const channel of [...lastPayload.keys()]) {
+    if (!workerHandlers.has(channel)) dropped = lastPayload.delete(channel) || dropped;
+  }
+  if (dropped) workerReport(); // its removal channel is no longer needed
+}
+
 /**
  * Deliver one frame to every direct-path subscriber on a channel.
  *
@@ -2376,6 +2389,7 @@ function ensureWorker(): boolean {
       const msg = ev.data as { type?: string; streamOpen?: boolean; delivering?: boolean; channel?: string; data?: unknown };
       if (msg.type === "stream") {
         // Whether the worker's stream is delivering: what every tab on it sees.
+        if (msg.delivering === true && !streamStatus.up) dropUnreadFrames();
         noteStream(msg.delivering === true);
         return;
       }
