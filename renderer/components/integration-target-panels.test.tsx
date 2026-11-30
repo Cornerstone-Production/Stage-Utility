@@ -273,6 +273,158 @@ describe("the wireless panel's add, Test and remove", () => {
   });
 });
 
+// The Certificate row, the notice and the trust dialog. NOT UNIT-TESTED, for the
+// reason at the top of this file: the dialog's 440px width, the mono face on
+// every fingerprint and date, the row's right alignment and the notice's danger
+// tint. Those were checked in a browser against the approved mockup.
+describe("the wireless panel's Spectera certificate", () => {
+  const REMEMBERED = "4F:2A:91:5C:E0:7B:33:D8:12:6A:FE:09:B4:71:C2:8D:5E:A0:3F:66:19:D4:8B:E2:70:CA:45:1F:9B:3E:0C:7E";
+  const PRESENTED = "8B:D3:07:E1:4C:92:5A:F0:66:2E:B9:13:D7:48:A5:0F:C1:39:7D:E4:28:96:5B:0A:F3:61:CE:84:12:9D:57:B2";
+  const CHANGE = { presentedSha256: PRESENTED, presentedValidFrom: "2026-11-27T12:00:00.000Z", rememberedSha256: REMEMBERED, rememberedAt: "2026-09-14T12:00:00.000Z" };
+  const SPECTERA = (over: Record<string, unknown> = {}) =>
+    WL_CONN({
+      name: "Spectera",
+      providerId: "sennheiser-spectera",
+      config: { host: "192.0.2.40", port: 443, password: "••••" },
+      certificate: { sha256: REMEMBERED, trustedAt: "2026-09-14T12:00:00.000Z" },
+      ...over,
+    });
+  const READS = (conns: unknown[]) => ({
+    ...WL_READS(conns),
+    "/api/wireless/providers": [
+      {
+        id: "sennheiser-spectera",
+        kind: "wireless",
+        label: "Sennheiser Spectera",
+        configSchema: [
+          { key: "host", label: "Host", type: "text" },
+          { key: "port", label: "Port", type: "number" },
+          { key: "password", label: "API password", type: "password" },
+        ],
+      },
+    ],
+  });
+  const changed = () => SPECTERA({ connection: "error", message: "presented a different certificate", certificateChange: CHANGE });
+  /** Open or close the card, whichever it started as. */
+  const show = async (expanded: boolean) => {
+    const toggle = await eventually(() => screen.getByRole("button", { name: /^(Expand|Collapse)$/ }));
+    if ((toggle.getAttribute("aria-label") === "Collapse") !== expanded) fireEvent.click(toggle);
+    await settle();
+  };
+  const expand = () => show(true);
+
+  test("the Certificate row says nothing is remembered, what is, and what is presented in its place", async () => {
+    for (const [conn, says] of [
+      [SPECTERA({ certificate: null }), /Certificate.*Not remembered yet\s*Remembered on the next connection/],
+      [SPECTERA(), /SHA-256 4F:2A:91:5C…0C:7E\s*Trusted since .*2026/],
+      [changed(), /SHA-256 4F:2A:91:5C…0C:7E\s*Presented now: 8B:D3:07:E1…57:B2/],
+    ] as const) {
+      const net = stub(READS([conn]));
+      try {
+        await mount(React.createElement(WirelessConnectionsPanel));
+        await expand();
+        assert.match(text(document.body), says);
+      } finally {
+        net.restore();
+        cleanup();
+      }
+    }
+  });
+
+  test("Show full gives all 32 bytes", async () => {
+    const net = stub(READS([SPECTERA()]));
+    try {
+      await mount(React.createElement(WirelessConnectionsPanel));
+      await expand();
+      assert.ok(!text(document.body).includes(REMEMBERED));
+      fireEvent.click(screen.getByRole("button", { name: "Show full" }));
+      await eventually(() => assert.ok(text(document.body).includes(REMEMBERED), "the full fingerprint did not appear"));
+    } finally {
+      net.restore();
+    }
+  });
+
+  test("no Certificate row for a provider that remembers none", async () => {
+    const net = stub(WL_READS([WL_CONN()]));
+    try {
+      await mount(React.createElement(WirelessConnectionsPanel));
+      await eventually(() => screen.getByRole("button", { name: "Test" }));
+      assert.ok(!/Certificate/.test(text(document.body)));
+    } finally {
+      net.restore();
+    }
+  });
+
+  test("a changed certificate shows the notice and the badge with the card collapsed", async () => {
+    const net = stub(READS([changed()]));
+    try {
+      await mount(React.createElement(WirelessConnectionsPanel));
+      await show(false);
+      const body = text(document.body);
+      assert.match(body, /This base station's certificate changed/);
+      assert.match(body, /a different base station at 192\.0\.2\.40/);
+      assert.match(body, /Certificate changed/);
+      assert.equal(screen.queryByRole("button", { name: "Test" }), null, "precondition: the card is collapsed");
+    } finally {
+      net.restore();
+    }
+  });
+
+  test("Trust asks first, with Cancel focused, and Cancel sends nothing", async () => {
+    const net = stub(READS([changed()]));
+    try {
+      await mount(React.createElement(WirelessConnectionsPanel));
+      fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Trust the new certificate…" })));
+      const dialog = await eventually(() => screen.getByRole("alertdialog"));
+      assert.match(text(dialog), /Trust the new certificate\?/);
+      assert.ok(text(dialog).includes(REMEMBERED) && text(dialog).includes(PRESENTED), "the dialog does not show both fingerprints in full");
+      assert.equal(document.activeElement?.textContent, "Cancel", "Cancel should have the focus, so Enter does not trust");
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await settle();
+      assert.equal(screen.queryByRole("alertdialog"), null);
+      assert.deepEqual(net.calls, []);
+    } finally {
+      net.restore();
+    }
+  });
+
+  test("Trust and reconnect sends the fingerprint the dialog showed", async () => {
+    const bodies: unknown[] = [];
+    const net = stub(READS([changed()]), {
+      "/api/wireless/connections/w1/trust-certificate": (init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return ok({ ok: true });
+      },
+    });
+    try {
+      await mount(React.createElement(WirelessConnectionsPanel));
+      fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Trust the new certificate…" })));
+      fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Trust and reconnect" })));
+      await eventually(() => assert.equal(bodies.length, 1));
+      assert.deepEqual(net.calls, ["POST /api/wireless/connections/w1/trust-certificate"]);
+      assert.deepEqual(bodies[0], { sha256: PRESENTED });
+    } finally {
+      net.restore();
+    }
+  });
+
+  test("a refused trust closes the dialog and toasts why", async () => {
+    const net = stub(READS([changed()]), {
+      "/api/wireless/connections/w1/trust-certificate": () => reply(409, { error: "The base station is now showing a different certificate." }),
+    });
+    try {
+      await mount(React.createElement(WirelessConnectionsPanel));
+      fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Trust the new certificate…" })));
+      fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Trust and reconnect" })));
+      await eventually(() => assert.match(lastToast(), /Spectera: The base station is now showing a different certificate/));
+      assert.equal(screen.queryByRole("alertdialog"), null);
+      assert.ok(net.logs.some((l) => l.tag === "wireless" && /different certificate/.test(l.message)));
+    } finally {
+      net.restore();
+    }
+  });
+});
+
 describe("a save's reply read after a newer push", () => {
   // The server pushes every save's list on the panel's channel and then replies
   // with it. On a fast LAN a device answers before the browser has read that

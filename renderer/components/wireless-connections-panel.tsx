@@ -5,7 +5,7 @@ import { applyReplyUnlessPushed, invoke as ipc, onNotification } from "../lib/ap
 import type { ConfigField } from "@main/types/integrations";
 import { useResyncOn } from "@renderer/lib/use-resync-on";
 import { useNameDraft } from "@renderer/lib/use-name-draft";
-import { useState, useEffect, type ChangeEvent } from "react";
+import { useState, useEffect, useRef, type ChangeEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
@@ -36,6 +36,8 @@ import { IpListField } from "./ip-list-field";
 import { isSecretField, numberFieldValue } from "./integration-number-fields";
 import { droppedCredentialNotice } from "../lib/dropped-credentials";
 import { logFailure } from "../lib/report-failure";
+import type { CertificateChange } from "@main/types/devices";
+import { CertificateNotice, CertificateValue, TrustCertificateDialog } from "./spectera-certificate";
 
 // ---- single connection card -------------------------------------------------
 
@@ -78,6 +80,18 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
     (err) => logFailure("wireless", "test the connection", err, conn.id),
   );
   const [isRemoving, setIsRemoving] = useState(false);
+  const [trustOpen, setTrustOpen] = useState(false);
+  // A trust the server took toasts once the connection it reconnects is up,
+  // which can be before or after the trust's own reply arrives.
+  const awaitingReconnect = useRef(false);
+  const connection = useRef(conn.connection);
+  useEffect(() => {
+    connection.current = conn.connection;
+    if (!awaitingReconnect.current || conn.connection !== "connected") return;
+    awaitingReconnect.current = false;
+    toast.success(`${conn.name}: new certificate trusted. Reconnected.`);
+  }, [conn.connection, conn.name]);
+  const host = typeof conn.config.host === "string" ? conn.config.host : "";
 
   // Collapse configured connections by default so the list stays compact — a
   // freshly-added one (no config yet) starts expanded so it's ready to edit.
@@ -115,7 +129,8 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
       // The password was entered for the old device, so the server clears it:
       // see dropped-credentials.ts. Read off the OLD provider's fields, which
       // the new one may not have.
-      const dropped = droppedCredentialNotice(conn.name, provider?.configSchema ?? [], conn.config, {}, next.find((c) => c.id === conn.id)?.config);
+      const after = next.find((c) => c.id === conn.id);
+      const dropped = droppedCredentialNotice(conn.name, provider?.configSchema ?? [], conn.config, {}, after?.config, forgotCertificate(after));
       if (dropped) toast.info(dropped);
     } catch (err) {
       toast.error(`Failed to change provider: ${errorMessage(err)}`);
@@ -142,7 +157,8 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
       const next = await save({ config: sent });
       // A password left unchanged that comes back empty was cleared by the
       // server because the address moved: see dropped-credentials.ts.
-      const dropped = droppedCredentialNotice(conn.name, provider.configSchema, conn.config, sent, next.find((c) => c.id === conn.id)?.config);
+      const after = next.find((c) => c.id === conn.id);
+      const dropped = droppedCredentialNotice(conn.name, provider.configSchema, conn.config, sent, after?.config, forgotCertificate(after));
       if (dropped) toast.info(dropped);
     } catch (err) {
       toast.error(`Failed to save: ${errorMessage(err)}`);
@@ -171,6 +187,26 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
       logFailure("wireless", "save a setting", err, `${conn.id} ${key}`);
     } finally {
       settled(key, value);
+    }
+  }
+
+  /** Whether a save forgot the certificate this connection remembered: the
+   *  server drops it by the rule that drops the password. */
+  function forgotCertificate(after: WirelessConnection | undefined): boolean {
+    return conn.certificate != null && after?.certificate == null;
+  }
+
+  /** Trust the certificate the dialog showed: its fingerprint goes back with
+   *  the request, and the server trusts nothing else. */
+  async function trustCertificate(change: CertificateChange) {
+    setTrustOpen(false);
+    try {
+      await ipc("wireless:trustCertificate", { id: conn.id, sha256: change.presentedSha256 });
+      if (connection.current === "connected") toast.success(`${conn.name}: new certificate trusted. Reconnected.`);
+      else awaitingReconnect.current = true;
+    } catch (err) {
+      toast.error(`${conn.name}: ${errorMessage(err)}`);
+      logFailure("wireless", "trust the certificate", err, conn.id);
     }
   }
 
@@ -296,6 +332,16 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
               </Field>
             );
           })}
+          {/* Spectera only: the server sends `certificate` for a provider that remembers one. */}
+          {conn.certificate !== undefined && (
+            <Field orientation="horizontal">
+              <FieldContent>
+                <FieldLabel>Certificate</FieldLabel>
+                <FieldDescription>Remembered on the first connection. A different one is refused before the password is sent.</FieldDescription>
+              </FieldContent>
+              <CertificateValue certificate={conn.certificate} change={conn.certificateChange ?? null} />
+            </Field>
+          )}
         </FieldGroup>
       </FieldSet>
     );
@@ -346,7 +392,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
 
         <div className="flex-1 min-w-0 max-sm:hidden" />
 
-        <ConnectionBadge connection={conn.connection} message={conn.message} />
+        <ConnectionBadge connection={conn.connection} message={conn.certificateChange ? "Certificate changed" : conn.message} />
         <Switch
           checked={conn.enabled}
           onCheckedChange={handleEnabledChange}
@@ -368,6 +414,16 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
           )}
         </Button>
       </div>
+
+      {/* Shown collapsed too: the connection is down until someone acts on it. */}
+      {conn.certificateChange && <CertificateNotice host={host} onTrust={() => setTrustOpen(true)} />}
+      <TrustCertificateDialog
+        change={conn.certificateChange ?? null}
+        host={host}
+        open={trustOpen}
+        onCancel={() => setTrustOpen(false)}
+        onTrust={trustCertificate}
+      />
 
       {expanded ? (
         <>
