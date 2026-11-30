@@ -20,9 +20,9 @@ import { TestResult, useConnectionTest, type TestOutcome } from "./test-result";
 import { errorMessage } from "@main/services/errors";
 import { logFailure } from "../lib/report-failure";
 
-/** What each field shows when the target has never stored it. */
 /** Where the server pushes the list each save also answers with. */
 const CHANGED = "osc:targets-changed";
+/** What each field shows when the target has never stored it. */
 const CONFIG_DEFAULTS = { host: "", port: 8000, subscribeAddress: "", subscribeIntervalSec: 9 };
 
 function TargetCard({ target, onChange }: { target: OscTarget; onChange: (t: OscTarget[]) => void }) {

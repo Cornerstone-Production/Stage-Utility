@@ -2817,6 +2817,11 @@ const livePushes = new Map<string, number>();
  * over it would put back what the push replaced: a wireless card's "connected",
  * turned back into "Connecting…" by a reply read late. Resolves to the reply
  * either way, for a caller that reads more than the list from it.
+ *
+ * Only for a write whose change is pushed on `channel` before it is answered,
+ * whatever else is pushed there: a skipped reply's change then always arrives
+ * on its own push. A write that is answered but not pushed would lose its
+ * change on screen whenever another push landed while it was out.
  */
 export async function applyReplyUnlessPushed<T>(channel: string, write: () => Promise<T>, apply: (reply: T) => void): Promise<T> {
   const before = livePushes.get(channel) ?? 0;
