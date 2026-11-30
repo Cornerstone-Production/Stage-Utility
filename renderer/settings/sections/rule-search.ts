@@ -1,14 +1,12 @@
 // rule-search.ts — what a rule offers up to the rules-list search field.
 //
 // PURE: builds one haystack per rule and matches it case-insensitively against
-// the operator's query. Kept separate from automation-section.tsx so the seven
-// fields it has to cover — name, cue name, says, the words the ROW shows, former
-// names, a Companion button's label, and the trigger/action ids' human labels —
-// are one function this file's own tests can drive without mounting the section.
+// the operator's query. Kept separate from automation-section.tsx so the six
+// fields it has to cover — name, cue name, says, former names, a Companion
+// button's label, and the trigger/action ids' human labels — are one function this file's own tests can drive without mounting the section.
 // A command is also found by the screens it is used on, which the caller reads off
 // the usage and passes in.
 
-import { spokenCueName } from "@main/services/cue-pairs";
 import { CALL_TRIGGER_ID, parseAliases } from "@main/services/cue-aliases";
 
 interface RuleLike {
@@ -42,8 +40,6 @@ export function ruleSearchText(
     const cueName = String(rule.trigger.params.name ?? "");
     parts.push(cueName);
     parts.push(String(rule.trigger.params.says ?? ""));
-    // The words on a row (spokenCueName): `says`, else the cue name humanised.
-    parts.push(spokenCueName(rule.trigger.params, cueName));
     parts.push(...parseAliases(rule.trigger.params));
   }
   if (rule.action.id === "companion.press") {

@@ -268,6 +268,28 @@ describe("the Commands list", () => {
   });
 });
 
+describe("a command is ordered and found by the name its row draws", () => {
+  // A row draws the rule's own name. A Button's command is called `btn_…` and its
+  // rule is named for the label or the action; sorting or searching by the cue
+  // name humanised ("Btn Write A Log Message 6") used text no row ever shows.
+  const named = (cueName: string, name: string): Rule => ({ ...cue(cueName), name });
+
+  test("sorts by the drawn name, not the cue name humanised", async () => {
+    RULES = [named("btn_write_a_log_message_6", "Write a log message"), named("btn_zeta", "Alpha lights"), named("lobby_lights", "Lobby")];
+    await mount();
+    assert.deepEqual(rows(), ["Alpha lights", "Lobby", "Write a log message"]);
+  });
+
+  test("Search finds the drawn name and not the humanised cue name", async () => {
+    RULES = [named("btn_write_a_log_message_6", "Write a log message")];
+    await mount("search");
+    await type("write a log");
+    assert.deepEqual(rows(), ["Write a log message"]);
+    await type("btn write");
+    assert.deepEqual(rows(), []);
+  });
+});
+
 describe("a pair", () => {
   beforeEach(() => {
     RULES = [
@@ -293,6 +315,13 @@ describe("a pair", () => {
     await click(document.querySelector('[aria-label="the projectors pair"]'), "the pair row");
     assert.equal(openEditors(), 1);
     assert.equal(homeSwitches(), 1, "the pair's Home Assistant switch rendered more than once");
+  });
+
+  test("is found on Search by the words its row draws, with no `says`", async () => {
+    RULES = [cue("house_lights_on"), cue("house_lights_off")];
+    await mount("search");
+    await type("house lights");
+    assert.deepEqual(rows(), ["house_lights"]);
   });
 
   test("shows on Search for a query that matches only its OFF half", async () => {
