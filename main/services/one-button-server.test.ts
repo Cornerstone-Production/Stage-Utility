@@ -859,7 +859,32 @@ describe("POST /api/automation/owned-press", () => {
     assert.equal(cueOf(stageController.getState().views, "v-booth", "b-cue"), made, "the running state was not told");
     // Not a layout save: an editor open on this layout saves at the revision it opened.
     assert.equal(stageController.getState().views.find((v) => v.id === "v-booth")!.layoutRev, revBefore);
-    assert.equal(cueOf(await viewsStore.load(), "home", "h-cue"), "projectors", "another Button naming the old command was moved too");
+    assert.equal(cueOf(await viewsStore.load(), "home", "h-cue"), "projectors", "another Button that named the same command was moved off it");
+  });
+
+  test("a re-pick binds a saved Button again that was stored on another command, as a rewrite", async () => {
+    const booth = stageController.getState().views.find((v) => v.id === "v-booth")!;
+    const own = ruleFor(automationEngine.listRules(), "v-booth", "b-cue")!;
+    // Undo, then Save: the Button back on the command it named, its own command still its own.
+    const back = JSON.parse(JSON.stringify(booth.layout)) as NonNullable<View["layout"]>;
+    (back.objects.find((o) => o.id === "b-box")!.children!.find((o) => o.id === "b-cue")!.config as { cue: string }).cue = "projectors";
+    await stageController.setViewLayout("v-booth", back as never);
+    assert.equal(cueOf(await viewsStore.load(), "v-booth", "b-cue"), "projectors");
+    const r = await write({ viewId: "v-booth", objectId: "b-cue" }, { cue: "projectors", label: "Same cue, nested" });
+    assert.equal(r.status, 200);
+    assert.equal((r.json as { cue: string }).cue, own.trigger.params.name);
+    assert.equal(cueOf(await viewsStore.load(), "v-booth", "b-cue"), own.trigger.params.name, "the rewrite left the stored Button on the other command");
+  });
+
+  test("a bind waits for a layout save already under way, so the save does not put the old command back", async () => {
+    const home = stageController.getState().views.find((v) => v.id === "home")!;
+    // Both started at once: the save, sent first, lands first, and the bind on top of it.
+    await Promise.all([
+      stageController.setViewLayout("home", home.layout as never),
+      stageController.bindButtonCue({ viewId: "home", objectId: "h-cue" }, "queued_cue"),
+    ]);
+    assert.equal(cueOf(await viewsStore.load(), "home", "h-cue"), "queued_cue", "the layout save overwrote the bind");
+    assert.equal(cueOf(stageController.getState().views, "home", "h-cue"), "queued_cue");
   });
 
   test("a bind that cannot be saved is said in the reply and on a line: the command is made either way", async (t) => {
