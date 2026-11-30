@@ -85,7 +85,7 @@ export function cloudflareFetch(origin: CloudflareOrigin, url: CloudflareUrl, in
 
 // ── What a failure says ──────────────────────────────────────────────────────
 
-/** The step whose request swaps the Worker: the only one whose failure may have changed the page. */
+/** The step whose request swaps the Worker. */
 export const UPLOAD_WORKER_STEP = "upload the Worker";
 /** The step that sets a secret on the Worker. */
 export const SET_SECRET_STEP = "set the secret";
@@ -110,9 +110,9 @@ export class CloudflareError extends Error {
     return this.status === 401 || this.status === 403;
   }
 
-  /** The upload that swaps the Worker, with no answer, a 5xx, or an ok it could not read: the page may run the new build all the same. A 4xx is an answer that it does not, and no earlier step changes the page. */
+  /** A request that changes the Worker (the upload that swaps it, or a secret), with no answer, a 5xx, or an ok it could not read: it may have landed all the same. A 4xx is an answer that it did not, and no other step changes the page. */
   get mayHaveLanded(): boolean {
-    return this.step === UPLOAD_WORKER_STEP && (this.status === null || this.status < 400 || this.status >= 500);
+    return (this.step === UPLOAD_WORKER_STEP || this.step === SET_SECRET_STEP) && (this.status === null || this.status < 400 || this.status >= 500);
   }
 
   /** For the log and the terminal: `at "upload the files" (HTTP 500, code 10013): <Cloudflare's words>`. */

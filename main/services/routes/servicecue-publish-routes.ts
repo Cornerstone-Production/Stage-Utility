@@ -8,16 +8,23 @@
 //   POST /api/servicecue/publish/deploy-credentials   { accountId?, token? }: the Cloudflare account and API
 //                                        token the server keeps the page itself up to date with
 //   POST /api/servicecue/publish/deploy  { confirmDowngrade?, override? }: "Update the page now"
+//   POST /api/servicecue/publish/generate-token   "Generate new token": a token made here, set on the
+//                                        Worker with the Cloudflare credentials, checked and saved
 //
 // THE TOKENS ARE WRITE-ONLY. It is stored encrypted with the address it was saved for, never
 // returned, and read back only for that address. The app has no login, so anyone on the
 // network can reach this route; a saved token that could be sent to an address a stranger
 // typed would hand it over. A new address therefore arrives with a new token or leaves with
-// none, and a test of another address says to enter one.
+// none, and a test of another address says to enter one. A generated token is never shown at
+// all: it goes from this server to Cloudflare and into the secrets store, and nowhere else.
+
+import { randomBytes } from "node:crypto";
 
 import { errorMessage } from "../errors.js";
 import { plural } from "../plural.js";
 import { isMask, MASK, hasSecretValue } from "../mask.js";
+import { hideSecrets } from "../publish-target.js";
+import { replyMessage } from "../reply-error.js";
 import { scrub } from "../scrub.js";
 import { secretsStore } from "../secrets.js";
 import { createPushClient, FAILURE_LOG_MAX, failureForLog, problemOf } from "../servicecue-publish-client.js";
@@ -29,7 +36,8 @@ import {
   savePublishToken,
   servicecuePublishStore,
 } from "../servicecue-publish-store.js";
-import { servicecueDeployer, servicecuePublisher } from "../servicecue-publisher-instance.js";
+import { BundleUnavailable, CloudflareError, cloudflareOrigin, createCloudflare, readManifest } from "../servicecue-cloudflare.js";
+import { deployerDeps, servicecueDeployer, servicecuePublisher } from "../servicecue-publisher-instance.js";
 import { stageplotsPublisher } from "../stageplots-publish-instance.js";
 import {
   checkAccountId,
@@ -39,7 +47,7 @@ import {
   saveDeployCredentials,
   DEPLOY_SECRET_SLOT,
 } from "../servicecue-deploy-store.js";
-import type { PublishSettingsDTO, PublishTestResult } from "../../types/servicecue-publish-status.js";
+import { DISK_FULL, type GenerateOutcome, type PublishSettingsDTO, type PublishTestResult, type TokenProgress } from "../../types/servicecue-publish-status.js";
 import { type RouteCtx, json, error, readJsonObject } from "./context.js";
 
 /** The token stored for the page at `url`, masked. */
@@ -59,18 +67,36 @@ async function settingsDto(dropped?: PublishSettingsDTO["dropped"], deployRemove
     deploy: servicecueDeployer.status(),
     ...(dropped ? { dropped } : {}),
     ...(deployRemoved ? { deployRemoved: true as const } : {}),
+    generating: generating && { ...generating },
   };
 }
 
-/** The page's own answer to a status request, as the card reads it. */
-async function testPage(origin: PublishOrigin, token: string): Promise<PublishTestResult> {
-  const r = await createPushClient({ origin, token }).status();
-  if (!r.ok) {
-    // The operator asked: said once each time, and with what Node said, which the card does not show.
-    console.warn(`[publish] the connection test did not reach the page — ${scrub(failureForLog(r.message, r.detail), FAILURE_LOG_MAX)}`);
-    return { ok: false, ...problemOf(r) };
+/** How a page is asked about a token it was just given: Cloudflare spreads the new version over a few seconds. A seam for tests. */
+export const TOKEN_CHECK = { tries: 5, waitMs: 6_000 };
+
+/**
+ * The page's own answer to a status request, as the card reads it. Asked up to `tries` times, a try
+ * starting every `waitMs` and waiting no longer than that, until it answers; only the last failure is
+ * logged, as `what`. The token is hidden from the line, in case the page quotes it back.
+ */
+async function testPage(
+  origin: PublishOrigin,
+  token: string,
+  ask: { what: string; tries?: number; waitMs?: number; onTry?: (n: number) => void } = { what: "the connection test" },
+): Promise<PublishTestResult> {
+  const tries = ask.tries ?? 1;
+  for (let n = 1; ; n++) {
+    ask.onTry?.(n);
+    const started = Date.now();
+    const r = await createPushClient({ origin, token, ...(ask.waitMs ? { timeoutMs: ask.waitMs } : {}) }).status();
+    if (r.ok) return { ok: true, message: `Reached the page: it holds ${plural(r.page.docs.length, "document")} and ${plural(r.page.assets.length, "image")}.` };
+    if (n >= tries) {
+      // The operator asked: said once each time, and with what Node said, which the card does not show.
+      console.warn(`[publish] ${ask.what} did not reach the page — ${scrub(hideSecrets(failureForLog(r.message, r.detail), [token]), FAILURE_LOG_MAX)}`);
+      return { ok: false, ...problemOf(r) };
+    }
+    await new Promise((resolve) => setTimeout(resolve, Math.max(0, (ask.waitMs ?? 0) - (Date.now() - started))));
   }
-  return { ok: true, message: `Reached the page: it holds ${plural(r.page.docs.length, "document")} and ${plural(r.page.assets.length, "image")}.` };
 }
 
 /** Put a secrets slot back as it was (or empty), after a write that failed: a failure to do so is said, and the original failure still reaches the caller. */
@@ -144,6 +170,23 @@ export async function serviceCuePublishRoutes(c: RouteCtx): Promise<void> {
       return;
     }
     await deployNow(c, { confirmDowngrade: body.confirmDowngrade === true, override: body.override === true });
+    return;
+  }
+
+  if (method === "POST" && pathname === "/api/servicecue/publish/generate-token") {
+    // Refused here, before the queue: a second press would otherwise wait out the first and make another.
+    if (generating) {
+      await answerGenerate(c, { kind: "busy" });
+      return;
+    }
+    generating = { step: "secret", tries: 0 };
+    let outcome: GenerateOutcome;
+    try {
+      outcome = await serialized(generateToken);
+    } finally {
+      generating = null;
+    }
+    await answerGenerate(c, outcome);
     return;
   }
 
@@ -300,6 +343,130 @@ async function deployNow(c: RouteCtx, opts: { confirmDowngrade: boolean; overrid
       refuse(`The page could not be updated: ${outcome.message}. ${outcome.unsure ? "Whether the page took it is not known." : "It is unchanged."}`, 502, "failed");
       return;
   }
+}
+
+/** The "Generate new token" under way, which the card draws while it waits. */
+let generating: TokenProgress | null = null;
+
+/** The secret the page reads its token from (publish/servicecue/src/env.ts). */
+const PAGE_TOKEN_SECRET = "PUBLISH_TOKEN";
+
+/** What each outcome of generate-token answers with: the compiler holds this to every one. */
+const GENERATE_STATUS: Record<GenerateOutcome["kind"], number> = {
+  ok: 200,
+  "no-address": 400,
+  "no-cloudflare": 400,
+  "no-bundle": 409,
+  busy: 409,
+  restoring: 503,
+  refused: 502,
+  cloudflare: 502,
+  "not-accepted": 502,
+  "save-failed": 500,
+};
+
+/** What a refusal says, for a caller that reads `error`; the card draws the outcome itself. */
+function generateError(o: Exclude<GenerateOutcome, { kind: "ok" }>): string {
+  switch (o.kind) {
+    case "no-address":
+      return "Set the page address first.";
+    case "no-cloudflare":
+      return "Connect Cloudflare first: enter the account ID and API token under Keep the page up to date.";
+    case "no-bundle":
+      return `This server's build has no copy of the page, which names the Worker to set the token on: ${o.message}`;
+    case "busy":
+      return "A new token is being made already.";
+    case "restoring":
+      return "A config restore is under way; try again once the server is back.";
+    case "refused":
+    case "cloudflare":
+      return `Cloudflare did not set the new token: ${o.message}`;
+    case "not-accepted":
+      return `Cloudflare set the new token, but the page still refused it after ${o.afterSec} s, so it was not saved here.`;
+    case "save-failed":
+      return `The page took the new token, but saving it here failed twice: ${o.reason}.`;
+  }
+}
+
+/** The outcome, its status, and the settings as they now are. Never the token: no outcome carries it. */
+async function answerGenerate(c: RouteCtx, outcome: GenerateOutcome): Promise<void> {
+  const dto = { ...(await settingsDto()), generate: outcome };
+  json(c.res, outcome.kind === "ok" ? dto : { ...dto, error: generateError(outcome), code: outcome.kind }, GENERATE_STATUS[outcome.kind]);
+}
+
+/**
+ * POST /api/servicecue/publish/generate-token, one at a time with the other settings writes. A token made
+ * here (32 random bytes) is set on the page's Worker with the Cloudflare credentials, the page is asked
+ * whether it takes it, and only then is it saved for the address, as a typed one is. Nothing before
+ * Cloudflare's answer changes anything; after it, the page no longer takes the old token, so a failure
+ * from then on stops publishing and says so.
+ */
+async function generateToken(): Promise<GenerateOutcome> {
+  const parsed = parsePublishUrl((await servicecuePublishStore.load()).url);
+  if (!parsed.ok) return { kind: "no-address" };
+  const { origin } = parsed;
+  // What the deployer would use: the credentials for this address, at the Cloudflare it is pointed at.
+  const creds = await deployerDeps.credentials();
+  if (!creds) return { kind: "no-cloudflare" };
+  let script: string;
+  try {
+    script = readManifest(deployerDeps.bundleDir).name;
+  } catch (err) {
+    if (err instanceof BundleUnavailable) return { kind: "no-bundle", message: scrub(err.message, 300) };
+    throw err;
+  }
+  if (stageplotsPublisher.restoring) return { kind: "restoring" };
+
+  const token = randomBytes(32).toString("base64url");
+  const host = new URL(origin).host;
+  /** Every line about this token, hidden from it whatever was quoted back. */
+  const say = (level: "log" | "warn" | "error", line: string) => console[level](`[servicecue] ${scrub(hideSecrets(line, [token]), 600)}`);
+  say("log", `making a new publishing token for ${host}`);
+
+  const client = createCloudflare({ origin: deployerDeps.apiOrigin ?? cloudflareOrigin(), accountId: creds.accountId, token: creds.token, script });
+  try {
+    await client.setSecret(PAGE_TOKEN_SECRET, token);
+  } catch (err) {
+    if (!(err instanceof CloudflareError)) throw err;
+    const unsure = err.mayHaveLanded;
+    say(
+      "warn",
+      `the new publishing token was not set on the Worker '${script}' ${err.describe()}. ${unsure ? "Whether it was is not known: if it was, the page no longer takes the token saved here." : "Nothing changed: the current token still works."}`,
+    );
+    return { kind: err.refused ? "refused" : "cloudflare", message: scrub(hideSecrets(err.message, [token]), 300), step: err.step, code: err.code, unsure };
+  }
+  say("log", `the new publishing token is set on the Worker '${script}'; asking the page whether it takes it`);
+
+  const progress = (step: TokenProgress["step"], tries = 0) => {
+    if (generating) generating = { step, tries };
+  };
+  progress("check");
+  const asked = Date.now();
+  let tries = 0;
+  const check = await testPage(origin, token, { what: "the new publishing token's check", ...TOKEN_CHECK, onTry: (n) => progress("check", (tries = n)) });
+  if (!check.ok) {
+    const afterSec = Math.round((Date.now() - asked) / 1000);
+    say("warn", `the page did not take the new publishing token after ${plural(tries, "try", "tries")} over ${afterSec} s: it was not saved here, and publishing is stopped until a token is (${check.message})`);
+    return { kind: "not-accepted", tries, afterSec };
+  }
+  say("log", `the page took the new publishing token on try ${tries} of ${TOKEN_CHECK.tries}`);
+
+  progress("save", tries);
+  const previous = await secretsStore.getSecrets(PUBLISH_SECRET_SLOT);
+  try {
+    await savePublishToken(origin, token).catch(() => savePublishToken(origin, token));
+  } catch (err) {
+    await restoreSlot(PUBLISH_SECRET_SLOT, previous, "token");
+    const reason = (err as NodeJS.ErrnoException | null)?.code === "ENOSPC" ? DISK_FULL : replyMessage(err);
+    say("error", `the page took the new publishing token, but saving it here failed twice: ${errorMessage(err)}. Publishing is stopped until a token is saved`);
+    return { kind: "save-failed", reason: hideSecrets(reason, [token]) };
+  }
+  say("log", "the new publishing token is saved: ServiceCue and StagePlots publish with it from the next send");
+  // The ServiceCue run holds the token it started with. Stage plots read it at each send; the old token reaches nothing
+  // now, so there is no page to follow away from (null), only what waits to go again with the new one.
+  await servicecuePublisher.apply();
+  void stageplotsPublisher.pageSaved(null, origin);
+  return { kind: "ok", at: Date.now() };
 }
 
 /** POST /api/servicecue/publish, one at a time. */

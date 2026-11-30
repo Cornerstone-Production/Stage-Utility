@@ -7,7 +7,7 @@
 // (port 8788), so all paths here are relative.
 
 import { errorMessage } from "@main/services/errors";
-import { DEPLOY_NOW_TIMEOUT_MS } from "@main/types/servicecue-deploy";
+import { DEPLOY_NOW_TIMEOUT_MS, GENERATE_TOKEN_TIMEOUT_MS } from "@main/types/servicecue-deploy";
 import { logToServer } from "./client-log";
 import { isPublicMode } from "./public-mode";
 import { startPublicLive, type PublicLiveDeps } from "./public-live";
@@ -661,6 +661,7 @@ export type IpcChannel =
   | "security:setHostNames"
   | "servicecue:getConfig"
   | "servicecue:deployNow"
+  | "servicecue:generateToken"
   | "servicecue:getPublish"
   | "servicecue:listLayouts"
   | "servicecue:listRoles"
@@ -861,6 +862,10 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
     // Keeping the page itself up to date: the Cloudflare account and token, and "Update the page now".
     case "servicecue:setDeployCredentials":
       return post<T>("/api/servicecue/publish/deploy-credentials", p);
+
+    case "servicecue:generateToken":
+      // Waits for the secret, the page taking it and the save: past the usual 15 s.
+      return apiFetch<T>("/api/servicecue/publish/generate-token", { method: "POST", body: "{}", signal: AbortSignal.timeout(GENERATE_TOKEN_TIMEOUT_MS) });
 
     case "servicecue:deployNow":
       // The answer waits for the whole deploy, which runs well past the usual 15 s.

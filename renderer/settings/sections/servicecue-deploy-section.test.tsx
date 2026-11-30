@@ -78,6 +78,7 @@ const dtoOf = (deploy: DeployStatus): PublishSettingsDTO => ({
     now: NOW,
   },
   deploy,
+  generating: null,
 });
 
 interface Server {
