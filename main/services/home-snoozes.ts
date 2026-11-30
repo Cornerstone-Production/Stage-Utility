@@ -26,6 +26,9 @@
 
 import { addBroadcastListener, broadcast } from "./broadcaster.js";
 import { DataStore } from "./data-store.js";
+import { serviceStarted } from "./live-service-gate.js";
+import { isRecord } from "../types/is-record.js";
+import type { PcoLiveDTO } from "../types/live.js";
 import { plural } from "./plural.js";
 import { scrub, scrubError } from "./scrub.js";
 import { WriteQueue } from "./write-queue.js";
@@ -68,7 +71,8 @@ export class HomeSnoozes {
   private snoozes = new Map<string, HomeSnooze>();
   private rev = 0;
   private loaded = false;
-  private wasLive: boolean | null = null;
+  /** The last pco:live reading, or undefined before the first: the first frame only sets the baseline. */
+  private lastLive: PcoLiveDTO | null | undefined = undefined;
   /** Memory holds a clear the file does not: a drop() whose save failed. The next
    *  successful save writes the whole list, so it is retried on every commit,
    *  drop and lapse, and its outcome is logged on [home]. */
@@ -207,11 +211,13 @@ export class HomeSnoozes {
 
   private observeLive(payload: unknown): void {
     if (!this.loaded) return;
-    const mode = (payload as { mode?: unknown } | null)?.mode;
-    const live = mode === "item";
-    const before = this.wasLive;
-    this.wasLive = live;
-    if (before !== false || !live || this.snoozes.size === 0) return;
+    // The gate's own edge (live-service-gate.ts serviceStarted), the one
+    // automation's "Service goes live" fires on: Live opened past SERVICE END,
+    // or stepped back above it, is not a service starting.
+    const next = isRecord(payload) ? (payload as unknown as PcoLiveDTO) : null;
+    const before = this.lastLive;
+    this.lastLive = next;
+    if (before === undefined || !serviceStarted(before, next) || this.snoozes.size === 0) return;
     void this.drop(() => true, (n) => `cleared ${plural(n, "snooze")}: service started`);
   }
 

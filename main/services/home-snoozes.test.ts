@@ -33,7 +33,9 @@ addBroadcastListener((channel, payload) => {
 const logged: string[] = [];
 mock.method(console, "log", (...a: unknown[]) => void logged.push(a.map(String).join(" ")));
 
-const live = (mode: "item" | "preservice" | "none") => broadcast("pco:live", { mode });
+// Item mode always carries the live item's id (pco-service.ts getLive).
+const live = (mode: "item" | "preservice" | "none", over: { currentItemId?: string; serviceEnded?: boolean } = {}) =>
+  broadcast("pco:live", { mode, currentItemId: mode === "item" ? "item-1" : null, ...over });
 /** Wait for every write already queued on `h`, by queueing one behind them: a
  *  clear the service-start listener started has applied, or has failed, by the
  *  time this returns. A fixed wait could not tell "the clear never ran" from "the
@@ -113,6 +115,20 @@ describe("home snoozes", () => {
     live("item");
     await drained();
     assert.deepEqual(keys(homeSnoozes.state()), ["screen:b"]);
+  });
+
+  it("Live opened past SERVICE END, or stepping back above it, is not a service starting", async () => {
+    live("none");
+    await homeSnoozes.snooze("screen:e", "warn", true);
+    // Opened on the trailing buffer item: the service is over, not starting.
+    live("item", { currentItemId: "buffer", serviceEnded: true });
+    await drained();
+    assert.ok(keys(homeSnoozes.state()).includes("screen:e"), "Live opened past SERVICE END cleared the snoozes");
+    // Stepped back to the last real item: the same service, never stopped being this one.
+    live("item", { currentItemId: "benediction", serviceEnded: false });
+    await drained();
+    assert.ok(keys(homeSnoozes.state()).includes("screen:e"), "stepping back above SERVICE END cleared the snoozes");
+    await homeSnoozes.unsnooze("screen:e");
   });
 
   it("a restart in the middle of a service is not the service starting", async () => {

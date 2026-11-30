@@ -86,6 +86,27 @@ export function serviceRunning(live: PcoLiveDTO, opts: { stale?: boolean; nowMs?
 }
 
 /**
+ * Did a service start between two readings? From no item into a running one.
+ *
+ * Stepping back above SERVICE END from the trailing item is not a start: the
+ * service never stopped being this one, and Live never left the plan. Nor is
+ * Live opened on an item past SERVICE END: that service is over. A null reading
+ * (none yet, or nothing live) is not on an item.
+ */
+export function serviceStarted(prev: PcoLiveDTO | null, next: PcoLiveDTO | null): boolean {
+  return !(prev && inLiveItem(prev)) && !!next && serviceRunning(next);
+}
+
+/**
+ * Did the running service stop between two readings: Live passing SERVICE END,
+ * or leaving the plan while it ran. Leaving the plan from a trailing item past
+ * SERVICE END is not a second stop.
+ */
+export function serviceStopped(prev: PcoLiveDTO | null, next: PcoLiveDTO | null): boolean {
+  return !!prev && serviceRunning(prev) && !(next && serviceRunning(next));
+}
+
+/**
  * How long past its start a countdown still counts as a service about to begin.
  *
  * Planning Center reports `preservice` from the moment a plan has a service time,

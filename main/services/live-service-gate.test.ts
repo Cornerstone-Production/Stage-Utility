@@ -11,6 +11,8 @@ import {
   isServiceNearNow,
   nearStart,
   serviceDateKey,
+  serviceStarted,
+  serviceStopped,
   shouldRecordLive,
 } from "./live-service-gate.js";
 
@@ -148,5 +150,34 @@ describe("nearStart", () => {
   it("is null, not false, with no start: the caller decides which way that fails", () => {
     assert.equal(nearStart(null, SERVICE_START, { leadMs: LEAD }), null);
     assert.equal(nearStart(Number.NaN, SERVICE_START, { leadMs: LEAD }), null);
+  });
+});
+
+describe("serviceStarted and serviceStopped", () => {
+  const at = new Date(SERVICE_START).toISOString();
+  const running = live(at);
+  const parked = live(at, { currentItemId: "buffer", serviceEnded: true });
+  const countdown = makeLive({ mode: "preservice", serviceTimeStartsAt: at });
+  const none = makeLive();
+
+  it("a start is from no item into a running one", () => {
+    assert.equal(serviceStarted(countdown, running), true);
+    assert.equal(serviceStarted(none, running), true);
+    assert.equal(serviceStarted(null, running), true);
+    assert.equal(serviceStarted(running, running), false, "item after item is the same service");
+  });
+
+  it("stepping back above SERVICE END, or opening Live past it, is not a start", () => {
+    assert.equal(serviceStarted(parked, running), false);
+    assert.equal(serviceStarted(none, parked), false);
+  });
+
+  it("a stop is the running service passing SERVICE END or leaving the plan, once", () => {
+    assert.equal(serviceStopped(running, parked), true);
+    assert.equal(serviceStopped(running, none), true);
+    assert.equal(serviceStopped(running, null), true);
+    assert.equal(serviceStopped(parked, none), false, "leaving from past SERVICE END is not a second stop");
+    assert.equal(serviceStopped(running, running), false);
+    assert.equal(serviceStopped(countdown, none), false);
   });
 });
