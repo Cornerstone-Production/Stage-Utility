@@ -27,6 +27,7 @@ let VENUE: Venue;
 /** Every GET of the venue's link, and, while set, the status the next one fails with. */
 let linkReads = 0;
 let linkFails: number | null = null;
+const REFUSED = "Open Stage Utility by its address or a host name listed in Settings → Advanced → Host names to see this link.";
 /** While set, a link read waits for it before it answers. */
 let linkGate: Promise<void> | null = null;
 let PENDING: PendingRemovalView[] = [];
@@ -74,7 +75,7 @@ function asView(v: Venue): VenueView {
     if (linkGate) await linkGate;
     if (linkFails !== null) {
       status = linkFails;
-      json = { error: "unavailable" };
+      json = { error: linkFails === 403 ? REFUSED : "unavailable" };
     } else json = { url: VENUE.publish ? `${VENUE.publish.origin}/stageplots/${VENUE.publish.secret}` : null };
   }
   else if (method === "POST" && u.pathname === "/api/stageplots/pending/remove") {
@@ -289,6 +290,16 @@ describe("the Publish card, published", () => {
     await click(screen.getByRole("button", { name: "Try again" }));
     assert.equal(screen.queryByRole("alert"), null);
     assert.equal(screen.getByTestId("publish-link").textContent, `plots.example.workers.dev/stageplots/${shortSecret(SECRET)}`);
+  });
+
+  test("a link the server refuses to this host name says why, and offers no Try again", async () => {
+    VENUE.publish = published();
+    linkFails = 403;
+    await mount();
+    const alert = screen.getByRole("alert").textContent ?? "";
+    assert.ok(alert.includes(REFUSED), `the card did not say why: ${alert}`);
+    assert.equal(screen.queryByRole("button", { name: "Try again" }), null, "Try again cannot help a refusal");
+    assert.equal((screen.getByRole("button", { name: "Copy link" }) as HTMLButtonElement).disabled, true);
   });
 
   test("Copy writes the whole link where there is a clipboard", async () => {

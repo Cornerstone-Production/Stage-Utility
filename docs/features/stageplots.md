@@ -492,6 +492,9 @@ The **Publish** card, at the foot of the editor's left column, is per venue:
 | **Published** | When it was last published, the link with **Copy link**, **Show on the landing page**, **Regenerate…**, **Unpublish…**, the backgrounds not yet published with **Publish now**, and the last error |
 | **Old links still live** | Under either state, and on its own when no venue is selected: "*n* old links still live on *host*", with **Remove now** when that page is the one set up, and "Set that page up again to remove it" when not. See [Old links](#old-links) |
 
+- **The link** is given only to a page opened at an address the server always answers or
+  a name on its [host name list](../../SECURITY.md); opened by any other name, the card says
+  so instead of showing it, since a page that can borrow a name could otherwise keep it.
 - **Publish** makes the secret on the server, sends every background the venue's plots
   draw, then each plot, then the venue itself. If the page refuses or does not answer,
   the venue stays unpublished and the card says why. A background the page refuses on

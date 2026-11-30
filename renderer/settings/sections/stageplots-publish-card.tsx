@@ -33,7 +33,7 @@ import { plural } from "@main/services/plural";
 import { Button } from "../../components/ui/button";
 import { Switch } from "../../components/ui/switch";
 import { confirm } from "../../components/ui/confirm-dialog";
-import { invoke } from "../../lib/api";
+import { invoke, type ApiError } from "../../lib/api";
 import { logReadFailure } from "../../lib/client-log";
 import { useCopyFeedback } from "../../lib/use-copy-feedback";
 import { formatClock } from "../../lib/clock-format";
@@ -85,20 +85,22 @@ function linkKey(venue: VenueView): string | null {
  * (linkAt: a publish, regenerate or move, here or from another desk), never on a republish, which
  * every edit sets off. Until the read for a new link answers, no link is offered, never the one
  * before it; Try again keeps the link it has while it reads. A read that fails is said on the
- * client log and on the card.
+ * client log and on the card; a refusal (403: this page was opened by a host name the server
+ * does not answer, see SECURITY.md) carries the server's sentence, since trying again cannot help.
  */
-export function usePublishedLink(venue: VenueView): { url: string | null; failed: boolean; retry: () => void } {
+export function usePublishedLink(venue: VenueView): { url: string | null; failed: boolean; refused: string | null; retry: () => void } {
   const key = linkKey(venue);
   const [attempt, setAttempt] = useState(0);
-  const [read, setRead] = useState<{ key: string; url: string | null; failed: boolean } | null>(null);
+  const [read, setRead] = useState<{ key: string; url: string | null; failed: boolean; refused: string | null } | null>(null);
   useEffect(() => {
     if (key === null) return;
     let live = true;
     stageplotsApi.link(venue.id).then(
-      (r) => live && setRead({ key, url: r.url, failed: false }),
+      (r) => live && setRead({ key, url: r.url, failed: false, refused: null }),
       (err: unknown) => {
         logReadFailure("stageplots", `the public link of ${venue.name}`, err);
-        if (live) setRead((was) => ({ key, url: was?.key === key ? was.url : null, failed: true }));
+        const refused = (err as ApiError).status === 403 ? (err as ApiError).message : null;
+        if (live) setRead((was) => ({ key, url: was?.key === key ? was.url : null, failed: true, refused }));
       },
     );
     return () => {
@@ -108,7 +110,9 @@ export function usePublishedLink(venue: VenueView): { url: string | null; failed
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, attempt, venue.id]);
   const retry = () => setAttempt((n) => n + 1);
-  return read && read.key === key ? { url: read.url, failed: read.failed, retry } : { url: null, failed: false, retry };
+  return read && read.key === key
+    ? { url: read.url, failed: read.failed, refused: read.refused, retry }
+    : { url: null, failed: false, refused: null, retry };
 }
 
 /**
@@ -350,12 +354,16 @@ export function PublishCard({
           {published.failed && (
             <p role="alert" className={cn(statusLine, "-mt-1.5 text-danger-11")}>
               <CircleXIcon aria-hidden />
-              <span>
-                The link could not be read from the server.{" "}
-                <button type="button" className="underline underline-offset-2" onClick={published.retry}>
-                  Try again
-                </button>
-              </span>
+              {published.refused ? (
+                <span>{published.refused}</span>
+              ) : (
+                <span>
+                  The link could not be read from the server.{" "}
+                  <button type="button" className="underline underline-offset-2" onClick={published.retry}>
+                    Try again
+                  </button>
+                </span>
+              )}
             </p>
           )}
           {copy === "copied" && (
