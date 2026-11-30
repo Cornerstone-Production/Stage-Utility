@@ -141,6 +141,24 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
     return true;
   }
 
+  /**
+   * A next-service record the split resumed keeps the end it was closed at and
+   * the day's total of its own last reading: the lull's readings moved both on,
+   * and going back says the lull was the stopped service's. Only once the
+   * lull's counts have left it: in a record that keeps them (one joined without
+   * aligning, see takeAfterStop) the end and total stay theirs. A record
+   * stored open keeps the end going back gave it, never written back open.
+   */
+  protected override restoreAfterGoBack(record: ServiceAttendance, before: ServiceAttendance, lullFrom: string): boolean {
+    const lullMs = Date.parse(lullFrom);
+    if (record.samples.some((x) => Date.parse(x.t) >= lullMs)) return false;
+    const endedAt = before.endedAt ?? record.endedAt;
+    if (record.endedAt === endedAt && record.totalAttendance === before.totalAttendance) return false;
+    record.endedAt = endedAt;
+    record.totalAttendance = before.totalAttendance;
+    return true;
+  }
+
   /** What (if anything) to sample this tick — see attendance-phase.ts. */
   private classify(live: PcoLiveDTO): Phase | null {
     return classifyPhase(live, {

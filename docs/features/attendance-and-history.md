@@ -109,6 +109,12 @@ says so:
 [attendance-recorder] 2 arrival count(s) 100:200:1002 held from before 100:200:1001 was stopped stay there: they are its own
 ```
 
+A next-service record the split resumed is left closed where it was before
+the split, with the day's total of its own last reading: the lull is the
+stopped service's, so the end and total the lull's readings gave it go too. A
+record that keeps the lull's counts, because it was joined without aligning,
+keeps their end and total with them.
+
 The clock is not the only thing that can end a hold. While held, the item the
 open record OPENED with — its very first entry — going live again means the
 next service has begun, whatever the ten-minute rule still says: an overrunning
