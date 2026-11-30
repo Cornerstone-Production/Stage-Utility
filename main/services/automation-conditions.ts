@@ -12,24 +12,21 @@
 import type { ConditionCtx, ConditionDef } from "../types/automation.js";
 import { findPvpLayer, hasContent, type PvpLayerDTO } from "../types/pvp.js";
 import { zonedMinuteOfDay, zonedParts } from "./app-timezone.js";
+import { nearStart } from "./live-service-gate.js";
 import { INTEGRATIONS } from "./automation-triggers.js";
 import { externKeyed } from "../types/extern-keyed.js";
 
 /**
  * How long before a service starts the building counts as "in a service" for a
- * cue, and how long after a start PCO may sit in preservice before we stop
- * assuming the service is running.
+ * cue: an hour, because that is when setup finishes and people arrive.
  *
- * The lead is an hour because that is when setup finishes and people arrive. The
- * grace is short on purpose and is the one real hole: PCO reports `preservice`
- * from the moment a plan has a service time — days out, per PCO's own "6 days"
- * countdown — so it cannot be treated as "a service is happening" without an
- * anchor. Half an hour past the start covers a late start; past that, an
- * undriven PCO Live is indistinguishable from a service that has finished, and
- * refusing every teardown cue all afternoon is the worse failure.
+ * How long after a start Planning Center may sit in preservice before that stops
+ * is the gate's START_GRACE_MS (live-service-gate.ts nearStart), shared with
+ * Home. It is short on purpose and is the one real hole: past it, an undriven
+ * PCO Live is indistinguishable from a service that has finished, and refusing
+ * every teardown cue all afternoon is the worse failure.
  */
 export const CUE_SERVICE_LEAD_MS = 60 * 60_000;
-export const CUE_SERVICE_GRACE_MS = 30 * 60_000;
 
 /**
  * What Planning Center says about right now, for the one condition that has to
@@ -55,13 +52,8 @@ export function serviceQuietness(ctx: ConditionCtx, now: number): ServiceQuietne
   if (!ctx.pcoLive) return "unknown";
   if (ctx.pcoLive.mode === "item") return "live";
   if (ctx.pcoLive.mode !== "preservice") return "quiet";
-  const startsAt = ctx.pcoLive.startsAtMs;
-  // Preservice with no time to anchor to: fail closed.
-  if (startsAt === null) return "starting";
-  const untilStart = startsAt - now;
-  return untilStart <= CUE_SERVICE_LEAD_MS && -untilStart <= CUE_SERVICE_GRACE_MS
-    ? "starting"
-    : "quiet";
+  // Preservice with no time to anchor to (null): fail closed.
+  return nearStart(ctx.pcoLive.startsAtMs, now, { leadMs: CUE_SERVICE_LEAD_MS }) === false ? "quiet" : "starting";
 }
 
 /** "HH:MM" -> minutes since midnight, or null. */

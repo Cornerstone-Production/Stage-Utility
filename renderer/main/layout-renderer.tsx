@@ -55,7 +55,7 @@ import { RossTalkButton } from "./rosstalk-button";
 import { useTranscript } from "./use-transcript";
 import { usePlanItemsStatus } from "./use-plan-items";
 import { useServiceTimeline } from "./use-service-timeline";
-import { computePcoTimer, fmtDuration, projectedServiceEndMs } from "./pco-timer";
+import { fmtDuration, projectedServiceEndMs, secondsToStart } from "./pco-timer";
 import { servicePacing } from "./service-pacing";
 import { EmbeddedView, EmbedFontBox, EmbedNotice } from "./embedded-view";
 import { useEmbedBoxHeight } from "./embed-box";
@@ -677,12 +677,6 @@ function Captioned({ caption, ts, children }: { caption?: string | null; ts: CSS
   );
 }
 
-/** Seconds until the next service, or null. Same source as the context bar. */
-function homeSecondsToStart(ctx: LayoutRenderCtx): number | null {
-  const t = computePcoTimer(ctx.pcoLive, ctx.now);
-  return t && !t.over ? t.seconds : null;
-}
-
 /**
  * One object's content, plus its caption if it has one.
  *
@@ -1036,7 +1030,7 @@ function ObjectBody({ o, ctx }: { o: LayoutObject; ctx: LayoutRenderCtx }) {
           now={ctx.now}
           onlineOutputIds={ctx.onlineOutputIds}
           onlineKnown={ctx.onlineKnown}
-          secondsToStart={homeSecondsToStart(ctx)}
+          secondsToStart={secondsToStart(ctx.pcoLive, ctx.now)}
           pcoLive={ctx.pcoLive}
           pcoLiveKnown={ctx.pcoLiveKnown}
           interactive={!!live}

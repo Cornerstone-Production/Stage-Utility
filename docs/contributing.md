@@ -595,7 +595,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/first-free.ts` | A name or id not already taken | `firstFree`, `firstFreeNumbered` |
 | `main/services/http-origin.ts` | Host and Origin rules | `isCrossOrigin`, `hostnameOf`, `originFromHost` |
 | `main/services/integration-base.ts` | An integration's connect, reconnect and outage log | `ConnectionLifecycle`, `StatusIntegration` |
-| `main/services/live-service-gate.ts` | Is a service running? Should a recorder record? | `serviceRunning`, `inLiveItem`, `shouldRecordLive` |
+| `main/services/live-service-gate.ts` | Is a service running, or is Live on an item? Is a start near? Should a recorder record? | `serviceRunning`, `inLiveItem`, `nearStart` with `countdownStartMs`, `shouldRecordLive` |
 | `main/services/publish-target.ts` | Where a publisher sends, and hiding its token in what it says | `resolvePublishTarget`, `hideSecrets` |
 | `main/services/repeat-log.ts` | Logging a failure once per outage, not once per retry | `OutageLog`, `RepeatLog` |
 | `main/services/reply-error.ts` | What a failure says to the caller: no path, no stack | `replyMessage` for a thrown value, `replyText` for a message in hand; a route's `error()` already runs its message through it |

@@ -86,8 +86,9 @@ export interface ConditionDef {
 /** The current-state snapshot conditions are evaluated against. */
 export interface ConditionCtx {
   /** The live snapshot, or null when Planning Center has not been read.
-   *  `startsAtMs` is the countdown target ("preservice") or the service time —
-   *  what `service.is-not-live` needs to tell "an hour before" from "next week". */
+   *  `startsAtMs` is when a countdown ("preservice") counts down to, null in any
+   *  other mode — what `service.is-not-live` needs to tell "an hour before" from
+   *  "next week" (live-service-gate.ts countdownStartMs). */
   pcoLive: { mode: string; serviceTimeId: string | null; startsAtMs: number | null } | null;
   /** Whether the Planning Center integration is set up at all. A null `pcoLive`
    *  means "cannot be read" only if it is; otherwise there is nothing to read and

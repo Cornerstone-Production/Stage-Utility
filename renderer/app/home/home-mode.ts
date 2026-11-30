@@ -10,7 +10,7 @@
 // unhydrated Home must never do is pick a mood and correct itself in front of
 // the operator.
 
-import { serviceRunning } from "@main/services/live-service-gate";
+import { countdownStartMs, nearStart, serviceRunning } from "@main/services/live-service-gate";
 
 /**
  * How close to a service "pre-service" starts meaning live.
@@ -22,7 +22,9 @@ import { serviceRunning } from "@main/services/live-service-gate";
  *
  * Two hours is the window in which someone is setting up for a service rather
  * than preparing for one later in the week. Outside it, "what still needs
- * doing" is the question; inside it, the countdown is.
+ * doing" is the question; inside it, the countdown is. Past the start it holds
+ * for the gate's START_GRACE_MS, as automation does: after that a countdown
+ * nobody started is a service that is not happening.
  */
 export const PRESERVICE_LIVE_WINDOW_SEC = 2 * 60 * 60;
 
@@ -52,14 +54,17 @@ export type HomeModeOrUnknown = HomeMode | "unknown";
  *   then vanish.
  * @param pcoLive The live payload, or null. Once `liveKnown`, null is a real
  *   answer — Planning Center is not configured — and stays idle.
- * @param secondsToStart Seconds until the service begins, for `preservice`.
- *   Null when unknown — treated as too far out, because guessing "live" puts
- *   the wrong page in front of someone all week.
+ * @param nowMs The server's clock (renderer/lib/server-clock.ts), which the
+ *   countdown is measured against. Required, and the only time input: the grid
+ *   and the cards inside it each passed their own seconds-to-start, worked out
+ *   differently, and ten minutes past an undriven start one page drew both
+ *   moods. A countdown with no start is treated as too far out, because
+ *   guessing "live" puts the wrong page in front of someone all week.
  */
 export function homeMode(
   liveKnown: boolean,
   pcoLive: PcoLiveDTO | null,
-  secondsToStart: number | null = null,
+  nowMs: number,
 ): HomeModeOrUnknown {
   if (!liveKnown) return "unknown";
   if (!pcoLive) return "idle";
@@ -70,8 +75,8 @@ export function homeMode(
   // A service is genuinely running: the recorders' own reading, so an item
   // parked past SERVICE END (how every service ends) is not one.
   if (serviceRunning(pcoLive)) return "live";
-  if (pcoLive.mode === "item") return "idle";
-  // Pre-service, and only close to the start.
-  if (secondsToStart === null) return "idle";
-  return secondsToStart <= PRESERVICE_LIVE_WINDOW_SEC ? "live" : "idle";
+  // Counting down, and only close to the start. Not a countdown (parked past
+  // SERVICE END) has no start, and is idle.
+  const near = nearStart(countdownStartMs(pcoLive), nowMs, { leadMs: PRESERVICE_LIVE_WINDOW_SEC * 1000 });
+  return near === true ? "live" : "idle";
 }

@@ -52,6 +52,16 @@ export function computePcoTimer(pcoLive: PcoLiveDTO | null, serverNow: number): 
 }
 
 /**
+ * Seconds until the service starts while Planning Center counts down to it; null
+ * otherwise, and once the start has passed. What "Next service · in 1:30:00"
+ * reads: a live item's remaining time is not a start.
+ */
+export function secondsToStart(pcoLive: PcoLiveDTO | null, serverNow: number): number | null {
+  const t = computePcoTimer(pcoLive, serverNow);
+  return t?.mode === "preservice" && !t.over ? t.seconds : null;
+}
+
+/**
  * The countdown to a plan's own start, for a plan the live feed does not cover.
  *
  * The same shape as the pre-service timer, so the header draws it the same way

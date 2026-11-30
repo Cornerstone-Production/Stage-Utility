@@ -81,6 +81,45 @@ export function serviceRunning(live: PcoLiveDTO, opts: { stale?: boolean; nowMs?
 }
 
 /**
+ * How long past its start a countdown still counts as a service about to begin.
+ *
+ * Planning Center reports `preservice` from the moment a plan has a service time,
+ * days out, and keeps reporting it past the start while nobody drives Live: until
+ * the plan rolls over, or in manual plan mode for days. So a countdown says "a
+ * service is starting" only near its start. Half an hour past it covers a late
+ * start; past that, an undriven Live is indistinguishable from a service that has
+ * finished. Home's mood and automation's "no service is live" share it.
+ */
+export const START_GRACE_MS = 30 * 60_000;
+
+/**
+ * The instant a preservice countdown counts down to: its target (the top of the
+ * plan, which pre-roll items above SERVICE START put before the service time),
+ * else the service time. Null outside preservice, or with neither.
+ */
+export function countdownStartMs(live: Pick<PcoLiveDTO, "mode" | "targetAt" | "serviceTimeStartsAt">): number | null {
+  if (live.mode !== "preservice") return null;
+  const t = Date.parse(live.targetAt ?? live.serviceTimeStartsAt ?? "");
+  return Number.isFinite(t) ? t : null;
+}
+
+/**
+ * Is a start near: no more than `leadMs` ahead of now, and no more than
+ * `graceMs` (START_GRACE_MS unless the caller names its own) behind it?
+ *
+ * The second question beside serviceRunning: not "is a service running" but "is
+ * one about to". Every reader names its own lead, because each means a different
+ * lead-up: Home two hours of setup, a cue the hour people arrive, attendance the
+ * operator's taper window. Null with no start to measure from, so each caller
+ * decides which way an unknown start fails.
+ */
+export function nearStart(startMs: number | null, nowMs: number, opts: { leadMs: number; graceMs?: number }): boolean | null {
+  if (startMs === null || !Number.isFinite(startMs)) return null;
+  const untilStart = startMs - nowMs;
+  return untilStart <= opts.leadMs && -untilStart <= (opts.graceMs ?? START_GRACE_MS);
+}
+
+/**
  * The gate every recorder asks.
  *
  * @param hasOpenRecord true when this recorder holds a record that is not yet

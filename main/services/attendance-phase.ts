@@ -26,7 +26,7 @@
 // the last item. The 60-minute window was configured, read, and never reached.
 
 import type { PcoLiveDTO } from "../types/stage.js";
-import { isServiceNearNow, shouldRecordLive } from "./live-service-gate.js";
+import { isServiceNearNow, nearStart, shouldRecordLive } from "./live-service-gate.js";
 
 export type Phase = "pre" | "service" | "post";
 
@@ -106,8 +106,10 @@ export function classifyPhase(
 
   // 2. The arrival ramp.
   if (live.mode === "preservice" && ctx.preMs > 0 && isServiceNearNow(live, nowMs)) {
-    const start = live.serviceTimeStartsAt ? Date.parse(live.serviceTimeStartsAt) : NaN;
-    if (Number.isFinite(start) && start - nowMs <= ctx.preMs && nowMs <= start + RAMP_GRACE_MS) {
+    // Anchored on the service time, not the countdown target: the room fills for
+    // the service, and the operator's taper window is measured from it.
+    const start = live.serviceTimeStartsAt ? Date.parse(live.serviceTimeStartsAt) : null;
+    if (nearStart(start, nowMs, { leadMs: ctx.preMs, graceMs: RAMP_GRACE_MS }) === true) {
       return "pre";
     }
     // Deliberately falls through to the taper rather than returning. See the header.

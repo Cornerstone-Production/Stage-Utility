@@ -318,7 +318,7 @@ exactly, and a Large leaves a gap two stacked Smalls complete.
 | | |
 |---|---|
 | **Always** | every day |
-| **During a service** | only while a plan is running |
+| **During a service** | while a plan is running, and from two hours before its start until half an hour after it while nothing has begun. Not once Planning Center Live is parked on an item past the plan's **SERVICE END** header |
 | **Rest of the week** | only while one is not |
 
 ### Placement and gaps

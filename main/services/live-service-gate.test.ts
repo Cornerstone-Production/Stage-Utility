@@ -6,7 +6,10 @@ import { setAppTimeZone } from "./app-timezone.js";
 import { makeLive } from "./fixtures/live-dto.js";
 import {
   SERVICE_START_WINDOW_MS,
+  START_GRACE_MS,
+  countdownStartMs,
   isServiceNearNow,
+  nearStart,
   serviceDateKey,
   shouldRecordLive,
 } from "./live-service-gate.js";
@@ -108,5 +111,42 @@ describe("serviceDateKey", () => {
     const tick = live(new Date(SERVICE_START).toISOString());
     assert.equal(serviceDateKey(tick, SERVICE_START + 6 * 60 * 60_000), "2026-08-02");
     setAppTimeZone(null);
+  });
+});
+
+describe("countdownStartMs", () => {
+  it("is the countdown's target, which pre-roll puts before the service time", () => {
+    const t = makeLive({ mode: "preservice", targetAt: "2026-08-02T23:20:00Z", serviceTimeStartsAt: "2026-08-02T23:30:00Z" });
+    assert.equal(countdownStartMs(t), Date.parse("2026-08-02T23:20:00Z"));
+  });
+
+  it("falls back to the service time", () => {
+    assert.equal(countdownStartMs(makeLive({ mode: "preservice", serviceTimeStartsAt: "2026-08-02T23:30:00Z" })), SERVICE_START);
+  });
+
+  it("is null outside a countdown, and with nothing to count to", () => {
+    assert.equal(countdownStartMs(live(new Date(SERVICE_START).toISOString())), null);
+    assert.equal(countdownStartMs(makeLive({ mode: "preservice" })), null);
+    assert.equal(countdownStartMs(makeLive({ mode: "preservice", targetAt: "not a time" })), null);
+  });
+});
+
+describe("nearStart", () => {
+  const LEAD = 60 * 60_000;
+
+  it("holds from the lead before the start through the grace after it, both ends inclusive", () => {
+    assert.equal(nearStart(SERVICE_START, SERVICE_START - LEAD, { leadMs: LEAD }), true);
+    assert.equal(nearStart(SERVICE_START, SERVICE_START - LEAD - 1, { leadMs: LEAD }), false);
+    assert.equal(nearStart(SERVICE_START, SERVICE_START + START_GRACE_MS, { leadMs: LEAD }), true);
+    assert.equal(nearStart(SERVICE_START, SERVICE_START + START_GRACE_MS + 1, { leadMs: LEAD }), false);
+  });
+
+  it("takes a reader's own grace", () => {
+    assert.equal(nearStart(SERVICE_START, SERVICE_START + 6 * 60_000, { leadMs: LEAD, graceMs: 5 * 60_000 }), false);
+  });
+
+  it("is null, not false, with no start: the caller decides which way that fails", () => {
+    assert.equal(nearStart(null, SERVICE_START, { leadMs: LEAD }), null);
+    assert.equal(nearStart(Number.NaN, SERVICE_START, { leadMs: LEAD }), null);
   });
 });
