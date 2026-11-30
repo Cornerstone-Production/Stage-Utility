@@ -74,6 +74,22 @@ export function logShortened(full: string, shown: string): void {
 }
 
 /**
+ * The status a caught value answers, for a catch that would otherwise answer
+ * `fallback` (the 400 of a body the route refused) for everything it caught.
+ *
+ * A failed write is not the caller's mistake: a filesystem error (a full or
+ * read-only disk) is a 500, and an error that declares 503 (a store whose file
+ * could not be read) keeps it. Anything else is the route's own refusal and keeps
+ * `fallback`. A status another error declares (409, 413) is left to the route that
+ * knows it: rethrow it to the dispatcher (remote-server.ts handlerErrorStatus).
+ */
+export function replyStatus(err: unknown, fallback = 400): number {
+  const declared = (err as { status?: unknown } | null)?.status;
+  if (typeof declared === "number") return declared === 503 ? 503 : fallback;
+  return fileCode(err) ? 500 : fallback;
+}
+
+/**
  * What to tell the caller about a thrown value.
  *
  * An error that declares its own status (a 409 refusal, the 503 of an unreadable

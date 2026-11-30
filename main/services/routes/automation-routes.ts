@@ -2,9 +2,8 @@
 //
 // Every route must finish responding before it returns (see RouteCtx).
 
-import { replyMessage } from "../reply-error.js";
 import { isRecord } from "../../types/is-record.js";
-import { type RouteCtx, error, json, readObjectBody } from "./context.js";
+import { type RouteCtx, error, json, readObjectBody, replyFailure } from "./context.js";
 import { AUTOMATION_ACTIONS } from "../automation-actions.js";
 import { invokeAction } from "../action-invoke.js";
 import { AUTOMATION_CONDITIONS } from "../automation-conditions.js";
@@ -295,7 +294,7 @@ export async function automationRoutes(c: RouteCtx): Promise<void> {
       json(res, { ...rule, issues }, 201);
     } catch (err) {
       // A duplicate or malformed cue name is the caller's problem, not a 500.
-      error(res, replyMessage(err), 400);
+      replyFailure(res, err);
     }
     return;
   }
@@ -348,7 +347,7 @@ export async function automationRoutes(c: RouteCtx): Promise<void> {
       logSavedOff(rule.name, issues);
       json(res, { ...rule, issues: issuesFor(rule) });
     } catch (err) {
-      error(res, replyMessage(err), 400);
+      replyFailure(res, err);
     }
     return;
   }

@@ -35,7 +35,7 @@
 //
 // Every route must finish responding before it returns (see RouteCtx).
 
-import { type RouteCtx, error, json, readBodyOrEmpty, readJsonObject } from "./context.js";
+import { type RouteCtx, error, json, readBodyOrEmpty, readJsonObject, replyFailure } from "./context.js";
 import { replyMessage } from "../reply-error.js";
 import { scrub } from "../scrub.js";
 import { automationEngine } from "../automation-engine.js";
@@ -148,7 +148,7 @@ export async function cueRoutes(c: RouteCtx): Promise<void> {
       // The secret is in this response and nowhere else, ever again.
       json(res, { token: minted.token, secret: minted.secret }, 201);
     } catch (err) {
-      error(res, replyMessage(err), 400);
+      replyFailure(res, err);
     }
     return;
   }

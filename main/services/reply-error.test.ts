@@ -11,7 +11,8 @@ import * as path from "node:path";
 import { describe, it } from "node:test";
 
 import { captureConsole } from "./fixtures/capture-console.js";
-import { replyMessage, replyText } from "./reply-error.js";
+import { StoreReadError } from "./data-store.js";
+import { replyMessage, replyStatus, replyText } from "./reply-error.js";
 
 const { error } = await import("./routes/context.js");
 
@@ -67,6 +68,27 @@ describe("replyMessage", () => {
     const lines = captureConsole(t, "warn");
     replyMessage(new Error("could not convert: open '/home/pi/a.png'"));
     assert.ok(lines.some((l) => l.includes("/home/pi/a.png")), "the cause was dropped from the log");
+  });
+});
+
+describe("replyStatus", () => {
+  it("answers a real filesystem failure 500, whatever the route's own refusal answers", async () => {
+    const err = await realNoEntry();
+    assert.equal(replyStatus(err), 500);
+    assert.equal(replyStatus(err, 422), 500);
+  });
+
+  it("keeps the 503 of an unreadable store", async () => {
+    assert.equal(replyStatus(new StoreReadError("settings.json", await realNoEntry())), 503);
+  });
+
+  it("leaves the route's own refusal at its status", () => {
+    assert.equal(replyStatus(new Error("body.mode must be sideways")), 400);
+    assert.equal(replyStatus(new Error("no such rule"), 404), 404);
+  });
+
+  it("does not read a status the route did not choose to forward (409, 413) as a failed write", () => {
+    assert.equal(replyStatus(Object.assign(new Error("recording"), { status: 409 })), 400);
   });
 });
 

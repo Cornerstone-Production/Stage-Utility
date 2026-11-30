@@ -1041,7 +1041,14 @@ class ConfigSnapshotService {
 
   async get(id: string): Promise<ConfigSnapshot> {
     if (!/^[A-Za-z0-9-]+$/.test(id)) throw new Error("Invalid snapshot id.");
-    const raw = await fs.readFile(path.join(this.snapshotsDir(), `${id}.json`), "utf8");
+    let raw: string;
+    try {
+      raw = await fs.readFile(path.join(this.snapshotsDir(), `${id}.json`), "utf8");
+    } catch (err) {
+      // An id nothing was saved under is the caller's mistake (a 400), not a disk failure (a 500).
+      if (isNotFound(err)) throw new Error(`There is no saved snapshot "${id}".`);
+      throw err;
+    }
     return JSON.parse(raw) as ConfigSnapshot;
   }
 

@@ -4,7 +4,7 @@
 // redirects to the display it is bound to, or shows the holding screen — so the
 // SD card holds no display number and the server decides what a screen shows.
 
-import { type RouteCtx, json, error, readBody, readJsonObject, readObjectBody } from "./context.js";
+import { type RouteCtx, json, error, readBody, readJsonObject, readObjectBody, replyFailure } from "./context.js";
 import { BindingsRestoring, bindingWritesHeld, kioskDevicesStore, authorise, claim, release, findById, findByOutput, matchByMac, withoutTokens, pinSecret, setEnabled, updateDevices } from "../kiosk-devices-store.js";
 import { seenDevices, startScan, stopScan, scanning, forgetSeen, rememberSecret, secretFor, rememberScreen, recordHealth, noteSwitchAnswer, takeChange, forgetChange, healthList, forgetHealth, firstSecretMismatch, forgetSecretMismatch, forgetSecret, announceDevices } from "../kiosk-presence.js";
 import { MachineUpdates, minutes, parseCheck, REPORT_TTL_MS } from "../machine-updates.js";
@@ -18,7 +18,6 @@ import { stageController } from "../stage-controller.js";
 import type { CreateScreenInput } from "../../types/views.js";
 import { answerScreenWriteFailure, CREATE_SCREEN_FIELDS, readCreateScreenBody, refuseMode } from "./screen-write.js";
 import { errorMessage } from "../errors.js";
-import { replyMessage } from "../reply-error.js";
 import { StoreReadError } from "../data-store.js";
 import { createReadStream } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -595,7 +594,7 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
     } catch (err) {
       // Not the caller's mistake: the dispatcher answers these 503.
       if (err instanceof StoreReadError || err instanceof BindingsRestoring) throw err;
-      error(res, replyMessage(err));
+      replyFailure(res, err);
     }
     return;
   }
@@ -635,7 +634,7 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
     } catch (err) {
       // Not the caller's mistake: the dispatcher answers these 503.
       if (err instanceof StoreReadError || err instanceof BindingsRestoring) throw err;
-      error(res, replyMessage(err));
+      replyFailure(res, err);
     }
     return;
   }

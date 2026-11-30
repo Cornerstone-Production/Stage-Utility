@@ -7,9 +7,8 @@
 // means "handled, stop" (see RouteCtx). Ordering within this module is preserved.
 
 import { errorMessage } from "../errors.js";
-import { replyMessage } from "../reply-error.js";
 import { isStringList } from "../../types/is-record.js";
-import { type RouteCtx, json, error, readJsonObject } from "./context.js";
+import { type RouteCtx, json, error, readJsonObject, replyFailure } from "./context.js";
 import { hostNames } from "../host-names.js";
 import { refuseUnansweredHost } from "./host-name-routes.js";
 import { stageController } from "../stage-controller.js";
@@ -189,7 +188,7 @@ export async function displaySettingsRoutes(c: RouteCtx): Promise<void> {
       try {
         state = await stageController.setPublicUrl(url);
       } catch (err) {
-        error(res, replyMessage(err));
+        replyFailure(res, err);
         return;
       }
       hostNames.publicUrlChanged();
@@ -205,7 +204,7 @@ export async function displaySettingsRoutes(c: RouteCtx): Promise<void> {
       try {
         json(res, await stageController.setIconColor(key, color));
       } catch (err) {
-        error(res, replyMessage(err));
+        replyFailure(res, err);
       }
       return;
     }
@@ -218,7 +217,7 @@ export async function displaySettingsRoutes(c: RouteCtx): Promise<void> {
       try {
         json(res, await stageController.setIconGlyph(key, glyph));
       } catch (err) {
-        error(res, replyMessage(err));
+        replyFailure(res, err);
       }
       return;
     }
