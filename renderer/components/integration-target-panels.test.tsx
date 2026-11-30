@@ -32,7 +32,7 @@ const { OscTargetsPanel } = await import("./osc-targets-panel.js");
 const { RossTalkTargetsPanel } = await import("./rosstalk-targets-panel.js");
 const { WirelessConnectionsPanel } = await import("./wireless-connections-panel.js");
 const { toggleIntegration } = await import("./integrations-panel.js");
-const { onNotification } = await import("../lib/api.js");
+const { onNotification, __sseFallback } = await import("../lib/api.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
 const clients: InstanceType<typeof QueryClient>[] = [];
@@ -340,9 +340,13 @@ describe("an integration switched on", () => {
   // every integration's connection pushes: the toggle's reply is set only if no
   // push arrived while it was out.
   const STATE = (connection: string) => ({ id: "obs", enabled: true, configured: true, connection, message: null, config: {} });
-  for (const [what, pushed, applied] of [
-    ["takes its reply when no push arrived while it was out", false, [STATE("connecting")]],
-    ["leaves its reply when a push arrived while it was out", true, []],
+  // A push that arrived while the write was out and then a stream that dropped: the write's
+  // own push may have been in what the drop lost, and a reconnect's hello carries only some
+  // channels' state, so the reply is the only copy of the change this tab will see.
+  for (const [what, pushed, dropped, applied] of [
+    ["takes its reply when no push arrived while it was out", false, false, [STATE("connecting")]],
+    ["leaves its reply when a push arrived while it was out", true, false, []],
+    ["takes its reply when a push arrived and the stream then dropped while it was out", true, true, [STATE("connecting")]],
   ] as const) {
     test(what, async () => {
       const channel = "integrations:state-changed";
@@ -366,6 +370,10 @@ describe("an integration switched on", () => {
         const toggled = toggleIntegration("obs", true, { label: "OBS", setBusy: () => {}, onStateChange: (s) => got.push(s) });
         await settle();
         if (pushed) FakeEventSource.last!.push(channel, [STATE("connected")]);
+        if (dropped) {
+          __sseFallback.noteStream(true);
+          __sseFallback.noteStream(false);
+        }
         release();
         await toggled;
         assert.deepEqual(net.calls, ["POST /api/integrations/obs/enabled"]);

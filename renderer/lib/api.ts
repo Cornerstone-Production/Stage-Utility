@@ -2240,10 +2240,13 @@ export interface StreamStatus {
   downSince: number | null;
 }
 let streamStatus: StreamStatus = { up: false, downSince: null };
+/** Times the stream has gone down, for {@link applyReplyUnlessPushed}. */
+let streamDrops = 0;
 const streamStatusListeners = new Set<() => void>();
 
 function noteStream(up: boolean): void {
   if (streamStatus.up === up) return;
+  if (!up) streamDrops++;
   streamStatus = up ? { up: true, downSince: null } : { up: false, downSince: Date.now() };
   for (const cb of streamStatusListeners) cb();
 }
@@ -2823,15 +2826,20 @@ const livePushes = new Map<string, number>();
  * turned back into "Connecting…" by a reply read late. Resolves to the reply
  * either way, for a caller that reads more than the list from it.
  *
+ * A stream that dropped while the write was out gives the reply back its say:
+ * the write's own push may have been what the drop lost, and a reconnect's hello
+ * replays only some channels' state (a past service's history, for one).
+ *
  * Only for a write whose change is pushed on `channel` before it is answered,
  * whatever else is pushed there: a skipped reply's change then always arrives
  * on its own push. A write that is answered but not pushed would lose its
  * change on screen whenever another push landed while it was out.
  */
 export async function applyReplyUnlessPushed<T>(channel: string, write: () => Promise<T>, apply: (reply: T) => void): Promise<T> {
-  const before = livePushes.get(channel) ?? 0;
+  const pushes = livePushes.get(channel) ?? 0;
+  const drops = streamDrops;
   const reply = await write();
-  if ((livePushes.get(channel) ?? 0) === before) apply(reply);
+  if (streamDrops !== drops || (livePushes.get(channel) ?? 0) === pushes) apply(reply);
   return reply;
 }
 
