@@ -54,7 +54,8 @@ afterEach(() => {
 });
 
 async function mount(): Promise<void> {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // gcTime Infinity: a query built after the test ends (a late save reply) schedules no collection timer to hold the process open.
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
   clients.push(client);
   render(
     React.createElement(
@@ -101,17 +102,20 @@ describe("a Spectera connection edited in the panel", () => {
     commit(password, "entered-for-b");
     await settle();
     release();
-    await settle({ turns: 3 });
 
+    // The last save's password lands after a disk write, so wait for what the
+    // server holds rather than a count of turns.
     const saves = bridge.writes.filter((w) => w.method === "PATCH");
-    assert.equal(saves.length, 3, JSON.stringify(saves));
-    const config = wirelessManager.listConnections().find((c) => c.id === id)!.config;
-    const stored = (await secretsStore.getSecrets(wirelessSecretSlot(id))).password;
-    assert.deepEqual(
-      { host: config.host, port: config.port, password: stored },
-      { host: "spectera-b.example", port: 8443, password: "entered-for-b" },
-      `the server was sent: ${saves.map((w) => w.body).join(" then ")}`,
-    );
+    await eventually(async () => {
+      assert.equal(saves.length, 3, JSON.stringify(saves));
+      const config = wirelessManager.listConnections().find((c) => c.id === id)!.config;
+      const stored = (await secretsStore.getSecrets(wirelessSecretSlot(id))).password;
+      assert.deepEqual(
+        { host: config.host, port: config.port, password: stored },
+        { host: "spectera-b.example", port: 8443, password: "entered-for-b" },
+        `the server was sent: ${saves.map((w) => w.body).join(" then ")}`,
+      );
+    });
   });
 
   test("keeps an address left just before a model is picked, before the address's save has answered", async (t) => {
@@ -140,11 +144,13 @@ describe("a Spectera connection edited in the panel", () => {
 
     const saves = bridge.writes.filter((w) => w.method === "PATCH").slice(-2);
     assert.equal(saves.length, 2, JSON.stringify(saves));
-    const config = wirelessManager.listConnections().find((c) => c.id === id)!.config;
-    assert.deepEqual(
-      { host: config.host, model: config.model },
-      { host: "ewdx-b.example", model: "EM2" },
-      `the server was sent: ${saves.map((w) => w.body).join(" then ")}`,
-    );
+    await eventually(() => {
+      const config = wirelessManager.listConnections().find((c) => c.id === id)!.config;
+      assert.deepEqual(
+        { host: config.host, model: config.model },
+        { host: "ewdx-b.example", model: "EM2" },
+        `the server was sent: ${saves.map((w) => w.body).join(" then ")}`,
+      );
+    });
   });
 });
