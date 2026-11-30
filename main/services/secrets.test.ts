@@ -220,6 +220,14 @@ describe("secrets store", () => {
       }
     });
 
+    it("a save with nothing removes the slot from the file, rather than leaving {}", async () => {
+      for (const save of [() => secretsStore.clearSecrets("good"), () => secretsStore.setSecrets("good", {}), () => secretsStore.setManySecrets({ good: {} })]) {
+        await reload(WRONG);
+        await save();
+        assert.equal("good" in (await onDisk()), false);
+      }
+    });
+
     it("names a slot that is not an object when a save replaces it", async (t) => {
       await reload(WRONG);
       const lines: string[] = [];
