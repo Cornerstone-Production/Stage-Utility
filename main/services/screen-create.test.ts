@@ -244,7 +244,7 @@ describe("createScreen — the kind and the starting layout of a new view", () =
   });
 
   it("takes back the screen and the view when the layout cannot be written, so no half-made view stays", async () => {
-    const restore = failNext("setViewLayout", "disk full");
+    const restore = failNext("setViewLayoutNow", "disk full");
     try {
       await assert.rejects(
         () => stageController.createScreen({ name: "Doomed", newView: "wall", layout: startingLayout }),
