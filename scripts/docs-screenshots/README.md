@@ -83,7 +83,8 @@ the scratch directory on every Planning Center request. `{"live": true}` lists t
 live Weekend plan with "Hold Fast" on air; `"item"` puts another rundown item on
 air by its index in `world.ts` `RUNDOWN` (`13`, "Stream Buffer", is past SERVICE
 END: a service that has ended), and `"item": null` puts nothing on air, so the plan
-counts down to a start 14 minutes gone. Then `POST /api/refresh` and
+counts down to a start that has passed: the service time 14 minutes ago, and the
+countdown's own target, the top of the pre-roll, about 29 minutes ago. Then `POST /api/refresh` and
 `POST /api/plan` with the live plan's id (`world.ts` `LIVE_PLAN_ID`), as the capture
 step does.
 
