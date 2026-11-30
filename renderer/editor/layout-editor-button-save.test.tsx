@@ -14,7 +14,7 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, test } from "node:test";
 
 import type { LayoutObject, View } from "@main/types/views.js";
-import { eventually, installRenderDom, mountInAct, resetClientCaches, unmountAndTeardown } from "../test-dom.js";
+import { eventually, installRenderDom, mountInAct, settle, resetClientCaches, unmountAndTeardown } from "../test-dom.js";
 import { serve } from "../test-fixtures/button-server.js";
 import { reply } from "../test-fixtures/fetch-log.js";
 import { NoStream } from "../test-fixtures/no-stream.js";
@@ -25,7 +25,7 @@ const teardown = installRenderDom();
 const { render, screen, cleanup, fireEvent } = await import("@testing-library/react");
 const React = await import("react");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../components/ui/index.js");
+const { TooltipProvider, Toaster } = await import("../components/ui/index.js");
 const { LayoutEditor } = await import("./layout-editor.js");
 const { timing } = await import("./action-pane.js");
 const { RouterContextProvider, createRouter, createRootRoute, createMemoryHistory } = await import("@tanstack/react-router");
@@ -74,6 +74,7 @@ async function mount(serveOpts: Parameters<typeof serve>[0] = {}) {
         React.createElement(
           TooltipProvider,
           null,
+          React.createElement(Toaster),
           React.createElement(LayoutEditor, {
             view: VIEW,
             templates: [],
@@ -127,6 +128,10 @@ test("Save stores nothing when the command could not be written", async () => {
   await typeAMessage();
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await eventually(() => assert.equal(server.posts.length, 1));
-  await new Promise((r) => setTimeout(r, 50));
+  await settle();
+  await settle();
   assert.deepEqual(saved, [], "a layout with an unbound Button was stored after the write failed");
+  // The press write's own refusal, told once: the reason, not the reason twice.
+  const toasts = [...document.querySelectorAll("li[data-state]")].filter((t) => /already used by/.test(t.textContent ?? ""));
+  assert.equal(toasts.length, 1, "the refusal was not toasted exactly once");
 });
