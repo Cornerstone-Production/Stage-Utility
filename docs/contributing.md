@@ -194,6 +194,21 @@ It takes any visible commit, `feat` included, and it is a hard failure when the
 commit is not one in the release's range, as above. An entry has `betaOnly` or
 `omit`, never both. A prerelease reads no file, so a beta still lists the commit.
 
+#### Counting a commit as another type
+
+A commit whose type claims more than it is, most often a `feat` too small to name
+a release after, takes `"as"` in place of `"betaOnly"`, and is counted as that type
+by the notes and the release level both:
+
+```json
+{ "commit": "7d42707e", "as": "add", "reason": "Too small a feature to make this release a minor." }
+```
+
+`as` can only lower the level a commit releases at; one that would raise it fails
+the release. The level is computed before the version exists, so the release level
+reads the `as` entries of every override file and applies those whose commit is in
+its range. An entry has one of `betaOnly`, `omit` and `as`.
+
 ## Releases
 
 Automated from the commit types above, by `.github/workflows/release.yml`. Your

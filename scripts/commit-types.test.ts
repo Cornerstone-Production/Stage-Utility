@@ -82,7 +82,11 @@ function toolingRepo(version = "1.0.0") {
   fs.mkdirSync(path.join(dir, "main", "services"), { recursive: true });
   fs.copyFileSync(path.join(HERE, "release-level.sh"), path.join(dir, "scripts", "release-level.sh"));
   fs.chmodSync(path.join(dir, "scripts", "release-level.sh"), 0o755);
-  for (const f of ["commit-types.json", "internal-scopes.json"]) {
+  // The override reader it runs, and what that imports.
+  for (const f of ["release-overrides.ts", "is-main.ts"]) {
+    fs.copyFileSync(path.join(HERE, f), path.join(dir, "scripts", f));
+  }
+  for (const f of ["commit-types.json", "internal-scopes.json", "commit-subject.ts"]) {
     fs.copyFileSync(path.join(ROOT, "main", "services", f), path.join(dir, "main", "services", f));
   }
   fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ version }));
@@ -107,6 +111,25 @@ function toolingRepo(version = "1.0.0") {
         encoding: "utf8",
         env: GIT_ENV,
       }).trim();
+    },
+    /** The same, survivable: a refused override is meant to exit non-zero. */
+    runLevel(range: string) {
+      const r = spawnSync("bash", [path.join(dir, "scripts", "release-level.sh"), range], {
+        cwd: dir,
+        encoding: "utf8",
+        env: GIT_ENV,
+      });
+      return { status: r.status, stdout: (r.stdout ?? "").trim(), stderr: r.stderr ?? "" };
+    },
+    /** An override file for `version`, where release-overrides.ts reads it; null removes it. */
+    setOverrides(version: string, body: unknown) {
+      const at = path.join(dir, "docs", "release-notes", "overrides", `${version}.json`);
+      if (body === null) return fs.rmSync(at, { force: true });
+      fs.mkdirSync(path.dirname(at), { recursive: true });
+      fs.writeFileSync(at, JSON.stringify(body));
+    },
+    head() {
+      return git("rev-parse", "HEAD");
     },
   };
 }
@@ -188,6 +211,52 @@ describe("release-level.sh reads the levels from the shared list", () => {
     repo.commit("fix(z): a bug");
     assert.equal(repo.level("HEAD~3..HEAD"), "minor");
     assert.equal(repo.level("HEAD~2..HEAD"), "patch");
+  });
+});
+
+describe("an override's \"as\" counts a commit at a lower level", () => {
+  const repo = toolingRepo();
+  repo.git("tag", "v1.0.0");
+  repo.commit("fix(x): a bug");
+  const fix = repo.head();
+  repo.commit("feat(servicecue): generate the publishing token");
+  const feat = repo.head();
+  repo.commit("polish(y): spacing");
+
+  it("a feat re-typed as an add leaves the release a patch, and is a minor without it", () => {
+    assert.equal(repo.level("v1.0.0..HEAD"), "minor");
+    repo.setOverrides("1.0.1", [{ commit: feat.slice(0, 8), as: "add", reason: "too small to name a release after" }]);
+    try {
+      const r = repo.runLevel("v1.0.0..HEAD");
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.stdout, "patch");
+      // Said on the release log, with the reason.
+      assert.match(r.stderr, /counted as add: — too small to name a release after/);
+    } finally {
+      repo.setOverrides("1.0.1", null);
+    }
+  });
+
+  it("an override for a commit outside the range changes nothing", () => {
+    repo.setOverrides("1.0.1", [{ commit: feat.slice(0, 8), as: "add", reason: "an older release's file" }]);
+    try {
+      repo.commit("feat(z): a later feature");
+      assert.equal(repo.level("HEAD~1..HEAD"), "minor");
+    } finally {
+      repo.setOverrides("1.0.1", null);
+    }
+  });
+
+  it("an override that would raise a commit's level is refused, and the level fails", () => {
+    repo.setOverrides("1.0.1", [{ commit: fix.slice(0, 8), as: "feat", reason: "trying to make it bigger" }]);
+    try {
+      const r = repo.runLevel("v1.0.0..HEAD");
+      assert.notEqual(r.status, 0, `a raising override was applied: ${r.stdout}`);
+      assert.match(r.stderr, /would raise "fix\(x\): a bug" from patch to minor/);
+      assert.equal(r.stdout, "", "a level was printed after the refusal");
+    } finally {
+      repo.setOverrides("1.0.1", null);
+    }
   });
 });
 
