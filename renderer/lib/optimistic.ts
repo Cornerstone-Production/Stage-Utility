@@ -15,7 +15,7 @@ import type { QueryClient } from "@tanstack/react-query";
 
 import { errorMessage } from "@main/services/errors";
 import { toast } from "../components/ui";
-import { applyReplyUnlessPushed } from "./api";
+import { applyReplyUnlessPushed, livePushCount } from "./api";
 import { logToServer } from "./client-log";
 
 /**
@@ -72,11 +72,15 @@ export async function writeOptimistic<T>(
   opts: { tag: string; fail?: string },
 ): Promise<T | null> {
   const prev = queryClient.getQueryData<T>(key);
+  const channel = PUSHED_ON.get(key[0]);
+  const pushes = channel ? livePushCount(channel) : 0;
   if (prev) queryClient.setQueryData(key, optimistic(prev));
   try {
     return await installReply(queryClient, key, send);
   } catch (err) {
-    if (prev) queryClient.setQueryData(key, prev);
+    // A push that arrived while the write was out replaced the optimistic value with the server's
+    // truth: putting the old value back would undo it.
+    if (prev && (!channel || livePushCount(channel) === pushes)) queryClient.setQueryData(key, prev);
     reportWrite(opts.tag, opts.fail, key, err);
     return null;
   }

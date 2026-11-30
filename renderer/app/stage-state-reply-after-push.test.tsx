@@ -47,17 +47,17 @@ afterEach(() => {
 });
 
 /** A fetch that holds every write until `release`, then answers `reply`. */
-function holdWrites(reply: unknown) {
+function holdWrites(reply: unknown, status = 200) {
   let release = () => {};
   const held = new Promise<void>((r) => (release = r));
   const real = globalThis.fetch;
-  const answer = (body: unknown) => ({ ok: true, status: 200, statusText: "OK", json: async () => body, text: async () => "" }) as unknown as Response;
+  const answer = (body: unknown, code = 200) => ({ ok: code < 400, status: code, statusText: "", json: async () => body, text: async () => "" }) as unknown as Response;
   globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
     const url = String(input);
     if (isPlumbing(url) || url.endsWith("/events/subscribe")) return answer({});
     if ((init?.method ?? "GET") === "GET") return answer([]);
     await held;
-    return answer(reply);
+    return answer(reply, status);
   }) as typeof fetch;
   return { release, restore: () => (globalThis.fetch = real) };
 }
@@ -126,4 +126,37 @@ describe("a stage-state write's reply read after a newer push", () => {
       net.restore();
     }
   });
+});
+
+describe("an optimistic write that is refused after a newer push", () => {
+  // The rollback puts back what was on screen before the write. A push that arrived while it was
+  // out replaced the optimistic value with the server's truth, so putting the old value back would
+  // undo the push.
+  for (const [what, pushed, name, showing] of [
+    ["is rolled back when nothing newer arrived", false, "Before", undefined],
+    ["leaves a push that arrived while it was out", true, "Pushed", undefined],
+  ] as const) {
+    test(`${what}`, async () => {
+      const net = holdWrites({ error: "no" }, 500);
+      try {
+        const m = mount();
+        await settle();
+        let done!: Promise<unknown>;
+        act(() => {
+          done = setViewShowInSidebar(m.client, "v1", false);
+        });
+        await settle();
+        if (pushed) await act(async () => FakeEventSource.last!.push("stage:state-changed", named("Pushed")));
+        await act(async () => net.release());
+        await done;
+        await settle();
+        const view = m.client.getQueryData<StageState>(["stage:getState"])!.views[0]!;
+        assert.equal(view.name, name);
+        assert.equal(view.showInSidebar, showing, "the optimistic value was left on screen");
+      } finally {
+        net.release();
+        net.restore();
+      }
+    });
+  }
 });

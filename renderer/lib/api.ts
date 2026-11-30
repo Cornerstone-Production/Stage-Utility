@@ -2817,6 +2817,9 @@ if (typeof document !== "undefined") {
 /** Live frames each channel has delivered to this tab, for {@link applyReplyUnlessPushed}. */
 const livePushes = new Map<string, number>();
 
+/** How many live frames `channel` has delivered to this tab. A write that wants to know whether a push arrived while it was out compares two readings. */
+export const livePushCount = (channel: string): number => livePushes.get(channel) ?? 0;
+
 /**
  * Send a write whose reply is what the server also pushes on `channel`, and hand
  * the reply to `apply` unless a live push on that channel reached this tab while
@@ -2836,10 +2839,10 @@ const livePushes = new Map<string, number>();
  * change on screen whenever another push landed while it was out.
  */
 export async function applyReplyUnlessPushed<T>(channel: string, write: () => Promise<T>, apply: (reply: T) => void): Promise<T> {
-  const pushes = livePushes.get(channel) ?? 0;
+  const pushes = livePushCount(channel);
   const drops = streamDrops;
   const reply = await write();
-  if (streamDrops !== drops || (livePushes.get(channel) ?? 0) === pushes) apply(reply);
+  if (streamDrops !== drops || livePushCount(channel) === pushes) apply(reply);
   return reply;
 }
 
