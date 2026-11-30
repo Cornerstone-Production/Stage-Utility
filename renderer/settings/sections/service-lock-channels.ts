@@ -1,6 +1,6 @@
 // service-lock-channels.ts — when the Advanced page re-reads the update lock.
 
-import { serviceRunning } from "@main/services/live-service-gate";
+import { asPcoLive, serviceRunning } from "@main/services/live-service-gate";
 import { isRecord } from "@main/types/is-record";
 
 /** A recorder's record is open (still recording) when it exists and its
@@ -8,7 +8,7 @@ import { isRecord } from "@main/types/is-record";
  *  ServiceSplHistory, ServiceAttendance and ServiceTimeline alike (all extend
  *  ServiceRecord in main/services/service-recorder.ts). */
 function isRecordOpen(payload: unknown): boolean {
-  return !!payload && typeof payload === "object" && (payload as { endedAt?: string | null }).endedAt == null;
+  return isRecord(payload) && payload.endedAt == null;
 }
 
 /**
@@ -23,7 +23,10 @@ function isRecordOpen(payload: unknown): boolean {
  * changes no payload, so there is nothing here to re-read on.
  */
 export const LOCK_CHANNELS: readonly (readonly [string, (payload: unknown) => boolean])[] = [
-  ["pco:live", (p) => isRecord(p) && serviceRunning(p as unknown as PcoLiveDTO)],
+  ["pco:live", (p) => {
+    const live = asPcoLive(p);
+    return live !== null && serviceRunning(live);
+  }],
   ["spl:history", isRecordOpen],
   ["attendance:history", isRecordOpen],
   ["service-timeline:history", isRecordOpen],

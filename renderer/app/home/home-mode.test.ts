@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { describe, test } from "node:test";
 import { START_GRACE_MS } from "../../../main/services/live-service-gate.js";
-import { homeMode, PRESERVICE_LIVE_WINDOW_SEC } from "./home-mode.js";
+import { homeMode, PRESERVICE_LIVE_WINDOW_MS } from "./home-mode.js";
 
 const NOW = Date.parse("2026-08-16T15:00:00.000Z");
 
@@ -84,8 +84,8 @@ describe("home mode", () => {
   });
 
   test("the boundary is inclusive, and just past it is idle", () => {
-    assert.equal(homeMode(true, countdown(PRESERVICE_LIVE_WINDOW_SEC), NOW), "live");
-    assert.equal(homeMode(true, countdown(PRESERVICE_LIVE_WINDOW_SEC + 1), NOW), "idle");
+    assert.equal(homeMode(true, countdown(PRESERVICE_LIVE_WINDOW_MS / 1000), NOW), "live");
+    assert.equal(homeMode(true, countdown(PRESERVICE_LIVE_WINDOW_MS / 1000 + 1), NOW), "idle");
   });
 
   test("an unknown time to start is idle, not a guess", () => {

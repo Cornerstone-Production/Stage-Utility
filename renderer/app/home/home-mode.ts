@@ -26,7 +26,7 @@ import { countdownStartMs, nearStart, serviceRunning } from "@main/services/live
  * for the gate's START_GRACE_MS, as automation does: after that a countdown
  * nobody started is a service that is not happening.
  */
-export const PRESERVICE_LIVE_WINDOW_SEC = 2 * 60 * 60;
+export const PRESERVICE_LIVE_WINDOW_MS = 2 * 60 * 60_000;
 
 export type HomeMode = "live" | "idle";
 
@@ -68,15 +68,13 @@ export function homeMode(
 ): HomeModeOrUnknown {
   if (!liveKnown) return "unknown";
   if (!pcoLive) return "idle";
-  // `mode: "none"` is the server saying the service ENDED — a payload, not an
-  // absence. Treating any payload as live is what leaves a Live pill lit all
-  // week; the context bar guards the same mistake one layer down.
-  if (pcoLive.mode === "none") return "idle";
-  // A service is genuinely running: the recorders' own reading, so an item
-  // parked past SERVICE END (how every service ends) is not one.
+  // A payload is not presence: `mode: "none"` is the server saying the service
+  // ENDED, and treating any payload as live is what leaves a Live pill lit all
+  // week. Live is a service genuinely running, the recorders' own reading, so an
+  // item parked past SERVICE END (how every service ends) is not one either.
   if (serviceRunning(pcoLive)) return "live";
-  // Counting down, and only close to the start. Not a countdown (parked past
-  // SERVICE END) has no start, and is idle.
-  const near = nearStart(countdownStartMs(pcoLive), nowMs, { leadMs: PRESERVICE_LIVE_WINDOW_SEC * 1000 });
+  // Counting down, and only close to the start. Anything that is not a
+  // countdown ("none", parked past SERVICE END) has no start, and is idle.
+  const near = nearStart(countdownStartMs(pcoLive), nowMs, { leadMs: PRESERVICE_LIVE_WINDOW_MS });
   return near === true ? "live" : "idle";
 }

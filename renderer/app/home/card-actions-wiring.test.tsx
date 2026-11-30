@@ -38,6 +38,9 @@ const obj = (config: unknown, home?: unknown) =>
 
 const live = { mode: "item", currentItemId: "i", label: "Hold Fast", lengthSec: 300, liveStartAt: new Date(0).toISOString(), targetAt: null, serverNow: new Date(0).toISOString(), currentItemTitle: "Hold Fast", nextItemTitle: "Message", serviceTimeId: null, serviceTimeStartsAt: null } as never;
 
+/** `live`, parked on the trailing item past SERVICE END. */
+const PARKED = { ...(live as object), currentItemId: "buffer", serviceEnded: true } as never;
+
 describe("Recording", () => {
   test("Start is on the tile on Home, for an operator", async () => {
     render(React.createElement(ObjectContent, { o: obj({ type: "home-recording" }), ctx: makeRenderCtx({ home: true, interactive: true }) }));
@@ -87,12 +90,12 @@ describe("the service Timer", () => {
   test("parked past SERVICE END, Prev and Next are still there to step back", () => {
     // The service has ended (live-service-gate.ts serviceRunning), but Live still
     // sits on the trailing item, and stepping back from it is a real press.
-    render(React.createElement(ObjectContent, { o: obj(timer, { size: "xl", when: "live" }), ctx: makeRenderCtx({ home: true, interactive: true, pcoLive: { ...live, currentItemId: "buffer", serviceEnded: true }, now: 1000 }) }));
+    render(React.createElement(ObjectContent, { o: obj(timer, { size: "xl", when: "live" }), ctx: makeRenderCtx({ home: true, interactive: true, pcoLive: PARKED, now: 1000 }) }));
     assert.ok(screen.getByRole("button", { name: /Prev/ }));
   });
 
   test("the layout's Live controls keep Reset pacing past SERVICE END", () => {
-    render(React.createElement(ObjectContent, { o: obj({ type: "live-controls" }), ctx: makeRenderCtx({ interactive: true, pcoLive: { ...live, currentItemId: "buffer", serviceEnded: true }, now: 1000 }) }));
+    render(React.createElement(ObjectContent, { o: obj({ type: "live-controls" }), ctx: makeRenderCtx({ interactive: true, pcoLive: PARKED, now: 1000 }) }));
     assert.ok(screen.getByRole("button", { name: /Reset pacing/ }));
   });
 

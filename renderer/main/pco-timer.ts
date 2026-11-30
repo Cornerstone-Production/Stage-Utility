@@ -4,7 +4,7 @@
 // an item runs over, exactly like PCO. Nothing ever counts up.
 
 import { formatHms } from "../../main/services/duration-format.js";
-import { serviceRunning } from "../../main/services/live-service-gate.js";
+import { inLiveItem, serviceRunning } from "../../main/services/live-service-gate.js";
 
 export interface PcoTimer {
   mode: "item" | "preservice";
@@ -120,7 +120,7 @@ export function projectedServiceEndMs(
   planItems: PlanItemsDTO | null,
   serverNow: number,
 ): number | null {
-  if (!pcoLive || !serviceRunning(pcoLive) || !pcoLive.currentItemId || !pcoLive.liveStartAt) return null;
+  if (!pcoLive || !inLiveItem(pcoLive) || !serviceRunning(pcoLive) || !pcoLive.liveStartAt) return null;
 
   const items = planItems?.items;
   if (!items || items.length === 0) return null;

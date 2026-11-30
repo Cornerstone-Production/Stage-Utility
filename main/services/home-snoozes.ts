@@ -26,8 +26,7 @@
 
 import { addBroadcastListener, broadcast } from "./broadcaster.js";
 import { DataStore } from "./data-store.js";
-import { serviceStarted } from "./live-service-gate.js";
-import { isRecord } from "../types/is-record.js";
+import { asPcoLive, serviceStarted } from "./live-service-gate.js";
 import type { PcoLiveDTO } from "../types/live.js";
 import { plural } from "./plural.js";
 import { scrub, scrubError } from "./scrub.js";
@@ -214,7 +213,7 @@ export class HomeSnoozes {
     // The gate's own edge (live-service-gate.ts serviceStarted), the one
     // automation's "Service goes live" fires on: Live opened past SERVICE END,
     // or stepped back above it, is not a service starting.
-    const next = isRecord(payload) ? (payload as unknown as PcoLiveDTO) : null;
+    const next = asPcoLive(payload);
     const before = this.lastLive;
     this.lastLive = next;
     if (before === undefined || !serviceStarted(before, next) || this.snoozes.size === 0) return;

@@ -1,4 +1,11 @@
-// live-service-gate.ts — may the recorders record this live tick?
+// live-service-gate.ts — the one reading of whether a service is live.
+//
+// Every question the app asks about Planning Center Live is answered here, so no
+// two readers can disagree: is a service running (serviceRunning), is Live on an
+// item (inLiveItem), did one start or stop between two readings (serviceStarted,
+// serviceStopped), is a start near (nearStart, countdownStartMs), and may the
+// recorders record this tick (shouldRecordLive), the subject of the rest of this
+// header.
 //
 // One rule above all others: IF PCO SAYS A SERVICE IS LIVE, NOTHING STOPS THE
 // RECORDING. Not a clock, not a calendar, not a timezone, not a date comparison.
@@ -27,7 +34,17 @@
 // disagree about whether a service is still going.
 
 import type { PcoLiveDTO } from "../types/stage.js";
+import { isRecord } from "../types/is-record.js";
 import { zonedDateKey } from "./app-timezone.js";
+
+/**
+ * A pco:live payload off a channel, for the readers below; null for anything that
+ * is not an object. The gate reads only `mode`, `currentItemId`, `serviceEnded`,
+ * `serviceTimeId` and the start times, and tolerates any of them missing.
+ */
+export function asPcoLive(payload: unknown): PcoLiveDTO | null {
+  return isRecord(payload) ? (payload as unknown as PcoLiveDTO) : null;
+}
 
 /**
  * How far from "now" a service may start and still open a NEW record.
@@ -67,7 +84,7 @@ export function isServiceNearNow(live: PcoLiveDTO, nowMs: number = Date.now()): 
  *  on an item. Ask this for what acts on the item Live sits on (Prev/Next, the
  *  live row, the poll cadence, baptism auto-start); ask serviceRunning for
  *  whether a service is under way. */
-export function inLiveItem<T extends Pick<PcoLiveDTO, "mode" | "currentItemId">>(live: T): live is T & { currentItemId: string } {
+export function inLiveItem(live: PcoLiveDTO): live is PcoLiveDTO & { currentItemId: string } {
   return live.mode === "item" && !!live.currentItemId;
 }
 

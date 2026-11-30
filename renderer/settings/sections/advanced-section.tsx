@@ -168,7 +168,6 @@ function Segmented<T extends string>({
   );
 }
 
-
 /** "3:00 AM Sunday is inside a service window; the update waits until it closes at 1:15 PM Sunday.": a schedule that
  *  falls in a window still applies, late, and the operator should not have to find that in the log. Weekdays always: the
  *  sentence is about a schedule, not about today. */
