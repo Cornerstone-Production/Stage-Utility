@@ -71,6 +71,7 @@ import { ADVANCED_PANEL_ID, AdvancedSearchBox, AdvancedTabBar, tabButtonId } fro
 import { searchShortcutLabel } from "../../components/page-tabs";
 import { usePageTabs } from "../../lib/use-page-tabs";
 import { useAdvancedSignals } from "../../app/advanced-signals";
+import { LOCK_CHANNELS } from "./service-lock-channels";
 
 /** Words that find the Server log from Search. */
 const SERVER_LOG_WORDS = ["server", "log", "logs", "diagnostics", "debug", "errors"];
@@ -167,26 +168,6 @@ function Segmented<T extends string>({
   );
 }
 
-/** A recorder's record is open (still recording) when it exists and its
- *  `endedAt` has not been stamped — the same field name and meaning on
- *  ServiceSplHistory, ServiceAttendance and ServiceTimeline alike (all extend
- *  ServiceRecord in main/services/service-recorder.ts). */
-function isRecordOpen(payload: unknown): boolean {
-  return !!payload && typeof payload === "object" && (payload as { endedAt?: string | null }).endedAt == null;
-}
-
-/**
- * The one fact each lock-relevant channel carries that the server's lock
- * (serviceActivity() in main/services/service-activity.ts) actually
- * depends on — never the rest of the payload, which changes far more often
- * than the lock does.
- */
-const LOCK_CHANNELS: readonly (readonly [string, (payload: unknown) => boolean])[] = [
-  ["pco:live", (p) => (p as { mode?: string } | null)?.mode === "item"],
-  ["spl:history", isRecordOpen],
-  ["attendance:history", isRecordOpen],
-  ["service-timeline:history", isRecordOpen],
-];
 
 /** "3:00 AM Sunday is inside a service window; the update waits until it closes at 1:15 PM Sunday.": a schedule that
  *  falls in a window still applies, late, and the operator should not have to find that in the log. Weekdays always: the
