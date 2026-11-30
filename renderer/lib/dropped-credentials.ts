@@ -55,7 +55,7 @@ export function droppedCredentialNotice(
   certificateForgotten = false,
 ): string | null {
   const dropped = droppedCredentialFields(schema, before, sent, after);
-  if (dropped.length === 0) return certificateForgotten ? `${what}: the remembered certificate was forgotten because the address changed.` : null;
+  if (dropped.length === 0) return certificateForgotten ? `${what}: the remembered certificate was forgotten because the address or provider changed.` : null;
   const message = droppedCredentialMessage(what, dropped.map((f) => f.label));
   return certificateForgotten ? `${message} The remembered certificate was forgotten too.` : message;
 }

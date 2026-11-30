@@ -68,7 +68,7 @@ test("a save that also forgot a remembered certificate says so in the same notic
 test("a save that forgot only a remembered certificate says that alone", () => {
   assert.equal(
     droppedCredentialNotice("Spectera", SCHEMA, { password: "" }, { host: "b" }, { password: "" }, true),
-    "Spectera: the remembered certificate was forgotten because the address changed.",
+    "Spectera: the remembered certificate was forgotten because the address or provider changed.",
   );
   assert.equal(droppedCredentialNotice("Spectera", SCHEMA, { password: "" }, { host: "b" }, { password: "" }, false), null);
 });
