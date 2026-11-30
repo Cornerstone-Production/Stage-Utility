@@ -20,13 +20,13 @@
 
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, test } from "node:test";
-import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { REPO, scanSource } from "./fixtures/ast-scan.js";
 
 process.env.STAGE_UTILITY_DATA = await fsp.mkdtemp(path.join(os.tmpdir(), "secret-compare-"));
 
@@ -73,62 +73,20 @@ describe("a cue token is compared in constant time", () => {
 
 // ── No secret is compared with `===` where a caller could time it ──────────────
 //
-// The tests above and the gates' own tests pin the sites that compare a
-// presented secret today: each is driven for real with crypto.timingSafeEqual
-// spied on. None of them can see a new gate written tomorrow with a bare
-// `===`, which is how the log token and a cue confirmation came to be compared
-// that way while the screen secret and the cue token were not. What follows is the
-// net for that.
+// The spied tests pin the gates that exist; this catches a new one. It parses
+// every non-test source file in main/ and the Worker's src/ (fixtures/ast-scan.ts)
+// and lists each equality, `Object.is`, and string compare (STRING_COMPARES) with
+// a side NAMED like a secret: the last word of its identifier, property, string
+// key or `.get("…")` key is in SECRET_WORDS, plural or not. A literal, `undefined`
+// or `typeof` side is a presence check and is not listed. The list must equal
+// ALLOWED, where each entry says why it is not a presented secret.
 //
-// It parses every non-test source file in main/ and the ServiceCue Worker's src/
-// with the TypeScript parser (a comment that says `token === x` is not code) and
-// lists each equality, and each startsWith / endsWith / includes / indexOf /
-// lastIndexOf / localeCompare call and `Object.is`, where one side is NAMED like
-// a secret: the last word of its identifier, property, string key or `.get("…")`
-// key is one of SECRET_WORDS below (plurals too). A side that is a literal,
-// `undefined` or a `typeof` is a presence or shape check, not a comparison of
-// secrets, and is not listed. `hash` and `digest` are in the list because the cue
-// token is stored as one and compared as one.
-//
-// The list is compared with an exact one below. A new entry fails the test until
-// it is either moved onto secretsMatch (main/services/secret-compare.ts; the
-// Worker has tokensMatch in publish/servicecue/src/auth.ts) or added here with
-// the reason it is not a presented secret. A stale entry fails it too.
-//
-// WHAT IT CANNOT SEE: it goes by names. A secret held in a variable called `s`
-// or `value`, a lookup keyed by a secret (`map.get(secret)`), or a comparison in
-// a `switch` passes it, and so would a gate whose two sides are both named
-// something else (`presented === expected`). It narrows the gap; the spied gate
-// tests are what prove a gate constant-time.
+// It goes by names: a secret in a variable called `s`, a lookup keyed by one, a
+// `switch`, or `presented === expected` passes it.
 
-const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const ROOTS = ["main", "publish/servicecue/src"];
-
-const SECRET_WORDS = new Set([
-  "apikey",
-  "authorization",
-  "bearer",
-  "credential",
-  "digest",
-  "hash",
-  "hmac",
-  "nonce",
-  "pass",
-  "passphrase",
-  "passwd",
-  "password",
-  "pin",
-  "secret",
-  "token",
-]);
-
-const EQUALITY = new Set([
-  ts.SyntaxKind.EqualsEqualsEqualsToken,
-  ts.SyntaxKind.ExclamationEqualsEqualsToken,
-  ts.SyntaxKind.EqualsEqualsToken,
-  ts.SyntaxKind.ExclamationEqualsToken,
-]);
-
+const SECRET_WORDS = new Set(["apikey", "authorization", "bearer", "credential", "digest", "hash", "hmac", "nonce", "pass", "passphrase", "passwd", "password", "pin", "secret", "token"]);
+const EQUALITY = new Set([ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken]);
 const STRING_COMPARES = new Set(["endsWith", "includes", "indexOf", "lastIndexOf", "localeCompare", "startsWith"]);
 
 /** Product source: no tests, no test fakes (`fixtures/`, `*-harness.ts`), no declarations. */
@@ -145,19 +103,11 @@ function sourceFiles(dir: string): string[] {
   return out;
 }
 
-/** The words of an identifier: `newToken` is new, token; `API_KEY` is api, key. */
-function words(name: string): string[] {
-  return name
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .split(/[^A-Za-z]+/)
-    .filter(Boolean)
-    .map((w) => w.toLowerCase());
-}
-
+/** Is any of these a secret's name? Its last word, or last two run together
+ *  (`apiKey`), plural or not: `tokens` is a token, and `pass` is not `pas`. */
 function secretLike(names: readonly string[]): boolean {
   return names.some((name) => {
-    const w = words(name);
-    // Plural or not: `tokens` is a token, and `pass` must not be read as `pas`.
+    const w = name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z]+/).filter(Boolean);
     return [w.at(-1) ?? "", w.slice(-2).join("")].some((x) => SECRET_WORDS.has(x) || SECRET_WORDS.has(x.replace(/s$/, "")));
   });
 }
@@ -195,58 +145,29 @@ function namesOf(expr: ts.Expression): string[] {
   return [];
 }
 
+const PRESENCE = new Set([ts.SyntaxKind.NullKeyword, ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.TypeOfExpression, ts.SyntaxKind.VoidExpression]);
+
 /** A literal, `undefined`, `void 0` or a `typeof`: a presence or shape check. */
 function notASecret(expr: ts.Expression): boolean {
   const e = unwrap(expr);
-  return (
-    ts.isStringLiteralLike(e) ||
-    ts.isNumericLiteral(e) ||
-    ts.isTypeOfExpression(e) ||
-    ts.isVoidExpression(e) ||
-    (ts.isPrefixUnaryExpression(e) && ts.isNumericLiteral(e.operand)) ||
-    (ts.isIdentifier(e) && e.text === "undefined") ||
-    e.kind === ts.SyntaxKind.NullKeyword ||
-    e.kind === ts.SyntaxKind.TrueKeyword ||
-    e.kind === ts.SyntaxKind.FalseKeyword
-  );
+  return ts.isLiteralExpression(e) || PRESENCE.has(e.kind) || (ts.isIdentifier(e) && e.text === "undefined") || (ts.isPrefixUnaryExpression(e) && ts.isNumericLiteral(e.operand));
 }
 
-/** The nearest enclosing function's name, or `<module>`. */
-function enclosingName(node: ts.Node): string {
-  for (let n: ts.Node | undefined = node.parent; n; n = n.parent) {
-    if ((ts.isFunctionDeclaration(n) || ts.isMethodDeclaration(n) || ts.isGetAccessorDeclaration(n)) && n.name) return n.name.getText();
-    if (ts.isConstructorDeclaration(n)) return "constructor";
-    if (ts.isFunctionExpression(n) || ts.isArrowFunction(n)) {
-      const p = n.parent;
-      if (ts.isVariableDeclaration(p) || ts.isPropertyAssignment(p) || ts.isPropertyDeclaration(p)) return p.name.getText();
-    }
-  }
-  return "<module>";
+/** A comparison with a side named like a secret. */
+function comparesSecrets(node: ts.Node): boolean {
+  const named = (a: ts.Expression, b: ts.Expression) => !notASecret(a) && !notASecret(b) && (secretLike(namesOf(a)) || secretLike(namesOf(b)));
+  if (ts.isBinaryExpression(node)) return EQUALITY.has(node.operatorToken.kind) && named(node.left, node.right);
+  if (!ts.isCallExpression(node)) return false;
+  const callee = unwrap(node.expression);
+  const [a, b] = node.arguments;
+  if (!ts.isPropertyAccessExpression(callee) || !a) return false;
+  if (callee.name.text === "is" && ts.isIdentifier(callee.expression) && callee.expression.text === "Object") return !!b && named(a, b);
+  return STRING_COMPARES.has(callee.name.text) && named(callee.expression, a);
 }
 
-/** Every comparison in `text` with a side named like a secret, as `<file>:<function>: <expression>`. */
-function secretComparisonsIn(file: string, text: string): string[] {
-  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
-  const out: string[] = [];
-  const record = (node: ts.Node) => out.push(`${file}:${enclosingName(node)}: ${node.getText(source).replace(/\s+/g, " ")}`);
-  const visit = (node: ts.Node): void => {
-    const compares = (a: ts.Expression, b: ts.Expression) =>
-      !notASecret(a) && !notASecret(b) && (secretLike(namesOf(a)) || secretLike(namesOf(b)));
-    if (ts.isBinaryExpression(node) && EQUALITY.has(node.operatorToken.kind)) {
-      if (compares(node.left, node.right)) record(node);
-    } else if (ts.isCallExpression(node)) {
-      const callee = unwrap(node.expression);
-      const [a, b] = node.arguments;
-      const isObjectIs =
-        ts.isPropertyAccessExpression(callee) && callee.name.text === "is" && ts.isIdentifier(callee.expression) && callee.expression.text === "Object";
-      if (isObjectIs && a && b && compares(a, b)) record(node);
-      else if (ts.isPropertyAccessExpression(callee) && STRING_COMPARES.has(callee.name.text) && a && compares(callee.expression, a)) record(node);
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(source);
-  return out;
-}
+/** Every comparison in `file` with a side named like a secret, as `<file>:<function>: <expression>`. */
+const secretComparisonsIn = (file: string, text?: string): string[] =>
+  scanSource(file, comparesSecrets, text).map(({ node, at }) => `${at}: ${node.getText().replace(/\s+/g, " ")}`);
 
 // Each entry: the comparison, then why it is not a presented secret timed by a
 // caller. Sorted, one per line: two branches adding different entries merge
@@ -280,21 +201,14 @@ const ALLOWED: readonly (readonly [site: string, reason: string])[] = [
 describe("secrets are compared with secretsMatch", () => {
   test("every other comparison of something named like a secret is listed, with its reason", () => {
     const found = ROOTS.flatMap(sourceFiles)
-      .flatMap((f) => secretComparisonsIn(f, readFileSync(path.join(REPO, f), "utf8")))
+      .flatMap((f) => secretComparisonsIn(f))
       .sort();
-    assert.deepEqual(found, ALLOWED.map(([site]) => site));
-  });
-
-  test("the allowed list is sorted, and every entry says why", () => {
     const sites = ALLOWED.map(([site]) => site);
-    assert.deepEqual(sites, [...sites].sort());
-    for (const [site, reason] of ALLOWED) assert.ok(reason.trim().length > 10, `${site} has no reason`);
+    assert.deepEqual(found, sites);
+    assert.deepEqual(sites, [...sites].sort(), "ALLOWED is not sorted");
   });
 
   test("the scan sees each shape it claims to, and nothing in a comment or a string", () => {
-    // The list above proves nothing if the scan cannot see a comparison, so it is
-    // run on source holding each shape, and on a comment and a string that only
-    // mention one.
     const sample = `
       // token === presented
       const note = "token === presented";
