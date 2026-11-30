@@ -13,7 +13,7 @@ import { Tooltip } from "../components/ui/tooltip";
 import { advancePeakHold, type PeakHold } from "./peak-hold.js";
 import { useLatestRef } from "@renderer/lib/use-latest-ref";
 import { VisualScale } from "@renderer/lib/visual-scale";
-import { useResyncOn } from "@renderer/lib/use-resync-on";
+import { useResyncOn, useSavedState } from "@renderer/lib/use-resync-on";
 import { useServerClock } from "@renderer/lib/server-clock";
 import { invoke } from "../lib/api";
 import { rasterizePdf } from "../lib/pdf-raster";
@@ -1855,8 +1855,7 @@ function useRecordedGraph(enabled: boolean, serviceKey: string | null | undefine
  *  kiosk live/recorded toggle, PCO-item markers, and a hover tooltip. */
 function PeopleGraphObject({ ctx, config, ts }: { ctx: LayoutRenderCtx; config: Extract<LayoutObjectConfig, { type: "people-graph" }>; ts: CSSProperties }) {
   const cfgSource = config.source ?? "live";
-  const [mode, setMode] = useState<"live" | "recorded">(cfgSource);
-  useResyncOn([cfgSource], () => setMode(cfgSource));
+  const [mode, setMode] = useSavedState<"live" | "recorded">(cfgSource);
   const recorded = useRecordedGraph(mode === "recorded", config.recordedServiceKey);
   const liveMarkers = (ctx.serviceTimeline?.items ?? []).filter((it) => it.title && it.startedAt).map((it) => ({ t: it.startedAt, label: it.title }));
   const points = mode === "recorded" ? (recorded?.points ?? []) : (ctx.peopleCount?.history ?? []);
