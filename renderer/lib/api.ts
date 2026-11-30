@@ -661,6 +661,7 @@ export type IpcChannel =
   | "security:setHostNames"
   | "servicecue:getConfig"
   | "servicecue:deployNow"
+  | "servicecue:generateToken"
   | "servicecue:getPublish"
   | "servicecue:listLayouts"
   | "servicecue:listRoles"
@@ -861,6 +862,10 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
     // Keeping the page itself up to date: the Cloudflare account and token, and "Update the page now".
     case "servicecue:setDeployCredentials":
       return post<T>("/api/servicecue/publish/deploy-credentials", p);
+
+    case "servicecue:generateToken":
+      // Waits for the secret, the page taking it (about 30 s) and the save: past the usual 15 s, so Update the page now's ceiling.
+      return apiFetch<T>("/api/servicecue/publish/generate-token", { method: "POST", body: "{}", signal: AbortSignal.timeout(DEPLOY_NOW_TIMEOUT_MS) });
 
     case "servicecue:deployNow":
       // The answer waits for the whole deploy, which runs well past the usual 15 s.
