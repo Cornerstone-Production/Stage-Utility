@@ -76,7 +76,7 @@ describe("a cue token is compared in constant time", () => {
 //
 // The tests above and the gates' own tests pin the sites that compare a
 // presented secret today: each is driven for real with crypto.timingSafeEqual
-// spied on. None of them can see a FIFTH gate written tomorrow with a bare
+// spied on. None of them can see a new gate written tomorrow with a bare
 // `===`, which is how the log token and a cue confirmation came to be compared
 // that way while the screen secret and the cue token were not. What follows is the
 // net for that.
