@@ -9,6 +9,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import { EMPTY_SIDEBAR, type SidebarArrangement } from "@main/services/sidebar-arrangement";
 
 import { invoke } from "../lib/api";
+import { installReply } from "../lib/optimistic";
 import { QUERY_KEYS } from "./queries";
 import { revisionOf, type Revised, type SavedListIo } from "./use-saved-list";
 
@@ -22,14 +23,10 @@ const answerOf = (state: StageState): Revised<SidebarArrangement> => ({ list: ar
 export function sidebarListIo(queryClient: QueryClient): SavedListIo<SidebarArrangement> {
   return {
     save: async ([arrangement]) => {
-      const next = await invoke<StageState>("sidebar:set", { ...arrangement });
-      queryClient.setQueryData(QUERY_KEYS.stageState, next);
-      return answerOf(next);
+      return answerOf(await installReply(queryClient, QUERY_KEYS.stageState, () => invoke<StageState>("sidebar:set", { ...arrangement })));
     },
     read: async () => {
-      const next = await invoke<StageState>("stage:getState");
-      queryClient.setQueryData(QUERY_KEYS.stageState, next);
-      return answerOf(next);
+      return answerOf(await installReply(queryClient, QUERY_KEYS.stageState, () => invoke<StageState>("stage:getState")));
     },
   };
 }

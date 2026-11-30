@@ -26,7 +26,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { confirm, toast } from "../../components/ui";
-import { invoke as ipc, onNotification } from "../../lib/api";
+import { invoke as ipc, onNotification, type IpcChannel } from "../../lib/api";
+import { installReply } from "../../lib/optimistic";
 import { joinWithAnd } from "../../lib/join-with-and";
 import { BOARDS_CHANGED_CHANNEL, type BoardsChanged } from "@main/types/boards-changed";
 import { useStageState } from "../../main/use-stage-state";
@@ -370,9 +371,10 @@ export function useMicSlots() {
   useLayoutEffect(() => {
     for (const v of state?.views ?? []) latestViews.current.set(v.id, newerView(latestViews.current.get(v.id), v));
   }, [state]);
-  function takeState(next: StageState): void {
-    qc.setQueryData(QUERY_KEYS.stageState, next);
+  async function sendState(channel: IpcChannel, params: Record<string, unknown>): Promise<StageState> {
+    const next = await installReply(qc, QUERY_KEYS.stageState, () => ipc<StageState>(channel, params));
     for (const v of next.views ?? []) latestViews.current.set(v.id, newerView(latestViews.current.get(v.id), v));
+    return next;
   }
 
   // ── leaving with unsaved work ────────────────────────────────────────
@@ -455,7 +457,7 @@ export function useMicSlots() {
     for (const id of ids) sent[id] = editsRef.current[id]!;
     try {
       const target = wireTarget();
-      const next = await ipc<StageState>("boards:saveAll", {
+      await sendState("boards:saveAll", {
         boards: ids.map((id) => {
           const rev = bases.current.get(id);
           return {
@@ -466,7 +468,6 @@ export function useMicSlots() {
           };
         }),
       });
-      takeState(next);
       // The saved layouts are read BEFORE the edits go, so the board never draws
       // the old layout in between.
       await refresh();
@@ -717,9 +718,7 @@ export function useMicSlots() {
   }
 
   async function deleteBoard(boardId: string, replacement: string | null): Promise<boolean> {
-    const next = await attempt("delete the board", () => ipc<StageState>("boards:delete", { id: boardId, replacement }));
-    if (!next) return false;
-    takeState(next);
+    if (!(await attempt("delete the board", () => sendState("boards:delete", { id: boardId, replacement })))) return false;
     dropEdits(boardId);
     // Out of the list first, so nothing still mounted asks for its layouts again.
     qc.setQueryData<SlotBoardDTO[]>(BOARDS_KEY, (old) => old?.filter((b) => b.id !== boardId));
@@ -758,17 +757,13 @@ export function useMicSlots() {
       }
     };
     walk(layout.objects);
-    const next = await attempt(what, () => ipc<StageState>("views:setLayout", { id: t.viewId, layout, layoutRev: view.layoutRev ?? 0 }));
-    if (next) takeState(next);
-    return !!next;
+    return !!(await attempt(what, () => sendState("views:setLayout", { id: t.viewId, layout, layoutRev: view.layoutRev ?? 0 })));
   }
 
   /** Point a screen, or a widget, at a board. */
   async function showOn(t: ShowTarget, boardId: string | null): Promise<boolean> {
     if (t.kind === "view") {
-      const next = await attempt(`show the board on ${t.name}`, () => ipc<StageState>("views:setBoard", { id: t.id, boardId }));
-      if (next) takeState(next);
-      return !!next;
+      return !!(await attempt(`show the board on ${t.name}`, () => sendState("views:setBoard", { id: t.id, boardId })));
     }
     return rewriteGrid(t, `show the board on ${t.name}`, (c) => pointedGrid(c, boardId));
   }
@@ -776,11 +771,9 @@ export function useMicSlots() {
   /** A screen's or a widget's own display width, the other half of charger alignment. */
   async function setDisplayWidth(t: ShowTarget, displayWidthIn: number): Promise<boolean> {
     if (t.kind === "view") {
-      const next = await attempt(`set the display width of ${t.name}`, () =>
-        ipc<StageState>("views:setSlotsLayout", { id: t.id, slotsLayout: { displayWidthIn } }),
-      );
-      if (next) takeState(next);
-      return !!next;
+      return !!(await attempt(`set the display width of ${t.name}`, () =>
+        sendState("views:setSlotsLayout", { id: t.id, slotsLayout: { displayWidthIn } }),
+      ));
     }
     return rewriteGrid(t, `set the display width of ${t.name}`, (c) => pointedGrid(c, gridBoardId(c, t.id), displayWidthIn));
   }
@@ -843,7 +836,7 @@ export function useMicSlots() {
     await whileWriting(copies.map((b) => b.id), async () => {
       for (const b of copies) {
         try {
-          takeState(await ipc<StageState>("boards:copyFrom", { id: b.id, ...from, target: wireTarget() }));
+          await sendState("boards:copyFrom", { id: b.id, ...from, target: wireTarget() });
           landed.push(b.id);
         } catch (err) {
           failed.push({ name: b.name, message: errorMessage(err) });
@@ -872,8 +865,7 @@ export function useMicSlots() {
    *  actions act on it. */
   const overridden = boards.filter((b) => targetsById.get(b.id)?.overrideSlots != null);
 
-  /** Run a write per board; which landed, and which did not. Each landed board's
-   *  state is taken as it comes. */
+  /** Run a write per board; which landed, and which did not. */
   async function eachBoard(
     ids: readonly string[],
     run: (id: string) => Promise<StageState>,
@@ -882,7 +874,7 @@ export function useMicSlots() {
     const landed: string[] = [];
     for (const id of ids) {
       try {
-        takeState(await run(id));
+        await run(id);
         landed.push(id);
       } catch (err) {
         failed.push({ name: boards.find((b) => b.id === id)?.name ?? id, message: errorMessage(err) });
@@ -917,7 +909,7 @@ export function useMicSlots() {
     });
     if (!ok) return false;
     const r = await whileWriting(ids, async () => {
-      const done = await eachBoard(ids, (id) => ipc<StageState>("boards:clearOverride", { id, planId }));
+      const done = await eachBoard(ids, (id) => sendState("boards:clearOverride", { id, planId }));
       dropEditsOf(done.landed);
       return done;
     });
@@ -959,7 +951,7 @@ export function useMicSlots() {
     });
     if (!ok) return false;
     if (unsaved.length > 0 && !(await submitSave(unsaved, false))) return false;
-    const r = await eachBoard(targets, (id) => ipc<StageState>("boards:promote", { id, planId }));
+    const r = await eachBoard(targets, (id) => sendState("boards:promote", { id, planId }));
     reportPartial("Set as default", { done: r.landed.length, failed: r.failed });
     if (r.landed.length > 0 && Object.keys(editsRef.current).length === 0) setOwnSide("default");
     await refresh();

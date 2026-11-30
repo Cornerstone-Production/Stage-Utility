@@ -1,0 +1,129 @@
+// A write's reply, read after a newer stage-state push, must not paint over it.
+//
+// The server pushes a change on stage:state-changed and then answers the write
+// that made it, so on a fast LAN the push can be read first, and the reply's
+// older document was then set over it. Every site that writes a StageState reply
+// into the cache goes through lib/optimistic.ts installReply (applyReplyUnlessPushed
+// underneath); one site per call shape is driven here, through the real hooks, the
+// real api.ts, and the real live wiring that writes a push into the cache.
+//
+// Sites NOT driven one by one: the rest are the same installReply call (the
+// use-stage-settings handlers, set-sidebar, and the mic-slots page's sendState,
+// whose latestViews bookkeeping is unchanged). The mic-slots page, whose state comes
+// from the module store rather than this cache, is covered in mic-slots-page.test.tsx.
+
+import { strict as assert } from "node:assert";
+import { after, afterEach, describe, test } from "node:test";
+
+import { installRenderDom, isPlumbing, settle, unmountAndTeardown } from "../test-dom.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
+
+const teardown = installRenderDom();
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
+
+const { renderHook, cleanup, act } = await import("@testing-library/react");
+const React = await import("react");
+const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { __resetReplayCacheForTests } = await import("../lib/api.js");
+const { useStageSettings } = await import("./use-stage-settings.js");
+const { useStageLiveWiring } = await import("./live-wiring.js");
+const { setViewShowInSidebar } = await import("./set-view-show-in-sidebar.js");
+const { saveBarSet } = await import("./set-bar-items.js");
+
+type StageState = import("@main/types/stage").StageState;
+
+after(() => unmountAndTeardown(cleanup, teardown));
+
+const layout = { version: 1 as const, canvas: { width: 1920, height: 1080 }, objects: [] };
+/** A state whose one view is named `name`: what a reply or a push is told apart by. */
+const named = (name: string) => ({ views: [{ id: "v1", name, kind: "custom", surface: "display", layout }], outputs: [] }) as unknown as StageState;
+const nameIn = (client: InstanceType<typeof QueryClient>) => client.getQueryData<StageState>(["stage:getState"])?.views[0]?.name;
+
+const clients: InstanceType<typeof QueryClient>[] = [];
+afterEach(() => {
+  cleanup();
+  __resetReplayCacheForTests();
+  for (const c of clients.splice(0)) c.clear();
+});
+
+/** A fetch that holds every write until `release`, then answers `reply`. */
+function holdWrites(reply: unknown) {
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  const real = globalThis.fetch;
+  const answer = (body: unknown) => ({ ok: true, status: 200, statusText: "OK", json: async () => body, text: async () => "" }) as unknown as Response;
+  globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (isPlumbing(url) || url.endsWith("/events/subscribe")) return answer({});
+    if ((init?.method ?? "GET") === "GET") return answer([]);
+    await held;
+    return answer(reply);
+  }) as typeof fetch;
+  return { release, restore: () => (globalThis.fetch = real) };
+}
+
+function mount() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: 0 } } });
+  clients.push(client);
+  client.setQueryData(["stage:getState"], named("Before"));
+  const wrapper = ({ children }: { children: React.ReactNode }) => React.createElement(QueryClientProvider, { client }, children);
+  const hook = renderHook(
+    () => {
+      useStageLiveWiring(null);
+      return useStageSettings();
+    },
+    { wrapper },
+  );
+  return { client, hook };
+}
+
+describe("a stage-state write's reply read after a newer push", () => {
+  const sites: [string, (m: ReturnType<typeof mount>) => Promise<unknown>][] = [
+    ["a handler writing through writeTo (rename)", (m) => m.hook.result.current.handlers.handleRenameView("v1", "Asked")],
+    ["a handler writing the reply itself (set layout)", (m) => m.hook.result.current.handlers.handleSetViewLayout("v1", layout, 0)],
+    ["an optimistic write (show in sidebar)", (m) => setViewShowInSidebar(m.client, "v1", false)],
+    ["the bar's save", (m) => saveBarSet(m.client, "desktop", ["spacer"])],
+  ];
+  for (const [what, write] of sites) {
+    test(`${what} does not paint over it`, async () => {
+      const net = holdWrites(named("Replied"));
+      try {
+        const m = mount();
+        await settle();
+        await act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+        let done!: Promise<unknown>;
+        act(() => {
+          done = write(m);
+        });
+        await settle();
+        await act(async () => FakeEventSource.last!.push("stage:state-changed", named("Pushed")));
+        await act(async () => net.release());
+        await done;
+        await settle();
+        assert.equal(nameIn(m.client), "Pushed", "the reply's older state replaced the push");
+      } finally {
+        net.release();
+        net.restore();
+      }
+    });
+  }
+
+  test("a reply with no push in the window is installed", async () => {
+    const net = holdWrites(named("Replied"));
+    try {
+      const m = mount();
+      await settle();
+      let done!: Promise<unknown>;
+      act(() => {
+        done = m.hook.result.current.handlers.handleRenameView("v1", "Asked");
+      });
+      await settle();
+      await act(async () => net.release());
+      await done;
+      assert.equal(nameIn(m.client), "Replied");
+    } finally {
+      net.release();
+      net.restore();
+    }
+  });
+});
