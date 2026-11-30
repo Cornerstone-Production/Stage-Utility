@@ -9,6 +9,8 @@
 // seeded the way the app leaves them.
 
 import assert from "node:assert/strict";
+import * as fs from "node:fs/promises";
+import * as path from "node:path";
 import { beforeEach, test } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
 import { makeCertificate } from "./fixtures/self-signed-page.js";
@@ -17,6 +19,7 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 tempDataDir("stage-restore-credentials-", { home: true });
 
 const { configSnapshot } = await import("./config-snapshot.js");
+const { getUserDataPath } = await import("./app-paths.js");
 const { secretsStore } = await import("./secrets.js");
 const { settingsStore } = await import("./settings-store.js");
 const { wirelessStore } = await import("./wireless-store.js");
@@ -133,10 +136,12 @@ test("a restore that keeps a base station's address but swaps the certificate it
   assert.equal(await has(wirelessSecretSlot("stays")), true, "a restore that left the certificate as it was cleared the password");
   assert.equal(await has(wirelessSecretSlot("moves")), false, "the password survived a restore that swapped the certificate it goes to");
   // A bundle with no certificate, as one taken before Stage Utility remembered
-  // them is, counts the same: the next connection would trust whatever answers.
-  await secretsStore.setManySecrets({ [wirelessSecretSlot("stays")]: { password: "stays-password" } });
+  // them is, says nothing about certificates: at the same address the box keeps
+  // the one it remembers, and the password with it.
   await configSnapshot.apply(snapshotOf({ "wireless-connections.json": [spectera("stays", "base-a.example")] }));
-  assert.equal(await has(wirelessSecretSlot("stays")), false, "a restore that left the certificate out kept the password");
+  assert.equal(await has(wirelessSecretSlot("stays")), true, "a restore from before certificates were remembered cleared the password");
+  const written = JSON.parse(await fs.readFile(path.join(getUserDataPath(), "wireless-connections.json"), "utf8")) as { id: string; tlsPin?: { certPem: string } }[];
+  assert.equal(written.find((c) => c.id === "stays")?.tlsPin?.certPem, remembered, "a restore from before certificates were remembered dropped the one this box remembers");
   const line = warned.find((l) => l.includes("cleared the stored credential of Base moves"));
   assert.ok(line?.includes("(certificate "), `the line should say the certificate is what moved: ${line}`);
 });

@@ -106,6 +106,27 @@ async function clearReplaced(
 }
 
 /**
+ * The wireless connections a restore writes, where each one the bundle carries
+ * with no remembered certificate keeps the one this box remembers for it, while
+ * it still points where it does now. A bundle taken before Stage Utility
+ * remembered certificates says nothing about them, and must not make the next
+ * connection trust whatever answers. Returns the list to write.
+ */
+export async function keepRememberedCertificates(restored: unknown): Promise<unknown> {
+  if (!Array.isArray(restored)) return restored;
+  const live = new Map(entriesOf(await readLive("wireless-connections.json")).map((e) => [e.id, e]));
+  const target = (e: Entry) => wirelessCredentialTarget(providerOf(e), configOf(e));
+  return restored.map((e: unknown) => {
+    if (!isRecord(e) || e.tlsPin !== undefined || typeof e.id !== "string") return e;
+    const was = live.get(e.id);
+    const pin = pinFromStored(was?.tlsPin);
+    if (!was || !pin || credentialTargetMoved(target(was), target(e as Entry))) return e;
+    console.log(`[config-snapshot] ${scrub(was.name)}: the backup remembers no certificate for it, so the one this box remembers is kept`);
+    return { ...e, tlsPin: { certPem: pin.certPem, trustedAt: pin.trustedAt } };
+  });
+}
+
+/**
  * Clear every stored credential that the bundle's files would send to a new
  * address. `files` is what the restore is about to write, by today's file
  * names; a file the bundle does not carry is not being replaced, so nothing in
@@ -136,7 +157,8 @@ export async function clearCredentialsARestoreMoves(files: ReadonlyMap<string, u
   if (wireless !== undefined) {
     // The certificate a connection requires is part of where its password goes:
     // a bundle that kept the address and swapped the certificate would hand the
-    // password to whatever presents the new one.
+    // password to whatever presents the new one. One that carries none has had
+    // this box's put in by keepRememberedCertificates, so it keeps the password.
     const target = (e: Entry) => ({
       ...wirelessCredentialTarget(providerOf(e), configOf(e)),
       certificate: pinFromStored(e.tlsPin)?.certSha256 ?? null,
