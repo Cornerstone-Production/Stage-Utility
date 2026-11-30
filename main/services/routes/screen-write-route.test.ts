@@ -795,10 +795,12 @@ describe("DELETE /api/views/:id?ifUnshown=1 — delete a view only if no screen 
     const real = store.forget.bind(notesStore);
     let release!: () => void;
     const held = new Promise<void>((r) => { release = r; });
-    store.forget = async (ids: string[]) => { await held; return real(ids); };
+    let entered!: () => void;
+    const inForget = new Promise<void>((r) => { entered = r; });
+    store.forget = async (ids: string[]) => { entered(); await held; return real(ids); };
     const deleting = del("/api/views/inline?ifUnshown=1");
     try {
-      await new Promise((r) => setTimeout(r, 5));
+      await inForget;
       const routed = await callRoute(viewRoutes, "/api/outputs/display-1", { method: "PATCH", body: { viewId: "inline" } });
       assert.equal(routed.status, 400, JSON.stringify(routed.json));
       assert.match((routed.json as { error: string }).error, /being deleted/);
@@ -833,11 +835,13 @@ describe("DELETE /api/views/:id?ifUnshown=1 — delete a view only if no screen 
     let release!: () => void;
     const held = new Promise<void>((r) => { release = r; });
     let forgotten: string[] = [];
-    store.forget = async (ids: string[]) => { forgotten = ids; await held; return real(ids); };
+    let entered!: () => void;
+    const inForget = new Promise<void>((r) => { entered = r; });
+    store.forget = async (ids: string[]) => { forgotten = ids; entered(); await held; return real(ids); };
     const deleting = del("/api/views/inline");
     let saving: Promise<unknown> | undefined;
     try {
-      await new Promise((r) => setTimeout(r, 5));
+      await inForget;
       // Not awaited here: a layout save may wait for the delete, which waits for
       // the release below. Either order is fine; losing the save is not.
       const text = { id: "text-1", x: 0, y: 0, w: 1, h: 1, z: 1, config: { type: "text", text: "Welcome" }, style: {} };
