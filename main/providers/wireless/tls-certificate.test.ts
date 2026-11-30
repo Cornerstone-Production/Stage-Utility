@@ -222,20 +222,34 @@ describe("certificate checks off", () => {
   }
 
   /**
-   * Each place a file turns Node's certificate check off: a property or an
-   * assignment named rejectUnauthorized whose value is the literal false. Read
-   * from the syntax tree, so a comment or a string naming it is not a place,
-   * and `rejectUnauthorized: !pinned` is (anything but `true` counts).
+   * Each place a file turns Node's certificate check off: `rejectUnauthorized`
+   * given or assigned anything but `true` (a plain, quoted or computed name, or
+   * `x["rejectUnauthorized"] = …`), and NODE_TLS_REJECT_UNAUTHORIZED set to
+   * anything at all, which turns it off for the whole process. Read from the
+   * syntax tree, so a comment or a string naming either is not a place.
    */
   function checksOff(file: string): string[] {
     const src = ts.createSourceFile(file, fs.readFileSync(path.join(ROOT, file), "utf8"), ts.ScriptTarget.Latest, true);
     const found: string[] = [];
-    const named = (n: ts.Node) => (ts.isIdentifier(n) || ts.isStringLiteral(n) ? n.text : ts.isPropertyAccessExpression(n) ? n.name.text : "");
+    const literal = (n: ts.Node) => (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n) ? n.text : "");
+    const named = (n: ts.Node): string =>
+      ts.isIdentifier(n) || ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)
+        ? n.text
+        : ts.isComputedPropertyName(n)
+          ? literal(n.expression)
+          : ts.isPropertyAccessExpression(n)
+            ? n.name.text
+            : ts.isElementAccessExpression(n)
+              ? literal(n.argumentExpression)
+              : "";
     const off = (v: ts.Expression) => v.kind !== ts.SyntaxKind.TrueKeyword;
+    const assigns = (n: ts.BinaryExpression) => n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment;
     const visit = (n: ts.Node): void => {
       if (ts.isPropertyAssignment(n) && named(n.name) === "rejectUnauthorized" && off(n.initializer)) found.push(file);
       if (ts.isShorthandPropertyAssignment(n) && n.name.text === "rejectUnauthorized") found.push(file);
-      if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && named(n.left) === "rejectUnauthorized" && off(n.right)) found.push(file);
+      if (ts.isBinaryExpression(n) && assigns(n) && named(n.left) === "rejectUnauthorized" && off(n.right)) found.push(file);
+      if (ts.isPropertyAssignment(n) && named(n.name) === "NODE_TLS_REJECT_UNAUTHORIZED") found.push(file);
+      if (ts.isBinaryExpression(n) && assigns(n) && named(n.left) === "NODE_TLS_REJECT_UNAUTHORIZED") found.push(file);
       ts.forEachChild(n, visit);
     };
     visit(src);
