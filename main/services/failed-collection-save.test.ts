@@ -303,9 +303,9 @@ for (const list of lists) {
 
 // ── Out of service at once ───────────────────────────────────────────────────
 //
-// Removing a RossTalk target, an OSC target or an automation rule, and switching
-// off a RossTalk target or a rule, takes it out of service: no cue reaches the
-// switcher through it, no button sends to it, the rule stops firing. That is the
+// Removing or switching off a RossTalk target, an OSC target or an automation
+// rule takes it out of service: no cue reaches the switcher through it, no button
+// sends to it, the rule stops firing. That is the
 // safe state, so it applies at once and stays applied when its save fails, as
 // RossTalk simulate ON does. Waiting for the save would leave a full disk keeping a
 // rule firing that the operator had just stopped. The failure is said on the
@@ -313,9 +313,7 @@ for (const list of lists) {
 // does, a restart brings the entry back.
 //
 // The other direction waits, like everything above: adding, switching on and
-// re-addressing are what put something in service. An OSC target's switch is not
-// in this list: send() does not read it, so switching one off stops nothing but
-// its subscribe keepalive.
+// re-addressing are what put something in service.
 
 interface Withdrawal {
   name: string;
@@ -337,6 +335,18 @@ interface Withdrawal {
 }
 
 const rossConns = () => internals<Map<string, unknown>>(rosstalkManager).conns;
+const oscKeepalives = () => internals<Map<string, unknown>>(oscManager).subTimers;
+/** "a" sends a keepalive, which taking it out of service must stop at once. Port 9
+ *  on loopback is the discard service: nothing on this machine acts on it. */
+const seedOsc = () => {
+  clearWithdrawals(oscManager);
+  internals<unknown>(oscManager).targets = [
+    { ...oscTarget("a", true), config: { host: "127.0.0.1", port: 9, subscribeAddress: "/keepalive", subscribeIntervalSec: 60 } },
+    oscTarget("b"),
+  ];
+  oscManager.reapply();
+  assert.ok(oscKeepalives().has("a"), "the seed has no keepalive to stop");
+};
 const gone = (rows: Record<string, unknown>[]) => !rows.some((r) => r.id === "a");
 const off = (rows: Record<string, unknown>[]) => rows.find((r) => r.id === "a")?.enabled === false;
 
@@ -380,14 +390,24 @@ const withdrawals: Withdrawal[] = [
     owner: oscStore,
     method: "save",
     saved: (p) => p as Record<string, unknown>[],
-    seed: () => {
-      clearWithdrawals(oscManager);
-      internals<unknown>(oscManager).targets = [oscTarget("a", true), oscTarget("b")];
-    },
+    seed: seedOsc,
     withdraw: () => oscManager.removeTarget({ id: "a" }),
-    out: () => gone(asRows(oscManager.listTargets())),
+    out: () => gone(asRows(oscManager.listTargets())) && !oscKeepalives().has("a"),
     outIn: gone,
     other: () => oscManager.updateTarget({ id: "b", patch: { name: "B2" } }),
+  },
+  {
+    name: "switching off an OSC target",
+    tag: "[osc]",
+    owner: oscStore,
+    method: "save",
+    saved: (p) => p as Record<string, unknown>[],
+    seed: seedOsc,
+    withdraw: () => oscManager.updateTarget({ id: "a", patch: { enabled: false } }),
+    out: () => off(asRows(oscManager.listTargets())) && !oscKeepalives().has("a"),
+    outIn: off,
+    other: () => oscManager.updateTarget({ id: "b", patch: { name: "B2" } }),
+    restore: () => oscManager.updateTarget({ id: "a", patch: { enabled: true } }),
   },
   {
     name: "removing an automation rule",
@@ -547,41 +567,6 @@ describe("beside an edit whose save is out", () => {
     assert.equal(pending.length, 2, "the switch-off saved a list after its target had gone");
   });
 
-  it("a reload from disk keeps a removal whose save failed", async (t) => {
-    captureConsole(t, "warn");
-    internals<unknown>(rosstalkManager).targets = [rossTarget("a", true), rossTarget("b")];
-    clearWithdrawals(rosstalkManager);
-    (rosstalkManager as unknown as { reapply: () => void }).reapply();
-    const pending = holdSaves(t, rosstalkStore, "saveTargets");
-    await assert.rejects(Promise.all([rosstalkManager.removeTarget({ id: "a" }), heldSave(pending, 0).then((h) => h.reject(FULL()))]));
-    // The importer wrote a file that still has it (the removal never reached it).
-    t.mock.method(rosstalkStore, "loadTargets", async () => [configRow(rossTarget("a", true)), configRow(rossTarget("b"))]);
-    await rosstalkManager.reloadTargets();
-    assert.ok(!rosstalkManager.listTargets().some((x) => x.id === "a"), "a reload put a removed target back");
-    assert.ok(!rossConns().has("a"), "a reload reconnected a removed target");
-  });
-
-  it("a reload from disk waits for the edit, so the edit cannot put its older list back after it", async (t) => {
-    internals<unknown>(oscManager).targets = [oscTarget("a")];
-    clearWithdrawals(oscManager);
-    const pending = holdSaves(t, oscStore, "save");
-    const edit = oscManager.addTarget({ name: "Held" });
-    await heldSave(pending, 0);
-    let reloaded = false;
-    const reload = oscManager.reloadTargets().then(() => (reloaded = true));
-    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
-    assert.equal(reloaded, false, "the reload ran while an edit's save was out");
-    pending[0].resolve();
-    await edit;
-    await reload;
-    // The held save never reached the file, so the reload, last, reads it without "Held".
-    assert.deepEqual(
-      oscManager.listTargets().map((x) => x.name),
-      (await oscStore.load()).map((x) => x.name),
-      "memory is not what the file has",
-    );
-  });
-
   it("wireless: a failed save whose credentials cannot be put back says so, and fails with both reasons", async (t) => {
     internals<unknown>(wirelessManager).connections = [wirelessConn("a")];
     const errors = captureConsole(t, "error");
@@ -637,18 +622,95 @@ describe("automation: edits refused or with nothing to do", () => {
 // ── Against the real stores ──────────────────────────────────────────────────
 
 describe("against the real stores", () => {
-  /** Make every write to `file` fail until the test ends: a non-empty directory sits where the file was. */
-  async function failWrites(t: { after: (fn: () => Promise<void>) => void }, file: string): Promise<void> {
+  /**
+   * Make every write to `file` fail until the test ends, or until the function
+   * returned is called: a non-empty directory sits where the file was.
+   */
+  async function failWrites(t: { after: (fn: () => Promise<void>) => void }, file: string): Promise<() => Promise<void>> {
     const target = path.join(TMP, file);
     const aside = `${target}.aside`;
     await fs.rename(target, aside);
     await fs.mkdir(target);
     await fs.writeFile(path.join(target, "keep"), "");
-    t.after(async () => {
+    let healed = false;
+    const heal = async () => {
+      if (healed) return;
+      healed = true;
       await fs.rm(target, { recursive: true, force: true });
       await fs.rename(aside, target);
-    });
+    };
+    t.after(heal);
+    return heal;
   }
+
+  // A withdrawal whose save failed rode the next save to its list, and only that.
+  // With no later edit to the list before a restart, the restart read the file
+  // and the target or rule was back in service. A restart reads the file, so the
+  // file is what these read.
+  describe("a removal whose save failed is saved once the disk takes a write again", () => {
+    const onDisk = async (file: string) =>
+      (JSON.parse(await fs.readFile(path.join(TMP, file), "utf8")) as { id: string }[]).map((x) => x.id);
+    const cases = [
+      {
+        name: "osc",
+        file: "osc-targets.json",
+        add: async () => (await oscManager.addTarget({ name: `Kept ${Math.random()}` })).at(-1)!.id,
+        remove: (id: string) => oscManager.removeTarget({ id }),
+      },
+      {
+        name: "rosstalk",
+        file: "rosstalk-targets.json",
+        add: async () => (await rosstalkManager.addTarget({ name: `Kept ${Math.random()}` })).at(-1)!.id,
+        remove: (id: string) => rosstalkManager.removeTarget({ id }),
+      },
+      {
+        name: "automation",
+        file: "automation-rules.json",
+        add: async () => (await automationEngine.addRule({ ...rule("x"), name: `Kept ${Math.random()}` })).id,
+        remove: (id: string) => automationEngine.removeRule(id),
+      },
+    ];
+    it("a file that stays unwritable is said once, not once per write that lands elsewhere", async (t) => {
+      const warned = captureConsole(t, "warn");
+      captureConsole(t, "log");
+      const id = (await oscManager.addTarget({ name: `Kept ${Math.random()}` })).at(-1)!.id;
+      const heal = await failWrites(t, "osc-targets.json");
+      await assert.rejects(oscManager.removeTarget({ id }));
+      // The owed save each landed write queues has run once a no-op queued after it has.
+      const drained = () =>
+        internals<{ queue: { enqueue: (fn: () => Promise<void>) => Promise<void> } }>(oscManager).saved.queue.enqueue(async () => {});
+      for (let i = 0; i < 3; i++) {
+        await rosstalkStore.saveSimulate(true);
+        await drained();
+      }
+      assert.equal(warned.filter((l) => /still not saved/.test(l)).length, 1, `said more than once: ${warned.join("|")}`);
+      await heal();
+      await rosstalkStore.saveSimulate(true);
+      await drained();
+      assert.ok(!(await onDisk("osc-targets.json")).includes(id));
+    });
+
+    for (const c of cases) {
+      it(c.name, async (t) => {
+        captureConsole(t, "warn");
+        const logged = captureConsole(t, "log");
+        const id = await c.add();
+        const heal = await failWrites(t, c.file);
+        await assert.rejects(c.remove(id), /EISDIR|EPERM|ENOTEMPTY|EEXIST/);
+        await heal();
+        assert.ok((await onDisk(c.file)).includes(id), "the failed removal reached the file after all");
+        // Any store's write landing: the disk takes writes again. Not this list's.
+        await rosstalkStore.saveSimulate(true);
+        const deadline = Date.now() + 2000;
+        while ((await onDisk(c.file)).includes(id) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+        assert.ok(!(await onDisk(c.file)).includes(id), "the removal was still owed to the file, so a restart would bring it back");
+        assert.ok(
+          logged.some((l) => l.startsWith(`[${c.name}]`) && /saved now/.test(l)),
+          `the late save was not logged: ${logged.join("|")}`,
+        );
+      });
+    }
+  });
 
   it("osc: a failed add is not a target", async (t) => {
     await oscManager.addTarget({ name: "Landed" });

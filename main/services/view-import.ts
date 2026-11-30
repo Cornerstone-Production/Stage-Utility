@@ -23,8 +23,8 @@ import { scrub } from "./scrub.js";
 import { notesStore } from "./notes-store.js";
 import { adoptLegacyViewFields, bundledServiceCueLayouts } from "./servicecue-legacy-names.js";
 import { serviceCueLayoutsStore } from "./servicecue-layouts-store.js";
-import { oscStore } from "./osc-store.js";
-import { rosstalkStore } from "./rosstalk-store.js";
+import { oscManager } from "./osc-manager.js";
+import { rosstalkManager } from "./rosstalk-manager.js";
 import { saveLayoutImageBytes } from "./layout-image-store.js";
 import { isSafeKey } from "./safe-key.js";
 import { isRecord } from "../types/is-record.js";
@@ -425,11 +425,10 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   const svAfter = await serviceCueLayoutsStore.load();
   const svHave = new Set(svAfter.map((l) => l.id));
   if (svIncoming.length) {
-    // One pass, in the same shape as mergeTargets below: `svHave` has to grow as
-    // we go. Filtering the add-list up front instead let two incoming presets
+    // One pass, in the same shape as SavedList.addMissing: `svHave` has to grow
+    // as we go. Filtering the add-list up front instead let two incoming presets
     // sharing an id both pass the check and both get appended, leaving a
-    // duplicate id in the store — the exact case mergeTargets guards against and
-    // explains, re-implemented here without the guard.
+    // duplicate id in the store.
     const add: typeof svIncoming = [];
     for (const l of svIncoming) {
       if (!isRecord(l) || typeof l.id !== "string" || typeof l.name !== "string") {
@@ -466,28 +465,14 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   const targetsAdded: ImportReport["targetsAdded"] = [];
   const targetsKept: ImportReport["targetsKept"] = [];
 
-  async function mergeTargets<T extends { id: string; name: string }>(
-    kind: "osc" | "rosstalk",
-    cur: T[],
-    incoming: T[],
-    save: (next: T[]) => Promise<void>,
-  ): Promise<void> {
-    // `have` grows as we go: two incoming targets sharing an id would otherwise
-    // both be appended, leaving a duplicate id in the store.
-    const have = new Set(cur.map((t) => t.id));
-    const add: T[] = [];
-    for (const t of incoming) {
-      const row = { kind, id: t.id, name: t.name };
-      if (have.has(t.id)) targetsKept.push(row);
-      else { have.add(t.id); add.push(t); targetsAdded.push(row); }
-    }
-    if (add.length) await save([...cur, ...add]);
-  }
-
-  await mergeTargets("osc", await oscStore.load(), bundle.targets?.osc ?? [],
-    (next) => oscStore.save(next));
-  await mergeTargets("rosstalk", await rosstalkStore.loadTargets(), bundle.targets?.rosstalk ?? [],
-    (next) => rosstalkStore.saveTargets(next));
+  // Through each manager's save queue, so an edit in flight and the import
+  // cannot each write the file without the other.
+  const note = (kind: "osc" | "rosstalk", r: { added: { id: string; name: string }[]; kept: { id: string; name: string }[] }) => {
+    for (const t of r.added) targetsAdded.push({ kind, id: t.id, name: t.name });
+    for (const t of r.kept) targetsKept.push({ kind, id: t.id, name: t.name });
+  };
+  if (bundle.targets?.osc?.length) note("osc", await oscManager.importTargets(bundle.targets.osc));
+  if (bundle.targets?.rosstalk?.length) note("rosstalk", await rosstalkManager.importTargets(bundle.targets.rosstalk));
 
   // Images. Content-addressed, so a logo already here collapses to the same file
   // rather than duplicating.
