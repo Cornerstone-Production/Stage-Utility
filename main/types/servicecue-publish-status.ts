@@ -154,38 +154,7 @@ export interface PublishSettingsDTO {
   dropped?: { ok: true } | { ok: false; message: string };
   /** On the answer to a change of address that removed the Cloudflare account ID and API token saved for the old one. */
   deployRemoved?: true;
-  /** "Generate new token" while it runs, null otherwise. */
-  generating: TokenProgress | null;
 }
-
-/** Where a "Generate new token" is: setting it on the Worker, asking the page whether it takes it (`tries` so far), saving it here. */
-export interface TokenProgress {
-  step: "secret" | "check" | "save";
-  tries: number;
-}
-
-/** How many times the page is asked whether it takes a generated token before it is called refused. */
-export const TOKEN_CHECK_TRIES = 5;
-
-/**
- * What POST /api/servicecue/publish/generate-token came to. None of them carries the token.
- *  - ok: set on the Worker, taken by the page, saved here at `at`.
- *  - refused / cloudflare: Cloudflare did not set it (refused is a 401 or 403). `unsure`: no answer, or a 5xx, so it may have.
- *  - not-accepted: set on the Worker, but the page did not take it in `tries` over `afterSec`: not saved, so publishing stops.
- *  - save-failed: the page took it, and it could not be saved here (failed twice, or a config restore began): publishing stops.
- *  - the rest: refused before anything was sent.
- */
-export type GenerateOutcome =
-  | { kind: "ok"; at: number }
-  | { kind: "no-address" }
-  | { kind: "no-cloudflare" }
-  | { kind: "no-bundle"; message: string }
-  | { kind: "restoring" }
-  | { kind: "busy" }
-  | { kind: "refused" | "cloudflare"; message: string; step: string; code: number | null; status: number | null; unsure: boolean }
-  /** `reached`: the page answered (and did not take it); false when no try reached it at all. */
-  | { kind: "not-accepted"; tries: number; afterSec: number; reached: boolean }
-  | { kind: "save-failed"; reason: string };
 
 /** What POST /api/servicecue/publish/test answers (always a 200). */
 export type PublishTestResult =

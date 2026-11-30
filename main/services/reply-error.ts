@@ -97,11 +97,10 @@ export function replyStatus(err: unknown, fallback = 500): number {
  * An error that declares its own status (a 409 refusal, the 503 of an unreadable
  * store) is the app's own sentence about a situation it chose to name, so it is
  * cleaned and kept. A bare filesystem error is the disk's words, not the app's,
- * and becomes a sentence an operator can act on. `hide` is for a caller holding a
- * secret the error may quote.
+ * and becomes a sentence an operator can act on.
  */
-export function replyMessage(err: unknown, hide: (text: string) => string = (text) => text): string {
-  const full = hide(errorMessage(err));
+export function replyMessage(err: unknown): string {
+  const full = errorMessage(err);
   const declared = (err as { status?: unknown } | null)?.status;
   const code = typeof declared === "number" ? undefined : fileCode(err);
   const shown = code ? `${FILE_CODES.get(code)}${SEE_LOG}` : replyText(full);

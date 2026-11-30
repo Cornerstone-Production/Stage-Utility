@@ -80,15 +80,7 @@ the LAN.
    an update yet.
 
 4. **Set the publishing token.** It is the one thing that lets anyone write to the
-   Worker. With a Cloudflare API token for it ([how to make one](#keeping-it-up-to-date)),
-   Stage Utility makes it: in **Settings → Advanced → Public link**, enter the Worker's
-   address, choose **Or make one here** under the token field, enter the account ID and
-   the API token, and press **Generate token**. The server makes 32 random bytes, sets
-   them as the Worker's `PUBLISH_TOKEN`, checks the Worker takes them and saves them; the
-   token is never shown, and the same API token then keeps the page up to date. Go on
-   to step 6.
-
-   Without an API token, make it yourself, long, and keep it out of the repository:
+   Worker, so make it long and keep it out of the repository:
 
    ```bash
    openssl rand -base64 32
@@ -115,8 +107,7 @@ the LAN.
 
 6. **Turn it on in Stage Utility.** Open **Settings → Advanced → Public link**
    (`/settings/advanced/public-link`) and enter the Worker's address and the
-   token from step 4. When Stage Utility made the token, both are already saved, so
-   only the switch is left. Switch it on: Stage Utility asks the Worker first, so a wrong
+   token from step 4. Switch it on: Stage Utility asks the Worker first, so a wrong
    address or token is said on the card and nothing is switched on. The card then shows
    the link to give out (with **Copy** and a **QR code**) and how long ago the Worker last
    accepted something. The token is kept encrypted on the server, belongs to the address
@@ -233,9 +224,9 @@ Cloudflare dashboard (`dash.cloudflare.com/<account id>/...`), and on the **Work
 Pages** overview, on the right.
 
 **Give them to the server.** The credentials are saved for the page's address, so the address has
-to be set first. Before publishing is on, **Or make one here** in setup takes them with the
-publishing token (step 4 above). Once it is on, open **Cloudflare connection** on the card and
-find **Keep the page up to date**:
+to be set first. In **Settings → Advanced → Public link**, open **Cloudflare
+connection** on the card (it shows once the card has been switched on, as in the
+steps above) and find **Keep the page up to date**:
 
 1. Paste the account ID into **Cloudflare account ID**.
 2. Paste the token into **API token**, and leave the field. Both are saved together, and
@@ -502,24 +493,9 @@ when it may have been seen or the person who made it leaves, and clear it from t
 server by clearing the **API token** field under **Keep the page up to date** (or by sending
 `{"token": ""}` to `/api/servicecue/publish/deploy-credentials`).
 
-To rotate the publishing token, press **Generate new token** under the token field in **Cloudflare
-connection**. It needs the API token of [Keeping it up to date](#keeping-it-up-to-date), and asks
-first. The server makes a new token, sets it on the Worker, asks the Worker for up to about 30
-seconds whether it takes it, then saves it; the old one stops working at once, and ServiceCue and
-StagePlots publish with the new one from the next send. The card shows each step, and each way it
-can end:
-
-- Cloudflare refuses: nothing changed, and the old token still works.
-- The Worker does not take the new token in time: it is not saved, and publishing stops until
-  **Generate again** succeeds.
-- Saving it fails twice: publishing stops until **Generate again** succeeds.
-
-The new token is never shown, so a second server publishing to the same page stops at a generate
-and needs its own Cloudflare connection and its own generate, which stops the first. Each step
-and failure is a `[servicecue]` line on `/log`. Without an API token, set a new one with the two
-commands in step 4 and enter it under **Cloudflare connection**; the card shows the old one as
-the problem until then. Rotate it when someone who had it leaves, and whenever it may have been
-seen.
+To rotate the publishing token, set a new one with the two commands in step 4 and update Stage Utility;
+the old one stops working at once, and the **Public link** card shows it as the problem until the new one is entered under **Cloudflare connection**. Do it when someone who had it leaves, and whenever it
+may have been seen.
 
 To take the Worker down, Wrangler asks before it deletes:
 
