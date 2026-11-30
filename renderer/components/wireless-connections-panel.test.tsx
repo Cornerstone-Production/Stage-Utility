@@ -113,4 +113,38 @@ describe("a Spectera connection edited in the panel", () => {
       `the server was sent: ${saves.map((w) => w.body).join(" then ")}`,
     );
   });
+
+  test("keeps an address left just before a model is picked, before the address's save has answered", async (t) => {
+    // A picked option saves at once, through the same whole-config send.
+    const list = await wirelessManager.addConnection({ name: "Receiver", providerId: "sennheiser-ewdx" });
+    const id = list[list.length - 1]!.id;
+    await wirelessManager.updateConnection({ id, patch: { config: { host: "ewdx-a.example", model: "EM4" } } });
+
+    await mount();
+    const expand = await eventually(() => screen.getAllByRole("button", { name: "Expand" }));
+    fireEvent.click(expand[expand.length - 1]!);
+    const host = await eventually(() => screen.getByPlaceholderText("192.168.1.120"));
+
+    let release = () => {};
+    bridge.holdWritesTo = { prefix: "/api/wireless/connections/", until: new Promise<void>((r) => (release = r)) };
+    t.after(() => release());
+    commit(host, "ewdx-b.example");
+    await settle();
+    // The model field has no label of its own: it is the select offering the models.
+    const model = screen.getAllByRole("combobox").find((b) => (b.textContent ?? "").includes("EM2"));
+    assert.ok(model, "no model select");
+    fireEvent.change(model, { target: { value: "EM2" } });
+    await settle();
+    release();
+    await settle({ turns: 3 });
+
+    const saves = bridge.writes.filter((w) => w.method === "PATCH").slice(-2);
+    assert.equal(saves.length, 2, JSON.stringify(saves));
+    const config = wirelessManager.listConnections().find((c) => c.id === id)!.config;
+    assert.deepEqual(
+      { host: config.host, model: config.model },
+      { host: "ewdx-b.example", model: "EM2" },
+      `the server was sent: ${saves.map((w) => w.body).join(" then ")}`,
+    );
+  });
 });

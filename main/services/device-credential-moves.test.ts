@@ -8,7 +8,8 @@
 // Driven through wirelessManager.updateConnection and videoService.updateFeed
 // and importFeeds, the bodies of their routes. Connections stay disabled and no
 // relay is attached, so nothing is dialled, apart from the one enabled Spectera
-// case, which dials two loopback HTTPS servers made for the run. The import's
+// case, which dials two loopback HTTPS servers made for the run, and the
+// provider switch, which runs fake drivers. The import's
 // ordinary cases are driven through its route in video-transfer-routes.test.ts.
 
 import assert from "node:assert/strict";
@@ -31,6 +32,7 @@ const { feedSecretSlot } = await import("./video/feed-id.js");
 const { videoFeedsStore } = await import("./video/feed-store.js");
 const { secretsStore } = await import("./secrets.js");
 const { MASK } = await import("./mask.js");
+const { providerRegistry } = await import("../providers/registry.js");
 
 let warned: string[] = [];
 beforeEach((t) => {
@@ -118,6 +120,43 @@ describe("a Spectera connection", () => {
     // Same host either side, so the line has to name the provider to say what moved.
     assert.match(line, /sennheiser-spectera/);
     assert.match(line, /shure-ulxd/);
+  });
+});
+
+describe("a running connection switched to another provider at the same address", () => {
+  test("is reconnected with the new provider's driver", async (t) => {
+    // Same address and no password, so the settings compare equal and only the
+    // provider says the running driver is the wrong one. Fake drivers: nothing is dialled.
+    const made: { providerId: string; stopped: boolean }[] = [];
+    t.mock.method(providerRegistry, "createProvider", (providerId: string) => {
+      const driver = { providerId, stopped: false };
+      made.push(driver);
+      return {
+        id: providerId,
+        label: providerId,
+        connect: async () => {},
+        disconnect: async () => {
+          driver.stopped = true;
+        },
+        listChannels: async () => [],
+        onStatus: () => {},
+        onConnectionStateChange: () => {},
+        getConnectionState: () => "connected" as const,
+      };
+    });
+    const list = await wirelessManager.addConnection({ name: "Receivers", providerId: "shure-ulxd" });
+    const id = list[list.length - 1]!.id;
+    try {
+      await wirelessManager.updateConnection({ id, patch: { enabled: true, config: { host: "receivers.example", port: 2202 } } });
+      await wirelessManager.updateConnection({ id, patch: { providerId: "shure-axient" } });
+      assert.deepEqual(
+        made.filter((d) => !d.stopped).map((d) => d.providerId),
+        ["shure-axient"],
+        "the drivers still running, by provider",
+      );
+    } finally {
+      await wirelessManager.updateConnection({ id, patch: { enabled: false } });
+    }
   });
 });
 
