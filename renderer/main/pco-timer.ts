@@ -4,6 +4,7 @@
 // an item runs over, exactly like PCO. Nothing ever counts up.
 
 import { formatHms } from "../../main/services/duration-format.js";
+import { serviceRunning } from "../../main/services/live-service-gate.js";
 
 export interface PcoTimer {
   mode: "item" | "preservice";
@@ -17,12 +18,17 @@ export interface PcoTimer {
   countUp: boolean;
 }
 
-/** Compute the live countdown. Returns null when there's nothing to count down. */
+/** Compute the live countdown. Returns null when there's nothing to count down.
+ *
+ *  An item parked past the plan's SERVICE END header is nothing to count down:
+ *  the service is over (live-service-gate.ts serviceRunning, the reading the
+ *  recorders close on), though Live stays in that trailing item until somebody
+ *  moves it. Counting it kept every surface that draws this timer on "Over". */
 export function computePcoTimer(pcoLive: PcoLiveDTO | null, serverNow: number): PcoTimer | null {
   if (!pcoLive || pcoLive.mode === "none") return null;
 
   if (pcoLive.mode === "item") {
-    if (!pcoLive.liveStartAt) return null;
+    if (!serviceRunning(pcoLive) || !pcoLive.liveStartAt) return null;
     const elapsed = (serverNow - Date.parse(pcoLive.liveStartAt)) / 1000;
     if (pcoLive.lengthSec == null || pcoLive.lengthSec <= 0) {
       // Live item with no set length (e.g. a pre-service item) — count UP elapsed so
@@ -104,8 +110,7 @@ export function projectedServiceEndMs(
   planItems: PlanItemsDTO | null,
   serverNow: number,
 ): number | null {
-  if (!pcoLive || pcoLive.mode !== "item" || !pcoLive.currentItemId || !pcoLive.liveStartAt) return null;
-  if (pcoLive.serviceEnded === true) return null;
+  if (!pcoLive || !serviceRunning(pcoLive) || !pcoLive.currentItemId || !pcoLive.liveStartAt) return null;
 
   const items = planItems?.items;
   if (!items || items.length === 0) return null;

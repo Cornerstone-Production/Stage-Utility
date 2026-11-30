@@ -22,7 +22,7 @@ describe("home mode", () => {
   test("a payload that WOULD be live is still unknown until the channel answers", () => {
     // The same instant, told two ways: the value is not the point, the fact
     // that it has arrived is. A hydrating channel has no mode at all.
-    const item = { mode: "item" } as PcoLiveDTO;
+    const item = { mode: "item", currentItemId: "i1" } as PcoLiveDTO;
     assert.equal(homeMode(false, item), "unknown");
     assert.equal(homeMode(false, { mode: "preservice" } as PcoLiveDTO, 20 * 60), "unknown");
   });
@@ -35,7 +35,15 @@ describe("home mode", () => {
   });
 
   test("a live item is live", () => {
-    assert.equal(homeMode(true, { mode: "item" } as PcoLiveDTO), "live");
+    assert.equal(homeMode(true, { mode: "item", currentItemId: "i1" } as PcoLiveDTO), "live");
+  });
+
+  test("parked past SERVICE END is idle", () => {
+    // Live stays in the trailing buffer item below SERVICE END until somebody
+    // moves it: the service is over, the recorders have closed, and Home kept
+    // the live mood (and "the service is live and OBS is idle") regardless.
+    const parked = { mode: "item", currentItemId: "buffer", serviceEnded: true } as PcoLiveDTO;
+    assert.equal(homeMode(true, parked, Date.now()), "idle");
   });
 
   test("pre-service close to the start is live", () => {
@@ -69,6 +77,6 @@ describe("home mode", () => {
   test("a running item is live regardless of any countdown", () => {
     // Once an item is live the service IS happening; the pre-service window
     // has nothing to say about it.
-    assert.equal(homeMode(true, { mode: "item" } as PcoLiveDTO, 99 * 60 * 60), "live");
+    assert.equal(homeMode(true, { mode: "item", currentItemId: "i1" } as PcoLiveDTO, 99 * 60 * 60), "live");
   });
 });

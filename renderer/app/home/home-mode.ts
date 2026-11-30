@@ -10,6 +10,8 @@
 // unhydrated Home must never do is pick a mood and correct itself in front of
 // the operator.
 
+import { serviceRunning } from "@main/services/live-service-gate";
+
 /**
  * How close to a service "pre-service" starts meaning live.
  *
@@ -65,8 +67,10 @@ export function homeMode(
   // absence. Treating any payload as live is what leaves a Live pill lit all
   // week; the context bar guards the same mistake one layer down.
   if (pcoLive.mode === "none") return "idle";
-  // An item is live: a service is genuinely running.
-  if (pcoLive.mode === "item") return "live";
+  // A service is genuinely running: the recorders' own reading, so an item
+  // parked past SERVICE END (how every service ends) is not one.
+  if (serviceRunning(pcoLive)) return "live";
+  if (pcoLive.mode === "item") return "idle";
   // Pre-service, and only close to the start.
   if (secondsToStart === null) return "idle";
   return secondsToStart <= PRESERVICE_LIVE_WINDOW_SEC ? "live" : "idle";
