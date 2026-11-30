@@ -1168,7 +1168,7 @@ export const AUTOMATION_TRIGGERS: Record<string, TriggerDef> = externKeyed({
     label: "Service goes live",
     channel: "pco:live",
     params: [],
-    help: "Fires the moment PCO Live moves from pre-service into the plan. Not when Live steps back above SERVICE END.",
+    help: "Fires the moment PCO Live moves from pre-service into the plan. Not when Live steps back above SERVICE END, so not when it goes straight from one service parked past SERVICE END to the next on the same plan either: stop Live between the two.",
     // The gate's edge (live-service-gate.ts serviceStarted), shared with Home's snoozes.
     didFire: (prev, next) => serviceStarted(asPcoLive(prev), asPcoLive(next)),
   }),
