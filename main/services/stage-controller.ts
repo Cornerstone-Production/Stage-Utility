@@ -162,7 +162,8 @@ export function retuneEmbedFontSize(views: View[]): { views: View[]; changed: nu
     const objects = v.layout.objects.map(function retune(o): LayoutObject {
       // Containers nest, and an embed inside one is just as wrong as a top-level
       // one — the recursion is the whole reason this is not a flat filter.
-      const children = o.children?.map(retune);
+      const mapped = o.children?.map(retune);
+      const children = mapped?.some((c, i) => c !== o.children![i]) ? mapped : undefined;
       const isStaleEmbed =
         o.config.type === "view-embed" && o.style?.fontSize === EMBED_FONT_OLD_DEFAULT;
       if (!isStaleEmbed && !children) return o;
