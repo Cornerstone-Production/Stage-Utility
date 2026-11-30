@@ -47,7 +47,7 @@ import {
   saveDeployCredentials,
   DEPLOY_SECRET_SLOT,
 } from "../servicecue-deploy-store.js";
-import { DISK_FULL, type GenerateOutcome, type PublishSettingsDTO, type PublishTestResult, type TokenProgress } from "../../types/servicecue-publish-status.js";
+import { DISK_FULL, TOKEN_CHECK_TRIES, type GenerateOutcome, type PublishSettingsDTO, type PublishTestResult, type TokenProgress } from "../../types/servicecue-publish-status.js";
 import { type RouteCtx, json, error, readJsonObject } from "./context.js";
 
 /** The token stored for the page at `url`, masked. */
@@ -72,7 +72,7 @@ async function settingsDto(dropped?: PublishSettingsDTO["dropped"], deployRemove
 }
 
 /** How a page is asked about a token it was just given: Cloudflare spreads the new version over a few seconds. A seam for tests. */
-export const TOKEN_CHECK = { tries: 5, waitMs: 6_000 };
+export const TOKEN_CHECK = { tries: TOKEN_CHECK_TRIES, waitMs: 6_000 };
 
 /**
  * The page's own answer to a status request, as the card reads it. Asked up to `tries` times, a try

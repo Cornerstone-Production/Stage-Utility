@@ -164,6 +164,9 @@ export interface TokenProgress {
   tries: number;
 }
 
+/** How many times the page is asked whether it takes a generated token before it is called refused. */
+export const TOKEN_CHECK_TRIES = 5;
+
 /** Why a save of a generated token failed, when the disk is full: the card says when to try again from it. */
 export const DISK_FULL = "no space left on the disk";
 

@@ -96,6 +96,9 @@ interface Server {
   /** How many reads of the settings have been made, and how long each takes to answer. */
   reads: number;
   slowRead: number;
+  /** What the next "Generate new token" answers, in order; the last is kept. Answers once `generateHeld` resolves. */
+  generateAnswers: { status: number; json: unknown }[];
+  generateHeld: Promise<void> | null;
 }
 
 let server: Server;
@@ -116,8 +119,10 @@ beforeEach(() => {
     save: (body) => ({ ...server.dto, ...(typeof body.url === "string" ? { url: body.url } : {}) }),
     reads: 0,
     slowRead: 0,
+    generateAnswers: [],
+    generateHeld: null,
   };
-  const f = stubFetchWithLog((url, init) => {
+  const f = stubFetchWithLog(async (url, init) => {
     if (init?.method === "POST") {
       const body = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
       if (url === "/api/servicecue/publish/deploy-credentials") {
@@ -129,6 +134,12 @@ beforeEach(() => {
         server.posts.push(["save", body]);
         server.dto = server.save(body);
         return ok(server.dto);
+      }
+      if (url === "/api/servicecue/publish/generate-token") {
+        server.posts.push(["generate", body]);
+        await server.generateHeld;
+        const answer = server.generateAnswers.length > 1 ? server.generateAnswers.shift()! : (server.generateAnswers[0] ?? { status: 200, json: { ...server.dto, generate: { kind: "ok", at: DEPLOYED_AT } } });
+        return reply(answer.status, answer.json);
       }
       if (url === "/api/servicecue/publish/deploy") {
         server.posts.push(["deploy", body]);
@@ -206,6 +217,138 @@ async function with_(deploy: DeployStatus, over: Partial<React.ComponentProps<ty
   server.dto = dtoOf(deploy);
   await mount(over);
 }
+
+describe("Generate new token", () => {
+  const button = () => screen.queryByRole("button", { name: /^Generate new token$|^Generating$/ }) as HTMLButtonElement | null;
+  const press = async () => {
+    await act(async () => {
+      fireEvent.click(button()!);
+      await settle();
+    });
+  };
+  const choose = async (name: string) => {
+    const d = await screen.findByRole("alertdialog");
+    await act(async () => {
+      fireEvent.click(within(d).getByRole("button", { name }));
+      await settle();
+    });
+  };
+  const block = () => button()?.closest("[aria-live]") ?? screen.getByText(/You never copy it|Needs the Cloudflare connection/).closest("[aria-live]")!;
+  /** The block's words as a person reads them: one space between pieces of markup, none before punctuation. */
+  const blockText = () => {
+    const walker = document.createTreeWalker(block(), NodeFilter.SHOW_TEXT);
+    const words: string[] = [];
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) words.push(n.textContent ?? "");
+    return words.join(" ").replace(/\s+/g, " ").replace(/ ([:.,;)])/g, "$1").replace(/\( /g, "(").trim();
+  };
+  const pill = () => (screen.getByRole("switch").parentElement!.firstElementChild!.textContent ?? "").trim();
+  const refusal = (status: number, generate: Record<string, unknown>) => ({ status, json: { ...server.dto, generate, error: "refused", code: generate.kind } });
+
+  test("sits under the publishing token, and without a Cloudflare connection is disabled and says why", async () => {
+    await with_(NO_TOKEN());
+    assert.equal(button()!.disabled, true);
+    assert.equal(
+      blockText(),
+      "Generate new token Needs the Cloudflare connection: enter the account ID and API token under Keep the page up to date below.",
+    );
+    assert.equal(button()!.getAttribute("aria-describedby"), "pl-gen-why");
+    // Under the token field: the field comes first in reading order.
+    assert.ok(screen.getByLabelText(/^Publishing token/).compareDocumentPosition(button()!) & Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+
+  test("with a connection, says what it does, and asks first while a token is saved; keeping it sends nothing", async () => {
+    await with_(deployOf());
+    assert.equal(button()!.disabled, false);
+    assert.equal(blockText(), "Generate new token Makes a new token, sets it on the page with your Cloudflare token and saves it here. You never copy it.");
+    await press();
+    const d = await screen.findByRole("alertdialog");
+    assert.match(d.textContent ?? "", /Replace the publishing token\?/);
+    assert.match(
+      d.textContent ?? "",
+      /The current token stops working as soon as the page has the new one\. Anything else publishing to this page with it, such as another server, stops too\. The new token is never shown, so another server needs its own Cloudflare connection to publish again\./,
+    );
+    await choose("Keep the current token");
+    assert.deepEqual(server.posts, []);
+  });
+
+  test("on Replace, follows the server's steps, then says when the new token was set", async () => {
+    await with_(deployOf());
+    let release!: () => void;
+    server.generateHeld = new Promise((resolve) => (release = resolve));
+    await press();
+    await choose("Replace the token");
+    assert.equal(button()!.disabled, true);
+    assert.match(blockText(), /^Generating /);
+    // The server's own word on where it is, read on the next poll.
+    server.dto = { ...server.dto, generating: { step: "check", tries: 2 } };
+    await eventually(() => assert.match(blockText(), /Set on the Worker The page takes it \(try 2 of 5\) Saved here$/), 4_000);
+    assert.equal(screen.getByLabelText(/^Publishing token/).hasAttribute("disabled"), true, "the token field can be typed in while a token is made");
+    server.dto = { ...server.dto, generating: null };
+    await act(async () => {
+      release();
+      await settle();
+    });
+    await eventually(() =>
+      assert.ok(blockText().endsWith("Set on the Worker The page takes it Saved here New token set at 8:14 AM. The old one stopped working; ServiceCue and StagePlots publish with the new one."), blockText()),
+    );
+    assert.deepEqual(server.posts, [["generate", {}]]);
+    assert.equal(pill(), "Publishing");
+  });
+
+  test("a refusal from Cloudflare changes nothing, says so with the step and code, and Try again asks again", async () => {
+    await with_(deployOf());
+    server.generateAnswers = [refusal(502, { kind: "refused", message: "Authentication error", step: "set the secret", code: 10000, unsure: false })];
+    await press();
+    await choose("Replace the token");
+    await eventually(() =>
+      assert.ok(
+        blockText().endsWith(
+          "Cloudflare refused the API token, so nothing changed: the current token still works and publishing carries on. Check the token has the Workers Editor role on the servicecue Worker. (set the secret, Cloudflare code 10000) Try again",
+        ),
+        blockText(),
+      ),
+    );
+    assert.equal(button(), null, "the button stays beside the note's own");
+    assert.equal(pill(), "Publishing");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await settle();
+    });
+    await choose("Replace the token");
+    await eventually(() => assert.equal(server.posts.length, 2));
+  });
+
+  test("a page that never takes it, and a save that fails, say publishing is stopped, and the pill says so too", async () => {
+    const cases: [{ status: number; json: unknown }, string][] = [
+      [
+        refusal(502, { kind: "not-accepted", tries: 5, afterSec: 30 }),
+        "Cloudflare set the new token, but the page still refused it after 30 s, so it was not saved here. Publishing is stopped: the page no longer takes the old token. Generate again to set and check a fresh one. Generate again",
+      ],
+      [
+        refusal(500, { kind: "save-failed", reason: "no space left on the disk" }),
+        "The page took the new token, but saving it here failed twice: no space left on the disk. Publishing is stopped until a token is saved. Generate again once there is room. Generate again",
+      ],
+    ];
+    for (const [answer, words] of cases) {
+      server.generateAnswers = [answer];
+      await with_(deployOf());
+      await press();
+      await choose("Replace the token");
+      await eventually(() => assert.ok(blockText().endsWith(words), blockText()));
+      assert.equal(pill(), "Not reaching the page");
+      cleanup();
+    }
+  });
+
+  test("a refusal with no note of its own is said, and the button stays", async () => {
+    await with_(deployOf());
+    server.generateAnswers = [{ status: 409, json: { ...server.dto, generate: { kind: "busy" }, error: "A new token is being made already.", code: "busy" } }];
+    await press();
+    await choose("Replace the token");
+    await eventually(() => assert.ok(alerts().includes("A new token is being made already."), alerts()));
+    assert.equal(button()!.disabled, false);
+  });
+});
 
 describe("the section", () => {
   test("is the mockup's: its title, description, fields, help and the link to the guide", async () => {

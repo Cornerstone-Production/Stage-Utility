@@ -40,6 +40,8 @@ import { ConnectionField } from "./connection-field";
 import { PUBLISH_QUERY_KEY, usePublishQuery } from "./servicecue-publish-query";
 import { selectMask, tokenReason, typedTokenOf } from "./servicecue-token";
 import { KeepPageUpToDate, Note } from "./servicecue-deploy-section";
+import { GENERATING_POLL_MS, GenerateToken, stoppedPublishing, useGenerateToken } from "./servicecue-generate-token";
+import { useResyncOn } from "../../lib/use-resync-on";
 import { advancedTabPath } from "./advanced-settings";
 import { byOrder } from "./servicecue-layouts-model";
 import { formatAge } from "../../lib/age-label";
@@ -320,7 +322,9 @@ export function PublicLinkCard({
   embedded?: boolean;
 }) {
   const queryClient = useQueryClient();
-  const { data: dto, error: readError, dataUpdatedAt } = usePublishQuery(pollMs);
+  const generation = useGenerateToken({ quiet: () => queryClient.cancelQueries({ queryKey: PUBLISH_QUERY_KEY }), adopt });
+  // While a token is being made, often enough to follow its steps.
+  const { data: dto, error: readError, dataUpdatedAt } = usePublishQuery(generation.state.phase === "working" ? GENERATING_POLL_MS : pollMs);
   const look = embedded ? EMBEDDED_LOOK : CARD_LOOK;
   const branch = useUpdateStatus().data?.branch ?? null;
   // The clock now. The age is read off the SERVER's stamps and the browser's own time
@@ -348,6 +352,9 @@ export function PublicLinkCard({
     else clear("publish");
   }, [readError, fail, clear]);
 
+  // What the last press came to belongs to the fields it was made from: setup's, or the publishing card's.
+  useResyncOn([dto?.enabled === true], generation.reset);
+
   // The label says it landed; a copy that did not is said out loud and on /log.
   const { state: copyState, copy: copyLink } = useCopyFeedback({ fail: "Couldn't copy the link — select it and copy it by hand", tag: "servicecue" });
   const copied = copyState === "copied";
@@ -362,7 +369,9 @@ export function PublicLinkCard({
   }
 
   const status = dto?.status ?? null;
-  const view = viewOf(dto);
+  // A new token the page holds and this server does not stops publishing at once, before any send finds out.
+  const stopped = stoppedPublishing(generation.state);
+  const view = dto?.enabled && stopped ? "problem" : viewOf(dto);
   const tokenStored = isMask(dto?.token);
   const addr = addrDraft ?? dto?.url ?? "";
   const tok = tokDraft ?? (tokenStored ? FORM_MASK : "");
@@ -495,13 +504,24 @@ export function PublicLinkCard({
       </div>
     ) : null;
 
+  const generate = (
+    <GenerateToken
+      setup={false}
+      connected={isMask(dto?.deploy?.token)}
+      state={generation.state}
+      progress={dto?.generating ?? null}
+      timeZone={timeZone}
+      onGenerate={() => void generation.run({ confirmFirst: tokenStored })}
+    />
+  );
+
   const fields = (
     <ConnectionFields
       setup={view === "off"}
-      below={tokenLine}
+      below={view === "off" ? tokenLine : generate}
       addr={addr}
       tok={tok}
-      disabled={working}
+      disabled={working || generation.state.phase === "working"}
       hint={hint}
       onAddr={setAddrDraft}
       onTok={setTokDraft}
@@ -594,7 +614,8 @@ export function PublicLinkCard({
         </div>
       )}
 
-      {dto && view === "problem" && status?.lastError && (
+      {/* Not beside a stopped generate, whose own note under the token field says more. */}
+      {dto && view === "problem" && status?.lastError && !stopped && (
         <Note>
           <ProblemText problem={status.lastError} />
         </Note>
