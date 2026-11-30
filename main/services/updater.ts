@@ -529,7 +529,6 @@ export class Updater {
         ...this.status,
         phase: "idle",
         lastCheckedAt: new Date().toISOString(),
-        // The status is read by every client, so it names no file on the server; the log line above has the cause.
         error: replyText(errorMessage(err)),
       };
     }

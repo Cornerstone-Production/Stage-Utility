@@ -128,7 +128,6 @@ export async function runningReleaseNotes(deps: RunningNotesDeps = {}): Promise<
     // not kept, and the next press fetches again.
     const why = errorMessage(err);
     warn(`[updater] fetched the release notes for ${tag} but could not keep them: ${why}`);
-    // The answer goes to every client: the words, with no file on the server named. The line above has the cause.
     return { ...answer, keepFailed: replyMessage(err) };
   }
 }

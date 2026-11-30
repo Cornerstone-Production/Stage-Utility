@@ -543,7 +543,6 @@ export async function importArchive(
         // happen. On a full card every write here throws, and the operator was
         // told the import succeeded while the raw sample layer was absent. Record
         // it and let the caller decide what to say.
-        // Answered to the operator in the import report, so it names no file on the server; the line below has the whole of it.
         const reason = replyText(errorMessage(err));
         // `dest` carries a name out of the uploaded bundle, so it is scrubbed, and kept out of
         // the format string: a `%s` in it would consume the reason and leave the operator

@@ -619,7 +619,7 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
           console.error(`[view-import] patch variants saved, stage plot points not updated: ${scrub(errorMessage(err.cause))}`);
         } else {
           const msg = errorMessage(err);
-          skipped.push(`patch variants — could not be saved: ${replyText(msg)}`); // the report is read by the browser; the line below has the whole of it
+          skipped.push(`patch variants — could not be saved: ${replyText(msg)}`);
           console.error(`[view-import] patch variants failed: ${scrub(msg)}`);
           // "kept" and "no-such-sheet" wrote nothing either way, so they are still
           // true. Everything else described a write that did not happen.

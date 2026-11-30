@@ -551,7 +551,6 @@ export class ServiceCueDeployer implements DeployHook {
     const message = errorMessage(err);
     this.state = "no-bundle";
     this.bundle = null;
-    // The status is read by every client, so it names no file on this server; the log line has the full text.
     this.noBundle = scrub(replyText(message), 300);
     this.say(`no-bundle:${message}`, `nothing to deploy: ${message}`);
     return { kind: "no-bundle", message: this.noBundle };
