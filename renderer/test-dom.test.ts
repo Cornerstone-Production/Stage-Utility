@@ -77,7 +77,7 @@ describe("eventually", () => {
 
   // The deadline is read from a clock the test owns, so these do not race a real 5 ms budget: under
   // load the first look alone outlasted it and the wait gave up after one look.
-  test("takes one more look after the gap that crosses the deadline, as the wait always did", { timeout: 3000 }, async () => {
+  test("looks again after a gap that ends inside the budget, and returns what that look finds", { timeout: 3000 }, async () => {
     let looks = 0;
     // Reads: the deadline (0 + 5), then once after the first failed look (still inside the budget).
     const reads = [0, 4];

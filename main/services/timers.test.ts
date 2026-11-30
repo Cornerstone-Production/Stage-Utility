@@ -55,14 +55,12 @@ describe("trailing", () => {
 });
 
 describe("cleared and clearedInterval", () => {
-  // A test that mocks setTimeout alone clears a real interval through the mocked clearTimeout, which
-  // cannot see it: the interval runs on and the process never exits (output-reconnect.test.ts hung on it).
-  // So each kind goes through its own clear function.
+  // Each kind goes through its own clear function, so a test that mocks only one of them still stops the other.
   test("each handle is cleared by its own function, and null comes back with or without one", (t) => {
     const clearTimeoutSpy = t.mock.method(globalThis, "clearTimeout", () => {});
     const clearIntervalSpy = t.mock.method(globalThis, "clearInterval", () => {});
-    const timeout = {} as NodeJS.Timeout;
-    const interval = {} as NodeJS.Timeout;
+    const timeout = { kind: "timeout" } as unknown as NodeJS.Timeout;
+    const interval = { kind: "interval" } as unknown as NodeJS.Timeout;
     assert.equal(cleared(timeout), null);
     assert.equal(clearedInterval(interval), null);
     assert.deepEqual(clearTimeoutSpy.mock.calls.map((c) => c.arguments[0]), [timeout]);

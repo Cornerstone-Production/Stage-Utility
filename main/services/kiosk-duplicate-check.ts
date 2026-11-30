@@ -80,10 +80,8 @@ function report(): void {
 }
 
 function clearTimers(): void {
-  if (windowTimer) clearTimeout(windowTimer);
-  if (recheckTimer) clearTimeout(recheckTimer);
-  windowTimer = null;
-  recheckTimer = null;
+  windowTimer = cleared(windowTimer);
+  recheckTimer = cleared(recheckTimer);
 }
 
 /** Forget every round and everything heard, and set the check's state. */
