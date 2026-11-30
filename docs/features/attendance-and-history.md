@@ -100,6 +100,15 @@ ends in a split logs the split too:
 [service-recorder] attendance-recorder: the service in 100:200:1001 stopped 10 min ago, and service time 1002 starts in 40 min — its arrivals are the next service's, closing 100:200:1001 and opening a new record
 ```
 
+Going back takes only the counts from the moment Planning Center left the
+service (or, when no tick saw it leave, from the split). A next-service record
+that already held arrival counts of its own before the split keeps them, and
+says so:
+
+```
+[attendance-recorder] 2 arrival count(s) 100:200:1002 held from before 100:200:1001 was stopped stay there: they are its own
+```
+
 The clock is not the only thing that can end a hold. While held, the item the
 open record OPENED with — its very first entry — going live again means the
 next service has begun, whatever the ten-minute rule still says: an overrunning

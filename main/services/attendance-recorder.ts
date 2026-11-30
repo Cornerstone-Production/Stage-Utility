@@ -102,6 +102,15 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
   protected override takeAfterStop(from: ServiceAttendance, into: ServiceAttendance, stopIso: string, back = false): boolean {
     const stopMs = Date.parse(stopIso);
     const moving = from.samples.filter((x) => x.phase === "pre" && Date.parse(x.t) >= stopMs);
+    // Going back, a record the split resumed keeps the counts it held before
+    // the lull began: they are its own, and stay where they are.
+    const kept = back ? from.samples.filter((x) => x.phase === "pre" && Date.parse(x.t) < stopMs).length : 0;
+    if (kept > 0) {
+      console.log(
+        `[attendance-recorder] ${scrub(kept)} arrival count(s) ${scrub(from.serviceKey)} held from before ${scrub(into.serviceKey)} was stopped stay there: they are its own`,
+      );
+    }
+
     if (moving.length === 0) return false;
     if (from.attendanceUnaligned) {
       console.log(

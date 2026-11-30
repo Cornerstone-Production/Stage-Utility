@@ -13,7 +13,7 @@ import { isPublicMode } from "./public-mode";
 import { startPublicLive, type PublicLiveDeps } from "./public-live";
 import { readStored } from "./safe-storage";
 import { monotonicNow, serverClock } from "./server-clock";
-import { HYDRATED_CHANNELS, HYDRATED_SET } from "./sse-channels";
+import { HYDRATED_CHANNELS, HYDRATED_SET, REMOVAL_CHANNELS, hasRemovalChannel, staleByRemoval, withRemovalChannels } from "./sse-channels";
 import { SSE_HEARTBEAT_EVENT, SSE_SILENCE_MS } from "@main/types/sse";
 import { createSubscribeReporter } from "./subscribe-reporter";
 import { uid } from "./uid";
@@ -2011,6 +2011,24 @@ const hydratedSet = HYDRATED_SET;
 /** Last payload seen per hydrated channel, for replay to late subscribers. */
 const lastPayload = new Map<string, unknown>();
 
+/** Keep the replay cache current with one frame: a hydrated channel's frame is
+ *  cached, and a removal naming the cached frame's key drops it (see
+ *  REMOVAL_CHANNELS). A frame a removal can clear, newly cached, reports the
+ *  channels again so the removal channel is asked for: a snapshot, or a frame
+ *  that lands after its last reader left, changes no subscription that would. */
+function cacheFrame(channel: string, payload: unknown): void {
+  if (hydratedSet.has(channel)) {
+    const fresh = !lastPayload.has(channel);
+    lastPayload.set(channel, payload);
+    if (fresh && hasRemovalChannel(channel)) {
+      if (sseWorker) workerReport();
+      else reportChannels();
+    }
+  }
+  const stale = staleByRemoval(channel, payload, (h) => lastPayload.get(h));
+  if (stale) lastPayload.delete(stale);
+}
+
 /**
  * Deliver one frame to every direct-path subscriber on a channel.
  *
@@ -2057,7 +2075,7 @@ function fanOut(
   cachedAt?: number,
 ): void {
   noteContent(channel, replayed && cachedAt !== undefined ? cachedAt : Date.now());
-  if (hydratedSet.has(channel)) lastPayload.set(channel, payload);
+  cacheFrame(channel, payload);
   if (!callbacks) return;
   for (const cb of [...callbacks]) {
     try {
@@ -2142,7 +2160,7 @@ let reportTimer: ReturnType<typeof setTimeout> | null = null;
 // does not help when a POST outlasts it (a slow Pi), and a stale report landing
 // last would drop channels added after it. See subscribe-reporter.ts.
 const subscribeReporter = createSubscribeReporter(
-  () => [...new Set([...directHandlers.keys(), ...sseListeners.map((l) => l.channel)])],
+  () => withRemovalChannels([...directHandlers.keys(), ...sseListeners.map((l) => l.channel)], lastPayload.keys()),
   (channels) => post("/api/events/subscribe", { cid: CLIENT_ID, channels }),
   (err) => console.warn("[sse] subscribe report failed", err),
 );
@@ -2531,7 +2549,9 @@ function stopWorkerHeartbeat(): void {
 }
 
 function workerReport(): void {
-  sseWorker?.port.postMessage({ type: "subscribe", channels: [...workerHandlers.keys()] });
+  // With each held channel's removal channel: the worker forwards only what a
+  // port asked for, and this tab's cache must hear a removal (REMOVAL_CHANNELS).
+  sseWorker?.port.postMessage({ type: "subscribe", channels: withRemovalChannels(workerHandlers.keys(), lastPayload.keys()) });
 }
 
 function ensureEventSource(): EventSource {
@@ -2546,11 +2566,12 @@ function ensureEventSource(): EventSource {
   // yet — that is the whole point, since the hydrate lands before the tab that
   // wants it has mounted. These are attached directly to the EventSource and are
   // deliberately NOT in `sseListeners`, so they do not widen the channel filter
-  // reported to the server.
-  for (const channel of HYDRATED_CHANNELS) {
+  // reported to the server. The removal channels too, which drop a cached frame
+  // (REMOVAL_CHANNELS); the reporter asks for them beside the channel they clear.
+  for (const channel of [...HYDRATED_CHANNELS, ...REMOVAL_CHANNELS.keys()]) {
     eventSource.addEventListener(channel, (e: MessageEvent) => {
       try {
-        lastPayload.set(channel, JSON.parse(e.data));
+        cacheFrame(channel, JSON.parse(e.data));
         noteContent(channel, Date.now());
       } catch {
         /* a malformed frame is the dispatcher's problem, not the cache's */

@@ -335,6 +335,10 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
     key: string;
     lastRanMs: number;
     openingItemId: string | null;
+    /** Where the lull began: the stop, when a tick saw it, else the split.
+     *  Going back returns only what the ramp record took from here on, so a
+     *  record the split resumed keeps what it already held. */
+    lullFrom: string;
     /** The record the split opened, when it created it rather than resumed one. */
     createdKey?: string;
   } | null = null;
@@ -974,13 +978,6 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
     }
     if (place.verdict) this.announceHold(place.verdict, live);
     if (place.kind === "held") return;
-    if (place.verdict?.why === "ramp" && this.current) {
-      this.splitOnRamp = {
-        key: this.current.serviceKey,
-        lastRanMs: place.verdict.lastRanMs,
-        openingItemId: this.current.openingItemId ?? null,
-      };
-    }
     const { key, serviceTypeId, planId, date } = place;
     const serviceTimeId = live.serviceTimeId;
 
@@ -1004,12 +1001,21 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
         this.stoppedAt > Date.now() - gapSinceLive &&
         this.stoppedAt >= Date.parse(this.current.startedAt); // a stop before this record opened is another's
       const stopIso = stoppedSinceItRan ? new Date(this.stoppedAt).toISOString() : undefined;
+      if (place.verdict?.why === "ramp") {
+        this.splitOnRamp = {
+          key: this.current.serviceKey,
+          lastRanMs: place.verdict.lastRanMs,
+          openingItemId: this.current.openingItemId ?? null,
+          lullFrom: stopIso ?? new Date().toISOString(),
+        };
+      }
       this.finalizeRecord(stopIso);
       const outgoing = this.current;
       if (stopIso) moveFrom = { outgoing, stopIso };
-      // Going back: everything the ramp record took is the stopped service's
-      // lull, as the item recorders keep it.
-      else if (goingBack) moveFrom = { outgoing, stopIso: new Date(0).toISOString(), back: true };
+      // Going back: what the ramp record took from where the lull began is the
+      // stopped service's, as the item recorders keep it. What it held before
+      // (a record the split resumed) stays its own.
+      else if (goingBack) moveFrom = { outgoing, stopIso: back!.lullFrom, back: true };
       await this.saveClosed(outgoing);
       if (gen !== this.generation) return; // forgotten while we waited
       this.publishClosed(outgoing);
@@ -1126,8 +1132,8 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
   /**
    * Move into `into` what `from` recorded after its service stopped at
    * `stopIso`, when the split that closed `from` came later than the stop (or,
-   * going back, everything `from` took on the ramp). Answers whether it moved
-   * anything. Only attendance records anything there.
+   * going back, what `from` took from where the lull began). Answers whether it
+   * moved anything. Only attendance records anything there.
    */
   protected takeAfterStop(_from: T, _into: T, _stopIso: string, _back = false): boolean {
     return false;
