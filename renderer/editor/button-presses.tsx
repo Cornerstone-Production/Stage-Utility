@@ -71,6 +71,7 @@ export function ButtonPresses({
   c,
   cues,
   onConfig,
+  onBound,
   settleRef,
   draftObjects,
 }: {
@@ -81,6 +82,13 @@ export function ButtonPresses({
   /** The command manifest, for the A command list. null until it loads. */
   cues: CuesLive | null;
   onConfig: (c: LayoutObjectConfig) => void;
+  /**
+   * A pick's command has been written, and the server has pointed the stored Button at it
+   * (`layoutRev`, the layout's revision after, when the stored view held the Button). `cue` is
+   * what the draft's Button takes, or null when the operator chose something else meanwhile.
+   * Not an edit of the draft: the host stores nothing of its own for it.
+   */
+  onBound: (cue: string | null, layoutRev: number | undefined) => void;
   /**
    * Filled with a function that resolves once every write this control has started, or is
    * about to start for a typed field, has landed and bound the Button, to why the last one
@@ -165,7 +173,7 @@ export function ButtonPresses({
     };
   });
 
-  /** Write the Button's own command, then bind the Button to it. */
+  /** Write the Button's own command; the server binds the stored Button, and the host its draft. */
   function commit(target: PressTarget): Promise<void> {
     const started = epoch.current;
     return enqueue(async () => {
@@ -186,7 +194,7 @@ export function ButtonPresses({
       setError(null);
       if (made.warning) setErrorState(made.warning);
       refreshRules();
-      if (epoch.current === started && latest.current.cue !== made.cue) onConfig({ ...latest.current, cue: made.cue });
+      onBound(epoch.current === started && latest.current.cue !== made.cue ? made.cue : null, made.layoutRev);
     });
   }
 

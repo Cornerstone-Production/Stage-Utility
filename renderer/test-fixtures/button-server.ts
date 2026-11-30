@@ -92,6 +92,8 @@ export function serve(opts: {
   companionDown?: boolean;
   /** Companion answers, with no page that has anything on it. */
   noPages?: boolean;
+  /** The layout's revision after the server's bind of the stored Button, carried on every owned-press reply. */
+  layoutRev?: number;
   /** Holds every rule write (POST or PATCH) until this settles, so a test can act while one is in flight. */
   hold?: Promise<void>;
   /** Answers first: a request it answers (anything but undefined) is not the shared server's. */
@@ -136,7 +138,7 @@ export function serve(opts: {
         const at = s.rules.findIndex((r) => r.id === plan.id);
         const merged = { ...s.rules[at], ...plan.patch } as unknown as Rule;
         s.rules[at] = merged;
-        return held(reply(200, { cue: plan.cue, rule: { ...merged, issues: [] } }));
+        return held(reply(200, { cue: plan.cue, rule: { ...merged, issues: [] }, layoutRev: opts.layoutRev }));
       }
       s.posts.push(plan.rule as unknown as Record<string, unknown>);
       if (opts.refuse) return reply(400, { error: 'The command name "btn_x" is already used by "Walk"' });
@@ -147,7 +149,7 @@ export function serve(opts: {
         s.patches.push({ id: plan.handOver.id, patch: { ownedBy: plan.handOver.to } });
         s.rules[at] = { ...s.rules[at], ownedBy: plan.handOver.to } as Rule;
       }
-      return held(reply(201, { cue: plan.cue, rule: { ...made, issues: [] } }));
+      return held(reply(201, { cue: plan.cue, rule: { ...made, issues: [] }, layoutRev: opts.layoutRev }));
     })();
     const one = /^\/api\/automation\/rules\/([^/]+)$/.exec(path);
     if (one && init?.method === "PATCH") {

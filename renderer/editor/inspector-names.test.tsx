@@ -235,7 +235,7 @@ async function mountInspector(type: LayoutObjectType, configOver?: Partial<Layou
           onReparentOut: noop,
           onToggleLock: noop,
           onSaveGroup: noop,
-          onSnapToGrid: noop,
+          onSnapToGrid: noop, onBound: noop,
         }),
       ),
     ),

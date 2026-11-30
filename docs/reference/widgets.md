@@ -671,11 +671,10 @@ does not change when the label or the pick does. The pick also points the Button
 the command in its saved layout, at once, so a pick made as the page closes or
 reloads is kept whole. A pick is therefore not part of the layout's unsaved edits:
 **Discard** and a Home sheet's **Cancel** leave the Button pressing what was picked.
-**Undo** takes the Button back to the command it named in the editor, and saving
-then stores that. A Button that is not saved yet is pointed at its command in the
-editor, and is stored with the layout's **Save**. The pick does not count as a save
-of the layout, so a second editor already open on the same layout and saved after it
-stores the Button as that editor last showed it. A Button duplicated with its command shares it until
+**Undo** does not take a pick back either. A Button that is not saved yet is pointed
+at its command in the editor, and is stored with the layout's **Save**. The bind changes
+the saved layout, so a second editor already open on it is told *Someone else changed
+this view* when it saves; the editor that made the pick is not. A Button duplicated with its command shares it until
 one of the two is picked again: that pick leaves the shared command as it is for the
 other and gives this Button a new one, which is made first. If the server refuses
 the rule, the Button is left as it was and the reason is shown under the choice.
