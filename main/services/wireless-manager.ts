@@ -74,8 +74,11 @@ class WirelessManager {
   // Global metering/polling interval (ms) applied to all wireless gear.
   private meterRateMs = 1000;
   /** A remembered certificate's save while it is out, by connection: a trust
-   *  answers only once the certificate it trusted is on disk. */
+   *  answers only once the certificate it trusted is on disk, and says so when
+   *  that save failed, which waiting on the edit queue alone would not tell it. */
   private readonly pinSaves = new Map<string, Promise<void>>();
+  /** Holds taken by restores landing: while any is, no certificate is saved. */
+  private pinSavesHeld = 0;
 
   // ── Init ──────────────────────────────────────────────────────────────
 
@@ -357,23 +360,45 @@ class WirelessManager {
   // ── Helpers ───────────────────────────────────────────────────────────
 
   /**
-   * A driver remembered a certificate (save it, without reconnecting anything),
-   * or saw one for another key in its place (runtime only). The panel hears
-   * either way.
+   * Hold every certificate save while a config restore lands, once any save in
+   * flight has finished. Returns the release. A save writes the whole wireless
+   * list and its credentials, so one landing between the restore's clearing and
+   * its write would put a cleared password back, or the old list over the
+   * restored one. The restore restarts the server, which reads what it wrote.
    */
-  private async onCertificate(connId: string, event: CertificateEvent, from: ConnectedWith): Promise<void> {
-    if ("change" in event) {
-      const conn = this.connections.find((c) => c.id === connId);
-      if (!conn) return;
-      conn.certificateChange = event.change;
-      this.broadcast();
-      return;
+  async holdPinSaves(): Promise<() => void> {
+    this.pinSavesHeld++;
+    try {
+      // Queued behind every edit in flight, and saves nothing itself.
+      await this.saved.edit((list) => list);
+    } catch (err) {
+      this.pinSavesHeld--;
+      throw err;
     }
-    const pin: TlsPin = event.pin;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.pinSavesHeld--;
+    };
+  }
+
+  /** A driver remembered a certificate, or saw one for another key in its place. */
+  private async onCertificate(connId: string, event: CertificateEvent, from: ConnectedWith): Promise<void> {
+    if ("pin" in event) return this.savePin(connId, event.pin, from);
+    // A change is runtime only: shown, never saved.
+    const conn = this.connections.find((c) => c.id === connId);
+    if (!conn) return;
+    conn.certificateChange = event.change;
+    this.broadcast();
+  }
+
+  /** Save a certificate the driver remembered, without reconnecting it, and tell the panel. */
+  private async savePin(connId: string, pin: TlsPin, from: ConnectedWith): Promise<void> {
     // Read at the address the driver was connected to. A move saved since (this
     // edit waits behind it) means it is that address's, not the connection's.
     const readAt = wirelessCredentialTarget(from.providerId, from.config);
-    const saving = this.saved.edit((list) =>
+    const saving = this.pinSavesHeld > 0 ? Promise.reject(new Error("a config restore is landing")) : this.saved.edit((list) =>
       list.map((c) => {
         if (c.id !== connId) return c;
         if (!credentialTargetMoved(readAt, wirelessCredentialTarget(c.providerId, c.config))) return { ...c, tlsPin: pin };

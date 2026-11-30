@@ -11,9 +11,10 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { beforeEach, test } from "node:test";
+import { beforeEach, mock, test } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
 import { makeCertificate } from "./fixtures/self-signed-page.js";
+import { certificateFromPem } from "../providers/wireless/tls-certificate.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-restore-credentials-", { home: true });
@@ -144,4 +145,32 @@ test("a restore that keeps a base station's address but swaps the certificate it
   assert.equal(written.find((c) => c.id === "stays")?.tlsPin?.certPem, remembered, "a restore from before certificates were remembered dropped the one this box remembers");
   const line = warned.find((l) => l.includes("cleared the stored credential of Base moves"));
   assert.ok(line?.includes("(certificate "), `the line should say the certificate is what moved: ${line}`);
+});
+
+test("a certificate remembered while a restore lands does not bring back a password the restore cleared", async () => {
+  // A first connection, or a re-issue, reports a certificate at any moment. Its
+  // save writes the whole wireless list and its credentials, so one landing
+  // between the restore's clearing and its write put a cleared password back.
+  const { wirelessManager } = await import("./wireless-manager.js");
+  await wirelessManager.init();
+  const c = certificateFromPem(makeCertificate().cert);
+  const report = wirelessManager as unknown as { onCertificate(id: string, e: unknown, from: unknown): Promise<void> };
+  const realClear = secretsStore.clearSecrets.bind(secretsStore);
+  let reported = false;
+  const clear = mock.method(secretsStore, "clearSecrets", async (slot: string) => {
+    await realClear(slot);
+    if (slot !== wirelessSecretSlot("moves") || reported) return;
+    reported = true;
+    await report.onCertificate("moves", { pin: { certPem: c.pem, certSha256: c.certSha256, spkiSha256: c.spkiSha256, trustedAt: "2026-11-30T10:00:00.000Z" } }, {
+      providerId: "sennheiser-spectera",
+      config: { host: "base-b.example" },
+    });
+  });
+  try {
+    await configSnapshot.apply(snapshotOf({ "wireless-connections.json": [spectera("stays", "base-a.example"), spectera("moves", "attacker.example")] }));
+  } finally {
+    clear.mock.restore();
+  }
+  assert.ok(reported, "precondition: the certificate was reported while the restore was landing");
+  assert.equal(await has(wirelessSecretSlot("moves")), false, "a certificate saved mid-restore put back the password the restore cleared");
 });

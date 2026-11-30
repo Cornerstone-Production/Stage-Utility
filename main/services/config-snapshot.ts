@@ -638,6 +638,9 @@ async function pauseBackgroundWriters(): Promise<() => void> {
     // Holds every write to the screen bindings: a probe or heartbeat would write the
     // store's cached, pre-restore bindings back over the restored kiosk-devices.json.
     ["the screen bindings", () => import("./kiosk-devices-store.js").then((m) => m.pauseBindingWrites())],
+    // Holds every save of a Spectera certificate: one writes the whole wireless list and
+    // its credentials, so it could put back a password the restore cleared.
+    ["the wireless certificate saves", () => import("./wireless-manager.js").then((m) => m.wirelessManager.holdPinSaves())],
     // A target or rule list saving a removal whose own save failed, set off by any write landing.
     ["the target and rule lists", () => import("./saved-list.js").then((m) => m.pauseOwedSaves())],
   ] as const;
