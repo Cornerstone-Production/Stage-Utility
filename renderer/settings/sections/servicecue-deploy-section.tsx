@@ -230,6 +230,68 @@ function downgradeQuestion(code: "newer" | "other-build", body: Record<string, u
   };
 }
 
+/**
+ * The Cloudflare account ID and API token. Keep the page up to date saves them when focus leaves the pair;
+ * setup's "Make the token from this server" saves them with Generate token. One of the two is drawn at a time.
+ */
+export function CloudflareCredentialFields({
+  acct,
+  tok,
+  disabled,
+  guideHref,
+  onAcct,
+  onTok,
+  onBlur,
+}: {
+  acct: string;
+  tok: string;
+  disabled: boolean;
+  guideHref: string;
+  onAcct: (v: string) => void;
+  onTok: (v: string) => void;
+  onBlur?: (e: FocusEvent<HTMLInputElement>) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-2.5">
+      <ConnectionField label="Cloudflare account ID" id={ACCOUNT_FIELD}>
+        <Input
+          id={ACCOUNT_FIELD}
+          className="font-mono"
+          value={acct}
+          disabled={disabled}
+          autoComplete="off"
+          spellCheck={false}
+          onChange={(e) => onAcct(e.target.value)}
+          onBlur={onBlur}
+        />
+      </ConnectionField>
+      <ConnectionField label="API token" id={TOKEN_FIELD}>
+        <div className="flex min-w-0 flex-col gap-1">
+          <Input
+            id={TOKEN_FIELD}
+            className="font-mono"
+            type="password"
+            placeholder="Paste a token to turn updating on"
+            value={tok}
+            disabled={disabled}
+            autoComplete="off"
+            onFocus={(e) => selectMask(e, tok)}
+            onChange={(e) => onTok(e.target.value)}
+            onBlur={onBlur}
+          />
+          <p className="text-caption2 text-fg-muted">
+            A token with the Workers <b className="font-semibold">Editor</b> role on the servicecue Worker only. It cannot touch DNS, domains or
+            anything else.{" "}
+            <a href={guideHref} target="_blank" rel="noreferrer" className="text-accent underline underline-offset-2">
+              How to make one
+            </a>
+          </p>
+        </div>
+      </ConnectionField>
+    </div>
+  );
+}
+
 /** What the section does to the card's one copy of the settings. */
 export interface DeployCache {
   /** Called before a write, so a poll in flight does not put back what it is changing. */
@@ -436,43 +498,15 @@ export function KeepPageUpToDate({
         </p>
       </div>
 
-      <div className="flex flex-col gap-2.5">
-        <ConnectionField label="Cloudflare account ID" id={ACCOUNT_FIELD}>
-          <Input
-            id={ACCOUNT_FIELD}
-            className="font-mono"
-            value={acct}
-            disabled={busy}
-            autoComplete="off"
-            spellCheck={false}
-            onChange={(e) => setAcctDraft(e.target.value)}
-            onBlur={leaveCredentials}
-          />
-        </ConnectionField>
-        <ConnectionField label="API token" id={TOKEN_FIELD}>
-          <div className="flex min-w-0 flex-col gap-1">
-            <Input
-              id={TOKEN_FIELD}
-              className="font-mono"
-              type="password"
-              placeholder="Paste a token to turn updating on"
-              value={tok}
-              disabled={busy}
-              autoComplete="off"
-              onFocus={(e) => selectMask(e, tok)}
-              onChange={(e) => setTokDraft(e.target.value)}
-              onBlur={leaveCredentials}
-            />
-            <p className="text-caption2 text-fg-muted">
-              A token with the Workers <b className="font-semibold">Editor</b> role on the servicecue Worker only. It cannot touch DNS, domains or
-              anything else.{" "}
-              <a href={guideHref} target="_blank" rel="noreferrer" className="text-accent underline underline-offset-2">
-                How to make one
-              </a>
-            </p>
-          </div>
-        </ConnectionField>
-      </div>
+      <CloudflareCredentialFields
+        acct={acct}
+        tok={tok}
+        disabled={busy}
+        guideHref={guideHref}
+        onAcct={setAcctDraft}
+        onTok={setTokDraft}
+        onBlur={leaveCredentials}
+      />
 
       {notice && <Note>{notice}</Note>}
 
