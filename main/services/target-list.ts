@@ -35,13 +35,6 @@ export function requireTarget<T extends { id: string }>(list: readonly T[], id: 
   return found;
 }
 
-/** Position of the entry with `id`; the same refusal as requireTarget. */
-export function requireTargetIndex<T extends { id: string }>(list: readonly T[], id: string, label: string): number {
-  const idx = list.findIndex((t) => t.id === id);
-  if (idx === -1) throw new UnknownTargetError(`${label}: unknown id ${id}`);
-  return idx;
-}
-
 /**
  * A name for a new entry: what the caller gave, trimmed, else "<label> <n>" with
  * n the first number nothing in the list already carries from the count up
@@ -52,6 +45,35 @@ export function newTargetName(given: string | undefined, label: string, existing
   if (trimmed) return trimmed;
   const names = new Set(existing.map((t) => t.name));
   return firstFreeNumbered(label, (s) => names.has(s), existing.length + 1);
+}
+
+/** A target read from its store, not connected yet: the row it starts as in memory. */
+export function idleTarget<T extends object>(cfg: T): T & { connection: "disconnected"; message: null } {
+  return { ...cfg, connection: "disconnected", message: null };
+}
+
+/** The fields of a target its store keeps: everything but the live connection state. */
+export function configOf<T extends { id: string; name: string; enabled: boolean; config: unknown }>(
+  t: T,
+): Pick<T, "id" | "name" | "enabled" | "config"> {
+  return { id: t.id, name: t.name, enabled: t.enabled, config: t.config };
+}
+
+/**
+ * A list about to replace `live` in memory, with each entry's connection state
+ * taken from `live`. A socket reports its state onto the row in memory while a
+ * save is out, so the row an edit built before its save would otherwise put back
+ * the state from before it.
+ */
+export function withLiveState<T extends { id: string; connection: unknown; message: string | null }>(
+  next: readonly T[],
+  live: readonly T[],
+): T[] {
+  const byId = new Map(live.map((t) => [t.id, t]));
+  return next.map((t) => {
+    const now = byId.get(t.id);
+    return now ? { ...t, connection: now.connection, message: now.message } : t;
+  });
 }
 
 /**

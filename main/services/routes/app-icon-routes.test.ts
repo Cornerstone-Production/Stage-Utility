@@ -72,6 +72,15 @@ describe("with no custom icon", () => {
   });
 });
 
+describe("a tab colour with no icon", () => {
+  test("is refused with a sentence: there is no icon to put it on", async () => {
+    const r = await post({ iconTabBackground: "#123456" });
+    assert.equal(r.status, 400);
+    assert.match(String((r.json as { error: string }).error), /body\.iconTabBackground needs a custom icon/);
+    assert.equal(stageController.getState().appIconTabBackground, "none");
+  });
+});
+
 describe("POST /api/branding with an icon", () => {
   test("a home-screen background of none is refused: it would reach a phone as black", async () => {
     const r = await post({ icon: iconInput({ background: "none" }) });
@@ -118,6 +127,47 @@ describe("POST /api/branding with an icon", () => {
     assert.deepEqual(src.crop, { scale: 1, x: 0, y: 0 });
     const viaRoute = await callRoute(brandingRoutes, "/api/branding/source?target=icon");
     assert.deepEqual(viaRoute.json, src);
+  });
+});
+
+describe("a tab colour on its own, with an icon set", () => {
+  test("changes the tab's background and nothing else: the stored images are not touched", async () => {
+    const before = await settings();
+    const r = await post({ iconTabBackground: "#123456" });
+    assert.equal(r.status, 200, r.body.slice(0, 200));
+    const s = stageController.getState();
+    assert.equal(s.appIconTabBackground, "#123456");
+    assert.equal(s.appIconBackground, "#2e6691", "the home-screen background moved with the tab's");
+    const after = await settings();
+    assert.equal(after.appIconTabBackground, "#123456");
+    const { appIconTabBackground: was, ...rest } = before;
+    const { appIconTabBackground: now, ...restAfter } = after;
+    assert.notEqual(was, now);
+    assert.deepEqual(restAfter, rest, "something other than the tab colour changed on disk");
+    assert.ok(branding().includes("[branding] tab icon background set to #123456"), "nothing on /log said the tab colour changed");
+  });
+
+  test("none is a tab background, and the value is read case-insensitively", async () => {
+    assert.equal((await post({ iconTabBackground: "none" })).status, 200);
+    assert.equal(stageController.getState().appIconTabBackground, "none");
+    assert.equal((await post({ iconTabBackground: "#ABCDEF" })).status, 200);
+    assert.equal(stageController.getState().appIconTabBackground, "#abcdef");
+  });
+
+  test("anything else is a 400 naming the field, and changes nothing", async () => {
+    for (const bad of ["red", "#12345", "", null, 5, { x: 1 }]) {
+      const r = await post({ iconTabBackground: bad });
+      assert.equal(r.status, 400, JSON.stringify(bad));
+      assert.match(String((r.json as { error: string }).error), /body\.iconTabBackground must be a #rrggbb hex or "none"/);
+    }
+    assert.equal(stageController.getState().appIconTabBackground, "#abcdef");
+  });
+
+  test("beside a whole icon it is refused: the icon already says its tab background", async () => {
+    const r = await post({ icon: iconInput({ background: "#2e6691", tabBackground: "#ffffff" }), iconTabBackground: "#000000" });
+    assert.equal(r.status, 400);
+    assert.match(String((r.json as { error: string }).error), /body\.iconTabBackground cannot be sent with body\.icon/);
+    assert.equal(stageController.getState().appIconTabBackground, "#abcdef");
   });
 });
 
