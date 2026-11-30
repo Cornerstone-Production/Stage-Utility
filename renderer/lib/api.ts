@@ -2098,6 +2098,7 @@ function fanOut(
   /** For a replay, when its cache took it. Unknown is treated as now. */
   cachedAt?: number,
 ): void {
+  if (!replayed) livePushes.set(channel, (livePushes.get(channel) ?? 0) + 1);
   noteContent(channel, replayed && cachedAt !== undefined ? cachedAt : Date.now());
   cacheFrame(channel, payload);
   if (!callbacks) return;
@@ -2803,6 +2804,25 @@ if (typeof document !== "undefined") {
       ensureEventSource();
     }
   });
+}
+
+/** Live frames each channel has delivered to this tab, for {@link applyReplyUnlessPushed}. */
+const livePushes = new Map<string, number>();
+
+/**
+ * Send a write whose reply is what the server also pushes on `channel`, and hand
+ * the reply to `apply` unless a live push on that channel reached this tab while
+ * the write was out. The server pushes a change before it replies to the write
+ * that made it, so such a push is as new as the reply or newer, and the reply set
+ * over it would put back what the push replaced: a wireless card's "connected",
+ * turned back into "Connecting…" by a reply read late. Resolves to the reply
+ * either way, for a caller that reads more than the list from it.
+ */
+export async function applyReplyUnlessPushed<T>(channel: string, write: () => Promise<T>, apply: (reply: T) => void): Promise<T> {
+  const before = livePushes.get(channel) ?? 0;
+  const reply = await write();
+  if ((livePushes.get(channel) ?? 0) === before) apply(reply);
+  return reply;
 }
 
 /**

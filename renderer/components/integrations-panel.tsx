@@ -2,7 +2,7 @@ import { isMask } from "@main/services/mask";
 import type { IntegrationId } from "@main/services/integration-ids";
 import { errorMessage } from "@main/services/errors";
 import { AppLink } from "../app/app-link";
-import { invoke as ipc, onNotification } from "../lib/api";
+import { applyReplyUnlessPushed, invoke as ipc, onNotification } from "../lib/api";
 import { useStageState } from "../main/use-stage-state";
 import { useState, useEffect, useCallback, useRef, type ChangeEvent, type ReactNode } from "react";
 import { useSlideOnMove } from "../lib/use-slide-on-move";
@@ -241,7 +241,7 @@ export async function toggleIntegration(
   setBusy(true);
   onBeforeMove?.();
   try {
-    onStateChange(await ipc<IntegrationState>("integrations:setEnabled", { id, enabled }));
+    await applyReplyUnlessPushed("integrations:state-changed", () => ipc<IntegrationState>("integrations:setEnabled", { id, enabled }), onStateChange);
   } catch (err) {
     console.error("[IntegrationsPanel:toggle]", id, enabled, err);
     // errorMessage(), never String(err): on a real Error (every ipc() failure
@@ -508,8 +508,7 @@ export function IntegrationDialog({
         config[field.key] = v;
       }
       console.log("[IntegrationsPanel:save]", descriptor.id, Object.keys(config));
-      const next = await ipc<IntegrationState>("integrations:setConfig", { id: descriptor.id, config });
-      onStateChange(next);
+      const next = await applyReplyUnlessPushed("integrations:state-changed", () => ipc<IntegrationState>("integrations:setConfig", { id: descriptor.id, config }), onStateChange);
       // Re-seed the form from what was actually saved. `dirty` compares the form
       // against initialConfig(state), and that is not always what was typed: a
       // password comes back MASKED, and any value the backend normalises comes

@@ -17,9 +17,12 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../test-dom.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { ok, reply, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
 
 const teardown = installRenderDom();
+// A push a test can deliver: the wireless panel listens on wireless:connections-changed.
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 const { render, screen, cleanup, fireEvent } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -266,6 +269,68 @@ describe("the wireless panel's add, Test and remove", () => {
       net.restore();
     }
   });
+});
+
+describe("a save's reply read after a newer push", () => {
+  // The server pushes every save's list on the panel's channel and then replies
+  // with it. On a fast LAN a device answers before the browser has read that
+  // reply, so the push carrying the device's answer lands first, and the reply's
+  // older state was set over it: a wireless card sat at Connecting… until the
+  // dialog was reopened.
+  const panels = [
+    {
+      what: "the wireless panel",
+      panel: WirelessConnectionsPanel,
+      nameField: "Connection name",
+      reads: WL_READS([WL_CONN({ connection: "connected" })]),
+      save: "PATCH /api/wireless/connections/w1",
+      channel: "wireless:connections-changed",
+      replied: [WL_CONN({ name: "Renamed", connection: "connecting" })],
+      pushed: [WL_CONN({ name: "Renamed", connection: "connected" })],
+      older: "Connecting",
+    },
+    {
+      what: "the OSC panel",
+      panel: OscTargetsPanel,
+      nameField: "Target name",
+      reads: OSC_READS([OSC_TARGET({ connection: "connected" })]),
+      save: "PATCH /api/osc/targets/t1",
+      channel: "osc:targets-changed",
+      replied: [OSC_TARGET({ name: "Renamed", connection: "connected" })],
+      pushed: [OSC_TARGET({ name: "Renamed", connection: "error", message: "feedback port unavailable" })],
+      older: "Active",
+    },
+  ];
+  for (const p of panels) {
+    test(`in ${p.what} does not paint over it`, async () => {
+      let release = () => {};
+      const held = new Promise<void>((r) => (release = r));
+      const net = stub(p.reads, {
+        [p.save]: async () => {
+          await held;
+          return ok(p.replied);
+        },
+      });
+      try {
+        await mount(React.createElement(p.panel));
+        const name = await eventually(() => screen.getByRole("textbox", { name: p.nameField }));
+        fireEvent.change(name, { target: { value: "Renamed" } });
+        fireEvent.blur(name);
+        await settle();
+        await eventually(() => assert.ok(FakeEventSource.last, "the panel opened no stream"));
+        FakeEventSource.last!.push(p.channel, p.pushed);
+        await settle();
+        release();
+        await settle({ turns: 3 });
+        assert.deepEqual(net.calls, [p.save]);
+        const body = text(document.body);
+        assert.ok(!body.includes(p.older), `the reply's older state replaced the push's: ${body}`);
+      } finally {
+        release();
+        net.restore();
+      }
+    });
+  }
 });
 
 describe("the RossTalk panel's Test", () => {

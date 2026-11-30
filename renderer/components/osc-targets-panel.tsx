@@ -1,4 +1,4 @@
-import { invoke as ipc, onNotification } from "../lib/api";
+import { applyReplyUnlessPushed, invoke as ipc, onNotification } from "../lib/api";
 import { useResyncOn } from "@renderer/lib/use-resync-on";
 import { useNameDraft } from "@renderer/lib/use-name-draft";
 import { useEffect, useState, type ChangeEvent } from "react";
@@ -21,6 +21,8 @@ import { errorMessage } from "@main/services/errors";
 import { logFailure } from "../lib/report-failure";
 
 /** What each field shows when the target has never stored it. */
+/** Where the server pushes the list each save also answers with. */
+const CHANGED = "osc:targets-changed";
 const CONFIG_DEFAULTS = { host: "", port: 8000, subscribeAddress: "", subscribeIntervalSec: 9 };
 
 function TargetCard({ target, onChange }: { target: OscTarget; onChange: (t: OscTarget[]) => void }) {
@@ -38,8 +40,7 @@ function TargetCard({ target, onChange }: { target: OscTarget; onChange: (t: Osc
   /** Resolves false when the save was refused, after saying so. */
   async function patch(p: Record<string, unknown>): Promise<boolean> {
     try {
-      const next = await ipc<OscTarget[]>("osc:updateTarget", { id: target.id, patch: p });
-      onChange(next);
+      await applyReplyUnlessPushed(CHANGED, () => ipc<OscTarget[]>("osc:updateTarget", { id: target.id, patch: p }), onChange);
       return true;
     } catch (err) {
       toast.error(`Failed to save: ${errorMessage(err)}`);
@@ -56,7 +57,7 @@ function TargetCard({ target, onChange }: { target: OscTarget; onChange: (t: Osc
 
   async function handleRemove() {
     try {
-      onChange(await ipc<OscTarget[]>("osc:removeTarget", { id: target.id }));
+      await applyReplyUnlessPushed(CHANGED, () => ipc<OscTarget[]>("osc:removeTarget", { id: target.id }), onChange);
     } catch (err) {
       toast.error(`Failed to remove: ${errorMessage(err)}`);
       logFailure("osc", "remove", err);
@@ -141,7 +142,7 @@ export function OscTargetsPanel({ className }: { className?: string }) {
   });
 
   useEffect(() => {
-    return onNotification("osc:targets-changed", (p) => {
+    return onNotification(CHANGED, (p) => {
       queryClient.setQueryData(["osc:listTargets"], p as OscTarget[]);
     });
   }, [queryClient]);
@@ -152,7 +153,7 @@ export function OscTargetsPanel({ className }: { className?: string }) {
 
   async function handleAdd() {
     try {
-      applyUpdate(await ipc<OscTarget[]>("osc:addTarget", {}));
+      await applyReplyUnlessPushed(CHANGED, () => ipc<OscTarget[]>("osc:addTarget", {}), applyUpdate);
     } catch (err) {
       toast.error(`Failed to add target: ${errorMessage(err)}`);
       logFailure("osc", "add target", err);

@@ -1,7 +1,7 @@
 import { FORM_MASK, isMask } from "@main/services/mask";
 import { sameJson } from "@main/services/canonical-json";
 import { errorMessage } from "@main/services/errors";
-import { invoke as ipc, onNotification } from "../lib/api";
+import { applyReplyUnlessPushed, invoke as ipc, onNotification } from "../lib/api";
 import { useResyncOn } from "@renderer/lib/use-resync-on";
 import { useNameDraft } from "@renderer/lib/use-name-draft";
 import { useState, useEffect, type ChangeEvent } from "react";
@@ -37,6 +37,9 @@ import { droppedCredentialNotice } from "../lib/dropped-credentials";
 import { logFailure } from "../lib/report-failure";
 
 // ---- single connection card -------------------------------------------------
+
+/** Where the server pushes the list each save also answers with. */
+const CHANGED = "wireless:connections-changed";
 
 interface ConnectionCardProps {
   conn: WirelessConnection;
@@ -101,14 +104,14 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
     setLocalConfig(out);
   });
 
+  /** Save a patch to this connection, and show the list it answers with. */
+  const save = (patch: Record<string, unknown>) =>
+    applyReplyUnlessPushed(CHANGED, () => ipc<WirelessConnection[]>("wireless:updateConnection", { id: conn.id, patch }), onUpdate);
+
   /** Resolves false when the rename was refused, after saying so. */
   async function renameConnection(renamed: string): Promise<boolean> {
     try {
-      const next = await ipc<WirelessConnection[]>("wireless:updateConnection", {
-        id: conn.id,
-        patch: { name: renamed },
-      });
-      onUpdate(next);
+      await save({ name: renamed });
       return true;
     } catch (err) {
       toast.error(`Failed to rename: ${errorMessage(err)}`);
@@ -121,11 +124,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
     // A Test answers for the device it ran against; a different provider is a different device.
     test.invalidate();
     try {
-      const next = await ipc<WirelessConnection[]>("wireless:updateConnection", {
-        id: conn.id,
-        patch: { providerId, config: {} },
-      });
-      onUpdate(next);
+      const next = await save({ providerId, config: {} });
       // The password was entered for the old device, so the server clears it:
       // see dropped-credentials.ts. Read off the OLD provider's fields, which
       // the new one may not have.
@@ -153,11 +152,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
       // Only this field: the rest of `conn.config` may be from before a save still
       // out, and sending it would put that save's field back as it was.
       const sent = { [key]: v };
-      const next = await ipc<WirelessConnection[]>("wireless:updateConnection", {
-        id: conn.id,
-        patch: { config: sent },
-      });
-      onUpdate(next);
+      const next = await save({ config: sent });
       // A password left unchanged that comes back empty was cleared by the
       // server because the address moved: see dropped-credentials.ts.
       const dropped = droppedCredentialNotice(conn.name, provider.configSchema, conn.config, sent, next.find((c) => c.id === conn.id)?.config);
@@ -181,11 +176,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
     if (!sameJson(conn.config[key] ?? "", value)) test.invalidate();
     setLocalConfig((prev) => ({ ...prev, [key]: value }));
     try {
-      const next = await ipc<WirelessConnection[]>("wireless:updateConnection", {
-        id: conn.id,
-        patch: { config: { [key]: value } },
-      });
-      onUpdate(next);
+      await save({ config: { [key]: value } });
     } catch (err) {
       toast.error(`Failed to save: ${errorMessage(err)}`);
       logFailure("wireless", "save a setting", err, `${conn.id} ${key}`);
@@ -194,11 +185,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
 
   async function handleEnabledChange(enabled: boolean) {
     try {
-      const next = await ipc<WirelessConnection[]>("wireless:updateConnection", {
-        id: conn.id,
-        patch: { enabled },
-      });
-      onUpdate(next);
+      await save({ enabled });
     } catch (err) {
       toast.error(`Failed to ${enabled ? "enable" : "disable"}: ${errorMessage(err)}`);
       logFailure("wireless", enabled ? "enable" : "disable", err, conn.id);
@@ -208,8 +195,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
   async function handleRemove() {
     setIsRemoving(true);
     try {
-      const next = await ipc<WirelessConnection[]>("wireless:removeConnection", { id: conn.id });
-      onRemove(next);
+      await applyReplyUnlessPushed(CHANGED, () => ipc<WirelessConnection[]>("wireless:removeConnection", { id: conn.id }), onRemove);
     } catch (err) {
       toast.error(`Failed to remove: ${errorMessage(err)}`);
       logFailure("wireless", "remove", err, conn.id);
@@ -485,7 +471,7 @@ export function WirelessConnectionsPanel({ className }: WirelessConnectionsPanel
   // Live updates from backend
   useEffect(() => {
     const unsub = onNotification(
-      "wireless:connections-changed",
+      CHANGED,
       (payload: unknown) => {
         queryClient.setQueryData(["wireless:listConnections"], payload as WirelessConnection[]);
         // Also invalidate the channels list so slot editor stays in sync
@@ -502,8 +488,7 @@ export function WirelessConnectionsPanel({ className }: WirelessConnectionsPanel
 
   async function handleAdd() {
     try {
-      const next = await ipc<WirelessConnection[]>("wireless:addConnection", {});
-      applyUpdate(next);
+      await applyReplyUnlessPushed(CHANGED, () => ipc<WirelessConnection[]>("wireless:addConnection", {}), applyUpdate);
     } catch (err) {
       toast.error(`Failed to add connection: ${errorMessage(err)}`);
       logFailure("wireless", "add connection", err);
