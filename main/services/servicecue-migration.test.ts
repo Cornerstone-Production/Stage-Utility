@@ -33,6 +33,7 @@ const { serviceCueRolesStore } = await import("./servicecue-roles-store.js");
 const { viewsStore } = await import("./views-store.js");
 const { configSnapshot } = await import("./config-snapshot.js");
 const { applyViewBundle } = await import("./view-import.js");
+const { stageController } = await import("./stage-controller.js");
 const { buildViewBundle } = await import("./view-export.js");
 
 after(() => fs.rm(dir, { recursive: true, force: true }));
@@ -353,6 +354,7 @@ describe("a view saved with the old column-preset field", () => {
 describe("view exports across the rename", () => {
   beforeEach(async () => {
     await viewsStore.save([] as never);
+    await stageController.reloadViews(); // the import adds to the controller's list
     await serviceCueLayoutsStore.save([] as never);
   });
 
