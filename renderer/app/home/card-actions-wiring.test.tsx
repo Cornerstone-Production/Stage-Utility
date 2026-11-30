@@ -84,6 +84,18 @@ describe("the service Timer", () => {
     assert.ok(screen.queryByRole("button", { name: /Prev/ }) === null);
   });
 
+  test("parked past SERVICE END, Prev and Next are still there to step back", () => {
+    // The service has ended (live-service-gate.ts serviceRunning), but Live still
+    // sits on the trailing item, and stepping back from it is a real press.
+    render(React.createElement(ObjectContent, { o: obj(timer, { size: "xl", when: "live" }), ctx: makeRenderCtx({ home: true, interactive: true, pcoLive: { ...live, currentItemId: "buffer", serviceEnded: true }, now: 1000 }) }));
+    assert.ok(screen.getByRole("button", { name: /Prev/ }));
+  });
+
+  test("the layout's Live controls keep Reset pacing past SERVICE END", () => {
+    render(React.createElement(ObjectContent, { o: obj({ type: "live-controls" }), ctx: makeRenderCtx({ interactive: true, pcoLive: { ...live, currentItemId: "buffer", serviceEnded: true }, now: 1000 }) }));
+    assert.ok(screen.getByRole("button", { name: /Reset pacing/ }));
+  });
+
   test("with no service live there is nothing to step", () => {
     render(React.createElement(ObjectContent, { o: obj(timer, { size: "xl", when: "live" }), ctx: makeRenderCtx({ home: true, interactive: true, pcoLive: null }) }));
     assert.ok(screen.queryByRole("button") === null);
