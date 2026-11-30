@@ -489,7 +489,7 @@ The **Publish** card, at the foot of the editor's left column, is per venue:
 | | |
 |---|---|
 | **Off** | **Publish *venue***. Nothing is sent until it is pressed |
-| **Published** | When it was last published, the link with **Copy**, **Show on the landing page**, **Regenerate…**, **Unpublish…**, the backgrounds not yet published with **Publish now**, and the last error |
+| **Published** | When it was last published, the link with **Copy**, **Show on the landing page**, **Regenerate…**, **Unpublish…**, the backgrounds not yet published with **Publish now**, and the last error (it never names a file on the server; the log has the full text) |
 | **Old links still live** | Under either state, and on its own when no venue is selected: "*n* old links still live on *host*", with **Remove now** when that page is the one set up, and "Set that page up again to remove it" when not. See [Old links](#old-links) |
 
 - **Publish** makes the secret on the server, sends every background the venue's plots

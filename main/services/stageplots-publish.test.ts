@@ -1407,14 +1407,14 @@ describe("the write that lands a send failing", () => {
   // The page took everything; the write that puts the new link on the venue then fails. Without a
   // take-back the new secret stays live under a "publishing" entry the card hides until a restart.
   /** The publisher's store, with the next write that moves a publishing secret onto a venue failing. */
-  function failLanding(h: Harness) {
+  function failLanding(h: Harness, message = "disk full") {
     (h.publisher as unknown as { deps: { store: unknown } }).deps.store = {
       get: () => stageplotsStore.get(),
       update: (fn: (d: StagePlotsDoc) => StagePlotsDoc) =>
         stageplotsStore.update((d) => {
           const next = fn(d);
           const inFlight = new Set(d.pendingRemovals.filter((e) => e.reason === "publishing").map((e) => e.secret));
-          if (next.venues.some((v) => v.publish && inFlight.has(v.publish.secret))) throw new Error("disk full");
+          if (next.venues.some((v) => v.publish && inFlight.has(v.publish.secret))) throw new Error(message);
           return next;
         }),
     };
@@ -1453,6 +1453,24 @@ describe("the write that lands a send failing", () => {
     assert.equal(pub.secret, old);
     assert.match(pub.lastError?.message ?? "", /^The link was not changed: What went up could not be saved here \(disk full\)/);
     assert.equal((await visit(h.page, old, "index")).status, 200);
+  });
+
+  test("a failure that names a file on the server leaves no path on the venue, and the log keeps the full text", async () => {
+    const h = await harness();
+    assert.ok((await h.publisher.publish("v-1")).ok);
+    const dataFile = "/home/x/.stage-utility/stageplots.json.123.tmp";
+    failLanding(h, `ENOSPC: no space left on device, open '${dataFile}'`);
+    const logged: string[] = [];
+    const q = [mock.method(console, "error", (m: string) => void logged.push(m)), mock.method(console, "warn", (m: string) => void logged.push(m))];
+    try {
+      await h.publisher.regenerate("v-1");
+    } finally {
+      for (const m of q) m.mock.restore();
+    }
+    const saved = (await h.venue()).publish!.lastError?.message ?? "";
+    assert.match(saved, /^The link was not changed: /);
+    assert.ok(!saved.includes("/home/x"), `a path was saved on the venue: ${saved}`);
+    assert.ok(logged.some((l) => l.includes(dataFile)), "the log does not name the file");
   });
 
   test("a move takes the new link back from the new page, and the venue stays where it was", async () => {
