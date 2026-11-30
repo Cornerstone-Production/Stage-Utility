@@ -73,6 +73,7 @@ describe("POST /api/automation/rules body shape", () => {
       ["a string", "x"],
       ["an array", []],
       ["a step with a non-string id", { id: 5, params: {} }],
+      ["a step whose id is only spaces", { id: "  ", params: {} }],
       ["a step whose params is an array", { id: "x", params: [] }],
     ] as const) {
       test(`${key} as ${label} is 400 and creates nothing`, async () => {

@@ -57,7 +57,7 @@ function issuesFor(rule: RuleStepsLike): RuleIssue[] {
 /** One trigger, condition or action as the engine reads it: a string `id` and a
  *  params object. A missing `params` is `{}`; anything else wrong is the sentence. */
 function stepOf(field: string, v: unknown): { id: string; params: Record<string, unknown> } | string {
-  if (!isRecord(v) || typeof v.id !== "string" || v.id === "") {
+  if (!isRecord(v) || typeof v.id !== "string" || !v.id.trim()) {
     return `body.${field} must be an object with a string id`;
   }
   if (v.params === undefined) return { ...v, id: v.id, params: {} };

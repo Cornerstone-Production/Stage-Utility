@@ -992,6 +992,8 @@ describe("POST /api/automation/owned-press", () => {
       [{ cue: 5 }, /body\.cue/],
       [{ target: { name: "x" } }, /body\.target\.action/],
       [{ target: { name: "x", action: { params: {} } } }, /body\.target\.action/],
+      // A pick with no name and an id of spaces would make a rule named " ".
+      [{ label: undefined, target: { name: "", action: { id: " ", params: {} } } }, /body\.target\.action/],
       [{ draftButtons: "no" }, /body\.draftButtons/],
       [{ draftButtons: Array.from({ length: 1001 }, (_, i) => ({ viewId: "v", objectId: `o${i}`, cue: "x" })) }, /body\.draftButtons/],
       [{ draftButtons: [{ viewId: "v" }] }, /body\.draftButtons\[0\]/],

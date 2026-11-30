@@ -769,10 +769,12 @@ async function importButtons(raw: unknown[]): Promise<ImportResult> {
       continue;
     }
 
+    // A button offered with a command name and no label is named by its command, never "".
+    const name = spoken || slug;
     const rule: Omit<Rule, "id"> = {
-      name: spoken,
+      name,
       enabled: true,
-      trigger: { id: CALL_TRIGGER_ID, params: { name: slug, says: spoken } },
+      trigger: { id: CALL_TRIGGER_ID, params: { name: slug, says: name } },
       conditions: [{ id: "service.is-not-live", params: {} }],
       action: { id: "companion.press", params: pressParamsFor(button, label) },
       cooldownSec: IMPORT_COOLDOWN_SEC,
