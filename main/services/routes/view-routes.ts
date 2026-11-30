@@ -20,6 +20,7 @@ import {
 import type { NotesContent } from "../notes-store.js";
 import { errorMessage } from "../errors.js";
 import { replyMessage } from "../reply-error.js";
+import { scrub } from "../scrub.js";
 import { isStringList } from "../../types/is-record.js";
 import { type RouteCtx, json, error, BodyTooLargeError, isDisplayKind, MAX_CONFIG_BODY_BYTES, readJsonObject } from "./context.js";
 import { isLayoutShape, isSlotsLayoutValue, type ViewSurface } from "../../types/views.js";
@@ -52,6 +53,12 @@ export function exportFilename(name: string, now: Date): string {
 function slotsFailure(res: RouteCtx["res"], err: unknown): void {
   if (!(err instanceof SlotsNotFoundError)) throw err;
   error(res, err.message, err.status);
+}
+
+/** What a failed re-read of the imported views tells the operator, and the log. */
+function reloadFailureNotice(err: unknown): string {
+  console.warn(`[view-import] the running server could not re-read the views: ${scrub(replyMessage(err))}`);
+  return `The running server did not pick the views up: ${replyMessage(err)} — restart it before editing them.`;
 }
 
 /** Every write to a view that is not there is a 404 with the one sentence, whichever route asked. */
@@ -330,19 +337,17 @@ async function viewRoutesNow(c: RouteCtx): Promise<void> {
         // failure is something the operator READS, in the same shape
         // reloadTargets uses twelve lines above.
         await stageController.reloadViews().catch((reloadErr: unknown) => {
-          report.skipped.push(
-            `Everything was imported, but the running server did not pick the views up: ` +
-            `${replyMessage(reloadErr)} — restart it before editing them.`,
-          );
+          report.skipped.push(reloadFailureNotice(reloadErr));
         });
         json(res, report);
       } catch (err) {
         // Still always, even on the failure path, and still unable to take the
-        // process down: the reply has not been sent yet here.
-        await stageController.reloadViews().catch(() => {});
+        // process down: the reply has not been sent yet here. A part-written
+        // import is what most needs the reload, so its failure is in the reply too.
+        const reloadFailure = await stageController.reloadViews().then(() => null, reloadFailureNotice);
         // Too large to read is a 413 from the server, not a bad bundle.
         if (err instanceof BodyTooLargeError) throw err;
-        error(res, replyMessage(err));
+        error(res, reloadFailure ? `${replyMessage(err)} ${reloadFailure}` : replyMessage(err));
       }
       return;
     }
