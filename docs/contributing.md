@@ -580,7 +580,7 @@ code: the module exists and exports every name in its Call column.
 
 | Module | Answers | Call |
 |---|---|---|
-| `main/services/app-timezone.ts` | What day or hour is it? | `zonedDateKey`, `zonedParts`, `startOfZonedDay`, `addDays` (civil days; never `instant ± n * 24h`) |
+| `main/services/app-timezone.ts` | What day or hour is it? | `zonedDateKey`, `zonedParts`, `startOfZonedDay`, `addDays` (civil days; never `instant ± n * 24h`), `addZonedDays` (the same clock time n civil days on) |
 | `main/services/broadcaster.ts` | Is anyone watching this SSE channel? | `channelHasSubscribers` |
 | `main/services/bytes-format.ts` | A byte count | `formatBytes` |
 | `main/services/canonical-json.ts` | Do two records say the same thing? | `canonicalJson`, `sameJson` |
