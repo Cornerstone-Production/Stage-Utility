@@ -122,13 +122,14 @@ class OscManager {
 
   /**
    * 1.29.1-beta.4 switched every stored target on once and recorded that in
-   * settings.json, without marking the targets. A target off there was switched
-   * off by the operator after that pass, so it stays off and is saved with the
-   * mark; then the flag goes. A save that fails leaves the flag, so the next
-   * start does this again, and the targets are off in memory meanwhile.
+   * settings.json, without marking the targets. A target off there was off on
+   * purpose, so it stays off and is saved with the mark; then the flag goes. A
+   * step that fails is said and left for the next start, which runs it again, and
+   * the targets are off in memory meanwhile: a boot step has nobody above it to
+   * throw to.
    */
   private async bridgeBeta4(settings: SettingsData, cfgs: OscTargetConfig[], switchedOn: OscTargetConfig[]): Promise<OscTargetConfig[]> {
-    if ((settings as { oscTargetsSwitchedOn?: unknown }).oscTargetsSwitchedOn !== true) {
+    if (settings.oscTargetsSwitchedOn !== true) {
       logSwitchedOn("osc-targets.json", switchedOn);
       return cfgs;
     }
@@ -139,13 +140,18 @@ class OscManager {
     }
     const off = new Set(switchedOn.map((t) => t.id));
     const next = cfgs.map((c) => (off.has(c.id) ? { ...c, enabled: false } : c));
-    try {
-      if (off.size > 0) await oscStore.save(next);
-      await settingsStore.patch({ oscTargetsSwitchedOn: undefined } as Partial<SettingsData>);
-      if (off.size > 0) console.log(`[osc] kept ${scrub(off.size)} target(s) switched off on 1.29.1-beta.4 off: ${scrub(switchedOn.map((t) => t.name).join(", "))}`);
-    } catch (err) {
-      console.warn(`[osc] keeping 1.29.1-beta.4's switched-off targets off was not saved, so it runs again at the next start: ${scrub(errorMessage(err))}`);
+    if (off.size > 0) {
+      try {
+        await oscStore.save(next);
+      } catch (err) {
+        console.warn(`[osc] the targets switched off on 1.29.1-beta.4 are kept off, but that was not saved, so it runs again at the next start: ${scrub(errorMessage(err))}`);
+        return next;
+      }
+      console.log(`[osc] kept ${scrub(off.size)} target(s) switched off on 1.29.1-beta.4 off: ${scrub(switchedOn.map((t) => t.name).join(", "))}`);
     }
+    await settingsStore.patch({ oscTargetsSwitchedOn: undefined }).catch((err: unknown) => {
+      console.warn(`[osc] could not remove oscTargetsSwitchedOn from settings.json; the next start finds nothing left to keep off: ${scrub(errorMessage(err))}`);
+    });
     return next;
   }
 

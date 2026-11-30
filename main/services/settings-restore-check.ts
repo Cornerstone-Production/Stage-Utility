@@ -434,6 +434,9 @@ const KEYS: { [K in keyof Required<SettingsData>]: KeyCheck } = {
   layoutDefaultsCleaned: bool,
   cardHairlineRaised: bool,
   screenRolesFromView: bool,
+  // Restored as a 1.29.1-beta.4 backup has it: it says that backup's switched-off
+  // OSC targets were switched off on purpose (osc-manager.ts bridgeBeta4).
+  oscTargetsSwitchedOn: bool,
 };
 
 /** The keys the table checks, sorted: for the test that pins it. */

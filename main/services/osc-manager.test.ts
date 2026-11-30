@@ -25,7 +25,6 @@ const { decodePacket, encodeMessage } = await import("./osc-codec.js");
 const { oscStore } = await import("./osc-store.js");
 const { settingsStore } = await import("./settings-store.js");
 const { configSnapshot } = await import("./config-snapshot.js");
-type SettingsData = import("./settings-store.js").SettingsData;
 
 const BY_IP = "11111111-1111-4111-8111-111111111111";
 const BY_NAME = "22222222-2222-4222-8222-222222222222";
@@ -484,13 +483,30 @@ describe("OSC targets are switched on", () => {
     // operator switched off after it, saved without the mark.
     const OFF = "bcbcbcbc-0000-4000-8000-00000000000c";
     await fs.writeFile(path.join(TMP, "osc-targets.json"), JSON.stringify([{ id: OFF, name: "Off on beta.4", enabled: false, config: { host: IP_HOST, port: 8000 } }]), "utf8");
-    await settingsStore.patch({ oscFeedbackPort: PORT, oscTargetsSwitchedOn: true } as Partial<SettingsData>);
+    await settingsStore.patch({ oscFeedbackPort: PORT, oscTargetsSwitchedOn: true });
     await oscStore.reload();
     await oscManager.init();
     assert.equal(oscManager.listTargets().find((x) => x.id === OFF)?.enabled, false, "the upgrade switched beta.4's off back on");
     assert.deepEqual(JSON.parse(await fs.readFile(path.join(TMP, "osc-targets.json"), "utf8")).map((x: { offMeansOff?: true }) => x.offMeansOff), [true], "the off was not saved with the mark");
     assert.equal("oscTargetsSwitchedOn" in JSON.parse(await fs.readFile(path.join(TMP, "settings.json"), "utf8")), false, "the flag is still in settings.json");
     assert.ok(logged.some((l) => l.startsWith("[osc]") && l.includes("Off on beta.4")), `no [osc] line names it: ${logged.join("|")}`);
+    await oscManager.whenListening();
+  });
+
+  test("restoring a 1.29.1-beta.4 backup keeps the targets switched off there off", async (t) => {
+    captureConsole(t, "log");
+    captureConsole(t, "warn");
+    const OFF = "bcbcbcbc-0000-4000-8000-00000000000d";
+    await configSnapshot.apply({ kind: "stage-utility-config", version: 1, createdAt: "2026-07-26T00:00:00.000Z", files: {
+      "settings.json": { oscFeedbackPort: PORT, oscTargetsSwitchedOn: true },
+      "osc-targets.json": [{ id: OFF, name: "Off in the backup", enabled: false, config: { host: IP_HOST, port: 8000 } }],
+    } });
+    // The restart a restore ends in: every file read cold from disk.
+    const restored = JSON.parse(await fs.readFile(path.join(TMP, "settings.json"), "utf8"));
+    t.mock.method(settingsStore, "load", async () => restored);
+    await oscStore.reload();
+    await oscManager.init();
+    assert.equal(oscManager.listTargets().find((x) => x.id === OFF)?.enabled, false, "the restore switched beta.4's off back on");
     await oscManager.whenListening();
   });
 

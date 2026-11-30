@@ -30,10 +30,11 @@ manager uses Node's built-in `dgram` plus a hand-rolled OSC codec.
   saved no mark, so a target switched off there comes back on and has to be
   switched off again. 1.29.1-beta.4 switched every target on once and recorded
   that as `oscTargetsSwitchedOn` in `settings.json`; with that there, a target
-  off at the update was switched off since, so it stays off and is saved with
+  off at the update was off on beta.4, so it stays off and is saved with
   the mark (`[osc] kept N target(s) switched off on 1.29.1-beta.4 off: …`),
-  and the record is removed. A target switched off since stays off. A restored
-  backup's targets and a view export's carry their own answer: a backup
+  and the record is removed. A beta.4 backup restores the record with its
+  targets, so the same holds after restoring one. A target switched off since
+  stays off. A restored backup's targets and a view export's carry their own answer: a backup
   without `osc-targets.json` leaves the switches as they are, and a view
   exported by an earlier release adds its targets on (`[osc] view import:
   switched on …`, naming only those it added). Only the switch changes, and
