@@ -43,13 +43,13 @@ export interface BrandingPatch {
 /**
  * Write part of Branding. Resolves whether the server took it: a dialog that
  * closes on success must not close on a refusal, and the toast alone says
- * nothing to the dialog.
+ * nothing to the dialog. `quiet` skips the success toast, for a write the operator did not ask for.
  */
-export async function setBranding(queryClient: QueryClient, partial: BrandingPatch): Promise<boolean> {
+export async function setBranding(queryClient: QueryClient, partial: BrandingPatch, quiet = false): Promise<boolean> {
   const next = await writeTo<StageState>(queryClient, QUERY_KEYS.stageState, () => invoke<StageState>("stage:setBranding", { ...partial }), {
     tag: "branding",
     fail: "Failed to update branding",
-    ok: "Branding updated.",
+    ok: quiet ? undefined : "Branding updated.",
   });
   return next != null;
 }

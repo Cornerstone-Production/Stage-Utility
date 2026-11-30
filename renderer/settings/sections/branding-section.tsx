@@ -232,6 +232,8 @@ export function BrandingSection({
     /** Recolor, when this save changes it too: both go in one request, so the
      *  setting and the icon drawn with it never disagree. */
     monochrome?: boolean;
+    /** No success toast: for the redraw Branding makes on opening, which the operator did not ask for. */
+    quiet?: boolean;
   }
 
   /**
@@ -246,13 +248,16 @@ export function BrandingSection({
   async function makeIcon(build: () => Promise<IconSpec>): Promise<boolean> {
     return holdIcon(async () => {
       try {
-        const { monochrome, ...spec } = await build();
+        const { monochrome, quiet, ...spec } = await build();
         const art = await toIconArt(spec.art);
         const sizes = await renderIconSizes(art, spec.background, monochrome ?? stageState.appLogoMonochrome);
-        return await handlers.handleSetBranding({
-          icon: { ...spec, art, ...sizes },
-          ...(monochrome === undefined ? {} : { monochrome }),
-        });
+        return await handlers.handleSetBranding(
+          {
+            icon: { ...spec, art, ...sizes },
+            ...(monochrome === undefined ? {} : { monochrome }),
+          },
+          quiet,
+        );
       } catch (err) {
         logToServer("branding", `the tab and home-screen icon could not be made: ${errorMessage(err)}`);
         toast.error(`Could not make the icon: ${errorMessage(err)}`);
@@ -297,7 +302,7 @@ export function BrandingSection({
 
   /** Redraw the saved icon from its own art with `change` applied, or, with no icon
    *  yet, just remember the pick for the one about to be made. */
-  async function redrawIcon(change: Partial<Pick<IconSpec, "background" | "tabBackground" | "monochrome">>) {
+  async function redrawIcon(change: Partial<Pick<IconSpec, "background" | "tabBackground" | "monochrome" | "quiet">>) {
     await makeIcon(async () => {
       const source = await sourceOf("icon");
       if (!source.art) throw new Error("the saved icon has no art to redraw; replace the icon instead");
@@ -346,7 +351,7 @@ export function BrandingSection({
     const pair = `${appIconBackground}/${appIconDrawnBackground}`;
     if (!appIcon192 || appIconBackground === appIconDrawnBackground || pageIsLeaving() || redrawn.current === pair) return;
     redrawn.current = pair;
-    void redrawIcon({ background: appIconBackground });
+    void redrawIcon({ background: appIconBackground, quiet: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stageState.appIcon192, stageState.appIconBackground, stageState.appIconDrawnBackground]);
 

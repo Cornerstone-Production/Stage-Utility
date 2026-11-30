@@ -17,7 +17,7 @@
 // driven in Chrome against a real server over plain HTTP.
 
 import assert from "node:assert/strict";
-import { after, afterEach, before, test } from "node:test";
+import { after, afterEach, before, mock, test } from "node:test";
 
 import { installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
 
@@ -28,6 +28,7 @@ const { TooltipProvider } = await import("../../components/ui/tooltip-provider.j
 const { BrandingSection } = await import("./branding-section.js");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { setBranding } = await import("../../app/set-branding.js");
+const { toast } = await import("../../components/ui/toast.js");
 
 const g = globalThis as unknown as Record<string, unknown>;
 const realEventSource = g.EventSource;
@@ -72,6 +73,7 @@ const realFetch = globalThis.fetch;
 const realTimeout = AbortSignal.timeout;
 afterEach(async () => {
   cleanup();
+  mock.restoreAll();
   restoreCanvas();
   globalThis.fetch = realFetch;
   AbortSignal.timeout = realTimeout;
@@ -136,18 +138,18 @@ const press = async (el: Element) => {
 const pagehide = () => act(() => { window.dispatchEvent(new window.Event("pagehide")); });
 
 /** The dialog open, with the named row's custom colour panel open. */
-async function openCustom(row: "Tab background" | "Home-screen background") {
+async function openCustom(row: "Tab background" | "Home-screen background", state: Record<string, unknown> = BASE) {
   const client = new QueryClient({ defaultOptions: { queries: { gcTime: 0 } } });
   // The page's own writer: set-branding.ts is what the real handler calls.
   const handlers = {
-    handleSetBranding: (p: Record<string, unknown>) => setBranding(client, p as never),
+    handleSetBranding: (p: Record<string, unknown>, quiet?: boolean) => setBranding(client, p as never, quiet),
     handleShowQrChange: () => {},
   };
   render(
     React.createElement(
       QueryClientProvider,
       { client },
-      React.createElement(TooltipProvider, null, React.createElement(BrandingSection, { stageState: BASE, handlers } as never)),
+      React.createElement(TooltipProvider, null, React.createElement(BrandingSection, { stageState: state, handlers } as never)),
     ),
   );
   await press(screen.getByRole("button", { name: /Tab and home-screen icon/ }));
@@ -216,4 +218,18 @@ test("a home-screen colour pending when the tab closes is sent alone, as a keepa
   cleanup();
   await wait(500);
   assert.equal(net.brandingWrites().length, 1, "the timer or the unmount sent it a second time");
+});
+
+// The redraw Branding makes on opening is not something the operator did, so it says nothing;
+// a save they made does.
+test("the redraw on opening Branding shows no toast, and a swatch the operator picks still does", async () => {
+  const net = network();
+  const success = mock.method(toast, "success", () => "");
+  const d = await openCustom("Home-screen background", { ...BASE, appIconBackground: "#123456" });
+  await wait(50);
+  assert.equal(net.brandingWrites().filter((w) => (w.body as { icon?: unknown }).icon).length, 1, "the icons were not redrawn on open");
+  assert.deepEqual(success.mock.calls.map((c) => c.arguments[0]), [], "the open-redraw toasted");
+  await press(d.getByRole("button", { name: "Home-screen background white" }));
+  await wait(50);
+  assert.deepEqual(success.mock.calls.map((c) => c.arguments[0]), ["Branding updated."], "a save the operator made no longer toasts");
 });
