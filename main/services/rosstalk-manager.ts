@@ -210,16 +210,10 @@ class RossTalkManager {
       if (p.config) next.config = { ...t.config, ...p.config };
       return list.map((x) => (x.id === t.id ? next : x));
     };
-    // Whatever the row reads now: a switch-on still saving would otherwise land
-    // after this and put it back in service.
-    if (p.enabled === false) {
-      const saving = this.saved.withdraw(params.id, "disable", change);
+    await this.saved.update(params.id, p.enabled === false, change, () => {
       this.reapply();
       this.broadcastTargets();
-      await saving;
-    } else {
-      await this.saved.edit(change);
-    }
+    });
     this.reapply();
     return this.listTargets();
   }

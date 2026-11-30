@@ -104,6 +104,19 @@ export class SavedList<T extends { id: string; name: string }> {
   }
 
   /**
+   * Edit entry `id`, switching it off when `off`. A switch-off takes it out of
+   * service whatever the row reads now (a switch-on still saving would otherwise
+   * land after it and put it back): a withdrawal, with `applied` run as soon as it
+   * is in memory. Any other edit, switching on included, waits for its save.
+   */
+  update(id: string, off: boolean, build: (list: readonly T[]) => readonly T[], applied: () => void): Promise<void> {
+    if (!off) return this.edit(build);
+    const saving = this.withdraw(id, "disable", build);
+    applied();
+    return saving;
+  }
+
+  /**
    * Take entry `id` out of service now, then save. `build` makes the rest of the
    * edit, if there is any (the other fields of a patch that also switches it off);
    * without one the list in memory, withdrawal and all, is what is saved.
