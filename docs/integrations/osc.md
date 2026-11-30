@@ -26,9 +26,10 @@ manager uses Node's built-in `dgram` plus a hand-rolled OSC codec.
   without it was written by an earlier release and is read as switched on, so
   none of those goes silent, with `[osc] osc-targets.json: switched on N
   target(s) an earlier release left off, …` naming them. A target switched off
-  since stays off, and a restored backup's targets carry their own answer, so
-  a backup without `osc-targets.json` leaves the switches as they are. Only the
-  switch changes, and `osc-targets.json` keeps what it has (the line repeats at
+  since stays off, and a restored backup's targets and a view export's carry
+  their own answer: a backup without `osc-targets.json` leaves the switches as
+  they are, and a view exported by an earlier release adds its targets on
+  (`[osc] view import: switched on …`). Only the switch changes, and `osc-targets.json` keeps what it has (the line repeats at
   each start) until a target is next saved.
 - **Feedback:** one shared UDP socket listens on the feedback port (default
   `9000`). Incoming OSC is stored per `targetId::address` (and under a `*`

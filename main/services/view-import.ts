@@ -24,6 +24,7 @@ import { notesStore } from "./notes-store.js";
 import { adoptLegacyViewFields, bundledServiceCueLayouts } from "./servicecue-legacy-names.js";
 import { serviceCueLayoutsStore } from "./servicecue-layouts-store.js";
 import { oscManager } from "./osc-manager.js";
+import { readAsSwitchedOn } from "./osc-store.js";
 import { rosstalkManager } from "./rosstalk-manager.js";
 import { saveLayoutImageBytes } from "./layout-image-store.js";
 import { isSafeKey } from "./safe-key.js";
@@ -471,7 +472,9 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
     for (const t of r.added) targetsAdded.push({ kind, id: t.id, name: t.name });
     for (const t of r.kept) targetsKept.push({ kind, id: t.id, name: t.name });
   };
-  if (bundle.targets?.osc?.length) note("osc", await oscManager.importTargets(bundle.targets.osc));
+  // Read as the store reads its file: an export from a release that still sent to
+  // a switched-off target carries targets it left off, which would go silent here.
+  if (bundle.targets?.osc?.length) note("osc", await oscManager.importTargets(readAsSwitchedOn(bundle.targets.osc, "view import")));
   if (bundle.targets?.rosstalk?.length) note("rosstalk", await rosstalkManager.importTargets(bundle.targets.rosstalk));
 
   // Images. Content-addressed, so a logo already here collapses to the same file
