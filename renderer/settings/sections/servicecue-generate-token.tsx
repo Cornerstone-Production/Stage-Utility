@@ -24,6 +24,7 @@ import { Button, confirm } from "../../components/ui";
 import { invoke, isTimeoutError, type ApiError } from "../../lib/api";
 import { cn } from "../../lib/cn";
 import { formatClock } from "../../lib/clock-format";
+import { useResyncOn } from "../../lib/use-resync-on";
 import { CloudflareCredentialFields } from "./servicecue-deploy-section";
 import { typedTokenOf } from "./servicecue-token";
 
@@ -329,6 +330,11 @@ export function MakeTokenHere({
 }) {
   const [acctDraft, setAcctDraft] = useState<string | null>(null);
   const [tokDraft, setTokDraft] = useState<string | null>(null);
+  // Saved, the fields show what is stored (the token as dots), as Keep the page up to date's do.
+  useResyncOn([deploy?.accountId, deploy?.token], () => {
+    setAcctDraft(null);
+    setTokDraft(null);
+  });
   const savedAccount = deploy?.accountId ?? "";
   const acct = acctDraft ?? savedAccount;
   const tok = tokDraft ?? (isMask(deploy?.token) ? FORM_MASK : "");

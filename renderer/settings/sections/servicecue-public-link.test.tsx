@@ -407,6 +407,7 @@ describe("Not set up, making the token here", () => {
     assert.equal(screen.queryByRole("alertdialog"), null);
     assert.ok(text().includes("Saved. The page takes it."), text());
     assert.equal(input("Publishing token").value, FORM_MASK);
+    assert.equal((screen.getByLabelText("API token") as HTMLInputElement).value, FORM_MASK, "the API token saved still shows as typed, not as stored");
     assert.equal(sw().disabled, false, "the switch cannot be turned on with the token made here");
     assert.equal(screen.queryByRole("button", { name: "Paste a token instead" }), null);
     assert.equal(text().includes(CF_TOKEN), false);
