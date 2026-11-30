@@ -1035,6 +1035,11 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
       // stopped service's, as the item recorders keep it. What it held before
       // (a record the split resumed) stays its own.
       else if (goingBack) moveFrom = { outgoing, stopIso: back!.lullFrom, back: true };
+      // A record the split resumed, split off again while armed: the arm moves
+      // on to the next record, so what the lull changed in this one is put
+      // back now, as going back would. Only if the lull left it no counts.
+      const resumedAs = this.splitOnRamp?.resumedAs;
+      if (resumedAs?.serviceKey === outgoing.serviceKey) this.restoreAfterGoBack(outgoing, resumedAs, this.splitOnRamp!.lullFrom);
       await this.saveClosed(outgoing);
       if (gen !== this.generation) return; // forgotten while we waited
       this.publishClosed(outgoing);

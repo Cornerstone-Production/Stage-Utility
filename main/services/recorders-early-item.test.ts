@@ -701,6 +701,35 @@ describe("after a service ends, before the next one", () => {
     );
   });
 
+  it("leaves a resumed ramp record split again with the end it had, when no count was taken in the lull", async (t) => {
+    // People counting is down for the lull, so the 11am's stored record,
+    // resumed by the split and then split off again onto a later service time,
+    // took nothing: it keeps the end it was stored with.
+    const { sensourceService } = await import("./sensource-service.js");
+    let counting = true;
+    t.mock.method(sensourceService, "getLatest", () => (counting ? { connected: true, total: { attendance: 1000, occupancy: 200 } } : { connected: false, total: { attendance: null, occupancy: null } }));
+    const { attendanceStore } = await import("./attendance-store.js");
+    await attendanceStore.upsert({
+      serviceKey: keyFor("occ-b"), serviceTypeId: "75953", serviceTypeName: "Service", planId, planTitle: "Early", seriesTitle: null,
+      serviceDate: "2026-11-08", serviceTimeId: "occ-b", serviceTimeStartsAt: iso(ELEVEN), startedAt: iso(NINE + 50 * MIN), endedAt: iso(NINE + 51 * MIN),
+      serviceStartedAt: null, samples: [{ t: iso(NINE + 50 * MIN), attendance: 0, occupancy: 90, phase: "pre" as const }], attendanceBaseline: 1500,
+      totalAttendance: 1500, peakAttendance: 0, peakOccupancy: 0, minOccupancy: null, lastAttendance: 0, lastOccupancy: 0,
+    });
+    await tick(NINE, "occ-a", "welcome");
+    const songLive = NINE + 2 * MIN;
+    await airs(songLive, NINE + 74 * MIN, rolling, "song");
+    counting = false;
+    for (let at = NINE + 76 * MIN; at <= NINE + 88 * MIN; at += 2 * MIN) await tickNoItem(at, "occ-b");
+    for (let at = NINE + 90 * MIN; at <= NINE + 98 * MIN; at += 2 * MIN) await tickNoItem(at, "occ-c");
+    assert.equal(RECORDERS[1]![1].current?.serviceKey, keyFor("occ-c"), "precondition: attendance did not split onto the third service time");
+    await tick(NINE + 100 * MIN, "occ-c", "song", { since: songLive });
+    assert.equal(RECORDERS[1]![1].current?.serviceKey, keyFor("occ-a"), "did not go back");
+
+    const file = path.join(TMP, "attendance-history", `${keyFor("occ-b").replace(/[^A-Za-z0-9._-]+/g, "-")}.json`);
+    const onDisk = JSON.parse(await fs.readFile(file, "utf8")) as { endedAt: string | null; totalAttendance: number };
+    assert.deepEqual([onDisk.endedAt, onDisk.totalAttendance], [iso(NINE + 51 * MIN), 1500], "the 11am was left closed at the second split");
+  });
+
   it("does not restore a record deleted in History during the lull from its deleted copy", async (t) => {
     // People counting is down, so going back moves nothing and only the
     // restore could write. The 11am's stored record, resumed by the split, is
