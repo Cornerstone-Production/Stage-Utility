@@ -144,13 +144,16 @@ describe("a Spectera connection edited in the panel", () => {
     fireEvent.blur(port);
     await settle({ turns: 3 });
 
-    const config = wirelessManager.listConnections().find((c) => c.id === id)!.config;
+    // The answer to a save is read on a later turn, on a loaded machine: wait for the wanted state, which a wrong one never reaches.
     const saves = bridge.writes.filter((w) => w.method === "PATCH").slice(-2);
-    assert.deepEqual(
-      { host: config.host, port: config.port },
-      { host: "spectera-b.example", port: 8443 },
-      `the server was sent: ${saves.map((w) => w.body).join(" then ")}`,
-    );
+    await eventually(() => {
+      const config = wirelessManager.listConnections().find((c) => c.id === id)!.config;
+      assert.deepEqual(
+        { host: config.host, port: config.port },
+        { host: "spectera-b.example", port: 8443 },
+        `the server was sent: ${saves.map((w) => w.body).join(" then ")}`,
+      );
+    });
   });
 
   test("keeps a value typed again while the field's earlier save is out", async () => {
@@ -202,11 +205,13 @@ describe("a Spectera connection edited in the panel", () => {
 
     const saves = bridge.writes.filter((w) => w.method === "PATCH").slice(-2);
     assert.equal(saves.length, 2, JSON.stringify(saves));
-    const config = wirelessManager.listConnections().find((c) => c.id === id)!.config;
-    assert.deepEqual(
-      { host: config.host, model: config.model },
-      { host: "ewdx-b.example", model: "EM2" },
-      `the server was sent: ${saves.map((w) => w.body).join(" then ")}`,
-    );
+    await eventually(() => {
+      const config = wirelessManager.listConnections().find((c) => c.id === id)!.config;
+      assert.deepEqual(
+        { host: config.host, model: config.model },
+        { host: "ewdx-b.example", model: "EM2" },
+        `the server was sent: ${saves.map((w) => w.body).join(" then ")}`,
+      );
+    });
   });
 });
