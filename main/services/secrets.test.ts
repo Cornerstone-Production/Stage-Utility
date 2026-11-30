@@ -179,6 +179,12 @@ describe("secrets store", () => {
       assert.ok(!/1234|leak-1|leak-2|keep-me/.test(text), "a value reached the log");
     });
 
+    it("setSecret into a slot that is not an object starts it fresh, never respreads it", async () => {
+      await reload(WRONG);
+      await secretsStore.setSecret("text-slot", "k", "v");
+      assert.deepEqual((await onDisk())["text-slot"], { k: "v" });
+    });
+
     it("treats a file that is not an object at all as damaged, not as empty", async () => {
       await reload(5);
       assert.deepEqual(await secretsStore.getSecrets("good"), {});

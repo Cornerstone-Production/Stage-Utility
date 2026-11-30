@@ -126,7 +126,7 @@ class SecretsStore {
       // A file that is not an object at all (a number, an array) used to become
       // an empty blob that the next save overwrote. It is damage, like any
       // other, and takes the same path: unreadable, kept aside before a save.
-      if (!isRecord(parsed)) throw new Error("secrets.bin does not hold a JSON object");
+      if (!isRecord(parsed)) throw new Error("secrets.bin does not hold a JSON object (damaged, not a key problem)");
       this.cache = externKeyed(parsed as SecretsBlob);
       reportNonText(this.cache);
       return this.cache;
@@ -283,7 +283,8 @@ class SecretsStore {
    *  nothing in memory — see commit(). */
   async setSecret(integrationId: string, key: string, value: string): Promise<void> {
     await this.commit((blob) => {
-      blob[integrationId] = { ...(blob[integrationId] ?? {}), [key]: value };
+      const slot = blob[integrationId] as unknown;
+      blob[integrationId] = { ...(isRecord(slot) ? (slot as Record<string, string>) : {}), [key]: value };
     });
   }
 
