@@ -78,7 +78,7 @@ function mount(initial: ButtonConfig) {
 
 const LOG_RULE = () => owned("btn_log", { id: "log.message", params: { message: "a" } });
 const message = (root: HTMLElement) => root.querySelector<HTMLElement>('[aria-label="Message"]')!;
-const settleAct = async () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+const tick = async () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
 /** What the browser fires on a tab close, a reload or a navigation away. */
 const pagehide = () => act(() => { window.dispatchEvent(new window.Event("pagehide")); });
 
@@ -87,7 +87,7 @@ test("closing the tab inside a typed field's delay sends the field, once, as a k
   const { container } = mount({ type: "cue-button", cue: "btn_log", showDevice: true });
   await eventually(() => assert.ok(message(container)));
   fireEvent.change(message(container), { target: { value: "ab" } });
-  await settleAct();
+  await tick();
   assert.equal(s.sent.length, 0, "written before the delay was over");
   await pagehide();
   await eventually(() => assert.equal(s.sent.length, 1, "the field typed just before the tab closed was not sent"));
@@ -95,10 +95,10 @@ test("closing the tab inside a typed field's delay sends the field, once, as a k
   assert.deepEqual(s.sent[0]!.body.target.action, { id: "log.message", params: { message: "ab" } });
   assert.deepEqual(s.sent[0]!.body.owner, OWNER);
   // The one request is the whole write: it rewrote the rule, and nothing else was needed.
-  await settleAct();
+  await tick();
   assert.deepEqual([s.patches.length, s.posts.length], [1, 0]);
   cleanup();
-  await settleAct();
+  await tick();
   assert.equal(s.sent.length, 1, "the unmount sent it a second time");
 });
 
@@ -114,13 +114,13 @@ test("a write still in flight does not hold back the one the closing tab sends",
   // It has not landed (held). The operator types again and the tab closes.
   timing.fieldWriteMs = 60_000;
   fireEvent.change(message(container), { target: { value: "second" } });
-  await settleAct();
+  await tick();
   await pagehide();
   await eventually(() => assert.equal(s.sent.length, 2, "the write queued behind the one in flight never left before the page did"));
   assert.equal(s.sent[1]!.keepalive, true);
   assert.deepEqual(s.sent[1]!.body.target.action.params, { message: "second" });
   release();
-  await settleAct();
+  await tick();
 });
 
 test("a field that was never filled in is not sent when the tab closes", async () => {
@@ -128,8 +128,8 @@ test("a field that was never filled in is not sent when the tab closes", async (
   const { container } = mount({ type: "cue-button", cue: "btn_log", showDevice: true });
   await eventually(() => assert.ok(message(container)));
   fireEvent.change(message(container), { target: { value: "" } });
-  await settleAct();
+  await tick();
   await pagehide();
-  await settleAct();
+  await tick();
   assert.equal(s.sent.length, 0, "a command with a blank required field was sent; the server would refuse it");
 });
