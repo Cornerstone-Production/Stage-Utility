@@ -424,11 +424,10 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   const svAfter = await serviceCueLayoutsStore.load();
   const svHave = new Set(svAfter.map((l) => l.id));
   if (svIncoming.length) {
-    // One pass, in the same shape as mergeTargets below: `svHave` has to grow as
-    // we go. Filtering the add-list up front instead let two incoming presets
+    // One pass, in the same shape as SavedList.addMissing: `svHave` has to grow
+    // as we go. Filtering the add-list up front instead let two incoming presets
     // sharing an id both pass the check and both get appended, leaving a
-    // duplicate id in the store — the exact case mergeTargets guards against and
-    // explains, re-implemented here without the guard.
+    // duplicate id in the store.
     const add: typeof svIncoming = [];
     for (const l of svIncoming) {
       if (!isRecord(l) || typeof l.id !== "string" || typeof l.name !== "string") {
