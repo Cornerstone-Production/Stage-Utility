@@ -71,12 +71,15 @@ async function settingsDto(dropped?: PublishSettingsDTO["dropped"], deployRemove
   };
 }
 
-/** The page's own answer to a status request, as the card reads it. `timeoutMs`: a ceiling of the caller's for the request. */
-async function testPage(origin: PublishOrigin, token: string, timeoutMs?: number): Promise<PublishTestResult> {
-  const r = await createPushClient({ origin, token, ...(timeoutMs ? { timeoutMs } : {}) }).status();
+/**
+ * The page's own answer to a status request, as the card reads it. `timeoutMs` and `quiet` are a generate's
+ * (waitForPage): a ceiling for each try, and no connection-test line, since it says its own outcome.
+ */
+async function testPage(origin: PublishOrigin, token: string, ask: { timeoutMs?: number; quiet?: true } = {}): Promise<PublishTestResult> {
+  const r = await createPushClient({ origin, token, ...(ask.timeoutMs ? { timeoutMs: ask.timeoutMs } : {}) }).status();
   if (!r.ok) {
     // The operator asked: said once each time, and with what Node said, which the card does not show.
-    console.warn(`[publish] the connection test did not reach the page — ${scrub(failureForLog(r.message, r.detail), FAILURE_LOG_MAX)}`);
+    if (!ask.quiet) console.warn(`[publish] the connection test did not reach the page — ${scrub(failureForLog(r.message, r.detail), FAILURE_LOG_MAX)}`);
     return { ok: false, ...problemOf(r) };
   }
   return { ok: true, message: `Reached the page: it holds ${plural(r.page.docs.length, "document")} and ${plural(r.page.assets.length, "image")}.` };
@@ -88,13 +91,13 @@ async function testPage(origin: PublishOrigin, token: string, timeoutMs?: number
  */
 export const TOKEN_CHECK = { tries: TOKEN_CHECK_TRIES, waitMs: 7_500, timeoutMs: 7_500 };
 
-/** testPage, tried until the page answers or TOKEN_CHECK's tries run out; the last answer. */
-async function waitForPage(origin: PublishOrigin, token: string, onTry: (n: number) => void): Promise<PublishTestResult> {
-  for (let n = 1; ; n++) {
-    onTry(n);
+/** testPage, tried until the page answers or TOKEN_CHECK's tries run out: the last answer, and how many tries it took. */
+async function waitForPage(origin: PublishOrigin, token: string, onTry: (n: number) => void): Promise<{ answer: PublishTestResult; tries: number }> {
+  for (let tries = 1; ; tries++) {
+    onTry(tries);
     const started = Date.now();
-    const answer = await testPage(origin, token, TOKEN_CHECK.timeoutMs);
-    if (answer.ok || n >= TOKEN_CHECK.tries) return answer;
+    const answer = await testPage(origin, token, { timeoutMs: TOKEN_CHECK.timeoutMs, quiet: true });
+    if (answer.ok || tries >= TOKEN_CHECK.tries) return { answer, tries };
     await new Promise((resolve) => setTimeout(resolve, Math.max(0, TOKEN_CHECK.waitMs - (Date.now() - started))));
   }
 }
@@ -358,11 +361,15 @@ const GENERATE_REFUSAL: { [K in Exclude<GenerateOutcome["kind"], "ok">]: { statu
   "no-bundle": { status: 409, error: (o) => `This server's build has no copy of the page, which names the Worker to set the token on: ${o.message}` },
   busy: { status: 409, error: () => "A new token is being made already." },
   restoring: { status: 503, error: () => "A config restore is under way; try again once the server is back." },
-  refused: { status: 502, error: (o) => `Cloudflare did not set the new token: ${o.message}` },
-  cloudflare: { status: 502, error: (o) => `Cloudflare did not set the new token: ${o.message}` },
+  refused: { status: 502, error: (o) => cloudflareRefusal(o) },
+  cloudflare: { status: 502, error: (o) => cloudflareRefusal(o) },
   "not-accepted": { status: 502, error: (o) => `Cloudflare set the new token, but the page ${o.reached ? "still refused it" : "could not be reached"} in ${o.afterSec} s, so it was not saved here.` },
   "save-failed": { status: 500, error: (o) => `The page took the new token, but saving it here failed: ${o.reason}` },
 };
+
+function cloudflareRefusal(o: { message: string }): string {
+  return `Cloudflare did not set the new token: ${o.message}`;
+}
 
 /** The outcome, its status, and the settings as they now are. Never the token: no outcome carries it. */
 async function answerGenerate(c: RouteCtx, outcome: GenerateOutcome): Promise<void> {
@@ -397,8 +404,9 @@ async function generateToken(): Promise<GenerateOutcome> {
 
   const token = randomBytes(32).toString("base64url");
   const host = new URL(origin).host;
+  const hide = (text: string) => hideSecrets(text, [token]);
   /** Every line about this token, hidden from it whatever was quoted back. */
-  const say = (level: "log" | "warn" | "error", line: string) => console[level](`[servicecue] ${scrub(hideSecrets(line, [token]), 600)}`);
+  const say = (level: "log" | "warn" | "error", line: string) => console[level](`[servicecue] ${scrub(hide(line), 600)}`);
   say("log", `making a new publishing token for ${host}`);
 
   const client = createCloudflare({ origin: deployerDeps.apiOrigin ?? cloudflareOrigin(), accountId: creds.accountId, token: creds.token, script });
@@ -415,24 +423,19 @@ async function generateToken(): Promise<GenerateOutcome> {
   }
   say("log", `the new publishing token is set on the Worker '${script}'; asking the page whether it takes it`);
 
-  const progress = (step: TokenProgress["step"], tries = 0) => {
-    if (generating) generating = { step, tries };
-  };
-  const triesSoFar = () => generating?.tries ?? 0;
-  progress("check");
+  generating = { step: "check", tries: 0 };
   const asked = Date.now();
-  const check = await waitForPage(origin, token, (n) => progress("check", n));
+  const { answer: check, tries } = await waitForPage(origin, token, (n) => (generating = { step: "check", tries: n }));
   if (!check.ok) {
     const afterSec = Math.round((Date.now() - asked) / 1000);
     // Refused is the page answering; anything with no answer at all is a page that could not be reached.
     const reached = check.status !== undefined;
-    say("warn", `the page did not take the new publishing token after ${plural(triesSoFar(), "try", "tries")} over ${afterSec} s: it was not saved here, and publishing is stopped until a token is (${check.message})`);
-    return { kind: "not-accepted", tries: triesSoFar(), afterSec, reached };
+    say("warn", `the page did not take the new publishing token after ${plural(tries, "try", "tries")} over ${afterSec} s: it was not saved here, and publishing is stopped until a token is (${check.message})`);
+    return { kind: "not-accepted", tries, afterSec, reached };
   }
-  say("log", `the page took the new publishing token on try ${triesSoFar()} of ${TOKEN_CHECK.tries}`);
+  say("log", `the page took the new publishing token on try ${tries} of ${TOKEN_CHECK.tries}`);
 
-  progress("save", triesSoFar());
-  const hide = (text: string) => hideSecrets(text, [token]);
+  generating = { step: "save", tries };
   // A restore that began while the page was asked would be undone by this save, or undo it.
   if (stageplotsPublisher.restoring) {
     say("error", "the page took the new publishing token, but a config restore began, so it was not saved here. Publishing is stopped until a token is saved");

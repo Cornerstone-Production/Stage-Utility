@@ -516,6 +516,7 @@ describe("POST /api/servicecue/publish/generate-token", () => {
     assert.equal(page.requests.filter((q) => q.path === "/_publish/v1/status").length, 3);
     assert.equal(await readPublishToken(page.origin), PUBLISH_TOKEN, "a token the page refused was saved");
     assert.ok(lines.some((l) => /^\[servicecue\] the page did not take the new publishing token after 3 tries/.test(l)), lines.join("\n"));
+    assert.equal(lines.filter((l) => l.includes("the connection test")).length, 0, "a generate's tries are logged as a connection test nobody ran");
   });
 
   it("says a page that never answered could not be reached, rather than that it refused", async (t) => {
