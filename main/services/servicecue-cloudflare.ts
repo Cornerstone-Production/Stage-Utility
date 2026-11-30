@@ -336,6 +336,17 @@ export interface DeployedFiles {
   held: number;
 }
 
+/** How many versions before the served one are read for the build a secret's version kept. */
+const VERSIONS_LOOKED_BACK = 10;
+
+/** The build and version this server annotated a version with: its own annotations, then its deployment's. */
+function annotated(detail: unknown, deployment?: unknown): { build: string | null; version: string | null } {
+  const notes = [isRecord(detail) ? detail.annotations : undefined, deployment].filter(isRecord);
+  const tag = notes.map((n) => n["workers/tag"]).find((t) => typeof t === "string");
+  const version = notes.map((n) => versionOfMessage(n["workers/message"])).find((v) => v !== null) ?? null;
+  return { build: isViewerBuildId(tag) ? tag : null, version };
+}
+
 /** wrangler's default for a Worker with Durable Object classes. */
 const DURABLE_OBJECT_UPDATES = { mode: "deferred", max_delay: 300 } as const;
 
@@ -466,11 +477,27 @@ export function createCloudflare(opts: CloudflareOptions): CloudflareClient {
     versions.sort((a, b) => (typeof b.percentage === "number" ? b.percentage : 0) - (typeof a.percentage === "number" ? a.percentage : 0));
     const id = versions[0]?.version_id;
     if (typeof id !== "string") return { build: null, version: null, at };
-    const detail = await call(step, "GET", `${scriptPath}/versions/${encodeURIComponent(id)}`);
-    const notes = [isRecord(detail) ? detail.annotations : undefined, latest.annotations].filter(isRecord);
-    const tag = notes.map((n) => n["workers/tag"]).find((t) => typeof t === "string");
-    const version = notes.map((n) => versionOfMessage(n["workers/message"])).find((v) => v !== null) ?? null;
-    return { build: isViewerBuildId(tag) ? tag : null, version, at };
+    const readVersion = (versionId: string) => call(step, "GET", `${scriptPath}/versions/${encodeURIComponent(versionId)}`);
+    const served = annotated(await readVersion(id), latest.annotations);
+    if (served.build !== null) return { ...served, at };
+    // A secret set on the Worker (setSecret, or `wrangler secret put`) is a version of its own, served at once, with
+    // none of this server's annotations: it runs the code of the version it was made from. The build is then the
+    // newest version before it that has them, and `at` is when that one went up. Cloudflare's List Versions:
+    // "The first version in the list is the latest version", and its items carry no annotations, so each is read
+    // in turn, at most VERSIONS_LOOKED_BACK of them; none with a build is a page deployed by hand, as before.
+    // https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/versions/methods/list/
+    const list = await call(step, "GET", `${scriptPath}/versions`);
+    const items = isRecord(list) && Array.isArray(list.items) ? list.items.filter(isRecord) : [];
+    const index = items.findIndex((v) => v.id === id);
+    if (index < 0) return { ...served, at };
+    for (const item of items.slice(index + 1, index + 1 + VERSIONS_LOOKED_BACK)) {
+      if (typeof item.id !== "string") continue;
+      const found = annotated(await readVersion(item.id));
+      if (found.build === null) continue;
+      const made = isRecord(item.metadata) && typeof item.metadata.created_on === "string" ? Date.parse(item.metadata.created_on) : NaN;
+      return { ...found, at: Number.isFinite(made) ? made : at };
+    }
+    return { ...served, at };
   }
 
   /** Register the files, upload the ones Cloudflare lacks, and answer with the token that attaches them to the Worker. */

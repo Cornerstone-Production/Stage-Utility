@@ -327,6 +327,22 @@ describe("reading what is deployed", () => {
     fake.respond = () => failure(500, 10007, "down");
     await assert.rejects(client().deployedPage(), (err: unknown) => err instanceof CloudflareError && err.code === 10007 && err.step === "read the deployed version");
   });
+
+  it("reads past a version a secret made, to the build it kept, and when that build went up", async () => {
+    // A secret write is a version of its own with none of the annotations: without this, a page whose
+    // token was just made here reads as deployed by hand, and a newer page is deployed over.
+    fake.history = [{ tag: BUILD_A, message: "Stage Utility 1.27.0", at: "2099-01-01T00:00:00.000Z" }];
+    fake.deployed = { tag: BUILD_B, message: "Stage Utility 1.28.0", at: "2099-02-01T00:00:00.000Z" };
+    await client().setSecret("PUBLISH_TOKEN", "x".repeat(43));
+    await client().setSecret("PUBLISH_TOKEN", "y".repeat(43));
+    assert.deepEqual(await client().deployedPage(), { build: BUILD_B, version: "1.28.0", at: Date.parse("2099-02-01T00:00:00.000Z") });
+  });
+
+  it("knows nothing when no version before the one a secret made has a build", async () => {
+    fake.deployed = { at: new Date().toISOString() };
+    await client().setSecret("PUBLISH_TOKEN", "x".repeat(43));
+    assert.deepEqual({ ...(await client().deployedPage()), at: null }, { build: null, version: null, at: null });
+  });
 });
 
 describe("setting a secret", () => {
