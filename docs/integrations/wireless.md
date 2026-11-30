@@ -88,6 +88,51 @@ in-ear pack (**In-ear pack**), or a charger bay (**Battery from → Charger bay*
 the card shows its RF bars and battery. A device with no network can be entered as
 **Offline (manual label)**.
 
+### Spectera's certificate
+
+A Spectera base station uses a certificate it made itself, which no certificate
+authority vouches for. Stage Utility remembers it on the first connection, and
+from then on sends the API password only to a base station presenting it:
+anything else is refused during the TLS handshake, before the password goes out.
+A connection saved before Stage Utility remembered certificates does the same on
+its next connection. `/log` says `[spectera] 192.0.2.40:443 certificate
+remembered (SHA-256 4F:2A:91:5C…)`.
+
+The connection's **Certificate** row shows the remembered certificate's SHA-256
+fingerprint and the date it was first trusted, and **Show full** gives all 32
+bytes. Before the first connection it reads *Not remembered yet*.
+
+Trust follows the base station's key. A certificate re-issued for the same key is
+remembered in place of the old one without asking: `certificate re-issued with
+the same key (now 1A:C4:60:9E…); still trusted`.
+
+A certificate for a different key turns the badge to **Certificate changed** and
+puts a notice on the connection, collapsed or not. Its packs read offline with
+their last readings, as for any lost connection, and the connection keeps
+retrying, so the remembered base station answering again reconnects it by
+itself. `/log` says so once: `presented a different certificate (8B:D3:07:E1…,
+remembered 4F:2A:91:5C…); refused before sending the password`. Two causes are
+benign: a factory reset, which gives a base station a new certificate, and a
+different base station at the same address. Any other device answering there
+causes it too, and Stage Utility cannot tell them apart.
+
+**Trust the new certificate…** opens a confirmation showing both fingerprints.
+**Trust and reconnect** reads the certificate again and, if it is still the one
+shown, remembers it and reconnects (`new certificate trusted by the operator
+(8B:D3:07:E1…)`). If the base station presents yet another by then, nothing
+changes and the notice shows the newer one. **Cancel** changes nothing.
+
+Changing the connection's host, port or provider forgets the remembered
+certificate along with the password (`[spectera] <connection>: address changed;
+remembered certificate forgotten`), and the next connection remembers the new
+address's. The certificate is saved with the connection, so a config snapshot
+carries it and a restore brings it back; a restore that keeps the address but
+brings a different certificate clears the stored password.
+
+A base station whose own certificate is outside its validity dates is refused
+too, though it is the remembered one: `presented its remembered certificate and
+it was refused (certificate has expired)`.
+
 ### What a charger bay reports
 
 | Reading | Shown |

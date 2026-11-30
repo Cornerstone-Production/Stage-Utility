@@ -64,6 +64,9 @@ class WirelessManager {
   });
   // Global metering/polling interval (ms) applied to all wireless gear.
   private meterRateMs = 1000;
+  /** A remembered certificate's save while it is out, by connection: a trust
+   *  answers only once the certificate it trusted is on disk. */
+  private readonly pinSaves = new Map<string, Promise<void>>();
 
   // ── Init ──────────────────────────────────────────────────────────────
 
@@ -332,7 +335,14 @@ class WirelessManager {
   async trustCertificate(params: { id: string; sha256: string }): Promise<{ ok: true } | { ok: false; reason: string }> {
     const conn = requireTarget(this.connections, params.id, "Wireless");
     if (!pinsCertificate(conn.providerId)) return { ok: false, reason: `${conn.name} does not remember a certificate.` };
-    return deviceManager.trustCertificate(conn.id, params.sha256);
+    const outcome = await deviceManager.trustCertificate(conn.id, params.sha256);
+    if (!outcome.ok) return outcome;
+    try {
+      await this.pinSaves.get(conn.id);
+    } catch (err) {
+      return { ok: false, reason: `The new certificate is in use, but it could not be saved, so a restart would ask again: ${errorMessage(err)}` };
+    }
+    return outcome;
   }
 
   // ── Helpers ───────────────────────────────────────────────────────────
@@ -351,16 +361,20 @@ class WirelessManager {
       return;
     }
     const pin: TlsPin = event.pin;
+    const saving = this.saved.edit((list) => list.map((c) => (c.id === connId ? { ...c, tlsPin: pin } : c)));
+    this.pinSaves.set(connId, saving);
     try {
-      await this.saved.edit((list) => list.map((c) => (c.id === connId ? { ...c, tlsPin: pin } : c)));
+      await saving;
+      this.broadcast();
     } catch (err) {
-      // The driver goes on requiring it; only a restart, which would read the
-      // file without it, would remember another.
+      // The driver goes on requiring it; a restart, reading the file without
+      // it, would remember whatever is presented then. A trust waiting on this
+      // save reports it too (trustCertificate).
       const name = this.connections.find((c) => c.id === connId)?.name ?? connId;
       console.error(`[spectera] ${scrub(name)}: the remembered certificate could not be saved: ${scrub(errorMessage(err))}`);
-      return;
+    } finally {
+      if (this.pinSaves.get(connId) === saving) this.pinSaves.delete(connId);
     }
-    this.broadcast();
   }
 
   /** Update a single connection's runtime state without reloading from disk. */

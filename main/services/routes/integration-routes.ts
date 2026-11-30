@@ -17,6 +17,9 @@ import { isRecord } from "../../types/is-record.js";
 import { answeringUnknownTarget } from "./unknown-target.js";
 import { OSC_CONFIG_RULES, parseTargetPatch, wrappedPatch } from "../target-list.js";
 
+/** A certificate's SHA-256 as Node's fingerprint256 gives it. */
+const SHA256_FINGERPRINT = /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/;
+
 export async function integrationRoutes(c: RouteCtx): Promise<void> {
   const { req, res, pathname, method } = c;
     // ── Integrations ──────────────────────────────────────────────────────
@@ -112,6 +115,27 @@ export async function integrationRoutes(c: RouteCtx): Promise<void> {
     if (method === "POST" && wirelessTestMatch) {
       const id = wirelessTestMatch[1];
       await answeringUnknownTarget(res, async () => json(res, await wirelessManager.testConnection({ id })));
+      return;
+    }
+
+    // POST /api/wireless/connections/:id/trust-certificate — { sha256 }: trust
+    // the certificate a Spectera base station presents in place of its
+    // remembered one. sha256 is the fingerprint the operator was shown; the
+    // driver reads the certificate again and trusts only that one.
+    const wirelessTrustMatch = pathname.match(/^\/api\/wireless\/connections\/([^/]+)\/trust-certificate$/);
+    if (method === "POST" && wirelessTrustMatch) {
+      const id = wirelessTrustMatch[1];
+      const body = await readJsonObject(req);
+      const sha256 = body.sha256;
+      if (typeof sha256 !== "string" || !SHA256_FINGERPRINT.test(sha256)) {
+        error(res, "body.sha256 must be a SHA-256 fingerprint: 32 bytes as colon-separated upper-case hex");
+        return;
+      }
+      await answeringUnknownTarget(res, async () => {
+        const outcome = await wirelessManager.trustCertificate({ id, sha256 });
+        if (outcome.ok) json(res, outcome);
+        else error(res, outcome.reason, 409);
+      });
       return;
     }
 

@@ -409,6 +409,56 @@ describe("a Spectera connection's remembered certificate", () => {
     assert.equal(listed(id)?.certificate?.sha256, sha(SEEDED.cert), "a request replaced the remembered certificate");
   });
 
+  describe("trusted by the operator in place of another", () => {
+    /** An enabled connection that remembered `first`, against a station that can swap certificates. */
+    async function live(first = makeCertificate()) {
+      const station = await startSelfSignedServer((_req, res) => res.writeHead(401).end(), first);
+      const id = (await wirelessManager.addConnection({ name: `Trusted ${Math.random()}`, providerId: "sennheiser-spectera" })).at(-1)!.id;
+      await wirelessManager.updateConnection({ id, patch: { enabled: true, config: { host: "localhost", port: station.port, password: "pw" } } });
+      await until(() => listed(id)?.certificate?.sha256 === sha(first.cert), "the first certificate to be remembered");
+      const trust = (sha256: string) => callRoute(integrationRoutes, `/api/wireless/connections/${id}/trust-certificate`, { method: "POST", body: { sha256 } });
+      const stop = async () => {
+        await wirelessManager.updateConnection({ id, patch: { enabled: false } });
+        await station.close();
+      };
+      return { id, station, trust, stop, first };
+    }
+
+    test("the one presented is remembered, dated now, and the stream goes to it", async () => {
+      const { id, station, trust, stop } = await live();
+      try {
+        const reset = makeCertificate();
+        station.present(reset);
+        const before = Date.now();
+        const from = station.requests.length;
+        const out = await trust(sha(reset.cert));
+        assert.equal(out.status, 200, out.body);
+        assert.equal(listed(id)?.certificate?.sha256, sha(reset.cert), "the trusted certificate was not remembered");
+        assert.ok(Date.parse(listed(id)!.certificate!.trustedAt) >= before - 1000, "the trust kept the old certificate's date");
+        assert.equal(listed(id)?.certificateChange ?? null, null);
+        await until(() => station.requests.slice(from).some((r) => r.authorization !== null), "the stream to reconnect to the trusted certificate");
+      } finally {
+        await stop();
+      }
+    });
+
+    test("one that is no longer the certificate presented is refused, nothing changes, and the panel is shown the newer one", async () => {
+      const { id, station, trust, stop, first } = await live();
+      try {
+        const shown = makeCertificate();
+        const now = makeCertificate();
+        station.present(now);
+        const out = await trust(sha(shown.cert));
+        assert.equal(out.status, 409, `a trust of a certificate no longer presented went through: ${out.body}`);
+        assert.match(String((out.json as { error: string }).error), /now showing a different certificate/);
+        assert.equal(listed(id)?.certificate?.sha256, sha(first.cert), "a refused trust changed the remembered certificate");
+        assert.equal(listed(id)?.certificateChange?.presentedSha256, sha(now.cert), "the panel would still show the certificate the operator saw");
+      } finally {
+        await stop();
+      }
+    });
+  });
+
   test("is remembered from the first connection and saved, without reconnecting it", async () => {
     const presented = makeCertificate();
     const station = await startSelfSignedServer((_req, res) => res.writeHead(401).end(), presented);
