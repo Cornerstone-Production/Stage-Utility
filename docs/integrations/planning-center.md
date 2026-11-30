@@ -92,12 +92,21 @@ A read that fails does not move the plan:
   fails with the reason rather than reporting a refresh.
 - A type that fails while the followed plan's type answers is passed over, and
   the plan follows the types that answered.
+- A plan whose service end cannot be read is not treated as over, so it is
+  kept; said once per outage of its type, `[plans] could not read when a plan's
+  service ends …`, and `[plans] plan service ends can be read again` when it
+  recovers.
 - None of this keeps a plan whose service ended more than an hour ago: that one
   moves on as if every type had answered (`[plans] the followed plan … is over`).
   A rollover that cannot move anywhere is tried again after a minute, then after
   waits that double up to 15 minutes (`[stage-controller] auto rollover — still on
   plan …`), and on the next tick once Planning Center's live state answers again
   (`[pco] live state known again`).
+
+In **Manual** plan mode the Plan page's picker lists the selected service type's
+plans from the last 30 days, marked *past*, then every upcoming one, and any of
+them can be chosen. Auto mode never chooses a past plan, so switching to Auto
+moves off one.
 
 The **Pre-service countdown** option picks what the countdown counts to: *Plan
 start* (matches PCO's green timer, service time minus pre-service items above a
