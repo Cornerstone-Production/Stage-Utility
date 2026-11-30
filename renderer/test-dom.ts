@@ -394,8 +394,14 @@ const realNow = Date.now.bind(Date);
  * import first would hand the microtask queue back to the test's pending fetches
  * before any act scope was open, and their updates would land outside one.
  */
-export async function eventually<T>(check: () => T, timeout: number = WAIT_TIMEOUT_MS): Promise<Awaited<T>> {
-  const deadline = realNow() + timeout;
+export async function eventually<T>(
+  check: () => T,
+  timeout: number = WAIT_TIMEOUT_MS,
+  // The clock the deadline is read from. Only this helper's own test passes one, to put the
+  // deadline exactly where it wants it instead of racing a real 5 ms budget against a loaded machine.
+  now: () => number = realNow,
+): Promise<Awaited<T>> {
+  const deadline = now() + timeout;
   for (;;) {
     let found!: Awaited<T>;
     let failure: unknown;
@@ -418,7 +424,7 @@ export async function eventually<T>(check: () => T, timeout: number = WAIT_TIMEO
       } catch (err) {
         failure = err;
       }
-      if (realNow() >= deadline) {
+      if (now() >= deadline) {
         expired = true;
         return;
       }
