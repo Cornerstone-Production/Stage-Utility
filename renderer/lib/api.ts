@@ -345,6 +345,11 @@ export function flushOnPageLeave(flush: () => void): () => void {
   };
 }
 
+/** True while the page is leaving: a write that must go out now does not wait behind another. */
+export function pageIsLeaving(): boolean {
+  return pageLeaving;
+}
+
 /** The bytes a request body will put on the wire, or null when it is not a kind this knows. */
 function bodyBytes(body: RequestInit["body"]): number | null {
   if (body === undefined || body === null) return 0;
