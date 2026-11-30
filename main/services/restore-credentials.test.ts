@@ -144,7 +144,7 @@ test("a restore that keeps a base station's address but swaps the certificate it
   const written = JSON.parse(await fs.readFile(path.join(getUserDataPath(), "wireless-connections.json"), "utf8")) as { id: string; tlsPin?: { certPem: string } }[];
   assert.equal(written.find((c) => c.id === "stays")?.tlsPin?.certPem, remembered, "a restore from before certificates were remembered dropped the one this box remembers");
   const line = warned.find((l) => l.includes("cleared the stored credential of Base moves"));
-  assert.ok(line?.includes("(certificate "), `the line should say the certificate is what moved: ${line}`);
+  assert.ok(line?.includes("(certificate key "), `the line should say the certificate's key is what moved: ${line}`);
 });
 
 test("a certificate remembered while a restore lands does not bring back a password the restore cleared", async () => {
@@ -173,4 +173,13 @@ test("a certificate remembered while a restore lands does not bring back a passw
   }
   assert.ok(reported, "precondition: the certificate was reported while the restore was landing");
   assert.equal(await has(wirelessSecretSlot("moves")), false, "a certificate saved mid-restore put back the password the restore cleared");
+});
+
+test("a restore that brings an earlier certificate for the same key keeps the password: trust is the key", async () => {
+  const earlier = makeCertificate();
+  const now = makeCertificate({ key: earlier.key });
+  const pinned = (certPem: string) => ({ ...spectera("stays", "base-a.example"), tlsPin: { certPem, trustedAt: "2026-09-14T10:00:00.000Z" } });
+  await wirelessStore.save([pinned(now.cert)]);
+  await configSnapshot.apply(snapshotOf({ "wireless-connections.json": [pinned(earlier.cert)] }));
+  assert.equal(await has(wirelessSecretSlot("stays")), true, "a backup from before a same-key re-issue cleared the password");
 });

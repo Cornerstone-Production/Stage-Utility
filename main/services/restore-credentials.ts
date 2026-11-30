@@ -161,7 +161,8 @@ export async function clearCredentialsARestoreMoves(files: ReadonlyMap<string, u
     // this box's put in by keepRememberedCertificates, so it keeps the password.
     const target = (e: Entry) => ({
       ...wirelessCredentialTarget(providerOf(e), configOf(e)),
-      certificate: pinFromStored(e.tlsPin)?.certSha256 ?? null,
+      // The key, not the certificate: a backup from before a same-key re-issue is the same base station.
+      key: pinFromStored(e.tlsPin)?.spkiSha256 ?? null,
     });
     await clearReplaced(entriesOf(await readLive("wireless-connections.json")), entriesOf(wireless), wirelessSecretSlot, target, (was, now) =>
       was !== undefined && !credentialTargetMoved(target(was), target(now)),
