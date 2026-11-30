@@ -130,9 +130,9 @@ nothing, the row reads *Remembered certificate unreadable*, and the notice offer
 **Trust the new certificate…** as above.
 
 Changing the connection's host, port or provider forgets the remembered
-certificate along with the password (`[spectera] <connection>: address changed;
-remembered certificate forgotten`), and the next connection remembers the new
-address's. The certificate is saved with the connection, so a config snapshot
+certificate along with the password (`[spectera] <connection>: address or
+provider changed; remembered certificate forgotten`), and the next connection
+remembers the new address's. The certificate is saved with the connection, so a config snapshot
 carries it and a restore brings it back. A restore that keeps the address but
 brings a certificate for a different key clears the stored password; an earlier
 certificate for the same key does not. One that brings none, as a backup taken

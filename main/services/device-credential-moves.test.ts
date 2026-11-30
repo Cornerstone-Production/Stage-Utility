@@ -404,7 +404,7 @@ describe("a Spectera connection's remembered certificate", () => {
       await wirelessManager.updateConnection({ id, patch });
       assert.equal(listed(id)?.certificate ?? null, null, `a ${what} change kept the old address's certificate`);
       assert.equal((await onDisk(id))?.tlsPin, undefined, "the file still holds the forgotten certificate");
-      assert.ok(warned.includes(`[spectera] ${name}: address changed; remembered certificate forgotten`), warned.join("\n"));
+      assert.ok(warned.includes(`[spectera] ${name}: address or provider changed; remembered certificate forgotten`), warned.join("\n"));
     });
   }
 

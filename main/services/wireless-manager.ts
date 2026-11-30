@@ -285,7 +285,7 @@ class WirelessManager {
         // The certificate was the old address's too: the next connection
         // remembers whatever the new one presents.
         // A change it was showing ends when the old driver disconnects.
-        if (conn.tlsPin) clearedLines.push({ level: "warn", line: `[spectera] ${scrub(conn.name)}: address changed; remembered certificate forgotten` });
+        if (conn.tlsPin) clearedLines.push({ level: "warn", line: `[spectera] ${scrub(conn.name)}: address or provider changed; remembered certificate forgotten` });
         delete conn.tlsPin;
       }
 
