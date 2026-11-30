@@ -644,7 +644,7 @@ describe("a shared command, when the new one cannot be made", () => {
 describe("a handover that fails after this Button's own command is made", () => {
   test("binds the Button to its new command and says the copy was not given the old one", async () => {
     const shared = owned("btn_shutter", PRESS_17_2_0);
-    const s = serve({
+    serve({
       rules: [shared],
       usage: {
         btn_shutter: [
@@ -667,7 +667,7 @@ describe("a handover that fails after this Button's own command is made", () => 
     await eventually(() => assert.equal(keyAt(container, 2, 0)!.getAttribute("aria-pressed"), "true"));
     fireEvent.click(keyAt(container, 0, 0)!);
     await eventually(() => assert.equal(configs.length, 1)); // bound to its new command
-    assert.equal(configs[0]!.cue, "btn_shutter_2");
+    assert.equal((configs[0] as { cue: string }).cue, "btn_shutter_2");
     await eventually(() => assert.ok(container.querySelector('[role="alert"]')?.textContent?.includes("disk full")));
   });
 });
