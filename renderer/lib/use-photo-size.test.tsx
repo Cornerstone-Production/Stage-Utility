@@ -26,6 +26,7 @@ const teardown = installDom();
 const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
 const { SlotPanel } = await import("../components/slot-panel.js");
 const { frameScale } = await import("./use-photo-size.js");
+const { FRAME_SCALE_EVENT } = await import("./visual-scale.js");
 
 after(() => {
   cleanup();
@@ -147,6 +148,29 @@ describe("the size a slot photo asks for", () => {
 
     // 560 laid out, 140 drawn. Unscaled it would have asked for 768.
     assert.equal(sizeParam(photoSrc(container)), "192");
+  });
+
+  test("measures again when its owner says the frame was rescaled", (t) => {
+    stubLayout(t);
+    // The frame's transform changes with no resize of the box and no new render: only the
+    // owner's event (see view-preview.tsx) can tell the page inside.
+    let drawn = 320;
+    stubWindow(t, "frameElement", {
+      getBoundingClientRect: () => ({ width: drawn }),
+      offsetWidth: 1280,
+      ownerDocument: { defaultView: { frameElement: null } },
+    });
+    box = { width: 98, height: 560 };
+    const { container } = render(<SlotPanel slot={photoSlot()} />);
+    t.after(() => cleanup());
+    assert.equal(sizeParam(photoSrc(container)), "192");
+
+    drawn = 1280;
+    act(() => {
+      window.dispatchEvent(new Event(FRAME_SCALE_EVENT));
+    });
+    // 560 laid out and now drawn at full size: 768 is the next rung up.
+    assert.equal(sizeParam(photoSrc(container)), "768");
   });
 
   test("asks for no size when the box is bigger than the ladder", (t) => {
