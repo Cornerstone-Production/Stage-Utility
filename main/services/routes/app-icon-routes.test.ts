@@ -79,6 +79,13 @@ describe("a tab colour with no icon", () => {
     assert.match(String((r.json as { error: string }).error), /body\.iconTabBackground needs a custom icon/);
     assert.equal(stageController.getState().appIconTabBackground, "none");
   });
+
+  test("a home-screen colour with no icon is refused the same way", async () => {
+    const r = await post({ iconBackground: "#123456" });
+    assert.equal(r.status, 400);
+    assert.match(String((r.json as { error: string }).error), /body\.iconBackground needs a custom icon/);
+    assert.equal(stageController.getState().appIconBackground, "#000000");
+  });
 });
 
 describe("POST /api/branding with an icon", () => {
@@ -168,6 +175,48 @@ describe("a tab colour on its own, with an icon set", () => {
     assert.equal(r.status, 400);
     assert.match(String((r.json as { error: string }).error), /body\.iconTabBackground cannot be sent with body\.icon/);
     assert.equal(stageController.getState().appIconTabBackground, "#abcdef");
+  });
+});
+
+describe("a home-screen colour on its own, with an icon set", () => {
+  test("records the colour and leaves the images and the colour they were drawn in alone", async () => {
+    const before = await settings();
+    const r = await post({ iconBackground: "#123456" });
+    assert.equal(r.status, 200, r.body.slice(0, 200));
+    const s = stageController.getState();
+    assert.equal(s.appIconBackground, "#123456");
+    assert.equal(s.appIconDrawnBackground, "#2e6691", "the images were not redrawn, so they are still in the old colour");
+    const after = await settings();
+    const { appIconBackground: was, ...rest } = before;
+    const { appIconBackground: now, ...restAfter } = after;
+    assert.equal(now, "#123456");
+    assert.notEqual(was, now);
+    assert.deepEqual(restAfter, rest, "something other than the colour changed on disk");
+    assert.ok(branding().includes("[branding] home-screen icon colour set to #123456 without redrawing the images; Branding redraws them when it next opens"), "nothing on /log said the colour was saved alone");
+  });
+
+  test("only a hex colour is taken: none, which is the tab's, is a 400 naming the field", async () => {
+    for (const bad of ["none", "red", "#12345", "", null, 5, { x: 1 }]) {
+      const r = await post({ iconBackground: bad });
+      assert.equal(r.status, 400, JSON.stringify(bad));
+      assert.match(String((r.json as { error: string }).error), /body\.iconBackground must be a #rrggbb hex$/);
+    }
+    assert.equal(stageController.getState().appIconBackground, "#123456");
+  });
+
+  test("beside a whole icon it is refused", async () => {
+    const r = await post({ icon: iconInput({ background: "#2e6691" }), iconBackground: "#000000" });
+    assert.equal(r.status, 400);
+    assert.match(String((r.json as { error: string }).error), /body\.iconBackground cannot be sent with body\.icon/);
+    assert.equal(stageController.getState().appIconBackground, "#123456");
+  });
+
+  test("a whole icon saved after it draws the images in the colour that is saved, so the two match again", async () => {
+    assert.equal((await post({ icon: iconInput({ background: "#123456" }) })).status, 200);
+    const s = stageController.getState();
+    assert.equal(s.appIconDrawnBackground, "#123456");
+    assert.equal(s.appIconBackground, s.appIconDrawnBackground);
+    assert.equal((await post({ icon: iconInput({ background: "#2e6691", tabBackground: "#abcdef" }) })).status, 200);
   });
 });
 

@@ -36,6 +36,8 @@ export interface BrandingPatch {
   icon?: AppIconInput | null;
   /** The tab icon's background alone, for an icon that is set: `#rrggbb` or "none". The icon's images are not touched. */
   iconTabBackground?: string;
+  /** The home-screen colour alone, for an icon that is set: `#rrggbb`. The images keep their old colour until Branding redraws them. */
+  iconBackground?: string;
 }
 
 /**

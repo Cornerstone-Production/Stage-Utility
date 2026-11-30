@@ -506,6 +506,7 @@ export class StageController {
     appIconMaskable: null,
     appIconBackground: DEFAULT_ICON_BACKGROUND,
     appIconTabBackground: NO_TAB_BACKGROUND,
+    appIconDrawnBackground: DEFAULT_ICON_BACKGROUND,
     appIconArt: null,
     ndiEnabled: false,
     publicUrl: null,
@@ -802,6 +803,7 @@ export class StageController {
       appIconMaskable: settings.appIconMaskable ?? null,
       appIconBackground: iconBackgrounds(settings).home,
       appIconTabBackground: iconBackgrounds(settings).tab,
+      appIconDrawnBackground: iconBackgrounds(settings).drawn,
       appIconArt: settings.appIcon ?? null,
       ndiEnabled: settings.ndiEnabled ?? false,
       publicUrl: settings.publicUrl ?? null,
@@ -3905,9 +3907,11 @@ export class StageController {
     icon?: AppIconInput | null;
     /** The tab icon's background alone, for an icon that is set: `#rrggbb` or "none". The route checks it. */
     iconTabBackground?: string;
+    /** The home-screen colour alone, for an icon that is set: `#rrggbb`. The images are not redrawn here; Branding does that next time it opens. */
+    iconBackground?: string;
   }): Promise<StageState> {
     // Fields that live in both the broadcast state and settings.
-    const stateNext: Partial<Pick<StageState, "appName" | "accentColor" | "appLogo" | "appLogoMonochrome" | "emptySlotLogo" | "defaultAvatar" | "appIcon192" | "appIconMaskable" | "appIconBackground" | "appIconTabBackground">> = {};
+    const stateNext: Partial<Pick<StageState, "appName" | "accentColor" | "appLogo" | "appLogoMonochrome" | "emptySlotLogo" | "defaultAvatar" | "appIcon192" | "appIconMaskable" | "appIconBackground" | "appIconTabBackground" | "appIconDrawnBackground">> = {};
     if (typeof partial.name === "string") stateNext.appName = partial.name.trim() || "Stage Utility";
     if (partial.accentColor !== undefined) stateNext.accentColor = partial.accentColor;
     if (partial.logo !== undefined) stateNext.appLogo = partial.logo;
@@ -3915,6 +3919,7 @@ export class StageController {
     if (partial.emptyLogo !== undefined) stateNext.emptySlotLogo = partial.emptyLogo;
     if (partial.avatar !== undefined) stateNext.defaultAvatar = partial.avatar;
     if (partial.iconTabBackground !== undefined) stateNext.appIconTabBackground = partial.iconTabBackground;
+    if (partial.iconBackground !== undefined) stateNext.appIconBackground = partial.iconBackground;
     // One icon is five images that stand or fall together, so it is decided once
     // here and fanned out to both halves below.
     const iconSettings = partial.icon === undefined ? null : iconToSettings(partial.icon);
@@ -3923,6 +3928,7 @@ export class StageController {
       stateNext.appIconMaskable = iconSettings.appIconMaskable;
       stateNext.appIconBackground = iconSettings.appIconBackground;
       stateNext.appIconTabBackground = iconSettings.appIconTabBackground;
+      stateNext.appIconDrawnBackground = iconSettings.appIconDrawnBackground;
     }
 
     // Images arrive as base64 data URLs. settingsStore.patch stores them as files,
@@ -3983,6 +3989,8 @@ export class StageController {
       );
     } else if (partial.iconTabBackground !== undefined) {
       console.log(`[branding] tab icon background set to ${scrub(partial.iconTabBackground)}`);
+    } else if (partial.iconBackground !== undefined) {
+      console.log(`[branding] home-screen icon colour set to ${scrub(partial.iconBackground)} without redrawing the images; Branding redraws them when it next opens`);
     } else if (partial.icon === null) {
       console.log("[branding] custom tab and home-screen icon removed; the tab follows the logo and phones show the built-in icon");
     }

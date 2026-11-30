@@ -61,6 +61,7 @@ export const DEFAULT_STAGE_STATE: StageState = {
   appIconMaskable: null,
   appIconBackground: "#000000",
   appIconTabBackground: "none",
+  appIconDrawnBackground: "#000000",
   appIconArt: null,
   ndiEnabled: false,
   publicUrl: null,

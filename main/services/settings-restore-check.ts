@@ -383,6 +383,7 @@ const KEYS: { [K in keyof Required<SettingsData>]: KeyCheck } = {
   appIcon512: iconImage("any512"),
   appIconMaskable: iconImage("maskable"),
   appIconBackground: hex6,
+  appIconDrawnBackground: hex6,
   appIconTabBackground: (v, k) => {
     if (!isTabBackground(v)) refuse(`${k} must be a #rrggbb hex or "none"`);
     return v;

@@ -48,6 +48,9 @@ const BASE = {
   showQr: true,
 };
 
+/** The state a test hands the page: its own over BASE. The images count as drawn in the saved colour unless it says otherwise. */
+const stateOf = (state: Partial_ = {}) => ({ ...BASE, appIconDrawnBackground: state.appIconBackground ?? BASE.appIconBackground, ...state });
+
 /** Mount the page over `state`; `accept` is what every write answers. */
 function mount(state: Partial_ = {}, accept = true) {
   const writes: Partial_[] = [];
@@ -64,7 +67,7 @@ function mount(state: Partial_ = {}, accept = true) {
       TooltipProvider,
       null,
       React.createElement(BrandingSection, {
-        stageState: { ...BASE, ...state },
+        stageState: stateOf(state),
         handlers,
       } as never),
     ),
@@ -504,6 +507,44 @@ const SAVED_ICON = {
   appIconTabBackground: "none",
 };
 
+describe("an icon whose images are not in the saved colour", () => {
+  // A colour saved alone as the tab closed (the images cannot be redrawn as a page goes).
+  // Branding redraws them when it opens, from the saved art, and saves them once.
+  async function opened(state: Partial_) {
+    const restoreCanvas = fakeCanvas();
+    const before = globalThis.fetch;
+    const beforeTimeout = AbortSignal.timeout;
+    AbortSignal.timeout = () => new AbortController().signal;
+    globalThis.fetch = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ original: null, crop: { scale: 1, x: 0, y: 0 }, art: "/branding-images/cccccccccccccccc.png" }),
+    })) as unknown as typeof fetch;
+    try {
+      const { writes } = mount({ ...SAVED_ICON, ...state });
+      await act(async () => new Promise((r) => setTimeout(r, 50)));
+      return writes;
+    } finally {
+      restoreCanvas();
+      globalThis.fetch = before;
+      AbortSignal.timeout = beforeTimeout;
+    }
+  }
+
+  test("are redrawn in the saved colour, once, with the tab background as saved", async () => {
+    const writes = await opened({ appIconBackground: "#123456", appIconDrawnBackground: "#000000", appIconTabBackground: "#2e6691" });
+    const icons = writes.filter((w) => w.icon).map((w) => w.icon as { background: string; tabBackground: string });
+    assert.deepEqual(icons.map((i) => [i.background, i.tabBackground]), [["#123456", "#2e6691"]]);
+    assert.equal(writes.length, 1);
+  });
+
+  // An install that never stored the colour the images were drawn in is told they match by the
+  // server (iconBackgrounds in app-icon.test.ts), so it never reaches here as a mismatch.
+  test("are left alone when they match", async () => {
+    assert.deepEqual(await opened({ appIconBackground: "#123456", appIconDrawnBackground: "#123456" }), []);
+  });
+});
+
 describe("the icon dialog: two backgrounds, Recolor, and the real shapes", () => {
   /** fetch answering the icon source read, as a saved icon has one. */
   function iconSource() {
@@ -589,7 +630,7 @@ describe("the icon dialog: two backgrounds, Recolor, and the real shapes", () =>
           React.createElement(
             TooltipProvider,
             null,
-            React.createElement(BrandingSection, { stageState: { ...BASE, ...st }, handlers } as never),
+            React.createElement(BrandingSection, { stageState: stateOf(st), handlers } as never),
           ),
         );
       const view = render(tree(state));

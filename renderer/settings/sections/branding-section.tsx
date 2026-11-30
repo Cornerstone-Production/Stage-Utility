@@ -329,16 +329,26 @@ export function BrandingSection({
     }
     if (!stageState.appIcon192) return setDraftBackground(hex);
     if (hex === stageState.appIconBackground) return;
-    if (pageIsLeaving()) {
-      // The home-screen colour is baked into four PNGs the browser draws (it decodes the art
-      // first), which cannot finish as the page goes, and the icon's body is over what a
-      // keepalive request may carry. Said, not started: a redraw that dies with the page
-      // reads as saved until the next load shows the old colour.
-      logToServer("branding", `the home-screen icon colour ${hex} was picked just before the page closed and was not saved: the icon is redrawn in the browser, which cannot finish as the page goes`);
-      return;
-    }
-    await redrawIcon({ background: hex });
+    // The home-screen colour is baked into four PNGs the browser draws (it decodes the art first),
+    // which cannot finish as the page goes, and five images are over what a keepalive request may
+    // carry. So a page that is leaving saves the colour alone, and the effect below redraws the
+    // images to match the next time Branding opens.
+    if (pageIsLeaving()) await holdIcon(() => handlers.handleSetBranding({ iconBackground: hex }));
+    else await redrawIcon({ background: hex });
   }
+
+  // The saved colour and the colour the stored images were drawn in differ only after a colour was
+  // saved alone as a page closed. Redraw them, once per such pair: a redraw that fails (no art to
+  // draw from) is logged by makeIcon and not retried on every render.
+  const redrawn = useRef("");
+  useEffect(() => {
+    const { appIcon192, appIconBackground, appIconDrawnBackground } = stageState;
+    const pair = `${appIconBackground}/${appIconDrawnBackground}`;
+    if (!appIcon192 || appIconBackground === appIconDrawnBackground || pageIsLeaving() || redrawn.current === pair) return;
+    redrawn.current = pair;
+    void redrawIcon({ background: appIconBackground });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stageState.appIcon192, stageState.appIconBackground, stageState.appIconDrawnBackground]);
 
   /**
    * A tab swatch: a colour, or "none" for the logo alone. The browser draws the tab icon from
