@@ -139,7 +139,8 @@ export function error(res: http.ServerResponse, message: string, status = 400, c
  * Answer a caught error: its message as a reply may say it (replyMessage), at the
  * status it deserves. `fallback` is what the route refusing a body answers (400);
  * a failed write is a 500 and an unreadable store a 503 whatever `fallback` is
- * (replyStatus), so a disk failure never reads as the caller's own bad request.
+ * (replyStatus, the dispatcher's rule), so a disk failure never reads as the caller's
+ * own bad request.
  */
 export function replyFailure(res: http.ServerResponse, err: unknown, fallback = 400): void {
   error(res, replyMessage(err), replyStatus(err, fallback));

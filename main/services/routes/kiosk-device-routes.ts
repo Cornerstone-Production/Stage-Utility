@@ -592,8 +592,6 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
       stageController.refreshDisplays("all");
       json(res, { ok: true });
     } catch (err) {
-      // Not the caller's mistake: the dispatcher answers these 503.
-      if (err instanceof StoreReadError || err instanceof BindingsRestoring) throw err;
       replyFailure(res, err);
     }
     return;
@@ -632,8 +630,6 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
       }
       json(res, { ok: true, enabled });
     } catch (err) {
-      // Not the caller's mistake: the dispatcher answers these 503.
-      if (err instanceof StoreReadError || err instanceof BindingsRestoring) throw err;
       replyFailure(res, err);
     }
     return;

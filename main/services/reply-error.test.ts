@@ -74,7 +74,7 @@ describe("replyMessage", () => {
 describe("replyStatus", () => {
   it("answers a real filesystem failure 500, whatever the route's own refusal answers", async () => {
     const err = await realNoEntry();
-    assert.equal(replyStatus(err), 500);
+    assert.equal(replyStatus(err, 400), 500);
     assert.equal(replyStatus(err, 422), 500);
   });
 
@@ -83,12 +83,14 @@ describe("replyStatus", () => {
   });
 
   it("leaves the route's own refusal at its status", () => {
-    assert.equal(replyStatus(new Error("body.mode must be sideways")), 400);
+    assert.equal(replyStatus(new Error("body.mode must be sideways"), 400), 400);
     assert.equal(replyStatus(new Error("no such rule"), 404), 404);
   });
 
-  it("does not read a status the route did not choose to forward (409, 413) as a failed write", () => {
-    assert.equal(replyStatus(Object.assign(new Error("recording"), { status: 409 })), 400);
+  it("keeps a status an error declares (409, 413) and answers the fallback for one it does not", () => {
+    assert.equal(replyStatus(Object.assign(new Error("recording"), { status: 409 }), 400), 409);
+    assert.equal(replyStatus(Object.assign(new Error("odd"), { status: 418 }), 400), 400);
+    assert.equal(replyStatus(new Error("no status")), 500);
   });
 });
 
