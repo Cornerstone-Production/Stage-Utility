@@ -816,3 +816,119 @@ describe("a layout saved with a Run an action Button in it", () => {
     assert.deepEqual(lines.filter((l) => l.includes("on save")), ["[automation] converted 1 Run an action button to its own command on save (Booth console 1)"]);
   });
 });
+
+// ── A Button's own command, in one request ────────────────────────────────────
+
+describe("POST /api/automation/owned-press", () => {
+  before(startEngine);
+
+  const logMessage = (message: string) => ({ id: "log.message", params: { message } });
+  const write = (owner: { viewId: string; objectId: string }, over: Record<string, unknown> = {}) =>
+    api(automationRoutes, "/api/automation/owned-press", "POST", {
+      owner,
+      cue: "",
+      label: "Walk in",
+      target: { name: "Write a log message", action: logMessage("hello") },
+      draftButtons: [],
+      ...over,
+    });
+  const ownedBy = async (objectId: string) =>
+    (await automationStore.loadRules()).filter((r) => r.ownedBy?.objectId === objectId);
+
+  test("a Button with no command of its own gets one, in the one request", async () => {
+    const r = await write({ viewId: "v-booth", objectId: "fresh-1" });
+    assert.equal(r.status, 201);
+    const body = r.json as { cue: string; rule: Rule };
+    assert.equal(body.cue, "btn_walk_in");
+    assert.deepEqual(body.rule.ownedBy, { viewId: "v-booth", objectId: "fresh-1" });
+    assert.equal(body.rule.action.params.message, "hello");
+    assert.equal((await ownedBy("fresh-1")).length, 1);
+  });
+
+  test("a second write for the same Button rewrites its command in place and keeps its name", async () => {
+    const first = (await write({ viewId: "v-booth", objectId: "fresh-2" })).json as { cue: string; rule: Rule };
+    const again = await write({ viewId: "v-booth", objectId: "fresh-2" }, {
+      cue: first.cue,
+      target: { name: "Write a log message", action: logMessage("changed") },
+    });
+    assert.equal(again.status, 200);
+    assert.equal((again.json as { cue: string }).cue, first.cue);
+    const rules = await ownedBy("fresh-2");
+    assert.equal(rules.length, 1);
+    assert.equal(rules[0]!.action.params.message, "changed");
+    assert.equal(rules[0]!.id, first.rule.id);
+  });
+
+  test("a command another Button also presses is not rewritten: this Button gets a new one and the other keeps the old", async () => {
+    const first = (await write({ viewId: "v-booth", objectId: "fresh-3" })).json as { cue: string; rule: Rule };
+    const again = await write({ viewId: "v-booth", objectId: "fresh-3" }, {
+      cue: first.cue,
+      target: { name: "Write a log message", action: logMessage("mine") },
+      draftButtons: [{ viewId: "v-booth", objectId: "copy-of-fresh-3", cue: first.cue }],
+    });
+    assert.equal(again.status, 201);
+    const body = again.json as { cue: string; warning?: string };
+    assert.notEqual(body.cue, first.cue);
+    assert.equal(body.warning, undefined);
+    assert.equal((await ownedBy("fresh-3")).length, 1);
+    const handed = await ownedBy("copy-of-fresh-3");
+    assert.deepEqual(handed.map((r) => r.id), [first.rule.id], "the copy was not given the old command");
+    assert.equal(handed[0]!.action.params.message, "hello", "the old command was rewritten under the copy");
+  });
+
+  test("a handover that fails after this Button's own command is made says so, and the Button still has its command", async (t) => {
+    const first = (await write({ viewId: "v-booth", objectId: "fresh-7" })).json as { cue: string; rule: Rule };
+    const real = automationEngine.updateRule.bind(automationEngine);
+    automationEngine.updateRule = async (id, patch) => {
+      if (patch.ownedBy) throw new Error("disk full");
+      return real(id, patch);
+    };
+    const lines = captureConsole(t, "warn");
+    try {
+      const r = await write({ viewId: "v-booth", objectId: "fresh-7" }, {
+        cue: first.cue,
+        draftButtons: [{ viewId: "v-booth", objectId: "copy-of-fresh-7", cue: first.cue }],
+      });
+      assert.equal(r.status, 201);
+      assert.match((r.json as { warning: string }).warning, /could not be given it: disk full/);
+    } finally {
+      automationEngine.updateRule = real;
+    }
+    assert.equal((await ownedBy("fresh-7")).length, 2, "this Button has its own new command beside the old one");
+    assert.ok(lines.some((l) => l.includes("[automation]") && l.includes("disk full")), `nothing was logged: ${JSON.stringify(lines)}`);
+  });
+
+  test("two requests for one Button at once make one command, not two", async () => {
+    const owner = { viewId: "v-booth", objectId: "fresh-4" };
+    const [a, b] = await Promise.all([write(owner), write(owner)]);
+    assert.deepEqual([a.status, b.status].sort(), [200, 201]);
+    assert.equal((await ownedBy("fresh-4")).length, 1);
+  });
+
+  test("a request that is not shaped right is refused with a sentence, and writes nothing", async () => {
+    const before = (await automationStore.loadRules()).length;
+    const bad: [Record<string, unknown>, RegExp][] = [
+      [{ owner: { viewId: "v" } }, /body\.owner/],
+      [{ cue: 5 }, /body\.cue/],
+      [{ target: { name: "x" } }, /body\.target\.action/],
+      [{ target: { name: "x", action: { params: {} } } }, /body\.target\.action/],
+      [{ draftButtons: "no" }, /body\.draftButtons/],
+      [{ draftButtons: Array.from({ length: 1001 }, (_, i) => ({ viewId: "v", objectId: `o${i}`, cue: "x" })) }, /body\.draftButtons/],
+      [{ draftButtons: [{ viewId: "v" }] }, /body\.draftButtons\[0\]/],
+      [{ draftButtons: [{ viewId: "v", objectId: "o" }] }, /body\.draftButtons\[0\]\.cue/],
+    ];
+    for (const [over, say] of bad) {
+      const r = await write({ viewId: "v-booth", objectId: "fresh-5" }, over);
+      assert.equal(r.status, 400, JSON.stringify(over).slice(0, 80));
+      assert.match((r.json as { error: string }).error, say);
+    }
+    assert.equal((await automationStore.loadRules()).length, before);
+  });
+
+  test("an action with a required field left blank is refused as a create is, and nothing is made", async () => {
+    const r = await write({ viewId: "v-booth", objectId: "fresh-6" }, { target: { name: "Write a log message", action: { id: "log.message", params: {} } } });
+    assert.equal(r.status, 409);
+    assert.equal((r.json as { code: string }).code, "invalid-params");
+    assert.equal((await ownedBy("fresh-6")).length, 0);
+  });
+});

@@ -34,7 +34,7 @@ import { CUE_USAGE_KEY } from "../settings/sections/cue-usage";
 import { RowToggle } from "./inspector-rows";
 import {
   COMPANION_PRESS,
-  draftUsers,
+  draftButtons,
   listWithCommands,
   ownedRuleFor,
   pressKindOf,
@@ -168,12 +168,11 @@ export function ButtonPresses({
     const started = epoch.current;
     return enqueue(async () => {
       const made = await writeOwnedRule({
-        qc,
         owner,
         cue: latest.current.cue,
         label: latest.current.label,
         target,
-        draftUsersOf: (cue) => draftUsers(drafted.current, owner.viewId, cue),
+        draftButtons: draftButtons(drafted.current, owner.viewId),
       });
       if (!made.ok) {
         // The Button is left exactly as it was, and the reason stays on screen.

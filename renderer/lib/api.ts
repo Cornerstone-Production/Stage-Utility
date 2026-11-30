@@ -487,6 +487,7 @@ export type IpcChannel =
   | "automation:settings"
   | "automation:runRule"
   | "automation:updateRule"
+  | "automation:writeOwnedPress"
   | "backup:getSchedule"
   | "backup:runNow"
   | "backup:setSchedule"
@@ -1816,6 +1817,7 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
     case "automation:propresenter-macros": return apiFetch("/api/automation/propresenter-macros");
     case "automation:addRule": return post("/api/automation/rules", params);
     case "automation:updateRule": return patch(`/api/automation/rules/${encodeURIComponent((params as { id: string }).id)}`, (params as { patch: unknown }).patch);
+    case "automation:writeOwnedPress": return post("/api/automation/owned-press", params);
     case "automation:removeRule": return del(`/api/automation/rules/${encodeURIComponent((params as { id: string }).id)}`);
     case "automation:runRule": {
       const { id, confirmed } = params as { id: string; confirmed?: boolean };
