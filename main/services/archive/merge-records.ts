@@ -293,10 +293,10 @@ export function mergeAttendanceRecord(mine: AttendanceRecord, theirs: Attendance
   const incoming: unknown[] = Array.isArray(theirs.samples) ? theirs.samples : [];
   const readings = incoming.filter(isReading);
   const skippedSamples = incoming.length - readings.length;
-  // A record an earlier import joined without aligning holds more than one
-  // frame, and no baseline describes it: it is never aligned on again, so a
-  // re-import, an exchange back and forth, or a chain through a third machine
-  // decides the same way the first import did.
+  // A record joined without aligning (by an earlier import, or a History
+  // merge) holds more than one frame, and no baseline describes it: it is
+  // never aligned on again, so a re-import, an exchange back and forth, or a
+  // chain through a third machine decides the same way the first join did.
   const already = mine.attendanceUnaligned
     ? "this box's record already holds recordings joined without aligning them"
     : theirs.attendanceUnaligned

@@ -264,4 +264,39 @@ describe("onNotification on the shared-worker path", () => {
     assert.deepEqual(late, [], "a subscriber joining after the removal was handed the removed record from this tab's cache");
     offLate();
   });
+
+  test("a frame nobody here reads is dropped when the worker's stream comes back, not handed to the next reader", async () => {
+    // The worker forwards the new stream's hello burst only to a port that
+    // asked for the channel, so a frame this tab holds for no reader (one
+    // landing just after its last reader left) is not refreshed by it. Kept,
+    // the next reader would be handed the frame from before the gap first.
+    const ch = "attendance:history";
+    const off = onNotification(ch, () => {});
+    const worker = FakeSharedWorker.instances.at(-1)!;
+    const stream = (delivering: boolean) => worker.port.onmessage?.({ data: { type: "stream", delivering } } as MessageEvent);
+    stream(true);
+    off();
+    worker.port.deliver({ channel: ch, data: { serviceKey: "st:before" }, replay: false });
+    const held: unknown[] = [];
+    const offHeld = onNotification("pco:live", (p) => held.push(p));
+    worker.port.deliver({ channel: "pco:live", data: { mode: "item" }, replay: false });
+
+    assert.ok((worker.port.sent.at(-1) as { channels: string[] }).channels.includes("attendance:removed"), "precondition: the tab did not ask for the cached frame's removal channel");
+    stream(false);
+    stream(true);
+    const shrunk = worker.port.sent.at(-1) as { channels: string[] };
+    assert.ok(!shrunk.channels.includes("attendance:removed"), "the tab still asks for the removal channel of a frame it dropped");
+    const late: unknown[] = [];
+    const offLate = onNotification(ch, (p) => late.push(p));
+    const alsoHeld: unknown[] = [];
+    const offAlso = onNotification("pco:live", (p) => alsoHeld.push(p));
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+    assert.deepEqual(late, [], "a reader joining after the stream came back was handed the frame from before the gap");
+    assert.deepEqual(alsoHeld, [{ mode: "item" }], "a frame a reader kept current was dropped too");
+    const report = worker.port.sent.at(-1) as { type: string; channels: string[] };
+    assert.ok(report.channels.includes(ch), "the tab did not ask the worker for the channel, whose replay is the fresh frame");
+    offLate();
+    offAlso();
+    offHeld();
+  });
 });

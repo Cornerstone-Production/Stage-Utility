@@ -330,17 +330,23 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
   private stoppedAt = 0;
   /** The record attendance split off when the next service's arrival ramp
    *  began, and when its service last ran, until the next item goes live: if
-   *  that item is the airing the service stopped on, it goes back there. */
+   *  that item is the airing the service stopped on, it goes back there. See
+   *  ensureRecord for when a split arms it. */
   private splitOnRamp: {
     key: string;
     lastRanMs: number;
     openingItemId: string | null;
-    /** Where the lull began: the stop, when a tick saw it, else the split.
-     *  Going back returns only what the ramp record took from here on, so a
-     *  record the split resumed keeps what it already held. */
+    /** Where the lull began: the stop. Going back returns only what the ramp
+     *  record took from here on, so a record the split resumed keeps what it
+     *  already held. */
     lullFrom: string;
-    /** The record the split opened, when it created it rather than resumed one. */
+    /** The last record opened while armed, when it was created. */
     createdKey?: string;
+    /** The last record opened while armed, when it was resumed: a shallow copy
+     *  taken before it reopened, so its own fields are as stored but its
+     *  arrays are the live record's (restoreAfterGoBack reads no array).
+     *  Going back puts back what the lull changed in it. */
+    resumedAs?: T;
   } | null = null;
   /** Re-entrancy latch: the poller fires every tick and onLiveTick awaits I/O. */
   protected busy = false;
@@ -993,20 +999,33 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
     let moveFrom: { outgoing: T; stopIso: string; back?: boolean } | null = null;
     if (this.current) {
       // Not going back (the stop belongs to the record being returned to, even
-      // when the ramp record resumed one that opened earlier), and not a stop
+      // when the ramp record resumed one that opened earlier), not a ramp
+      // record split off while a go-back is armed (the stop is the armed
+      // record's, whatever start a resumed one was stored with), and not a stop
       // from before this record opened.
+      const armed = this.splitOnRamp != null; // cleared above on any tick with an item live
       const stoppedSinceItRan =
         !goingBack &&
+        !armed &&
         Number.isFinite(gapSinceLive) &&
         this.stoppedAt > Date.now() - gapSinceLive &&
         this.stoppedAt >= Date.parse(this.current.startedAt); // a stop before this record opened is another's
       const stopIso = stoppedSinceItRan ? new Date(this.stoppedAt).toISOString() : undefined;
-      if (place.verdict?.why === "ramp") {
+      // A go-back is armed only by the record that stopped. A ramp record split
+      // again while one is armed (onto a later service time's ramp, or that
+      // service starting) is part of the same lull: the airing that would come
+      // back is the stopped service's, so the armed go-back is kept. The counts
+      // that ramp record took stay in it, and that is logged.
+      if (armed) {
+        console.log(
+          `[service-recorder] ${this.label}: ${scrub(this.current.serviceKey)} split off while ${scrub(this.splitOnRamp!.key)} could still come back; if it does, the counts ${scrub(this.current.serviceKey)} took stay in it`,
+        );
+      } else if (place.verdict?.why === "ramp" && stopIso) {
         this.splitOnRamp = {
           key: this.current.serviceKey,
           lastRanMs: place.verdict.lastRanMs,
           openingItemId: this.current.openingItemId ?? null,
-          lullFrom: stopIso ?? new Date().toISOString(),
+          lullFrom: stopIso,
         };
       }
       this.finalizeRecord(stopIso);
@@ -1016,6 +1035,11 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
       // stopped service's, as the item recorders keep it. What it held before
       // (a record the split resumed) stays its own.
       else if (goingBack) moveFrom = { outgoing, stopIso: back!.lullFrom, back: true };
+      // A record the split resumed, split off again while armed: the arm moves
+      // on to the next record, so what the lull changed in this one is put
+      // back now, as going back would. Only if the lull left it no counts.
+      const resumedAs = this.splitOnRamp?.resumedAs;
+      if (resumedAs?.serviceKey === outgoing.serviceKey) this.restoreAfterGoBack(outgoing, resumedAs, this.splitOnRamp!.lullFrom);
       await this.saveClosed(outgoing);
       if (gen !== this.generation) return; // forgotten while we waited
       this.publishClosed(outgoing);
@@ -1050,7 +1074,18 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
       this.lastAiring = priorAiring;
       return;
     }
+    // What the armed go-back knows of the record opening now, and only of it
+    // (the one a go-back would leave): created, or as it was stored when
+    // resumed. So a record deleted in History and opened again is not
+    // restored from its deleted copy.
+    const arm = this.splitOnRamp && this.splitOnRamp.key !== key ? this.splitOnRamp : null;
+    if (arm) {
+      delete arm.createdKey;
+      delete arm.resumedAs;
+    }
     if (resumed) {
+      // As stored, before reopening: a go-back puts back what the lull changes.
+      if (arm) arm.resumedAs = { ...resumed };
       this.unsaved.delete(key); // open again: saved by the debounced persist from here
       this.current = resumed;
       this.current.endedAt = null; // reopened
@@ -1071,7 +1106,7 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
         live,
       );
     }
-    if (!resumed && this.splitOnRamp && this.splitOnRamp.key !== key) this.splitOnRamp.createdKey = key;
+    if (!resumed && arm) arm.createdKey = key;
     this.currentKey = key;
     this.loggedServiceTimeChange = null; // the next transition out of THIS record is news again
     this.loggedSkippedOpener = null;
@@ -1084,17 +1119,33 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
     // takeAfterStop); going back, what the record left took belongs to the
     // service it goes back to. The outgoing record is saved and published
     // again without them, unless History deleted or edited it meanwhile.
-    if (moveFrom && this.current && this.takeAfterStop(moveFrom.outgoing, this.current, moveFrom.stopIso, moveFrom.back === true)) {
-      this.schedulePersist();
-      const outgoing = moveFrom.outgoing;
-      // A ramp record the split itself created, emptied by going back, is no
-      // service and nobody's data: dropped rather than left as an empty row.
-      if (moveFrom.back && back?.createdKey === outgoing.serviceKey && this.isEmptyRecord(outgoing)) {
-        if (await this.dropEmptyRamp(outgoing)) return;
-      }
-      await this.saveClosed(outgoing);
-      if (!this.forgotten.has(outgoing.serviceKey)) this.publishClosed(outgoing);
+    if (!moveFrom || !this.current) return;
+    const outgoing = moveFrom.outgoing;
+    const moved = this.takeAfterStop(outgoing, this.current, moveFrom.stopIso, moveFrom.back === true);
+    if (moved) this.schedulePersist();
+    // A record the split resumed, going back: what the lull changed in it
+    // beyond its counts is the stopped service's too. Asked even when nothing
+    // moved (no counts were taken in the lull), since the lull still reopened it.
+    const resumedAs = moveFrom.back && back?.resumedAs?.serviceKey === outgoing.serviceKey ? back.resumedAs : null;
+    const restored = resumedAs != null && this.restoreAfterGoBack(outgoing, resumedAs, moveFrom.stopIso);
+    if (!moved && !restored) return;
+    // A ramp record the split itself created, emptied by going back, is no
+    // service and nobody's data: dropped rather than left as an empty row.
+    if (moved && moveFrom.back && back?.createdKey === outgoing.serviceKey && this.isEmptyRecord(outgoing)) {
+      if (await this.dropEmptyRamp(outgoing)) return;
     }
+    await this.saveClosed(outgoing);
+    if (!this.forgotten.has(outgoing.serviceKey)) this.publishClosed(outgoing);
+  }
+
+  /**
+   * Going back, put back in a record the split resumed what the lull changed
+   * beyond its counts, from `before` (the record as it was stored), once the
+   * lull's counts have left it (from `lullFrom` on). Answers whether it changed
+   * the record. Only attendance records anything on the ramp.
+   */
+  protected restoreAfterGoBack(_record: T, _before: T, _lullFrom: string): boolean {
+    return false;
   }
 
   /** Tell open History pages a record this recorder deleted is gone (see
