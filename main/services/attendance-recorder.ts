@@ -8,8 +8,10 @@
 // keyed `${serviceTypeId}:${planId}:${serviceTimeId ?? YYYY-MM-DD}` and persisted,
 // so a mid-service restart resumes the same record.
 
+import { ATTENDANCE_REMOVED_CHANNEL } from "../types/history.js";
 import type { AttendanceSample, PcoLiveDTO, ServiceAttendance } from "../types/stage.js";
 import { broadcast } from "./broadcaster.js";
+import { announceRemoved } from "./history-removed.js";
 import { scrub } from "./scrub.js";
 import { sampleArchive } from "./archive/sample-archive.js";
 import { attendanceStore } from "./attendance-store.js";
@@ -57,6 +59,11 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
   /** Told by ensureRecord's split and closeIfOpen — see publishClosed's doc on the base class. */
   protected override publishClosed(record: ServiceAttendance): void {
     broadcast("attendance:history", record);
+  }
+
+  /** Told by dropEmptyRamp once the emptied ramp record is deleted. */
+  protected override publishRemoved(record: ServiceAttendance): void {
+    announceRemoved(ATTENDANCE_REMOVED_CHANNEL, record.serviceKey);
   }
 
   protected override async resumeRecord(existing: ServiceAttendance): Promise<ServiceAttendance> {

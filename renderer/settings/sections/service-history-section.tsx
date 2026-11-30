@@ -1,5 +1,6 @@
 import { errorMessage } from "@main/services/errors";
 import type { RebuildOutcome } from "@main/services/history-edit";
+import { ATTENDANCE_REMOVED_CHANNEL, TIMELINE_REMOVED_CHANNEL, type HistoryRecordRemoved } from "@main/types/history";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "@tanstack/react-router";
 import { linkBaptisms, baptismStats } from "../../lib/link-baptisms";
@@ -713,6 +714,27 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     return () => { offTl(); offAtt(); offSpl(); };
   }, []);
 
+  // A record deleted elsewhere (a delete or merge on another screen, or the
+  // arrival-ramp record a go-back emptied): the lists drop its row inside
+  // useHistoryLists. A service open here on that key goes back to the list, as
+  // this page's own delete does; left selected, the next push for the key (the
+  // service really starting) would open it again unasked. Either channel closes
+  // it: a delete or merge announces both, and the one record removed alone (an
+  // emptied arrival-ramp record) is a service no item has run in, so it has no
+  // timeline to keep open. Its own effect, not the pushes' above: that one
+  // subscribes once with no deps, and this needs setSelectedKey.
+  useEffect(() => {
+    const gone = (p: unknown, clear: () => void) => {
+      const key = (p as HistoryRecordRemoved | null)?.serviceKey;
+      if (typeof key !== "string" || selectedKeyRef.current !== key) return;
+      clear();
+      setSelectedKey(null);
+    };
+    const offTl = onNotification(TIMELINE_REMOVED_CHANNEL, (p) => gone(p, () => setDetail(null)));
+    const offAtt = onNotification(ATTENDANCE_REMOVED_CHANNEL, (p) => gone(p, () => setAttendance(null)));
+    return () => { offTl(); offAtt(); };
+  }, [setSelectedKey]);
+
   // While a service is still recording — the open detail OR any row in the day
   // list — tick every second so the live "Actual"/"running" durations count up
   // between attendance/timeline broadcasts. (The Overview trend includes the
@@ -1350,16 +1372,12 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         setSelectedKey(mergeTarget); // jump to the record we merged into
         reload(); // drop the now-deleted source from the list (avoid a dead row)
         // mergeServiceRecords deletes the source's attendance record too (same
-        // serviceKey the timeline's own reload() above just dropped), with no
-        // push naming the deletion — only the TARGET's own merged record is
-        // broadcast (attendance:history), which the live-push handler below
-        // already merges into attList by key. Left uncleared, the source's own
-        // stale entry in attList resurrects itself the instant `rows`
-        // recomputes: an attendance-only "no items recorded" row and an extra
-        // Trends point (rows/Trends both derive from list + attList), until
-        // the page is reopened and attList's own one-shot fetch runs again.
-        // Same fix, same reason, as deleteService's identical optimistic
-        // removal just above.
+        // serviceKey the timeline's own reload() above just dropped). Its
+        // attendance:removed push drops the row as well; this drops it now,
+        // before that push arrives. Left in attList, the source's entry would
+        // draw an attendance-only "no items recorded" row and an extra Trends
+        // point (rows/Trends both derive from list + attList). Same as
+        // deleteService's optimistic removal just above.
         setAttList((prev) => prev.filter((a) => a.serviceKey !== det.serviceKey));
         setReloadKey((k) => k + 1);
         toast.success("Merged");

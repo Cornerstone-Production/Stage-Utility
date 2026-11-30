@@ -5,7 +5,7 @@
 // All three records (timeline, attendance, SPL) share a serviceKey, so editing the
 // service window applies to each: the raw samples are kept, so aggregates re-derive.
 
-import type { AttendanceSample } from "../types/history.js";
+import { ATTENDANCE_REMOVED_CHANNEL, TIMELINE_REMOVED_CHANNEL, type AttendanceSample } from "../types/history.js";
 import type { BaptismSession, ServiceAttendance, ServiceItemTimeEdit, ServiceTimeline } from "../types/stage.js";
 import { serviceDirPath } from "./archive/archive-paths.js";
 import { alignAttendance, recomputeAttendance } from "./attendance-aggregate.js";
@@ -23,6 +23,7 @@ import { baptismTimerService } from "./baptism-timer-service.js";
 import { settingsStore, DEFAULT_TAPER_WINDOW } from "./settings-store.js";
 import { splHistoryStore } from "./spl-history-store.js";
 import { broadcast } from "./broadcaster.js";
+import { deleteAnnounced } from "./history-removed.js";
 import {
   bindItemTimeEdits,
   broadcastTimeline,
@@ -167,13 +168,19 @@ export async function deleteServiceRecords(
 ): Promise<{ deleted: boolean; records: string[] }> {
   await assertEditable("deleted", serviceKey);
   forgetAll(serviceKey);
+  // Each one gone is announced, so an open History page on another screen drops
+  // the row (this one's page already has). SPL has no live list to drop it from.
   const stores = [
-    ["timeline", serviceTimelineStore],
-    ["attendance", attendanceStore],
-    ["spl", splHistoryStore],
+    ["timeline", serviceTimelineStore, TIMELINE_REMOVED_CHANNEL],
+    ["attendance", attendanceStore, ATTENDANCE_REMOVED_CHANNEL],
+    ["spl", splHistoryStore, null],
   ] as const;
-  const gone = await Promise.all(stores.map(([, store]) => store.delete(serviceKey)));
-  const records = stores.filter((_, i) => gone[i]).map(([name]) => name as string);
+  // Settled, not all: a store that fails does not stop the others' deletes or
+  // their announcements. The first failure is still the caller's.
+  const gone = await Promise.allSettled(stores.map(([, store, channel]) => deleteAnnounced(store, channel, serviceKey)));
+  const failed = gone.find((r) => r.status === "rejected");
+  if (failed) throw failed.reason;
+  const records = stores.filter((_, i) => (gone[i] as PromiseFulfilledResult<boolean>).value).map(([name]) => name as string);
   return { deleted: records.length > 0, records };
 }
 
@@ -1681,14 +1688,14 @@ export async function mergeServiceRecords(sourceKey: string, targetKey: string):
     else delete tgtTl.itemTimeEdits;
     tgtTl.endedAt = laterEnd(tgtTl.endedAt, srcTl.endedAt);
     await serviceTimelineStore.upsert(tgtTl);
-    await serviceTimelineStore.delete(sourceKey);
+    await deleteAnnounced(serviceTimelineStore, TIMELINE_REMOVED_CHANNEL, sourceKey);
     broadcastTimeline(tgtTl);
     outcome.merged.push("timeline");
   } else if (srcTl) {
     // Source-only: re-key rather than leave it behind over a moved archive.
     const moved = adoptIdentity(srcTl, targetIdentity);
     await serviceTimelineStore.upsert(moved);
-    await serviceTimelineStore.delete(sourceKey);
+    await deleteAnnounced(serviceTimelineStore, TIMELINE_REMOVED_CHANNEL, sourceKey);
     broadcastTimeline(moved);
     outcome.moved.push("timeline");
   }
@@ -1725,13 +1732,13 @@ export async function mergeServiceRecords(sourceKey: string, targetKey: string):
     tgtAt.totalAttendance = Math.max(tgtAt.totalAttendance, srcAt.totalAttendance);
     recomputeAttendance(tgtAt);
     await attendanceStore.upsert(tgtAt);
-    await attendanceStore.delete(sourceKey);
+    await deleteAnnounced(attendanceStore, ATTENDANCE_REMOVED_CHANNEL, sourceKey);
     broadcast("attendance:history", tgtAt);
     outcome.merged.push("attendance");
   } else if (srcAt) {
     const moved = adoptIdentity(srcAt, targetIdentity);
     await attendanceStore.upsert(moved);
-    await attendanceStore.delete(sourceKey);
+    await deleteAnnounced(attendanceStore, ATTENDANCE_REMOVED_CHANNEL, sourceKey);
     broadcast("attendance:history", moved);
     outcome.moved.push("attendance");
   }
@@ -1745,13 +1752,13 @@ export async function mergeServiceRecords(sourceKey: string, targetKey: string):
     tgtSpl.items = mergeRunsInTimeOrder(tgtSpl.items, srcSpl.items);
     tgtSpl.endedAt = laterEnd(tgtSpl.endedAt, srcSpl.endedAt);
     await splHistoryStore.upsert(tgtSpl);
-    await splHistoryStore.delete(sourceKey);
+    await deleteAnnounced(splHistoryStore, null, sourceKey);
     broadcast("spl:history", tgtSpl);
     outcome.merged.push("spl");
   } else if (srcSpl) {
     const moved = adoptIdentity(srcSpl, targetIdentity);
     await splHistoryStore.upsert(moved);
-    await splHistoryStore.delete(sourceKey);
+    await deleteAnnounced(splHistoryStore, null, sourceKey);
     broadcast("spl:history", moved);
     outcome.moved.push("spl");
   }

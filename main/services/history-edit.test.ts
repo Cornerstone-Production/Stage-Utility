@@ -44,6 +44,15 @@ addBroadcastListener((channel, payload) => broadcasts.push({ channel, payload })
 
 const T0 = Date.parse("2026-08-09T14:00:00.000Z");
 
+/** The removal frames broadcast since `from`, as channel → serviceKey, sorted. */
+function removalsSince(from: number): string[] {
+  return broadcasts
+    .slice(from)
+    .filter((b) => b.channel.endsWith(":removed"))
+    .map((b) => `${b.channel} ${(b.payload as { serviceKey: string }).serviceKey}`)
+    .sort();
+}
+
 /** A record whose samples are already baselined against `baseline`. */
 function record(key: string, baseline: number, raws: number[], startMin: number): ServiceAttendance {
   return {
@@ -287,6 +296,27 @@ describe("deleteServiceRecords", () => {
     assert.equal(r.deleted, true, "the 9am must still be deletable while the 11am runs");
   });
 
+  it("tells an open History page which of its records are gone, and nothing when none were", async () => {
+    // A History page on another screen holds this row until it is told; the
+    // page that deleted it drops it itself.
+    const from = broadcasts.length;
+    await deleteServiceRecords(LIVE_KEY);
+    assert.deepEqual(removalsSince(from), [`attendance:removed ${LIVE_KEY}`, `service-timeline:removed ${LIVE_KEY}`]);
+    const again = broadcasts.length;
+    await deleteServiceRecords(LIVE_KEY);
+    assert.deepEqual(removalsSince(again), [], "a removal was announced for a record that was not there");
+  });
+
+  it("announces the records it did delete when another store's delete fails, and still fails", async (t) => {
+    t.mock.method(splHistoryStore, "delete", async () => {
+      throw new Error("disk full");
+    });
+    const from = broadcasts.length;
+    await assert.rejects(() => deleteServiceRecords(LIVE_KEY), /disk full/);
+    assert.equal(await attendanceStore.get(LIVE_KEY), null, "precondition: the attendance record was deleted");
+    assert.deepEqual(removalsSince(from), [`attendance:removed ${LIVE_KEY}`, `service-timeline:removed ${LIVE_KEY}`]);
+  });
+
   it("deletes an attendance-only record — the pre-service arrival ramp, before any timeline record exists", async () => {
     // The attendance recorder opens its record up to an hour before the first
     // PCO item goes live (main/services/attendance-recorder.ts) — History's
@@ -495,6 +525,32 @@ describe("merging when only one side has a record in a store", () => {
     const spl = await splHistoryStore.get("tgt");
     assert.ok(spl, "the source's SPL data must survive under the target key");
     assert.equal(spl.serviceKey, "tgt", "and must be re-keyed, not just copied");
+  });
+
+  it("tells an open History page the source's rows are gone, merged or moved", async () => {
+    await attendanceStore.upsert(record("tgt", 100, [100, 110], 0));
+    await attendanceStore.upsert(record("src", 200, [200, 210], 30));
+    await serviceTimelineStore.upsert({ ...record("src", 0, [0], 30), items: [] } as never);
+    const from = broadcasts.length;
+
+    const outcome = await mergeServiceRecords("src", "tgt");
+
+    assert.deepEqual(outcome.merged, ["attendance"]);
+    assert.deepEqual(outcome.moved, ["timeline"]);
+    assert.deepEqual(removalsSince(from), ["attendance:removed src", "service-timeline:removed src"]);
+  });
+
+  it("tells it the same for the other two paths: a timeline merged, an attendance moved", async () => {
+    await serviceTimelineStore.upsert({ ...record("tgt", 0, [0], 0), items: [] } as never);
+    await serviceTimelineStore.upsert({ ...record("src", 0, [0], 30), items: [] } as never);
+    await attendanceStore.upsert(record("src", 200, [200, 210], 30));
+    const from = broadcasts.length;
+
+    const outcome = await mergeServiceRecords("src", "tgt");
+
+    assert.deepEqual(outcome.merged, ["timeline"]);
+    assert.deepEqual(outcome.moved, ["attendance"]);
+    assert.deepEqual(removalsSince(from), ["attendance:removed src", "service-timeline:removed src"]);
   });
 
   it("reports which stores it touched rather than a bare ok", async () => {
