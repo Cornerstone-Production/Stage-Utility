@@ -345,6 +345,11 @@ export function flushOnPageLeave(flush: () => void): () => void {
   };
 }
 
+/** True while the page is leaving: a write that must go out now does not wait behind another. */
+export function pageIsLeaving(): boolean {
+  return pageLeaving;
+}
+
 /** The bytes a request body will put on the wire, or null when it is not a kind this knows. */
 function bodyBytes(body: RequestInit["body"]): number | null {
   if (body === undefined || body === null) return 0;
@@ -487,6 +492,7 @@ export type IpcChannel =
   | "automation:settings"
   | "automation:runRule"
   | "automation:updateRule"
+  | "automation:writeOwnedPress"
   | "backup:getSchedule"
   | "backup:runNow"
   | "backup:setSchedule"
@@ -1816,6 +1822,7 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
     case "automation:propresenter-macros": return apiFetch("/api/automation/propresenter-macros");
     case "automation:addRule": return post("/api/automation/rules", params);
     case "automation:updateRule": return patch(`/api/automation/rules/${encodeURIComponent((params as { id: string }).id)}`, (params as { patch: unknown }).patch);
+    case "automation:writeOwnedPress": return post("/api/automation/owned-press", params);
     case "automation:removeRule": return del(`/api/automation/rules/${encodeURIComponent((params as { id: string }).id)}`);
     case "automation:runRule": {
       const { id, confirmed } = params as { id: string; confirmed?: boolean };

@@ -53,14 +53,17 @@ describe("a Button pick, landing after the operator typed", () => {
       if (url.includes("/api/automation/registry")) {
         return ok({ triggers: [], conditions: [], actions: [{ id: "display.refresh", label: "Refresh displays", params: [] }] });
       }
-      if (url.endsWith("/api/automation/rules")) {
-        if (init?.method === "POST") {
-          const body = JSON.parse(String(init.body)) as Record<string, unknown>;
-          return gate.then(() => reply(201, { ...body, id: "rule-1", issues: [] }));
-        }
-        // Not the rule just POSTed: this read is not what the test is about.
-        return ok({ rules: [], settings: {} });
+      if (url.endsWith("/api/automation/owned-press") && init?.method === "POST") {
+        // The server makes the Button's command in this one request; held until the test lets it land.
+        const body = JSON.parse(String(init.body)) as { target: { action: unknown } };
+        const rule = {
+          id: "rule-1", name: "Refresh displays", enabled: true, conditions: [], cooldownSec: 0, oncePerService: false, issues: [],
+          trigger: { id: "call.by-name", params: { name: "btn_refresh_displays" } }, action: body.target.action,
+        };
+        return gate.then(() => reply(201, { cue: "btn_refresh_displays", rule }));
       }
+      // Not the rule just written: this read is not what the test is about.
+      if (url.endsWith("/api/automation/rules")) return ok({ rules: [], settings: {} });
       return url.endsWith("/api/state") ? ok(DEFAULT_STAGE_STATE)
         : url.includes("/api/propresenter/instances") ? ok({ list: [], conn: {}, status: {} })
         : url.includes("/api/cues/manifest") ? ok({ version: 1, switches: [], buttons: [] })

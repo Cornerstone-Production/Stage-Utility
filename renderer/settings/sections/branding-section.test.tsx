@@ -673,7 +673,7 @@ describe("the icon dialog: two backgrounds, Recolor, and the real shapes", () =>
     });
   });
 
-  test("the tab and home screen are picked apart: a tab pick redraws with the home background untouched", async () => {
+  test("the tab and home screen are picked apart: a tab pick is its own small write and redraws no icon", async () => {
     const restoreSource = iconSource();
     const restoreCanvas = fakeCanvas();
     try {
@@ -682,9 +682,9 @@ describe("the icon dialog: two backgrounds, Recolor, and the real shapes", () =>
       const d = within(await dialog("Tab and home-screen icon"));
       await press(button(d, "Tab background black"));
       await act(async () => new Promise((r) => setTimeout(r, 50)));
-      const icon = writes.find((w) => w.icon)?.icon as { background: string; tabBackground: string } | undefined;
-      assert.ok(icon, "no icon was written");
-      assert.deepEqual([icon.tabBackground, icon.background], ["#000000", "#ffffff"]);
+      // The browser draws the tab from the stored art and this colour; the home-screen PNGs are not
+      // redrawn for it, so the write carries the colour and nothing else.
+      assert.deepEqual(writes, [{ iconTabBackground: "#000000" }]);
     } finally {
       restoreCanvas();
       restoreSource();

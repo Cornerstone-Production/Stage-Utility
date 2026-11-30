@@ -24,7 +24,7 @@ import type { Rule } from "@main/types/automation";
 import type { LayoutObject, LayoutObjectConfig } from "@main/types/views";
 
 import { ErrorNote, Switch } from "../components/ui";
-import { invoke } from "../lib/api";
+import { invoke, pageIsLeaving } from "../lib/api";
 import { useLatestRef } from "../lib/use-latest-ref";
 import type { CuesLive } from "../main/use-cue-live";
 import { ActionPane, type PendingWrite } from "./action-pane";
@@ -34,7 +34,7 @@ import { CUE_USAGE_KEY } from "../settings/sections/cue-usage";
 import { RowToggle } from "./inspector-rows";
 import {
   COMPANION_PRESS,
-  draftUsers,
+  draftButtons,
   listWithCommands,
   ownedRuleFor,
   pressKindOf,
@@ -134,7 +134,9 @@ export function ButtonPresses({
   function enqueue(job: () => Promise<void>): Promise<void> {
     inflight.current += 1;
     setBusy(true);
-    const run = queue.current
+    // A page that is closing does not wait for the write ahead of it: it would never leave.
+    // The order a Button's writes land in is the server's then (one at a time), not this chain's.
+    const run = (pageIsLeaving() ? Promise.resolve() : queue.current)
       .then(job)
       .catch((e: unknown) => setError(errorMessage(e)))
       .finally(() => {
@@ -168,12 +170,11 @@ export function ButtonPresses({
     const started = epoch.current;
     return enqueue(async () => {
       const made = await writeOwnedRule({
-        qc,
         owner,
         cue: latest.current.cue,
         label: latest.current.label,
         target,
-        draftUsersOf: (cue) => draftUsers(drafted.current, owner.viewId, cue),
+        draftButtons: draftButtons(drafted.current, owner.viewId),
       });
       if (!made.ok) {
         // The Button is left exactly as it was, and the reason stays on screen.
