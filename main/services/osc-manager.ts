@@ -130,9 +130,17 @@ class OscManager {
    * the server starting.
    */
   private async switchOnOnce(cfgs: OscTargetConfig[]): Promise<OscTargetConfig[]> {
+    // A file that could not be read served no targets, so recording the pass now
+    // would leave the real ones off for good once it reads again.
+    const unreadable = oscStore.refusingSaves() ?? settingsStore.refusingSaves();
+    if (unreadable || oscStore.loadedFromCorrupt) {
+      console.warn(`[osc] switching the stored targets on waits for a start that can read them: ${scrub(unreadable?.message ?? "osc-targets.json was corrupt")}`);
+      return cfgs;
+    }
     const off = cfgs.filter((c) => !c.enabled);
     const next = off.length > 0 ? cfgs.map((c) => (c.enabled ? c : { ...c, enabled: true })) : cfgs;
     try {
+      // The targets first: a crash before the flag only runs a pass that changes nothing.
       if (off.length > 0) await oscStore.save(next);
       await settingsStore.patch({ oscTargetsSwitchedOn: true });
     } catch (err) {

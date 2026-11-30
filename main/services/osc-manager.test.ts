@@ -435,4 +435,31 @@ describe("OSC targets are switched on", () => {
     const made = (await oscManager.addTarget({ name: "New desk" })).find((x) => x.name === "New desk");
     assert.equal(made?.enabled, true);
   });
+
+  // Last: a store that failed to read refuses saves for the rest of the process.
+  test("a start that could not read the targets leaves the pass for one that can", async (t) => {
+    captureConsole(t, "log");
+    captureConsole(t, "warn");
+    captureConsole(t, "error");
+    // Stored off, with a field this build does not know and its own key order:
+    // only `enabled` may change.
+    const OFF = "abababab-0000-4000-8000-000000000007";
+    const stored = { config: { port: 8000, host: IP_HOST }, enabled: false, name: "Unread", id: OFF, extra: "kept" };
+    await settingsStore.patch({ oscFeedbackPort: PORT, oscTargetsSwitchedOn: undefined });
+    await fs.writeFile(path.join(TMP, "osc-targets.json"), JSON.stringify([stored]), "utf8");
+    await fs.chmod(path.join(TMP, "osc-targets.json"), 0o000);
+    await oscStore.reload();
+    await oscManager.init();
+    assert.notEqual((await settingsStore.get()).oscTargetsSwitchedOn, true, "the pass was recorded without reading the targets");
+    // A later start can read it, and switches it on.
+    await fs.chmod(path.join(TMP, "osc-targets.json"), 0o644);
+    t.mock.method(oscStore, "refusingSaves", () => null);
+    let saved: unknown = null;
+    t.mock.method(oscStore, "save", async (next: unknown) => {
+      saved = next;
+    });
+    t.mock.method(oscStore, "load", async () => [stored]);
+    await oscManager.init();
+    assert.deepEqual(saved, [{ ...stored, enabled: true }], "the pass changed more than the switch");
+  });
 });

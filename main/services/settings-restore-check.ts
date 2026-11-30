@@ -434,7 +434,8 @@ const KEYS: { [K in keyof Required<SettingsData>]: KeyCheck } = {
   layoutDefaultsCleaned: bool,
   cardHairlineRaised: bool,
   screenRolesFromView: bool,
-  // Restored with the backup's osc-targets.json, which it describes, as above.
+  // Restored as the backup has it. A snapshot carrying osc-targets.json without
+  // settings.json keeps the live flag over its targets.
   oscTargetsSwitchedOn: bool,
 };
 
