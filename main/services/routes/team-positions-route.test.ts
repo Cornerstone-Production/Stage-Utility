@@ -8,23 +8,16 @@
 // had no row to untick.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
 import { after, beforeEach, describe, test } from "node:test";
 import { captureConsole } from "../fixtures/capture-console.js";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-const DIR = fs.mkdtempSync(path.join(os.tmpdir(), "team-positions-route-"));
-process.env.STAGE_UTILITY_DATA = DIR;
+tempDataDir("team-positions-route-");
 
 const { stateRoutes } = await import("./state-routes.js");
 const { callRoute } = await import("./route-harness.js");
 const { stageController } = await import("../stage-controller.js");
 const { pcoService } = await import("../pco-service.js");
-
-after(() => {
-  fs.rmSync(DIR, { recursive: true, force: true });
-});
 
 const ctl = stageController as unknown as {
   pcoAppId: string | null;

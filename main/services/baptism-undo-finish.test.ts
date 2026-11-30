@@ -16,13 +16,9 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-baptism-undo-finish-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-baptism-undo-finish-", { home: true });
 
 import type { BaptismState } from "../types/stage.js";
 import { sleep } from "./baptism-save-harness.js";

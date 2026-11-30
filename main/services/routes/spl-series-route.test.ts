@@ -8,14 +8,12 @@
 // and skip the part that can actually be wrong.
 
 import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
+import { before, describe, test } from "node:test";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-spl-series-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-spl-series-", { home: true });
 
 const { statusRoutes } = await import("./status-routes.js");
 const { callRoute } = await import("./route-harness.js");
@@ -87,10 +85,6 @@ before(async () => {
   await fs.mkdir(rolledDir, { recursive: true });
   await fs.writeFile(path.join(rolledDir, "spl.csv"), rolledCsv(30, 60), "utf8");
   await fs.writeFile(path.join(rolledDir, "spl.2.csv"), rolledCsv(0, 30), "utf8");
-});
-
-after(() => {
-  fs.rm(TMP, { recursive: true, force: true }).catch(() => {});
 });
 
 const url = (key: string, query = "") =>

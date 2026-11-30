@@ -19,13 +19,9 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { after, before, beforeEach, describe, test, type TestContext } from "node:test";
-import * as os from "node:os";
-import * as path from "node:path";
-import * as fsp from "node:fs/promises";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-const TMP = await fsp.mkdtemp(path.join(os.tmpdir(), "cue-routes-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("cue-routes-", { home: true });
 
 const { cueRoutes } = await import("./cue-routes.js");
 const { automationRoutes } = await import("./automation-routes.js");
@@ -52,10 +48,6 @@ const { cueStates, SETTLE_MS } = await import("../cue-states.js");
 const { __resetWatches, stateProbeDeps } = await import("../companion-state-probe.js");
 const { reaperDeps, reaperService } = await import("../reaper-service.js");
 const { builtinCuesDeps, __resetBuiltinCues } = await import("../builtin-cues.js");
-
-after(async () => {
-  await fsp.rm(TMP, { recursive: true, force: true });
-});
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────
 

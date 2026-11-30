@@ -6,14 +6,10 @@
 // dials out.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 import { after, test } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-default-names-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-default-names-", { home: true });
 
 const { oscManager } = await import("./osc-manager.js");
 const { rosstalkManager } = await import("./rosstalk-manager.js");
@@ -22,7 +18,6 @@ const { wirelessManager } = await import("./wireless-manager.js");
 after(async () => {
   rosstalkManager.stopAll();
   oscManager.stop();
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 type Named = { id: string; name: string };

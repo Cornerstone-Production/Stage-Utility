@@ -3,17 +3,15 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
 
 import sharp from "sharp";
 
 import { serveOnSocket, type SocketServer } from "../fixtures/socket-server.js";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stageplots-routes-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stageplots-routes-", { home: true });
 
 const { callRoute } = await import("./route-harness.js");
 const { stageplotsRoutes } = await import("./stageplots-routes.js");
@@ -36,7 +34,6 @@ before(async () => {
 });
 after(async () => {
   await server.close();
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 beforeEach(async () => {

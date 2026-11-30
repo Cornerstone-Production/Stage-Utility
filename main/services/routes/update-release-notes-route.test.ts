@@ -10,15 +10,11 @@
 // which is whatever package.json says. This is a public repository.
 
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it } from "node:test";
 import { captureConsole } from "../fixtures/capture-console.js";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "su-release-notes-route-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("su-release-notes-route-", { home: true });
 
 const { systemRoutes } = await import("./system-routes.js");
 const { callRoute } = await import("./route-harness.js");
@@ -58,7 +54,6 @@ beforeEach(async (t) => {
 afterEach(() => {
   globalThis.fetch = realFetch;
 });
-after(() => fs.rm(TMP, { recursive: true, force: true }).catch(() => {}));
 
 describe("the update-notice routes What's new uses", () => {
   it("POST dismiss answers 200, clears the notice and leaves its notes for the read", async () => {

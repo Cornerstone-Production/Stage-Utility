@@ -7,12 +7,11 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { after, test } from "node:test";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stageplots-patch-route-"));
-process.env.STAGE_UTILITY_DATA = TMP;
+const TMP = tempDataDir("stageplots-patch-route-");
 await fs.writeFile(path.join(TMP, "patch.json"), "{ not json");
 const quiet = console.error;
 console.error = () => undefined;
@@ -23,7 +22,6 @@ const { patchStore } = await import("../patch-store.js");
 
 after(async () => {
   console.error = quiet;
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 test("a damaged patch.json is a 503, not the seed sheets, until a patch is saved over it", async () => {

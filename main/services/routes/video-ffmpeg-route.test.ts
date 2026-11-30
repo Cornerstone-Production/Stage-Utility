@@ -6,15 +6,13 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, test } from "node:test";
 
 import { serveOnSocket, type SocketServer } from "../fixtures/socket-server.js";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-ffmpeg-route-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-ffmpeg-route-", { home: true });
 
 const { RemoteServer } = await import("../remote-server.js");
 const { loadFfmpegPath } = await import("../video/ffmpeg-path-store.js");
@@ -28,7 +26,6 @@ before(async () => {
 });
 after(async () => {
   await server.close();
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 const patch = (body: unknown, headers: Record<string, string> = {}) =>
