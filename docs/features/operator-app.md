@@ -231,7 +231,10 @@ fix something it has not heard about, and a half-loaded Home draws no severity
 until it knows whether a service is live.
 
 **Snooze** hides one problem until the next service starts, for everyone: the
-booth and the iPad agree on what is handled. Outside Planning Center it lasts
+booth and the iPad agree on what is handled. A service starts when Planning
+Center Live moves into the plan from the countdown or from nothing live, so
+going straight from one service parked past its **SERVICE END** header to the
+next on the same plan keeps the snoozes: stop Live between the two to clear them. Outside Planning Center it lasts
 12 hours, and with it a snooze still lapses after 7 days if no service starts
 in that time. At most 500 can be held at once. A problem that clears and comes back stays snoozed, but one that gets
 worse (a warn that becomes critical) shows again. **Show N snoozed**, at the
