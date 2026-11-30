@@ -12,24 +12,21 @@
 import type { ConditionCtx, ConditionDef } from "../types/automation.js";
 import { findPvpLayer, hasContent, type PvpLayerDTO } from "../types/pvp.js";
 import { zonedMinuteOfDay, zonedParts } from "./app-timezone.js";
+import { nearStart } from "./live-service-gate.js";
 import { INTEGRATIONS } from "./automation-triggers.js";
 import { externKeyed } from "../types/extern-keyed.js";
 
 /**
  * How long before a service starts the building counts as "in a service" for a
- * cue, and how long after a start PCO may sit in preservice before we stop
- * assuming the service is running.
+ * cue: an hour, because that is when setup finishes and people arrive.
  *
- * The lead is an hour because that is when setup finishes and people arrive. The
- * grace is short on purpose and is the one real hole: PCO reports `preservice`
- * from the moment a plan has a service time — days out, per PCO's own "6 days"
- * countdown — so it cannot be treated as "a service is happening" without an
- * anchor. Half an hour past the start covers a late start; past that, an
- * undriven PCO Live is indistinguishable from a service that has finished, and
- * refusing every teardown cue all afternoon is the worse failure.
+ * How long after a start Planning Center may sit in preservice before that stops
+ * is the gate's START_GRACE_MS (live-service-gate.ts nearStart), shared with
+ * Home. It is short on purpose and is the one real hole: past it, an undriven
+ * PCO Live is indistinguishable from a service that has finished, and refusing
+ * every teardown cue all afternoon is the worse failure.
  */
 export const CUE_SERVICE_LEAD_MS = 60 * 60_000;
-export const CUE_SERVICE_GRACE_MS = 30 * 60_000;
 
 /**
  * What Planning Center says about right now, for the one condition that has to
@@ -37,7 +34,8 @@ export const CUE_SERVICE_GRACE_MS = 30 * 60_000;
  *
  *  - `quiet`   — nothing is running and nothing is about to. The only answer that
  *                lets a cue through.
- *  - `live`    — a plan item is live.
+ *  - `live`    — a service is running: a plan item is live, above SERVICE END.
+ *                Parked past SERVICE END the service is over, and so quiet.
  *  - `starting` — preservice, with the countdown target within the hour (or
  *                already passed, or unknown).
  *  - `unknown` — the Planning Center integration is CONFIGURED and we have no
@@ -53,15 +51,10 @@ export type ServiceQuietness = "quiet" | "live" | "starting" | "unknown";
 export function serviceQuietness(ctx: ConditionCtx, now: number): ServiceQuietness {
   if (!ctx.pcoConfigured) return "quiet";
   if (!ctx.pcoLive) return "unknown";
-  if (ctx.pcoLive.mode === "item") return "live";
+  if (ctx.pcoLive.running) return "live";
   if (ctx.pcoLive.mode !== "preservice") return "quiet";
-  const startsAt = ctx.pcoLive.startsAtMs;
-  // Preservice with no time to anchor to: fail closed.
-  if (startsAt === null) return "starting";
-  const untilStart = startsAt - now;
-  return untilStart <= CUE_SERVICE_LEAD_MS && -untilStart <= CUE_SERVICE_GRACE_MS
-    ? "starting"
-    : "quiet";
+  // Preservice with no time to anchor to (null): fail closed.
+  return nearStart(ctx.pcoLive.startsAtMs, now, { leadMs: CUE_SERVICE_LEAD_MS }) === false ? "quiet" : "starting";
 }
 
 /** "HH:MM" -> minutes since midnight, or null. */
@@ -243,12 +236,12 @@ export const AUTOMATION_CONDITIONS: Record<string, ConditionDef> = externKeyed({
   "service.is-live": {
     id: "service.is-live",
     label: "A service is live",
-    help: "A plan item is live in Planning Center.",
+    help: "A plan item is live in Planning Center, and the plan has not passed its SERVICE END header.",
     // Read from the controller's own state, which the live poller keeps current
     // for its own reasons -- nothing throttles it on a browser check.
     channel: null,
     params: [],
-    holds: (ctx) => ctx.pcoLive?.mode === "item",
+    holds: (ctx) => ctx.pcoLive?.running === true,
   },
 
   /**
@@ -269,7 +262,7 @@ export const AUTOMATION_CONDITIONS: Record<string, ConditionDef> = externKeyed({
     id: "service.is-not-live",
     label: "No service is live",
     channel: null,
-    help: "Nothing is running or about to start. Refuses while a service is live, or within the hour before one.",
+    help: "Nothing is running or about to start. Refuses while a service is live, within the hour before one, and for half an hour past a start nobody has begun in Live. Holds once Live is parked past SERVICE END.",
     params: [],
     holds: (ctx, _params, now) => serviceQuietness(ctx, now) === "quiet",
   },

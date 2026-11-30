@@ -32,13 +32,24 @@ export function publicState(state: StageState, effectiveTimeZone: string): Publi
 }
 
 /**
- * What the public ServiceCue pages read of the live position. Sorted. The countdown
- * (renderer/main/pco-timer.ts computePcoTimer), the live highlight (servicecue-body.tsx
- * useServiceCueRender: `mode`, `currentItemId`) and the clock (useServerClock: `serverNow`)
- * read exactly these. `itemSchedule`, `planTimes`, the item titles and the service time are
- * the rundown's and the automation engine's, and stay in the building.
+ * What the public ServiceCue pages read of the live position. Sorted, one to a line. The
+ * countdown (renderer/main/pco-timer.ts computePcoTimer), the Live pill and the live row
+ * (servicecue-body.tsx serviceCueLive: `mode`, `currentItemId`, and `serviceEnded`, whether
+ * Live is parked past the plan's SERVICE END header, which ends the service) and the clock
+ * (useServerClock: `serverNow`) read exactly these. `itemSchedule`, `planTimes`, the item
+ * titles and the service time are the rundown's and the automation engine's, and stay in
+ * the building.
  */
-export const PUBLIC_LIVE_FIELDS = ["currentItemId", "label", "lengthSec", "liveStartAt", "mode", "serverNow", "targetAt"] as const satisfies readonly (keyof PcoLiveDTO)[];
+export const PUBLIC_LIVE_FIELDS = [
+  "currentItemId",
+  "label",
+  "lengthSec",
+  "liveStartAt",
+  "mode",
+  "serverNow",
+  "serviceEnded",
+  "targetAt",
+] as const satisfies readonly (keyof PcoLiveDTO)[];
 
 export type PublicLive = Pick<PcoLiveDTO, (typeof PUBLIC_LIVE_FIELDS)[number]>;
 

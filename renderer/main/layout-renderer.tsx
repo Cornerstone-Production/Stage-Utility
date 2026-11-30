@@ -55,7 +55,7 @@ import { RossTalkButton } from "./rosstalk-button";
 import { useTranscript } from "./use-transcript";
 import { usePlanItemsStatus } from "./use-plan-items";
 import { useServiceTimeline } from "./use-service-timeline";
-import { computePcoTimer, fmtDuration, projectedServiceEndMs } from "./pco-timer";
+import { fmtDuration, projectedServiceEndMs, secondsToStart } from "./pco-timer";
 import { servicePacing } from "./service-pacing";
 import { EmbeddedView, EmbedFontBox, EmbedNotice } from "./embedded-view";
 import { useEmbedBoxHeight } from "./embed-box";
@@ -64,6 +64,7 @@ import { useExpand } from "./expand-overlay";
 import { channelLabel, lineColor } from "./channel-color";
 import { TranscriptFeed } from "./transcript-feed";
 import { LiveControls } from "./live-controls";
+import { inLiveItem } from "@main/services/live-service-gate";
 import { Loader2Icon, ZapIcon } from "lucide-react";
 import { displayHourCycle, displayTimeZone, formatClock } from "../lib/clock-format";
 import { externKeyed } from "@main/types/extern-keyed";
@@ -676,12 +677,6 @@ function Captioned({ caption, ts, children }: { caption?: string | null; ts: CSS
   );
 }
 
-/** Seconds until the next service, or null. Same source as the context bar. */
-function homeSecondsToStart(ctx: LayoutRenderCtx): number | null {
-  const t = computePcoTimer(ctx.pcoLive, ctx.now);
-  return t && !t.over ? t.seconds : null;
-}
-
 /**
  * One object's content, plus its caption if it has one.
  *
@@ -1035,7 +1030,7 @@ function ObjectBody({ o, ctx }: { o: LayoutObject; ctx: LayoutRenderCtx }) {
           now={ctx.now}
           onlineOutputIds={ctx.onlineOutputIds}
           onlineKnown={ctx.onlineKnown}
-          secondsToStart={homeSecondsToStart(ctx)}
+          secondsToStart={secondsToStart(ctx.pcoLive, ctx.now)}
           pcoLive={ctx.pcoLive}
           pcoLiveKnown={ctx.pcoLiveKnown}
           interactive={!!live}
@@ -1251,7 +1246,7 @@ function ObjectBody({ o, ctx }: { o: LayoutObject; ctx: LayoutRenderCtx }) {
       // editor/preview it renders the same buttons but they don't fire.
       return (
         <div className={ctx.interactive ? "w-full h-full" : "w-full h-full pointer-events-none"}>
-          <LiveControls className="w-full h-full" live={ctx.pcoLive?.mode === "item"} />
+          <LiveControls className="w-full h-full" live={!!ctx.pcoLive && inLiveItem(ctx.pcoLive)} />
         </div>
       );
     case "brand-logo": {
@@ -1393,8 +1388,9 @@ function ObjectBody({ o, ctx }: { o: LayoutObject; ctx: LayoutRenderCtx }) {
       if ((ctx.home || o.config?.type === "home-live-status") && timerSource(c) === "service" && (c.nextItem ?? false)) {
         const stat = <Stat label={r.caption ?? ""} value={r.value} sub={r.sub ?? undefined} tone={r.tone ? TIMER_STAT_TONE[r.tone] : undefined} />;
         // Prev / Next on the tile, for an operator on Home with a service live.
-        // Never on a wall: the same Timer is drawn there and has no press.
-        return ctx.home && ctx.interactive && ctx.pcoLive?.mode === "item" ? (
+        // Never on a wall: the same Timer is drawn there and has no press. On an
+        // item, not running: parked past SERVICE END, stepping back is still a press.
+        return ctx.home && ctx.interactive && ctx.pcoLive && inLiveItem(ctx.pcoLive) ? (
           <ActionTile reserveCorner action={<StepAction showPrev={sizeOf(o) !== "s"} />}>{stat}</ActionTile>
         ) : (
           stat

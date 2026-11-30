@@ -16,6 +16,7 @@ import { findItemByTitle } from "./automation-pco-items.js";
 import { PREFERRED_METRICS } from "./spl-recorder.js";
 import { planTimeDueIn } from "./automation-plan-times.js";
 import type { PlanTimeDTO } from "../types/stage.js";
+import { asPcoLive, serviceStarted, serviceStopped } from "./live-service-gate.js";
 import { externKeyed } from "../types/extern-keyed.js";
 import { findPvpLayer } from "../types/pvp.js";
 
@@ -1167,21 +1168,19 @@ export const AUTOMATION_TRIGGERS: Record<string, TriggerDef> = externKeyed({
     label: "Service goes live",
     channel: "pco:live",
     params: [],
-    help: "Fires the moment PCO Live moves from pre-service into the plan.",
-    didFire: (prev, next) => {
-      return asLive(prev).mode !== "item" && asLive(next).mode === "item";
-    },
+    help: "Fires the moment PCO Live moves from pre-service into the plan. Not when Live steps back above SERVICE END, so not when it goes straight from one service parked past SERVICE END to the next on the same plan either: stop Live between the two.",
+    // The gate's edge (live-service-gate.ts serviceStarted), shared with Home's snoozes.
+    didFire: (prev, next) => serviceStarted(asPcoLive(prev), asPcoLive(next)),
   }),
 
   "pco.service-ended": def({
     id: "pco.service-ended",
     label: "Service ends",
-    help: "The plan finishes.",
+    help: "The plan reaches its SERVICE END header, or Live leaves the plan while it runs. Each time Live passes SERVICE END; use Once per service to fire it once.",
     channel: "pco:live",
     params: [],
-    didFire: (prev, next) => {
-      return asLive(prev).mode === "item" && asLive(next).mode !== "item";
-    },
+    // The recorders close at the same moment (live-service-gate.ts serviceStopped).
+    didFire: (prev, next) => serviceStopped(asPcoLive(prev), asPcoLive(next)),
   }),
 
   "pco.item-reached": def({

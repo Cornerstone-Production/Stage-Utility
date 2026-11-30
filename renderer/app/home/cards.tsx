@@ -1031,7 +1031,7 @@ export function HomeCard({
     case "home-next-service":
       return <NextServiceCard state={state} secondsToStart={secondsToStart} />;
     case "home-attention":
-      return <AttentionCard state={state} now={now} pcoLive={pcoLive} pcoLiveKnown={pcoLiveKnown} secondsToStart={secondsToStart} interactive={interactive} />;
+      return <AttentionCard state={state} now={now} pcoLive={pcoLive} pcoLiveKnown={pcoLiveKnown} interactive={interactive} />;
     case "home-readiness":
       return <ReadinessCard checks={readinessChecks(state, onlineOutputIds, onlineKnown)} />;
     case "home-recent-services":

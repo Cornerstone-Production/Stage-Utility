@@ -32,7 +32,6 @@ import { PlusIcon, LayoutGridIcon } from "lucide-react";
 import { flashTarget } from "../flash";
 import { HOME_VIEW_ID, defaultHomeLayout } from "@main/services/home-view";
 import type { LayoutObject } from "@main/types/views";
-import { computePcoTimer } from "../../main/pco-timer";
 import { homeMode } from "./home-mode";
 import { addCard, cardsForNow, removeCard, replaceCard, setSize, setWhen } from "./home-cards";
 import { pickedValue } from "./card-toggles";
@@ -303,12 +302,9 @@ export function HomeRoute() {
   }
 
   const state = s.stageState;
-  // Seconds to the service start, for the pre-service window. computePcoTimer
-  // already does the maths for both modes against the server's clock, so this
-  // reads the countdown it produces rather than parsing targetAt again.
-  const timer = computePcoTimer(pcoLive, now);
-  const secondsToStart = timer?.mode === "preservice" ? timer.seconds : null;
-  const mode = homeMode(pcoLiveKnown, pcoLive, secondsToStart);
+  // The same call, with the same clock, as the Needs attention card inside the
+  // grid (attention-card.tsx), so the page cannot draw two moods.
+  const mode = homeMode(pcoLiveKnown, pcoLive, now);
 
   // The same view homeView already found — that lookup runs before the loading
   // guard, which is the only reason it needs the optional chaining and this
