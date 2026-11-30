@@ -7,6 +7,7 @@
 
 import { randomUUID } from "node:crypto";
 import { errorMessage } from "./errors.js";
+import { replyText } from "./reply-error.js";
 import { firstFree } from "./first-free.js";
 
 import { remapBundle } from "./view-remap.js";
@@ -618,7 +619,7 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
           console.error(`[view-import] patch variants saved, stage plot points not updated: ${scrub(errorMessage(err.cause))}`);
         } else {
           const msg = errorMessage(err);
-          skipped.push(`patch variants — could not be saved: ${msg}`);
+          skipped.push(`patch variants — could not be saved: ${replyText(msg)}`); // the report is read by the browser; the line below has the whole of it
           console.error(`[view-import] patch variants failed: ${scrub(msg)}`);
           // "kept" and "no-such-sheet" wrote nothing either way, so they are still
           // true. Everything else described a write that did not happen.
@@ -675,7 +676,7 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
       // on disk. `kept` stays — a kept preset was never touched and is exactly
       // where it was.
       const msg = errorMessage(err);
-      skipped.push(`presets — could not be saved: ${msg}`);
+      skipped.push(`presets — could not be saved: ${replyText(msg)}`);
       console.error(`[view-import] presets failed: ${scrub(msg)}`);
       presets.added = 0;
       presets.replaced = 0;

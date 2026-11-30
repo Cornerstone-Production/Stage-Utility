@@ -148,6 +148,16 @@ describe("a credential migration that cannot write", () => {
     // ...and a migration that worked marks nothing at all.
     assert.equal(secretMigrationNotes(plan, { moved: true }).size, 0);
   });
+
+  test("the note on a row names no file on the server, whatever the failed write said", async () => {
+    const settings = await settingsStore.load();
+    const plan = planSecretMigration(settings.integrationConfigs ?? {})!;
+    const why = `EACCES: permission denied, open '${TMP}/settings.json'`;
+
+    const note = secretMigrationNotes(plan, { moved: false, why }).get("sensource")!;
+    assert.ok(!note.includes(TMP), `the row names the data folder: ${note}`);
+    assert.match(note, /EACCES/, "the code is what an operator searches the log for");
+  });
 });
 
 describe("the integration row carries the note", () => {

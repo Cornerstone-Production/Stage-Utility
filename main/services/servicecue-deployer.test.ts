@@ -205,6 +205,21 @@ describe("with no token, or no copy of the page", () => {
     assert.ok(lines.some((l) => /nothing to deploy: this build has no copy of the page: its bundle failed/.test(l)));
     fs.rmSync(`${bundle.dir}.failed`);
   });
+
+  it("names no file on this server in the status the page shows when the bundle cannot be read", { skip: process.getuid?.() === 0 ? "root can read a file with no permissions" : false }, async (t) => {
+    captureConsole(t, "log");
+    const manifest = `${bundle.dir}/deploy.json`;
+    fs.chmodSync(manifest, 0o000);
+    t.after(() => { if (fs.existsSync(manifest)) fs.chmodSync(manifest, 0o600); }); // the afterEach may have removed the folder
+    const d = makeDeployer();
+    d.consider(BUILD_A);
+    await d.settled();
+    const s = d.status();
+    assert.equal(s.state, "no-bundle");
+    assert.ok(s.noBundle, "no reason was given");
+    assert.ok(!s.noBundle.includes(bundle.dir), `the status names the bundle's folder: ${s.noBundle}`);
+    assert.ok(!s.noBundle.includes("deploy.json'"), `the status quotes a path: ${s.noBundle}`);
+  });
 });
 
 describe("the no-downgrade rule", () => {

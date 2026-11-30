@@ -691,6 +691,22 @@ describe("patch variants", () => {
     assert.equal(report.patchVariants[0]!.outcome, "added");
   });
 
+  test("a patch save that fails on a file names no file on the server in the report the browser reads", async () => {
+    await blankPatch();
+    const store = patchStore as unknown as { save: unknown };
+    const real = store.save;
+    store.save = async () => { throw new Error("EACCES: permission denied, open '/srv/stage-utility/patch.json'"); };
+    try {
+      const report = await applyViewBundle(withVariant());
+      const line = report.skipped.find((k) => k.startsWith("patch variants — could not be saved"));
+      assert.ok(line, `the failure was swallowed: ${JSON.stringify(report.skipped)}`);
+      assert.ok(!line.includes("/srv/stage-utility"), `the report names a path: ${line}`);
+      assert.match(line, /EACCES/, "the code is lost");
+    } finally {
+      store.save = real;
+    }
+  });
+
   test("a save that fails late is reported, and claims nothing landed", async () => {
     // patchStore.save runs after the views, boards, notes, images and targets
     // are already committed. A throw there used to fail the whole import, and
@@ -803,6 +819,22 @@ describe("presets", () => {
     const saved = await presetsStore.load();
     assert.equal(saved.length, 1);
     assert.equal(saved[0]!.name, "From the file");
+  });
+
+  test("a preset save that fails on a file names no file on the server in the report the browser reads", async () => {
+    await presetsStore.save([p("p1", "Mine")] as never);
+    const store = presetsStore as unknown as { save: unknown };
+    const real = store.save;
+    store.save = async () => { throw new Error("EACCES: permission denied, open '/srv/stage-utility/presets.json'"); };
+    try {
+      const report = await applyViewBundle(planBundle({}, { slots: {}, presets: [p("p2", "New")] }));
+      const line = report.skipped.find((k) => k.startsWith("presets — could not be saved"));
+      assert.ok(line, `the failure was swallowed: ${JSON.stringify(report.skipped)}`);
+      assert.ok(!line.includes("/srv/stage-utility"), `the report names a path: ${line}`);
+      assert.match(line, /EACCES/, "the code is lost");
+    } finally {
+      store.save = real;
+    }
   });
 
   test("a save that fails late is reported, and the tally claims no write", async () => {
