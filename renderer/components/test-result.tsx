@@ -6,9 +6,12 @@
 // answer has room to wrap and is drawn as a box. The words are the same either way:
 // the message the server sent, or OK / Failed when it sent none.
 
+import { useCallback, useRef, useState } from "react";
 import { CheckCircle2Icon, XCircleIcon } from "lucide-react";
 
+import { errorMessage } from "@main/services/errors";
 import { cn } from "../lib/cn";
+import { useLatestRef } from "../lib/use-latest-ref";
 
 export interface TestOutcome {
   ok: boolean;
@@ -34,4 +37,48 @@ export function TestResult({ result, wrap = false }: { result: TestOutcome; /** 
       <span className={wrap ? "min-w-0 break-words" : "truncate"}>{testMessage(result)}</span>
     </span>
   );
+}
+
+/**
+ * A Test button's state: the answer, whether one is running, and the rules every
+ * Test follows.
+ *
+ * - A Test that throws is an answer too: a failed one carrying the reason, drawn
+ *   where a refusal from the device would be. `onError` is for the console or /log.
+ * - An answer is about the settings it ran against. `invalidate()` is how a panel
+ *   says they changed: the answer on screen goes, and one still in flight is
+ *   dropped when it lands instead of being drawn against settings it was not
+ *   about. `clear()` takes the answer down and leaves one in flight alone.
+ * - Starting a Test takes the previous answer down first.
+ */
+export function useConnectionTest(
+  run: () => Promise<TestOutcome>,
+  onError?: (err: unknown) => void,
+): { result: TestOutcome | null; testing: boolean; test: () => Promise<void>; clear: () => void; invalidate: () => void } {
+  const [result, setResult] = useState<TestOutcome | null>(null);
+  const [testing, setTesting] = useState(false);
+  const epoch = useRef(0);
+  const latestRun = useLatestRef(run);
+  const latestOnError = useLatestRef(onError);
+
+  const test = async () => {
+    setTesting(true);
+    setResult(null);
+    const started = epoch.current;
+    try {
+      const outcome = await latestRun.current();
+      if (epoch.current === started) setResult(outcome);
+    } catch (err) {
+      latestOnError.current?.(err);
+      if (epoch.current === started) setResult({ ok: false, message: errorMessage(err) });
+    } finally {
+      setTesting(false);
+    }
+  };
+  const clear = useCallback(() => setResult(null), []);
+  const invalidate = useCallback(() => {
+    epoch.current++;
+    setResult(null);
+  }, []);
+  return { result, testing, test, clear, invalidate };
 }

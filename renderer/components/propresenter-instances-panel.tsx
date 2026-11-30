@@ -1,6 +1,5 @@
-import { invoke } from "../lib/api";
 import { usePropInstances } from "../main/use-dashboard-state";
-import { useState, type ChangeEvent } from "react";
+import { type ChangeEvent } from "react";
 import {
   Button,
   Field,
@@ -13,15 +12,12 @@ import {
   Status,
   NumberInput,
   InfoHint,
-  toast,
 } from "./ui";
 import { PlusIcon, TrashIcon, Loader2Icon } from "lucide-react";
 import { ConnectionBadge } from "./connection-badge";
-import { feedId, sameRows, withDefaults } from "./integration-panel-helpers";
-import { useReportUnsavedWork } from "./unsaved-work";
+import { feedId, useRepeaterRows } from "./integration-panel-helpers";
 import { WIDE_PANEL_ATTR } from "./integration-dialog-size";
 import { firstFreeNumbered } from "@main/services/first-free";
-import { reportFailure } from "../lib/report-failure";
 
 // ---- ProPresenter extra instances -------------------------------------------
 
@@ -67,59 +63,37 @@ export function ProPresenterInstancesPanel({
   state: IntegrationState;
   onStateChange: (next: IntegrationState) => void;
 }) {
-  // Defaulted on the way in, not just on the way out to the field: the poll
-  // interval is optional in storage and always shown, so a stepper nudged up and
-  // back down wrote a key the saved row never had and left the dialog claiming
-  // unsaved work over an unchanged instance.
-  const initial = withDefaults(
-    Array.isArray(state.config.instances) ? (state.config.instances as PropInstanceRow[]) : [],
-    { pollMs: DEFAULT_POLL_MS },
-  );
-  const [rows, setRows] = useState<PropInstanceRow[]>(initial);
-  const [saving, setSaving] = useState(false);
+  const { rows, update, remove, add, save, saving } = useRepeaterRows<PropInstanceRow>({
+    integrationId: "propresenter",
+    configKey: "instances",
+    state,
+    onStateChange,
+    // Defaulted on the way in, not just on the way out to the field: the poll
+    // interval is optional in storage and always shown, so a stepper nudged up and
+    // back down wrote a key the saved row never had and left the dialog claiming
+    // unsaved work over an unchanged instance.
+    defaults: { pollMs: DEFAULT_POLL_MS },
+    unsavedId: "propresenter-instances",
+    savedToast: "ProPresenter instances saved.",
+    logTag: "propresenter",
+    failedWhat: "save instances",
+  });
   // Live per-instance status from the backend (keyed by instance id).
   const propInstances = usePropInstances();
   // Ids the backend currently knows about — i.e. rows that have been saved.
   const savedIds = new Set((state.config.instances as PropInstanceRow[] | undefined)?.map((r) => r.id) ?? []);
 
-  function update(idx: number, patch: Partial<PropInstanceRow>) {
-    setRows((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
-  }
-  function remove(idx: number) {
-    setRows((prev) => prev.filter((_, i) => i !== idx));
-  }
-  function add() {
-    setRows((prev) => [
-      ...prev,
+  const addInstance = () =>
+    add((prev) => ({
+      id: feedId(),
+      name: firstFreeNumbered("Auditorium", (candidate) => prev.some((r) => r.name === candidate), prev.length + 2),
+      host: "",
+      port: 1025,
       // pollMs included, not left to the field's fallback: the row is saved as
       // it is built, and a buffer a key short of what comes back reads as
       // unsaved work the moment the save lands.
-      { id: feedId(), name: firstFreeNumbered("Auditorium", (candidate) => prev.some((r) => r.name === candidate), prev.length + 2), host: "", port: 1025, pollMs: DEFAULT_POLL_MS },
-    ]);
-  }
-  /** Save, and say whether it landed. A false must not be followed by a close. */
-  async function save(): Promise<boolean> {
-    setSaving(true);
-    try {
-      const next = await invoke<IntegrationState>("integrations:setConfig", {
-        id: "propresenter",
-        config: { instances: rows },
-      });
-      onStateChange(next);
-      toast.success("ProPresenter instances saved.");
-      return true;
-    } catch (err) {
-      reportFailure("propresenter", "save instances", err);
-      return false;
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  // These rows live here, not in the dialog's form, and `instances` is not in
-  // the descriptor's configSchema — so the dialog cannot see them and Escape
-  // used to throw a half-typed instance away without asking. Report upward.
-  useReportUnsavedWork("propresenter-instances", !sameRows(rows, initial), save);
+      pollMs: DEFAULT_POLL_MS,
+    }));
 
   return (
     // Each instance is a four-field form ~520px wide that cannot wrap, so this
@@ -224,7 +198,7 @@ export function ProPresenterInstancesPanel({
         );
       })}
       <div className="flex items-center gap-2">
-        <Button variant="transparent" size="small" onClick={add}>
+        <Button variant="transparent" size="small" onClick={addInstance}>
           <PlusIcon className="size-3.5" /> Add instance
         </Button>
         <Button variant="filled" size="small" onClick={save} disabled={saving}>

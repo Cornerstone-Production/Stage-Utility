@@ -1,41 +1,17 @@
 import { useCallback, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2Icon, Loader2Icon, PlusIcon, TrashIcon, XCircleIcon } from "lucide-react";
+import { Loader2Icon, PlusIcon, TrashIcon } from "lucide-react";
 
 import { invoke, onNotification } from "../lib/api";
-import { Button, InfoHint, Input, NumberInput, Separator, Status, Switch, toast } from "./ui";
+import { Button, InfoHint, Input, NumberInput, Separator, Switch, toast } from "./ui";
 import { useResyncOn } from "@renderer/lib/use-resync-on";
 import { useNameDraft } from "@renderer/lib/use-name-draft";
-import { errorMessage } from "@main/services/errors";
-import { logToServer } from "../lib/client-log";
+import { reportFailure } from "../lib/report-failure";
 import { WIDE_PANEL_ATTR } from "./integration-dialog-size";
+import { TargetBadge } from "./connection-badge";
+import { listLoadState, useLogLoadFailure } from "./integration-row-list";
 
 const DEFAULT_PORT = 7788;
-
-function TargetBadge({ connection, message }: { connection: ConnectionState; message: string | null }) {
-  if (connection === "connected") {
-    return (
-      <span className="flex items-center gap-1">
-        <CheckCircle2Icon className="size-3.5 shrink-0 text-green-10" />
-        <span className="text-caption1 text-green-10">Connected</span>
-      </span>
-    );
-  }
-  if (connection === "error") {
-    return (
-      <span className="flex items-center gap-1">
-        <XCircleIcon className="size-3.5 shrink-0 text-red-10" />
-        <span className="text-caption1 text-red-10">{message ?? "Error"}</span>
-      </span>
-    );
-  }
-  return (
-    <span className="flex items-center gap-1">
-      <Status variant="warning" />
-      <span className="text-caption1 text-fg-subtle">Disabled</span>
-    </span>
-  );
-}
 
 /**
  * Run one write and answer whether it landed. A failure is toasted and logged under
@@ -47,8 +23,7 @@ async function attempt(verb: string, what: string, fn: () => Promise<void>): Pro
     await fn();
     return true;
   } catch (err) {
-    logToServer("rosstalk", `could not ${verb} ${what}: ${errorMessage(err)}`);
-    toast.error(`Could not ${verb} ${what}: ${errorMessage(err)}`);
+    reportFailure("rosstalk", `${verb} ${what}`, err);
     return false;
   }
 }
@@ -99,7 +74,7 @@ function TargetCard({ target, onChanged }: { target: RossTalkTarget; onChanged: 
           className="h-7 flex-1 min-w-0 text-footnote font-medium"
           aria-label="Target name"
         />
-        <TargetBadge connection={target.connection} message={target.message} />
+        <TargetBadge connection={target.connection} message={target.message} connectedWord="Connected" />
         <Switch
           checked={target.enabled}
           onCheckedChange={(v) => void patch({ enabled: v })}
@@ -188,9 +163,10 @@ function TargetCard({ target, onChanged }: { target: RossTalkTarget; onChanged: 
  */
 export function RossTalkTargetsPanel() {
   const qc = useQueryClient();
-  const { data } = useQuery({
+  const { data, isLoading, error, refetch } = useQuery({
     queryKey: ["rosstalk:targets"],
     queryFn: () => invoke<{ targets: RossTalkTarget[]; simulate: boolean }>("rosstalk:targets"),
+    retry: 1,
   });
   const refresh = useCallback(
     () => void qc.invalidateQueries({ queryKey: ["rosstalk:targets"] }),
@@ -202,6 +178,8 @@ export function RossTalkTargetsPanel() {
   useEffect(() => onNotification("rosstalk:targets-changed", refresh), [refresh]);
 
   const targets = data?.targets ?? [];
+  useLogLoadFailure("rosstalk", "RossTalk targets", error);
+  const loadState = listLoadState({ loading: isLoading, error, hasRows: targets.length > 0, onRetry: () => void refetch(), noun: "RossTalk targets" });
   const simulate = data?.simulate ?? true;
 
   return (
@@ -238,15 +216,16 @@ export function RossTalkTargetsPanel() {
 
       <Separator />
 
-      {targets.length === 0 ? (
-        <p className="text-caption1 text-fg-muted">
-          No targets yet. Add one per Ross device — a Carbonite switcher or an Ultrix router.
-        </p>
-      ) : (
-        targets.map((t) => <TargetCard key={t.id} target={t} onChanged={refresh} />)
-      )}
+      {loadState ??
+        (targets.length === 0 ? (
+          <p className="text-caption1 text-fg-muted">
+            No targets yet. Add one per Ross device — a Carbonite switcher or an Ultrix router.
+          </p>
+        ) : (
+          targets.map((t) => <TargetCard key={t.id} target={t} onChanged={refresh} />)
+        ))}
 
-      <div>
+      {!loadState && <div>
         <Button
           variant="filled"
           size="small"
@@ -259,7 +238,7 @@ export function RossTalkTargetsPanel() {
         >
           <PlusIcon className="size-3.5" /> Add target
         </Button>
-      </div>
+      </div>}
     </div>
   );
 }
