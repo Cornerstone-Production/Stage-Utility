@@ -132,6 +132,11 @@ test("a restore that keeps a base station's address but swaps the certificate it
   );
   assert.equal(await has(wirelessSecretSlot("stays")), true, "a restore that left the certificate as it was cleared the password");
   assert.equal(await has(wirelessSecretSlot("moves")), false, "the password survived a restore that swapped the certificate it goes to");
+  // A bundle with no certificate, as one taken before Stage Utility remembered
+  // them is, counts the same: the next connection would trust whatever answers.
+  await secretsStore.setManySecrets({ [wirelessSecretSlot("stays")]: { password: "stays-password" } });
+  await configSnapshot.apply(snapshotOf({ "wireless-connections.json": [spectera("stays", "base-a.example")] }));
+  assert.equal(await has(wirelessSecretSlot("stays")), false, "a restore that left the certificate out kept the password");
   const line = warned.find((l) => l.includes("cleared the stored credential of Base moves"));
   assert.ok(line?.includes("(certificate "), `the line should say the certificate is what moved: ${line}`);
 });
