@@ -24,21 +24,23 @@ export interface CertificatePair {
 /**
  * A certificate made for this run. With `key`, it is issued for that key again:
  * the same public key under a new serial, as a device re-issuing its own
- * certificate would. With `issuer`, it is signed by that pair rather than by
- * itself. A fresh key otherwise.
+ * certificate would. With `expired`, it was valid only in 2020, as the factory
+ * certificate of a base station nobody has reset in years can be. A fresh key
+ * otherwise. `openssl ca` makes the expired one: it is the way to set both dates
+ * that every OpenSSL on a runner has.
  */
-export function makeCertificate(opts: { key?: string; issuer?: CertificatePair } = {}): CertificatePair {
+export function makeCertificate(opts: { key?: string; expired?: boolean } = {}): CertificatePair {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "su-self-signed-"));
   const at = (name: string) => path.join(dir, name);
-  const openssl = (...args: string[]) => execFileSync("openssl", args, { stdio: "ignore" });
+  const openssl = (...args: string[]) => execFileSync("openssl", args, { stdio: "ignore", cwd: dir });
   try {
     if (opts.key) fs.writeFileSync(at("key.pem"), opts.key);
     else openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-out", at("key.pem"));
-    if (opts.issuer) {
-      fs.writeFileSync(at("issuer-key.pem"), opts.issuer.key);
-      fs.writeFileSync(at("issuer.pem"), opts.issuer.cert);
+    if (opts.expired) {
+      fs.writeFileSync(at("index.txt"), "");
+      fs.writeFileSync(at("ca.cnf"), "[ca]\ndefault_ca=d\n[d]\ndatabase=index.txt\nnew_certs_dir=.\npolicy=p\ndefault_md=sha256\nrand_serial=yes\n[p]\ncommonName=supplied\n");
       openssl("req", "-new", "-key", at("key.pem"), "-subj", "/CN=localhost", "-out", at("req.csr"));
-      openssl("x509", "-req", "-in", at("req.csr"), "-CA", at("issuer.pem"), "-CAkey", at("issuer-key.pem"), "-set_serial", String(Date.now()), "-days", "1", "-out", at("cert.pem"));
+      openssl("ca", "-batch", "-notext", "-config", at("ca.cnf"), "-selfsign", "-keyfile", at("key.pem"), "-in", at("req.csr"), "-startdate", "20200101000000Z", "-enddate", "20210101000000Z", "-out", at("cert.pem"));
     } else {
       openssl("req", "-x509", "-key", at("key.pem"), "-subj", "/CN=localhost", "-days", "1", "-out", at("cert.pem"));
     }

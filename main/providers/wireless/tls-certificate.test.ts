@@ -1,4 +1,4 @@
-// Reading the certificate a base station presents, and nothing else.
+// Reading the certificate a base station presents, and the agent that requires it.
 //
 // The read is the one connection in main/ made with certificate checks off, so
 // what it must never do is the point: send a byte of application data, or let a
@@ -17,7 +17,8 @@ import { after, before, describe, it } from "node:test";
 import ts from "typescript";
 
 import { makeCertificate, startSelfSignedServer, type CertificatePair, type SelfSignedServer } from "../../services/fixtures/self-signed-page.js";
-import { certificateFromPem, readPresentedCertificate } from "./tls-certificate.js";
+import * as https from "node:https";
+import { certificateFromPem, PinnedAgent, presentedInstead, readPresentedCertificate, type PresentedCertificate } from "./tls-certificate.js";
 
 describe("reading a presented certificate", () => {
   let pair: CertificatePair;
@@ -92,6 +93,121 @@ describe("reading a presented certificate", () => {
     }
   });
 });
+
+describe("the pinned agent", () => {
+  let pair: CertificatePair;
+  let station: SelfSignedServer;
+  before(async () => {
+    pair = makeCertificate();
+    station = await startSelfSignedServer((_req, res) => res.writeHead(200).end("ok"), pair);
+  });
+  after(() => station.close());
+
+  const spki = (p: CertificatePair) => certificateFromPem(p.cert).spkiSha256;
+  /** One request through an agent pinned to `pinned`, answered or failed. */
+  function ask(agent: PinnedAgent, port: number): Promise<{ status: number } | { err: Error }> {
+    return new Promise((resolve) => {
+      const req = https.request({ host: "localhost", port, path: "/", headers: { Authorization: "Basic c2VjcmV0" }, agent }, (res) => {
+        res.resume();
+        resolve({ status: res.statusCode ?? 0 });
+      });
+      req.on("error", (err) => resolve({ err }));
+      req.end();
+    });
+  }
+
+  it("connects to the remembered key: the certificate itself, one re-issued for it, and one long expired", async () => {
+    for (const [what, presented] of [
+      ["the certificate", pair],
+      ["a re-issue", makeCertificate({ key: pair.key })],
+      ["an expired certificate (2020)", makeCertificate({ key: pair.key, expired: true })],
+    ] as const) {
+      station.present(presented);
+      const seen: PresentedCertificate[] = [];
+      const out = await ask(new PinnedAgent(spki(pair), 5_000, (c) => seen.push(c)), station.port);
+      assert.deepEqual(out, { status: 200 }, `${what} for the remembered key was refused`);
+      assert.equal(seen[0]?.certSha256, certificateFromPem(presented.cert).certSha256, `${what}: the certificate used was not reported`);
+    }
+    station.present(pair);
+  });
+
+  it("refuses another key before a byte of the request is sent, and says what was presented", async () => {
+    const other = makeCertificate();
+    station.present(other);
+    const from = station.requests.length;
+    try {
+      const out = await ask(new PinnedAgent(spki(pair), 5_000, () => {}), station.port);
+      await new Promise((r) => setTimeout(r, 100)); // a request sent anyway would have arrived by now
+      assert.deepEqual(station.requests.slice(from), [], "a request, and its Authorization header, reached another key");
+      assert.ok("err" in out, "a certificate for another key was used");
+      assert.equal(presentedInstead(out.err)?.certSha256, certificateFromPem(other.cert).certSha256, "the refusal does not carry what was presented");
+    } finally {
+      station.present(pair);
+    }
+  });
+
+  /** A listener that takes the TCP connection and never answers the handshake. */
+  async function silent() {
+    const held: net.Socket[] = [];
+    let closed = 0;
+    const server = net.createServer((socket) => {
+      held.push(socket);
+      socket.on("close", () => closed++);
+      socket.on("error", () => {});
+      socket.resume(); // read (and drop) the handshake, so a hang-up is seen
+    });
+    await new Promise<void>((resolve) => server.listen(0, resolve));
+    return {
+      port: (server.address() as net.AddressInfo).port,
+      held,
+      closed: () => closed,
+      stop: () => {
+        for (const s of held) s.destroy();
+        server.close();
+      },
+    };
+  }
+
+  it("closes a connection still in its handshake when the request is hung up on", async () => {
+    const box = await silent();
+    try {
+      const agent = new PinnedAgent(spki(pair), 60_000, () => {});
+      const req = https.request({ host: "127.0.0.1", port: box.port, path: "/", agent });
+      req.on("error", () => {});
+      req.end();
+      await waitFor(() => box.held.length > 0);
+      req.destroy();
+      agent.abortHandshakes();
+      assert.ok(await waitFor(() => box.closed() > 0), "the half-open connection outlived its request");
+    } finally {
+      box.stop();
+    }
+  });
+
+  it("gives up on a handshake that is never answered, and closes it", async () => {
+    const box = await silent();
+    try {
+      // Bounded here too, so an agent with no timeout fails this case instead of hanging it.
+      const out = await Promise.race([
+        ask(new PinnedAgent(spki(pair), 200, () => {}), box.port),
+        new Promise<{ err: Error }>((r) => setTimeout(() => r({ err: new Error("still waiting after 3s") }), 3_000)),
+      ]);
+      assert.ok("err" in out && /no answer within 0.2s/.test(out.err.message), `the unanswered handshake was not given up on: ${"err" in out ? out.err.message : out.status}`);
+      assert.ok(await waitFor(() => box.closed() > 0), "the unanswered connection was left open");
+    } finally {
+      box.stop();
+    }
+  });
+});
+
+/** Poll `ok` for up to a second. */
+async function waitFor(ok: () => boolean): Promise<boolean> {
+  for (let i = 0; i < 40; i++) {
+    if (ok()) return true;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  return ok();
+}
 
 describe("certificate checks off", () => {
   const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");

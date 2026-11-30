@@ -102,9 +102,11 @@ The connection's **Certificate** row shows the remembered certificate's SHA-256
 fingerprint and the date it was first trusted, and **Show full** gives all 32
 bytes. Before the first connection it reads *Not remembered yet*.
 
-Trust follows the base station's key. A certificate re-issued for the same key is
-remembered in place of the old one without asking: `certificate re-issued with
-the same key (now 1A:C4:60:9E…); still trusted`.
+Trust follows the base station's key, not the certificate's dates or issuer: a
+base station whose certificate has expired, or a server whose clock is wrong,
+still connects. A certificate re-issued for the same key is used and remembered
+in place of the old one without asking: `certificate re-issued with the same key
+(now 1A:C4:60:9E…); still trusted`.
 
 A certificate for a different key turns the badge to **Certificate changed** and
 puts a notice on the connection, collapsed or not. Its packs read offline with
@@ -129,10 +131,6 @@ address's. The certificate is saved with the connection, so a config snapshot
 carries it and a restore brings it back. A restore that keeps the address but
 brings a different certificate, or none, clears the stored password: a backup
 taken before Stage Utility remembered certificates does that too.
-
-A base station whose own certificate is outside its validity dates is refused
-too, though it is the remembered one: `presented its remembered certificate and
-it was refused (certificate has expired)`.
 
 ### What a charger bay reports
 

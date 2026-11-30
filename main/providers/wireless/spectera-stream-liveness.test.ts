@@ -263,19 +263,6 @@ describe("a Spectera base station's certificate", () => {
     }
   });
 
-  it("refuses a certificate the remembered one issued: the fingerprint is checked, not only the chain", async () => {
-    server.present(makeCertificate({ issuer: original }));
-    const from = server.requests.length;
-    const { p, states, certs } = await watch("quiet", 1_000, { tlsPin: pinOf(original) });
-    try {
-      await waitUntil(() => states.includes("error") || since(from).length > 0, "the refused connection to read error");
-      assert.deepEqual(since(from), [], "a request reached a certificate the remembered one issued");
-      assert.ok(changes(certs).some((c) => c !== null), "the change was not reported");
-    } finally {
-      await p.disconnect();
-    }
-  });
-
   it("takes a certificate re-issued for the same key in its place, keeps when it was trusted, and connects", async () => {
     const reissued = makeCertificate({ key: original.key });
     server.present(reissued);
@@ -283,8 +270,10 @@ describe("a Spectera base station's certificate", () => {
     const lines = await captureConsoleDuringAsync(["log", "warn"], async () => {
       w = await watch("quiet", 1_000, { tlsPin: pinOf(original) });
       await waitUntil(() => w!.states.includes("connected"), "the re-issued certificate to connect");
+      await waitUntil(() => pinned(w!.certs).length > 0, "the re-issued certificate to be remembered");
     });
     try {
+      assert.deepEqual(w!.states, ["connecting", "connected"], "a re-issue for the same key should connect at once, with no refusal and no reconnect");
       assert.deepEqual(pinned(w!.certs).map((p) => [p.certSha256, p.trustedAt]), [[sha(reissued), TRUSTED_AT]]);
       assert.deepEqual(changes(w!.certs).filter((c) => c !== null), [], "a re-issue for the same key was reported as a change");
       assert.equal(said(lines, "certificate re-issued with the same key (now ").length, 1, JSON.stringify(lines));
@@ -336,19 +325,16 @@ describe("a Spectera base station's certificate", () => {
     }
   });
 
-  it("retries the remembered certificate refused for itself as any failure, without remembering it again", async () => {
-    // What an expired certificate would do. Faked at the error: openssl cannot
-    // make an expired certificate on every runner.
+  it("connects to an expired certificate for the remembered key: trust is the key, not the dates", async () => {
+    // A base station's factory certificate outlives its dates, and a Pi's clock
+    // can be wrong. Node's own check refused both for good.
+    const expired = makeCertificate({ key: original.key, expired: true });
+    server.present(expired);
     const { p, states, certs } = await watch("quiet", 1_000, { tlsPin: pinOf(original) });
-    const inner = p as unknown as { onCertificateRefused(pin: TlsPin, err: NodeJS.ErrnoException): Promise<void> };
     try {
-      await waitUntil(() => states.includes("connected"), "the pinned connection to stream");
-      const lines = await captureConsoleDuringAsync(["log", "warn"], () =>
-        inner.onCertificateRefused(pinOf(original), Object.assign(new Error("certificate has expired"), { code: "CERT_HAS_EXPIRED" })),
-      );
-      assert.equal(p.getConnectionState(), "error");
-      assert.deepEqual(certs, [], "the same certificate was remembered again or reported as a change");
-      assert.equal(said(lines, "presented its remembered certificate and it was refused (certificate has expired)").length, 1, JSON.stringify(lines));
+      await waitUntil(() => states.includes("connected") || states.filter((s) => s === "error").length >= 2, "the expired certificate to connect or be refused");
+      assert.ok(states.includes("connected"), `an expired certificate for the remembered key was refused: ${states.join(" → ")}`);
+      assert.deepEqual(changes(certs).filter((c) => c !== null), [], "an expired certificate for the remembered key was reported as a change");
     } finally {
       await p.disconnect();
     }
