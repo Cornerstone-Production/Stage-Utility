@@ -681,6 +681,26 @@ describe("after a service ends, before the next one", () => {
     });
   }
 
+  it("says the lull's counts stay in the ramp record when the later service time starts while a go-back is armed", async (t) => {
+    // Not a ramp split this time: the third service time is under ten minutes
+    // away, so the record splits on the clock. The 11am's ramp record still
+    // keeps what it took, and /log says so.
+    const { sensourceService } = await import("./sensource-service.js");
+    const rawAt = (ms: number) => 1000 + (10 * (ms - NINE)) / MIN;
+    t.mock.method(sensourceService, "getLatest", () => ({ connected: true, total: { attendance: rawAt(Date.now()), occupancy: 200 } }));
+    await tick(NINE, "occ-a", "welcome");
+    await airs(NINE + 2 * MIN, NINE + 74 * MIN, rolling, "song");
+    for (let at = NINE + 76 * MIN; at <= NINE + 88 * MIN; at += 2 * MIN) await tickNoItem(at, "occ-b");
+    await tickNoItem(START.get("occ-c")! - 5 * MIN, "occ-c");
+    assert.equal(RECORDERS[1]![1].current?.serviceKey, keyFor("occ-c"), "precondition: attendance did not split onto the third service time");
+    const eleven = (await RECORDERS[1]![1].getRecord(keyFor("occ-b"))) as unknown as { samples: { t: string }[] } | null;
+    assert.deepEqual(eleven?.samples.map((x) => x.t), [76, 78, 80, 82, 84, 86, 88].map((m) => iso(NINE + m * MIN)), "the 11am's ramp record's counts moved");
+    assert.ok(
+      lines.some((l) => l.includes(`${keyFor("occ-b")} split off while ${keyFor("occ-a")} could still come back; if it does, the counts ${keyFor("occ-b")} took stay in it`)),
+      lines.join("\n"),
+    );
+  });
+
   it("does not restore a record deleted in History during the lull from its deleted copy", async (t) => {
     // People counting is down, so going back moves nothing and only the
     // restore could write. The 11am's stored record, resumed by the split, is

@@ -1012,11 +1012,11 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
         this.stoppedAt >= Date.parse(this.current.startedAt); // a stop before this record opened is another's
       const stopIso = stoppedSinceItRan ? new Date(this.stoppedAt).toISOString() : undefined;
       // A go-back is armed only by the record that stopped. A ramp record split
-      // again onto a later service time while one is armed is part of the same
-      // lull: the airing that would come back is the stopped service's, so the
-      // armed go-back is kept. The counts that ramp record took stay in it, and
-      // that is logged.
-      if (place.verdict?.why === "ramp" && armed) {
+      // again while one is armed (onto a later service time's ramp, or that
+      // service starting) is part of the same lull: the airing that would come
+      // back is the stopped service's, so the armed go-back is kept. The counts
+      // that ramp record took stay in it, and that is logged.
+      if (armed) {
         console.log(
           `[service-recorder] ${this.label}: ${scrub(this.current.serviceKey)} split off while ${scrub(this.splitOnRamp!.key)} could still come back; if it does, the counts ${scrub(this.current.serviceKey)} took stay in it`,
         );
