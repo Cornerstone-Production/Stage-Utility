@@ -9,10 +9,13 @@
 // The exception is taking an entry out of service (removing it, or switching it
 // off): that applies at once and stays applied if its save fails, so a full disk
 // cannot keep a rule firing or a switcher reachable after the operator stopped it.
-// The failure is logged and rethrown; the change rides the next save that lands,
-// and until one does a restart brings the entry back. RossTalk simulate ON
-// (rosstalk-manager.ts setSimulate) makes the same choice.
+// The failure is logged and rethrown. The change rides the next save to the list,
+// and is saved on its own as soon as any store's write lands, since that is the
+// disk taking writes again; until one of those lands a restart brings the entry
+// back. RossTalk simulate ON (rosstalk-manager.ts setSimulate) makes the same
+// choice.
 
+import { onAnyStoreSaved } from "./data-store.js";
 import { errorMessage } from "./errors.js";
 import { scrub } from "./scrub.js";
 import { WriteQueue } from "./write-queue.js";
@@ -41,8 +44,42 @@ export class SavedList<T extends { id: string; name: string }> {
    *  each with the number it was given, so a save built before it cannot undo it. */
   private readonly withdrawn = new Map<string, { seq: number; how: Withdrawal }>();
   private seq = 0;
+  /** A save of what a failed withdrawal left owed is queued or out. */
+  private owedSaving = false;
+  /** The last failure that save said, so a file that stays unwritable is said once. */
+  private owedFailure = "";
 
-  constructor(private readonly opts: SavedListOptions<T>) {}
+  constructor(private readonly opts: SavedListOptions<T>) {
+    onAnyStoreSaved(() => this.saveOwed());
+  }
+
+  /**
+   * A write landed somewhere, so the disk takes writes again: save the list in
+   * memory if a withdrawal is still owed to the file. Not awaited by anyone; it
+   * is queued behind the edits already out and says on the list's tag how it went.
+   */
+  private saveOwed(): void {
+    if (this.withdrawn.size === 0 || this.owedSaving) return;
+    this.owedSaving = true;
+    let owed = 0;
+    void this.edit((list) => {
+      owed = this.withdrawn.size;
+      return owed > 0 ? [...list] : list;
+    }).then(
+      () => {
+        this.owedFailure = "";
+        if (owed > 0) console.log(`[${scrub(this.opts.tag)}] ${scrub(owed)} ${scrub(this.opts.noun)}(s) taken out of service earlier, whose save had failed, are saved now`);
+      },
+      (err: unknown) => {
+        const why = errorMessage(err);
+        if (why === this.owedFailure) return;
+        this.owedFailure = why;
+        console.warn(`[${scrub(this.opts.tag)}] ${scrub(this.opts.noun)}(s) taken out of service are still not saved: ${scrub(why)}`);
+      },
+    ).finally(() => {
+      this.owedSaving = false;
+    });
+  }
 
   /**
    * Build the next list from the current one, save it, then put it in memory.
@@ -90,7 +127,7 @@ export class SavedList<T extends { id: string; name: string }> {
         const done = how === "remove" ? "removed" : "switched off";
         console.warn(
           `[${scrub(this.opts.tag)}] ${scrub(this.opts.noun)} "${scrub(name)}" is ${scrub(done)} but that was not saved, ` +
-            `so it stays ${scrub(done)} until a restart, unless a later change is saved: ${scrub(errorMessage(err))}`,
+            `so it stays ${scrub(done)} until a restart, unless it is saved once the disk takes a write: ${scrub(errorMessage(err))}`,
         );
       }
       throw err;

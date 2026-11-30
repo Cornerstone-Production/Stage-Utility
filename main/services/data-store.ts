@@ -49,6 +49,19 @@ interface ConfigStoreOptions<T> extends StoreOptions<T> {
   restoreCheck: RestoreCheck;
 }
 
+/** Told after any store's write lands. See onAnyStoreSaved(). */
+const anySavedListeners: (() => void)[] = [];
+
+/**
+ * Call `listener` after any store's write lands: the disk takes writes again.
+ * For a holder of a change whose own save failed (saved-list.ts), which has
+ * nothing else to tell it when the disk has room. Runs synchronously after the
+ * write, like onSaved(), and must not do I/O of its own.
+ */
+export function onAnyStoreSaved(listener: () => void): void {
+  anySavedListeners.push(listener);
+}
+
 export class DataStore<T> {
   private cache: T | null = null;
   // The last read's failure, until a read succeeds. While it is set, load()
@@ -162,12 +175,13 @@ export class DataStore<T> {
       if (this.cache === data) this.cache = previous;
       throw err;
     }
-    for (const listener of this.savedListeners) {
+    const listeners = [...this.savedListeners.map((l) => () => l(previous, data)), ...anySavedListeners];
+    for (const listener of listeners) {
       // The write LANDED. A listener that throws must not turn it into a failed
       // save: the operator would retry, or read their work as lost, with the file
       // already correct. So it is said, once, here, on the store's own tag.
       try {
-        listener(previous, data);
+        listener();
       } catch (err) {
         console.error("[data-store] a listener to a store's saves threw; the save itself landed:", this.filename, scrub(errorMessage(err), 1000));
       }

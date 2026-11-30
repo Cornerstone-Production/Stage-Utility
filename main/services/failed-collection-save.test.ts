@@ -651,18 +651,75 @@ describe("automation: edits refused or with nothing to do", () => {
 // ── Against the real stores ──────────────────────────────────────────────────
 
 describe("against the real stores", () => {
-  /** Make every write to `file` fail until the test ends: a non-empty directory sits where the file was. */
-  async function failWrites(t: { after: (fn: () => Promise<void>) => void }, file: string): Promise<void> {
+  /**
+   * Make every write to `file` fail until the test ends, or until the function
+   * returned is called: a non-empty directory sits where the file was.
+   */
+  async function failWrites(t: { after: (fn: () => Promise<void>) => void }, file: string): Promise<() => Promise<void>> {
     const target = path.join(TMP, file);
     const aside = `${target}.aside`;
     await fs.rename(target, aside);
     await fs.mkdir(target);
     await fs.writeFile(path.join(target, "keep"), "");
-    t.after(async () => {
+    let healed = false;
+    const heal = async () => {
+      if (healed) return;
+      healed = true;
       await fs.rm(target, { recursive: true, force: true });
       await fs.rename(aside, target);
-    });
+    };
+    t.after(heal);
+    return heal;
   }
+
+  // A withdrawal whose save failed rode the next save to its list, and only that.
+  // With no later edit to the list before a restart, the restart read the file
+  // and the target or rule was back in service. A restart reads the file, so the
+  // file is what these read.
+  describe("a removal whose save failed is saved once the disk takes a write again", () => {
+    const onDisk = async (file: string) =>
+      (JSON.parse(await fs.readFile(path.join(TMP, file), "utf8")) as { id: string }[]).map((x) => x.id);
+    const cases = [
+      {
+        name: "osc",
+        file: "osc-targets.json",
+        add: async () => (await oscManager.addTarget({ name: `Kept ${Math.random()}` })).at(-1)!.id,
+        remove: (id: string) => oscManager.removeTarget({ id }),
+      },
+      {
+        name: "rosstalk",
+        file: "rosstalk-targets.json",
+        add: async () => (await rosstalkManager.addTarget({ name: `Kept ${Math.random()}` })).at(-1)!.id,
+        remove: (id: string) => rosstalkManager.removeTarget({ id }),
+      },
+      {
+        name: "automation",
+        file: "automation-rules.json",
+        add: async () => (await automationEngine.addRule({ ...rule("x"), name: `Kept ${Math.random()}` })).id,
+        remove: (id: string) => automationEngine.removeRule(id),
+      },
+    ];
+    for (const c of cases) {
+      it(c.name, async (t) => {
+        captureConsole(t, "warn");
+        const logged = captureConsole(t, "log");
+        const id = await c.add();
+        const heal = await failWrites(t, c.file);
+        await assert.rejects(c.remove(id), /EISDIR|EPERM|ENOTEMPTY|EEXIST/);
+        await heal();
+        assert.ok((await onDisk(c.file)).includes(id), "the failed removal reached the file after all");
+        // Any store's write landing: the disk takes writes again. Not this list's.
+        await rosstalkStore.saveSimulate(true);
+        const deadline = Date.now() + 2000;
+        while ((await onDisk(c.file)).includes(id) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+        assert.ok(!(await onDisk(c.file)).includes(id), "the removal was still owed to the file, so a restart would bring it back");
+        assert.ok(
+          logged.some((l) => l.startsWith(`[${c.name}]`) && /saved now/.test(l)),
+          `the late save was not logged: ${logged.join("|")}`,
+        );
+      });
+    }
+  });
 
   it("osc: a failed add is not a target", async (t) => {
     await oscManager.addTarget({ name: "Landed" });
