@@ -151,7 +151,7 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
    */
   protected override restoreAfterGoBack(record: ServiceAttendance, before: ServiceAttendance, lullFrom: string): boolean {
     const lullMs = Date.parse(lullFrom);
-    if (record.samples.some((x) => Date.parse(x.t) >= lullMs)) return false;
+    if (record.samples.some((sample) => Date.parse(sample.t) >= lullMs)) return false;
     const endedAt = before.endedAt ?? record.endedAt;
     if (record.endedAt === endedAt && record.totalAttendance === before.totalAttendance) return false;
     record.endedAt = endedAt;

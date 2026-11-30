@@ -122,7 +122,7 @@ from the record it leaves. The counts the first ramp record took stay in it,
 and the second split says so:
 
 ```
-[service-recorder] attendance-recorder: 100:200:1002 opened after 100:200:1001 stopped; if that service comes back, the counts 100:200:1002 took stay in it
+[service-recorder] attendance-recorder: 100:200:1002 split off while 100:200:1001 could still come back; if it does, the counts 100:200:1002 took stay in it
 ```
 
 The clock is not the only thing that can end a hold. While held, the item the
