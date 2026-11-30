@@ -15,7 +15,8 @@ import { dueAt } from "./automation-due-time.js";
 import { findItemByTitle } from "./automation-pco-items.js";
 import { PREFERRED_METRICS } from "./spl-recorder.js";
 import { planTimeDueIn } from "./automation-plan-times.js";
-import type { PlanTimeDTO } from "../types/stage.js";
+import type { PcoLiveDTO, PlanTimeDTO } from "../types/stage.js";
+import { serviceStarted, serviceStopped } from "./live-service-gate.js";
 import { externKeyed } from "../types/extern-keyed.js";
 import { findPvpLayer } from "../types/pvp.js";
 
@@ -30,6 +31,8 @@ type People = { total?: { attendance?: number | null; occupancy?: number | null 
 type Rec = { connected?: boolean; recording?: boolean };
 
 const asLive = (v: unknown): Live => (v && typeof v === "object" ? (v as Live) : {});
+/** A pco:live payload for the gate, which reads only `mode`, `currentItemId` and `serviceEnded`. */
+const liveOf = (v: unknown): PcoLiveDTO | null => (v && typeof v === "object" ? (v as PcoLiveDTO) : null);
 const asRec = (v: unknown): Rec => (v && typeof v === "object" ? (v as Rec) : {});
 const metricOf = (v: unknown, metric: string): number | null => {
   const t = (v && typeof v === "object" ? (v as People).total : null) ?? null;
@@ -1167,21 +1170,19 @@ export const AUTOMATION_TRIGGERS: Record<string, TriggerDef> = externKeyed({
     label: "Service goes live",
     channel: "pco:live",
     params: [],
-    help: "Fires the moment PCO Live moves from pre-service into the plan.",
-    didFire: (prev, next) => {
-      return asLive(prev).mode !== "item" && asLive(next).mode === "item";
-    },
+    help: "Fires the moment PCO Live moves from pre-service into the plan. Not when Live steps back above SERVICE END.",
+    // The gate's edge (live-service-gate.ts serviceStarted), shared with Home's snoozes.
+    didFire: (prev, next) => serviceStarted(liveOf(prev), liveOf(next)),
   }),
 
   "pco.service-ended": def({
     id: "pco.service-ended",
     label: "Service ends",
-    help: "The plan finishes.",
+    help: "The plan reaches its SERVICE END header, or Live leaves the plan while it runs. Once per service.",
     channel: "pco:live",
     params: [],
-    didFire: (prev, next) => {
-      return asLive(prev).mode === "item" && asLive(next).mode !== "item";
-    },
+    // The recorders close at the same moment (live-service-gate.ts serviceStopped).
+    didFire: (prev, next) => serviceStopped(liveOf(prev), liveOf(next)),
   }),
 
   "pco.item-reached": def({

@@ -34,7 +34,8 @@ export const CUE_SERVICE_LEAD_MS = 60 * 60_000;
  *
  *  - `quiet`   — nothing is running and nothing is about to. The only answer that
  *                lets a cue through.
- *  - `live`    — a plan item is live.
+ *  - `live`    — a service is running: a plan item is live, above SERVICE END.
+ *                Parked past SERVICE END the service is over, and so quiet.
  *  - `starting` — preservice, with the countdown target within the hour (or
  *                already passed, or unknown).
  *  - `unknown` — the Planning Center integration is CONFIGURED and we have no
@@ -50,7 +51,7 @@ export type ServiceQuietness = "quiet" | "live" | "starting" | "unknown";
 export function serviceQuietness(ctx: ConditionCtx, now: number): ServiceQuietness {
   if (!ctx.pcoConfigured) return "quiet";
   if (!ctx.pcoLive) return "unknown";
-  if (ctx.pcoLive.mode === "item") return "live";
+  if (ctx.pcoLive.running) return "live";
   if (ctx.pcoLive.mode !== "preservice") return "quiet";
   // Preservice with no time to anchor to (null): fail closed.
   return nearStart(ctx.pcoLive.startsAtMs, now, { leadMs: CUE_SERVICE_LEAD_MS }) === false ? "quiet" : "starting";
@@ -235,12 +236,12 @@ export const AUTOMATION_CONDITIONS: Record<string, ConditionDef> = externKeyed({
   "service.is-live": {
     id: "service.is-live",
     label: "A service is live",
-    help: "A plan item is live in Planning Center.",
+    help: "A plan item is live in Planning Center, and the plan has not passed its SERVICE END header.",
     // Read from the controller's own state, which the live poller keeps current
     // for its own reasons -- nothing throttles it on a browser check.
     channel: null,
     params: [],
-    holds: (ctx) => ctx.pcoLive?.mode === "item",
+    holds: (ctx) => ctx.pcoLive?.running === true,
   },
 
   /**

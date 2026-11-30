@@ -60,6 +60,22 @@ describe("pco triggers", () => {
     assert.equal(t.didFire(live({ mode: "none" }), live({ mode: "none" }), {}, NOW), false);
   });
 
+  test("service-ended fires when the running service passes SERVICE END, and not again when Live leaves", () => {
+    // Parking Live on the trailing item below SERVICE END is how every service
+    // ends: "the plan finishes" is that moment, as it is for the recorders.
+    const t = AUTOMATION_TRIGGERS["pco.service-ended"];
+    const parked = live({ currentItemId: "buffer", serviceEnded: true });
+    assert.equal(t.didFire(live(), parked, {}, NOW), true, "passing SERVICE END did not end the service");
+    assert.equal(t.didFire(parked, live({ mode: "none", currentItemId: null }), {}, NOW), false, "leaving Live after SERVICE END ended it twice");
+  });
+
+  test("service-started does not fire on Live opened past SERVICE END, or stepping back above it", () => {
+    const t = AUTOMATION_TRIGGERS["pco.service-started"];
+    const parked = live({ currentItemId: "buffer", serviceEnded: true });
+    assert.equal(t.didFire(live({ mode: "none", currentItemId: null }), parked, {}, NOW), false, "a service that is over started");
+    assert.equal(t.didFire(parked, live(), {}, NOW), false, "stepping back above SERVICE END started the service again");
+  });
+
   test("item-reached fires when the current item title starts matching", () => {
     const t = AUTOMATION_TRIGGERS["pco.item-reached"];
     const p = { title: "Sermon" };
