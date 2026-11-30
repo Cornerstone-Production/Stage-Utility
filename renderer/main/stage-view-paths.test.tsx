@@ -21,27 +21,10 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { eventually, installDom, settle } from "../test-dom.js";
+import { eventually, installRenderDom, settle, resetClientCaches } from "../test-dom.js";
 import { KIND_DRAWS_TOP_BAR, everyViewKind, viewCanBeControlSurface, type ViewKind } from "@main/types/views";
 
-const teardown = installDom();
-
-/**
- * jsdom ships no EventSource, and StageView reaches one: the state arrives over
- * SSE. A stub that connects to nothing is right here — every test drives the
- * state through the initial fetch instead, and a live stream would make this
- * file depend on a server.
- */
-class StubEventSource {
-  static readonly CONNECTING = 0;
-  readyState = 0;
-  onmessage: unknown = null;
-  onerror: unknown = null;
-  addEventListener(): void {}
-  removeEventListener(): void {}
-  close(): void {}
-}
-(globalThis as unknown as { EventSource: unknown }).EventSource = StubEventSource;
+const teardown = installRenderDom();
 
 /** How `/api/state` should answer the next render. */
 type StateMode = "ok" | "reject" | "pending";
@@ -94,7 +77,6 @@ const { render, cleanup, act } = await import("@testing-library/react");
 const React = (await import("react")).default;
 const { StageView } = await import("./stage-view.js");
 const { __resetForTests } = await import("./use-stage-state.js");
-const { __resetReplayCacheForTests } = await import("../lib/api.js");
 const { TooltipProvider } = await import("../components/ui/tooltip-provider.js");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 
@@ -111,7 +93,7 @@ after(async () => { cleanup(); await settle(); teardown(); });
 // case here leaves a request pending, which is how every later screen came to
 // render the loading spinner. api.ts would hand that same pending read to the
 // next case's first read of /api/state, too; its reset forgets reads in flight.
-beforeEach(() => { cleanup(); __resetForTests(); __resetReplayCacheForTests(); });
+beforeEach(async () => { cleanup(); await resetClientCaches(); });
 afterEach(async () => { cleanup(); await settle(); });
 
 // ---- fixtures ---------------------------------------------------------------
@@ -166,7 +148,8 @@ async function showScreen(
   // the StageState at MODULE level and keeps it after the last consumer
   // unmounts, so without this drop a second showScreen in one case would read
   // the FIRST call's state and assert against it — which is what a blackout, a
-  // lock and a second display each silently did.
+  // lock and a second display each silently did. Only the stage state is dropped
+  // here, on purpose: the replay cache is left alone mid-case.
   __resetForTests();
   let container!: HTMLElement;
   await act(async () => {

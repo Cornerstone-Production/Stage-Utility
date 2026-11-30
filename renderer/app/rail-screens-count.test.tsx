@@ -10,7 +10,7 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { eventually, installDom, settle, unmountAndTeardown } from "../test-dom.js";
+import { eventually, installDom, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
 import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
@@ -22,8 +22,6 @@ const React = (await import("react")).default;
 const { createRootRoute, createRouter, createMemoryHistory, RouterProvider } = await import("@tanstack/react-router");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { Rail } = await import("./rail.js");
-const { __resetForTests: resetStageState } = await import("../main/use-stage-state.js");
-const { __resetReplayCacheForTests: resetReplayCache } = await import("../lib/api.js");
 const { __resetDevicesForTests } = await import("./screens/use-devices.js");
 const { DISMISSED_KEY, __resetDismissedForTests } = await import("./screens/dismissed-found.js");
 
@@ -52,11 +50,10 @@ beforeEach(() => {
     return ok({});
   });
 });
-afterEach(() => {
+afterEach(async () => {
   cleanup();
   fetchStub.restore();
-  resetStageState();
-  resetReplayCache();
+  await resetClientCaches();
   __resetDevicesForTests();
 });
 after(() => unmountAndTeardown(cleanup, teardown));

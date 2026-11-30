@@ -19,7 +19,7 @@ import { applyOverride, itemsWithin, readOverrideChange, validateItems } from "@
 import type { UpcomingPlansDTO } from "@main/types/pco";
 import type { PatchFile } from "@main/types/patch";
 
-import { installRenderDom, settle, unmountAndTeardown, mountInAct } from "../../test-dom.js";
+import { installRenderDom, settle, unmountAndTeardown, mountInAct, resetClientCaches } from "../../test-dom.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 const teardown = installRenderDom();
@@ -277,8 +277,6 @@ const { StagePlotsEdit } = await import("./stageplots-edit.js");
 const { PATCH_REREAD } = await import("../../main/stageplots/use-patch.js");
 const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
 const { itemRenderProbe } = await import("../../main/stageplots/plot-items.js");
-const { __resetReplayCacheForTests: resetReplayCache } = await import("../../lib/api.js");
-const { __resetForTests: resetStageState } = await import("../../main/use-stage-state.js");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { createRootRoute, createRoute, createRouter, createMemoryHistory, RouterProvider } = await import("@tanstack/react-router");
 const { CleanupPreview } = await import("./stageplots-cleanup-preview.js");
@@ -383,8 +381,7 @@ beforeEach(() => {
 afterEach(async () => {
   cleanup();
   await settle();
-  resetReplayCache();
-  resetStageState();
+  await resetClientCaches();
 });
 after(() => unmountAndTeardown(cleanup, teardown));
 
