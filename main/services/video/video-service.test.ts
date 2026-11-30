@@ -1,5 +1,4 @@
 import { strict as assert } from "node:assert";
-import crypto from "node:crypto";
 import { beforeEach, test } from "node:test";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
@@ -380,37 +379,23 @@ test("a new login at the same address keeps what the feed logged: a picture lost
   assert.deepEqual(lines, ["[video] Hall cam is live (1920×1080 H264)", "[video] Hall cam went offline"]);
 });
 
-test("an import compares the file's password with the stored one in constant time, and writes only one that differs", async (t) => {
-  // The import's own comparison, after the preview's (feed-transfer.test.ts pins
-  // that one): each import hands crypto.timingSafeEqual two 32-byte digests
-  // twice, once to plan and once to decide the write. A bare `!==` at the write
-  // leaves only the plan's one call.
+test("the import preview says only that the file sets a password, the same for a right and a wrong one, and the import writes it", async () => {
+  // The preview never compares a file's password with the stored one: an answer
+  // that differed by whether they matched would let a caller guess the stored
+  // one, a file at a time.
   const made = await videoService.addFeed({ name: "Gallery cam", source: { kind: "pull", url: "rtsp://192.0.2.82/s", username: "" }, password: "gallery-pw-1" });
   assert.ok(made.ok);
   const id = (made as { feed: { id: string } }).feed.id;
-  const importWith = async (name: string, password: string) => {
-    const bundle = { kind: "stage-utility-video-feeds", version: 1, feeds: [{ id, name, source: { kind: "pull", url: "rtsp://192.0.2.82/s", username: "" }, password }] };
-    const reviewed = await videoService.previewImport(bundle);
-    assert.ok(reviewed.ok);
-    const here = reviewed.preview.feeds.find((f) => f.id === id)?.here;
-    const spy = t.mock.method(crypto, "timingSafeEqual");
-    try {
-      const result = await videoService.importFeeds({ bundle, choices: { [id]: "replace" }, expect: { [id]: here } });
-      assert.ok(result.ok, JSON.stringify(result));
-      const digests = spy.mock.calls.map((c) => [(c.arguments[0] as Buffer).length, (c.arguments[1] as Buffer).length]);
-      return { written: result.report.passwordsWritten, digests };
-    } finally {
-      spy.mock.restore();
-    }
-  };
+  const bundleWith = (password: string) => ({ kind: "stage-utility-video-feeds", version: 1, feeds: [{ id, name: "Gallery cam", source: { kind: "pull", url: "rtsp://192.0.2.82/s", username: "" }, password }] });
   try {
-    const same = await importWith("Gallery cam 2", "gallery-pw-1");
-    assert.equal(same.written, 0, "the stored password was written over with itself");
-    assert.deepEqual(same.digests, [[32, 32], [32, 32]]);
-    const longer = await importWith("Gallery cam 3", "gallery-pw-1-and-more");
-    assert.equal(longer.written, 1);
-    assert.deepEqual(longer.digests, [[32, 32], [32, 32]]);
-    assert.equal((await secretsStore.getSecrets(feedSecretSlot(id))).password, "gallery-pw-1-and-more");
+    const right = await videoService.previewImport(bundleWith("gallery-pw-1"));
+    const wrong = await videoService.previewImport(bundleWith("gallery-pw-2"));
+    assert.equal(JSON.stringify(right), JSON.stringify(wrong));
+    assert.ok(right.ok);
+    assert.deepEqual(right.preview.feeds[0].differences, [{ field: "password" }]);
+    const here = right.preview.feeds[0].here;
+    const result = await videoService.importFeeds({ bundle: bundleWith("gallery-pw-1"), expect: { [id]: here } });
+    assert.ok(result.ok && result.report.passwordsWritten === 1, JSON.stringify(result));
   } finally {
     await videoService.removeFeed(id);
   }

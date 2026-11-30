@@ -9,11 +9,10 @@
 // What holds it instead: each gate is driven for real while crypto.timingSafeEqual
 // is spied on, and must hand it two 32-byte digests for a right secret and a
 // wrong one alike. A bare `===` never calls it. The log gate, the screen device
-// secret, a cue confirmation, a video feed import's password and an integration
-// save's credential are pinned the same way in log-routes.test.ts,
-// kiosk-devices-store.test.ts, routes/cue-routes.test.ts,
-// video/feed-transfer.test.ts, video/video-service.test.ts and
-// settings-integration-writes.test.ts; the cue token is pinned here.
+// secret, a cue confirmation and an integration save's credential are pinned the
+// same way in log-routes.test.ts, kiosk-devices-store.test.ts,
+// routes/cue-routes.test.ts and settings-integration-writes.test.ts; the cue
+// token is pinned here.
 //
 // Those pin the gates that exist. A new one written with `===` is caught by the
 // scan at the end of this file, which lists every comparison of something named

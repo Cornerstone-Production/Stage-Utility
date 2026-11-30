@@ -17,7 +17,6 @@ import { getLanIp } from "../lan-ip.js";
 import { relayArchivePresent, relayBinaryPresent } from "./acquire.js";
 import { OutageLog } from "../repeat-log.js";
 import { scrub } from "../scrub.js";
-import { secretsMatch } from "../secret-compare.js";
 import { secretsStore } from "../secrets.js";
 import { serverPort } from "../server-port.js";
 import { stageController } from "../stage-controller.js";
@@ -2507,10 +2506,8 @@ class VideoService {
         const newKind = parsed.source.kind;
         const oldKind = prior?.source.kind;
         if (parsed.password !== undefined) {
-          if (!secretsMatch(parsed.password, stored.password)) {
-            await this.setFeedPassword(id, parsed.password);
-            passwordsWritten++;
-          }
+          await this.setFeedPassword(id, parsed.password);
+          passwordsWritten++;
         } else if (oldKind === newKind) {
           // A replaced feed of the same kind keeps this server's password,
           // unless it now pulls from another camera, whose was cleared above.
