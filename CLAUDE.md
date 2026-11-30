@@ -163,8 +163,9 @@ grow the code, the PR says why on its `Net:` line (see
 are expected to add code.
 
 This is a rule because the opposite became the norm. v1.29.1 was the
-consolidation release, and twenty fix and chore PRs into it production code had
-grown by about 4,700 lines; two of the twenty removed more than they added.
+consolidation release, yet production code on beta had grown by about 4,700 lines
+since v1.29.0, and of the twenty fix and chore PRs before this rule, two removed
+more than they added.
 
 - Before adding a branch, ask whether the code it guards should exist. A failed
   save that leaves memory wrong is fixed by saving before assigning, not by an
