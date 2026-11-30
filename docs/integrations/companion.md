@@ -141,7 +141,7 @@ snapshot, no schedule reaches it.
 
 | `reason` | |
 |---|---|
-| `service-live` | a service is running, or starts within the hour. Carries `plan` when the plan has a title |
+| `service-live` | a service is running (a plan item is live, above the plan's SERVICE END header), or starts within the hour. Carries `plan` when the plan has a title |
 | `planning-center-unknown` | Planning Center is configured and cannot be read, so we will not guess. Also on a `[cues]` line in the server log |
 | `button-missing` | the Companion button this command presses is not in the export any more. Nothing is pressed — see [When a button moves](#when-a-button-moves) |
 | `condition-not-met` | one of the rule's other conditions did not hold |

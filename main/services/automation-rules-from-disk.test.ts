@@ -105,7 +105,8 @@ after(async () => {
   await fs.rm(TMP, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
 });
 
-const live = (mode: string) => ({ mode, currentItemTitle: null, serviceTimeId: "st1" });
+// Item mode always carries the live item's id (pco-service.ts getLive).
+const live = (mode: string) => ({ mode, currentItemId: mode === "item" ? "i1" : null, currentItemTitle: null, serviceTimeId: "st1" });
 
 describe("a restored rules file naming prototype members", () => {
   test("the engine loaded it rather than dropping it on the floor", () => {

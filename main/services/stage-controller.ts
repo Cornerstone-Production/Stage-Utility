@@ -103,7 +103,7 @@ import { serviceCueLayoutsStore } from "./servicecue-layouts-store.js";
 import { LayoutNameRefused } from "./servicecue-slug.js";
 import { serviceCueConfigStore } from "./servicecue-config-store.js";
 import { serviceWindow, DEFAULT_RECONNECT_SCHEDULE } from "./service-window.js";
-import { autoApplyDecision, migrateAutoUpdate, scheduledTimes, type AutoApplyDecision } from "./auto-apply-gate.js";
+import { autoApplyDecision, migrateAutoUpdate, scheduledTimesThisWeek, type AutoApplyDecision } from "./auto-apply-gate.js";
 import { updater } from "./updater.js";
 import { announceIfNew } from "./update/announce.js";
 import { validateSlug } from "./reserved-slugs.js";
@@ -3778,7 +3778,7 @@ export class StageController {
     nowMs: number = Date.now(),
   ): { at: number; until: number } | null {
     if (cfg.mode === "manual") return null;
-    for (const at of scheduledTimes(cfg, nowMs, nowMs + 7 * 86_400_000)) {
+    for (const at of scheduledTimesThisWeek(cfg, nowMs)) {
       const until = serviceWindow.activeUntil(at);
       if (until !== null) return { at, until };
     }

@@ -135,11 +135,16 @@ function teamsBody(): Doc {
   return { data, included };
 }
 
-function liveBody(plan: Plan, live: boolean): Doc {
-  if (!live || plan.id !== LIVE_PLAN_ID) {
+/**
+ * The live plan's Live: `item` is the RUNDOWN index on air, LIVE_ITEM_INDEX unless
+ * the state file names another (the trailing item past SERVICE END, to drive a
+ * service that has ended), or null for nothing on air (the countdown, past the start).
+ */
+function liveBody(plan: Plan, live: boolean, item: number | null = LIVE_ITEM_INDEX): Doc {
+  if (!live || plan.id !== LIVE_PLAN_ID || item === null) {
     return { data: { type: "Live", id: plan.id, attributes: {}, relationships: {} } };
   }
-  const id = itemId(plan, LIVE_ITEM_INDEX);
+  const id = itemId(plan, item);
   return {
     data: {
       type: "Live",
@@ -172,7 +177,7 @@ const missing = () => ({ status: 404, body: { errors: [{ title: "Not Found", sta
  * Answer one Services API GET. `pathname` is the path after /services/v2, no
  * query ("" = the organisation).
  */
-export function handlePco(pathname: string, query: URLSearchParams, state: { now: Date; live: boolean }): { status: number; body: Doc } {
+export function handlePco(pathname: string, query: URLSearchParams, state: { now: Date; live: boolean; item?: number | null }): { status: number; body: Doc } {
   const { now, live } = state;
   const parts = pathname.split("/").filter(Boolean);
 
@@ -258,6 +263,6 @@ export function handlePco(pathname: string, query: URLSearchParams, state: { now
   if (leaf === "team_members") return ok(teamMembersBody(plan));
   if (leaf === "notes") return ok({ data: [] });
   if (leaf === "all_attachments") return ok({ data: [] });
-  if (leaf === "live" && parts.length === 5) return ok(liveBody(plan, live));
+  if (leaf === "live" && parts.length === 5) return ok(liveBody(plan, live, state.item));
   return missing();
 }

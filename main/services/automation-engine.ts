@@ -52,6 +52,7 @@ import { notePressForLearning } from "./companion-state-probe.js";
 import { cueLive } from "./cue-live.js";
 import { calledCueName, cueKey, parseAliases } from "./cue-aliases.js";
 import { serviceOccurrence } from "./service-key.js";
+import { countdownStartMs, serviceRunning } from "./live-service-gate.js";
 import { splRecorder } from "./spl-recorder.js";
 import { stageController } from "./stage-controller.js";
 import { plural } from "./plural.js";
@@ -129,13 +130,6 @@ export type RunOutcome = "fired" | "simulated" | "failed";
 export type RunNowResult =
   | { status: 200; body: { outcome: RunOutcome; detail: string } }
   | { status: 404 | 409 | 428; body: { error: string } };
-
-/** ISO timestamp -> epoch ms, or null when absent or unparseable. */
-function parseMs(iso: string | null | undefined): number | null {
-  if (!iso) return null;
-  const t = Date.parse(iso);
-  return Number.isFinite(t) ? t : null;
-}
 
 /** How long a handed-out confirmation stays good. Long enough to say "yes",
  *  short enough that walking away cancels it. */
@@ -1103,11 +1097,15 @@ class AutomationEngine {
       pcoLive: live
         ? {
             mode: live.mode,
+            // Not marked stale: a reading kept through failed Planning Center
+            // reads still counts, so "no service is live" stays closed through
+            // an outage that starts mid-service rather than letting teardown in.
+            running: serviceRunning(live),
             serviceTimeId: live.serviceTimeId ?? null,
-            // The countdown target first: in "preservice" it is when things
-            // actually begin, which is earlier than the service time by the
-            // length of the pre-roll items above the SERVICE START header.
-            startsAtMs: parseMs(live.targetAt ?? live.serviceTimeStartsAt),
+            // The countdown's start (live-service-gate.ts countdownStartMs): the
+            // target first, which pre-roll items above the SERVICE START header
+            // put before the service time. Only a countdown has one.
+            startsAtMs: countdownStartMs(live),
           }
         : null,
       pcoConfigured,

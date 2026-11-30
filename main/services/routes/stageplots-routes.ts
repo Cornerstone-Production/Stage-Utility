@@ -110,6 +110,7 @@ import { keepNewerLinks } from "../stageplots-patch-link.js";
 import { errorMessage } from "../errors.js";
 import { contentName } from "../image-files.js";
 import { scrub } from "../scrub.js";
+import { hostNames } from "../host-names.js";
 import { CONVERTED_MAX_BYTES, convertBackground, prepareBackground, sniffUpload } from "../stageplots-convert.js";
 import { overridesOfPlot, plotHeight, plotsUsing } from "../stageplots-doc.js";
 import {
@@ -1018,6 +1019,13 @@ async function setListed(c: RouteCtx, id: string): Promise<void> {
 
 /** The venue's public link, for the manage page's Publish card: the one answer that carries a secret (VenueLink). */
 async function venueLink(c: RouteCtx, id: string): Promise<void> {
+  // The one read that answers a secret, so a page that rebinds its own name to this server cannot
+  // take it: answered only to a name already answered, whether or not refusal is on.
+  const host = c.req.headers.host;
+  if (!hostNames.answersTo(host)) {
+    console.warn(`[stageplots] the venue link was not given to ${scrub(host ?? "")}: that name is not one this server answers`);
+    return error(c.res, "Open Stage Utility by its address or a host name listed in Settings → Advanced → Host names to see this link.", 403);
+  }
   const venue = (await stageplotsStore.get()).venues.find((v) => v.id === id);
   if (!venue) return error(c.res, "no such venue", 404);
   const link: VenueLink = { url: venue.publish ? `${venue.publish.origin}${STAGEPLOTS_PATH}/${venue.publish.secret}` : null };

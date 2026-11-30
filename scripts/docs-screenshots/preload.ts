@@ -25,7 +25,8 @@
 //
 // Controlled by the orchestrator through the environment:
 //   DOCS_SHOT_NOW         ISO instant the invented world is anchored to
-//   DOCS_SHOT_STATE_FILE  JSON file re-read per Planning Center request: {"live": bool}
+//   DOCS_SHOT_STATE_FILE  JSON file re-read per Planning Center request: {"live": bool},
+//                         and optionally "item": the RUNDOWN index on air, or null for none
 
 import dgram from "node:dgram";
 import fs from "node:fs";
@@ -53,13 +54,15 @@ function anchoredNow() {
   return anchor ? new Date(Date.parse(anchor) + (Date.now() - startedAt)) : new Date();
 }
 
-function liveMode() {
+function liveMode(): { live: boolean; item?: number | null } {
   const file = process.env.DOCS_SHOT_STATE_FILE;
-  if (!file) return false;
+  if (!file) return { live: false };
   try {
-    return JSON.parse(fs.readFileSync(file, "utf8")).live === true;
+    const state = JSON.parse(fs.readFileSync(file, "utf8")) as { live?: unknown; item?: unknown };
+    const item = state.item === null || (typeof state.item === "number" && Number.isInteger(state.item)) ? state.item : undefined;
+    return { live: state.live === true, item };
   } catch {
-    return false;
+    return { live: false };
   }
 }
 
@@ -70,7 +73,7 @@ globalThis.fetch = async (input, init) => {
   const raw = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
   const url = new URL(raw);
   if (url.hostname === PCO_HOST && url.pathname.startsWith(PCO_PREFIX)) {
-    const answer = handlePco(url.pathname.slice(PCO_PREFIX.length), url.searchParams, { now: anchoredNow(), live: liveMode() });
+    const answer = handlePco(url.pathname.slice(PCO_PREFIX.length), url.searchParams, { now: anchoredNow(), ...liveMode() });
     return new Response(JSON.stringify(answer.body), { status: answer.status, headers: { "content-type": "application/json" } });
   }
   if (isLoopback(url.hostname)) return realFetch(input, init);

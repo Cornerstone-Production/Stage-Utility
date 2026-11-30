@@ -10,7 +10,7 @@ import { isServiceEndHeader, isServiceStartHeader } from "./pco-plan-markers.js"
 import { PcoRateLimit, describeRate, readRateHeaders, type RateStatus } from "./pco-rate-limit.js";
 import { parsePrepTagName, type TaggedPeople } from "./pco-prep-tags.js";
 import { pickServiceTime } from "./pick-service-time.js";
-import { RepeatLog } from "./repeat-log.js";
+import { OutageLog, RepeatLog } from "./repeat-log.js";
 import { serviceWindow } from "./service-window.js";
 
 /**
@@ -68,14 +68,48 @@ function refusalReason(statusText: string, body: string): string {
   return reason.length > MAX_REASON ? `${reason.slice(0, MAX_REASON)}…` : reason;
 }
 
+/** URLs whose 404 run is open, oldest first, so the log's memory of them stays bounded. */
+const MAX_NOT_FOUND_URLS = 256;
+const notFound = new OutageLog();
+const notFoundUrls = new Set<string>();
+
+/** A polled read answered 404: one line per URL per outage (the status is the kind, so a body that
+ *  varies per request is not news), and a reminder every quarter hour it keeps failing. */
+function logNotFound(url: PcoUrl, line: string): void {
+  const key = String(url);
+  if (!notFoundUrls.has(key) && notFoundUrls.size >= MAX_NOT_FOUND_URLS) {
+    const oldest = notFoundUrls.values().next().value!;
+    notFoundUrls.delete(oldest);
+    notFound.forget(oldest);
+  }
+  notFoundUrls.add(key);
+  const d = notFound.fail(key, "404", Date.now());
+  if (d.log) console.log(`[pco] ${scrub(line)}${scrub(d.note)}`);
+}
+
+/** A URL that answered 404 and now reads: say so once, and end its outage. */
+function readAfterNotFound(url: PcoUrl): void {
+  const key = String(url);
+  if (!notFoundUrls.has(key)) return;
+  const d = notFound.ok(key, Date.now());
+  if (!d.log) return;
+  notFoundUrls.delete(key);
+  console.log(`[pco] ${scrub(url)} reads again${scrub(d.note)}`);
+}
+
 /** A refused PCO answer's operator-facing reason, with the start of the body on a tagged
  *  log line, so the message stays readable and the evidence stays in /log. A 404 is an
  *  answer (no such person, plan or item), often expected, so it is logged as information
  *  rather than as a warning. */
-function refusal(url: PcoUrl, response: Response, body: string): string {
+function refusal(url: PcoUrl, response: Response, body: string, polled = false): string {
   const logged = (body || response.statusText).slice(0, MAX_LOGGED_BODY);
-  if (response.status === 404) console.log(`[pco] ${scrub(response.status)} from ${scrub(url)}: ${scrub(logged)}`);
-  else console.warn(`[pco] ${scrub(response.status)} from ${scrub(url)}: ${scrub(logged)}`);
+  if (response.status === 404) {
+    // A followed plan deleted in Planning Center answers 404 on every live poll, so a polled read is
+    // logged once per outage (logNotFound); an operator's action is logged every time.
+    const line = `${scrub(response.status)} from ${scrub(url)}: ${scrub(logged)}`;
+    if (polled) logNotFound(url, line);
+    else console.log(`[pco] ${scrub(line)}`);
+  } else console.warn(`[pco] ${scrub(response.status)} from ${scrub(url)}: ${scrub(logged)}`);
   return refusalReason(response.statusText, body);
 }
 
@@ -1038,10 +1072,11 @@ class PcoService {
       }
       if (!response.ok) {
         const body = await response.text().catch(() => "");
-        if (response.status === 404) throw new PcoNotFoundError(`PCO API error 404: ${refusal(url, response, body)}`);
-        throw new Error(`PCO API error ${response.status}: ${refusal(url, response, body)}`);
+        if (response.status === 404) throw new PcoNotFoundError(`PCO API error 404: ${refusal(url, response, body, true)}`);
+        throw new Error(`PCO API error ${response.status}: ${refusal(url, response, body, true)}`);
       }
 
+      readAfterNotFound(url);
       const json = await response.json() as PcoResponse<T>;
       if (DEBUG_PCO) console.log(`[pco] OK ${scrub(url)} (${scrub(Array.isArray(json.data) ? (json.data as T[]).length : 1)} items)`);
       return json;

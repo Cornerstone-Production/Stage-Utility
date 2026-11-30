@@ -75,6 +75,39 @@ describe("a refused Planning Center answer", () => {
     assert.equal(warned.length, 0, JSON.stringify(warned));
   });
 
+  it("logs a repeated 404 for the same URL once, even when its body carries a request id", async () => {
+    svc.sleep = async () => {};
+    let n = 0;
+    svc.pcoFetch = async () => new Response(JSON.stringify({ errors: [{ title: "Not Found", meta: { trace: `t${n++}` } }] }), { status: 404 });
+    for (let i = 0; i < 10; i++) {
+      pcoService.clearCache();
+      await assert.rejects(() => pcoService.listPlanTimes("app", "secret", "7", "8"));
+    }
+    assert.equal(logged.filter((l) => l.startsWith("[pco] 404 from ")).length, 1, JSON.stringify(logged));
+    pcoService.clearCache();
+    await assert.rejects(() => pcoService.listPlanTimes("app", "secret", "9", "10"));
+    assert.equal(logged.filter((l) => l.startsWith("[pco] 404 from ")).length, 2, "a different URL is its own outage");
+  });
+
+  it("says once when a URL that answered 404 reads again, and logs its next 404 afresh", async () => {
+    let now = Date.now();
+    mock.method(Date, "now", () => now);
+    const lines = () => logged.filter((l) => l.includes("/plans/12/plan_times"));
+    answer(404, JSON.stringify({ errors: [{ title: "Not Found" }] }));
+    pcoService.clearCache();
+    await assert.rejects(() => pcoService.listPlanTimes("app", "secret", "11", "12"));
+    assert.equal(lines().length, 1);
+    answer(200, JSON.stringify({ data: [] }));
+    now += 5 * 60_000;
+    pcoService.clearCache();
+    await pcoService.listPlanTimes("app", "secret", "11", "12");
+    assert.equal(lines().filter((l) => l.includes("reads again")).length, 1, JSON.stringify(logged));
+    answer(404, JSON.stringify({ errors: [{ title: "Not Found" }] }));
+    pcoService.clearCache();
+    await assert.rejects(() => pcoService.listPlanTimes("app", "secret", "11", "12"));
+    assert.equal(lines().filter((l) => l.startsWith("[pco] 404 from ")).length, 2, "the new outage was not logged");
+  });
+
   it("keeps a title with a line break in it on one line", async () => {
     answer(403, JSON.stringify({ errors: [{ title: "Forbidden\r\nfor this app\n" }] }));
     await assert.rejects(() => pcoService.getPerson("app", "secret", "100000001"), (err: Error) => {

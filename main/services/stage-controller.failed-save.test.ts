@@ -311,3 +311,25 @@ describe("a failed schedule save", () => {
     assert.equal(stageController.getState().autoUpdateWindow ?? null, null, "the Updates card warns about a schedule that was never saved");
   });
 });
+
+// The Updates card's warning looks a week ahead from the controller's own clock.
+// Across a fall-back change the weekly hour is 169 hours away, and in the hour
+// after this week's a 168-hour lookahead missed next week's (auto-apply-week.test.ts
+// holds the rule; this holds the controller to it).
+describe("the update-window warning across a clock change", () => {
+  it("still names next week's hour in the hour after this week's", async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    const { serviceWindow } = await import("./service-window.js");
+    const NEXT_SUNDAY = Date.parse("2026-11-01T09:00:00Z"); // 03:00 CST, 169 h after 03:00 CDT on 25 Oct
+    // Through the controller, as the setting is: a save re-applies the saved zone,
+    // so a zone set beside it would fall back to the host's (UTC in CI).
+    await stageController.setTimezone("America/Chicago");
+    t.after(() => stageController.setTimezone(null));
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-10-25T08:30:00Z") }); // 03:30 CDT
+    serviceWindow.setWindows([{ open: NEXT_SUNDAY - 60 * 60_000, close: NEXT_SUNDAY + 60 * 60_000 }]);
+    t.after(() => serviceWindow.setWindows([]));
+    await stageController.setAutoUpdate({ mode: "auto-full", dayOfWeek: 0, hour: 3 });
+    t.after(() => stageController.setAutoUpdate({ mode: "manual" }));
+    assert.equal(stageController.getState().autoUpdateWindow?.at, NEXT_SUNDAY, "the warning missed next week's hour");
+  });
+});

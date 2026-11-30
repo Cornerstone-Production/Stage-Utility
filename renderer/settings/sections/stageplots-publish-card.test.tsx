@@ -11,7 +11,7 @@
 // Every name below is invented. This is a public repository.
 
 import { strict as assert } from "node:assert";
-import { afterEach, beforeEach, describe, test } from "node:test";
+import { afterEach, beforeEach, describe, mock, test } from "node:test";
 
 import type { PendingRemovalView, Venue, VenuePublish, VenueView } from "@main/types/stageplots";
 
@@ -27,6 +27,7 @@ let VENUE: Venue;
 /** Every GET of the venue's link, and, while set, the status the next one fails with. */
 let linkReads = 0;
 let linkFails: number | null = null;
+const REFUSED = "Open Stage Utility by its address or a host name listed in Settings → Advanced → Host names to see this link.";
 /** While set, a link read waits for it before it answers. */
 let linkGate: Promise<void> | null = null;
 let PENDING: PendingRemovalView[] = [];
@@ -74,7 +75,7 @@ function asView(v: Venue): VenueView {
     if (linkGate) await linkGate;
     if (linkFails !== null) {
       status = linkFails;
-      json = { error: "unavailable" };
+      json = { error: linkFails === 403 ? REFUSED : "unavailable" };
     } else json = { url: VENUE.publish ? `${VENUE.publish.origin}/stageplots/${VENUE.publish.secret}` : null };
   }
   else if (method === "POST" && u.pathname === "/api/stageplots/pending/remove") {
@@ -112,6 +113,7 @@ const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query
 const { PublishCard, PendingLinksCard, shortSecret } = await import("./stageplots-publish-card.js");
 const { PUBLISH_QUERY_KEY } = await import("./servicecue-publish-query.js");
 const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
+const { toast } = await import("../../components/ui/index.js");
 const { setDisplayHourCycle } = await import("../../lib/clock-format.js");
 
 async function mount() {
@@ -306,6 +308,16 @@ describe("the Publish card, published", () => {
     assert.equal(screen.getByTestId("publish-link").textContent, `plots.example.workers.dev/stageplots/${shortSecret(SECRET)}`);
   });
 
+  test("a link the server refuses to this host name says why, and offers no Try again", async () => {
+    VENUE.publish = published();
+    linkFails = 403;
+    await mount();
+    const alert = screen.getByRole("alert").textContent ?? "";
+    assert.ok(alert.includes(REFUSED), `the card did not say why: ${alert}`);
+    assert.equal(screen.queryByRole("button", { name: "Try again" }), null, "Try again cannot help a refusal");
+    assert.equal((screen.getByRole("button", { name: "Copy link" }) as HTMLButtonElement).disabled, true);
+  });
+
   test("Copy writes the whole link where there is a clipboard", async () => {
     VENUE.publish = published();
     const wrote: string[] = [];
@@ -334,6 +346,26 @@ describe("the Publish card, published", () => {
     assert.equal(document.activeElement, field, "the link was not focused for copying");
     assert.equal(field.selectionEnd! - field.selectionStart!, field.value.length, "the link was not selected whole");
     assert.match(text(), /Selected: press Ctrl\+C \(⌘C on a Mac\) to copy it\./);
+  });
+
+  test("a copy that did not land is a toast and a line on /log, as well as the hand-copy field", async () => {
+    VENUE.publish = published();
+    delete (navigator as { clipboard?: unknown }).clipboard;
+    Object.defineProperty(window, "isSecureContext", { configurable: true, value: false });
+    (document as unknown as { execCommand: () => boolean }).execCommand = () => false;
+    const toasts: string[] = [];
+    const lines: string[] = [];
+    // logToServer writes the same line to the console before it posts it.
+    const mocks = [mock.method(toast, "error", (m: string) => void toasts.push(m)), mock.method(console, "warn", (m: string) => void lines.push(m))];
+    try {
+      await mount();
+      await click(screen.getByRole("button", { name: "Copy link" }));
+    } finally {
+      for (const m of mocks) m.mock.restore();
+    }
+    assert.equal(toasts.length, 1);
+    assert.match(toasts[0]!, /Couldn't copy the link/);
+    assert.ok(lines.includes("[stageplots] could not copy to the clipboard"), `no line on /log: ${JSON.stringify(lines)}`);
   });
 
   test("Regenerate… asks in the mockup's words, does nothing on Cancel, and regenerates on its button", async () => {

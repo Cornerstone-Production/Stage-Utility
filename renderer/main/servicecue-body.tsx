@@ -9,7 +9,8 @@
 // The derivation moved with it, which matters more than the JSX. Deciding when a
 // plan counts as live is subtle — a plan gets the live feed only when it is the
 // app's ACTIVE plan, and it is only actually running when the PCO controller
-// sits on an item, because the pre-service countdown is not "live". Two copies
+// sits on an item above SERVICE END, because the pre-service countdown is not
+// "live" and nor is Live parked past the end (serviceCueLive). Two copies
 // of that rule would disagree eventually, and the symptom would be a rundown
 // highlighting a row on a service that is not running.
 //
@@ -22,6 +23,7 @@ import { useMemo, type ReactNode } from "react";
 
 import { BrandLogo } from "../components/brand-logo";
 import { computePcoTimer, fmtDuration, startsInTimer } from "./pco-timer";
+import { inLiveItem, serviceRunning } from "../../main/services/live-service-gate.js";
 import { RundownTable } from "./rundown-table";
 import { useSplHistory } from "./use-spl-state";
 import {
@@ -39,11 +41,31 @@ export function fmtSvcTime(iso: string, timeZone?: string | null): string {
 }
 
 /**
+ * What the live feed says on this page: whether to show Live, and which row
+ * Planning Center is on.
+ *
+ * Only the app's active plan gets the live feed. Live is a RUNNING service, the
+ * reading the recorders close on (live-service-gate.ts serviceRunning): the
+ * pre-service countdown is not, and neither is Live parked on a trailing item
+ * past SERVICE END, which is how every service ends. The row is where Live
+ * sits, running or not: parked past SERVICE END, that trailing item is still
+ * where the controller is.
+ *
+ * The public page reads the same function over what publicLive() lets out
+ * (main/services/servicecue-publish-docs.ts), so every field read here is on
+ * that allowlist.
+ */
+export function serviceCueLive(pcoLive: PcoLiveDTO | null, isActivePlan: boolean): { liveNow: boolean; currentItemId: string | null } {
+  if (!isActivePlan || !pcoLive) return { liveNow: false, currentItemId: null };
+  return { liveNow: serviceRunning(pcoLive), currentItemId: inLiveItem(pcoLive) ? pcoLive.currentItemId : null };
+}
+
+/**
  * Everything the rundown renders from, derived once.
  *
  * A hook rather than props so no caller can compute one of these differently —
  * `currentItemId` in particular, which is null unless this plan is BOTH the
- * active one and currently on an item.
+ * active one and currently on an item (see serviceCueLive).
  */
 export function useServiceCueRender(
   rundown: ServiceCueRundownDTO | null,
@@ -70,10 +92,8 @@ export function useServiceCueRender(
     [spec, clocks, rundown?.timeZone, maxSplByItem],
   );
 
-  // Only the app's active plan gets the live feed; a service is actually LIVE
-  // only when the PCO controller is on a plan item (preservice countdown ≠ live).
   const isActivePlan = !!rundown?.isActivePlan;
-  const liveNow = isActivePlan && pcoLive?.mode === "item";
+  const { liveNow, currentItemId } = serviceCueLive(pcoLive, isActivePlan);
   // The live timer belongs to the app's plan alone. Any other plan, one browsed
   // to or the next one of a type the app is not on, counts down to its own start
   // instead, and never shows Remaining or Over.
@@ -87,7 +107,7 @@ export function useServiceCueRender(
     liveNow,
     timer,
     over: !!timer?.over,
-    currentItemId: liveNow ? pcoLive?.currentItemId ?? null : null,
+    currentItemId,
     svcTimes: (rundown?.serviceTimes ?? []).map((t) => fmtSvcTime(t, rundown?.timeZone)).filter(Boolean).join("  ·  "),
   };
 }

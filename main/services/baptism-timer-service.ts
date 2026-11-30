@@ -14,6 +14,7 @@
 import { getSystemErrorMessage, getSystemErrorName } from "node:util";
 
 import { baptismSessionId } from "../types/stage.js";
+import { inLiveItem } from "./live-service-gate.js";
 import type { BaptismMode, BaptismPerson, BaptismRawEvent, BaptismSaveError, BaptismSession, BaptismState } from "../types/stage.js";
 import { settingsStore } from "./settings-store.js";
 import { baptismTriggersStore } from "./baptism-triggers-store.js";
@@ -192,9 +193,11 @@ class BaptismTimerService {
    * not start itself out of nowhere and can reset if it was wrong.
    */
   async onLiveTick(live: PcoLiveDTO): Promise<void> {
-    this.liveItem =
-      live.mode === "item" && live.currentItemId ? { id: live.currentItemId, title: live.label ?? "" } : null;
-    if (live.mode !== "item" || !live.currentItemId) return;
+    if (!inLiveItem(live)) {
+      this.liveItem = null;
+      return;
+    }
+    this.liveItem = { id: live.currentItemId, title: live.label ?? "" };
     if (live.currentItemId === this.lastAutoItemId) return; // only on a change
 
     const [settings, triggers] = await Promise.all([

@@ -28,7 +28,7 @@ desktop page, and the one a phone shows.
 | **Clock** | The current time, with seconds. |
 | **Service type** | Which service this is — the same name most weeks. |
 | **Service plan** | The title of the plan that is loaded. |
-| **Live state and timer** | Whether a service is running, and the countdown. |
+| **Live state and timer** | Whether a service is running, and the countdown. Once Planning Center Live is parked on an item past the plan's **SERVICE END** header the service has ended: the state goes back to resting and there is no countdown, the same reading the recorders close on. |
 | **Current plan item** | What Planning Center says is happening now. |
 | **Integration health** | How many set-up integrations are disconnected. |
 | **Recording** | Whether OBS or REAPER is rolling. |
@@ -140,7 +140,7 @@ tray measures your arrangement at 320px and says when something will be cut.
 A **console** can be set to run without the app's chrome, and that hides this bar
 along with the top bar for as long as that console is open — see
 [Running a console without the app's chrome](operator-app.md#running-a-console-without-the-apps-chrome).
-It is per console, not per device, and no other page is affected.
+It is per console, not per device, and no other page is affected. Customize mode on such a console says its Context bar tab has nothing to arrange: open Customize from a page that has a bar.
 
 Reach for it only when you want the whole window. If what you actually want is
 *less* bar rather than no bar, trim the phone's item set above: that keeps the

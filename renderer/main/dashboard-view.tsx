@@ -3,6 +3,7 @@ import { useSplState, resolveSplValue } from "./use-spl-state";
 import { useTranscript } from "./use-transcript";
 import { channelLabel, lineColor } from "./channel-color";
 import { LiveControls } from "./live-controls";
+import { inLiveItem } from "@main/services/live-service-gate";
 import { computePcoTimer, fmtDuration } from "./pco-timer";
 import { Loader2Icon } from "lucide-react";
 import { useServerClock } from "@renderer/lib/server-clock";
@@ -170,7 +171,7 @@ export function DashboardView() {
           followProdcom={state.followProdcomColors}
         />
 
-        <LiveControls live={pcoLive?.mode === "item"} />
+        <LiveControls live={!!pcoLive && inLiveItem(pcoLive)} />
       </div>
     </div>
   );

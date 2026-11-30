@@ -27,8 +27,7 @@ import { appZoneOf } from "../../lib/app-zone";
 import { pcoConnected, useStageState } from "../../main/use-stage-state";
 import { useUpdateStatus } from "../../app/queries";
 import { QrHint } from "../../components/qr-hint";
-import { Button, ErrorNote, Input, Switch, confirm, toast } from "../../components/ui";
-import { logToServer } from "../../lib/client-log";
+import { Button, ErrorNote, Input, Switch, confirm } from "../../components/ui";
 import { SkeletonRows } from "../../components/ui/skeleton";
 import { invoke } from "../../lib/api";
 import { useCopyFeedback } from "../../lib/use-copy-feedback";
@@ -349,14 +348,9 @@ export function PublicLinkCard({
     else clear("publish");
   }, [readError, fail, clear]);
 
-  const { state: copyState, copy } = useCopyFeedback();
+  // The label says it landed; a copy that did not is said out loud and on /log.
+  const { state: copyState, copy: copyLink } = useCopyFeedback({ fail: "Couldn't copy the link — select it and copy it by hand", tag: "servicecue" });
   const copied = copyState === "copied";
-  // The label says it landed; a copy that did not is said out loud and on /log, the way copyWithToast does.
-  const copyLink = async (text: string) => {
-    if (await copy(text)) return;
-    toast.error("Couldn't copy the link — select it and copy it by hand");
-    logToServer("servicecue", "could not copy to the clipboard");
-  };
 
   if (failed.has("publish") && !dto) {
     return (
