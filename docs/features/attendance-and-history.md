@@ -79,7 +79,15 @@ back, then closed at the moment Planning Center left it, and the arrivals go to
 the next service's record, including those counted while it was held. If Planning Center then comes back on the item it
 stopped on while the next service is still more than ten minutes away,
 attendance goes back to the finished service's record, with the counts taken
-meanwhile, as the other two do.
+meanwhile, as the other two do. Counts are never moved out of a record joined
+without aligning, by an archive import or a History **Merge** (see
+[Export and import](../data-archive.md#export-and-import)): it can hold another
+machine's counts too, which its start count does not describe, so they stay in
+it, and an `[attendance-recorder]` line names both records. The next service,
+if it resumes that record, counts from its start count, so it includes the
+arrivals taken while the stopped service ran again. Counts moved into such a
+record are counted from its start count, like the readings recorded into it
+afterwards.
 
 Each decision is logged once, whichever way it goes, and a hold that later
 ends in a split logs the split too:
