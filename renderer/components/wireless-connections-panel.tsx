@@ -63,7 +63,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
   };
   const shownValue = (field: ConfigField) => (field.key in drafts ? drafts[field.key] : savedValue(field));
   const edit = (key: string, value: unknown) => setDrafts((prev) => ({ ...prev, [key]: value }));
-  /** Once a field's save has answered, show the saved value again, unless more was typed meanwhile. */
+  /** Once a field's save has answered, or failed, show the saved value again, unless more was typed meanwhile. */
   const settled = (key: string, sent: unknown) =>
     setDrafts((prev) => {
       if (!(key in prev) || !sameJson(prev[key], sent)) return prev;
@@ -140,7 +140,6 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
       // out, and sending it would put that save's field back as it was.
       const sent = { [key]: v };
       const next = await save({ config: sent });
-      settled(key, v);
       // A password left unchanged that comes back empty was cleared by the
       // server because the address moved: see dropped-credentials.ts.
       const dropped = droppedCredentialNotice(conn.name, provider.configSchema, conn.config, sent, next.find((c) => c.id === conn.id)?.config);
@@ -148,6 +147,8 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
     } catch (err) {
       toast.error(`Failed to save: ${errorMessage(err)}`);
       logFailure("wireless", "save a setting", err, `${conn.id} ${key}`);
+    } finally {
+      settled(key, v);
     }
   }
 
@@ -165,10 +166,11 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
     edit(key, value);
     try {
       await save({ config: { [key]: value } });
-      settled(key, value);
     } catch (err) {
       toast.error(`Failed to save: ${errorMessage(err)}`);
       logFailure("wireless", "save a setting", err, `${conn.id} ${key}`);
+    } finally {
+      settled(key, value);
     }
   }
 

@@ -153,6 +153,29 @@ describe("a Spectera connection edited in the panel", () => {
     );
   });
 
+  test("keeps a value typed again while the field's earlier save is out", async () => {
+    const list = await wirelessManager.addConnection({ name: "Base station 3", providerId: "sennheiser-spectera" });
+    const id = list[list.length - 1]!.id;
+    await wirelessManager.updateConnection({ id, patch: { config: { host: "spectera-a.example", port: 443 } } });
+
+    await mount();
+    const expand = await eventually(() => screen.getAllByRole("button", { name: "Expand" }));
+    fireEvent.click(expand[expand.length - 1]!);
+    const host = (await eventually(() => screen.getAllByPlaceholderText("192.168.1.130"))).at(-1) as HTMLInputElement;
+    let release = () => {};
+    bridge.holdWritesTo = { prefix: "/api/wireless/connections/", until: new Promise<void>((r) => (release = r)) };
+    commit(host, "spectera-b.example");
+    await settle();
+    // Typed again while the first save is out: its answer must not take this away.
+    fireEvent.focus(host);
+    fireEvent.change(host, { target: { value: "spectera-c.example" } });
+    release();
+    await settle({ turns: 3 });
+    bridge.holdWritesTo = null;
+    assert.equal(host.value, "spectera-c.example", "a save answering put back what was typed after it");
+
+  });
+
   test("keeps an address left just before a model is picked, before the address's save has answered", async (t) => {
     // A picked option saves at once, through the same whole-config send.
     const list = await wirelessManager.addConnection({ name: "Receiver", providerId: "sennheiser-ewdx" });
