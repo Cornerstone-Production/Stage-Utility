@@ -8,7 +8,6 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, beforeEach, describe, it, mock } from "node:test";
 
@@ -16,10 +15,9 @@ import { captureConsole } from "../fixtures/capture-console.js";
 import { FakeReceiver, PAGE_STATUS, waitFor } from "../fixtures/publish-receiver.js";
 import { MASK } from "../mask.js";
 import { callRoute } from "./route-harness.js";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-publish-routes-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-publish-routes-", { home: true });
 
 // Dynamic, after the data directory is chosen: these read it when they load.
 const { serviceCuePublishRoutes } = await import("./servicecue-publish-routes.js");
@@ -59,7 +57,6 @@ after(async () => {
   servicecuePublisher.stop();
   await page.close();
   await other.close();
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 describe("GET /api/servicecue/publish", () => {

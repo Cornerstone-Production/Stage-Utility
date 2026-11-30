@@ -2,23 +2,20 @@
 // a temp data dir, the real route module and stageController, and one display
 // ("wall", showing view "v1") seeded fresh before every test.
 
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 import { beforeEach } from "node:test";
+
+import { tempDataDir } from "./temp-data-dir.js";
 
 type Mutable = { state: { views: View[]; outputs: Output[]; [k: string]: unknown }; broadcast: () => void };
 
 /**
- * Points STAGE_UTILITY_DATA and HOME at a fresh temp dir, THEN imports the
+ * Points STAGE_UTILITY_DATA and HOME at a fresh temp dir (tempDataDir), THEN imports the
  * route module and stageController — the order is the point, since both read
  * the data dir when they load. Call it at the top of the test file, before
  * anything else imports either. Registers the file's seeding beforeEach.
  */
 export async function outputRouteHarness(tmpPrefix: string) {
-  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), tmpPrefix));
-  process.env.STAGE_UTILITY_DATA = tmp;
-  process.env.HOME = path.join(tmp, "home");
+  tempDataDir(tmpPrefix, { home: true });
 
   const { viewRoutes } = await import("../routes/view-routes.js");
   const { callRoute } = await import("../routes/route-harness.js");
