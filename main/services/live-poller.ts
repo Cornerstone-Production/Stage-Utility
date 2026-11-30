@@ -71,6 +71,10 @@ function liveSignature(l: PcoLiveDTO): string {
   return JSON.stringify([
     l.mode, l.currentItemId, l.label, l.lengthSec, l.liveStartAt, l.targetAt,
     l.serviceTimeId, l.serviceTimeStartsAt, l.currentItemTitle, l.nextItemTitle,
+    // Where Live sits against the plan's SERVICE START and SERVICE END headers.
+    // Moving a header under a parked Live changes nothing else here, and every
+    // reader of live-service-gate.ts serviceRunning ends the service on it.
+    l.serviceEnded, l.beforeServiceStart,
     // The derived item clock changes only when the plan is edited or the service
     // time moves — rare, but automation rules read it, so a stale one would arm
     // them against yesterday's rundown.
