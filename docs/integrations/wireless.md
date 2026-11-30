@@ -126,8 +126,9 @@ Changing the connection's host, port or provider forgets the remembered
 certificate along with the password (`[spectera] <connection>: address changed;
 remembered certificate forgotten`), and the next connection remembers the new
 address's. The certificate is saved with the connection, so a config snapshot
-carries it and a restore brings it back; a restore that keeps the address but
-brings a different certificate clears the stored password.
+carries it and a restore brings it back. A restore that keeps the address but
+brings a different certificate, or none, clears the stored password: a backup
+taken before Stage Utility remembered certificates does that too.
 
 A base station whose own certificate is outside its validity dates is refused
 too, though it is the remembered one: `presented its remembered certificate and
