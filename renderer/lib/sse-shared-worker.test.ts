@@ -354,9 +354,12 @@ test("every tab hears the shared stream open, go quiet, come back and drop, a ne
 // the gap was handed the frame from before it: a record replaced or removed
 // while the stream was down, the removal that said so never heard. Every
 // reconnect passes through a new EventSource (the silence reopen, the backoff,
-// a wake) or the browser's own retry of the same one, so both are driven.
-test("a stream that comes back refreshes a cached frame nobody is reading, on a new connection and on the browser's own retry", async (t) => {
+// a wake) or the browser's own retry of the same one. Only a new EventSource
+// can miss the frame: listeners stay on one, so the retry half below pins the
+// burst refreshing it (null included) but cannot fail on the bug itself.
+test("a stream that comes back refreshes a cached frame nobody is reading", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
+  await import("./sse-shared-worker.js");
   const onconnect = (globalThis as unknown as { self: { onconnect: (e: { ports: unknown[] }) => void } }).self
     .onconnect;
   const ch = "service-timeline:history";

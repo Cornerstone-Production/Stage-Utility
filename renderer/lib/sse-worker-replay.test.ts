@@ -271,10 +271,10 @@ describe("onNotification on the shared-worker path", () => {
     // landing just after its last reader left) is not refreshed by it. Kept,
     // the next reader would be handed the frame from before the gap first.
     const ch = "attendance:history";
+    const off = onNotification(ch, () => {});
     const worker = FakeSharedWorker.instances.at(-1)!;
     const stream = (delivering: boolean) => worker.port.onmessage?.({ data: { type: "stream", delivering } } as MessageEvent);
     stream(true);
-    const off = onNotification(ch, () => {});
     off();
     worker.port.deliver({ channel: ch, data: { serviceKey: "st:before" }, replay: false });
     const held: unknown[] = [];

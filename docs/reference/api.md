@@ -867,7 +867,8 @@ page that subscribes later asks for the matching removal channel, and drops
 that frame when a removal names its record. A removal sent while the stream is
 down is never heard, so when a stream connects again its hello burst replaces
 every frame still kept for a later page, read or not, and a tab drops a kept
-frame no page in it reads when the stream it shares with other tabs comes back.
+frame no page in it reads when the stream it shares with other tabs comes back,
+or when it goes back onto that stream from its own.
 
 `security:host-names` is `{waiting, enforce}`, sent when a new name reaches the
 server or the list or the switch changes; the Host names card and the sidebar's

@@ -2029,15 +2029,19 @@ function cacheFrame(channel: string, payload: unknown): void {
   if (stale) lastPayload.delete(stale);
 }
 
-/** The shared worker's stream came back. It forwards the new stream's hello
- *  burst only for the channels this tab asked for, so a frame cached here for
- *  no reader (one that landed after its last reader left) was not refreshed by
- *  it: forget it, as the last reader's leaving does. The next reader is a 0 to
- *  1 change the worker replays from its own cache, which the burst refreshed. */
+/** Forget every cached frame no reader in this tab holds, as the last
+ *  reader's leaving does, when this tab is on the shared worker and such a
+ *  frame cannot be kept current: the worker's stream came back (it forwards
+ *  the new hello burst only for the channels this tab asked for), or the tab
+ *  went back onto the worker from the direct stream, which cached every
+ *  hydrated channel. The next reader is a 0 to 1 change the worker replays
+ *  from its own cache. */
 function dropUnreadFrames(): void {
   let dropped = false;
-  for (const channel of [...lastPayload.keys()]) {
-    if (!workerHandlers.has(channel)) dropped = lastPayload.delete(channel) || dropped;
+  for (const channel of lastPayload.keys()) {
+    if (workerHandlers.has(channel)) continue;
+    lastPayload.delete(channel);
+    dropped = true;
   }
   if (dropped) workerReport(); // its removal channel is no longer needed
 }
@@ -2520,6 +2524,9 @@ function scheduleWorkerRetry(): void {
       if (i >= 0) sseListeners.splice(i, 1);
     }
     fallbackWrappers.length = 0;
+    // The direct stream cached every hydrated channel; the worker forwards only
+    // what this tab asks for, so the rest would go stale here unread.
+    dropUnreadFrames();
     // workerHandlers still holds every callback, so the worker picks up exactly
     // what it was carrying before.
     workerReport();
