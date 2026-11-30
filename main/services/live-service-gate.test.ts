@@ -172,6 +172,13 @@ describe("serviceStarted and serviceStopped", () => {
     assert.equal(serviceStarted(none, parked), false);
   });
 
+  it("from a parked service straight to another service time's item is not a start either: two readings cannot tell it from a step back", () => {
+    // serviceTimeId is picked by the clock (pick-service-time.ts), so while Live
+    // sits parked through the gap it has usually rolled already: a rule keyed on
+    // the id changing would fire only when the roll lands between two readings.
+    assert.equal(serviceStarted(parked, live(at, { currentItemId: "welcome", serviceTimeId: "st-2" })), false);
+  });
+
   it("a stop is the running service passing SERVICE END or leaving the plan, once", () => {
     assert.equal(serviceStopped(running, parked), true);
     assert.equal(serviceStopped(running, none), true);
