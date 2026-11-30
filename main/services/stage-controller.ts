@@ -4878,7 +4878,6 @@ export class StageController {
   private async dropView(id: string): Promise<StageState> {
     console.log(`[stage-controller] deleteView id=${scrub(id)}`);
     const removed = this.state.views.find((v) => v.id === id);
-    const views = this.state.views.filter((v) => v.id !== id);
     // The boards this view and its widgets showed are NOT deleted. A board is
     // the operator's work and may be shown elsewhere; one nothing shows any
     // more is listed on the Mic slots page, where it can be deleted on purpose.
@@ -4899,7 +4898,10 @@ export class StageController {
         this.state = { ...this.state, notesByObject: notesStore.all() };
       }
     }
-    await this.commitViews(views);
+    // Read in the same turn as the commit, as every other views write does: a
+    // list read before the await above would put back whatever another view's
+    // write changed during it.
+    await this.commitViews(this.state.views.filter((v) => v.id !== id));
     // Unroute any outputs pointing at this view (render placeholder, never fail).
     // views.json is still written first, so a crash between the two leaves an
     // output pointing at a view that is gone — which renders a placeholder —
