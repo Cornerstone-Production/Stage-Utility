@@ -2,6 +2,7 @@ import { FORM_MASK, isMask } from "@main/services/mask";
 import { sameJson } from "@main/services/canonical-json";
 import { errorMessage } from "@main/services/errors";
 import { applyReplyUnlessPushed, invoke as ipc, onNotification } from "../lib/api";
+import type { ConfigField } from "@main/types/integrations";
 import { useResyncOn } from "@renderer/lib/use-resync-on";
 import { useNameDraft } from "@renderer/lib/use-name-draft";
 import { useState, useEffect, type ChangeEvent } from "react";
@@ -51,20 +52,24 @@ interface ConnectionCardProps {
 function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardProps) {
   const provider = providers.find((p) => p.id === conn.providerId) ?? null;
 
-  // Local config mirrors conn.config but tracks in-progress edits for password masking
-  const [localConfig, setLocalConfig] = useState<Record<string, unknown>>(() => {
-    if (!provider) return { ...conn.config };
-    const out: Record<string, unknown> = {};
-    for (const field of provider.configSchema) {
-      const raw = conn.config[field.key];
-      if (isSecretField(field) && typeof raw === "string" && raw !== "") {
-        out[field.key] = FORM_MASK;
-      } else {
-        out[field.key] = raw ?? "";
-      }
-    }
-    return out;
-  });
+  // What the operator has typed and not yet seen saved, by field key. A field shows its draft while it
+  // has one and the saved value otherwise, so a save answering never overwrites a field being edited.
+  const [drafts, setDrafts] = useState<Record<string, unknown>>({});
+  // Another provider is another form: nothing typed for the old one carries over.
+  useResyncOn([conn.providerId], () => setDrafts({}));
+  const savedValue = (field: ConfigField) => {
+    const raw = conn.config[field.key];
+    return isSecretField(field) && typeof raw === "string" && raw !== "" ? FORM_MASK : (raw ?? "");
+  };
+  const shownValue = (field: ConfigField) => (field.key in drafts ? drafts[field.key] : savedValue(field));
+  const edit = (key: string, value: unknown) => setDrafts((prev) => ({ ...prev, [key]: value }));
+  /** Once a field's save has answered, show the saved value again, unless more was typed meanwhile. */
+  const settled = (key: string, sent: unknown) =>
+    setDrafts((prev) => {
+      if (!(key in prev) || !sameJson(prev[key], sent)) return prev;
+      const { [key]: _sent, ...rest } = prev;
+      return rest;
+    });
 
   // A refused rename puts the saved name back, and so does an emptied field (useNameDraft).
   const name = useNameDraft(conn.name, renameConnection);
@@ -85,24 +90,6 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
   const summary = provider?.configSchema
     .map((f) => conn.config[f.key])
     .find((v) => typeof v === "string" && v.trim()) as string | undefined;
-
-  // Sync localConfig when provider changes (new schema) or connection data updates
-  useResyncOn([conn.providerId, conn.config, provider], () => {
-    if (!provider) {
-      setLocalConfig({ ...conn.config });
-      return;
-    }
-    const out: Record<string, unknown> = {};
-    for (const field of provider.configSchema) {
-      const raw = conn.config[field.key];
-      if (isSecretField(field) && typeof raw === "string" && raw !== "") {
-        out[field.key] = FORM_MASK;
-      } else {
-        out[field.key] = raw ?? "";
-      }
-    }
-    setLocalConfig(out);
-  });
 
   /** Save a patch to this connection, and show the list it answers with. */
   const save = (patch: Record<string, unknown>) =>
@@ -141,7 +128,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
     const field = provider.configSchema.find((f) => f.key === key);
     if (!field) return;
 
-    const v = localConfig[key];
+    const v = shownValue(field);
     // Skip if password is still masked
     if (isSecretField(field) && typeof v === "string" && isMask(v)) return;
 
@@ -153,6 +140,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
       // out, and sending it would put that save's field back as it was.
       const sent = { [key]: v };
       const next = await save({ config: sent });
+      settled(key, v);
       // A password left unchanged that comes back empty was cleared by the
       // server because the address moved: see dropped-credentials.ts.
       const dropped = droppedCredentialNotice(conn.name, provider.configSchema, conn.config, sent, next.find((c) => c.id === conn.id)?.config);
@@ -174,9 +162,10 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
    */
   async function handleConfigValueChange(key: string, value: unknown) {
     if (!sameJson(conn.config[key] ?? "", value)) test.invalidate();
-    setLocalConfig((prev) => ({ ...prev, [key]: value }));
+    edit(key, value);
     try {
       await save({ config: { [key]: value } });
+      settled(key, value);
     } catch (err) {
       toast.error(`Failed to save: ${errorMessage(err)}`);
       logFailure("wireless", "save a setting", err, `${conn.id} ${key}`);
@@ -203,12 +192,6 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
     }
   }
 
-  // Build a config-change handler that routes select/ip-list immediately and
-  // text/password/number on blur
-  function handleConfigChange(key: string, value: unknown) {
-    setLocalConfig((prev) => ({ ...prev, [key]: value }));
-  }
-
   // Render schema but intercept select and ip-list with immediate-save handlers
   function renderConfigFields() {
     if (!provider || provider.configSchema.length === 0) return null;
@@ -217,7 +200,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
       <FieldSet>
         <FieldGroup>
           {provider.configSchema.map((field) => {
-            const value = localConfig[field.key];
+            const value = shownValue(field);
 
             return (
               <Field key={field.key} orientation="horizontal">
@@ -278,7 +261,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
                     // press from the displayed 0 DOES commit `min` in one click,
                     // because a stepper is a real gesture and 0 is a real value
                     // to step from. And `onCommit` below ignores the number it
-                    // is handed and re-reads `localConfig[key]`, which React has
+                    // is handed and re-reads the shown value, which React has
                     // not updated yet inside the same event — so the write that
                     // press triggers carries the PREVIOUS value, not the stepped
                     // one. Give the field an `unsetHint` path instead if blank
@@ -287,7 +270,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
                     // The number, not String(n): the next blur writes this
                     // straight into the connection's config, and a stringified
                     // port is not what the provider is typed to read.
-                    onChange={(n) => handleConfigChange(field.key, n)}
+                    onChange={(n) => edit(field.key, n)}
                     onCommit={() => handleConfigFieldBlur(field.key)}
                     min={field.min}
                     max={field.max}
@@ -301,7 +284,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
                       typeof value === "string" || typeof value === "number" ? String(value) : ""
                     }
                     onChange={(e: ChangeEvent<HTMLInputElement>) =>
-                      handleConfigChange(field.key, e.target.value)
+                      edit(field.key, e.target.value)
                     }
                     onBlur={() => handleConfigFieldBlur(field.key)}
                     placeholder={field.placeholder ?? ""}
