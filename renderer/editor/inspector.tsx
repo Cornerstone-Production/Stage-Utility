@@ -70,7 +70,7 @@ import { screensListViews } from "@main/services/home-view";
 import { useVideoState } from "../main/video/use-video-state";
 import { gameOptions } from "../main/scores-object";
 import { STREAMER_FOR, sourceOptions } from "../app/recording-status";
-import { formatClock } from "../lib/clock-format";
+import { formatClock, formatDate } from "../lib/clock-format";
 import {
   isKnownObjectType,
   objectRetired,
@@ -411,6 +411,13 @@ export function VideoConfig({
   );
 }
 
+/** "Sep 20 10:30 — Sunday AM": a recorded service in the picker, its date and
+ *  time from the app's zone like every other service time. */
+export function recordedServiceLabel(s: Pick<ServiceAttendanceSummary, "startedAt" | "serviceTypeName">): string {
+  const when = `${formatDate(s.startedAt, { month: "short", day: "numeric" })} ${formatClock(s.startedAt)}`;
+  return s.serviceTypeName ? `${when} — ${s.serviceTypeName}` : when;
+}
+
 /** Inspector controls for the people-graph object: live vs. a recorded service,
  *  PCO markers, hover tooltip, and a kiosk-visible live/recorded toggle.
  *  Exported for inspector-reads.test.tsx. */
@@ -432,11 +439,7 @@ export function PeopleGraphInspector({ c, onConfig }: { c: Extract<LayoutObjectC
           (list ?? [])
             .filter((s) => s.endedAt)
             .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt))
-            .map((s) => {
-              const d = new Date(s.startedAt);
-              const when = `${d.toLocaleDateString([], { month: "short", day: "numeric" })} ${formatClock(d)}`;
-              return { value: s.serviceKey, label: s.serviceTypeName ? `${when} — ${s.serviceTypeName}` : when };
-            }),
+            .map((s) => ({ value: s.serviceKey, label: recordedServiceLabel(s) })),
         );
         clear("services");
       })

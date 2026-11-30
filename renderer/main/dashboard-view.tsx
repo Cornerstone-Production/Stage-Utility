@@ -58,7 +58,7 @@ export function DashboardView() {
   }
 
   // Wall clock.
-  const clock = clockParts(now, { timeZone: state.timezone });
+  const clock = clockParts(now);
 
   // PCO live timer: counts down on fixed-length items, up otherwise.
   const timer = computePcoTimer(pcoLive, now);

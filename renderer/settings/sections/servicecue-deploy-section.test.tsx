@@ -24,7 +24,7 @@ const { render, screen, cleanup, fireEvent, act, within } = await import("@testi
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const React = await import("react");
 const { PublicLinkCard } = await import("./servicecue-public-link.js");
-const { setDisplayHourCycle } = await import("../../lib/clock-format.js");
+const { setDisplayHourCycle, setDisplayTimeZone } = await import("../../lib/clock-format.js");
 const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
 const { TooltipProvider } = await import("../../components/ui/index.js");
 const { RouterContextProvider } = await import("@tanstack/react-router");
@@ -152,6 +152,7 @@ beforeEach(() => {
 afterEach(() => {
   restore();
   setDisplayHourCycle(null);
+  setDisplayTimeZone(null);
 });
 
 const NAMES = { typeNames: ["Weekend"], layoutNames: ["Audio"] };
@@ -385,6 +386,18 @@ describe("the status line, by state", () => {
     await with_(deployOf(), { timeZone: "Mars/Olympus_Mons" });
     assert.ok(status().startsWith("Up to date: build 3f2a91c (1.28.0), deployed 21 Oct"));
   });
+});
+
+describe("a zone the card is not given is the app's, for the date as well as the time", () => {
+  // The date half used a bare Intl.DateTimeFormat (the browser's zone) while the time
+  // half took the app's: the browser's day beside the app's hour. Opposite sides of UTC.
+  for (const [zone, said] of [["Pacific/Auckland", "22 Oct, 2:14 AM"], ["America/Los_Angeles", "21 Oct, 6:14 AM"]] as const) {
+    test(zone, async () => {
+      setDisplayTimeZone({ timezone: zone });
+      await with_(deployOf(), { timeZone: "Mars/Olympus_Mons" });
+      assert.equal(status(), `Up to date: build 3f2a91c (1.28.0), deployed ${said}`);
+    });
+  }
 });
 
 describe("the Cloudflare connection disclosure", () => {

@@ -42,7 +42,7 @@ import { PublicLinkPanel } from "./servicecue-public-link";
 import { VideoRelayFfmpegPanel } from "./video-relay-ffmpeg";
 import { VideoRelayPortsPanel, VIDEO_PORTS_FLASH_ID } from "./video-relay-ports";
 import { useCustomize } from "../../app/customize-mode";
-import { clockOptions, formatClock } from "../../lib/clock-format";
+import { clockOptions, displayTimeZone, formatClock, formatDate, formatDateTime, NUMERIC_DATE, viewerZone } from "../../lib/clock-format";
 import { appZoneOf } from "../../lib/app-zone";
 import { weekdayOf } from "@main/services/app-timezone";
 import type { BackupSchedule } from "../../../main/services/backup-scheduler";
@@ -192,13 +192,16 @@ const LOCK_CHANNELS: readonly (readonly [string, (payload: unknown) => boolean])
  *  falls in a window still applies, late, and the operator should not have to find that in the log. Weekdays always: the
  *  sentence is about a schedule, not about today. */
 function windowedSchedule(w: { at: number; until: number }, timeZone: string | undefined): string {
-  const when = (ms: number) => `${formatClock(ms, { timeZone })} ${weekdayOf(ms, timeZone)}`;
+  const zone = timeZone ?? displayTimeZone();
+  const when = (ms: number) => `${formatClock(ms, { timeZone: zone })} ${weekdayOf(ms, zone)}`;
   return `${when(w.at)} is inside a service window; the update waits until it closes at ${when(w.until)}.`;
 }
 
 /** An hour of the day, in the app's clock format. A fixed date: only the hour is read. */
 function formatHour(h: number): string {
-  return formatClock(new Date(2000, 0, 1, h));
+  // Built from LOCAL parts, so read back in the zone that built it: an hour of the
+  // day carries no zone of its own, and the app's zone would move it.
+  return formatClock(new Date(2000, 0, 1, h), { timeZone: viewerZone() });
 }
 
 // Maps each update sub-phase to a label + a (monotonic, approximate) percentage.
@@ -489,10 +492,10 @@ export function UpdatesPanel({
                   <FieldDescription className="mt-0">
                     Running <span className="font-mono">{s.currentTag ?? `v${s.version}`}</span>
                     {s.currentSha ? <> · <span className="font-mono">{s.currentSha}</span></> : null}
-                    {s.currentDate ? <> · <span className="font-mono">{new Date(s.currentDate).toLocaleDateString()}</span></> : null}
+                    {s.currentDate ? <> · <span className="font-mono">{formatDate(s.currentDate, NUMERIC_DATE)}</span></> : null}
                     {s.branch ? ` (${s.branch})` : ""}.
                     {available > 1 ? ` ${available} releases behind.` : ""}
-                    {s.lastCheckedAt ? <> Last checked <span className="font-mono">{new Date(s.lastCheckedAt).toLocaleString()}</span>.</> : null}
+                    {s.lastCheckedAt ? <> Last checked <span className="font-mono">{formatDateTime(s.lastCheckedAt)}</span>.</> : null}
                     {/* Said plainly rather than hidden. The banner stays quiet because
                         nothing pending changes what the app does, but Update still
                         works if you want the version number to line up. */}
@@ -542,7 +545,7 @@ export function UpdatesPanel({
               {!justUpdated && !updating && s?.lastResult && !s.lastResult.ok ? (
                 <p className="mt-1 flex items-start gap-1.5 text-caption2 text-red-10">
                   <AlertTriangleIcon className="size-3.5 shrink-0 mt-0.5" />
-                  Last update failed{s.lastResult.finishedAt ? ` (${new Date(s.lastResult.finishedAt).toLocaleString()})` : ""}.
+                  Last update failed{s.lastResult.finishedAt ? ` (${formatDateTime(s.lastResult.finishedAt)})` : ""}.
                   {s.lastResult.log ? ` ${s.lastResult.log.split("\n").filter(Boolean).slice(-1)[0]}` : ""}
                 </p>
               ) : null}
@@ -897,7 +900,7 @@ function AutoBackupPanel() {
                 {sched.lastError
                   ? `Last run failed: ${sched.lastError}`
                   : sched.lastRunAt
-                    ? `Last backup ${new Date(sched.lastRunAt).toLocaleString()}`
+                    ? `Last backup ${formatDateTime(sched.lastRunAt)}`
                     : "No backup yet."}
               </span>
             </div>
@@ -1061,7 +1064,7 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
                   <div className="flex-1 min-w-0">
                     <p className="truncate text-caption1 text-gray-12">{s.name}</p>
                     <p className="text-caption2 text-gray-9">
-                      {new Date(s.createdAt).toLocaleString()} · v{s.appVersion} · {plural(s.fileCount, "file")}
+                      {formatDateTime(s.createdAt)} · v{s.appVersion} · {plural(s.fileCount, "file")}
                     </p>
                   </div>
                   <Button variant="filled" size="small" onClick={() => void recall(s)}>
@@ -1118,9 +1121,8 @@ function TimezoneField({
   const reads = (() => {
     try {
       return new Intl.DateTimeFormat(undefined, {
-        timeZone: effective,
         weekday: "short",
-        ...clockOptions({ seconds: true }),
+        ...clockOptions({ seconds: true, timeZone: effective }),
       }).format(new Date(now));
     } catch {
       return "—";
@@ -1191,8 +1193,8 @@ function HourCycleField({
         value={hourCycle}
         onChange={(v) => void onChange(v)}
         options={[
-          { value: "24h", label: `24-hour (${formatClock(SAMPLE_EVENING, { seconds: true, hourCycle: "24h" })})` },
-          { value: "12h", label: `12-hour (${formatClock(SAMPLE_EVENING, { seconds: true, hourCycle: "12h" })})` },
+          { value: "24h", label: `24-hour (${formatClock(SAMPLE_EVENING, { seconds: true, hourCycle: "24h", timeZone: viewerZone() })})` },
+          { value: "12h", label: `12-hour (${formatClock(SAMPLE_EVENING, { seconds: true, hourCycle: "12h", timeZone: viewerZone() })})` },
         ]}
       />
     </Field>

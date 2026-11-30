@@ -406,9 +406,17 @@ It also governs the dates the app writes for you to read:
 - the clock in the ServiceCue header, and the plan dates in the ServiceCue page's
   plan list, which reads Planning Center's own zone for the plan first when it has
   one
+- every other clock and stamp the app draws: the context bar, the Dashboard, Stage
+  display and SPL rundown clocks, the layout Clock object, the times and dates in
+  History, and the dates in Advanced (last backup, last update check). They also
+  follow **Clock format**. A few readings stay on the browser's own clock because
+  they describe this session rather than the venue: the Video feeds retry and
+  since times, the integrations' Synced time, the Automation log and run results,
+  and a score card's game start.
 
 Left unset, each of these follows the server's clock, never the zone of the
-browser viewing it. The setting does not govern whether a live service is
+browser viewing it (a page the server cannot tell its host zone to, such as the
+public ServiceCue page, falls back to its own browser's). The setting does not govern whether a live service is
 recorded: that is deliberately independent of the clock.
 
 Setting the host's own zone (`timedatectl set-timezone America/Chicago`) also

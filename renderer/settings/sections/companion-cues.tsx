@@ -70,6 +70,7 @@ import { CompanionPageBody, CompanionPageSelect, listedPages, type CompanionPick
 import { Segmented } from "../../editor/inspector-rows";
 import { plural } from "@main/services/plural";
 import { formatAge } from "../../lib/age-label";
+import { formatDateTime } from "../../lib/clock-format";
 
 // ── Shapes the server sends ───────────────────────────────────────────────────
 
@@ -1325,7 +1326,7 @@ export function CueAccessCard() {
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-footnote text-fg">{t.label}</span>
                   <span className="block text-caption2 text-fg-subtle">
-                    {t.lastUsedAt ? `last used ${new Date(t.lastUsedAt).toLocaleString()}` : "never used"}
+                    {t.lastUsedAt ? `last used ${formatDateTime(t.lastUsedAt)}` : "never used"}
                   </span>
                 </span>
                 <Button

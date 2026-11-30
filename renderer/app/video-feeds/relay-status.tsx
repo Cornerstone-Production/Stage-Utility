@@ -13,7 +13,7 @@ import type { RelayStatus } from "@main/types/video";
 import { MEDIAMTX_DISK_BYTES, MEDIAMTX_DOWNLOAD_BYTES, MEDIAMTX_VERSION } from "@main/services/video/mediamtx-pin";
 
 import { Switch } from "../../components/ui";
-import { formatClock } from "../../lib/clock-format";
+import { formatClock, viewerZone } from "../../lib/clock-format";
 import { cn } from "../../lib/cn";
 import { QUIET_LINK } from "../../lib/link-classes";
 
@@ -187,7 +187,7 @@ function relayDetail({
       return (
         <>
           <Detail>{relay.reason}</Detail>
-          {relay.retryAt !== null && <Detail>Next try at {formatClock(relay.retryAt, { seconds: true })}</Detail>}
+          {relay.retryAt !== null && <Detail>Next try at {formatClock(relay.retryAt, { seconds: true, timeZone: viewerZone() })}</Detail>}
           {/* The asset's file name comes from the server, not from splitting
               `placeArchiveAt` on "/", which breaks where the path uses "\". */}
           {relay.assetName && relay.placeArchiveAt && (

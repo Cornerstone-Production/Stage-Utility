@@ -24,7 +24,8 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "re
 import { cn } from "../../../lib/cn";
 import { useContextMenuTrigger } from "../../../components/ui/context-menu-trigger";
 import { prefersReducedMotion } from "../../../lib/reduced-motion";
-import { formatClock } from "../../../lib/clock-format";
+import { zonedParts } from "@main/services/app-timezone";
+import { displayTimeZone, formatClock, formatDate } from "../../../lib/clock-format";
 import { useServerNow } from "../../../lib/server-clock";
 import { chartWidth, useElementSize } from "../../../lib/use-element-size";
 import { fmtDur } from "../overview-data";
@@ -303,15 +304,14 @@ export function HistoryChart({
    * does: "Sep 20" beside "Sep 20" a year apart is two identical labels on one
    * axis, and a reader has nothing to tell them apart with.
    */
+  // All in the APP's zone, the one the ticks are placed in: a label read in the
+  // browser's zone names the wrong day (or year) whenever the two disagree.
   const spansYears = Number.isFinite(domainStart) && Number.isFinite(domainEnd)
-    && new Date(domainStart).getFullYear() !== new Date(domainEnd).getFullYear();
+    && zonedParts(domainStart, displayTimeZone()).year !== zonedParts(domainEnd, displayTimeZone()).year;
   const axisText = (t: number) =>
     xAxis === "date"
-      ? new Date(t).toLocaleDateString(
-        undefined,
-        spansYears ? { month: "short", year: "numeric" } : { month: "short", day: "numeric" },
-      )
-      : formatClock(new Date(t).toISOString());
+      ? formatDate(t, spansYears ? { month: "short", year: "numeric" } : { month: "short", day: "numeric" })
+      : formatClock(t);
 
   const labelledTicks = useMemo(
     () => keepAxisLabels(axisTicks, { xOf, text: axisText, measure, plotX0, plotX1 }),

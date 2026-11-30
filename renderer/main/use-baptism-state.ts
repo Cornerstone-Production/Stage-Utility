@@ -2,7 +2,7 @@ import { useCallback } from "react";
 
 import { invoke } from "../lib/api";
 import { reduceBaptismPeople } from "../lib/baptism-people";
-import { formatClock } from "../lib/clock-format";
+import { formatClock, formatDate } from "../lib/clock-format";
 import { formatHms } from "@main/services/duration-format";
 import { useStatusChannel, type StatusChannelResult } from "./use-status-channel";
 
@@ -88,5 +88,5 @@ export function fmtBaptizeMs(ms: number): string {
 export function fmtDate(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }) + " · " + formatClock(d);
+  return formatDate(d, { weekday: "short", month: "short", day: "numeric" }) + " · " + formatClock(d);
 }

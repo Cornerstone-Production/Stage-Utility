@@ -14,18 +14,16 @@ import { formatClock } from "../lib/clock-format";
 import { edgeTimeOf, getPublicFreshness, subscribePublicFreshness } from "../lib/public-live";
 import { monotonicNow } from "../lib/server-clock";
 import { useNow } from "../lib/use-now";
-import { useStageState } from "../main/use-stage-state";
 
 /** How often the notice looks at the clock. It needs to be right to the half-minute. */
 const CHECK_EVERY_MS = 5_000;
 
+/** Its time is drawn in the app's zone (formatClock's default), not the rundown's: the notice
+ *  sits outside the page and cannot see which rundown it shows. On the public page, which
+ *  is told the zone setting but not the host's, an unset zone is the browser's own. */
 export function StaleNotice({ staleAfterMs = PUBLIC_STALE_AFTER_MS }: { staleAfterMs?: number }) {
   const { heardAtMono, watchingSinceMono } = useSyncExternalStore(subscribePublicFreshness, getPublicFreshness, getPublicFreshness);
   const now = useNow(CHECK_EVERY_MS, monotonicNow);
-  // The app's time zone, which the page's header clock reads in, and not the rundown's:
-  // the notice sits outside the page and cannot see which rundown it shows.
-  const { state } = useStageState();
-
   // With nothing ever heard, the silence is counted from when the page began watching.
   const stale = now - (heardAtMono ?? watchingSinceMono) > staleAfterMs;
 
@@ -40,7 +38,7 @@ export function StaleNotice({ staleAfterMs = PUBLIC_STALE_AFTER_MS }: { staleAft
             <b className="font-semibold">Not updating.</b>{" "}
             {heardAtMono === null
               ? "The church has not sent an update yet."
-              : `The last update from the church was at ${formatClock(edgeTimeOf(heardAtMono), { timeZone: state?.timezone })}. The live item may have moved on.`}
+              : `The last update from the church was at ${formatClock(edgeTimeOf(heardAtMono))}. The live item may have moved on.`}
           </span>
         </div>
       )}
