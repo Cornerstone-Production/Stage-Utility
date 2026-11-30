@@ -111,6 +111,28 @@ describe("a Spectera connection", () => {
     }
   });
 
+  test("running, is not reconnected by a blank field saved where none was set", async (t) => {
+    // The panel saves "" for a field it shows empty: the same setting as none,
+    // which must not bounce a live receiver mid-service.
+    const dialled: string[] = [];
+    const station = await startSelfSignedServer((req, res) => {
+      dialled.push(req.url ?? "");
+      res.writeHead(401).end();
+    });
+    const config = { host: "localhost", port: station.port, password: "pw" };
+    const id = await connection(config);
+    try {
+      await wirelessManager.updateConnection({ id, patch: { enabled: true } });
+      await until(() => dialled.length > 0, "the base station to be dialled");
+      const logged = captureConsole(t, "log");
+      await wirelessManager.updateConnection({ id, patch: { config: { ...config, password: MASK, unused: "" } } });
+      assert.ok(!logged.some((l) => l.includes("reconnecting changed connection")), `a blank field reconnected a running connection: ${logged.join("\n")}`);
+    } finally {
+      await wirelessManager.updateConnection({ id, patch: { enabled: false } });
+      await station.close();
+    }
+  });
+
   test("switched to another provider at the same address loses it: the password was for the base station", async () => {
     const id = await connection({ host: "spectera-a.example", password: "entered-for-a" });
     await wirelessManager.updateConnection({ id, patch: { providerId: "shure-ulxd" } });
