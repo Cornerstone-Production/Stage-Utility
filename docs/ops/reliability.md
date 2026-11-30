@@ -168,6 +168,13 @@ writes a new file and sets the old one aside as `secrets.bin.unreadable-*` — s
 recoverable with the right key, but only from that copy. Check `/log` first: the
 reason is logged at startup.
 
+A file that decrypts but holds something other than text where a credential
+belongs (a hand edit, a damaged write) reads that one credential as not set, and
+`/log` names it once under `[secrets]`, for example `[secrets] planning-center.secret
+(number) in secrets.bin is not text`. The value is never logged and the file is left
+as it is: saving another credential keeps the entry, so fix it by re-entering the
+credential. A file that is not an object at all is treated like an unreadable one.
+
 ### When a credential will not save
 
 A credential is held in memory only once it is on disk. If the write fails — a
