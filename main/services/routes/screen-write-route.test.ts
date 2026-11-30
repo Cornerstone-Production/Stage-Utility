@@ -799,18 +799,21 @@ describe("DELETE /api/views/:id?ifUnshown=1 — delete a view only if no screen 
     const inForget = new Promise<void>((r) => { entered = r; });
     store.forget = async (ids: string[]) => { entered(); await held; return real(ids); };
     const deleting = del("/api/views/inline?ifUnshown=1");
+    let making: ReturnType<typeof post> | undefined;
     try {
       await inForget;
       const routed = await callRoute(viewRoutes, "/api/outputs/display-1", { method: "PATCH", body: { viewId: "inline" } });
       assert.equal(routed.status, 400, JSON.stringify(routed.json));
       assert.match((routed.json as { error: string }).error, /being deleted/);
-      const made = await post("/api/outputs", { name: "Wing", viewId: "inline" });
-      assert.equal(made.status, 400, JSON.stringify(made.json));
+      // A new screen is a view write too: it waits for the delete, then finds the view gone.
+      making = post("/api/outputs", { name: "Wing", viewId: "inline" });
     } finally {
       release();
       store.forget = real;
     }
     assert.equal((await deleting).status, 200);
+    const made = await making!;
+    assert.equal(made.status, 400, JSON.stringify(made.json));
     assert.equal(outputs().find((o) => o.id === "display-1")?.viewId, "wall-a", "a screen was pointed at a view that is gone");
     assert.equal(outputs().some((o) => o.name === "Wing"), false);
   });
@@ -947,6 +950,23 @@ describe("DELETE /api/views/:id?ifUnshown=1 — delete a view only if no screen 
       assert.equal(views().some((v) => v.id === "doomed"), false);
     });
   }
+
+  it("createScreen on a view that a delete reaches while the screen is being added: the delete waits, and the screen is made", async () => {
+    const internals = ctl as unknown as { outputWrites: { enqueue<R>(fn: () => Promise<R>): Promise<R> } };
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const holding = internals.outputWrites.enqueue(() => gate);
+    // createScreen has judged "spare" and is waiting to add the screen when the delete is asked.
+    const creating = stageController.createScreen({ viewId: "spare" });
+    const deleting = stageController.deleteView("spare");
+    release();
+    await holding;
+    const [made, deleted] = await Promise.allSettled([creating, deleting]);
+    assert.equal(made.status, "fulfilled", `a delete landing mid-sequence failed the create: ${String((made as PromiseRejectedResult).reason)}`);
+    assert.equal(deleted.status, "fulfilled");
+    assert.equal(views().some((v) => v.id === "spare"), false);
+    assert.equal(outputs().find((o) => o.id === (made as PromiseFulfilledResult<{ output: Output }>).value.output.id)?.viewId, null, "the screen kept a view that is gone");
+  });
 
   it("deletes queued behind a write in flight are judged in their turn: the same view twice is not found, and the last two views are not both deleted", async () => {
     const { ViewNotFoundError } = await import("../stage-controller.js");
