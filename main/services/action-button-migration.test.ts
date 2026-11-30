@@ -5,16 +5,12 @@
 // save wrote the store back without it. These tests ask the engine.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
-import { after, describe, test } from "node:test";
+import { describe, test } from "node:test";
 
 import type { View } from "../types/stage.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "action-button-migration-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("action-button-migration-", { home: true });
 
 const { viewsStore } = await import("./views-store.js");
 const { automationStore } = await import("./automation-store.js");
@@ -23,10 +19,6 @@ const { applyViewBundle } = await import("./view-import.js");
 const { planActionButtonMigration } = await import("./action-button-migration.js");
 const { stageController } = await import("./stage-controller.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
-
-after(async () => {
-  await fs.rm(TMP, { recursive: true, force: true });
-});
 
 const actionButton = (config: Record<string, unknown>) => ({ id: "o-1", x: 0.1, y: 0.1, w: 0.2, h: 0.1, z: 1, config: { type: "action-button", ...config } });
 const view = (objects: unknown[]): View =>

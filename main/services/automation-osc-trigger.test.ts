@@ -13,13 +13,9 @@
 
 import assert from "node:assert/strict";
 import { describe, test, before, beforeEach, after } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-osc-trigger-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-osc-trigger-", { home: true });
 
 const { AUTOMATION_TRIGGERS, triggersForChannel } = await import("./automation-triggers.js");
 const { automationEngine } = await import("./automation-engine.js");
@@ -35,7 +31,6 @@ const feed = (values: Record<string, number | string | boolean>) => ({ values })
 
 after(async () => {
   oscManager.stop();
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 describe("the osc.value edge", () => {

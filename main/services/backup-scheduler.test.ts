@@ -1,11 +1,10 @@
 import { strict as assert } from "node:assert";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "backup-"));
-process.env.STAGE_UTILITY_DATA = dataDir;
+const dataDir = tempDataDir("backup-");
 
 const { DEFAULT_BACKUP_SCHEDULE, isDue, ownBackupPattern, prune } = await import("./backup-scheduler.js");
 
@@ -60,7 +59,7 @@ async function seed(dir: string, prefix: string, n: number): Promise<void> {
 }
 
 test("keeps the newest N and deletes the rest", async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "prune-"));
+  const dir = await fs.mkdtemp(path.join(dataDir, "prune-"));
   await seed(dir, "config-", 15);
   await prune(dir, "config-", 10, ".json");
   const left = (await fs.readdir(dir)).sort();
@@ -70,14 +69,14 @@ test("keeps the newest N and deletes the rest", async () => {
 });
 
 test("fewer files than the limit deletes nothing", async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "prune-"));
+  const dir = await fs.mkdtemp(path.join(dataDir, "prune-"));
   await seed(dir, "config-", 3);
   assert.deepEqual(await prune(dir, "config-", 10, ".json"), []);
   assert.equal((await fs.readdir(dir)).length, 3);
 });
 
 test("pruning one kind leaves the other alone", async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "prune-"));
+  const dir = await fs.mkdtemp(path.join(dataDir, "prune-"));
   await seed(dir, "config-", 12);
   await seed(dir, "archive-", 4);
   await prune(dir, "config-", 10, ".json");
@@ -88,7 +87,7 @@ test("pruning one kind leaves the other alone", async () => {
 
 test("unrelated files in the destination are never deleted", async () => {
   // The destination may be a shared folder on a NAS holding other things.
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "prune-"));
+  const dir = await fs.mkdtemp(path.join(dataDir, "prune-"));
   await seed(dir, "config-", 12);
   await fs.writeFile(path.join(dir, "someone-elses-file.txt"), "keep me");
   await prune(dir, "config-", 1, ".json");
@@ -98,7 +97,7 @@ test("unrelated files in the destination are never deleted", async () => {
 });
 
 test("a keep of zero still leaves one — never prune everything", async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "prune-"));
+  const dir = await fs.mkdtemp(path.join(dataDir, "prune-"));
   await seed(dir, "config-", 5);
   await prune(dir, "config-", 0, ".json");
   assert.equal((await fs.readdir(dir)).length, 1);
@@ -113,7 +112,7 @@ test("a missing destination is not an error", async () => {
 // could already hold files from another tool whose names start the same way. A
 // bare startsWith(prefix) deleted those on the first successful run, silently.
 test("prune leaves files this scheduler did not write", async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "stage-prune-foreign-"));
+  const dir = await fs.mkdtemp(path.join(dataDir, "stage-prune-foreign-"));
   const foreign = ["config-2024.json", "config-old.json", "archive-old.zip", "config-notes.txt"];
   for (const n of foreign) await fs.writeFile(path.join(dir, n), "someone else's");
   // More of our own than `keep`, so prune definitely deletes something.
@@ -144,7 +143,8 @@ test("a backup that fails halfway leaves no short file named like a good one", a
   // copies and push a good one out at the next prune, and a restore of it fails.
   const { backupScheduler } = await import("./backup-scheduler.js");
   const { syncBuiltinESMExports } = await import("node:module");
-  t.mock.method(console, "error", () => {});
+  const { captureConsole } = await import("./fixtures/capture-console.js");
+  captureConsole(t, "error");
   const dir = await backupScheduler.destinationDir();
   const before = await fs.readdir(dir).catch(() => [] as string[]);
   const fsp = (await import("node:fs/promises")).default;
