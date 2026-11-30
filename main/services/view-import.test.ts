@@ -10,6 +10,8 @@ const { oscStore } = await import("./osc-store.js");
 const { applyViewBundle } = await import("./view-import.js");
 const { addBroadcastListener } = await import("./broadcaster.js");
 const { oscManager } = await import("./osc-manager.js");
+const { rosstalkManager } = await import("./rosstalk-manager.js");
+const { rosstalkStore } = await import("./rosstalk-store.js");
 
 const bundle = (over: Record<string, unknown> = {}) => ({
   kind: "stage-utility-view", version: 1, appVersion: "1.0.0",
@@ -28,8 +30,11 @@ beforeEach(async () => {
   await viewsStore.save([] as never);
   for (const t of oscManager.listTargets()) await oscManager.removeTarget({ id: t.id });
 });
-// An imported target is live: the manager resolves and keeps its timers until stopped.
-after(() => oscManager.stop());
+// An imported target is live: a manager keeps its timers and sockets until stopped.
+after(() => {
+  oscManager.stop();
+  rosstalkManager.stopAll();
+});
 
 describe("importing a bundle", () => {
   test("a foreign file is refused BY NAME", async () => {
@@ -158,6 +163,18 @@ describe("importing a bundle", () => {
     }));
     assert.equal((await oscStore.load()).length, 1, "a duplicate id landed in the store");
     assert.equal(report.targetsAdded.length, 1);
+  });
+
+  test("a RossTalk target that is not here is added, and one that is, kept", async () => {
+    // Switched off, so the manager dials nothing.
+    const t = { id: "rt-1", name: "Switcher", enabled: false, config: { host: "192.168.1.60", port: 7788, family: "carbonite" as const } };
+    const first = await applyViewBundle(bundle({ targets: { osc: [], rosstalk: [t] } }));
+    assert.deepEqual(first.targetsAdded, [{ kind: "rosstalk", id: "rt-1", name: "Switcher" }]);
+    assert.ok((await rosstalkStore.loadTargets()).some((x) => x.id === "rt-1"), "the imported target is not in the file");
+    assert.ok(rosstalkManager.listTargets().some((x) => x.id === "rt-1"), "the imported target is not in the server");
+    const again = await applyViewBundle(bundle({ targets: { osc: [], rosstalk: [{ ...t, name: "Theirs" }] } }));
+    assert.deepEqual(again.targetsKept, [{ kind: "rosstalk", id: "rt-1", name: "Theirs" }]);
+    assert.equal(rosstalkManager.listTargets().find((x) => x.id === "rt-1")?.name, "Switcher");
   });
 
   test("a target that is not here is added", async () => {

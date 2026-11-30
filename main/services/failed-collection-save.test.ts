@@ -335,6 +335,18 @@ interface Withdrawal {
 }
 
 const rossConns = () => internals<Map<string, unknown>>(rosstalkManager).conns;
+const oscKeepalives = () => internals<Map<string, unknown>>(oscManager).subTimers;
+/** "a" sends a keepalive, which taking it out of service must stop at once. Port 9
+ *  on loopback is the discard service: nothing on this machine acts on it. */
+const seedOsc = () => {
+  clearWithdrawals(oscManager);
+  internals<unknown>(oscManager).targets = [
+    { ...oscTarget("a", true), config: { host: "127.0.0.1", port: 9, subscribeAddress: "/keepalive", subscribeIntervalSec: 60 } },
+    oscTarget("b"),
+  ];
+  oscManager.reapply();
+  assert.ok(oscKeepalives().has("a"), "the seed has no keepalive to stop");
+};
 const gone = (rows: Record<string, unknown>[]) => !rows.some((r) => r.id === "a");
 const off = (rows: Record<string, unknown>[]) => rows.find((r) => r.id === "a")?.enabled === false;
 
@@ -378,12 +390,9 @@ const withdrawals: Withdrawal[] = [
     owner: oscStore,
     method: "save",
     saved: (p) => p as Record<string, unknown>[],
-    seed: () => {
-      clearWithdrawals(oscManager);
-      internals<unknown>(oscManager).targets = [oscTarget("a", true), oscTarget("b")];
-    },
+    seed: seedOsc,
     withdraw: () => oscManager.removeTarget({ id: "a" }),
-    out: () => gone(asRows(oscManager.listTargets())),
+    out: () => gone(asRows(oscManager.listTargets())) && !oscKeepalives().has("a"),
     outIn: gone,
     other: () => oscManager.updateTarget({ id: "b", patch: { name: "B2" } }),
   },
@@ -393,12 +402,9 @@ const withdrawals: Withdrawal[] = [
     owner: oscStore,
     method: "save",
     saved: (p) => p as Record<string, unknown>[],
-    seed: () => {
-      clearWithdrawals(oscManager);
-      internals<unknown>(oscManager).targets = [oscTarget("a", true), oscTarget("b")];
-    },
+    seed: seedOsc,
     withdraw: () => oscManager.updateTarget({ id: "a", patch: { enabled: false } }),
-    out: () => off(asRows(oscManager.listTargets())),
+    out: () => off(asRows(oscManager.listTargets())) && !oscKeepalives().has("a"),
     outIn: off,
     other: () => oscManager.updateTarget({ id: "b", patch: { name: "B2" } }),
     restore: () => oscManager.updateTarget({ id: "a", patch: { enabled: true } }),
