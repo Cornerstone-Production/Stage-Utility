@@ -47,6 +47,11 @@ describe("the convention itself", () => {
     }
   });
 
+  it("accepts add: as a type of its own, breakable like feat:", () => {
+    assert.equal(subjectIsValid("add(servicecue): generate the publishing token"), true);
+    assert.equal(subjectIsValid("add!: a small capability that breaks a contract"), true);
+  });
+
   it("accepts an optional lower-case scope and a breaking marker", () => {
     for (const t of BREAKABLE) {
       assert.equal(subjectIsValid(`${t}(patch): something`), true, `${t} with a scope`);
