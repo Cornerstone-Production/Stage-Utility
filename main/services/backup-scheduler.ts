@@ -15,6 +15,7 @@
 
 import { clampSchedule } from "./settings-rules.js";
 import { errorMessage } from "./errors.js";
+import { replyText } from "./reply-error.js";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
@@ -139,7 +140,10 @@ class BackupScheduler {
     } catch (err) {
       const msg = errorMessage(err);
       console.error("[backup] failed:", scrub(msg));
-      return this.persistResult(await this.getSchedule(), { lastError: msg });
+      // lastError is kept in settings, shown on the Settings page and carried by every
+      // backup, so it is the error's message without the files it names (an errno message
+      // quotes the data folder in full); the code and the reason stay. The line above has the full text.
+      return this.persistResult(await this.getSchedule(), { lastError: replyText(msg) });
     } finally {
       this.running = false;
     }
