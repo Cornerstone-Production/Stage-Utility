@@ -40,7 +40,7 @@ import { useNow } from "../../lib/use-now";
 import { ConnectionField } from "./connection-field";
 import { PUBLISH_QUERY_KEY, usePublishQuery } from "./servicecue-publish-query";
 import { selectMask, tokenReason, typedTokenOf } from "./servicecue-token";
-import { ACCOUNT_FIELD, KeepPageUpToDate, Note } from "./servicecue-deploy-section";
+import { ACCOUNT_FIELD, KeepPageUpToDate, Note, RAISED_BUTTON } from "./servicecue-deploy-section";
 import { GENERATING_POLL_MS, GenerateToken, MakeTokenHere, stoppedPublishing, useGenerateToken, type SetupCredentials } from "./servicecue-generate-token";
 import { useResyncOn } from "../../lib/use-resync-on";
 import { advancedTabPath } from "./advanced-settings";
@@ -64,8 +64,6 @@ const TOKEN_LINE_ID = "pl-tokline";
 
 const ADDRESS_PLACEHOLDER = "https://servicecue.your-account.workers.dev";
 
-/** The mockup's button: a hairline border on the raised surface, which `filled` alone does not draw. */
-const RAISED_BUTTON = "border border-line-strong bg-surface-raised hover:bg-fill-hover";
 
 /** How long ago, as the card's facts say it: "8 s", "6 min", "2 h". */
 export function sentAgo(ms: number): string {
@@ -502,6 +500,8 @@ export function PublicLinkCard({
   }
 
   const madeHere = view === "off" && generation.state.phase === "done";
+  /** Setup's "Make the token from this server": opened, or kept after the token it made. */
+  const makeShown = makeOpen || madeHere;
 
   // Under the token field, where the eye is while typing; the switch points at it. Until both
   // fields are filled it is the hint; then the token's own state, said before the flip. The
@@ -533,7 +533,7 @@ export function PublicLinkCard({
   const generate = (
     <GenerateToken
       setup={false}
-      connected={isMask(dto?.deploy?.token)}
+      ready={isMask(dto?.deploy?.token)}
       state={generation.state}
       progress={dto?.generating ?? null}
       timeZone={timeZone}
@@ -542,7 +542,7 @@ export function PublicLinkCard({
   );
 
   const makeHere =
-    !makeOpen && !madeHere ? (
+    !makeShown ? (
       <Button
         variant="transparent"
         size="small"
@@ -702,7 +702,7 @@ export function PublicLinkCard({
         <div className="flex flex-col gap-2.5">
           {notice && <Note>{notice}</Note>}
           {fields}
-          {(makeOpen || madeHere) && (
+          {makeShown && (
             <MakeTokenHere
               deploy={dto.deploy}
               guideHref={`${docsPageUrl("ops/servicecue-on-the-web", branch)}#keeping-it-up-to-date`}

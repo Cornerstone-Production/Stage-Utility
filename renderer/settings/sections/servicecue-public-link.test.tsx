@@ -121,6 +121,8 @@ interface Server {
   refuseSave: string | null;
   /** When set, a Cloudflare credentials write is refused with this message. */
   refuseCredentials: string | null;
+  /** When set, Generate token is refused with this status and outcome. */
+  generateRefusal: { status: number; generate: { kind: string; [k: string]: unknown } } | null;
 }
 
 let server: Server;
@@ -143,6 +145,7 @@ beforeEach(() => {
     slowRead: 0,
     refuseSave: null,
     refuseCredentials: null,
+    generateRefusal: null,
   };
   const f = stubFetchWithLog((url, init) => {
     if (init?.method === "POST") {
@@ -159,6 +162,7 @@ beforeEach(() => {
       }
       if (url === "/api/servicecue/publish/generate-token") {
         server.posts.push(["generate", body]);
+        if (server.generateRefusal) return reply(server.generateRefusal.status, { ...server.dto, generate: server.generateRefusal.generate, error: "refused", code: server.generateRefusal.generate.kind });
         server.dto = { ...server.dto, token: MASK };
         return ok({ ...server.dto, generate: { kind: "ok", at: NOW } });
       }
@@ -383,6 +387,15 @@ describe("Not set up, making the token here", () => {
       text(),
     );
     assert.equal(document.activeElement?.id, "pl-cf-acct", "the account ID does not take focus");
+    // Disabled, with the reason, until both are filled.
+    const button = () => screen.getByRole("button", { name: "Generate token" }) as HTMLButtonElement;
+    assert.ok(text().includes("Generate token Needs the Cloudflare account ID and API token above."), text());
+    assert.equal(button().disabled, true);
+    assert.equal(button().getAttribute("aria-describedby"), "pl-gen-why");
+    await fire.change(screen.getByLabelText("Cloudflare account ID"), { target: { value: ACCOUNT } });
+    assert.equal(button().disabled, true, "enabled with the API token still empty");
+    await fire.change(screen.getByLabelText("API token"), { target: { value: CF_TOKEN } });
+    assert.equal(button().disabled, false);
     assert.ok(text().includes("Generate token Makes a token, sets it on the page with the Cloudflare token below and saves it here. You never copy it."), text());
     assert.equal(screen.queryByRole("button", { name: "Or make one here" }), null);
     await fire.click(screen.getByRole("button", { name: "Paste a token instead" }));
@@ -429,6 +442,42 @@ describe("Not set up, making the token here", () => {
     });
     assert.deepEqual(server.posts, [], "the saved token was replaced without asking");
   });
+
+  // Nothing was publishing in setup: its notes do not say the current token still works, or that publishing stopped.
+  const SETUP_NOTES: [number, Record<string, unknown>, string][] = [
+    [
+      502,
+      { kind: "refused", message: "Authentication error", step: "set the secret", code: 10000, status: 403, unsure: false },
+      "Cloudflare refused the API token, so nothing changed: no token was set. Check the token has the Workers Editor role on the servicecue Worker. (set the secret, Cloudflare code 10000) Try again",
+    ],
+    [
+      502,
+      { kind: "cloudflare", message: "bad binding", step: "set the secret", code: 10021, status: 400, unsure: false },
+      "Cloudflare couldn't set the new token, so nothing changed: no token was set. bad binding. (set the secret, Cloudflare code 10021) Try again",
+    ],
+    [
+      502,
+      { kind: "not-accepted", tries: 5, afterSec: 30, reached: false },
+      "Cloudflare set the new token, but the page could not be reached in 30 s, so it was not saved here. Generate again to set and check a fresh one. Generate again",
+    ],
+    [
+      500,
+      { kind: "save-failed", reason: "The server's disk is full. The log page has the cause." },
+      "The page took the new token, but saving it here failed twice: The server's disk is full. The log page has the cause. Generate again once it can be saved. Generate again",
+    ],
+  ];
+  for (const [status, generate, words] of SETUP_NOTES) {
+    test(`says a ${String(generate.kind)} failure in setup without what is only true while publishing`, async () => {
+      server.generateRefusal = { status, generate: generate as { kind: string } };
+      await mount();
+      await fire.change(input("Page address"), { target: { value: ORIGIN } });
+      await openIt();
+      await fire.change(screen.getByLabelText("Cloudflare account ID"), { target: { value: ACCOUNT } });
+      await fire.change(screen.getByLabelText("API token"), { target: { value: CF_TOKEN } });
+      await fire.click(screen.getByRole("button", { name: "Generate token" }));
+      await eventually(() => assert.ok(text().includes(words), text()));
+    });
+  }
 
   test("a refused Cloudflare connection is said in the block, and no token is made", async () => {
     server.refuseCredentials = "The Cloudflare account ID is 32 letters and digits (Workers & Pages, on the right of the page).";

@@ -15,39 +15,29 @@
 // up to date draws, and Generate token saves the address and the credentials before it makes one.
 
 import { errorMessage } from "@main/services/errors";
-import { FORM_MASK, isMask } from "@main/services/mask";
 import { TOKEN_CHECK_TRIES, type DeployStatus, type GenerateOutcome, type PublishSettingsDTO, type TokenProgress } from "@main/types/servicecue-publish-status";
 import { AlertCircleIcon, CheckIcon, Loader2Icon, XIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { Button, confirm } from "../../components/ui";
-import { invoke, isTimeoutError, type ApiError } from "../../lib/api";
+import { invoke, isTimeoutError } from "../../lib/api";
 import { cn } from "../../lib/cn";
 import { formatClock } from "../../lib/clock-format";
-import { useResyncOn } from "../../lib/use-resync-on";
-import { CloudflareCredentialFields } from "./servicecue-deploy-section";
-import { typedTokenOf } from "./servicecue-token";
+import { CloudflareCredentialFields, Note, RAISED_BUTTON, bare, refusal, stepAndCode, useCredentialDrafts } from "./servicecue-deploy-section";
 
 /** How often the card reads the settings while a token is being made: often enough to follow its steps. */
 export const GENERATING_POLL_MS = 1_000;
-
-/** The failures the mockup draws with a note and a button of their own. */
-type NotedFailure = Extract<GenerateOutcome, { kind: "refused" | "cloudflare" | "not-accepted" | "save-failed" }>;
 
 export type GenerateState =
   | { phase: "idle" }
   | { phase: "working" }
   | { phase: "done"; at: number }
-  | { phase: "failed"; outcome: NotedFailure }
-  /** Refused before anything was sent, or no answer: said in a note, and the button stays. */
-  | { phase: "said"; message: string };
-
-const NOTED: ReadonlySet<GenerateOutcome["kind"]> = new Set(["refused", "cloudflare", "not-accepted", "save-failed"]);
-const isNoted = (o: GenerateOutcome): o is NotedFailure => NOTED.has(o.kind);
+  /** `outcome`: the server's, when it gave one. A failure without a note of its own is said as `message`, and the button stays. */
+  | { phase: "failed"; outcome: GenerateOutcome | null; message: string };
 
 /** After this, the page holds a token this server does not: publishing has stopped, and the pill says so. */
 export function stoppedPublishing(state: GenerateState): boolean {
-  return state.phase === "failed" && (state.outcome.kind === "not-accepted" || state.outcome.kind === "save-failed");
+  return state.phase === "failed" && (state.outcome?.kind === "not-accepted" || state.outcome?.kind === "save-failed");
 }
 
 /** What the answer to generate-token carries: the settings, with the outcome beside them. */
@@ -76,40 +66,122 @@ export function useGenerateToken({ quiet, adopt }: { quiet: () => Promise<void>;
     }
     setState({ phase: "working" });
     await quiet();
+    let answer: GenerateAnswer | null = null;
+    let failure: unknown = null;
     try {
       await before?.();
-      // A 200 is the one outcome that is not a refusal.
-      const answer = await invoke<PublishSettingsDTO & { generate: Extract<GenerateOutcome, { kind: "ok" }> }>("servicecue:generateToken");
+      answer = await invoke<GenerateAnswer>("servicecue:generateToken");
+    } catch (err) {
+      failure = err;
+      // A refusal carries the settings as it left them, and its outcome.
+      const body = refusal(err).body as Partial<GenerateAnswer>;
+      if (body.generate) answer = body as GenerateAnswer;
+    }
+    if (answer) {
+      // Newer than any poll in flight, which must not put back an older copy.
       await quiet();
       adopt(answer);
-      setState({ phase: "done", at: answer.generate.at });
-    } catch (err) {
-      const body = (err as Partial<ApiError>).body as (Partial<GenerateAnswer> & { error?: string }) | undefined;
-      const outcome = body?.generate;
-      if (outcome) {
-        // The settings as the refusal left them: a poll in flight must not put back an older copy.
-        await quiet();
-        adopt(body as GenerateAnswer);
-      }
-      if (outcome && isNoted(outcome)) setState({ phase: "failed", outcome });
-      else if (isTimeoutError(err)) setState({ phase: "said", message: "The server did not answer in time. Whether the token changed is on the log page." });
-      else setState({ phase: "said", message: errorMessage(err) });
     }
+    if (answer?.generate.kind === "ok") setState({ phase: "done", at: answer.generate.at });
+    else
+      setState({
+        phase: "failed",
+        outcome: answer?.generate ?? null,
+        message: isTimeoutError(failure) ? "The server did not answer in time. Whether the token changed is on the log page." : errorMessage(failure),
+      });
   }
 
   return { state, run, reset: () => setState({ phase: "idle" }) };
 }
 
-const STEPS = ["Set on the Worker", "The page takes it", "Saved here"] as const;
-const STEP_OF: Record<TokenProgress["step"], number> = { secret: 0, check: 1, save: 2 };
-const FAILED_AT: Record<NotedFailure["kind"], number> = { refused: 0, cloudflare: 0, "not-accepted": 1, "save-failed": 2 };
+/** The three steps, by the server's name for each. */
+const STEPS: readonly { step: TokenProgress["step"]; name: string }[] = [
+  { step: "secret", name: "Set on the Worker" },
+  { step: "check", name: "The page takes it" },
+  { step: "save", name: "Saved here" },
+];
 
-function Steps({ state, progress }: { state: GenerateState; progress: TokenProgress | null }) {
-  const failAt = state.phase === "failed" ? FAILED_AT[state.outcome.kind] : -1;
-  const at = progress ? STEP_OF[progress.step] : 0;
+type Noted = Extract<GenerateOutcome, { kind: "refused" | "cloudflare" | "not-accepted" | "save-failed" }>;
+interface FailureNote {
+  /** The step it failed at. */
+  at: number;
+  tone: "warn" | "danger";
+  again: string;
+  words: ReactNode;
+}
+
+/** Each failure the mockup draws: its step, tone, button and words. Setup's drop what is not true there (nothing was publishing). */
+const FAILURES: { [K in Noted["kind"]]: (o: Noted & { kind: K }, setup: boolean) => FailureNote } = {
+  refused: (o, setup) => ({
+    at: 0,
+    tone: "warn",
+    again: "Try again",
+    words: (
+      <>
+        Cloudflare refused the API token, so nothing changed: {setup ? "no token was set." : "the current token still works and publishing carries on."} Check
+        the token has the Workers <b className="font-semibold">Editor</b> role on the servicecue Worker. <Mono>{stepAndCode(o)}</Mono>
+      </>
+    ),
+  }),
+  cloudflare: (o, setup) =>
+    o.unsure
+      ? {
+          at: 0,
+          tone: "danger",
+          again: "Generate again",
+          words: (
+            <>
+              Cloudflare gave no clear answer, so whether the page has the new token is not known.
+              {setup ? "" : " If it does, publishing is stopped until a token is saved."} {bare(o.message)}. <Mono>{stepAndCode(o)}</Mono>
+            </>
+          ),
+        }
+      : {
+          at: 0,
+          tone: "warn",
+          again: "Try again",
+          words: (
+            <>
+              Cloudflare couldn't set the new token, so nothing changed: {setup ? "no token was set." : "the current token still works and publishing carries on."}{" "}
+              {bare(o.message)}. <Mono>{stepAndCode(o)}</Mono>
+            </>
+          ),
+        },
+  "not-accepted": (o, setup) => ({
+    at: 1,
+    tone: "danger",
+    again: "Generate again",
+    words: (
+      <>
+        Cloudflare set the new token, but the page {o.reached ? "still refused it after" : "could not be reached in"} <Mono>{o.afterSec} s</Mono>, so it
+        was not saved here.{setup ? "" : " Publishing is stopped: the page no longer takes the old token."} Generate again to set and check a fresh one.
+      </>
+    ),
+  }),
+  "save-failed": (o, setup) => ({
+    at: 2,
+    tone: "danger",
+    again: "Generate again",
+    words: (
+      <>
+        The page took the new token, but saving it here failed twice: {bare(o.reason)}.{setup ? "" : " Publishing is stopped until a token is saved."}{" "}
+        Generate again once it can be saved.
+      </>
+    ),
+  }),
+};
+
+/** The note a failed outcome draws, or null for one the mockup gives none. */
+function noteOf(outcome: GenerateOutcome | null, setup: boolean): FailureNote | null {
+  if (!outcome || !(outcome.kind in FAILURES)) return null;
+  return (FAILURES[outcome.kind as Noted["kind"]] as (o: Noted, setup: boolean) => FailureNote)(outcome as Noted, setup);
+}
+
+function Steps({ state, progress, failAt }: { state: GenerateState; progress: TokenProgress | null; failAt: number }) {
+  const at = STEPS.findIndex((s) => s.step === (progress?.step ?? "secret"));
   return (
     <ol aria-label="Progress" className="flex flex-col gap-1 text-caption1">
-      {STEPS.map((name, i) => {
+      {STEPS.map(({ name }, i) => {
         const bad = i === failAt;
         const done = !bad && (state.phase === "done" || (state.phase === "failed" && i < failAt) || (state.phase === "working" && i < at));
         const now = state.phase === "working" && i === at;
@@ -145,99 +217,22 @@ function Steps({ state, progress }: { state: GenerateState; progress: TokenProgr
 
 const Mono = ({ children }: { children: ReactNode }) => <span className="font-mono">{children}</span>;
 
-/** What Cloudflare said, without the stop it ended with, so it can sit inside a sentence. */
-const bare = (text: string) => text.trim().replace(/[.!?]+$/, "");
-
-/** "(set the secret, Cloudflare code 10000)", as the deploy status names a Cloudflare failure. */
-const where = (o: { step: string; code: number | null }) => `(${o.step}${o.code != null ? `, Cloudflare code ${o.code}` : ""})`;
-
-function FailureNote({ outcome, onAgain }: { outcome: NotedFailure; onAgain: () => void }) {
-  let bad = true;
-  let again = "Generate again";
-  let words: ReactNode;
-  switch (outcome.kind) {
-    case "refused":
-      bad = false;
-      again = "Try again";
-      words = (
-        <>
-          Cloudflare refused the API token, so nothing changed: the current token still works and publishing carries on. Check the token has the
-          Workers <b className="font-semibold">Editor</b> role on the servicecue Worker. <Mono>{where(outcome)}</Mono>
-        </>
-      );
-      break;
-    case "cloudflare":
-      bad = outcome.unsure;
-      again = outcome.unsure ? "Generate again" : "Try again";
-      words = outcome.unsure ? (
-        <>
-          Cloudflare gave no clear answer, so whether the page has the new token is not known. If it does, publishing is stopped until a token
-          is saved. {bare(outcome.message)}. <Mono>{where(outcome)}</Mono>
-        </>
-      ) : (
-        <>
-          Cloudflare couldn't set the new token, so nothing changed: the current token still works and publishing carries on.{" "}
-          {bare(outcome.message)}. <Mono>{where(outcome)}</Mono>
-        </>
-      );
-      break;
-    case "not-accepted":
-      words = (
-        <>
-          Cloudflare set the new token, but the page {outcome.reached ? "still refused it after" : "could not be reached in"} <Mono>{outcome.afterSec} s</Mono>, so it was not saved here. Publishing
-          is stopped: the page no longer takes the old token. Generate again to set and check a fresh one.
-        </>
-      );
-      break;
-    case "save-failed":
-      words = (
-        <>
-          The page took the new token, but saving it here failed twice: {bare(outcome.reason)}. Publishing is stopped until a token is saved.{" "}
-          Generate again once it can be saved.
-        </>
-      );
-      break;
-  }
-  return (
-    <div
-      role="alert"
-      className={cn(
-        "flex items-start gap-2 rounded-[9px] px-3 py-[9px] text-caption1 leading-[17px]",
-        bad ? "bg-danger-9/12 text-danger-11" : "bg-warn-9/12 text-warn-11",
-      )}
-    >
-      <AlertCircleIcon aria-hidden="true" className="mt-px size-4 shrink-0" />
-      <div className="flex flex-col gap-1.5">
-        <span>{words}</span>
-        <div>
-          <Button variant="filled" size="small" className={RAISED_BUTTON} onClick={onAgain}>
-            {again}
-          </Button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/** The mockup's button: a hairline border on the raised surface. */
-const RAISED_BUTTON = "border border-line-strong bg-surface-raised text-fg hover:bg-fill-hover";
-
 const WHY_ID = "pl-gen-why";
 
 /**
- * The button, the line under it, and whatever the last press came to. `connected` is whether a Cloudflare
- * connection is saved (setup's block has its fields right above it, so it always is).
+ * The button, the line under it, and whatever the last press came to. `ready` is whether there is a Cloudflare
+ * connection to make it with: saved, on the publishing card; both fields filled, in setup.
  */
 export function GenerateToken({
   setup,
-  connected,
+  ready,
   state,
   progress,
   timeZone,
   onGenerate,
 }: {
   setup: boolean;
-  connected: boolean;
+  ready: boolean;
   state: GenerateState;
   /** The server's word on where it is, from the polled settings. */
   progress: TokenProgress | null;
@@ -245,28 +240,30 @@ export function GenerateToken({
   onGenerate: () => void;
 }) {
   const working = state.phase === "working";
-  const why = connected ? (
+  const note = state.phase === "failed" ? noteOf(state.outcome, setup) : null;
+  const why = !ready ? (
     setup ? (
-      "Makes a token, sets it on the page with the Cloudflare token below and saves it here. You never copy it."
+      "Needs the Cloudflare account ID and API token above."
     ) : (
-      "Makes a new token, sets it on the page with your Cloudflare token and saves it here. You never copy it."
+      <>
+        Needs the Cloudflare connection: enter the account ID and API token under <b className="font-semibold">Keep the page up to date</b> below.
+      </>
     )
+  ) : setup ? (
+    "Makes a token, sets it on the page with the Cloudflare token below and saves it here. You never copy it."
   ) : (
-    <>
-      Needs the Cloudflare connection: enter the account ID and API token under <b className="font-semibold">Keep the page up to date</b> below.
-    </>
+    "Makes a new token, sets it on the page with your Cloudflare token and saves it here. You never copy it."
   );
-  const at = state.phase === "done" ? formatClock(state.at, { timeZone }) : "";
   return (
     <div aria-live="polite" className="flex flex-col gap-1.5 rounded-lg bg-fill px-2.5 py-2">
-      {state.phase !== "failed" && (
+      {!note && (
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
           <Button
             variant="filled"
             size="small"
             className={RAISED_BUTTON}
-            disabled={!connected || working}
-            aria-describedby={connected ? undefined : WHY_ID}
+            disabled={!ready || working}
+            aria-describedby={ready ? undefined : WHY_ID}
             onClick={onGenerate}
           >
             {working && <Loader2Icon aria-hidden="true" className="size-3 animate-spin" />}
@@ -277,27 +274,38 @@ export function GenerateToken({
       <p id={WHY_ID} className="max-w-[60ch] text-[11.5px] leading-[15px] text-fg-muted">
         {why}
       </p>
-      {(working || state.phase === "failed" || state.phase === "done") && <Steps state={state} progress={progress} />}
+      {(working || note || state.phase === "done") && <Steps state={state} progress={progress} failAt={note?.at ?? -1} />}
       {state.phase === "done" && (
         <div role="status" className="flex items-start gap-2 text-[12.5px] text-ok-11">
           <span aria-hidden="true" className="mt-[5px] size-2 shrink-0 rounded-full bg-ok-9" />
           {setup ? (
             <span>
-              Token made, set on the page and saved here at <Mono>{at}</Mono>. Turn publishing on above.
+              Token made, set on the page and saved here at <Mono>{formatClock(state.at, { timeZone })}</Mono>. Turn publishing on above.
             </span>
           ) : (
             <span>
-              New token set at <Mono>{at}</Mono>. The old one stopped working; ServiceCue and StagePlots publish with the new one.
+              New token set at <Mono>{formatClock(state.at, { timeZone })}</Mono>. The old one stopped working; ServiceCue and StagePlots publish with the
+              new one.
             </span>
           )}
         </div>
       )}
-      {state.phase === "failed" && <FailureNote outcome={state.outcome} onAgain={onGenerate} />}
-      {state.phase === "said" && (
-        <p role="alert" className="rounded-[9px] bg-warn-9/12 px-3 py-[9px] text-caption1 text-warn-11">
-          {state.message}
-        </p>
+      {note && (
+        <Note tone={note.tone}>
+          <span className="flex items-start gap-2 leading-[17px]">
+            <AlertCircleIcon aria-hidden="true" className="mt-px size-4 shrink-0" />
+            <span className="flex flex-col gap-1.5">
+              <span>{note.words}</span>
+              <span>
+                <Button variant="filled" size="small" className={RAISED_BUTTON} onClick={onGenerate}>
+                  {note.again}
+                </Button>
+              </span>
+            </span>
+          </span>
+        </Note>
       )}
+      {state.phase === "failed" && !note && <Note>{state.message}</Note>}
     </div>
   );
 }
@@ -328,18 +336,11 @@ export function MakeTokenHere({
   /** "Paste a token instead". */
   onClose: () => void;
 }) {
-  const [acctDraft, setAcctDraft] = useState<string | null>(null);
-  const [tokDraft, setTokDraft] = useState<string | null>(null);
-  // Saved, the fields show what is stored (the token as dots), as Keep the page up to date's do.
-  useResyncOn([deploy?.accountId, deploy?.token], () => {
-    setAcctDraft(null);
-    setTokDraft(null);
-  });
-  const savedAccount = deploy?.accountId ?? "";
-  const acct = acctDraft ?? savedAccount;
-  const tok = tokDraft ?? (isMask(deploy?.token) ? FORM_MASK : "");
-  const typed = typedTokenOf(tokDraft);
-  const credentials: SetupCredentials = typed !== null ? { accountId: acct.trim(), token: typed } : acct.trim() !== savedAccount ? { accountId: acct.trim() } : null;
+  const { acct, tok, typedToken, stored, savedAccount, setAcctDraft, setTokDraft } = useCredentialDrafts(deploy);
+  const credentials: SetupCredentials =
+    typedToken !== null ? { accountId: acct.trim(), token: typedToken } : acct.trim() !== savedAccount ? { accountId: acct.trim() } : null;
+  // Both, typed or saved: the server refuses one alone.
+  const ready = acct.trim() !== "" && (typedToken !== null || (stored && tok !== ""));
   return (
     <div className="flex flex-col gap-3 rounded-[10px] border border-line bg-surface-raised p-3.5">
       <div className="flex flex-col gap-0.5">
@@ -350,7 +351,7 @@ export function MakeTokenHere({
         </p>
       </div>
       <CloudflareCredentialFields acct={acct} tok={tok} disabled={state.phase === "working"} guideHref={guideHref} onAcct={setAcctDraft} onTok={setTokDraft} />
-      <GenerateToken setup connected state={state} progress={progress} timeZone={timeZone} onGenerate={() => onGenerate(credentials)} />
+      <GenerateToken setup ready={ready} state={state} progress={progress} timeZone={timeZone} onGenerate={() => onGenerate(credentials)} />
       {state.phase === "idle" && (
         <div>
           <Button variant="transparent" size="small" className="text-fg-muted hover:bg-fill hover:text-fg" onClick={onClose}>

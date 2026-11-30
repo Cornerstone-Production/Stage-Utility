@@ -23,6 +23,7 @@ import { ErrorNote, Input, confirm } from "../../components/ui";
 import { ConnectionField } from "./connection-field";
 import { GuardedButton } from "./guarded-button";
 import { selectMask, typedTokenOf } from "./servicecue-token";
+import { useResyncOn } from "../../lib/use-resync-on";
 import { invoke, isTimeoutError, type ApiError } from "../../lib/api";
 import { cn } from "../../lib/cn";
 import { displayTimeZone, formatClock } from "../../lib/clock-format";
@@ -66,13 +67,55 @@ function deployedAt(at: number, zone: string | undefined): string {
 }
 
 /** What Cloudflare said, without the stop it ended with, so it can sit inside a sentence of ours. */
-function bare(text: string): string {
+export function bare(text: string): string {
   return text.trim().replace(/[.!?]+$/, "");
 }
 
-/** The cards' one note: a problem, a refusal, a write that failed. */
-export function Note({ children }: { children: ReactNode }) {
-  return <ErrorNote className="rounded-[9px] border-transparent bg-warn-9/12 px-3 py-[9px] text-caption1 text-warn-11">{children}</ErrorNote>;
+/** Where a Cloudflare failure was, as the cards name it: "(set the secret, Cloudflare code 10000)". */
+export function stepAndCode(e: { step: string; code: number | null }): string {
+  return `(${e.step}${e.code != null ? `, Cloudflare code ${e.code}` : ""})`;
+}
+
+/** The mockups' bordered button on the raised surface, which `filled` alone does not draw. */
+export const RAISED_BUTTON = "border border-line-strong bg-surface-raised hover:bg-fill-hover";
+
+/** The cards' one note: a problem, a refusal, a write that failed. `danger` for one that stopped publishing. */
+export function Note({ children, tone = "warn" }: { children: ReactNode; tone?: "warn" | "danger" }) {
+  return (
+    <ErrorNote
+      className={cn("rounded-[9px] border-transparent px-3 py-[9px] text-caption1", tone === "danger" ? "bg-danger-9/12 text-danger-11" : "bg-warn-9/12 text-warn-11")}
+    >
+      {children}
+    </ErrorNote>
+  );
+}
+
+/**
+ * The Cloudflare account ID and API token as typed over what is stored: null follows the server, and a save
+ * (anything that changes what is stored) lets go of what was typed, so a token is pasted again on purpose.
+ */
+export function useCredentialDrafts(deploy: DeployStatus | undefined) {
+  const [acctDraft, setAcctDraft] = useState<string | null>(null);
+  const [tokDraft, setTokDraft] = useState<string | null>(null);
+  const forget = () => {
+    setAcctDraft(null);
+    setTokDraft(null);
+  };
+  useResyncOn([deploy?.accountId, deploy?.token], forget);
+  const stored = isMask(deploy?.token);
+  const savedAccount = deploy?.accountId ?? "";
+  return {
+    acctDraft,
+    tokDraft,
+    setAcctDraft,
+    setTokDraft,
+    forget,
+    stored,
+    savedAccount,
+    acct: acctDraft ?? savedAccount,
+    tok: tokDraft ?? (stored ? FORM_MASK : ""),
+    typedToken: typedTokenOf(tokDraft),
+  };
 }
 
 const Code = ({ children }: { children: ReactNode }) => <code className="font-mono text-caption2">{children}</code>;
@@ -158,7 +201,7 @@ function deployLine(d: DeployStatus, zone: string | undefined, elapsedMs: number
     case "failed": {
       const e = d.error;
       if (!e) return { tone: "bad", text: "Couldn't update the page. The page is unchanged.", detail: null };
-      const reason = e.refused ? "Cloudflare refused the API token" : `${bare(e.message)} (${e.step}${e.code != null ? `, Cloudflare code ${e.code}` : ""})`;
+      const reason = e.refused ? "Cloudflare refused the API token" : `${bare(e.message)} ${stepAndCode(e)}`;
       const wait = e.retryAt != null ? e.retryAt - d.now - elapsedMs : null;
       return {
         tone: "bad",
@@ -204,7 +247,7 @@ function deployLine(d: DeployStatus, zone: string | undefined, elapsedMs: number
 }
 
 /** The pieces of a refused request the card acts on. */
-function refusal(err: unknown): { status: number | undefined; code: string | undefined; body: Record<string, unknown> } {
+export function refusal(err: unknown): { status: number | undefined; code: string | undefined; body: Record<string, unknown> } {
   const e = err as Partial<ApiError>;
   return { status: e.status, code: e.code, body: e.body ?? {} };
 }
@@ -324,8 +367,7 @@ export function KeepPageUpToDate({
   const { quiet, setSettings: onAnswer, setDeploy: onDeploy } = cache;
   const elapsedMs = Math.max(0, clock - readAt);
   // What the operator has typed. null follows the server.
-  const [acctDraft, setAcctDraft] = useState<string | null>(null);
-  const [tokDraft, setTokDraft] = useState<string | null>(null);
+  const { acctDraft, tokDraft, setAcctDraft, setTokDraft, forget, stored, acct, tok, typedToken } = useCredentialDrafts(deploy);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   /** What the last "Update the page now" said, apart from an error: "Already up to date". */
@@ -333,10 +375,6 @@ export function KeepPageUpToDate({
   /** When a request the page refused as too soon may be made again: the browser's epoch ms, and the seconds the server said. */
   const [tooSoon, setTooSoon] = useState<{ until: number; sec: number } | null>(null);
 
-  const stored = isMask(deploy.token);
-  const acct = acctDraft ?? deploy.accountId;
-  const tok = tokDraft ?? (stored ? FORM_MASK : "");
-  const typedToken = typedTokenOf(tokDraft);
   const line = deployLine(deploy, zone, elapsedMs);
   const updating = deploy.state === "updating";
   /**
@@ -425,8 +463,7 @@ export function KeepPageUpToDate({
       onAnswer(await invoke<PublishSettingsDTO>("servicecue:setDeployCredentials", body));
     });
     // Whatever was typed is let go either way: a refused save is shown with the stored values back, so a token is pasted again on purpose and never re-sent by the next blur.
-    setAcctDraft(null);
-    setTokDraft(null);
+    forget();
   }
 
   /**
@@ -520,7 +557,7 @@ export function KeepPageUpToDate({
             guard={guard}
             variant="filled"
             size="small"
-            className="ml-auto border border-line-strong bg-surface-raised hover:bg-fill-hover"
+            className={cn("ml-auto", RAISED_BUTTON)}
             disabled={busy || updating || wait > 0 || deploy.state === "no-bundle"}
             onClick={() => void updateNow()}
             label="Update the page now"
