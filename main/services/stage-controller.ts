@@ -4590,7 +4590,7 @@ export class StageController {
    * (one only in an unsaved draft, which its editor binds) or it names the command already.
    */
   async bindButtonCue(owner: OwnedBy, cue: string): Promise<void> {
-    return this.layoutWrites.enqueue(async () => {
+    return this.viewWrites.enqueue(async () => {
       const view = this.state.views.find((v) => v.id === owner.viewId);
       if (!view?.layout) return;
       let bound = false;
