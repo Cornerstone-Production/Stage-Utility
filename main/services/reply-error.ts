@@ -80,14 +80,14 @@ export function logShortened(full: string, shown: string): void {
  * Some failures are the caller's situation, and a status is opt-in so a stray `status` on
  * an unrelated error cannot turn a real fault into a 2xx-ish answer: an oversized body is
  * 413, editing a service that is recording is 409, a body or record the server refuses is
- * 400, and a store it cannot read is 503. A malformed `%` escape (URIError) is 400. A
+ * 400, something that is not there is 404, and a store it cannot read is 503. A malformed `%` escape (URIError) is 400. A
  * failed write (a filesystem error: a full or read-only disk) is 500 whatever the route
  * would answer for a refusal. Anything else is `fallback`.
  */
 export function replyStatus(err: unknown, fallback = 500): number {
   if (err instanceof URIError) return 400;
   const declared = (err as { status?: unknown } | null)?.status;
-  if (typeof declared === "number") return declared === 413 || declared === 409 || declared === 400 || declared === 503 ? declared : fallback;
+  if (typeof declared === "number") return declared === 413 || declared === 409 || declared === 404 || declared === 400 || declared === 503 ? declared : fallback;
   return fileCode(err) ? 500 : fallback;
 }
 

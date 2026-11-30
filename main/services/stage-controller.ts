@@ -377,9 +377,10 @@ export class NoDuplicateServerError extends Error {
   }
 }
 
-/** A write to a view that is not there (never was, or was deleted): the views router answers 404. */
+/** A write to a view that is not there (never was, or was deleted): a 404. */
 export class ViewNotFoundError extends Error {
   readonly code = "view-not-found";
+  readonly status = 404;
   constructor() {
     super("That view was not found: it may have been deleted.");
     this.name = "ViewNotFoundError";
