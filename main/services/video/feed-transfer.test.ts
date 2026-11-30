@@ -1,4 +1,5 @@
 import { strict as assert } from "node:assert";
+import crypto from "node:crypto";
 import { test } from "node:test";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
@@ -67,4 +68,28 @@ test("an export from before the RTSP port existed keeps this server's RTSP port 
   assert.equal(bundle.ports?.rtsp, 28554);
   // Taken from the file's own port when it has one.
   assert.equal(assertVideoBundle({ kind: "stage-utility-video-feeds", version: 1, feeds: [], ports: { ...six, rtsp: 9554 } }, here).ports?.rtsp, 9554);
+});
+
+test("a password the file carries is compared with the stored one in constant time, and only same or differs comes back", async (t) => {
+  // POST /api/video/import/preview answers whether the file's password is the one
+  // stored here, without writing it: a caller can ask it again and again, so the
+  // comparison must not stop at the first differing byte. Watched at
+  // crypto.timingSafeEqual (see secret-compare.test.ts); a bare `!==` never calls it.
+  const STORED = "stored-password-1";
+  const withPassword = (password: string) => bundleOf([{ ...HERE_RTSP, password }]);
+  const spy = t.mock.method(crypto, "timingSafeEqual");
+  const [same] = await planImport(withPassword(STORED), [HERE_RTSP], async () => STORED, KINDS);
+  assert.equal(same.preview.status, "same");
+  for (const other of ["stored-password-2", "stored-password-1-and-more", "s"]) {
+    const [plan] = await planImport(withPassword(other), [HERE_RTSP], async () => STORED, KINDS);
+    assert.equal(plan.preview.status, "differs", other);
+    assert.deepEqual(plan.preview.differences, [{ field: "password" }], other);
+  }
+  assert.deepEqual(
+    spy.mock.calls.map((c) => [(c.arguments[0] as Buffer).length, (c.arguments[1] as Buffer).length]),
+    [[32, 32], [32, 32], [32, 32], [32, 32]],
+  );
+  // Nothing stored: a password in the file differs, with nothing to compare.
+  const [none] = await planImport(withPassword(STORED), [HERE_RTSP], async () => undefined, KINDS);
+  assert.deepEqual(none.preview.differences, [{ field: "password" }]);
 });

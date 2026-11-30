@@ -20,6 +20,7 @@
 // the failure this repo has shipped before.
 
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import { after, before, describe, it } from "node:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -158,5 +159,21 @@ describe("a save that touches no secret", () => {
     writes = [];
     await integrationManager.setConfig("sensource", { clientSecret: "vea-invented-secret-0005" });
     assert.deepEqual(writes, [], "re-saving an unchanged credential rewrote the file");
+  });
+
+  it("a credential the body carries is compared with the stored one in constant time", async (t) => {
+    // The body is the caller's and the stored value is not, so they are compared
+    // as every presented secret is (see secret-compare.test.ts): two 32-byte
+    // digests through crypto.timingSafeEqual, the same value and a longer one
+    // alike. A bare `!==` never calls it.
+    await integrationManager.setConfig("sensource", { clientSecret: "vea-invented-secret-0006" });
+    const spy = t.mock.method(crypto, "timingSafeEqual");
+    await integrationManager.setConfig("sensource", { clientSecret: "vea-invented-secret-0006" });
+    await integrationManager.setConfig("sensource", { clientSecret: "vea-invented-secret-0006-and-more" });
+    assert.deepEqual(
+      spy.mock.calls.map((c) => [(c.arguments[0] as Buffer).length, (c.arguments[1] as Buffer).length]),
+      [[32, 32], [32, 32]],
+    );
+    assert.equal((await secretsStore.getSecrets("sensource")).clientSecret, "vea-invented-secret-0006-and-more");
   });
 });

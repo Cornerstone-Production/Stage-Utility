@@ -19,6 +19,7 @@ import { oscManager } from "./osc-manager.js";
 import { rosstalkManager } from "./rosstalk-manager.js";
 import { prodcomService } from "./prodcom-service.js";
 import { propresenterService, propresenterManager, type PropInstanceConfig } from "./propresenter-service.js";
+import { secretsMatch } from "./secret-compare.js";
 import { secretsStore } from "./secrets.js";
 import {
   DEFAULT_POLL_SECONDS as SENSOURCE_DEFAULT_POLL_SECONDS,
@@ -1729,7 +1730,7 @@ class IntegrationManager {
     const secretsChanged =
       removed.length > 0 ||
       movedAway.length > 0 ||
-      Object.entries(newSecrets).some(([k, v]) => existingSecrets[k] !== v);
+      Object.entries(newSecrets).some(([k, v]) => !secretsMatch(v, existingSecrets[k]));
     if (secretsChanged) {
       try {
         await secretsStore.setSecrets(id, nextSecrets);

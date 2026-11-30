@@ -25,6 +25,7 @@ import { audioFieldsOf, resolveAudioFields, type AudioFields } from "./audio-inp
 import { FEED_ID_PATTERN, isReservedFeedId } from "./feed-id.js";
 import { keptPassphraseError, parseFeedInput, passphraseProblem, pullCredentialTarget } from "./feed-input.js";
 import { credentialTargetMoved } from "../credential-target.js";
+import { secretsMatch } from "../secret-compare.js";
 import { PORT_KEYS, parsePorts } from "./ports.js";
 import { isRecord } from "../../types/is-record.js";
 
@@ -243,7 +244,7 @@ export async function planImport(
     differences.push(...audioDifferences(existing, parsed));
     // Only a password the file carries is compared, against the stored one, and
     // the difference names neither value.
-    if (pw.password !== undefined && pw.password !== (await readPassword(id))) differences.push({ field: "password" });
+    if (pw.password !== undefined && !secretsMatch(pw.password, await readPassword(id))) differences.push({ field: "password" });
     // A replaced pull feed whose file carries no password keeps the one stored
     // here, so an SRT address takes it as its passphrase: held to the same rule
     // parseFeedInput applies to a feed edited that way. Not when the address is
