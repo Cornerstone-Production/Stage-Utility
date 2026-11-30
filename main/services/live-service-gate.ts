@@ -103,19 +103,21 @@ export function serviceRunning(live: PcoLiveDTO, opts: { stale?: boolean; nowMs?
 }
 
 /**
- * Did a service start between two readings? Into a running one, from no item,
- * or from the last service parked past its SERVICE END onto another occurrence
- * (a second service on the same plan, where the recorders open a new record).
+ * Did a service start between two readings? From no item into a running one.
  *
  * Stepping back above SERVICE END from the trailing item is not a start: the
- * same occurrence never stopped being this one. Nor is Live opened on an item
- * past SERVICE END: that service is over. A null reading (none yet, or nothing
- * live) is not on an item.
+ * service never stopped being this one, and Live never left the plan. Nor is
+ * Live opened on an item past SERVICE END: that service is over. A null reading
+ * (none yet, or nothing live) is not on an item.
+ *
+ * Not seen: the next service on the same plan started straight from the last
+ * one parked past its SERVICE END. Two readings cannot tell that from a step
+ * back: `serviceTimeId` is picked by the clock (pick-service-time.ts), so while
+ * Live sits parked through the gap it has usually rolled to the next service
+ * already. The recorders can, because they hold the record's own occurrence.
  */
 export function serviceStarted(prev: PcoLiveDTO | null, next: PcoLiveDTO | null): boolean {
-  if (!next || !serviceRunning(next)) return false;
-  if (!prev || !inLiveItem(prev)) return true;
-  return prev.serviceEnded === true && prev.serviceTimeId !== next.serviceTimeId;
+  return !(prev && inLiveItem(prev)) && !!next && serviceRunning(next);
 }
 
 /**

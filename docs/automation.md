@@ -123,7 +123,7 @@ stage message's groups are required, so a blank one needs setup.
 
 | | Fires when |
 |---|---|
-| Service goes live | the plan moves from pre-service into the rundown, or Live moves on from a service parked past its **SERVICE END** header to the next service time's items. Not when Live steps back above SERVICE END |
+| Service goes live | the plan moves from pre-service into the rundown. Not when Live steps back above the plan's **SERVICE END** header, and so not when it goes straight from one service parked past SERVICE END to the next service on the same plan either: stop Live, or let it fall back to the countdown, between the two |
 | Service ends | the plan reaches its **SERVICE END** header, or Live leaves the plan while the service runs. Leaving Live after SERVICE END does not fire it again, but stepping back above SERVICE END and past it again does: tick **Once per service** to fire it once |
 | Plan reaches an item | the live item's title starts matching your text |
 | Plan item is due | an item's scheduled moment passes — see [Firing an item on time](#firing-an-item-on-time) |
