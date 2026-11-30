@@ -36,10 +36,17 @@ const MONO = "font-mono tabular-nums";
 export function CertificateValue({ certificate, change }: { certificate: Remembered | null; change: CertificateChange | null }) {
   const [showFull, setShowFull] = useState(false);
   if (!certificate) {
+    // A change with nothing remembered: the remembered one could not be read.
     return (
       <div className="flex min-w-0 flex-col items-end gap-0.5 text-right">
-        <span className="text-caption1 text-fg-muted">Not remembered yet</span>
-        <span className="text-caption2 text-fg-subtle">Remembered on the next connection</span>
+        <span className="text-caption1 text-fg-muted">{change ? "Remembered certificate unreadable" : "Not remembered yet"}</span>
+        {change ? (
+          <span className="text-caption2 text-fg-subtle">
+            Presented now: <span className={cn(MONO, "text-fg-muted")}>{shortFingerprint(change.presentedSha256)}</span>
+          </span>
+        ) : (
+          <span className="text-caption2 text-fg-subtle">Remembered on the next connection</span>
+        )}
       </div>
     );
   }
@@ -92,7 +99,11 @@ function Fingerprint({ label, date, sha256, presented }: { label: string; date: 
         <span>{label}</span>
         <span className={cn(MONO, "font-normal normal-case tracking-normal")}>{date}</span>
       </div>
-      <div className={cn(MONO, "mt-1.5 break-all text-caption1 leading-[18px] text-fg")}>{sha256}</div>
+      {sha256 ? (
+        <div className={cn(MONO, "mt-1.5 break-all text-caption1 leading-[18px] text-fg")}>{sha256}</div>
+      ) : (
+        <div className="mt-1.5 text-caption1 leading-[18px] text-fg-muted">Unreadable</div>
+      )}
     </div>
   );
 }
@@ -126,7 +137,7 @@ export function TrustCertificateDialog({
                 Stage Utility will send the API password to whatever presents this certificate. Trust it only if you know why it
                 changed, such as a factory reset or a replaced base station.
               </AlertDialogPrimitive.Description>
-              <Fingerprint label="Trusted until now" date={`since ${day(change.rememberedAt)}`} sha256={change.rememberedSha256} />
+              <Fingerprint label="Trusted until now" date={change.rememberedAt ? `since ${day(change.rememberedAt)}` : ""} sha256={change.rememberedSha256} />
               <Fingerprint label="Presented now" date={`issued ${day(change.presentedValidFrom)}`} sha256={change.presentedSha256} presented />
               <p className="mt-3 border-l-2 border-line-strong pl-2.5 text-caption1 text-fg-muted">
                 Stage Utility cannot tell a reset base station from another device at this address. If nobody reset or replaced it,

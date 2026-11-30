@@ -331,6 +331,21 @@ describe("the wireless panel's Spectera certificate", () => {
     }
   });
 
+  test("a remembered certificate that cannot be read reads as that, with Trust offered", async () => {
+    const unreadable = { ...CHANGE, rememberedSha256: "", rememberedAt: "" };
+    const net = stub(READS([SPECTERA({ certificate: null, connection: "error", certificateChange: unreadable })]));
+    try {
+      await mount(React.createElement(WirelessConnectionsPanel));
+      await expand();
+      assert.match(text(document.body), /Remembered certificate unreadable\s*Presented now: 8B:D3:07:E1…57:B2/);
+      fireEvent.click(screen.getByRole("button", { name: "Trust the new certificate…" }));
+      const dialog = await eventually(() => screen.getByRole("alertdialog"));
+      assert.match(text(dialog), /Trusted until now\s*Unreadable/);
+    } finally {
+      net.restore();
+    }
+  });
+
   test("Show full gives all 32 bytes", async () => {
     const net = stub(READS([SPECTERA()]));
     try {

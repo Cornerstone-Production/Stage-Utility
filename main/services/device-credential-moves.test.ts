@@ -46,6 +46,14 @@ await fs.writeFile(
       config: { host: "seeded.example" },
       tlsPin: { certPem: SEEDED.cert, trustedAt: TRUSTED_AT, certSha256: FORGED_SHA, spkiSha256: "forged" },
     },
+    {
+      id: "unreadable",
+      name: "Unreadable base",
+      providerId: "sennheiser-spectera",
+      enabled: false,
+      config: { host: "unreadable.example" },
+      tlsPin: { certPem: "-----BEGIN CERTIFICATE-----\ndamaged\n-----END CERTIFICATE-----", trustedAt: TRUSTED_AT },
+    },
   ]),
 );
 
@@ -363,6 +371,15 @@ describe("a Spectera connection's remembered certificate", () => {
     return id;
   }
 
+  test("one that cannot be read is kept as it is on disk, and shown as nothing remembered", async () => {
+    // Dropped, the next save would write the file without it and the next
+    // connection would trust whatever answered. Kept, the driver refuses to send
+    // the password until the operator trusts what is presented.
+    assert.equal(listed("unreadable")?.certificate, null);
+    await wirelessManager.updateConnection({ id: "unreadable", patch: { name: "Unreadable base renamed" } });
+    assert.match(String((await onDisk("unreadable"))?.tlsPin?.certPem), /damaged/, "a save dropped the unreadable certificate, so the next connection would trust anything");
+  });
+
   test("loads with its fingerprint worked out from the certificate, never the one stored beside it", () => {
     assert.deepEqual(listed("seeded")?.certificate, { sha256: sha(SEEDED.cert), trustedAt: TRUSTED_AT });
   });
@@ -439,6 +456,23 @@ describe("a Spectera connection's remembered certificate", () => {
         assert.equal(listed(id)?.certificateChange ?? null, null);
         await until(() => station.requests.slice(from).some((r) => r.authorization !== null), "the stream to reconnect to the trusted certificate");
       } finally {
+        await stop();
+      }
+    });
+
+    test("one whose save fails is reported as not saved", async () => {
+      const { station, trust, stop } = await live();
+      const failing = mock.method(secretsStore, "setManySecrets", async () => {
+        throw new Error("disk full");
+      });
+      try {
+        const reset = makeCertificate();
+        station.present(reset);
+        const out = await trust(sha(reset.cert));
+        assert.equal(out.status, 409, `a trust whose save failed was reported as done: ${out.body}`);
+        assert.match(String((out.json as { error: string }).error), /could not be saved.*disk full/);
+      } finally {
+        failing.mock.restore();
         await stop();
       }
     });

@@ -17,7 +17,7 @@ export interface WirelessConnection {
    *  provider that remembers one (Spectera). Outside `config` so the settings
    *  form, which posts `config` back whole, can never write it. Never sent to a
    *  client: see WirelessConnectionView. */
-  tlsPin?: TlsPin;
+  tlsPin?: TlsPin | UnreadableTlsPin;
   /** Runtime-only: the certificate presented in place of the remembered one,
    *  while it is. */
   certificateChange?: CertificateChange | null;
@@ -31,6 +31,13 @@ export interface StoredTlsPin {
   /** When the operator's server first trusted this key, ISO. Kept across a
    *  re-issue for the same key. */
   trustedAt: string;
+}
+
+/** A remembered certificate in wireless-connections.json that is not one (a
+ *  damaged file), kept exactly as found so a save does not drop it. The driver
+ *  is handed it and sends nothing until the operator trusts a certificate. */
+export interface UnreadableTlsPin {
+  unreadable: unknown;
 }
 
 /** A remembered certificate, with its fingerprints. */

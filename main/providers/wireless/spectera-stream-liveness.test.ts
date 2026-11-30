@@ -341,3 +341,49 @@ describe("a Spectera base station's certificate", () => {
     }
   });
 });
+
+describe("a Spectera connection whose remembered certificate cannot be read", () => {
+  afterEach(async () => {
+    server.present(original);
+    for (const r of held) r.destroy();
+    held.clear();
+    await waitUntil(async () => (await server.openConnections()) === 0, "the last case's connections to close");
+  });
+
+  it("sends nothing, reports the change, and connects once the operator trusts what is presented", async () => {
+    // Treated as a remembered certificate changed, never as a first connection:
+    // that would trust whatever answers.
+    const from = server.requests.length;
+    const { p, states, certs } = await watch("quiet", 1_000, { tlsPin: { certPem: "-----BEGIN CERTIFICATE-----\ndamaged\n-----END CERTIFICATE-----", trustedAt: TRUSTED_AT } });
+    try {
+      await waitUntil(() => states.includes("error") || server.requests.length > from, "the connection to be refused");
+      assert.deepEqual(server.requests.slice(from), [], "the password went to a base station while the remembered certificate could not be read");
+      assert.deepEqual(pinned(certs), [], "a certificate was remembered without the operator");
+      const change = changes(certs).find((c) => c !== null);
+      assert.equal(change?.presentedSha256, sha(original), "the change does not say what is presented");
+      assert.equal(change?.rememberedSha256, "", "the change should say the remembered certificate is unreadable");
+      assert.deepEqual(await p.trustPresented(sha(original)), { ok: true });
+      await waitUntil(() => states.at(-1) === "connected", "the trusted connection to stream");
+      assert.equal(pinned(certs).at(-1)?.certSha256, sha(original));
+    } finally {
+      await p.disconnect();
+    }
+  });
+});
+
+describe("trusting a Spectera certificate", () => {
+  it("says so when the base station cannot be reached", async () => {
+    const closed = await startSelfSignedServer((_req, res) => res.end());
+    const port = closed.port;
+    await closed.close();
+    const p = new SennheiserSpectera();
+    (p as unknown as { reconnectMs: number }).reconnectMs = 60_000;
+    try {
+      await p.connect({ host: "127.0.0.1", port, password: "pw", tlsPin: pinOf(original) });
+      const out = await p.trustPresented(sha(original));
+      assert.ok(!out.ok && /could not be reached/.test(out.reason), JSON.stringify(out));
+    } finally {
+      await p.disconnect();
+    }
+  });
+});

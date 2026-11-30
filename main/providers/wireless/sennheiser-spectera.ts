@@ -82,6 +82,9 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
    *  requires it. Null until the first connection remembers one. */
   private pin: TlsPin | null = null;
   private agent: PinnedAgent | null = null;
+  /** Handed a remembered certificate that cannot be read (a damaged file): no
+   *  first-use trust, nothing sent, until the operator trusts one. */
+  private pinUnreadable = false;
   /** The certificate for another key presented in its place, while it is. */
   private change: CertificateChange | null = null;
   /** Bumped by every attempt to open the stream, and by disconnect(): a
@@ -126,6 +129,7 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
     // Handed over by the device manager from the connection, never from the
     // form; its fingerprints are worked out from the certificate again.
     this.setPin(pinFromStored(cfg.tlsPin));
+    this.pinUnreadable = cfg.tlsPin != null && this.pin === null;
     this.forgetFailures();
     this.running = true;
     this.openStream();
@@ -163,11 +167,12 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
       );
       // So the dialog's next open shows what is there now.
       const pin = this.pin;
-      if (pin && cert.spkiSha256 !== pin.spkiSha256) this.setChange(changeFrom(cert, pin));
+      if (this.pinUnreadable || (pin && cert.spkiSha256 !== pin.spkiSha256)) this.setChange(changeFrom(cert, pin));
       return { ok: false, reason: "The base station is now showing a different certificate." };
     }
     this.abortStream();
     this.remember(cert, new Date().toISOString());
+    this.pinUnreadable = false;
     this.setChange(null);
     console.log(`[spectera] ${this.where()} new certificate trusted by the operator (${short(cert.certSha256)})`);
     this.clearReconnect();
@@ -331,6 +336,17 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
   private async rememberPresented(): Promise<void> {
     const cert = await this.readPresented();
     if (!cert) return;
+    if (this.pinUnreadable) {
+      // Not a first connection: one was remembered and cannot be read. Shown as a
+      // change, and retried on the backoff, until the operator trusts a certificate.
+      this.setChange(changeFrom(cert, null));
+      this.reportFailure(
+        `certificate unreadable ${cert.certSha256}`,
+        `${this.where()} its remembered certificate cannot be read, so nothing is sent until one is trusted (presented ${short(cert.certSha256)})`,
+      );
+      this.onStreamClosed();
+      return;
+    }
     this.remember(cert, new Date().toISOString());
     console.log(`[spectera] ${this.where()} certificate remembered (SHA-256 ${short(cert.certSha256)})`);
     this.openStream();
@@ -649,8 +665,9 @@ function short(sha256: string): string {
   return `${sha256.slice(0, 11)}…`;
 }
 
-function changeFrom(cert: PresentedCertificate, pin: TlsPin): CertificateChange {
-  return { presentedSha256: cert.certSha256, presentedValidFrom: cert.validFrom, rememberedSha256: pin.certSha256, rememberedAt: pin.trustedAt };
+/** The change a certificate presented in place of `pin` is; "" for a remembered one that cannot be read. */
+function changeFrom(cert: PresentedCertificate, pin: TlsPin | null): CertificateChange {
+  return { presentedSha256: cert.certSha256, presentedValidFrom: cert.validFrom, rememberedSha256: pin?.certSha256 ?? "", rememberedAt: pin?.trustedAt ?? "" };
 }
 
 

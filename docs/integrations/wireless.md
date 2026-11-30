@@ -124,6 +124,11 @@ shown, remembers it and reconnects (`new certificate trusted by the operator
 (8B:D3:07:E1…)`). If the base station presents yet another by then, nothing
 changes and the notice shows the newer one. **Cancel** changes nothing.
 
+A remembered certificate that cannot be read from `wireless-connections.json` (a
+damaged file) is never replaced by whatever answers: the connection sends
+nothing, the row reads *Remembered certificate unreadable*, and the notice offers
+**Trust the new certificate…** as above.
+
 Changing the connection's host, port or provider forgets the remembered
 certificate along with the password (`[spectera] <connection>: address changed;
 remembered certificate forgotten`), and the next connection remembers the new

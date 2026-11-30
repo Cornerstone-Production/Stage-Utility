@@ -14,7 +14,8 @@ export interface WirelessConnectionConfig {
   providerId: string;
   enabled: boolean;
   config: Record<string, unknown>;
-  tlsPin?: StoredTlsPin;
+  /** A StoredTlsPin, or whatever a damaged file holds in its place (see UnreadableTlsPin). */
+  tlsPin?: unknown;
 }
 
 /**

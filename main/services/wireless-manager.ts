@@ -96,13 +96,9 @@ class WirelessManager {
     this.connections = await Promise.all(
       configs.map(async ({ tlsPin: stored, ...cfg }) => {
         // Fingerprints are worked out from the certificate, never read from the file.
-        const tlsPin = pinFromStored(stored);
-        if (stored !== undefined && !tlsPin) {
-          console.warn(
-            `[spectera] ${scrub(cfg.name)}: the remembered certificate in wireless-connections.json is not a certificate; ` +
-              "the next connection remembers the one the base station presents",
-          );
-        }
+        const readable = pinFromStored(stored);
+        const tlsPin = readable ?? (stored !== undefined ? { unreadable: stored } : undefined);
+        if (tlsPin && !readable) console.warn(`[spectera] ${scrub(cfg.name)}: its remembered certificate cannot be read; nothing is sent to it until one is trusted`);
         return {
           ...cfg,
           ...(tlsPin ? { tlsPin } : {}),
@@ -194,7 +190,7 @@ class WirelessManager {
     return this.connections.map(({ tlsPin, ...c }) => ({
       ...c,
       config: publicConfig(c.providerId, c.config),
-      ...(pinsCertificate(c.providerId) ? { certificate: tlsPin ? { sha256: tlsPin.certSha256, trustedAt: tlsPin.trustedAt } : null } : {}),
+      ...(pinsCertificate(c.providerId) ? { certificate: tlsPin && !("unreadable" in tlsPin) ? { sha256: tlsPin.certSha256, trustedAt: tlsPin.trustedAt } : null } : {}),
     }));
   }
 
@@ -464,7 +460,7 @@ class WirelessManager {
           enabled,
           config: splitConfig(config).safe,
           // The certificate and when it was trusted; its fingerprints are worked out on load.
-          ...(tlsPin ? { tlsPin: { certPem: tlsPin.certPem, trustedAt: tlsPin.trustedAt } } : {}),
+          ...(tlsPin ? { tlsPin: "unreadable" in tlsPin ? tlsPin.unreadable : { certPem: tlsPin.certPem, trustedAt: tlsPin.trustedAt } } : {}),
         })),
       );
     } catch (err) {
