@@ -150,7 +150,9 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
     // changed one takes down the answer of a Test that ran against the old value.
     if (!sameJson(conn.config[key] ?? "", v)) test.invalidate();
     try {
-      const sent = { ...conn.config, [key]: v };
+      // Only this field: the rest of `conn.config` may be from before a save still
+      // out, and sending it would put that save's field back as it was.
+      const sent = { [key]: v };
       const next = await ipc<WirelessConnection[]>("wireless:updateConnection", {
         id: conn.id,
         patch: { config: sent },
@@ -181,7 +183,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
     try {
       const next = await ipc<WirelessConnection[]>("wireless:updateConnection", {
         id: conn.id,
-        patch: { config: { ...conn.config, [key]: value } },
+        patch: { config: { [key]: value } },
       });
       onUpdate(next);
     } catch (err) {
