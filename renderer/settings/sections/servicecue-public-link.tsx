@@ -21,7 +21,6 @@ import { parsePublishUrl } from "@main/services/servicecue-publish-rules";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircleIcon } from "lucide-react";
 import { useEffect, useState, type FocusEvent, type ReactNode } from "react";
-import { flushSync } from "react-dom";
 
 import { AppLink } from "../../app/app-link";
 import { appZoneOf } from "../../lib/app-zone";
@@ -40,8 +39,8 @@ import { useNow } from "../../lib/use-now";
 import { ConnectionField } from "./connection-field";
 import { PUBLISH_QUERY_KEY, usePublishQuery } from "./servicecue-publish-query";
 import { selectMask, tokenReason, typedTokenOf } from "./servicecue-token";
-import { ACCOUNT_FIELD, KeepPageUpToDate, Note, RAISED_BUTTON } from "./servicecue-deploy-section";
-import { GENERATING_POLL_MS, GenerateToken, MakeTokenHere, stoppedPublishing, useGenerateToken, type SetupCredentials } from "./servicecue-generate-token";
+import { KeepPageUpToDate, Note, RAISED_BUTTON } from "./servicecue-deploy-section";
+import { GenerateToken, MakeTokenHere, useGenerateToken, type SetupCredentials } from "./servicecue-generate-token";
 import { useResyncOn } from "../../lib/use-resync-on";
 import { advancedTabPath } from "./advanced-settings";
 import { byOrder } from "./servicecue-layouts-model";
@@ -321,9 +320,14 @@ export function PublicLinkCard({
   embedded?: boolean;
 }) {
   const queryClient = useQueryClient();
-  const generation = useGenerateToken({ quiet: () => queryClient.cancelQueries({ queryKey: PUBLISH_QUERY_KEY }), adopt });
-  // While a token is being made, often enough to follow its steps.
-  const { data: dto, error: readError, dataUpdatedAt } = usePublishQuery(generation.state.phase === "working" ? GENERATING_POLL_MS : pollMs);
+  const generation = useGenerateToken({
+    quiet: () => queryClient.cancelQueries({ queryKey: PUBLISH_QUERY_KEY }),
+    adopt,
+    // Read at the press, from this render's settings: a token saved for the address in the field would be replaced.
+    confirmFirst: () => tokenStored && sameAddress,
+  });
+  // While a token is being made, every second: often enough to follow its steps.
+  const { data: dto, error: readError, dataUpdatedAt } = usePublishQuery(generation.state.phase === "working" ? 1_000 : pollMs);
   const look = embedded ? EMBEDDED_LOOK : CARD_LOOK;
   const branch = useUpdateStatus().data?.branch ?? null;
   // The clock now. The age is read off the SERVER's stamps and the browser's own time
@@ -373,7 +377,7 @@ export function PublicLinkCard({
 
   const status = dto?.status ?? null;
   // A new token the page holds and this server does not stops publishing at once, before any send finds out.
-  const stopped = stoppedPublishing(generation.state);
+  const stopped = generation.stopped;
   const view = dto?.enabled && stopped ? "problem" : viewOf(dto);
   const tokenStored = isMask(dto?.token);
   const addr = addrDraft ?? dto?.url ?? "";
@@ -491,13 +495,9 @@ export function PublicLinkCard({
   async function generateHere(credentials: SetupCredentials) {
     // A new address leaves the old one's token and Cloudflare connection behind: asked as any change of address is.
     if (!sameAddress && !(await movingIsOk(addr.trim()))) return;
-    void generation.run({
-      // Off is not always setup: publishing switched off keeps its token, which this would replace.
-      confirmFirst: tokenStored && sameAddress,
-      before: async () => {
-        adopt(await invoke<PublishSettingsDTO>("servicecue:setPublish", { url: addr.trim() }));
-        if (credentials) adopt(await invoke<PublishSettingsDTO>("servicecue:setDeployCredentials", credentials));
-      },
+    void generation.run(async () => {
+      adopt(await invoke<PublishSettingsDTO>("servicecue:setPublish", { url: addr.trim() }));
+      if (credentials) adopt(await invoke<PublishSettingsDTO>("servicecue:setDeployCredentials", credentials));
     });
   }
 
@@ -531,6 +531,11 @@ export function PublicLinkCard({
             Setup guide
           </a>
         </Button>
+        {!makeShown && (
+          <Button variant="transparent" size="small" className="px-1 text-accent" aria-expanded={false} onClick={() => setMakeOpen(true)}>
+            Or make one here
+          </Button>
+        )}
       </div>
     ) : null;
 
@@ -541,40 +546,14 @@ export function PublicLinkCard({
       state={generation.state}
       progress={dto?.generating ?? null}
       timeZone={timeZone}
-      onGenerate={() => void generation.run({ confirmFirst: tokenStored })}
+      onGenerate={() => void generation.run()}
     />
   );
-
-  const makeHere =
-    !makeShown ? (
-      <Button
-        variant="transparent"
-        size="small"
-        className="self-start px-1 text-accent"
-        aria-expanded={false}
-        onClick={() => {
-          // Drawn now, so the account ID is there to take focus.
-          flushSync(() => setMakeOpen(true));
-          document.getElementById(ACCOUNT_FIELD)?.focus();
-        }}
-      >
-        Or make one here
-      </Button>
-    ) : null;
 
   const fields = (
     <ConnectionFields
       setup={view === "off"}
-      below={
-        view === "off" ? (
-          <>
-            {tokenLine}
-            {makeHere}
-          </>
-        ) : (
-          generate
-        )
-      }
+      below={tokenLine ?? generate}
       addr={addr}
       tok={tok}
       disabled={working || generation.state.phase === "working"}

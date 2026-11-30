@@ -32,7 +32,7 @@ import type { DeployStatus, PublishSettingsDTO } from "../../../main/types/servi
 type Tone = "ok" | "busy" | "warn" | "bad" | "quiet";
 
 /** The two credential fields, which are saved together. */
-export const ACCOUNT_FIELD = "pl-cf-acct";
+const ACCOUNT_FIELD = "pl-cf-acct";
 const TOKEN_FIELD = "pl-cf-tok";
 
 const TONE: Record<Tone, { text: string; dot: string }> = {
@@ -285,7 +285,10 @@ export function CloudflareCredentialFields({
   onAcct,
   onTok,
   onBlur,
+  autoFocus,
 }: {
+  /** The account ID takes focus as the fields appear: setup's block, opened on purpose. */
+  autoFocus?: boolean;
   acct: string;
   tok: string;
   disabled: boolean;
@@ -306,6 +309,7 @@ export function CloudflareCredentialFields({
           spellCheck={false}
           onChange={(e) => onAcct(e.target.value)}
           onBlur={onBlur}
+          autoFocus={autoFocus}
         />
       </ConnectionField>
       <ConnectionField label="API token" id={TOKEN_FIELD}>
