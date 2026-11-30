@@ -891,9 +891,12 @@ describe("POST /api/automation/owned-press", () => {
     (back.objects.find((o) => o.id === "b-box")!.children!.find((o) => o.id === "b-cue")!.config as { cue: string }).cue = "projectors";
     await stageController.setViewLayout("v-booth", back as never);
     assert.equal(cueOf(await viewsStore.load(), "v-booth", "b-cue"), "projectors");
+    const revBefore = stageController.getState().views.find((v) => v.id === "v-booth")!.layoutRev ?? 0;
     const r = await write({ viewId: "v-booth", objectId: "b-cue" }, { cue: "projectors", label: "Same cue, nested" });
     assert.equal(r.status, 200);
     assert.equal((r.json as { cue: string }).cue, own.trigger.params.name);
+    // The picker moves its own revision past this, or its next Save is refused as its own conflict.
+    assert.equal((r.json as { layoutRev?: number }).layoutRev, revBefore + 1, "the rewrite's reply did not say the revision it moved to");
     assert.equal(cueOf(await viewsStore.load(), "v-booth", "b-cue"), own.trigger.params.name, "the rewrite left the stored Button on the other command");
   });
 
