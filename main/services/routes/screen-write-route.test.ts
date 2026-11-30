@@ -862,6 +862,50 @@ describe("DELETE /api/views/:id?ifUnshown=1 — delete a view only if no screen 
       assert.equal(list.some((v) => v.name === "Overflow"), true, `the view made during the delete was lost ${where}`);
     }
   });
+
+  it("a delete that lands while a layout save is in flight waits for it: the save keeps its layout, then the view goes", async () => {
+    const { automationEngine } = await import("../automation-engine.js");
+    const engine = automationEngine as unknown as { listRules: () => Promise<unknown> };
+    const real = engine.listRules.bind(automationEngine);
+    let release!: () => void;
+    const held = new Promise<void>((r) => { release = r; });
+    let entered!: () => void;
+    const inSave = new Promise<void>((r) => { entered = r; });
+    // The save reads the rules for its Button conversion after it found the view: hold it there.
+    engine.listRules = async () => { entered(); await held; return real(); };
+    const text = { id: "text-1", x: 0, y: 0, w: 1, h: 1, z: 1, config: { type: "text", text: "Welcome" }, style: {} };
+    const saving = callRoute(viewRoutes, "/api/views/ctl-a", { method: "PATCH", body: { layout: { ...layout, objects: [text] } } });
+    // Cleaning up the notes of the objects the view held is what a delete does first: it
+    // sees the saved layout's objects only if it ran after the save, not beside it.
+    const { notesStore } = await import("../notes-store.js");
+    const notes = notesStore as unknown as { forget: (ids: string[]) => Promise<unknown> };
+    const realForget = notes.forget.bind(notesStore);
+    let forgotten: string[] = [];
+    notes.forget = async (ids: string[]) => { forgotten = ids; return realForget(ids); };
+    let deleting: Promise<unknown> | undefined;
+    try {
+      await inSave;
+      deleting = stageController.deleteView("ctl-a");
+    } finally {
+      release();
+      engine.listRules = real;
+    }
+    assert.equal((await saving).status, 200);
+    try {
+      await deleting;
+    } finally {
+      notes.forget = realForget;
+    }
+    assert.deepEqual(forgotten, ["text-1"], "the delete ran beside the save, not after it");
+    assert.equal(views().some((v) => v.id === "ctl-a"), false);
+    assert.equal((await viewsStore.load()).some((v) => v.id === "ctl-a"), false, "the view is back on disk");
+  });
+
+  it("a layout save to a view that does not exist is 404 and says so", async () => {
+    const r = await callRoute(viewRoutes, "/api/views/ghost", { method: "PATCH", body: { layout } });
+    assert.equal(r.status, 404, JSON.stringify(r.json));
+    assert.match((r.json as { error: string }).error, /no longer exists/);
+  });
 });
 
 describe("POST /api/views/:id/duplicate — answers the copy it made", () => {

@@ -4515,7 +4515,11 @@ export class StageController {
   }
 
   private async setViewLayoutNow(id: string, layout: LayoutDTO, expectedRev?: number): Promise<StageState> {
-    const current = this.requireView(id, "views:setLayout");
+    const current = this.state.views.find((v) => v.id === id);
+    if (!current) {
+      console.log(`[stage-controller] setViewLayout id=${scrub(id)} refused: the view is gone`);
+      throw new SlotsNotFoundError("This view no longer exists, so its layout was not saved.");
+    }
     const rev = current.layoutRev ?? 0;
     if (expectedRev !== undefined && expectedRev !== rev) {
       console.log(`[stage-controller] setViewLayout id=${scrub(id)} refused: the editor opened rev=${scrub(expectedRev)}, it is at rev=${scrub(rev)}`);
@@ -4877,6 +4881,12 @@ export class StageController {
    * rollback would leave behind the very view it was asked to take back.
    */
   private async dropView(id: string): Promise<StageState> {
+    // Behind any layout save in flight, as saves are behind each other: a delete that
+    // landed between a save's check and its write made the save answer 200 and keep nothing.
+    return this.layoutWrites.enqueue(() => this.dropViewNow(id));
+  }
+
+  private async dropViewNow(id: string): Promise<StageState> {
     console.log(`[stage-controller] deleteView id=${scrub(id)}`);
     const removed = this.state.views.find((v) => v.id === id);
     // The boards this view and its widgets showed are NOT deleted. A board is
