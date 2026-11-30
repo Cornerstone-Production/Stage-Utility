@@ -137,6 +137,16 @@ export function useStageSettings(pinnedViewId?: string) {
    *  asked about with its write, so the server can refuse when they are stale. */
   const stateNow = () => queryClient.getQueryData<StageState>(QUERY_KEYS.stageState);
 
+  /**
+   * A write that made a view or a screen hands its id on to be selected or opened at once. When a
+   * push that skipped the reply predates the write, the cache does not hold the new thing yet (its own
+   * push is on the way), and a selection the cache cannot resolve is reset to the first view. So the
+   * reply is installed after all; the write's own push follows and replaces it.
+   */
+  function holdMade(state: StageState, list: "views" | "outputs", id: string | undefined): void {
+    if (id && !stateNow()?.[list]?.some((x) => x.id === id)) queryClient.setQueryData(QUERY_KEYS.stageState, state);
+  }
+
   /** The same, for the writes that return a fresh StageState. */
   async function writeState(
     channel: IpcChannel,
@@ -322,6 +332,7 @@ export function useStageSettings(pinnedViewId?: string) {
     if (!next) return null;
     // Select the newly-created view (last in the list).
     const created = next.views?.[next.views.length - 1];
+    holdMade(next, "views", created?.id);
     if (created) setSelectedViewId(created.id);
     return created?.id ?? null;
   }
@@ -342,11 +353,12 @@ export function useStageSettings(pinnedViewId?: string) {
     try {
       // The answer is the state and the id of the copy this call made.
       let viewId: string | undefined;
-      await installReply(queryClient, QUERY_KEYS.stageState, async () => {
+      const state = await installReply(queryClient, QUERY_KEYS.stageState, async () => {
         const { viewId: made, ...next } = await ipc<StageState & { viewId?: string }>("views:duplicate", { id, ...how });
         viewId = made;
         return next as StageState;
       });
+      holdMade(state, "views", viewId);
       if (viewId) setSelectedViewId(viewId);
       toast.success("View duplicated.");
       return viewId ?? null;
@@ -469,11 +481,12 @@ export function useStageSettings(pinnedViewId?: string) {
     try {
       // The answer is the state and the id of the screen this call made.
       let outputId: string | undefined;
-      await installReply(queryClient, QUERY_KEYS.stageState, async () => {
+      const state = await installReply(queryClient, QUERY_KEYS.stageState, async () => {
         const { outputId: made, ...next } = await ipc<StageState & { outputId?: string }>("outputs:add", { ...input });
         outputId = made;
         return next as StageState;
       });
+      holdMade(state, "outputs", outputId);
       return { refused: null, outputId: outputId ?? null };
     } catch (err) {
       return createRefusal(err);

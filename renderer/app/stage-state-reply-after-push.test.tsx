@@ -160,3 +160,40 @@ describe("an optimistic write that is refused after a newer push", () => {
     });
   }
 });
+
+describe("a write that makes a view or a screen, answered after a push that predates it", () => {
+  // The id the handler returns is selected or opened at once. The push that skipped the reply does
+  // not hold the new thing yet (its own push is still on the way: milliseconds on the stream, a poll
+  // interval on ?transport=poll), and a selection the cache cannot resolve is reset to the first view.
+  const made = (extra: object) => ({ views: [named("Before").views[0], { id: "v2", name: "New", kind: "custom", surface: "display", layout }], outputs: [{ id: "o1", name: "S", viewId: null }], ...extra }) as unknown as StageState;
+  const sites: [string, object, (m: ReturnType<typeof mount>) => Promise<unknown>, (m: ReturnType<typeof mount>) => void][] = [
+    ["views:add", made({}), (m) => m.hook.result.current.handlers.handleAddView("New", "custom"), (m) => assert.equal(m.hook.result.current.selectedViewId, "v2")],
+    ["views:duplicate", made({ viewId: "v2" }), (m) => m.hook.result.current.handlers.handleDuplicateView("v1"), (m) => assert.equal(m.hook.result.current.selectedViewId, "v2")],
+    ["outputs:add", made({ outputId: "o1" }), (m) => m.hook.result.current.handlers.handleCreateScreen({ name: "S" } as never), (m) => assert.ok(nameOutputs(m.client).includes("o1"), "the new screen is not in the cache")],
+  ];
+  const nameOutputs = (c: InstanceType<typeof QueryClient>) => (c.getQueryData<StageState>(["stage:getState"])?.outputs ?? []).map((o) => o.id);
+  for (const [what, reply, write, check] of sites) {
+    test(`${what}: what it made is in the cache and selected`, async () => {
+      const net = holdWrites(reply);
+      try {
+        const m = mount();
+        await settle();
+        let done!: Promise<unknown>;
+        act(() => {
+          done = write(m);
+        });
+        await settle();
+        await act(async () => FakeEventSource.last!.push("stage:state-changed", named("Pushed")));
+        await act(async () => net.release());
+        await done;
+        await settle();
+        const state = m.client.getQueryData<StageState>(["stage:getState"])!;
+        assert.ok(state.views.some((v) => v.id === "v2") || what === "outputs:add", "the new view is not in the cache");
+        check(m);
+      } finally {
+        net.release();
+        net.restore();
+      }
+    });
+  }
+});
