@@ -985,6 +985,8 @@ describe("POST /api/automation/owned-press", () => {
 
   test("a request that is not shaped right is refused with a sentence, and writes nothing", async () => {
     const before = (await automationStore.loadRules()).length;
+    // Every text field is capped at 200 characters.
+    const long = "x".repeat(201);
     const bad: [Record<string, unknown>, RegExp][] = [
       [{ owner: { viewId: "v" } }, /body\.owner/],
       [{ cue: 5 }, /body\.cue/],
@@ -994,6 +996,14 @@ describe("POST /api/automation/owned-press", () => {
       [{ draftButtons: Array.from({ length: 1001 }, (_, i) => ({ viewId: "v", objectId: `o${i}`, cue: "x" })) }, /body\.draftButtons/],
       [{ draftButtons: [{ viewId: "v" }] }, /body\.draftButtons\[0\]/],
       [{ draftButtons: [{ viewId: "v", objectId: "o" }] }, /body\.draftButtons\[0\]\.cue/],
+      [{ owner: { viewId: long, objectId: "o" } }, /body\.owner is too long/],
+      [{ owner: { viewId: "v", objectId: long } }, /body\.owner is too long/],
+      [{ cue: long }, /body\.cue/],
+      [{ label: long }, /body\.label/],
+      [{ target: { name: long, action: logMessage("hello") } }, /body\.target/],
+      [{ draftButtons: [{ viewId: long, objectId: "o", cue: "x" }] }, /body\.draftButtons\[0\] is too long/],
+      [{ draftButtons: [{ viewId: "v", objectId: long, cue: "x" }] }, /body\.draftButtons\[0\] is too long/],
+      [{ draftButtons: [{ viewId: "v", objectId: "o", cue: long }] }, /body\.draftButtons\[0\]\.cue/],
     ];
     for (const [over, say] of bad) {
       const r = await write({ viewId: "v-booth", objectId: "fresh-5" }, over);
@@ -1001,6 +1011,15 @@ describe("POST /api/automation/owned-press", () => {
       assert.match((r.json as { error: string }).error, say);
     }
     assert.equal((await automationStore.loadRules()).length, before);
+    // At the cap, every field is accepted.
+    const atCap = "x".repeat(200);
+    const fits = await write({ viewId: atCap, objectId: atCap }, {
+      cue: atCap,
+      label: atCap,
+      target: { name: atCap, action: logMessage("hello") },
+      draftButtons: [{ viewId: atCap, objectId: atCap, cue: atCap }],
+    });
+    assert.equal(fits.status, 201, JSON.stringify(fits.json));
   });
 
   test("an action with a required field left blank is refused as a create is, and nothing is made", async () => {
