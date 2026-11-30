@@ -116,8 +116,9 @@ for (const k of KINDS) {
 
   test(`${k.name}: an enabled that is not a boolean is refused with 400`, async () => {
     const id = await k.add();
+    const was = k.read(id)?.enabled;
     assert.equal(await statusOf(k, `${k.base}/${id}`, "PATCH", k.wrap({ enabled: "yes" })), 400);
-    assert.equal(k.read(id)?.enabled, false);
+    assert.equal(k.read(id)?.enabled, was, "a refused patch changed the switch");
   });
 
   // RossTalk's body is the edit itself, with no {patch} wrapper to get wrong.

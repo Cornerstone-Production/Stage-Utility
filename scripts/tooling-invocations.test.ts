@@ -126,6 +126,7 @@ describe("how the scripts are started", () => {
       "scripts/build-artifacts.sh: node --import tsx scripts/servicecue-bundle.ts",
       "scripts/build-artifacts.sh: node scripts/bundle-server.ts",
       "scripts/build-artifacts.sh: node scripts/stage-native-modules.ts",
+      "scripts/release-level.sh: node --no-warnings scripts/release-overrides.ts",
       "scripts/update.ps1: node --no-warnings scripts/build-inputs.ts",
       "scripts/update.ps1: node --no-warnings scripts/manifest-changed.ts",
       "scripts/update.sh: node --no-warnings scripts/build-inputs.ts",
@@ -247,6 +248,7 @@ describe("a workflow job that runs a TypeScript script", () => {
       "release.yml already-verified",
       "release.yml archives",
       "release.yml artifacts",
+      "release.yml release",
       "release.yml verify-checks",
       "release.yml verify-tests",
     ]);

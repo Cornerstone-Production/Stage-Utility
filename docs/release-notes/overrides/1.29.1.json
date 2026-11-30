@@ -1,0 +1,22 @@
+[
+  {
+    "commit": "68d01dbf",
+    "as": "add",
+    "reason": "The maintainer's call: the publishing-token generator (#994) is such a minor feature that it should not be a larger numbered release. The Cloudflare client setting a secret on the Worker is the plumbing for it."
+  },
+  {
+    "commit": "4a73f247",
+    "as": "add",
+    "reason": "The maintainer's call: the publishing-token generator (#994) is such a minor feature that it should not be a larger numbered release. The server route that generates the token is its core."
+  },
+  {
+    "commit": "b94584c3",
+    "as": "add",
+    "reason": "The maintainer's call: the publishing-token generator (#994) is such a minor feature that it should not be a larger numbered release. The Generate new token button on the Public link card is its control."
+  },
+  {
+    "commit": "7d42707e",
+    "as": "add",
+    "reason": "The maintainer's call: the publishing-token generator (#994) is such a minor feature that it should not be a larger numbered release. Making the first token from setup is the same control at first run."
+  }
+]

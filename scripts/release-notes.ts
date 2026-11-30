@@ -20,6 +20,7 @@ import { execFileSync } from "node:child_process";
 import SCOPE_LABEL_FILE from "../main/services/scope-labels.json" with { type: "json" };
 import COMMIT_TYPE_FILE from "../main/services/commit-types.json" with { type: "json" };
 import { BETA_ONLY_TRAILER, isShownInNotes, parseSubject } from "../main/services/commit-subject.ts";
+import { commits as rangeCommits, overridesFor, releaseNotesDir, retype, type Override } from "./release-overrides.ts";
 
 const SCOPE_LABELS = Object.fromEntries(
   Object.entries(SCOPE_LABEL_FILE).filter(([k]) => !k.startsWith("_")),
@@ -31,27 +32,6 @@ const [, , version, fromRef] = process.argv;
 if (!version) {
   console.error("usage: release-notes.ts <version> [from-ref]");
   process.exit(1);
-}
-
-/**
- * Where the hand-written notices and the Beta-only overrides live.
- *
- * Normally `docs/release-notes` in this checkout, found from the script's own
- * location rather than the caller's cwd — the generator reads the repo it ships
- * in, whatever directory the workflow runs it from.
- *
- * `STAGE_UTILITY_RELEASE_NOTES_DIR` points it at a different tree. That exists
- * for the tests: they need a notice file and an override file on disk, and
- * writing those into the real `docs/release-notes` made two copies of the suite
- * running at once clobber each other's fixtures and each other's deletes. The
- * exact-list scan over the shipped overrides then found a neighbour's temp file
- * and went red. Nothing in the release workflow sets it.
- */
-function releaseNotesDir() {
-  const override = process.env.STAGE_UTILITY_RELEASE_NOTES_DIR;
-  if (override) return override;
-  const here = path.dirname(new URL(import.meta.url).pathname);
-  return path.join(here, "..", "docs", "release-notes");
 }
 
 /**
@@ -76,15 +56,18 @@ function upgradeNotice(v: string): string {
   }
 }
 
-/** A minor type announces a capability: New. */
-const MINOR_TYPES = new Set(COMMIT_TYPE_FILE.minor);
+/**
+ * A capability type announces something an operator can now do: New. `feat` is
+ * minor and `add` is patch, but both are news, and neither is ever "beta-only".
+ */
+const NEW_TYPES = new Set(COMMIT_TYPE_FILE.capability);
 
 /**
- * A patch type is a bug fix, an improvement, or both, and any of them can be held
- * back as beta-only. `fix` alone has the Fixed section; every other patch type is
+ * Every other patch type is a bug fix, an improvement, or both, and any of them
+ * can be held back as beta-only. `fix` alone has the Fixed section; the rest are
  * listed under Improved.
  */
-const PATCH_TYPES = new Set(COMMIT_TYPE_FILE.patch);
+const PATCH_TYPES = new Set(COMMIT_TYPE_FILE.patch.filter((t) => !NEW_TYPES.has(t)));
 const FIX_TYPE = "fix";
 
 /**
@@ -155,123 +138,13 @@ function log(range: string): string[] {
   }
 }
 
-/**
- * SHA, subject AND body, so a commit can say something about itself that its
- * subject cannot — see BETA_ONLY_TRAILER — and so an override can name one.
- *
- * Records are separated by RS and the fields by NUL, because a commit body
- * contains blank lines, bullet lists and code fences, and every cheaper
- * separator has appeared inside one.
- */
+/** The range's commits; none when git cannot read it. */
 function commits(range: string): { sha: string; subject: string; body: string }[] {
   try {
-    return execFileSync("git", ["log", "--no-merges", "--format=%H%x00%s%x00%b%x1e", range], { encoding: "utf8" })
-      .split("\x1e")
-      .map((rec) => {
-        const [sha = "", subject = "", body = ""] = rec.split("\x00");
-        return { sha: sha.trim(), subject: subject.trim(), body };
-      })
-      .filter((c) => c.subject);
+    return rangeCommits(range);
   } catch {
     return [];
   }
-}
-
-/**
- * Corrections to a `Beta-only:` decision that can no longer be made in the commit.
- *
- * The trailer is the author's, and the author gets it wrong. Four cycles have
- * now shipped a fix whose trailer was missed or misapplied, and by the time a
- * review finds it the commit is on `beta`, which is never force-pushed — so
- * there is nowhere left to put the correction except beside the notes.
- *
- * docs/release-notes/overrides/1.18.0.json → applied to the v1.18.0 notes, and
- * nowhere else. A JSON array, each entry naming one commit:
- *
- *   [{ "commit": "c9d5c29", "betaOnly": true, "reason": "…" }]
- *
- * `betaOnly` is the decision the commit SHOULD have carried, so it works in
- * both directions: true holds a fix back that has no trailer, false shows one
- * whose trailer is wrong. `reason` is required — an override with no reason is
- * the same silent lie moved to a different file — and is printed to stderr when
- * it is applied, so the release log says what was changed and why.
- *
- * Every problem here throws. Generating the notes anyway is exactly the failure
- * this mechanism exists to prevent, and a stale or mistyped override is a
- * correction that would silently never be applied.
- *
- * The other correction is `{ "commit": "…", "omit": true, "reason": "…" }`: the
- * commit is in this release's history and its change is not in the release,
- * because a revert that also landed in it took the change out again. It is left
- * out of every section and counted nowhere, since nothing was held back — the
- * change is simply not there. It takes any visible commit, a `feat` included,
- * which `betaOnly` cannot reach: a feature is never "beta-only". A commit has
- * `betaOnly` or `omit`, not both.
- *
- * Returned by full SHA.
- */
-type Override =
-  | { omit: true; reason: string; given: string }
-  | { omit: false; betaOnly: boolean; reason: string; given: string };
-
-function betaOnlyOverrides(v: string): Map<string, Override> {
-  const file = path.join(releaseNotesDir(), "overrides", `${v}.json`);
-  const shown = path.posix.join("docs/release-notes/overrides", `${v}.json`);
-
-  let text: string;
-  try {
-    text = readFileSync(file, "utf8");
-  } catch (err) {
-    // The ordinary case: no release needs one. Anything else is a file that
-    // exists and could not be read, which is not the same answer at all.
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return new Map();
-    throw new Error(`cannot read ${shown}: ${(err as Error).message}`, { cause: err });
-  }
-
-  let list: unknown;
-  try {
-    list = JSON.parse(text);
-  } catch (err) {
-    throw new Error(`${shown} is not valid JSON: ${(err as Error).message}`, { cause: err });
-  }
-  if (!Array.isArray(list)) throw new Error(`${shown} must be a JSON array of overrides`);
-
-  const out = new Map<string, Override>();
-  list.forEach((entry: unknown, i: number) => {
-    const at = `${shown} entry ${i}`;
-    if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new Error(`${at} is not an object`);
-    const e = entry as Record<string, unknown>;
-    if (typeof e.commit !== "string" || !e.commit.trim()) throw new Error(`${at} has no "commit"`);
-    // A SHA, not a name. `git rev-parse` resolves "beta" perfectly happily, and
-    // an override pinned to a branch would apply to whatever that branch points
-    // at on the day the release is cut — the one thing a correction to a frozen
-    // commit must not be.
-    if (!/^[0-9a-f]{7,40}$/i.test(e.commit.trim())) {
-      throw new Error(`${at}: "${e.commit}" is not a commit SHA — an override must name one immutable commit`);
-    }
-    const omit = e.omit === true;
-    if (e.omit !== undefined && !omit) throw new Error(`${at} (${e.commit}): "omit" can only be true`);
-    if (omit && e.betaOnly !== undefined) throw new Error(`${at} (${e.commit}) has both "omit" and "betaOnly": it is one or the other`);
-    if (!omit && typeof e.betaOnly !== "boolean") throw new Error(`${at} (${e.commit}) needs "betaOnly": true or false, or "omit": true`);
-    if (typeof e.reason !== "string" || !e.reason.trim()) {
-      throw new Error(`${at} (${e.commit}) has no "reason" — say why the commit's own trailer cannot be trusted`);
-    }
-
-    let sha: string;
-    try {
-      sha = execFileSync("git", ["rev-parse", "--verify", "--quiet", `${e.commit.trim()}^{commit}`], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-      }).trim();
-    } catch (err) {
-      throw new Error(`${at}: ${e.commit} does not name one commit in this repository`, { cause: err });
-    }
-    if (out.has(sha)) throw new Error(`${at}: ${sha.slice(0, 9)} is overridden twice`);
-    const reason = e.reason.trim();
-    const given = e.commit.trim();
-    out.set(sha, omit ? { omit: true, reason, given } : { omit: false, betaOnly: e.betaOnly as boolean, reason, given });
-  });
-  return out;
 }
 
 const range = fromRef ? `${fromRef}..v${version}` : `v${version}`;
@@ -327,40 +200,82 @@ const featScopes = new Set<string>();
 // A prerelease keeps every fix either way, so its notes are not a place a
 // trailer decision can go wrong and the file for the stable version it is
 // building towards is deliberately not read here.
-const overrides = isPrerelease ? new Map() : betaOnlyOverrides(version);
+/**
+ * Corrections to a `Beta-only:` decision that can no longer be made in the commit.
+ *
+ * The trailer is the author's, and the author gets it wrong. Four cycles have
+ * now shipped a fix whose trailer was missed or misapplied, and by the time a
+ * review finds it the commit is on `beta`, which is never force-pushed — so
+ * there is nowhere left to put the correction except beside the notes.
+ *
+ * docs/release-notes/overrides/1.18.0.json → applied to the v1.18.0 notes, and
+ * nowhere else. A JSON array, each entry naming one commit:
+ *
+ *   [{ "commit": "c9d5c29", "betaOnly": true, "reason": "…" }]
+ *
+ * `betaOnly` is the decision the commit SHOULD have carried, so it works in
+ * both directions: true holds a fix back that has no trailer, false shows one
+ * whose trailer is wrong. `reason` is required — an override with no reason is
+ * the same silent lie moved to a different file — and is printed to stderr when
+ * it is applied, so the release log says what was changed and why.
+ *
+ * Every problem here throws. Generating the notes anyway is exactly the failure
+ * this mechanism exists to prevent, and a stale or mistyped override is a
+ * correction that would silently never be applied.
+ *
+ * The other correction is `{ "commit": "…", "omit": true, "reason": "…" }`: the
+ * commit is in this release's history and its change is not in the release,
+ * because a revert that also landed in it took the change out again. It is left
+ * out of every section and counted nowhere, since nothing was held back — the
+ * change is simply not there. It takes any visible commit, a `feat` included,
+ * which `betaOnly` cannot reach: a feature is never "beta-only".
+ *
+ * The third is `{ "commit": "…", "as": "add", "reason": "…" }`: the commit is
+ * read as that type, here and in the release level, which reads the same files
+ * through release-overrides.ts. It can only lower the level a commit releases
+ * at, so a `feat` too small to name a release after lists as an `add` under New
+ * and lets the release stay a patch. A commit has one of the three.
+ */
+const overrides = isPrerelease ? new Map<string, Override>() : overridesFor(version);
 const overridesApplied = new Set<string>();
 
-for (const { sha, subject, body } of entries) {
+for (const { sha, subject: written, body } of entries) {
+  const override = overrides.get(sha);
+  // First, so the commit is read as its new type everywhere below: shown or not,
+  // its section, and whether its scope reads as one this release introduced.
+  // retype() throws on an `as` that would raise the commit's level.
+  let subject = written;
+  if (override?.kind === "as") {
+    subject = retype(written, override.as, `docs/release-notes/overrides/${version}.json (${override.given})`);
+    overridesApplied.add(sha);
+    console.error(`[release-notes] ${sha.slice(0, 9)} counted as ${override.as}: — ${override.reason}`);
+  }
   const p = parseSubject(subject);
   if (!p) continue;
   // Skipped before featScopes: a feat(release) must not make `release` read as
   // a surface introduced this cycle.
   if (!isShownInNotes(p)) continue;
   const { type, scope, scopeKey: key, breaking: bang, text } = p;
-  const override = overrides.get(sha);
   // Before featScopes, so a feature that is not in the release does not make its
   // scope read as one introduced by it.
-  if (override?.omit) {
+  if (override?.kind === "omit") {
     overridesApplied.add(sha);
     console.error(`[release-notes] ${sha.slice(0, 9)} left out of the notes — ${override.reason}`);
     continue;
   }
-  if (!bang && MINOR_TYPES.has(type) && key) featScopes.add(key);
+  if (!bang && NEW_TYPES.has(type) && key) featScopes.add(key);
 
   const trailer = BETA_ONLY_TRAILER.test(body);
   // Only a patch-level commit is ever held back, so an override on anything else
   // would read as applied and change nothing. Left unapplied, and caught below.
   const correctable = !bang && PATCH_TYPES.has(type);
-  if (override && correctable) {
+  const decision = override?.kind === "betaOnly" && correctable ? override : null;
+  if (decision) {
     overridesApplied.add(sha);
-    console.error(`[release-notes] ${sha.slice(0, 9)} ${say(override.betaOnly, trailer)} — ${override.reason}`);
+    console.error(`[release-notes] ${sha.slice(0, 9)} ${say(decision.betaOnly, trailer)} — ${decision.reason}`);
   }
 
-  parsed.push({
-    type, scope, key, bang, text,
-    betaOnly: trailer,
-    override: override && correctable ? override.betaOnly : null,
-  });
+  parsed.push({ type, scope, key, bang, text, betaOnly: trailer, override: decision ? decision.betaOnly : null });
 }
 
 /** What an applied override did, for the release log. */
@@ -374,7 +289,7 @@ for (const [sha, o] of overrides) {
   if (overridesApplied.has(sha)) continue;
   throw new Error(
     `docs/release-notes/overrides/${version}.json names ${o.given}, which is not a non-breaking ${[...PATCH_TYPES].map((t) => `${t}:`).join("/")} commit in ${range} ` +
-      `(or, for an "omit", a visible commit there). An override that matches nothing is a correction that would never be applied.`,
+      `(or, for an "omit", a visible commit there; for an "as", any commit there). An override that matches nothing is a correction that would never be applied.`,
   );
 }
 
@@ -421,7 +336,7 @@ for (const entry of parsed) {
   seen.add(line);
 
   if (bang) breaking.push(line);
-  else if (MINOR_TYPES.has(type)) features.push(line);
+  else if (NEW_TYPES.has(type)) features.push(line);
   else if (type === FIX_TYPE) {
     if (isBuildOutFix(entry, oldScopes)) buildOutFixes++;
     else fixes.push(line);
