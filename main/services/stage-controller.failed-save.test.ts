@@ -320,10 +320,11 @@ describe("the update-window warning across a clock change", () => {
   it("still names next week's hour in the hour after this week's", async (t) => {
     captureConsole(t, "log", "warn", "error");
     const { serviceWindow } = await import("./service-window.js");
-    const { setAppTimeZone } = await import("./app-timezone.js");
     const NEXT_SUNDAY = Date.parse("2026-11-01T09:00:00Z"); // 03:00 CST, 169 h after 03:00 CDT on 25 Oct
-    setAppTimeZone("America/Chicago");
-    t.after(() => setAppTimeZone(null));
+    // Through the controller, as the setting is: a save re-applies the saved zone,
+    // so a zone set beside it would fall back to the host's (UTC in CI).
+    await stageController.setTimezone("America/Chicago");
+    t.after(() => stageController.setTimezone(null));
     t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-10-25T08:30:00Z") }); // 03:30 CDT
     serviceWindow.setWindows([{ open: NEXT_SUNDAY - 60 * 60_000, close: NEXT_SUNDAY + 60 * 60_000 }]);
     t.after(() => serviceWindow.setWindows([]));
