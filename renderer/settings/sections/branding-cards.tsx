@@ -7,7 +7,7 @@
 // card opens that asset's dialog (branding-dialogs.tsx); dropping an image file on
 // one opens it with that file in the crop editor. Nothing here edits.
 
-import { useEffect, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { ImageIcon, UploadIcon, UserRoundIcon } from "lucide-react";
 import type { StageState } from "@main/types/state";
 import { BrandLogo } from "../../components/brand-logo";
@@ -15,6 +15,7 @@ import { FieldDescription, FieldLabel, Switch } from "../../components/ui";
 import { cn } from "../../lib/cn";
 import { INK, iconInk, tabColor } from "../../lib/icon-ink";
 import { useFileDrop } from "../../lib/use-file-drop";
+import { useImageLoad } from "../../lib/use-image-load";
 
 /** A transparency checker that reads on a light or a dark surface: translucent grey
  *  squares, so whatever the theme's surface is shows between them. */
@@ -229,18 +230,8 @@ export function IdentityStage({
 /** Natural pixel size of an image, once it has loaded; null before that or when it
  *  cannot be measured. Only used for the "1024 × 1024" in a state line. */
 export function useImageSize(src: string | null): { w: number; h: number } | null {
-  const [size, setSize] = useState<{ src: string; w: number; h: number } | null>(null);
-  useEffect(() => {
-    if (!src || typeof Image === "undefined") return;
-    const img = new Image();
-    img.onload = () => setSize({ src, w: img.naturalWidth, h: img.naturalHeight });
-    img.src = src;
-    return () => {
-      img.onload = null;
-    };
-  }, [src]);
-  // Keyed by src so a replaced image never shows its predecessor's size.
-  return src && size && size.src === src && size.w > 0 ? size : null;
+  const load = useImageLoad(src);
+  return load.status === "loaded" ? { w: load.w, h: load.h } : null;
 }
 
 function AssetCard({

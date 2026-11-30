@@ -406,8 +406,9 @@ export interface VideoFeedsBundle {
 
 export type ImportFeedStatus = "new" | "same" | "differs" | "invalid";
 
-/** One field that differs between a file's feed and the one here. A password
- *  difference carries no values, ever. */
+/** One field that differs between a file's feed and the one here. `password`
+ *  means the file sets one, which replaces this server's: it carries no values
+ *  and is never compared with the stored one. */
 export interface FeedDifference {
   field: "name" | "kind" | "url" | "username" | "protocol" | "player" | "ref" | "password" | "audioConversion" | "audioSourceUrl";
   here?: string;

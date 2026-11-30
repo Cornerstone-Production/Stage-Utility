@@ -20,6 +20,7 @@
 
 import { execFile, spawn } from "node:child_process";
 import { errorMessage } from "./errors.js";
+import { replyText } from "./reply-error.js";
 
 import { APP_ROOT } from "./app-root.js";
 import { summarizeChangelog } from "./changelog.js";
@@ -523,11 +524,12 @@ export class Updater {
         error: null,
       };
     } catch (err) {
+      console.warn(`[updater] the update check failed: ${scrub(errorMessage(err))}`);
       this.status = {
         ...this.status,
         phase: "idle",
         lastCheckedAt: new Date().toISOString(),
-        error: errorMessage(err),
+        error: replyText(errorMessage(err)),
       };
     }
     this.broadcast();
@@ -587,7 +589,8 @@ export class Updater {
       } catch (err) {
         // Same contract as a failed `git fetch` on the git path: report it, keep
         // the last known numbers, stay idle.
-        error = errorMessage(err);
+        console.warn(`[updater] the release check failed: ${scrub(errorMessage(err))}`);
+        error = replyText(errorMessage(err));
       }
     } else {
       error =

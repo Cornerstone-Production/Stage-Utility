@@ -3,6 +3,7 @@
 // secrets via secretsStore; broadcasts "integrations:state-changed".
 
 import { errorMessage } from "./errors.js";
+import { replyText } from "./reply-error.js";
 import type { IntegrationDescriptor, IntegrationState } from "../types/integrations.js";
 import { scrub, scrubError } from "./scrub.js";
 import type { PeopleCountDTO } from "../types/stage.js";
@@ -19,6 +20,7 @@ import { oscManager } from "./osc-manager.js";
 import { rosstalkManager } from "./rosstalk-manager.js";
 import { prodcomService } from "./prodcom-service.js";
 import { propresenterService, propresenterManager, type PropInstanceConfig } from "./propresenter-service.js";
+import { secretsMatch } from "./secret-compare.js";
 import { secretsStore } from "./secrets.js";
 import {
   DEFAULT_POLL_SECONDS as SENSOURCE_DEFAULT_POLL_SECONDS,
@@ -1188,7 +1190,7 @@ export function secretMigrationNotes(
   // one. log-injection.test.ts reads the interpolation, not the provenance, and
   // it is right to.
   const note =
-    `stored credentials could not be moved out of settings.json (${scrub(result.why, 120)}), ` +
+    `stored credentials could not be moved out of settings.json (${scrub(replyText(result.why), 120)}), ` +
     "so they are still in every config snapshot — see /log";
   return new Map(Object.keys(plan.found).map((id) => [id, note]));
 }
@@ -1729,7 +1731,7 @@ class IntegrationManager {
     const secretsChanged =
       removed.length > 0 ||
       movedAway.length > 0 ||
-      Object.entries(newSecrets).some(([k, v]) => existingSecrets[k] !== v);
+      Object.entries(newSecrets).some(([k, v]) => !secretsMatch(v, existingSecrets[k]));
     if (secretsChanged) {
       try {
         await secretsStore.setSecrets(id, nextSecrets);

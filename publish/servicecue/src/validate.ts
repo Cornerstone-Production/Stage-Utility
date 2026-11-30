@@ -66,14 +66,15 @@ function isTimeZone(value: unknown): value is string {
  */
 export function publicStateProblem(state: Partial<PublicState>): string | null {
   const nullOr = (value: unknown, ok: (v: unknown) => boolean) => value === null || ok(value);
+  const image: [string, (v: unknown) => boolean] = [
+    `${ASSET_PATH_PREFIX}<an image name> or null`,
+    (v) => nullOr(v, (l) => typeof l === "string" && l.startsWith(ASSET_PATH_PREFIX) && isAssetName(l.slice(ASSET_PATH_PREFIX.length))),
+  ];
   const checks: [keyof PublicState, string, (v: unknown) => boolean][] = [
     ["accentColor", "a #rrggbb colour or null", (v) => nullOr(v, (c) => typeof c === "string" && ACCENT_COLOR.test(c))],
-    [
-      "appLogo",
-      `${ASSET_PATH_PREFIX}<an image name> or null`,
-      (v) => nullOr(v, (l) => typeof l === "string" && l.startsWith(ASSET_PATH_PREFIX) && isAssetName(l.slice(ASSET_PATH_PREFIX.length))),
-    ],
+    ["appLogo", ...image],
     ["appLogoMonochrome", "true or false", (v) => typeof v === "boolean"],
+    ["emptySlotLogo", ...image],
     ["hourCycle", '"12h" or "24h"', (v) => v === "12h" || v === "24h"],
     ["pcoConfigured", "true or false", (v) => typeof v === "boolean"],
     ["timezone", "a time zone name or null", (v) => nullOr(v, isTimeZone)],

@@ -40,6 +40,7 @@
 
 import { CARD_HAIRLINE, opaqueGroundFor } from "../types/readout-types.js";
 import type { LayoutObject, View } from "../types/views.js";
+import { walkLayoutObjects } from "./view-refs.js";
 
 /**
  * The card the registry used to write, and the one it writes now.
@@ -124,13 +125,7 @@ export function migrateViews(
  *  Counts an object ONCE however many of its defaults are being replaced. */
 function countMatching(views: readonly View[], matches: (style: LayoutObject["style"]) => boolean): number {
   let n = 0;
-  const walk = (objs: readonly LayoutObject[] | undefined) => {
-    for (const o of objs ?? []) {
-      if (matches(o.style)) n++;
-      walk(o.children);
-    }
-  };
-  for (const v of views) walk(v.layout?.objects);
+  for (const v of views) walkLayoutObjects(v.layout?.objects ?? [], (o) => { if (matches(o.style)) n++; });
   return n;
 }
 

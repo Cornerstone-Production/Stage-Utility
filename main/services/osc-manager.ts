@@ -58,6 +58,7 @@ class OscManager {
       this.targets = list;
     },
     save: (next) => oscStore.save(next.map(configOf)),
+    switchOff: (t) => ({ ...t, enabled: false }),
   });
   private sendSocket: dgram.Socket | null = null;
   private recvSocket: dgram.Socket | null = null;
@@ -111,7 +112,7 @@ class OscManager {
     console.log("[osc] init");
     const settings = await settingsStore.load();
     this.feedbackPort = settings.oscFeedbackPort ?? 9000;
-    const cfgs = await oscStore.load();
+    const cfgs = settings.oscTargetsSwitchedOn ? await oscStore.load() : await this.switchOnOnce(await oscStore.load());
     this.targets = cfgs.map(idleTarget);
     this.ensureSendSocket();
     this.reapply();
@@ -119,24 +120,54 @@ class OscManager {
     console.log(`[osc] init complete — ${this.targets.length} target(s), feedback port ${this.feedbackPort}`);
   }
 
+  /**
+   * The first start since send() reads a target's switch: every stored target is
+   * switched on, so one left off (as every new target used to be made) does not go
+   * silent, and the settings flag records the pass so a target switched off after
+   * it stays off. Only `enabled` changes. A save that fails leaves the targets as
+   * they are and the pass for the next start: said, and not thrown, because this is
+   * a boot step with nobody above it who could act and a full disk must not stop
+   * the server starting.
+   */
+  private async switchOnOnce(cfgs: OscTargetConfig[]): Promise<OscTargetConfig[]> {
+    // A file that could not be read served its defaults: no targets, so recording
+    // the pass would leave the real ones off for good once it reads again; or no
+    // flag, though the pass may have run, so switching on would undo the
+    // operator's offs.
+    const unreadable = oscStore.refusingSaves() ?? settingsStore.refusingSaves();
+    if (unreadable || oscStore.loadedFromCorrupt || settingsStore.loadedFromCorrupt()) {
+      console.warn(`[osc] switching the stored targets on waits for a start that can read them: ${scrub(unreadable?.message ?? "a file was corrupt")}`);
+      return cfgs;
+    }
+    const off = cfgs.filter((c) => !c.enabled);
+    const next = off.length > 0 ? cfgs.map((c) => (c.enabled ? c : { ...c, enabled: true })) : cfgs;
+    try {
+      // The targets first: a crash before the flag only runs a pass that changes nothing.
+      if (off.length > 0) await oscStore.save(next);
+    } catch (err) {
+      console.warn(`[osc] switching the stored targets on was not saved, so it is tried again at the next start: ${scrub(errorMessage(err))}`);
+      return cfgs;
+    }
+    // The targets are on, on disk: what runs now. A flag that did not save runs a
+    // pass at the next start that finds them on already.
+    await settingsStore.patch({ oscTargetsSwitchedOn: true }).catch((err: unknown) => {
+      console.warn(`[osc] the targets are switched on, but that the pass ran was not saved, so it runs again at the next start: ${scrub(errorMessage(err))}`);
+    });
+    if (off.length > 0) {
+      console.log(
+        `[osc] switched on ${scrub(off.length)} target(s) left off, once, since a target switched off is now sent nothing: ${scrub(off.map((c) => c.name).join(", "))}`,
+      );
+    }
+    return next;
+  }
+
   // ── Public API ─────────────────────────────────────────────────────────
 
-  /**
-   * Re-read targets from disk and reapply.
-   *
-   * For a writer that legitimately bypasses this manager — the view importer
-   * merges targets in as part of a bundle. Without this the manager keeps its
-   * stale in-memory array, so an imported target is not live AND the next
-   * save writes that array back over the file, erasing it. Queued behind the
-   * edits already out, so none of them puts its older list back after it; the
-   * importer's own read and write of the file are not (view-import.ts).
-   */
-  async reloadTargets(): Promise<void> {
-    await this.saved.reload(async () =>
-      (await oscStore.load()).map(idleTarget),
-    );
-    this.reapply();
-    this.bindFeedback();
+  /** Add the targets a view import carries that are not here: see SavedList.addMissing. */
+  async importTargets(incoming: readonly OscTargetConfig[]): Promise<{ added: OscTarget[]; kept: OscTarget[] }> {
+    const result = await this.saved.addMissing(incoming.map(idleTarget));
+    if (result.added.length > 0) this.reapply();
+    return result;
   }
 
   listTargets(): OscTarget[] {
@@ -237,7 +268,7 @@ class OscManager {
       {
         id: randomUUID(),
         name: newTargetName(params.name, "OSC target", list),
-        enabled: false,
+        enabled: true,
         connection: "disconnected",
         message: null,
         config: { port: 8000 },
@@ -248,9 +279,9 @@ class OscManager {
   }
 
   /**
-   * Waits for its save, switching off included: send() does not read `enabled`,
-   * so an OSC target's switch takes nothing out of service but its subscribe
-   * keepalive. Removing it does (see removeTarget).
+   * Switching a target off is taking it out of service, so it applies at once and
+   * stays off if its save fails (see saved-list.ts). Every other change, switching
+   * one on included, waits for its save.
    */
   async updateTarget(params: {
     id: string;
@@ -258,7 +289,7 @@ class OscManager {
   }): Promise<OscTarget[]> {
     requireTarget(this.targets, params.id, "OSC");
     const p = params.patch;
-    await this.saved.edit((list) => {
+    const change = (list: readonly OscTarget[]): readonly OscTarget[] => {
       // Gone by its turn only if a newer removal took it, which wins.
       const t = list.find((x) => x.id === params.id);
       if (!t) return list;
@@ -267,14 +298,15 @@ class OscManager {
       if (p.enabled !== undefined) next.enabled = p.enabled;
       if (p.config !== undefined) next.config = { ...t.config, ...p.config };
       return list.map((x) => (x.id === t.id ? next : x));
-    });
+    };
+    await this.saved.update(params.id, p.enabled === false, change, () => this.reapply());
     this.reapply();
     return this.listTargets();
   }
 
   /**
-   * Out of service at once: nothing sends to it from the moment it is removed,
-   * and it stays removed if its save fails (see saved-list.ts).
+   * Out of service at once, like switching it off: nothing sends to it from the
+   * moment it is removed, and it stays removed if its save fails (see saved-list.ts).
    */
   async removeTarget(params: { id: string }): Promise<OscTarget[]> {
     requireTarget(this.targets, params.id, "OSC");
@@ -306,6 +338,7 @@ class OscManager {
   async send(targetId: string, address: string, args: OscArg[] = []): Promise<{ ok: boolean }> {
     const t = this.targets.find((c) => c.id === targetId);
     if (!t) throw new Error(`osc:send — unknown target: ${targetId}`);
+    if (!t.enabled) throw new Error(`osc:send — target "${t.name}" is switched off`);
     const { host, port } = this.addrOf(t);
     if (!host || !port) throw new Error(`osc:send — target "${t.name}" has no host/port`);
     if (!address.startsWith("/")) throw new Error("OSC address must start with '/'");

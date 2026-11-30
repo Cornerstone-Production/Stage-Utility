@@ -8,7 +8,8 @@
 // be four requests from the browser, and a page that is closing sends only the first.
 //
 // PURE: no store, no engine. The route reads the facts and runs the plan; the fixture the
-// renderer's tests answer through runs the same plan against an in-memory rule list.
+// renderer's tests answer through runs the same plan against an in-memory rule list. The
+// manifest is asked for only when a new command is named: building it can ask Companion.
 //
 // COPY ON WRITE: when another Button also presses the Button's rule (a duplicate made
 // before this pick), rewriting it would change what the copy does under its feet. The rule
@@ -51,7 +52,8 @@ export interface OwnedPressFacts {
   rules: readonly Rule[];
   /** Where each command is used, keyed by cueKey (button-ownership's cueUsage, as a Map). */
   usage: ReadonlyMap<string, readonly CueButtonUse[]>;
-  manifest: Parameters<typeof namesTakenForNewCue>[1];
+  /** The names the manifest lists, read only when a new command is named: a rewrite keeps its name. */
+  manifest: () => Parameters<typeof namesTakenForNewCue>[1] | Promise<Parameters<typeof namesTakenForNewCue>[1]>;
 }
 
 export type OwnedPressPlan =
@@ -94,7 +96,7 @@ function otherUsers(facts: OwnedPressFacts, cue: string, req: OwnedPressRequest)
   });
 }
 
-export function planOwnedPress(req: OwnedPressRequest, facts: OwnedPressFacts): OwnedPressPlan {
+export async function planOwnedPress(req: OwnedPressRequest, facts: OwnedPressFacts): Promise<OwnedPressPlan> {
   const pickName = req.target.name.trim() || req.target.action.id;
   // The rule's name, in the Automation list, is the label first. What the Button DRAWS when
   // its label is blank is `says`, and that is the pick's name only: a label typed at pick
@@ -119,7 +121,7 @@ export function planOwnedPress(req: OwnedPressRequest, facts: OwnedPressFacts): 
       patch: { name: ruleName, action: req.target.action, enabled: true, trigger },
     };
   }
-  const taken = namesTakenForNewCue(facts.rules, facts.manifest);
+  const taken = namesTakenForNewCue(facts.rules, await facts.manifest());
   // The label first, the pick's name when the label has no letters in it.
   const cue = deriveCueName(slugForNewCue(ruleName) ? ruleName : req.target.name, taken, BUTTON_CUE);
   // `says` because a Button with no label draws the command's spoken name, and without it the

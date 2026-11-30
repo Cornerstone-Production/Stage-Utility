@@ -47,9 +47,27 @@ const keys = (k: KnownPlan[]) => k.map((x) => `${x.plan.serviceTypeId}/${x.plan.
 describe("what the public may see of the state", () => {
   it("is exactly these fields, with the zone the app's clocks run in", () => {
     const out = publicState(fixtureState({ timezone: null }), "Pacific/Auckland");
-    assert.deepEqual(Object.keys(out).sort(), ["accentColor", "appLogo", "appLogoMonochrome", "hourCycle", "pcoConfigured", "timezone"]);
+    assert.deepEqual(Object.keys(out).sort(), [
+      "accentColor",
+      "appLogo",
+      "appLogoMonochrome",
+      "emptySlotLogo",
+      "hourCycle",
+      "pcoConfigured",
+      "timezone",
+    ]);
     assert.equal(out.timezone, "Pacific/Auckland", "the state's own null, or a zone it names, was published");
     assert.equal(publicState(fixtureState({ timezone: "Canary/Host" }), "America/Denver").timezone, "America/Denver");
+  });
+
+  it("sends an image only as a stored file's address, and anything else as null, so the page does not refuse the whole state", () => {
+    const out = publicState(fixtureState({ appLogo: "data:image/png;base64,AAAA", emptySlotLogo: "/etc/passwd" }), "UTC");
+    assert.equal(out.appLogo, null);
+    assert.equal(out.emptySlotLogo, null);
+    const kept = publicState(fixtureState({ emptySlotLogo: "/branding-images/fedcba9876543210.webp" }), "UTC");
+    assert.equal(kept.appLogo, "/branding-images/0123456789abcdef.png");
+    assert.equal(kept.emptySlotLogo, "/branding-images/fedcba9876543210.webp");
+    assert.equal(publicState(fixtureState({ emptySlotLogo: undefined }), "UTC").emptySlotLogo, null);
   });
 });
 

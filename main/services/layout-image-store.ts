@@ -16,6 +16,7 @@ import { atomicWrite } from "./write-queue.js";
 import { errorMessage, isNotFound } from "./errors.js";
 import { fileExists } from "./file-exists.js";
 import { scrub } from "./scrub.js";
+import { walkLayoutObjects } from "./view-refs.js";
 
 /** The folder under the data directory the images live in. */
 export const LAYOUT_IMAGE_DIR = "layout-images";
@@ -70,14 +71,13 @@ const PRUNE_GRACE_MS = 6 * 60 * 60 * 1000;
 
 /** Collect referenced "/layout-images/<file>" names from a layout's objects (recursive). */
 function collectRefs(objs: LayoutObject[] | undefined, into: Set<string>): void {
-  for (const o of objs ?? []) {
+  walkLayoutObjects(objs ?? [], (o) => {
     const cfg = o.config as { type?: string; src?: string };
     if (cfg?.type === "image" && typeof cfg.src === "string") {
       const m = /\/layout-images\/([^/?#]+)/.exec(cfg.src);
       if (m) into.add(m[1]);
     }
-    if (o.children?.length) collectRefs(o.children, into);
-  }
+  });
 }
 
 /** Delete stored images no longer referenced by any View / layout template / group

@@ -61,11 +61,12 @@ function inRepo<T>(dir: string, fn: () => T): T {
   }
 }
 
-// Every patch type is checked the same way, against a commit of every minor type:
-// both lists are main/services/commit-types.json's, so a type added there is
-// covered the day it is added.
-const PATCH_TYPES = COMMIT_TYPE_FILE.patch;
-const MINOR_TYPES = COMMIT_TYPE_FILE.minor;
+// Every patch type that is not a capability is checked the same way, against a
+// commit of every capability type (`feat`, and the patch-level `add`): both lists
+// are main/services/commit-types.json's, so a type added there is covered the day
+// it is added.
+const MINOR_TYPES = COMMIT_TYPE_FILE.capability;
+const PATCH_TYPES = COMMIT_TYPE_FILE.patch.filter((t) => !MINOR_TYPES.includes(t));
 
 describe("findBetaOnlyCandidates", () => {
   it("flags a patch-level commit that shares a file with a feature since the stable tag, naming the feature", () => {
@@ -113,14 +114,17 @@ describe("findBetaOnlyCandidates", () => {
     }
   });
 
-  it("never flags a feat: commit itself", () => {
-    const dir = makeRepo();
-    commit(dir, "old.txt", "old", "chore: seed");
-    run(dir, ["tag", "v1.0.0"]);
-    commit(dir, "thing.txt", "new", "feat(thing): add the thing");
+  it("never flags a capability commit itself, feat: or the patch-level add:", () => {
+    for (const feat of MINOR_TYPES) {
+      const dir = makeRepo();
+      commit(dir, "old.txt", "old", "chore: seed");
+      run(dir, ["tag", "v1.0.0"]);
+      commit(dir, "thing.txt", "new", "feat(thing): add the thing");
+      commit(dir, "thing.txt", "more", `${feat}(thing): add to the thing`);
 
-    const flagged = inRepo(dir, () => findBetaOnlyCandidates("v1.0.0", "v1.0.0"));
-    assert.equal(flagged.length, 0);
+      const flagged = inRepo(dir, () => findBetaOnlyCandidates("v1.0.0", "v1.0.0"));
+      assert.equal(flagged.length, 0, feat);
+    }
   });
 
   it("counts a feat that landed before base-ref but after the stable tag", () => {

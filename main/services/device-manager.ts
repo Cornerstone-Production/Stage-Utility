@@ -3,6 +3,12 @@
 // `${connectionId}::${providerChannelId}` before reaching StageController.
 
 import { sameJson } from "./canonical-json.js";
+
+/** A config as a reconnect decision reads it: a blank value is the same
+ *  setting as none, which is what the panel saves for a field it shows empty. */
+function meaningful(config: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(config).filter(([, v]) => v !== "" && v !== null && v !== undefined));
+}
 import { errorMessage } from "./errors.js";
 import type { DeviceChannel, DeviceProvider } from "../types/devices.js";
 import type { WirelessConnection } from "../types/devices.js";
@@ -79,7 +85,7 @@ export class DeviceManager {
     const wanted = new Map(connections.filter((c) => c.enabled && providerRegistry.hasDriver(c.providerId)).map((c) => [c.id, c]));
     for (const [id, entry] of this.entries) {
       const conn = wanted.get(id);
-      if (conn && conn.providerId === entry.providerId && sameJson(conn.config, entry.config)) continue;
+      if (conn && conn.providerId === entry.providerId && sameJson(meaningful(conn.config), meaningful(entry.config))) continue;
       console.log(`[device-manager] ${conn ? "reconnecting changed" : "disconnecting removed/disabled"} connection: ${id}`);
       try {
         await entry.provider.disconnect();

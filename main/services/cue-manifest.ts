@@ -224,6 +224,9 @@ export async function cueManifest(opts: { includeHidden?: boolean } = {}): Promi
   }
 
   const buttons: ManifestButton[] = [];
+  // A Button's own command has a generated name (`btn_…`); with no `says` its rule, named for the label
+  // or the action, is what the Button reads. Two Buttons may read alike, so these skip distinctSpokenNames.
+  const ownNames = new Set<string>();
   for (const rule of rules) {
     if (rule.trigger.id !== CALL_TRIGGER_ID || paired.has(rule.id)) continue;
     const cue = calledCueName(rule.trigger);
@@ -239,11 +242,13 @@ export async function cueManifest(opts: { includeHidden?: boolean } = {}): Promi
       hidden += 1;
       if (!opts.includeHidden) continue;
     }
+    const own = rule.ownedBy && !String(rule.trigger.params.says ?? "").trim() ? rule.name.trim() : "";
+    if (own) ownNames.add(cue);
     buttons.push({
       ...(hiddenButton ? { hiddenFromHome: true as const } : {}),
       ...(isBuiltinRule(rule) ? { builtin: true as const } : {}),
       id: cue,
-      name: spokenCueName(rule.trigger.params, cue),
+      name: own || spokenCueName(rule.trigger.params, cue),
       room: roomOf(rule),
       cue,
       available: pressable(rule),
@@ -258,7 +263,7 @@ export async function cueManifest(opts: { includeHidden?: boolean } = {}): Promi
     switches.map((s) => ({ key: s.id, kind: "switch" as const, id: s.id, friendly: s.name })),
   );
   const buttonNames = distinctSpokenNames(
-    buttons.map((b) => ({ key: b.id, kind: "button" as const, id: b.id, friendly: b.name })),
+    buttons.filter((b) => !ownNames.has(b.id)).map((b) => ({ key: b.id, kind: "button" as const, id: b.id, friendly: b.name })),
   );
   for (const s of switches) s.name = switchNames.get(s.id) ?? s.name;
   for (const b of buttons) b.name = buttonNames.get(b.id) ?? b.name;

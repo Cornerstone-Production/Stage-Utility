@@ -16,9 +16,9 @@ A push containing only `docs`/`chore`/`refactor`/`test`/`ci`/`build`/`revert` pr
 **no release**, so documentation churn does not mint versions.
 
 Otherwise the level is the highest severity among every commit since the last
-**stable** release — one `feat` among twenty `docs` makes it a minor. `fix`, `perf`
-and `polish` are patch level, so a release of only those is X.Y.Z+1. A `feat`,
-`fix`, `perf` or `polish` scoped to the tooling itself (`release`, `ci`, `dx`,
+**stable** release — one `feat` among twenty `docs` makes it a minor. `add`, `fix`,
+`perf` and `polish` are patch level, so a release of only those is X.Y.Z+1. A
+`feat`, `add`, `fix`, `perf` or `polish` scoped to the tooling itself (`release`, `ci`, `dx`,
 `test`) is left out of that reading, and out of the notes; see
 `scripts/release-level.sh`. Measuring from the last stable rather than the last
 tag is what lets a beta line accumulate:

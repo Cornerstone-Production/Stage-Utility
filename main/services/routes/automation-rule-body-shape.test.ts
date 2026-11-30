@@ -73,6 +73,7 @@ describe("POST /api/automation/rules body shape", () => {
       ["a string", "x"],
       ["an array", []],
       ["a step with a non-string id", { id: 5, params: {} }],
+      ["a step whose id is only spaces", { id: "  ", params: {} }],
       ["a step whose params is an array", { id: "x", params: [] }],
     ] as const) {
       test(`${key} as ${label} is 400 and creates nothing`, async () => {
@@ -82,6 +83,15 @@ describe("POST /api/automation/rules body shape", () => {
         assert.equal(automationEngine.listRules().length, 0);
       });
     }
+  }
+
+  for (const [label, name] of [["missing", undefined], ["blank", ""], ["only spaces", "   "], ["not text", 5]] as const) {
+    test(`a name that is ${label} is 400 and creates nothing`, async () => {
+      const res = await post(rule({ name }));
+      assert.equal(res.status, 400);
+      assert.match(errorOf(res), /body\.name/);
+      assert.equal(automationEngine.listRules().length, 0);
+    });
   }
 
   test("a step with no params is saved with params {}", async () => {
@@ -115,6 +125,21 @@ describe("PATCH /api/automation/rules/:id body shape", () => {
       assert.deepEqual(automationEngine.listRules()[0][key], before);
     });
   }
+
+  test("a name of only spaces is 400 and leaves the rule alone", async () => {
+    const id = await existing();
+    const res = await patch(id, { name: "   " });
+    assert.equal(res.status, 400);
+    assert.match(errorOf(res), /body\.name/);
+    assert.equal(automationEngine.listRules()[0].name, "SPL alarm cue");
+  });
+
+  test("a patch that carries no name saves, even on a rule stored with a blank one", async () => {
+    // A restored or hand-edited file can hold one; only what a patch carries is judged.
+    const made = await automationEngine.addRule({ ...rule(), name: " " } as never);
+    const res = await patch(made.id, { cooldownSec: 5 });
+    assert.equal(res.status, 200);
+  });
 
   test("a patch that carries no steps is unaffected", async () => {
     const id = await existing();

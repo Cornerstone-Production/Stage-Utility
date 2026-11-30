@@ -74,15 +74,34 @@ export function logShortened(full: string, shown: string): void {
 }
 
 /**
+ * The status a thrown value answers: the one rule for the dispatcher (remote-server.ts,
+ * fallback 500) and for a route's own catch (fallback 400, the body it refused).
+ *
+ * Some failures are the caller's situation, and a status is opt-in so a stray `status` on
+ * an unrelated error cannot turn a real fault into a 2xx-ish answer: an oversized body is
+ * 413, editing a service that is recording is 409, a body or record the server refuses is
+ * 400, and a store it cannot read is 503. A malformed `%` escape (URIError) is 400. A
+ * failed write (a filesystem error: a full or read-only disk) is 500 whatever the route
+ * would answer for a refusal. Anything else is `fallback`.
+ */
+export function replyStatus(err: unknown, fallback = 500): number {
+  if (err instanceof URIError) return 400;
+  const declared = (err as { status?: unknown } | null)?.status;
+  if (typeof declared === "number") return declared === 413 || declared === 409 || declared === 400 || declared === 503 ? declared : fallback;
+  return fileCode(err) ? 500 : fallback;
+}
+
+/**
  * What to tell the caller about a thrown value.
  *
  * An error that declares its own status (a 409 refusal, the 503 of an unreadable
  * store) is the app's own sentence about a situation it chose to name, so it is
  * cleaned and kept. A bare filesystem error is the disk's words, not the app's,
- * and becomes a sentence an operator can act on.
+ * and becomes a sentence an operator can act on. `hide` is for a caller holding a
+ * secret the error may quote.
  */
-export function replyMessage(err: unknown): string {
-  const full = errorMessage(err);
+export function replyMessage(err: unknown, hide: (text: string) => string = (text) => text): string {
+  const full = hide(errorMessage(err));
   const declared = (err as { status?: unknown } | null)?.status;
   const code = typeof declared === "number" ? undefined : fileCode(err);
   const shown = code ? `${FILE_CODES.get(code)}${SEE_LOG}` : replyText(full);

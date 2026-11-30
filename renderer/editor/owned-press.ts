@@ -6,10 +6,11 @@
 // Simulate, Disarm, the service guard and the activity log. This file is the pure
 // half (finding the Button's own rule, what kind of press it is) and the two writes.
 //
-// The rule is written when the pick is made, not when the layout is saved. Picking
-// again on the same Button rewrites that rule in place, found by `ownedBy`, so the
-// command's name does not change when the label or the pick does, and leaving the
-// editor without saving strands nothing that a second pick would not reuse.
+// The rule is written when the pick is made, not when the layout is saved, and the
+// same request points the Button in its saved layout at it, so a pick sent as the page
+// closes still binds. Picking again on the same Button rewrites that rule in place,
+// found by `ownedBy`, so the command's name does not change when the label or the
+// pick does.
 //
 // A failure is RETURNED, never thrown and never logged away: the caller leaves the
 // Button as it was and tells the operator what the server said. The server logs

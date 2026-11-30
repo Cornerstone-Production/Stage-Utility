@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, test, beforeEach } from "node:test";
+import { after, describe, test, beforeEach } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 // A real data directory, never the operator's.
@@ -9,6 +9,9 @@ const { viewsStore } = await import("./views-store.js");
 const { oscStore } = await import("./osc-store.js");
 const { applyViewBundle } = await import("./view-import.js");
 const { addBroadcastListener } = await import("./broadcaster.js");
+const { oscManager } = await import("./osc-manager.js");
+const { rosstalkManager } = await import("./rosstalk-manager.js");
+const { rosstalkStore } = await import("./rosstalk-store.js");
 
 const bundle = (over: Record<string, unknown> = {}) => ({
   kind: "stage-utility-view", version: 1, appVersion: "1.0.0",
@@ -25,7 +28,12 @@ const bundle = (over: Record<string, unknown> = {}) => ({
 
 beforeEach(async () => {
   await viewsStore.save([] as never);
-  await oscStore.save([] as never);
+  for (const t of oscManager.listTargets()) await oscManager.removeTarget({ id: t.id });
+});
+// An imported target is live: a manager keeps its timers and sockets until stopped.
+after(() => {
+  oscManager.stop();
+  rosstalkManager.stopAll();
 });
 
 describe("importing a bundle", () => {
@@ -138,7 +146,7 @@ describe("importing a bundle", () => {
   });
 
   test("a local target of the same id is never overwritten", async () => {
-    await oscStore.save([{ id: "osc-a", name: "MINE", enabled: true, config: { host: "10.0.0.1", port: 8000 } }] as never);
+    await oscManager.importTargets([{ id: "osc-a", name: "MINE", enabled: true, config: { host: "10.0.0.1", port: 8000 } }]);
     const report = await applyViewBundle(bundle({
       targets: { osc: [{ id: "osc-a", name: "THEIRS", enabled: true, config: { host: "192.168.1.1", port: 9000 } }], rosstalk: [] },
     }));
@@ -155,6 +163,18 @@ describe("importing a bundle", () => {
     }));
     assert.equal((await oscStore.load()).length, 1, "a duplicate id landed in the store");
     assert.equal(report.targetsAdded.length, 1);
+  });
+
+  test("a RossTalk target that is not here is added, and one that is, kept", async () => {
+    // Switched off, so the manager dials nothing.
+    const t = { id: "rt-1", name: "Switcher", enabled: false, config: { host: "192.168.1.60", port: 7788, family: "carbonite" as const } };
+    const first = await applyViewBundle(bundle({ targets: { osc: [], rosstalk: [t] } }));
+    assert.deepEqual(first.targetsAdded, [{ kind: "rosstalk", id: "rt-1", name: "Switcher" }]);
+    assert.ok((await rosstalkStore.loadTargets()).some((x) => x.id === "rt-1"), "the imported target is not in the file");
+    assert.ok(rosstalkManager.listTargets().some((x) => x.id === "rt-1"), "the imported target is not in the server");
+    const again = await applyViewBundle(bundle({ targets: { osc: [], rosstalk: [{ ...t, name: "Theirs" }] } }));
+    assert.deepEqual(again.targetsKept, [{ kind: "rosstalk", id: "rt-1", name: "Theirs" }]);
+    assert.equal(rosstalkManager.listTargets().find((x) => x.id === "rt-1")?.name, "Switcher");
   });
 
   test("a target that is not here is added", async () => {
@@ -214,13 +234,13 @@ describe("importing a bundle", () => {
 });
 
 describe("a bundle carrying two ServiceCue presets with one id", () => {
-  // mergeTargets, twenty lines below the code this covers, grows its `have` set
-  // inside the loop and says why in a comment: "two incoming targets sharing an
-  // id would otherwise both be appended, leaving a duplicate id in the store."
+  // The target import (SavedList.addMissing) grows its `have` set inside the
+  // loop, because two incoming targets sharing an id would otherwise both be
+  // appended, leaving a duplicate id in the store.
   //
   // The ServiceCue merge is the same shape re-implemented, and it computed the
   // add-list with a filter BEFORE the loop grew the seen-set — so it dropped the
-  // guard the sibling ten lines away was written to keep. An export cannot
+  // guard the target import was written to keep. An export cannot
   // normally produce this, but an import is the one place a hand-edited or
   // concatenated file arrives, which is exactly when a store must not be
   // corrupted.
@@ -691,6 +711,22 @@ describe("patch variants", () => {
     assert.equal(report.patchVariants[0]!.outcome, "added");
   });
 
+  test("a patch save that fails on a file names no file on the server in the report the browser reads", async () => {
+    await blankPatch();
+    const store = patchStore as unknown as { save: unknown };
+    const real = store.save;
+    store.save = async () => { throw new Error("EACCES: permission denied, open '/srv/stage-utility/patch.json'"); };
+    try {
+      const report = await applyViewBundle(withVariant());
+      const line = report.skipped.find((k) => k.startsWith("patch variants — could not be saved"));
+      assert.ok(line, `the failure was swallowed: ${JSON.stringify(report.skipped)}`);
+      assert.ok(!line.includes("/srv/stage-utility"), `the report names a path: ${line}`);
+      assert.match(line, /EACCES/, "the code is lost");
+    } finally {
+      store.save = real;
+    }
+  });
+
   test("a save that fails late is reported, and claims nothing landed", async () => {
     // patchStore.save runs after the views, boards, notes, images and targets
     // are already committed. A throw there used to fail the whole import, and
@@ -803,6 +839,22 @@ describe("presets", () => {
     const saved = await presetsStore.load();
     assert.equal(saved.length, 1);
     assert.equal(saved[0]!.name, "From the file");
+  });
+
+  test("a preset save that fails on a file names no file on the server in the report the browser reads", async () => {
+    await presetsStore.save([p("p1", "Mine")] as never);
+    const store = presetsStore as unknown as { save: unknown };
+    const real = store.save;
+    store.save = async () => { throw new Error("EACCES: permission denied, open '/srv/stage-utility/presets.json'"); };
+    try {
+      const report = await applyViewBundle(planBundle({}, { slots: {}, presets: [p("p2", "New")] }));
+      const line = report.skipped.find((k) => k.startsWith("presets — could not be saved"));
+      assert.ok(line, `the failure was swallowed: ${JSON.stringify(report.skipped)}`);
+      assert.ok(!line.includes("/srv/stage-utility"), `the report names a path: ${line}`);
+      assert.match(line, /EACCES/, "the code is lost");
+    } finally {
+      store.save = real;
+    }
   });
 
   test("a save that fails late is reported, and the tally claims no write", async () => {
@@ -933,3 +985,35 @@ describe("a Run an action Button in an imported view", () => {
 // every branch that mutates a sheet also saves, and every branch that does not
 // save never mutates. The clone stays as insurance against the next branch;
 // the test that could not go red does not.
+
+describe("an import beside an edit to the same target list", () => {
+  // The importer read the OSC targets file and wrote it back with the imported
+  // targets added, outside the manager's save queue. An edit whose save was out
+  // at that moment landed after it with the list it was built from, so the file
+  // lost the imported target; a restart then lost it from the server too.
+  test("neither the edit nor the imported target is lost", async (t) => {
+    const real = oscStore.save.bind(oscStore);
+    let release = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    let calls = 0;
+    t.mock.method(oscStore, "save", async (next: Parameters<typeof real>[0]) => {
+      if (++calls === 1) await gate;
+      return real(next);
+    });
+    const edit = oscManager.addTarget({ name: "Added here" });
+    while (calls < 1) await new Promise((r) => setImmediate(r));
+    const imported = applyViewBundle(bundle({
+      targets: { osc: [{ id: "osc-in", name: "Imported", enabled: false, config: { host: "192.168.1.50", port: 8000 } }], rosstalk: [] },
+    }));
+    // Give an importer that writes behind the queue the time to do it. One that
+    // waits in the queue is correct however long this is.
+    const deadline = Date.now() + 2000;
+    while (calls < 2 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+    release();
+    await edit;
+    await imported;
+    const onDisk = (await oscStore.reload()).map((x) => x.name).sort();
+    assert.deepEqual(onDisk, ["Added here", "Imported"], "an edit and an import in flight together lost one of them");
+    assert.deepEqual(oscManager.listTargets().map((x) => x.name).sort(), onDisk, "memory is not what the file has");
+  });
+});
