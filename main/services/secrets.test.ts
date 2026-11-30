@@ -185,10 +185,60 @@ describe("secrets store", () => {
       assert.deepEqual((await onDisk())["text-slot"], { k: "v" });
     });
 
-    it("treats a file that is not an object at all as damaged, not as empty", async () => {
+    it("treats a file that is not an object at all as damaged, not as empty, and says so", async (t) => {
+      const lines: string[] = [];
+      t.mock.method(console, "error", (...args: unknown[]) => void lines.push(args.map(String).join(" ")));
       await reload(5);
       assert.deepEqual(await secretsStore.getSecrets("good"), {});
       assert.equal(await secretsStore.isUnreadable(), true);
+      const text = lines.join("\n");
+      assert.match(text, /not a JSON object/);
+      assert.doesNotMatch(text, /encryption key/, `a damaged file read as a key problem:\n${text}`);
+    });
+
+    // The rule lives in the store, where slots are written: a save replaces a
+    // slot's text entries and carries every other entry along. Callers read text
+    // only, so without this a save rebuilt the slot from that read and the entry
+    // an operator wrote vanished from disk.
+    it("saves a slot through every writer without losing its non-text entries", async () => {
+      const keep = { pin: 1234, nested: { a: "leak-1" }, gone: null };
+      const cases: [string, () => Promise<void>, string | undefined][] = [
+        ["setSecrets", () => secretsStore.setSecrets("good", { token: "new" }), "new"],
+        ["setManySecrets", () => secretsStore.setManySecrets({ good: { token: "new" } }), "new"],
+        ["setSecret", () => secretsStore.setSecret("good", "token", "new"), "new"],
+        ["clearSecrets", () => secretsStore.clearSecrets("good"), undefined],
+        ["setSecrets with none", () => secretsStore.setSecrets("good", {}), undefined],
+      ];
+      for (const [name, save, token] of cases) {
+        await reload(WRONG);
+        await save();
+        const slot = (await onDisk()).good;
+        assert.deepEqual({ pin: slot.pin, nested: slot.nested, gone: slot.gone }, keep, name);
+        assert.equal(slot.token, token, name);
+      }
+    });
+
+    it("a slot with only non-text entries survives being cleared, and a slot with none is removed", async () => {
+      await reload({ only: { pin: 1 }, text: { token: "t" } });
+      await secretsStore.clearSecrets("only");
+      await secretsStore.clearSecrets("text");
+      assert.deepEqual(await onDisk(), { only: { pin: 1 } });
+    });
+
+    it("drops an entry only when the save sets that key, and names the key, never the value", async (t) => {
+      await reload(WRONG);
+      const lines: string[] = [];
+      t.mock.method(console, "error", (...args: unknown[]) => void lines.push(args.map(String).join(" ")));
+      await secretsStore.setSecrets("good", { pin: "5678" });
+      await secretsStore.setSecrets("text-slot", { k: "v" });
+      const disk = await onDisk();
+      assert.equal(disk.good.pin, "5678");
+      assert.deepEqual(disk.good.nested, { a: "leak-1" });
+      assert.deepEqual(disk["text-slot"], { k: "v" });
+      const text = lines.filter((l) => /replaced/.test(l)).join("\n");
+      assert.match(text, /good\.pin/);
+      assert.match(text, /text-slot/);
+      assert.doesNotMatch(text, /1234|5678|leak-1|leak-2/);
     });
 
     it("leaves the file as it was across a save of another slot", async () => {

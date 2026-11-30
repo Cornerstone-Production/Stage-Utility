@@ -75,8 +75,7 @@ async function testPage(origin: PublishOrigin, token: string): Promise<PublishTe
 
 /** Put a secrets slot back as it was (or empty), after a write that failed: a failure to do so is said, and the original failure still reaches the caller. */
 async function restoreSlot(slot: string, previous: Record<string, string>, what: string): Promise<void> {
-  const put = Object.keys(previous).length > 0 ? secretsStore.setSecrets(slot, previous) : secretsStore.clearSecrets(slot);
-  await put.catch((e: unknown) => console.error(`[publish] could not put the saved ${scrub(what)} back: ${scrub(errorMessage(e))}`));
+  await secretsStore.setSecrets(slot, previous).catch((e: unknown) => console.error(`[publish] could not put the saved ${scrub(what)} back: ${scrub(errorMessage(e))}`));
 }
 
 /** The message for the first of `fields` that `body` carries as the wrong type, or null. */

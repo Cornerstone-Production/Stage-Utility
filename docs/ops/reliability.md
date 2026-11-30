@@ -172,8 +172,12 @@ A file that decrypts but holds something other than text where a credential
 belongs (a hand edit, a damaged write) reads that one credential as not set, and
 `/log` names it once under `[secrets]`, for example `[secrets] planning-center.secret
 (number) in secrets.bin is not text`. The value is never logged and the file is left
-as it is: saving a different integration's credential keeps the entry, while saving
-the integration it belongs to replaces its credentials with the ones in the form. A file that is not an object at all is treated like an unreadable one.
+as it is. A save never removes such an entry on its own: it replaces the text
+credentials of the slot being saved and carries everything else along. The one thing
+it replaces is an entry under a key the save itself sets, and that is logged, naming
+the key (`[secrets] replaced planning-center.secret (number) in secrets.bin with the
+text being saved`). A file that is not a JSON object at all is damaged whatever the
+key, is logged as that, and is treated like an unreadable one.
 
 ### When a credential will not save
 
