@@ -819,7 +819,12 @@ describe("DELETE /api/views/:id?ifUnshown=1 — delete a view only if no screen 
     // read before it would put back what these writes replaced, in memory and on disk.
     const inline = {
       id: "inline", name: "Mic wall", kind: "custom", surface: "display", createdAt: NOW,
-      layout: { ...layout, objects: [{ id: "grid-1", x: 0, y: 0, w: 1, h: 1, z: 1, config: { type: "slots-grid", source: "inline" }, style: {} }] },
+      layout: { ...layout, objects: [
+        { id: "grid-1", x: 0, y: 0, w: 1, h: 1, z: 1, config: { type: "slots-grid", source: "inline" }, style: {} },
+        { id: "box-1", x: 0, y: 0, w: 1, h: 1, z: 2, config: { type: "container" }, style: {}, children: [
+          { id: "note-1", x: 0, y: 0, w: 1, h: 1, z: 1, config: { type: "notes" }, style: {} },
+        ] },
+      ] },
     };
     ctl.state = { ...ctl.state, views: [...views(), inline] as unknown as View[] };
     const { notesStore } = await import("../notes-store.js");
@@ -827,7 +832,8 @@ describe("DELETE /api/views/:id?ifUnshown=1 — delete a view only if no screen 
     const real = store.forget.bind(notesStore);
     let release!: () => void;
     const held = new Promise<void>((r) => { release = r; });
-    store.forget = async (ids: string[]) => { await held; return real(ids); };
+    let forgotten: string[] = [];
+    store.forget = async (ids: string[]) => { forgotten = ids; await held; return real(ids); };
     const deleting = del("/api/views/inline");
     let saving: Promise<unknown> | undefined;
     try {
@@ -844,6 +850,7 @@ describe("DELETE /api/views/:id?ifUnshown=1 — delete a view only if no screen 
     }
     assert.equal((await deleting).status, 200);
     await saving;
+    assert.deepEqual([...forgotten].sort(), ["box-1", "grid-1", "note-1"], "the notes of a nested object were kept");
     for (const [where, list] of [["in memory", views()], ["on disk", await viewsStore.load()]] as const) {
       assert.equal(list.some((v) => v.id === "inline"), false, `the deleted view is back ${where}`);
       assert.equal(list.find((v) => v.id === "ctl-a")?.layout?.objects.length, 1, `the layout saved during the delete was lost ${where}`);

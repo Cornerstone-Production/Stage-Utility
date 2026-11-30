@@ -4886,13 +4886,7 @@ export class StageController {
       // without this notes.json accumulates the text of every object ever
       // deleted — carried into every backup, forever.
       const objectIds: string[] = [];
-      const collect = (list: readonly LayoutObject[] | undefined) => {
-        for (const o of list ?? []) {
-          objectIds.push(o.id);
-          collect(o.children);
-        }
-      };
-      collect(removed.layout?.objects);
+      walkLayoutObjects(removed.layout?.objects ?? [], (o) => objectIds.push(o.id));
       if (objectIds.length > 0) {
         await notesStore.forget(objectIds);
         this.state = { ...this.state, notesByObject: notesStore.all() };
