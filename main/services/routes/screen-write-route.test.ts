@@ -795,10 +795,12 @@ describe("DELETE /api/views/:id?ifUnshown=1 — delete a view only if no screen 
     const real = store.forget.bind(notesStore);
     let release!: () => void;
     const held = new Promise<void>((r) => { release = r; });
-    store.forget = async (ids: string[]) => { await held; return real(ids); };
+    let entered!: () => void;
+    const inForget = new Promise<void>((r) => { entered = r; });
+    store.forget = async (ids: string[]) => { entered(); await held; return real(ids); };
     const deleting = del("/api/views/inline?ifUnshown=1");
     try {
-      await new Promise((r) => setTimeout(r, 5));
+      await inForget;
       const routed = await callRoute(viewRoutes, "/api/outputs/display-1", { method: "PATCH", body: { viewId: "inline" } });
       assert.equal(routed.status, 400, JSON.stringify(routed.json));
       assert.match((routed.json as { error: string }).error, /being deleted/);
@@ -811,6 +813,54 @@ describe("DELETE /api/views/:id?ifUnshown=1 — delete a view only if no screen 
     assert.equal((await deleting).status, 200);
     assert.equal(outputs().find((o) => o.id === "display-1")?.viewId, "wall-a", "a screen was pointed at a view that is gone");
     assert.equal(outputs().some((o) => o.name === "Wing"), false);
+  });
+
+  it("keeps every view write that lands while its objects are cleaned up: a layout save, a rename and a new view", async () => {
+    // The same window: hold the notes cleanup open and write to OTHER views in it.
+    // The delete commits the views without this one after the cleanup, so a list
+    // read before it would put back what these writes replaced, in memory and on disk.
+    const inline = {
+      id: "inline", name: "Mic wall", kind: "custom", surface: "display", createdAt: NOW,
+      layout: { ...layout, objects: [
+        { id: "grid-1", x: 0, y: 0, w: 1, h: 1, z: 1, config: { type: "slots-grid", source: "inline" }, style: {} },
+        { id: "box-1", x: 0, y: 0, w: 1, h: 1, z: 2, config: { type: "container" }, style: {}, children: [
+          { id: "note-1", x: 0, y: 0, w: 1, h: 1, z: 1, config: { type: "notes" }, style: {} },
+        ] },
+      ] },
+    };
+    ctl.state = { ...ctl.state, views: [...views(), inline] as unknown as View[] };
+    const { notesStore } = await import("../notes-store.js");
+    const store = notesStore as unknown as { forget: (ids: string[]) => Promise<unknown> };
+    const real = store.forget.bind(notesStore);
+    let release!: () => void;
+    const held = new Promise<void>((r) => { release = r; });
+    let forgotten: string[] = [];
+    let entered!: () => void;
+    const inForget = new Promise<void>((r) => { entered = r; });
+    store.forget = async (ids: string[]) => { forgotten = ids; entered(); await held; return real(ids); };
+    const deleting = del("/api/views/inline");
+    let saving: Promise<unknown> | undefined;
+    try {
+      await inForget;
+      // Not awaited here: a layout save may wait for the delete, which waits for
+      // the release below. Either order is fine; losing the save is not.
+      const text = { id: "text-1", x: 0, y: 0, w: 1, h: 1, z: 1, config: { type: "text", text: "Welcome" }, style: {} };
+      saving = stageController.setViewLayout("ctl-a", { ...layout, objects: [text] } as unknown as LayoutDTO);
+      await stageController.renameView("wall-a", "Lobby loop, renamed");
+      await stageController.createView("Overflow", "custom");
+    } finally {
+      release();
+      store.forget = real;
+    }
+    assert.equal((await deleting).status, 200);
+    await saving;
+    assert.deepEqual([...forgotten].sort(), ["box-1", "grid-1", "note-1"], "the notes of a nested object were kept");
+    for (const [where, list] of [["in memory", views()], ["on disk", await viewsStore.load()]] as const) {
+      assert.equal(list.some((v) => v.id === "inline"), false, `the deleted view is back ${where}`);
+      assert.equal(list.find((v) => v.id === "ctl-a")?.layout?.objects.length, 1, `the layout saved during the delete was lost ${where}`);
+      assert.equal(list.find((v) => v.id === "wall-a")?.name, "Lobby loop, renamed", `the rename made during the delete was lost ${where}`);
+      assert.equal(list.some((v) => v.name === "Overflow"), true, `the view made during the delete was lost ${where}`);
+    }
   });
 });
 
