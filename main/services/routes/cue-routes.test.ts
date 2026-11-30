@@ -3602,6 +3602,17 @@ describe("built-in cues through the routes", () => {
     );
     assert.match(skipped[0]!.why, /already used/);
   });
+
+  test("a button imported with a command name and no label is named by its command, never blank", async () => {
+    const r = await callRoute(cueRoutes, "/api/automation/rules/import-pairs", {
+      method: "POST",
+      headers: browser,
+      body: { buttons: [{ page: 1, row: 0, col: 0, pageId: "p1", label: "", slug: "unlabelled_press" }] },
+    });
+    assert.deepEqual((r.json as { created: string[] }).created, ["unlabelled_press"]);
+    const rule = automationEngine.listRules().find((x) => x.trigger.params.name === "unlabelled_press")!;
+    assert.equal(rule.name, "unlabelled_press");
+  });
 });
 
 describe("the body of a cue call", () => {
