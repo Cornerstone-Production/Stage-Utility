@@ -15,6 +15,11 @@
 //                                                      when there was nothing to upload)
 //   4. PUT  /accounts/:id/workers/scripts/:name        the module, its bindings and the assets token
 //
+// And one request that is not a deploy: PUT /accounts/:id/workers/scripts/:name/secrets sets the
+// page's publishing token (servicecue-publish-routes.ts, "Generate new token"), as `wrangler secret
+// put` does. Cloudflare "creates a new version with that secret" and serves it at once:
+// https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/secrets/methods/update/
+//
 // Cloudflare swaps a Worker's version atomically, so a deploy that fails at any step leaves the
 // page as it was, unless the failure is step 4's answer lost after the swap: the deployer asks
 // what the Worker holds before it calls that a failure.
@@ -35,6 +40,7 @@ import { hideSecrets, type HideOptions } from "./publish-target.js";
 import { SMALL_JSON_ANSWER_BYTES, readCapped } from "./capped-download.js";
 import { isRecord, isStringList } from "../types/is-record.js";
 import { pinToOrigin } from "./pinned-origin.js";
+import { scrub } from "./scrub.js";
 import { parseTag } from "./release-tags.js";
 import { isViewerBuildId } from "../types/servicecue-publish.js";
 import { CLOUDFLARE_REQUEST_TIMEOUT_MS as REQUEST_TIMEOUT_MS, type DeployBinding, type DeployManifest } from "../types/servicecue-deploy.js";
@@ -80,8 +86,10 @@ export function cloudflareFetch(origin: CloudflareOrigin, url: CloudflareUrl, in
 
 // ── What a failure says ──────────────────────────────────────────────────────
 
-/** The step whose request swaps the Worker: the only one whose failure may have changed the page. */
+/** The step whose request swaps the Worker. */
 export const UPLOAD_WORKER_STEP = "upload the Worker";
+/** The step that sets a secret on the Worker. */
+const SET_SECRET_STEP = "set the secret";
 
 /** One request's failure: the HTTP status and Cloudflare's own code and words, when it gave them. */
 export class CloudflareError extends Error {
@@ -103,9 +111,9 @@ export class CloudflareError extends Error {
     return this.status === 401 || this.status === 403;
   }
 
-  /** The upload that swaps the Worker, with no answer, a 5xx, or an ok it could not read: the page may run the new build all the same. A 4xx is an answer that it does not, and no earlier step changes the page. */
+  /** A request that changes the Worker (the upload that swaps it, or a secret), with no answer, a 5xx, or an ok it could not read: it may have landed all the same. A 4xx is an answer that it did not, and no other step changes the page. */
   get mayHaveLanded(): boolean {
-    return this.step === UPLOAD_WORKER_STEP && (this.status === null || this.status < 400 || this.status >= 500);
+    return (this.step === UPLOAD_WORKER_STEP || this.step === SET_SECRET_STEP) && (this.status === null || this.status < 400 || this.status >= 500);
   }
 
   /** For the log and the terminal: `at "upload the files" (HTTP 500, code 10013): <Cloudflare's words>`. */
@@ -113,6 +121,11 @@ export class CloudflareError extends Error {
     const answer = this.status === null ? "no answer" : `HTTP ${this.status}`;
     return `at "${this.step}" (${answer}${this.code === null ? "" : `, code ${this.code}`}): ${this.message}`;
   }
+}
+
+/** One failure as every caller reports it, so the deploy's and the generate's words cannot drift apart. `hide` is a secret the caller holds that the words may quote. */
+export function failureOf(err: CloudflareError, hide: Iterable<string> = []) {
+  return { message: scrub(hideSecrets(err.message, hide, CLOUDFLARE_HIDING), 300), code: err.code, status: err.status, step: err.step };
 }
 
 /** Longest part of Cloudflare's words that is kept: they reach the log and the card. */
@@ -329,6 +342,22 @@ export interface DeployedFiles {
   held: number;
 }
 
+/** How many versions before the served one are read for the build a secret's version kept. */
+const VERSIONS_LOOKED_BACK = 10;
+
+/** What made a version, as its `workers/triggered_by` annotation says: "secret" for a secret set on the Worker. */
+function triggerOf(detail: unknown): unknown {
+  return isRecord(detail) && isRecord(detail.annotations) ? detail.annotations["workers/triggered_by"] : undefined;
+}
+
+/** The build and version this server annotated a version with: its own annotations, then its deployment's. */
+function annotated(detail: unknown, deployment?: unknown): { build: string | null; version: string | null } {
+  const notes = [isRecord(detail) ? detail.annotations : undefined, deployment].filter(isRecord);
+  const tag = notes.map((n) => n["workers/tag"]).find((t) => typeof t === "string");
+  const version = notes.map((n) => versionOfMessage(n["workers/message"])).find((v) => v !== null) ?? null;
+  return { build: isViewerBuildId(tag) ? tag : null, version };
+}
+
 /** wrangler's default for a Worker with Durable Object classes. */
 const DURABLE_OBJECT_UPDATES = { mode: "deferred", max_delay: 300 } as const;
 
@@ -364,6 +393,8 @@ export interface CloudflareClient {
   deployedPage(): Promise<DeployedPage>;
   /** `version` is the RUNNING server's: what is recorded with the page, to be read back by the next server that looks. */
   deploy(bundle: LoadedBundle, version: string, onPlan?: (plan: DeployedFiles) => void): Promise<DeployedFiles>;
+  /** Set a secret on the Worker, as `wrangler secret put` does. `text` is hidden from every failure this client reports. */
+  setSecret(name: string, text: string): Promise<void>;
 }
 
 /** The payload of a JWT, for the one flag wrangler reads from it. Never throws. */
@@ -457,11 +488,30 @@ export function createCloudflare(opts: CloudflareOptions): CloudflareClient {
     versions.sort((a, b) => (typeof b.percentage === "number" ? b.percentage : 0) - (typeof a.percentage === "number" ? a.percentage : 0));
     const id = versions[0]?.version_id;
     if (typeof id !== "string") return { build: null, version: null, at };
-    const detail = await call(step, "GET", `${scriptPath}/versions/${encodeURIComponent(id)}`);
-    const notes = [isRecord(detail) ? detail.annotations : undefined, latest.annotations].filter(isRecord);
-    const tag = notes.map((n) => n["workers/tag"]).find((t) => typeof t === "string");
-    const version = notes.map((n) => versionOfMessage(n["workers/message"])).find((v) => v !== null) ?? null;
-    return { build: isViewerBuildId(tag) ? tag : null, version, at };
+    const readVersion = (versionId: string) => call(step, "GET", `${scriptPath}/versions/${encodeURIComponent(versionId)}`);
+    let detail = await readVersion(id);
+    const served = annotated(detail, latest.annotations);
+    if (served.build !== null) return { ...served, at };
+    // A secret's version (setSecret, `wrangler secret put`) carries no build but runs the code before it: read back past
+    // those, and only those, by `workers/triggered_by: secret`, which wrangler reads and Cloudflare's API reference does
+    // not document, so a version without it stops the walk. Newest first, items without annotations, so one read each:
+    // https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/versions/methods/list/
+    if (triggerOf(detail) !== "secret") return { ...served, at };
+    const list = await call(step, "GET", `${scriptPath}/versions`);
+    const items = isRecord(list) && Array.isArray(list.items) ? list.items.filter(isRecord) : [];
+    const index = items.findIndex((v) => v.id === id);
+    if (index < 0) return { ...served, at };
+    for (const item of items.slice(index + 1, index + 1 + VERSIONS_LOOKED_BACK)) {
+      if (typeof item.id !== "string") break;
+      detail = await readVersion(item.id);
+      const found = annotated(detail);
+      if (found.build !== null) {
+        const made = isRecord(item.metadata) && typeof item.metadata.created_on === "string" ? Date.parse(item.metadata.created_on) : NaN;
+        return { ...found, at: Number.isFinite(made) ? made : at };
+      }
+      if (triggerOf(detail) !== "secret") break;
+    }
+    return { ...served, at };
   }
 
   /** Register the files, upload the ones Cloudflare lacks, and answer with the token that attaches them to the Worker. */
@@ -534,7 +584,13 @@ export function createCloudflare(opts: CloudflareOptions): CloudflareClient {
     return { uploaded: assets.uploaded, held: assets.held };
   }
 
-  return { verifyToken, deployedPage, deploy };
+  async function setSecret(name: string, text: string): Promise<void> {
+    // Before the request: Cloudflare's words about a failure may quote what it was sent.
+    secrets.add(text);
+    await call(SET_SECRET_STEP, "PUT", `${scriptPath}/secrets`, { body: JSON.stringify({ name, text, type: "secret_text" }), contentType: "application/json" });
+  }
+
+  return { verifyToken, deployedPage, deploy, setSecret };
 }
 
 /** One bucket as the upload takes it: a part named for each file's hash, holding its base64 text, typed as the file is to be served. */

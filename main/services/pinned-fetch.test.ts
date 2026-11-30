@@ -21,12 +21,10 @@
 // The addresses are documentation ranges (RFC 5737). The space id is invented.
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
-import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
+import { scanSource } from "./fixtures/ast-scan.js";
 import { pinToOrigin } from "./pinned-origin.js";
 import { pvpFetch, pvpOrigin, pvpService, pvpUrl, type PvpOrigin, type PvpTarget, type PvpUrl } from "./pvp-service.js";
 import { cloudflareFetch, cloudflareOrigin, cloudflareUrl, type CloudflareOrigin, type CloudflareUrl } from "./servicecue-cloudflare.js";
@@ -292,40 +290,18 @@ describe("ProVideoPlayer", () => {
 
 // ── 3. One fetch per file ───────────────────────────────────────────────────
 
-const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-
-/** The nearest enclosing function's name: a declaration, a method, or the variable
- *  or property an arrow or function expression is assigned to. */
-function enclosingName(node: ts.Node): string {
-  for (let n: ts.Node | undefined = node.parent; n; n = n.parent) {
-    if ((ts.isFunctionDeclaration(n) || ts.isMethodDeclaration(n)) && n.name) return n.name.getText();
-    if (ts.isFunctionExpression(n) || ts.isArrowFunction(n)) {
-      const p = n.parent;
-      if (ts.isVariableDeclaration(p) || ts.isPropertyAssignment(p) || ts.isPropertyDeclaration(p)) return p.name.getText();
-    }
-  }
-  return "<module>";
+/** A call to `fetch` or `globalThis.fetch`. */
+function isFetch(node: ts.Node): boolean {
+  if (!ts.isCallExpression(node)) return false;
+  const c = node.expression;
+  return (
+    (ts.isIdentifier(c) && c.text === "fetch") ||
+    (ts.isPropertyAccessExpression(c) && c.name.text === "fetch" && ts.isIdentifier(c.expression) && c.expression.text === "globalThis")
+  );
 }
 
-/** Every call to `fetch` or `globalThis.fetch` in `text`, as `<file>:<function>`. */
-function fetchCallsIn(file: string, text: string): string[] {
-  const source = ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true);
-  const out: string[] = [];
-  const visit = (node: ts.Node): void => {
-    if (ts.isCallExpression(node)) {
-      const c = node.expression;
-      const isFetch =
-        (ts.isIdentifier(c) && c.text === "fetch") ||
-        (ts.isPropertyAccessExpression(c) && c.name.text === "fetch" && ts.isIdentifier(c.expression) && c.expression.text === "globalThis");
-      if (isFetch) out.push(`${file}:${enclosingName(node)}`);
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(source);
-  return out;
-}
-
-const fetchCalls = (file: string): string[] => fetchCallsIn(file, readFileSync(path.join(REPO, file), "utf8"));
+/** Every call to `fetch` in `file`, as `<file>:<function>`. */
+const fetchCalls = (file: string, text?: string): string[] => scanSource(file, isFetch, text).map((c) => c.at);
 
 const CREDENTIALED = [
   "main/services/pco-service.ts",
@@ -350,7 +326,7 @@ main/services/servicecue-publish-client.ts:publishFetch
 
 describe("the credentialed fetches", () => {
   it("are exactly the pinned helpers, one per vendor origin", () => {
-    const found = CREDENTIALED.flatMap(fetchCalls).sort();
+    const found = CREDENTIALED.flatMap((f) => fetchCalls(f)).sort();
     assert.deepEqual(found, EXPECTED);
   });
 
@@ -365,7 +341,7 @@ describe("the credentialed fetches", () => {
       const s = 'fetch("in a string")';
       const notACall = fetch;
     `;
-    const names = fetchCallsIn("shapes.ts", shapes).map((e) => e.split(":")[1]);
+    const names = fetchCalls("shapes.ts", shapes).map((e) => e.split(":")[1]);
     assert.deepEqual(names.sort(), ["a", "b", "m"]);
   });
 });

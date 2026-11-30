@@ -513,15 +513,7 @@ class AutomationEngine {
       turn.saved = { before: r, after };
       return list.map((x) => (x.id === id ? after : x));
     };
-    // Whatever the rule reads now: a switch-on still saving would otherwise land
-    // after this and put it back in service.
-    if (patch.enabled === false) {
-      const saving = this.saved.withdraw(id, "disable", change);
-      this.rulesChanged();
-      await saving;
-    } else {
-      await this.saved.edit(change);
-    }
+    await this.saved.update(id, patch.enabled === false, change, () => this.rulesChanged());
     if (!turn.saved) return this.listRules();
     const { before, after: r } = turn.saved;
     console.log(`[automation] rule updated "${scrub(r.name)}" (${scrub(id)})${scrub(ownerNote(before.ownedBy, r.ownedBy))}`);

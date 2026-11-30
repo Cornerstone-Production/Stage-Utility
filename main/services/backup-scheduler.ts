@@ -15,6 +15,7 @@
 
 import { clampSchedule } from "./settings-rules.js";
 import { errorMessage } from "./errors.js";
+import { replyText } from "./reply-error.js";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
@@ -139,7 +140,8 @@ class BackupScheduler {
     } catch (err) {
       const msg = errorMessage(err);
       console.error("[backup] failed:", scrub(msg));
-      return this.persistResult(await this.getSchedule(), { lastError: msg });
+      // Kept in settings and in every backup: no file named. The line above has the full text.
+      return this.persistResult(await this.getSchedule(), { lastError: replyText(msg) });
     } finally {
       this.running = false;
     }

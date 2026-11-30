@@ -12,6 +12,7 @@
 // leaving half a year behind.
 
 import { errorMessage, isNotFound } from "../errors.js";
+import { replyText } from "../reply-error.js";
 import { canonicalJson } from "../canonical-json.js";
 import { scrub, scrubError } from "../scrub.js";
 import { readFileSync } from "node:fs";
@@ -542,7 +543,7 @@ export async function importArchive(
         // happen. On a full card every write here throws, and the operator was
         // told the import succeeded while the raw sample layer was absent. Record
         // it and let the caller decide what to say.
-        const reason = errorMessage(err);
+        const reason = replyText(errorMessage(err));
         // `dest` carries a name out of the uploaded bundle, so it is scrubbed, and kept out of
         // the format string: a `%s` in it would consume the reason and leave the operator
         // with "could not write" and no reason.

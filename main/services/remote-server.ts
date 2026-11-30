@@ -5,7 +5,7 @@
 
 
 import { errorMessage } from "./errors.js";
-import { replyMessage } from "./reply-error.js";
+import { replyMessage, replyStatus } from "./reply-error.js";
 import * as fs from "fs/promises";
 import { scrub, scrubError } from "./scrub.js";
 import * as http from "http";
@@ -73,7 +73,7 @@ import { CHARGER_BAYS_CHANNEL, WIRELESS_STATUS_CHANNEL } from "../types/devices.
 import { updater } from "./updater.js";
 import { SERVER_VERSION } from "./server-version.js";
 
-import { type RouteCtx, json, error, queryNumber, readBodyOrEmpty, refuseCrossOrigin, MAX_IMAGE_BODY_BYTES } from "./routes/context.js";
+import { type RouteCtx, json, error, queryNumber, readBodyOrEmpty, refuseCrossOrigin, replyFailure, MAX_IMAGE_BODY_BYTES } from "./routes/context.js";
 import { statusRoutes } from "./routes/status-routes.js";
 import { clientLogRoutes } from "./routes/client-log-routes.js";
 import { historyRoutes } from "./routes/history-routes.js";
@@ -241,29 +241,8 @@ export { hostnameOf, isCrossOrigin } from "./http-origin.js";
 /** Methods that change server state, and so must be same-origin. */
 const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
-/**
- * What an unhandled throw out of a route module answers.
- *
- * Some failures are the caller's situation, not a broken server, and the
- * difference matters to the UI: an oversized body is 413, editing a service that
- * is recording right now is 409, and a correction the record itself refuses —
- * an item end before its start — is 400. Anything a route did not deliberately
- * label stays a 500 — a status is opt-in so a stray `status` field on some
- * unrelated error cannot turn a real fault into a 2xx-ish answer the caller
- * shrugs off.
- *
- * EXPORTED so a route test can assert the status a throw becomes without
- * writing a second copy of this rule. callRoute stops at the route, so the only
- * alternative is a test that restates the mapping and then agrees with itself.
- */
-export function handlerErrorStatus(err: unknown): number {
-  // decodeURIComponent on a path segment is the one thing that throws a
-  // URIError, and it means the request's own % escape is malformed. Routes
-  // decode ids in some twenty places; answered here once rather than in each.
-  if (err instanceof URIError) return 400;
-  const declared = (err as { status?: number } | null)?.status;
-  return declared === 413 || declared === 409 || declared === 400 || declared === 503 ? declared : 500;
-}
+/** What an unhandled throw out of a route module answers: replyStatus's rule, 500 unless the error says otherwise. */
+export const handlerErrorStatus = (err: unknown): number => replyStatus(err);
 
 /**
  * The machine-readable `code` a thrown error's response carries, alongside
@@ -1111,7 +1090,7 @@ export class RemoteServer {
       try {
         json(res, { url: await saveLayoutImage(body.dataUrl) });
       } catch (err) {
-        error(res, replyMessage(err));
+        replyFailure(res, err);
       }
       return;
     }
