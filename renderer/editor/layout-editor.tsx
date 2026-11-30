@@ -104,7 +104,6 @@ import { rectForDrop, localiseToParent, defaultSizeFor, nestedGeometry } from ".
 import { rectFrom } from "./draw-to-create";
 import { ShapePreview, PREVIEW_SHAPES, type PreviewShape } from "./preview-shape";
 import { AlignmentGuides } from "./alignment-guides";
-import { logFailure } from "../lib/report-failure";
 
 /** How close an edge must come before it snaps, in rendered pixels. Small enough
  *  that deliberate placement is never fought, large enough to catch a hand. */
@@ -135,8 +134,6 @@ const CANVAS_FRAC: FracRect = { x: 0, y: 0, w: 1, h: 1 };
  * `defaultSize` arrives centred at it; a container a card-sized box; everything
  * else the old default, to the digit.
  */
-/** A Button's command write failed, so the layout was not saved: its reason is the message. */
-class PressWriteFailed extends Error {}
 
 function startingRect(type: LayoutObjectType): FracRect {
   const own = LAYOUT_OBJECTS[type].defaultSize;
@@ -2009,41 +2006,48 @@ export function LayoutEditor({
     });
   }
 
-  async function save() {
+  /**
+   * Save. False when it failed, and the operator has been told: onSave reports its
+   * own failure (handleSetViewLayout toasts and logs, and asks about a conflict), and
+   * a refused press write is toasted and logged here, where it is decided. Nothing
+   * above this tells the operator again, and nothing that waited on the save may go
+   * ahead on a false: closing the editor or navigating away would throw the work
+   * away while appearing to keep it.
+   */
+  async function save(): Promise<boolean> {
     setSaving(true);
     try {
       // A Button pick, or an action field still waiting out its typing delay, is written and
       // bound first: a Save that raced it stored the Button unbound, and the command's own
       // onConfig then landed on an editor that had left edit mode.
       const failed = await pressSettle.current?.();
-      if (failed) throw new PressWriteFailed(failed);
+      if (failed) {
+        // A Button's command write failed, so the layout is not saved: its reason is the message.
+        toast.error(failed);
+        logToServer("layout-editor", `couldn't save the layout: ${failed}`);
+        return false;
+      }
       // That bind is a state update that has not rendered yet, so `objects` here is the layout
       // from before it. An updater reads the state after every update queued ahead of it.
       const latest = await new Promise<LayoutObject[]>((resolve) => setObjects((prev) => { resolve(prev); return prev; }));
       setAdoptAfterRev(view.layoutRev ?? 0);
-      await onSave({ version: 1, canvas, objects: latest });
+      try {
+        await onSave({ version: 1, canvas, objects: latest });
+      } catch {
+        // onSave has told the operator (see above); the editor stays as it is.
+        return false;
+      }
       setDirty(false);
       setHistory([]);
+      return true;
     } finally {
       setSaving(false);
     }
   }
 
-  /**
-   * Save, and only then do the thing that was waiting on it.
-   *
-   * A save that fails must not close the editor or navigate away — that would
-   * throw the work away while appearing to keep it. The dialog stays open with
-   * the reason, which is the only way the operator can act on it.
-   */
+  /** Save, and only then do the thing that was waiting on it. */
   async function saveThen(after: () => void): Promise<void> {
-    try {
-      await save();
-      after();
-    } catch (err) {
-      toast.error(errorMessage(err));
-      logFailure("layout-editor", "save the layout", err);
-    }
+    if (await save()) after();
   }
 
   // commit-before-edit wrapper for inspector edits
@@ -2065,14 +2069,7 @@ export function LayoutEditor({
             <UnsavedBanner
               compact
               saving={saving}
-              onSave={() =>
-                void save().catch((err: unknown) => {
-                  // The save itself has told the operator, and logged, when it failed
-                  // (handleSetViewLayout): rethrown here it reached nobody, only an
-                  // unhandled rejection. A refused press write has told nobody.
-                  if (err instanceof PressWriteFailed) toast.error(err.message);
-                })
-              }
+              onSave={() => void save()}
               onDiscard={discardChanges}
             />
           </div>
