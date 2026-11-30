@@ -71,8 +71,8 @@ async function settingsDto(dropped?: PublishSettingsDTO["dropped"], deployRemove
   };
 }
 
-/** How a page is asked about a token it was just given: Cloudflare spreads the new version over a few seconds. A seam for tests. */
-export const TOKEN_CHECK = { tries: TOKEN_CHECK_TRIES, waitMs: 6_000 };
+/** How a page is asked about a token it was just given: Cloudflare spreads the new version over a few seconds, so about 30 s in all. A seam for tests. */
+export const TOKEN_CHECK = { tries: TOKEN_CHECK_TRIES, waitMs: 7_500 };
 
 /**
  * The page's own answer to a status request, as the card reads it. Asked up to `tries` times, a try

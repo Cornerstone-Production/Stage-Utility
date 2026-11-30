@@ -355,8 +355,10 @@ export function PublicLinkCard({
     else clear("publish");
   }, [readError, fail, clear]);
 
-  // What the last press came to belongs to the fields it was made from: setup's, or the publishing card's.
-  useResyncOn([dto?.enabled === true], generation.reset);
+  // What the last press came to belongs to the card it was made on (setup's, or publishing's) and, once publishing,
+  // to the Cloudflare connection it was made with. Setup saves its connection as part of the press.
+  const publishing = dto?.enabled === true;
+  useResyncOn([publishing, publishing && isMask(dto?.deploy?.token)], generation.reset);
 
   // The label says it landed; a copy that did not is said out loud and on /log.
   const { state: copyState, copy: copyLink } = useCopyFeedback({ fail: "Couldn't copy the link — select it and copy it by hand", tag: "servicecue" });

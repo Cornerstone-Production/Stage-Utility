@@ -340,6 +340,19 @@ describe("Generate new token", () => {
     }
   });
 
+  test("what the last press came to goes with the Cloudflare connection it was made with", async () => {
+    await with_(deployOf());
+    await press();
+    await choose("Replace the token");
+    await eventually(() => assert.match(blockText(), /New token set at/));
+    type(tokField(), "");
+    await leave(tokField());
+    await choose("Delete the token");
+    await eventually(() =>
+      assert.equal(blockText(), "Generate new token Needs the Cloudflare connection: enter the account ID and API token under Keep the page up to date below."),
+    );
+  });
+
   test("a refusal with no note of its own is said, and the button stays", async () => {
     await with_(deployOf());
     server.generateAnswers = [{ status: 409, json: { ...server.dto, generate: { kind: "busy" }, error: "A new token is being made already.", code: "busy" } }];
