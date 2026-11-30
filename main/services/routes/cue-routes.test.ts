@@ -793,15 +793,23 @@ describe("confirmRequired", () => {
     const wrong = await automationEngine.callByName("projectors_on", { caller: "test", confirm: "not-the-token", now: 2_000 });
     assert.equal(wrong.status, 202);
     assert.notEqual((first.body as { confirm: string }).confirm, (wrong.body as { confirm: string }).confirm);
+    // An empty confirmation is no confirmation, and is refused before any compare.
+    const empty = await automationEngine.callByName("projectors_on", { caller: "test", confirm: "", now: 2_100 });
+    assert.equal(empty.status, 202);
+    // The pending token with more after it: a different length, refused rather than thrown at.
+    const pending = (empty.body as { confirm: string }).confirm;
+    const longer = await automationEngine.callByName("projectors_on", { caller: "test", confirm: `${pending}x`, now: 2_200 });
+    assert.equal(longer.status, 202);
+    assert.equal(presses.length, 0, "a wrong, empty or longer confirmation pressed");
     const right = await automationEngine.callByName("projectors_on", {
       caller: "test",
-      confirm: (wrong.body as { confirm: string }).confirm,
+      confirm: (longer.body as { confirm: string }).confirm,
       now: 3_000,
     });
     assert.equal(right.status, 200);
     assert.deepEqual(
       spy.mock.calls.map((c) => [(c.arguments[0] as Buffer).length, (c.arguments[1] as Buffer).length]),
-      [[32, 32], [32, 32]],
+      [[32, 32], [32, 32], [32, 32]],
     );
   });
 
