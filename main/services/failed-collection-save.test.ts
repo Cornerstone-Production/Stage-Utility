@@ -303,9 +303,9 @@ for (const list of lists) {
 
 // ── Out of service at once ───────────────────────────────────────────────────
 //
-// Removing a RossTalk target, an OSC target or an automation rule, and switching
-// off a RossTalk target or a rule, takes it out of service: no cue reaches the
-// switcher through it, no button sends to it, the rule stops firing. That is the
+// Removing or switching off a RossTalk target, an OSC target or an automation
+// rule takes it out of service: no cue reaches the switcher through it, no button
+// sends to it, the rule stops firing. That is the
 // safe state, so it applies at once and stays applied when its save fails, as
 // RossTalk simulate ON does. Waiting for the save would leave a full disk keeping a
 // rule firing that the operator had just stopped. The failure is said on the
@@ -313,9 +313,7 @@ for (const list of lists) {
 // does, a restart brings the entry back.
 //
 // The other direction waits, like everything above: adding, switching on and
-// re-addressing are what put something in service. An OSC target's switch is not
-// in this list: send() does not read it, so switching one off stops nothing but
-// its subscribe keepalive.
+// re-addressing are what put something in service.
 
 interface Withdrawal {
   name: string;
@@ -388,6 +386,22 @@ const withdrawals: Withdrawal[] = [
     out: () => gone(asRows(oscManager.listTargets())),
     outIn: gone,
     other: () => oscManager.updateTarget({ id: "b", patch: { name: "B2" } }),
+  },
+  {
+    name: "switching off an OSC target",
+    tag: "[osc]",
+    owner: oscStore,
+    method: "save",
+    saved: (p) => p as Record<string, unknown>[],
+    seed: () => {
+      clearWithdrawals(oscManager);
+      internals<unknown>(oscManager).targets = [oscTarget("a", true), oscTarget("b")];
+    },
+    withdraw: () => oscManager.updateTarget({ id: "a", patch: { enabled: false } }),
+    out: () => off(asRows(oscManager.listTargets())),
+    outIn: off,
+    other: () => oscManager.updateTarget({ id: "b", patch: { name: "B2" } }),
+    restore: () => oscManager.updateTarget({ id: "a", patch: { enabled: true } }),
   },
   {
     name: "removing an automation rule",

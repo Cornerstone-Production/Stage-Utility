@@ -349,9 +349,9 @@ and the list stays as the file has it. Edits to one list are saved one at a time
 in the order they were made, so a second edit made before the first was saved
 cannot write over it.
 
-Taking something out of service is the exception: removing a RossTalk target, an
-OSC target or a rule, and switching off a RossTalk target or a rule, applies at
-once and stays applied if its save fails. A full disk cannot keep a rule firing,
+Taking something out of service is the exception: removing or switching off a
+RossTalk target, an OSC target or a rule applies at once and stays applied if its
+save fails. A full disk cannot keep a rule firing,
 or a switcher reachable, after the operator stopped it. The change is saved with
 the next edit to that list that lands; until one does, a restart brings the
 target or rule back. RossTalk's simulate switch works the same way: turning it on

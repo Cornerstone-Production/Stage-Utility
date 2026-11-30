@@ -1,10 +1,10 @@
-// The receive half of the OSC manager: which target a packet is attributed to,
-// and how much of the message survives being stored.
+// The OSC manager: which target a packet is attributed to, how much of the
+// message survives being stored, and which targets send() reaches.
 //
 // Drives the REAL receive path — the same method the UDP socket's "message"
-// handler calls — with a stubbed DNS lookup. No packet is sent anywhere: the
-// manager's send socket is never used here, and the only target configured
-// carries no subscribe address, so nothing goes out on the wire.
+// handler calls — with a stubbed DNS lookup. No target carries a subscribe
+// address, so no keepalive goes out. The only packets put on a wire go to
+// 127.0.0.1, to sockets this process bound on ports the OS handed out.
 
 import assert from "node:assert/strict";
 import { describe, test, before, beforeEach, after } from "node:test";
@@ -22,7 +22,7 @@ process.env.HOME = path.join(TMP, "home");
 
 const { oscManager, oscDeps } = await import("./osc-manager.js");
 const { oscStore } = await import("./osc-store.js");
-const { encodeMessage } = await import("./osc-codec.js");
+const { decodePacket, encodeMessage } = await import("./osc-codec.js");
 
 const BY_IP = "11111111-1111-4111-8111-111111111111";
 const BY_NAME = "22222222-2222-4222-8222-222222222222";
@@ -381,5 +381,37 @@ describe("the socket is wired to the ingest path", () => {
     } finally {
       await new Promise<void>((resolve) => sender.close(resolve));
     }
+  });
+});
+
+describe("which targets send() reaches", () => {
+  test("a target switched off is sent nothing, and the caller is told", async (t) => {
+    // The listener stands in for the device. Sending while on, then while off,
+    // then on again, and reading what arrived in order, is the proof that the
+    // off one never left: UDP to loopback keeps its order, so "/on-2" arriving
+    // straight after "/on-1" leaves no place where "/off" could have landed.
+    const device = dgram.createSocket("udp4");
+    const port = await new Promise<number>((resolve) => {
+      device.bind(0, "127.0.0.1", () => resolve((device.address() as { port: number }).port));
+    });
+    t.after(() => device.close());
+    const arrived: string[] = [];
+    device.on("message", (msg) => arrived.push(...decodePacket(msg).map((m) => m.address)));
+    const received = async (n: number) => {
+      const deadline = Date.now() + 2000;
+      while (arrived.length < n && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+    };
+    const ID = "eeeeeeee-0000-4000-8000-000000000005";
+    await oscStore.save([{ id: ID, name: "Loopback desk", enabled: true, config: { host: "127.0.0.1", port } }]);
+    await oscManager.reloadTargets();
+
+    await oscManager.send(ID, "/on-1");
+    await received(1);
+    await oscManager.updateTarget({ id: ID, patch: { enabled: false } });
+    await assert.rejects(oscManager.send(ID, "/off"), /switched off/, "a target switched off was sent to");
+    await oscManager.updateTarget({ id: ID, patch: { enabled: true } });
+    await oscManager.send(ID, "/on-2");
+    await received(2);
+    assert.deepEqual(arrived, ["/on-1", "/on-2"], "a message reached a target that was switched off");
   });
 });
