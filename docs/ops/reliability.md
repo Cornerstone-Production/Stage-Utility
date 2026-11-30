@@ -341,6 +341,32 @@ space left on device, rename '…/.views.json.….tmp' -> '…/views.json'
 A plan change is the exception: the screens follow the new plan even when
 `settings.json` could not record it, and auto mode chooses again on its next refresh.
 
+### When a target or rule will not save
+
+An OSC, RossTalk or wireless target, or an automation rule, is added, changed or
+removed in memory only once its save lands. If the write fails, the request fails
+and the list stays as the file has it. Edits to one list are saved one at a time,
+in the order they were made, so a second edit made before the first was saved
+cannot write over it.
+
+Taking something out of service is the exception: removing a RossTalk target, an
+OSC target or a rule, and switching off a RossTalk target or a rule, applies at
+once and stays applied if its save fails. A full disk cannot keep a rule firing,
+or a switcher reachable, after the operator stopped it. The change is saved with
+the next edit to that list that lands; until one does, a restart brings the
+target or rule back. RossTalk's simulate switch works the same way: turning it on
+applies at once, turning it off waits for its save. Each says so under its own tag:
+
+```
+[rosstalk] RossTalk target "Switcher" is removed but that was not saved, so it stays
+removed until a restart, unless a later change is saved: ENOSPC: no space left on device
+```
+
+A wireless connection's password is saved to `secrets.bin` along with the
+connection. If the connection does not save, the password is put back as it was,
+so the two never disagree about which address it belongs to. If that fails too,
+`[wireless]` says so.
+
 ### When a credential could not be moved out of `settings.json`
 
 A box upgrading from a build that stored a credential as ordinary config moves it

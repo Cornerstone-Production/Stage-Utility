@@ -20,7 +20,8 @@ import { decodePacket, encodeMessage } from "./osc-codec.js";
 import { oscStore } from "./osc-store.js";
 import { trailing } from "./timers.js";
 import { settingsStore } from "./settings-store.js";
-import { newTargetName, requireTarget, requireTargetIndex } from "./target-list.js";
+import { SavedList } from "./saved-list.js";
+import { configOf, idleTarget, newTargetName, requireTarget } from "./target-list.js";
 import { scrub, scrubError } from "./scrub.js";
 
 const FEEDBACK_THROTTLE_MS = 200;
@@ -47,6 +48,17 @@ const MAX_ARGS = 8;
 
 class OscManager {
   private targets: OscTarget[] = [];
+  /** Every change to `targets` after init goes through here: see saved-list.ts. */
+  private readonly saved = new SavedList<OscTarget>({
+    tag: "osc",
+    noun: "OSC target",
+    read: () => this.targets,
+    // No live state to carry over: reapply(), run after every edit, sets every row's.
+    write: (list) => {
+      this.targets = list;
+    },
+    save: (next) => oscStore.save(next.map(configOf)),
+  });
   private sendSocket: dgram.Socket | null = null;
   private recvSocket: dgram.Socket | null = null;
   private feedbackPort = 9000;
@@ -100,7 +112,7 @@ class OscManager {
     const settings = await settingsStore.load();
     this.feedbackPort = settings.oscFeedbackPort ?? 9000;
     const cfgs = await oscStore.load();
-    this.targets = cfgs.map((c) => ({ ...c, connection: "disconnected" as const, message: null }));
+    this.targets = cfgs.map(idleTarget);
     this.ensureSendSocket();
     this.reapply();
     this.bindFeedback();
@@ -115,11 +127,14 @@ class OscManager {
    * For a writer that legitimately bypasses this manager — the view importer
    * merges targets in as part of a bundle. Without this the manager keeps its
    * stale in-memory array, so an imported target is not live AND the next
-   * persist() writes that array back over the file, erasing it.
+   * save writes that array back over the file, erasing it. Queued behind the
+   * edits already out, so none of them puts its older list back after it; the
+   * importer's own read and write of the file are not (view-import.ts).
    */
   async reloadTargets(): Promise<void> {
-    const cfgs = await oscStore.load();
-    this.targets = cfgs.map((c) => ({ ...c, connection: "disconnected" as const, message: null }));
+    await this.saved.reload(async () =>
+      (await oscStore.load()).map(idleTarget),
+    );
     this.reapply();
     this.bindFeedback();
   }
@@ -217,42 +232,58 @@ class OscManager {
   }
 
   async addTarget(params: { name?: string }): Promise<OscTarget[]> {
-    const target: OscTarget = {
-      id: randomUUID(),
-      name: newTargetName(params.name, "OSC target", this.targets),
-      enabled: false,
-      connection: "disconnected",
-      message: null,
-      config: { port: 8000 },
-    };
-    this.targets.push(target);
-    await this.persist();
+    await this.saved.edit((list) => [
+      ...list,
+      {
+        id: randomUUID(),
+        name: newTargetName(params.name, "OSC target", list),
+        enabled: false,
+        connection: "disconnected",
+        message: null,
+        config: { port: 8000 },
+      },
+    ]);
     this.reapply();
     return this.listTargets();
   }
 
+  /**
+   * Waits for its save, switching off included: send() does not read `enabled`,
+   * so an OSC target's switch takes nothing out of service but its subscribe
+   * keepalive. Removing it does (see removeTarget).
+   */
   async updateTarget(params: {
     id: string;
     patch: Partial<Pick<OscTargetConfig, "name" | "enabled" | "config">>;
   }): Promise<OscTarget[]> {
-    const t = requireTarget(this.targets, params.id, "OSC");
+    requireTarget(this.targets, params.id, "OSC");
     const p = params.patch;
-    if (p.name !== undefined) t.name = p.name.trim() || t.name;
-    if (p.enabled !== undefined) t.enabled = p.enabled;
-    if (p.config !== undefined) t.config = { ...t.config, ...p.config };
-    await this.persist();
+    await this.saved.edit((list) => {
+      // Gone by its turn only if a newer removal took it, which wins.
+      const t = list.find((x) => x.id === params.id);
+      if (!t) return list;
+      const next: OscTarget = { ...t };
+      if (p.name !== undefined) next.name = p.name.trim() || t.name;
+      if (p.enabled !== undefined) next.enabled = p.enabled;
+      if (p.config !== undefined) next.config = { ...t.config, ...p.config };
+      return list.map((x) => (x.id === t.id ? next : x));
+    });
     this.reapply();
     return this.listTargets();
   }
 
+  /**
+   * Out of service at once: nothing sends to it from the moment it is removed,
+   * and it stays removed if its save fails (see saved-list.ts).
+   */
   async removeTarget(params: { id: string }): Promise<OscTarget[]> {
-    const idx = requireTargetIndex(this.targets, params.id, "OSC");
-    this.targets.splice(idx, 1);
+    requireTarget(this.targets, params.id, "OSC");
+    const saving = this.saved.withdraw(params.id, "remove");
     // Drop any feedback values held for the removed target.
     const prefix = `${params.id}::`;
     for (const k of Object.keys(this.feedback)) if (k.startsWith(prefix)) delete this.feedback[k];
-    await this.persist();
     this.reapply();
+    await saving;
     return this.listTargets();
   }
 
@@ -674,11 +705,6 @@ class OscManager {
     broadcast("osc:targets-changed", this.listTargets());
   }
 
-  private async persist(): Promise<void> {
-    await oscStore.save(
-      this.targets.map(({ id, name, enabled, config }) => ({ id, name, enabled, config })),
-    );
-  }
 }
 
 export const oscManager = new OscManager();
