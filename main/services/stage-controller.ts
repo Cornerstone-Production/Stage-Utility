@@ -4938,14 +4938,9 @@ export class StageController {
    * Remove a view and everything keyed to it, without deleteView's "not the last
    * view" refusal. For undoing a view this controller itself just created: on an
    * install whose only view is that one, deleteView would refuse, and the
-   * rollback would leave behind the very view it was asked to take back.
+   * rollback would leave behind the very view it was asked to take back. Runs in
+   * a viewWrites turn already (deleteView's, or createScreen's).
    */
-  private async dropView(id: string): Promise<StageState> {
-    // Behind any layout save in flight, as saves are behind each other: a delete that
-    // landed between a save's check and its write made the save answer 200 and keep nothing.
-    return this.viewWrites.enqueue(() => this.dropViewNow(id));
-  }
-
   private async dropViewNow(id: string): Promise<StageState> {
     console.log(`[stage-controller] deleteView id=${scrub(id)}`);
     const removed = this.state.views.find((v) => v.id === id);
@@ -5216,9 +5211,7 @@ export class StageController {
    */
   async setOutputView(id: string, viewId: string | null, opts: { expectSurface?: ViewSurface } = {}): Promise<StageState> {
     this.requireOutput(id, "outputs:setView");
-    if (viewId !== null && !this.state.views.find((v) => v.id === viewId)) {
-      throw new Error(`outputs:setView — view ${viewId} not found`);
-    }
+    if (viewId !== null) this.requireView(viewId, "outputs:setView");
     // Home has no geometry: it is a stack of cards sized for a browser column,
     // edited in its own tab, so on a screen it would render as exactly that. The
     // picker does not offer it, but an API call or a restored config still can.
@@ -5240,10 +5233,7 @@ export class StageController {
       // Inside the write, against the views as they are then: a view deleted while
       // this waited its turn must not be pointed at.
       (current) => {
-        const view = viewId === null ? undefined : this.state.views.find((v) => v.id === viewId);
-        if (viewId !== null && !view) {
-          throw new Error(`outputs:setView — view ${viewId} not found`);
-        }
+        const view = viewId === null ? undefined : this.requireView(viewId, "outputs:setView");
         if (viewId !== null) this.assertViewNotBeingDeleted(viewId);
         if (view) this.assertViewIsExpectedKind(view, opts.expectSurface);
         wasControlSurface = screenIsControlSurface(current, this.state.views);
@@ -5339,6 +5329,15 @@ export class StageController {
     input: CreateScreenInput,
     last?: { label: string; run: (output: Output) => Promise<unknown> },
   ): Promise<CreateScreenResult> {
+    // The whole sequence is one view write: a delete that reached the view between
+    // the checks and the steps below answered 500, naming the step it broke.
+    return this.viewWrites.enqueue(() => this.createScreenNow(input, last));
+  }
+
+  private async createScreenNow(
+    input: CreateScreenInput,
+    last?: { label: string; run: (output: Output) => Promise<unknown> },
+  ): Promise<CreateScreenResult> {
     const { newView } = input;
     if (newView !== undefined && newView !== "wall" && newView !== "control") {
       throw new Error('outputs:add — newView must be "wall" or "control"');
@@ -5396,7 +5395,7 @@ export class StageController {
             // Nothing to undo when the view's own failed save already took it back out.
             undo: async () => {
               if (!createdViewId || !this.state.views.some((v) => v.id === createdViewId)) return false;
-              await this.dropView(createdViewId);
+              await this.dropViewNow(createdViewId);
             },
           }]
         : []),
@@ -5405,7 +5404,7 @@ export class StageController {
       ...(input.layout
         ? [{
             label: "lay out the view",
-            run: async () => { await this.setViewLayout(createdViewId!, input.layout!); },
+            run: async () => { await this.setViewLayoutNow(createdViewId!, input.layout!); },
           }]
         : []),
       {
@@ -5460,8 +5459,7 @@ export class StageController {
     if (viewId === HOME_VIEW_ID) {
       throw new Error(`"Home" is the operator's front page, not a screen. Choose another view.`);
     }
-    const view = this.state.views.find((v) => v.id === viewId);
-    if (!view) throw new Error(`view ${viewId} not found`);
+    const view = this.requireView(viewId, "outputs:showView");
     this.assertViewNotBeingDeleted(viewId);
     return view;
   }
