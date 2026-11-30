@@ -105,6 +105,19 @@ function union(): string[] {
   return withRemovalChannels(u, lastPayload.keys());
 }
 
+/**
+ * Attach a listener for every channel reported, and for every frame the cache
+ * holds whether or not a port still reads it. The server re-sends each
+ * hydrated channel when a stream connects, unfiltered, so a new stream's burst
+ * refreshes a frame kept for the next reader; without the listener it was
+ * dropped, and a page opened after the gap was replayed the frame from before
+ * it. Listening asks the server for nothing: union() is what is reported.
+ */
+function attachAll(): void {
+  for (const c of union()) attach(c);
+  for (const c of lastPayload.keys()) attach(c);
+}
+
 function fanout(channel: string, data: unknown): void {
   for (const [port, chans] of portChannels) {
     if (chans.has(channel)) port.postMessage({ channel, data });
@@ -169,7 +182,7 @@ const reporter = createSubscribeReporter(
 
 function report(): void {
   ensureEs();
-  for (const c of union()) attach(c);
+  attachAll();
   reporter.report();
 }
 
@@ -208,7 +221,7 @@ function ensureEs(): void {
     if (es?.readyState === EventSource.CLOSED) scheduleReconnect();
   };
   es.addEventListener(SSE_HEARTBEAT_EVENT, heard);
-  for (const c of union()) attach(c);
+  attachAll();
 }
 
 ctx.onconnect = (e: MessageEvent) => {

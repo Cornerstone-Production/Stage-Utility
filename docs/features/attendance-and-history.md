@@ -101,12 +101,28 @@ ends in a split logs the split too:
 ```
 
 Going back takes only the counts from the moment Planning Center left the
-service (or, when no tick saw it leave, from the split). A next-service record
-that already held arrival counts of its own before the split keeps them, and
-says so:
+service. A next-service record that already held arrival counts of its own
+before the split keeps them, and says so:
 
 ```
 [attendance-recorder] 2 arrival count(s) 100:200:1002 held from before 100:200:1001 was stopped stay there: they are its own
+```
+
+A next-service record the split resumed is left closed where it was before
+the split, with the day's total of its own last reading: the lull is the
+stopped service's, so the end and total the lull's readings gave it go too. A
+record that keeps the lull's counts, because it was joined without aligning,
+keeps their end and total with them.
+
+If Planning Center rolls on to a later service time while the next service's
+record holds the lull, attendance splits again, onto that later service's
+record. The airing that comes back is still the stopped service's, so going back
+returns to the stopped service with the other two recorders, taking the counts
+from the record it leaves. The counts the first ramp record took stay in it,
+and the second split says so:
+
+```
+[service-recorder] attendance-recorder: 100:200:1002 split off while 100:200:1001 could still come back; if it does, the counts 100:200:1002 took stay in it
 ```
 
 The clock is not the only thing that can end a hold. While held, the item the

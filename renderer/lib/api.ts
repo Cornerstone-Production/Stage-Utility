@@ -345,6 +345,11 @@ export function flushOnPageLeave(flush: () => void): () => void {
   };
 }
 
+/** True while the page is leaving: a write that must go out now does not wait behind another. */
+export function pageIsLeaving(): boolean {
+  return pageLeaving;
+}
+
 /** The bytes a request body will put on the wire, or null when it is not a kind this knows. */
 function bodyBytes(body: RequestInit["body"]): number | null {
   if (body === undefined || body === null) return 0;
@@ -487,6 +492,7 @@ export type IpcChannel =
   | "automation:settings"
   | "automation:runRule"
   | "automation:updateRule"
+  | "automation:writeOwnedPress"
   | "backup:getSchedule"
   | "backup:runNow"
   | "backup:setSchedule"
@@ -1816,6 +1822,7 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
     case "automation:propresenter-macros": return apiFetch("/api/automation/propresenter-macros");
     case "automation:addRule": return post("/api/automation/rules", params);
     case "automation:updateRule": return patch(`/api/automation/rules/${encodeURIComponent((params as { id: string }).id)}`, (params as { patch: unknown }).patch);
+    case "automation:writeOwnedPress": return post("/api/automation/owned-press", params);
     case "automation:removeRule": return del(`/api/automation/rules/${encodeURIComponent((params as { id: string }).id)}`);
     case "automation:runRule": {
       const { id, confirmed } = params as { id: string; confirmed?: boolean };
@@ -2027,6 +2034,23 @@ function cacheFrame(channel: string, payload: unknown): void {
   }
   const stale = staleByRemoval(channel, payload, (h) => lastPayload.get(h));
   if (stale) lastPayload.delete(stale);
+}
+
+/** Forget every cached frame no reader in this tab holds, as the last
+ *  reader's leaving does, when this tab is on the shared worker and such a
+ *  frame cannot be kept current: the worker's stream came back (it forwards
+ *  the new hello burst only for the channels this tab asked for), or the tab
+ *  went back onto the worker from the direct stream, which cached every
+ *  hydrated channel. The next reader is a 0 to 1 change the worker replays
+ *  from its own cache. */
+function dropUnreadFrames(): void {
+  let dropped = false;
+  for (const channel of lastPayload.keys()) {
+    if (workerHandlers.has(channel)) continue;
+    lastPayload.delete(channel);
+    dropped = true;
+  }
+  if (dropped) workerReport(); // its removal channel is no longer needed
 }
 
 /**
@@ -2376,6 +2400,7 @@ function ensureWorker(): boolean {
       const msg = ev.data as { type?: string; streamOpen?: boolean; delivering?: boolean; channel?: string; data?: unknown };
       if (msg.type === "stream") {
         // Whether the worker's stream is delivering: what every tab on it sees.
+        if (msg.delivering === true && !streamStatus.up) dropUnreadFrames();
         noteStream(msg.delivering === true);
         return;
       }
@@ -2506,6 +2531,9 @@ function scheduleWorkerRetry(): void {
       if (i >= 0) sseListeners.splice(i, 1);
     }
     fallbackWrappers.length = 0;
+    // The direct stream cached every hydrated channel; the worker forwards only
+    // what this tab asks for, so the rest would go stale here unread.
+    dropUnreadFrames();
     // workerHandlers still holds every callback, so the worker picks up exactly
     // what it was carrying before.
     workerReport();

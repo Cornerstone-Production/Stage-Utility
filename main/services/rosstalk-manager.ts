@@ -15,7 +15,8 @@ import { ROSSTALK_COMMANDS, formatCommand, sanitiseRaw } from "./rosstalk-comman
 import { rosstalkStore } from "./rosstalk-store.js";
 import { errorMessage } from "./errors.js";
 import { scrub } from "./scrub.js";
-import { newTargetName, requireTarget } from "./target-list.js";
+import { SavedList } from "./saved-list.js";
+import { configOf, idleTarget, newTargetName, requireTarget, withLiveState } from "./target-list.js";
 
 const DEFAULT_PORT = 7788;
 
@@ -109,10 +110,21 @@ class RossTalkManager {
   private targets: RossTalkTarget[] = [];
   private conns = new Map<string, RossTalkConnection>();
   private simulate = true;
+  /** Every change to `targets` after init goes through here: see saved-list.ts. */
+  private readonly saved = new SavedList<RossTalkTarget>({
+    tag: "rosstalk",
+    noun: "RossTalk target",
+    read: () => this.targets,
+    write: (list) => {
+      this.targets = withLiveState(list, this.targets);
+    },
+    save: (next) => rosstalkStore.saveTargets(next.map(configOf)),
+    switchOff: (t) => ({ ...t, enabled: false }),
+  });
 
   async init(): Promise<void> {
     const saved = await rosstalkStore.loadTargets();
-    this.targets = saved.map((t) => ({ ...t, connection: "disconnected", message: null }));
+    this.targets = saved.map(idleTarget);
     this.simulate = await rosstalkStore.loadSimulate();
     this.reapply();
   }
@@ -121,8 +133,9 @@ class RossTalkManager {
    *  the view importer merges targets in behind this manager's back, and a
    *  stale in-memory array would be written back over them. */
   async reloadTargets(): Promise<void> {
-    const saved = await rosstalkStore.loadTargets();
-    this.targets = saved.map((t) => ({ ...t, connection: "disconnected", message: null }));
+    await this.saved.reload(async () =>
+      (await rosstalkStore.loadTargets()).map(idleTarget),
+    );
     this.reapply();
   }
 
@@ -164,39 +177,64 @@ class RossTalkManager {
   }
 
   async addTarget(params: { name?: string }): Promise<RossTalkTarget[]> {
-    const target: RossTalkTarget = {
-      id: randomUUID(),
-      name: newTargetName(params.name, "RossTalk target", this.targets),
-      enabled: false, // never dial out until the operator says so
-      connection: "disconnected",
-      message: null,
-      config: { port: DEFAULT_PORT, family: "carbonite" },
-    };
-    this.targets.push(target);
-    await this.persist();
+    await this.saved.edit((list) => [
+      ...list,
+      {
+        id: randomUUID(),
+        name: newTargetName(params.name, "RossTalk target", list),
+        enabled: false, // never dial out until the operator says so
+        connection: "disconnected",
+        message: null,
+        config: { port: DEFAULT_PORT, family: "carbonite" },
+      },
+    ]);
     this.reapply();
     return this.listTargets();
   }
 
+  /**
+   * Switching a target off is taking it out of service, so it applies at once and
+   * stays off if its save fails (see saved-list.ts). Every other change, switching
+   * one on included, waits for its save.
+   */
   async updateTarget(params: {
     id: string;
     patch: Partial<Pick<RossTalkTargetConfig, "name" | "enabled" | "config">>;
   }): Promise<RossTalkTarget[]> {
-    const t = requireTarget(this.targets, params.id, "RossTalk");
-    if (params.patch.name !== undefined) t.name = params.patch.name.trim() || t.name;
-    if (params.patch.enabled !== undefined) t.enabled = params.patch.enabled;
-    if (params.patch.config) t.config = { ...t.config, ...params.patch.config };
-    await this.persist();
+    requireTarget(this.targets, params.id, "RossTalk");
+    const p = params.patch;
+    const change = (list: readonly RossTalkTarget[]): readonly RossTalkTarget[] => {
+      // Gone by its turn only if a newer removal took it, which wins.
+      const t = list.find((x) => x.id === params.id);
+      if (!t) return list;
+      const next: RossTalkTarget = { ...t };
+      if (p.name !== undefined) next.name = p.name.trim() || t.name;
+      if (p.enabled !== undefined) next.enabled = p.enabled;
+      if (p.config) next.config = { ...t.config, ...p.config };
+      return list.map((x) => (x.id === t.id ? next : x));
+    };
+    // Whatever the row reads now: a switch-on still saving would otherwise land
+    // after this and put it back in service.
+    if (p.enabled === false) {
+      const saving = this.saved.withdraw(params.id, "disable", change);
+      this.reapply();
+      this.broadcastTargets();
+      await saving;
+    } else {
+      await this.saved.edit(change);
+    }
     this.reapply();
     return this.listTargets();
   }
 
+  /** Out of service at once, like switching it off: see updateTarget. */
   async removeTarget(params: { id: string }): Promise<RossTalkTarget[]> {
     requireTarget(this.targets, params.id, "RossTalk");
+    const saving = this.saved.withdraw(params.id, "remove");
     this.conns.get(params.id)?.stop();
     this.conns.delete(params.id);
-    this.targets = this.targets.filter((t) => t.id !== params.id);
-    await this.persist();
+    this.broadcastTargets();
+    await saving;
     return this.listTargets();
   }
 
@@ -287,12 +325,6 @@ class RossTalkManager {
       this.conns.set(t.id, conn);
       conn.configure(t.config.host ?? null, Number(t.config.port) || DEFAULT_PORT);
     }
-  }
-
-  private async persist(): Promise<void> {
-    await rosstalkStore.saveTargets(
-      this.targets.map(({ id, name, enabled, config }) => ({ id, name, enabled, config })),
-    );
   }
 
   private broadcastTargets(): void {

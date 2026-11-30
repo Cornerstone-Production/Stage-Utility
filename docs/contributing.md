@@ -284,6 +284,16 @@ addresses and credentials, and the test server will connect to all of them.
 npm run lint && npm run type-check && npm test && npm run build
 ```
 
+Every PR body carries a `Net:` line: production lines added and removed, then test
+lines. A fix, chore, refactor or polish aims for a negative production number, and
+says in a few words why when it cannot (see "Fix the code, not around it" in
+CLAUDE.md):
+
+```bash
+git diff --numstat origin/beta...HEAD -- main renderer publish scripts ':(exclude)*.test.*' ':(exclude)**/test/**' | awk '{a+=$1; d+=$2} END {printf "production +%d -%d\n", a, d}'
+git diff --numstat origin/beta...HEAD -- '*.test.*' '**/test/**' | awk '{a+=$1; d+=$2} END {printf "tests +%d -%d\n", a, d}'
+```
+
 CI runs the same four, plus `npm audit --audit-level=high`. Lint is clean; a new
 warning is yours to fix. Two cheap checks run on every pull request and are worth
 running first: `node scripts/check-public-hygiene.ts` (see
@@ -627,6 +637,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/reply-error.ts` | What a failure says to the caller: no path, no stack | `replyMessage` for a thrown value, `replyText` for a message in hand; a route's `error()` already runs its message through it |
 | `main/services/retry-after.ts` | A `Retry-After` header | `retryAfterMs` |
 | `main/services/routes/context.ts` | Reading a request body; a numeric query parameter | `readJsonObject` for an object, `readBody` for any JSON value, `queryNumber`; `readBodyOrEmpty`, `readBodyTolerant` and `readObjectBody` for the cases their comments name |
+| `main/services/saved-list.ts` | Editing a list a manager holds in memory and saves whole: one edit at a time, applied once saved | `SavedList` |
 | `main/services/scrub.ts` | Outside text in a log line | `scrub`, `scrubError` |
 | `main/services/secret-compare.ts` | Comparing a presented secret | `secretsMatch` |
 | `main/services/service-activity.ts` | May the server restart, update or deploy now? | `serviceActivity` |
