@@ -115,7 +115,8 @@ the LAN.
 
 6. **Turn it on in Stage Utility.** Open **Settings → Advanced → Public link**
    (`/settings/advanced/public-link`) and enter the Worker's address and the
-   token from step 4. Switch it on: Stage Utility asks the Worker first, so a wrong
+   token from step 4. When Stage Utility made the token, both are already saved, so
+   only the switch is left. Switch it on: Stage Utility asks the Worker first, so a wrong
    address or token is said on the card and nothing is switched on. The card then shows
    the link to give out (with **Copy** and a **QR code**) and how long ago the Worker last
    accepted something. The token is kept encrypted on the server, belongs to the address

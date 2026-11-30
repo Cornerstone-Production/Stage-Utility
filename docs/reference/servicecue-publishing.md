@@ -416,14 +416,14 @@ served version's `workers/triggered_by` annotation is `secret`, the server reads
 `GET /accounts/:id/workers/scripts/:name/versions`, newest first, past each such version to the
 newest that has a build, at most ten. Any other version with no build, or one that does not say
 what made it, is a page deployed by hand. `workers/triggered_by` is what wrangler's `versions list`
-reads; Cloudflare's API reference does not document it.
+reads; Cloudflare's API reference does not document it. The deployer's own status is in
+[the API](api.md) as `deploy` on the publish answer.
 
 **Generate new token** (`POST /api/servicecue/publish/generate-token`, [API](api.md)) sets
 `PUBLISH_TOKEN` with `PUT /accounts/:id/workers/scripts/:name/secrets`, body
 `{"name": "PUBLISH_TOKEN", "text": <32 random bytes, base64url>, "type": "secret_text"}`, using the
 same API token, Worker name and account. It then asks the page's status with the new token, up to
-five times over about 30 seconds, and saves the token only once the page takes it. The deployer's own status is in
-[the API](api.md) as `deploy` on the publish answer.
+five times over about 30 seconds, and saves the token only once the page takes it.
 
 ## Storage and limits
 
