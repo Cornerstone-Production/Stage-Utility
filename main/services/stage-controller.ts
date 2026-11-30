@@ -3919,7 +3919,12 @@ export class StageController {
     if (partial.emptyLogo !== undefined) stateNext.emptySlotLogo = partial.emptyLogo;
     if (partial.avatar !== undefined) stateNext.defaultAvatar = partial.avatar;
     if (partial.iconTabBackground !== undefined) stateNext.appIconTabBackground = partial.iconTabBackground;
-    if (partial.iconBackground !== undefined) stateNext.appIconBackground = partial.iconBackground;
+    if (partial.iconBackground !== undefined) {
+      stateNext.appIconBackground = partial.iconBackground;
+      // Written now, not left to read as "matches": a file from before the field existed would
+      // otherwise lose the mismatch at the next restart, with phones still on the old images.
+      stateNext.appIconDrawnBackground = this.state.appIconDrawnBackground;
+    }
     // One icon is five images that stand or fall together, so it is decided once
     // here and fanned out to both halves below.
     const iconSettings = partial.icon === undefined ? null : iconToSettings(partial.icon);

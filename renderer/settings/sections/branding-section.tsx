@@ -338,8 +338,8 @@ export function BrandingSection({
   }
 
   // The saved colour and the colour the stored images were drawn in differ only after a colour was
-  // saved alone as a page closed. Redraw them, once per such pair: a redraw that fails (no art to
-  // draw from) is logged by makeIcon and not retried on every render.
+  // saved alone as a page closed. Redraw them, once per such pair per visit: a redraw that fails
+  // (no art to draw from) is logged by makeIcon and tried again the next time Branding opens.
   const redrawn = useRef("");
   useEffect(() => {
     const { appIcon192, appIconBackground, appIconDrawnBackground } = stageState;
