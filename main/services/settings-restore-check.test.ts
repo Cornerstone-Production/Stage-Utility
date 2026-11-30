@@ -73,6 +73,7 @@ const CASES: Record<string, Case> = {
   ndiEnabled: { bad: null, says: "true or false" },
   onboardingDismissed: { bad: "y", says: "true or false" },
   oscFeedbackPort: { in: 70000.7, out: 65535 },
+  oscTargetsSwitchedOn: { bad: "y", says: "true or false" },
   outputs: { bad: [SCREEN, { ...SCREEN, name: "Copy" }], says: 'lists the id "1" more than once' },
   planDates: { bad: 5, says: "text or null" },
   planId: { bad: {}, says: "text or null" },
