@@ -15,6 +15,11 @@
 //                                                      when there was nothing to upload)
 //   4. PUT  /accounts/:id/workers/scripts/:name        the module, its bindings and the assets token
 //
+// And one request that is not a deploy: PUT /accounts/:id/workers/scripts/:name/secrets sets the
+// page's publishing token (servicecue-publish-routes.ts, "Generate new token"), as `wrangler secret
+// put` does. Cloudflare "creates a new version with that secret" and serves it at once:
+// https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/secrets/methods/update/
+//
 // Cloudflare swaps a Worker's version atomically, so a deploy that fails at any step leaves the
 // page as it was, unless the failure is step 4's answer lost after the swap: the deployer asks
 // what the Worker holds before it calls that a failure.
@@ -82,6 +87,8 @@ export function cloudflareFetch(origin: CloudflareOrigin, url: CloudflareUrl, in
 
 /** The step whose request swaps the Worker: the only one whose failure may have changed the page. */
 export const UPLOAD_WORKER_STEP = "upload the Worker";
+/** The step that sets a secret on the Worker. */
+export const SET_SECRET_STEP = "set the secret";
 
 /** One request's failure: the HTTP status and Cloudflare's own code and words, when it gave them. */
 export class CloudflareError extends Error {
@@ -364,6 +371,8 @@ export interface CloudflareClient {
   deployedPage(): Promise<DeployedPage>;
   /** `version` is the RUNNING server's: what is recorded with the page, to be read back by the next server that looks. */
   deploy(bundle: LoadedBundle, version: string, onPlan?: (plan: DeployedFiles) => void): Promise<DeployedFiles>;
+  /** Set a secret on the Worker, as `wrangler secret put` does. `text` is hidden from every failure this client reports. */
+  setSecret(name: string, text: string): Promise<void>;
 }
 
 /** The payload of a JWT, for the one flag wrangler reads from it. Never throws. */
@@ -534,7 +543,13 @@ export function createCloudflare(opts: CloudflareOptions): CloudflareClient {
     return { uploaded: assets.uploaded, held: assets.held };
   }
 
-  return { verifyToken, deployedPage, deploy };
+  async function setSecret(name: string, text: string): Promise<void> {
+    // Before the request: Cloudflare's words about a failure may quote what it was sent.
+    secrets.add(text);
+    await call(SET_SECRET_STEP, "PUT", `${scriptPath}/secrets`, { body: JSON.stringify({ name, text, type: "secret_text" }), contentType: "application/json" });
+  }
+
+  return { verifyToken, deployedPage, deploy, setSecret };
 }
 
 /** One bucket as the upload takes it: a part named for each file's hash, holding its base64 text, typed as the file is to be served. */

@@ -329,6 +329,37 @@ describe("reading what is deployed", () => {
   });
 });
 
+describe("setting a secret", () => {
+  it("puts the name and text on the Worker as secret text, and Cloudflare serves a new version with it", async () => {
+    await client().setSecret("PUBLISH_TOKEN", "t".repeat(43));
+    const [put] = fake.to("PUT", `/accounts/${ACCOUNT_ID}/workers/scripts/servicecue/secrets`);
+    assert.deepEqual(put.json, { name: "PUBLISH_TOKEN", text: "t".repeat(43), type: "secret_text" });
+    assert.equal(put.authorization, `Bearer ${API_TOKEN}`);
+    assert.equal(fake.secrets.get("PUBLISH_TOKEN"), "t".repeat(43));
+  });
+
+  it("is refused with Cloudflare's code and words at its own step, and 401 and 403 are `refused`", async () => {
+    fake.token = "another-token-entirely-0000000000";
+    await assert.rejects(
+      client().setSecret("PUBLISH_TOKEN", "t".repeat(43)),
+      (err: unknown) => err instanceof CloudflareError && err.refused && err.code === 10000 && err.step === "set the secret",
+    );
+    assert.equal(fake.secrets.size, 0);
+  });
+
+  it("never puts the secret in what a failure says, even when Cloudflare echoes it", async () => {
+    const secret = "secret-canary-".padEnd(43, "s");
+    fake.respond = (r) => (r.path.endsWith("/secrets") ? failure(500, 10013, `could not store ${JSON.stringify(r.json)}`) : undefined);
+    await assert.rejects(client().setSecret("PUBLISH_TOKEN", secret), (err: unknown) => {
+      assert.ok(err instanceof CloudflareError);
+      assert.equal(err.message.includes(secret), false, "the secret is in the error");
+      assert.equal(err.describe().includes(secret), false, "the secret is in the error's description");
+      assert.match(err.message, /\[removed\]/);
+      return true;
+    });
+  });
+});
+
 describe("the address", () => {
   it("is Cloudflare's, or this machine's over plain http, and nothing else", () => {
     assert.equal(cloudflareOrigin(), "https://api.cloudflare.com");
