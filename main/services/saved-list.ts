@@ -135,14 +135,24 @@ export class SavedList<T extends { id: string; name: string }> {
   }
 
   /**
-   * Put a list read from disk in memory, once the edits before it have settled.
-   * For a writer that saves the file behind the manager's back (the view importer).
-   * A withdrawal no save has carried still applies.
+   * Add each entry whose id the list does not have yet, in one edit; an entry
+   * whose id is already there, or earlier in `incoming`, is kept as the list has
+   * it. For the view importer, which must never overwrite what is here.
    */
-  reload(load: () => Promise<T[]>): Promise<void> {
-    return this.queue.enqueue(async () => {
-      this.opts.write(this.applyWithdrawals(await load()));
+  async addMissing(incoming: readonly T[]): Promise<{ added: T[]; kept: T[] }> {
+    const out = { added: [] as T[], kept: [] as T[] };
+    await this.edit((list) => {
+      const have = new Set(list.map((e) => e.id));
+      for (const e of incoming) {
+        if (have.has(e.id)) out.kept.push(e);
+        else {
+          have.add(e.id);
+          out.added.push(e);
+        }
+      }
+      return out.added.length > 0 ? [...list, ...out.added] : list;
     });
+    return out;
   }
 
   private applyWithdrawals(list: readonly T[]): T[] {

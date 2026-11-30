@@ -21,7 +21,6 @@ process.env.STAGE_UTILITY_DATA = TMP;
 process.env.HOME = path.join(TMP, "home");
 
 const { oscManager, oscDeps } = await import("./osc-manager.js");
-const { oscStore } = await import("./osc-store.js");
 const { decodePacket, encodeMessage } = await import("./osc-codec.js");
 
 const BY_IP = "11111111-1111-4111-8111-111111111111";
@@ -54,30 +53,28 @@ let PORT = 0;
 
 before(async () => {
   PORT = await oscManager.bindEphemeralFeedbackPort();
-  await fs.writeFile(path.join(TMP, "osc-targets.json"), JSON.stringify(TARGETS), "utf8");
   oscDeps.lookup = async (hostname) => {
     if (hostname === NAME_HOST) return [NAME_IP];
     throw new Error(`unexpected lookup of ${hostname}`);
   };
-  await oscManager.reloadTargets();
-  await settle();
 });
 
 after(() => {
   oscManager.stop();
 });
 
-/** Put the target list back and re-resolve. Through the STORE, not by writing
- *  the file: DataStore.load answers from an in-memory cache once it has read
- *  once, so a direct write after that is invisible to reloadTargets. Two tests
- *  change the list — one removes a target, one replaces it — and every test
- *  below starts from the canonical two. Each uses its own address, so stored
- *  values do not collide. */
-beforeEach(async () => {
-  await oscStore.save(TARGETS);
-  await oscManager.reloadTargets();
+/** Make the manager's list exactly `list`, through its own edits, and wait for
+ *  the resolve pass that follows. */
+async function setTargets(list: typeof TARGETS): Promise<void> {
+  for (const t of oscManager.listTargets()) await oscManager.removeTarget({ id: t.id });
+  await oscManager.importTargets(list);
   await settle();
-});
+}
+
+/** Some tests change the list (one removes a target, others replace it), and
+ *  every test below starts from the canonical two. Each uses its own address, so
+ *  stored values do not collide. */
+beforeEach(() => setTargets(TARGETS));
 
 const values = () => oscManager.getFeedback().values;
 
@@ -117,8 +114,7 @@ describe("which target a packet is attributed to", () => {
       if (hostname === NAME_HOST) throw new Error("EAI_AGAIN");
       return [];
     };
-    await oscManager.reloadTargets();
-    await settle();
+    await setTargets(TARGETS);
     oscManager.receive(encodeMessage("/ch/01/mix/on", [{ type: "i", value: 1 }]), IP_HOST);
     assert.equal(values()[`${BY_IP}::/ch/01/mix/on`], 1);
     // Restore for the rest of the file.
@@ -137,12 +133,10 @@ describe("two targets on one address", () => {
     const A = "aaaaaaaa-0000-4000-8000-000000000001";
     const B = "bbbbbbbb-0000-4000-8000-000000000002";
     const warnings = captureConsole(t, "warn");
-    await oscStore.save([
+    await setTargets([
       { id: A, name: "Desk send", enabled: true, config: { host: SHARED, port: 10023 } },
       { id: B, name: "Desk subscribe", enabled: true, config: { host: SHARED, port: 10024 } },
     ]);
-    await oscManager.reloadTargets();
-    await settle();
     oscManager.receive(encodeMessage("/shared", [{ type: "i", value: 1 }]), SHARED);
     const keys = Object.keys(values()).filter((k) => k.endsWith("::/shared")).sort();
     assert.deepEqual(keys, [`${A}::/shared`, "*::/shared"].sort(), "the FIRST target wins the key");
@@ -164,12 +158,10 @@ describe("two targets on one address", () => {
     captureConsole(t, "warn");
     try {
       oscDeps.lookup = async () => [ONE_IP];
-      await oscStore.save([
+      await setTargets([
         { id: A, name: "By name one", enabled: true, config: { host: "one.invalid", port: 10023 } },
         { id: B, name: "By name two", enabled: true, config: { host: "two.invalid", port: 10024 } },
       ]);
-      await oscManager.reloadTargets();
-      await settle();
       oscManager.receive(encodeMessage("/tie", [{ type: "i", value: 1 }]), ONE_IP);
       assert.equal(
         values()[`${A}::/tie`],
@@ -402,8 +394,7 @@ describe("which targets send() reaches", () => {
       while (arrived.length < n && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
     };
     const ID = "eeeeeeee-0000-4000-8000-000000000005";
-    await oscStore.save([{ id: ID, name: "Loopback desk", enabled: true, config: { host: "127.0.0.1", port } }]);
-    await oscManager.reloadTargets();
+    await setTargets([{ id: ID, name: "Loopback desk", enabled: true, config: { host: "127.0.0.1", port } }]);
 
     await oscManager.send(ID, "/on-1");
     await received(1);

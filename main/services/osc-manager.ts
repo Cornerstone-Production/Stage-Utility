@@ -122,22 +122,11 @@ class OscManager {
 
   // ── Public API ─────────────────────────────────────────────────────────
 
-  /**
-   * Re-read targets from disk and reapply.
-   *
-   * For a writer that legitimately bypasses this manager — the view importer
-   * merges targets in as part of a bundle. Without this the manager keeps its
-   * stale in-memory array, so an imported target is not live AND the next
-   * save writes that array back over the file, erasing it. Queued behind the
-   * edits already out, so none of them puts its older list back after it; the
-   * importer's own read and write of the file are not (view-import.ts).
-   */
-  async reloadTargets(): Promise<void> {
-    await this.saved.reload(async () =>
-      (await oscStore.load()).map(idleTarget),
-    );
-    this.reapply();
-    this.bindFeedback();
+  /** Add the targets a view import carries that are not here: see SavedList.addMissing. */
+  async importTargets(incoming: readonly OscTargetConfig[]): Promise<{ added: OscTarget[]; kept: OscTarget[] }> {
+    const result = await this.saved.addMissing(incoming.map(idleTarget));
+    if (result.added.length > 0) this.reapply();
+    return result;
   }
 
   listTargets(): OscTarget[] {

@@ -561,41 +561,6 @@ describe("beside an edit whose save is out", () => {
     assert.equal(pending.length, 2, "the switch-off saved a list after its target had gone");
   });
 
-  it("a reload from disk keeps a removal whose save failed", async (t) => {
-    captureConsole(t, "warn");
-    internals<unknown>(rosstalkManager).targets = [rossTarget("a", true), rossTarget("b")];
-    clearWithdrawals(rosstalkManager);
-    (rosstalkManager as unknown as { reapply: () => void }).reapply();
-    const pending = holdSaves(t, rosstalkStore, "saveTargets");
-    await assert.rejects(Promise.all([rosstalkManager.removeTarget({ id: "a" }), heldSave(pending, 0).then((h) => h.reject(FULL()))]));
-    // The importer wrote a file that still has it (the removal never reached it).
-    t.mock.method(rosstalkStore, "loadTargets", async () => [configRow(rossTarget("a", true)), configRow(rossTarget("b"))]);
-    await rosstalkManager.reloadTargets();
-    assert.ok(!rosstalkManager.listTargets().some((x) => x.id === "a"), "a reload put a removed target back");
-    assert.ok(!rossConns().has("a"), "a reload reconnected a removed target");
-  });
-
-  it("a reload from disk waits for the edit, so the edit cannot put its older list back after it", async (t) => {
-    internals<unknown>(oscManager).targets = [oscTarget("a")];
-    clearWithdrawals(oscManager);
-    const pending = holdSaves(t, oscStore, "save");
-    const edit = oscManager.addTarget({ name: "Held" });
-    await heldSave(pending, 0);
-    let reloaded = false;
-    const reload = oscManager.reloadTargets().then(() => (reloaded = true));
-    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
-    assert.equal(reloaded, false, "the reload ran while an edit's save was out");
-    pending[0].resolve();
-    await edit;
-    await reload;
-    // The held save never reached the file, so the reload, last, reads it without "Held".
-    assert.deepEqual(
-      oscManager.listTargets().map((x) => x.name),
-      (await oscStore.load()).map((x) => x.name),
-      "memory is not what the file has",
-    );
-  });
-
   it("wireless: a failed save whose credentials cannot be put back says so, and fails with both reasons", async (t) => {
     internals<unknown>(wirelessManager).connections = [wirelessConn("a")];
     const errors = captureConsole(t, "error");
