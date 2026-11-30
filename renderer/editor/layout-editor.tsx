@@ -1256,6 +1256,7 @@ export function LayoutEditor({
 }: {
   view: View;
   templates: LayoutTemplate[];
+  /** Tells the operator, and logs, when it fails, then rejects: the Save pill reports nothing itself. */
   onSave: (layout: LayoutDTO) => Promise<void>;
   onSaveTemplate: (name: string, layout: LayoutDTO) => Promise<void>;
   onUpdateTemplate: (id: string, patch: { name?: string; layout?: LayoutDTO }) => Promise<void>;
