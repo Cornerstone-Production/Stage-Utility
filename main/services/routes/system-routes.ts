@@ -6,34 +6,36 @@
 // means "handled, stop" (see RouteCtx). Ordering within this module is preserved.
 
 import { errorMessage } from "../errors.js";
-import { isStringList } from "../is-record.js";
-import { type RouteCtx, json, error, readBody, readBodyOrEmpty, MAX_CONFIG_BODY_BYTES } from "./context.js";
+import { scrub } from "../scrub.js";
+import { isStringList } from "../../types/is-record.js";
+import { type RouteCtx, json, error, readBody, readBodyOrEmpty, readJsonObject, MAX_CONFIG_BODY_BYTES } from "./context.js";
 import { stageController } from "../stage-controller.js";
 import { updater } from "../updater.js";
 import { updateNoticesStore } from "../update-notices-store.js";
+import { dismissJustUpdated, runningReleaseNotes } from "../update/running-notes.js";
 import { exitForRestart, type RelaunchPrep } from "../update/relaunch.js";
 import { backupScheduler } from "../backup-scheduler.js";
 import { configSnapshot } from "../config-snapshot.js";
 import { refuseUnansweredHost } from "./host-name-routes.js";
-import { splRecorder } from "../spl-recorder.js";
-import { attendanceRecorder } from "../attendance-recorder.js";
-import { serviceTimelineRecorder } from "../service-timeline-recorder.js";
+import { serviceActivity } from "../service-activity.js";
 import { zonedDateKey } from "../app-timezone.js";
 import { isUpdateMode, type UpdateMode } from "../../types/state.js";
 
-/** Whether a live service / active recording is in progress, and why. Used to lock
- *  self-updates (which restart the process and would interrupt a service mid-flight
- *  and drop the last un-persisted samples) unless the operator explicitly overrides. */
-function serviceActivity(): { active: boolean; reasons: string[] } {
-  const reasons: string[] = [];
-  if (stageController.getLastLive()?.mode === "item") reasons.push("A PCO service is live");
-  const spl = splRecorder.getCurrent();
-  if (spl && !spl.endedAt) reasons.push("SPL is recording");
-  const att = attendanceRecorder.getCurrent();
-  if (att && !att.endedAt) reasons.push("Attendance is recording");
-  const tl = serviceTimelineRecorder.getCurrent();
-  if (tl && !tl.endedAt) reasons.push("Service history is recording");
-  return { active: reasons.length > 0, reasons };
+/**
+ * The update lock, enforced on a request that restarts the server: true when it may
+ * go ahead. While a service is under way, a request without `override: true` is
+ * answered 409 `locked` with the reasons; one with it goes ahead, and that is said on
+ * `[updater]`, naming what it went ahead of.
+ */
+function lockAllows(c: RouteCtx, body: Record<string, unknown>, action: string): boolean {
+  const lock = serviceActivity();
+  if (!lock.active) return true;
+  if (body.override !== true) {
+    json(c.res, { error: "locked", locked: true, reasons: lock.reasons }, 409);
+    return false;
+  }
+  console.warn(`[updater] ${scrub(action)} went ahead while a service is under way (${scrub(lock.reasons.join(", "))}): the update lock was overridden, as asked`);
+  return true;
 }
 
 /** Exit shortly, so the service manager restarts us. On launchd the exit alone
@@ -81,11 +83,21 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       return;
     }
 
-    // Dismissed. Nothing else clears it — not a reload, not navigating away —
-    // so a notice survives until somebody has actually seen it.
+    // Dismissed. Nothing else clears it — not a reload, not navigating away, not
+    // What's new — so a notice survives until somebody has actually seen it.
+    // The notes stay behind for What's new; only the acknowledgement goes.
     if (method === "POST" && pathname === "/api/update/notices/dismiss") {
-      await updateNoticesStore.update((cur) => ({ ...cur, justUpdated: null }));
+      await dismissJustUpdated();
       json(res, { ok: true });
+      return;
+    }
+
+    // What's new: the running release's notes, read-only. Fetched from GitHub
+    // only when nothing is kept, and only because somebody pressed the button.
+    // A failure is a 200 with ok:false, not an error status: the dialog has an
+    // answer to draw for it, and the line saying why is already in the log.
+    if (method === "GET" && pathname === "/api/update/release-notes") {
+      json(res, await runningReleaseNotes());
       return;
     }
 
@@ -99,11 +111,7 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
     }
     if (method === "POST" && pathname === "/api/update/apply") {
       const body = await readBodyOrEmpty(req);
-      const lock = serviceActivity();
-      if (lock.active && body.override !== true) {
-        json(res, { error: "locked", locked: true, reasons: lock.reasons }, 409);
-        return;
-      }
+      if (!lockAllows(c, body, "Update now")) return;
       try {
         json(res, await updater.applyUpdate());
       } catch (err) {
@@ -112,16 +120,12 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       return;
     }
     if (method === "POST" && pathname === "/api/update/track") {
-      const body = await readBody(req) as Record<string, unknown>;
+      const body = await readJsonObject(req);
       if (typeof body.branch !== "string") {
         error(res, "body.branch (string) required");
         return;
       }
-      const lock = serviceActivity();
-      if (lock.active && body.override !== true) {
-        json(res, { error: "locked", locked: true, reasons: lock.reasons }, 409);
-        return;
-      }
+      if (!lockAllows(c, body, "Switching track")) return;
       try {
         json(res, await updater.switchTrack(body.branch));
       } catch (err) {
@@ -130,6 +134,8 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       return;
     }
     if (method === "POST" && pathname === "/api/update/restart") {
+      // A restart interrupts displays as an update does: the same lock, enforced here as well as in the dialog.
+      if (!lockAllows(c, await readBodyOrEmpty(req), "Restart")) return;
       try {
         json(res, updater.restart());
       } catch (err) {
@@ -138,7 +144,7 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       return;
     }
     if (method === "POST" && pathname === "/api/update/auto") {
-      const body = await readBody(req) as Record<string, unknown>;
+      const body = await readJsonObject(req);
       const partial: { mode?: UpdateMode; enabled?: boolean; dayOfWeek?: number | null; hour?: number } = {};
       if (isUpdateMode(body.mode)) partial.mode = body.mode;
       if (typeof body.enabled === "boolean") partial.enabled = body.enabled;
@@ -149,7 +155,7 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       return;
     }
     if (method === "POST" && pathname === "/api/reconnect-schedule") {
-      const body = await readBody(req) as Record<string, unknown>;
+      const body = await readJsonObject(req);
       const partial: Record<string, unknown> = {};
       if (typeof body.enabled === "boolean") partial.enabled = body.enabled;
       for (const k of ["leadMin", "tailMin", "dormantMin"]) {
@@ -159,7 +165,7 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       return;
     }
     if (method === "POST" && pathname === "/api/taper-window") {
-      const body = await readBody(req) as Record<string, unknown>;
+      const body = await readJsonObject(req);
       const partial: Record<string, unknown> = {};
       for (const k of ["preMin", "postMin"]) {
         if (typeof body[k] === "number") partial[k] = body[k];
@@ -177,7 +183,7 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
     // naming neither list — or naming one with the wrong type — wiped the
     // operator's choices and answered 200.
     if (method === "POST" && pathname === "/api/checklist-sources") {
-      const body = await readBody(req) as Record<string, unknown>;
+      const body = await readJsonObject(req);
       if (body.categories !== undefined && !isStringList(body.categories)) {
         error(res, "body.categories must be a string[]");
         return;
@@ -198,7 +204,7 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
     }
 
     if (method === "POST" && pathname === "/api/timezone") {
-      const body = await readBody(req) as Record<string, unknown>;
+      const body = await readJsonObject(req);
       const tz = typeof body.timezone === "string" ? body.timezone : null;
       try {
         json(res, await stageController.setTimezone(tz));
@@ -209,7 +215,7 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
     }
 
     if (method === "POST" && pathname === "/api/hour-cycle") {
-      const body = await readBody(req) as Record<string, unknown>;
+      const body = await readJsonObject(req);
       try {
         json(res, await stageController.setHourCycle(body.hourCycle as "12h" | "24h"));
       } catch (err) {
@@ -236,10 +242,20 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       if (refuseUnansweredHost(req, res)) return;
       // A snapshot carries every config file and every uploaded image, base64'd,
       // so the ordinary JSON ceiling would refuse a bundle this app exported.
-      const body = await readBody(req, MAX_CONFIG_BODY_BYTES) as Record<string, unknown>;
-      const bundle = "bundle" in body ? body.bundle : body;
+      const body = await readBody(req, MAX_CONFIG_BODY_BYTES) as Record<string, unknown> | null;
+      // `in` throws on a JSON null or a string: that was a 500 for a request that is
+      // simply wrong. The route takes an object, the bundle itself or {bundle}.
+      if (body === null || typeof body !== "object" || Array.isArray(body)) {
+        error(res, "Expected a config snapshot, or {bundle}, as a JSON object.");
+        return;
+      }
+      const wrapped = "bundle" in body;
+      const bundle = wrapped ? body.bundle : body;
+      // Read only from the wrapper, and only a literal true. A bare bundle is a
+      // config file, and a config file cannot choose to take its own server id.
+      const replacesOriginal = wrapped && body.replacesOriginal === true;
       try {
-        const applied = await configSnapshot.apply(bundle);
+        const applied = await configSnapshot.apply(bundle, { replacesOriginal });
         json(res, restartResponse(applied, scheduleRestart()));
       } catch (err) {
         error(res, errorMessage(err));
@@ -252,7 +268,7 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       return;
     }
     if (method === "POST" && pathname === "/api/backup/schedule") {
-      const body = (await readBody(req)) as Record<string, unknown>;
+      const body = await readJsonObject(req);
       const partial: Record<string, unknown> = {};
       if (typeof body.enabled === "boolean") partial.enabled = body.enabled;
       if (typeof body.includeArchive === "boolean") partial.includeArchive = body.includeArchive;
@@ -274,7 +290,7 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
     }
     // Save the current config as a named snapshot.
     if (method === "POST" && pathname === "/api/config/snapshots") {
-      const body = await readBody(req) as Record<string, unknown>;
+      const body = await readJsonObject(req);
       const name = typeof body.name === "string" ? body.name : "";
       json(res, await configSnapshot.save(name), 201);
       return;
@@ -283,8 +299,10 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
     const snapRecallMatch = pathname.match(/^\/api\/config\/snapshots\/([^/]+)\/recall$/);
     if (method === "POST" && snapRecallMatch) {
       if (refuseUnansweredHost(req, res)) return;
+      // No body, as before this option existed, is not a replacement.
+      const replacesOriginal = (await readBodyOrEmpty(req)).replacesOriginal === true;
       try {
-        const applied = await configSnapshot.recall(snapRecallMatch[1]);
+        const applied = await configSnapshot.recall(snapRecallMatch[1], { replacesOriginal });
         json(res, restartResponse(applied, scheduleRestart()));
       } catch (err) {
         error(res, errorMessage(err));

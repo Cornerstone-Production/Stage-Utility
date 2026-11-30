@@ -359,18 +359,18 @@ page's and layout editor's switcher steps — within one type, or across every a
 See [Switching plans in the editor](../slots.md#switching-plans-in-the-editor).
 
 **Screens** — build the content and route it to your physical screens. A view is a
-mic slots view, dashboard, stage screen, captions, script rundown, SPL rundown, or a
+mic slots view, dashboard, stage screen, transcription, ServiceCue rundown, SPL rundown, calendar, or a
 custom layout you design on a canvas; build once and route it to any number of
-screens, each with its own URL. **Mic slots**, in the same sidebar group, edits the
+screens, each with its own URL. **Mic slots**, beside it in the sidebar by default, edits the
 [slot boards](../slots.md#the-mic-slots-page) those views show.
 
 **Branding, Automation, History, Baptisms, Patch** — appearance, event-driven
 rules, recorded services, the baptism timer and the stage patch sheet.
 
-**Advanced** — updates and the update track, the server log, the context bar,
-kiosk devices, time zone and clock format, the public address, host names, how
-integrations back off between services, backup and restore, automatic backups, and
-the data archive.
+**Advanced** — updates and the update track, the server log, the sidebar and context bar layout, the public ServiceCue link,
+kiosk devices and the server id they bind to, time zone and clock format, the
+public address, host names, how integrations back off between services, backup
+and restore, automatic backups, and the data archive.
 
 **Host names** lists the DNS names this server answers to, its defence against DNS
 rebinding ([SECURITY.md](../../SECURITY.md)). IP addresses, names with no dot and
@@ -394,10 +394,22 @@ Greenwich — 19:00 in Chicago, 16:00 in Los Angeles.
 
 The setting shows what the host clock reads plus a live clock in the zone you
 pick, so a wrong one is obvious immediately. It governs which day a service is
-filed under, the date in the name of every downloaded file (config, archive, view
-and patch exports), the scheduled update window, and the day-of-week and
-time-of-day automation conditions. It does not govern whether a live service is recorded —
-that is deliberately independent of the clock.
+filed under, the scheduled update window, and the day-of-week and time-of-day
+automation conditions.
+
+It also governs the dates the app writes for you to read:
+
+- the date in the name of every downloaded file: config, archive, view, plan, patch and
+  Video feeds exports
+- the plan dates in the editor's plan switcher and its pill, and in the Mic slots
+  **Copy from** dialog
+- the clock in the ServiceCue header, and the plan dates in the ServiceCue page's
+  plan list, which reads Planning Center's own zone for the plan first when it has
+  one
+
+Left unset, each of these follows the server's clock, never the zone of the
+browser viewing it. The setting does not govern whether a live service is
+recorded: that is deliberately independent of the clock.
 
 Setting the host's own zone (`timedatectl set-timezone America/Chicago`) also
 works and is worth doing for sane log timestamps, but the app no longer depends on

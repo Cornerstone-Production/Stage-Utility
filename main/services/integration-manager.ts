@@ -1289,6 +1289,8 @@ export async function applySecretMigration(plan: SecretMigration): Promise<Secre
 }
 
 class IntegrationManager {
+  /** The tail of the Planning Center reconciles, which run one at a time. */
+  private pcoReconcile: Promise<void> = Promise.resolve();
   private states = new Map<string, IntegrationState>();
 
   /**
@@ -1350,12 +1352,7 @@ class IntegrationManager {
       });
     }
 
-    // Apply PCO credentials to stage controller if already configured. This
-    // leaves the badge on "connecting" and kicks the real check off in the
-    // background — startup must not block on a round-trip to PCO over the
-    // internet (a slow or down link would delay every display coming up).
-    await this.applyPcoCredentials();
-    void this.verifyPcoCredentials();
+    await this.startPco();
 
     // Start auto-refresh with the persisted interval (defaults to 60 min).
     stageController.startAutoRefresh(this.getPcoRefreshIntervalMs());
@@ -1823,7 +1820,7 @@ class IntegrationManager {
     }
 
     if (id === "planning-center") {
-      await this.applyPcoCredentials();
+      const on = await this.reconcilePco();
       // Restart auto-refresh with the (possibly updated) interval.
       stageController.startAutoRefresh(this.getPcoRefreshIntervalMs());
       // Validate against PCO and, if it accepts, load the lineup so the kiosk
@@ -1840,11 +1837,7 @@ class IntegrationManager {
       // the operator to save credentials that were sitting safely in secrets.bin.
       // Saving one thing must not be able to fail on how long a different thing
       // takes.
-      void this.verifyPcoCredentials()
-        .then((ok) => (ok ? stageController.refresh() : undefined))
-        .catch((err) => {
-          console.error("[integration-manager] post-save PCO refresh failed", scrubError(err));
-        });
+      if (on) this.verifyPcoThenRefresh();
     }
 
     await this.applyIntegration(id);
@@ -1871,10 +1864,10 @@ class IntegrationManager {
       this.refreshWirelessSummary();
     }
 
-    if (id === "planning-center" && !enabled) {
-      stageController.setPcoCredentials(null, null);
-      this.setConnectionState("planning-center", "disconnected", null);
-    }
+    // Both ways: off clears the credentials, and on has to load them again, or the
+    // tile's Test (which reads the stored credentials itself) passes while every
+    // read still answers "PCO not configured" until a restart.
+    if (id === "planning-center" && (await this.reconcilePco())) this.verifyPcoThenRefresh();
 
     await this.applyIntegration(id);
 
@@ -2614,13 +2607,72 @@ class IntegrationManager {
   }
 
   /**
+   * Puts the stage controller in step with Planning Center's switch as saved: on
+   * loads the stored credentials, off clears them. The switch is read from disk,
+   * not taken from the caller, and calls run one at a time, so an off that lands
+   * while an on is still loading has the last word, and a restart with it off
+   * comes back off.
+   *
+   * @returns whether it is on, so the caller can decide whether to check it.
+   */
+  private reconcilePco(): Promise<boolean> {
+    return this.onPcoQueue(async (on) => {
+      if (on) {
+        await this.applyPcoCredentials();
+      } else {
+        stageController.setPcoCredentials(null, null);
+        this.setConnectionState("planning-center", "disconnected", null);
+      }
+      return on;
+    });
+  }
+
+  /**
+   * Boot's Planning Center step: apply the stored credentials if it is switched on.
+   * This leaves the badge on "connecting" and kicks the real check off in the
+   * background — startup must not block on a round-trip to PCO over the internet
+   * (a slow or down link would delay every display coming up). Its own method so a
+   * test can run it; init() cannot be run in one.
+   */
+  private async startPco(): Promise<void> {
+    if (await this.reconcilePco()) void this.verifyPcoCredentials();
+  }
+
+  /**
+   * Run `work` on the Planning Center queue, after every reconcile queued before it,
+   * with the switch as saved on disk at that moment.
+   */
+  private onPcoQueue<T>(work: (on: boolean) => Promise<T>): Promise<T> {
+    const run = this.pcoReconcile.then(async () => {
+      const settings = await settingsStore.load();
+      return work(enabledFor(PCO_DESCRIPTOR, settings.integrationEnabled));
+    });
+    this.pcoReconcile = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  // Background: the caller has already answered. verifyPcoCredentials() puts its own
+  // failure on the tile and starts the refresh, so this only says the check was wanted.
+  private verifyPcoThenRefresh(): void {
+    void this.verifyPcoCredentials({ refresh: true });
+  }
+
+  /**
    * Ask PCO whether the stored credentials actually work and report the truth.
    * Never throws — a failure is a reported state, not an exception, so it can be
    * called at startup without risking init.
    *
-   * @returns true when PCO accepted the credentials.
+   * The request runs off the queue (a save must not wait on PCO), but what it
+   * found lands on it, and only while Planning Center is still switched on: an off
+   * that landed while PCO was answering has the last word, so the tile is not put
+   * back to "connected" and nothing is started for an integration that is off.
+   *
+   * @returns true when PCO accepted the credentials and they were acted on.
    */
-  private async verifyPcoCredentials(): Promise<boolean> {
+  private async verifyPcoCredentials(opts: { refresh?: boolean } = {}): Promise<boolean> {
     const appId = await this.getPcoAppId();
     const secret = await this.getPcoSecret();
     if (!appId || !secret) {
@@ -2628,25 +2680,58 @@ class IntegrationManager {
       this.broadcastStates();
       return false;
     }
+    let answer: { ok: true; types: number } | { ok: false; message: string };
     try {
       const { pcoService } = await import("./pco-service.js");
-      const types = await pcoService.listServiceTypes(appId, secret);
-      this.setConnectionState("planning-center", "connected", `Connected — ${types.length} service type(s)`);
-      this.broadcastStates();
-      // The poller stands down on an auth failure, and start() is otherwise
-      // called only at boot — so without this, fixing the credentials would
-      // leave the countdown dead until someone restarted the server.
-      // Idempotent: start() is a no-op when it is already running.
-      void import("./live-poller.js")
-        .then((m) => m.livePoller.start())
-        .catch((err) =>
-          console.error("[integration-manager] could not restart the live poller:", scrubError(err)),
-        );
-      return true;
+      answer = { ok: true, types: (await pcoService.listServiceTypes(appId, secret)).length };
     } catch (err) {
-      const msg = errorMessage(err);
-      console.warn(`[integration-manager] PCO credential check failed: ${scrub(msg)}`);
-      this.setConnectionState("planning-center", "error", msg);
+      answer = { ok: false, message: errorMessage(err) };
+    }
+    const landed = this.onPcoQueue(async (on) => {
+      if (!on) {
+        console.log("[integration-manager] Planning Center's credential check answered after it was switched off; ignored");
+        return false;
+      }
+      if (!answer.ok) {
+        console.warn(`[integration-manager] PCO credential check failed: ${scrub(answer.message)}`);
+        this.setConnectionState("planning-center", "error", answer.message);
+        this.broadcastStates();
+        return false;
+      }
+      this.setConnectionState("planning-center", "connected", `Connected — ${answer.types} service type(s)`);
+      this.broadcastStates();
+      // The poller backs off for five minutes after an auth failure, so without
+      // this, fixing the credentials would leave the countdown frozen until the
+      // backoff ran out. start() on a running poller polls at once with the new
+      // credentials; a tick still waiting on the old ones is dropped, never a
+      // second poll chain. Awaited here, on the queue, so an off cannot land
+      // between the check and the start.
+      try {
+        const { livePoller } = await import("./live-poller.js");
+        livePoller.start();
+      } catch (err) {
+        console.error("[integration-manager] could not restart the live poller:", scrubError(err));
+        // Said on the tile too: the credentials work, and a tile that reads "connected" over a poller that is not running is wrong.
+        this.setConnectionState("planning-center", "error", `Credentials work, but the live poller could not start: ${scrub(errorMessage(err))}`);
+        this.broadcastStates();
+        return false;
+      }
+      // Started, not awaited: a full lineup fetch must not hold the queue a save waits on.
+      if (opts.refresh) {
+        void stageController.refresh().catch((err: unknown) => {
+          console.error("[integration-manager] Planning Center refresh after its check failed", scrubError(err));
+        });
+      }
+      return true;
+    });
+    try {
+      return await landed;
+    } catch (err) {
+      // The queue could not run it (the saved switch would not load), and both callers `void` this:
+      // the tile says so instead of staying at "connecting", and nothing is left unhandled.
+      const message = errorMessage(err);
+      console.warn(`[integration-manager] Planning Center's credential check could not be applied: ${scrub(message)}`);
+      this.setConnectionState("planning-center", "error", message);
       this.broadcastStates();
       return false;
     }

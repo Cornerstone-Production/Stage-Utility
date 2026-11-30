@@ -4,10 +4,11 @@
 // redirects to the display it is bound to, or shows the holding screen — so the
 // SD card holds no display number and the server decides what a screen shows.
 
-import { type RouteCtx, json, error, readBody, readBodyOrEmpty } from "./context.js";
-import { kioskDevicesStore, authorise, claim, release, findById, findByOutput, matchByMac, withoutTokens, pinSecret, setEnabled, updateDevices } from "../kiosk-devices-store.js";
+import { type RouteCtx, json, error, readBody, readJsonObject, readObjectBody } from "./context.js";
+import { BindingsRestoring, bindingWritesHeld, kioskDevicesStore, authorise, claim, release, findById, findByOutput, matchByMac, withoutTokens, pinSecret, setEnabled, updateDevices } from "../kiosk-devices-store.js";
 import { seenDevices, startScan, stopScan, scanning, forgetSeen, rememberSecret, secretFor, rememberScreen, recordHealth, noteSwitchAnswer, takeChange, forgetChange, healthList, forgetHealth, firstSecretMismatch, forgetSecretMismatch, forgetSecret, announceDevices } from "../kiosk-presence.js";
 import { MachineUpdates, minutes, parseCheck, REPORT_TTL_MS } from "../machine-updates.js";
+import { serviceActivity } from "../service-activity.js";
 import { serviceWindow } from "../service-window.js";
 import { parseHealthReport } from "../output-health.js";
 import { headerValue } from "../http-origin.js";
@@ -149,8 +150,10 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
     const device = authorise(devices, id, token);
     if (device) {
       forgetSecretMismatch(id);
-      // Claimed before it had ever enrolled — pin what it just showed us.
-      if (device.token === "" && token) {
+      // Claimed before it had ever enrolled — pin what it just showed us. Not while a
+      // restore holds the bindings: the screen still goes to its display, and its next
+      // enrolment pins it, where refusing would leave it on an error page.
+      if (device.token === "" && token && !bindingWritesHeld()) {
         await updateDevices((current) => pinSecret(current, id, token));
       }
       // Bound and proven. Straight to its display — this is the path taken on
@@ -408,7 +411,7 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
     const m = machineUpdates.check(input, {
       want,
       auto: stageController.getState().autoUpdateMachines,
-      live: stageController.isServiceLive(),
+      live: serviceActivity().active,
       windowCloses: serviceWindow.activeUntil(),
       serviceTimesKnown: stageController.serviceTimesKnown(),
     });
@@ -417,7 +420,7 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
   }
 
   if (method === "POST" && pathname === "/api/machine-updates/request") {
-    const body = (await readBody(req)) as Record<string, unknown>;
+    const body = await readJsonObject(req);
     const machine = typeof body.machine === "string" ? body.machine : "";
     if (!machine) {
       error(res, "body.machine is required");
@@ -432,7 +435,7 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
   }
 
   if (method === "POST" && pathname === "/api/devices/scan") {
-    const body = (await readBody(req)) as Record<string, unknown>;
+    const body = await readJsonObject(req);
     const holder = typeof body.holder === "string" ? body.holder.slice(0, 64) : "manual";
     if (body.stop === true) stopScan(holder);
     else startScan(holder);
@@ -445,13 +448,16 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
       const screen = stageController.getOutputs().find((o) => o.id === on);
       return `This device was set up as "${screen?.name ?? on}" meanwhile, so it is not made a new screen. Release it from that screen first.`;
     };
-    const body = (await readBody(req)) as Record<string, unknown>;
+    const body = await readJsonObject(req);
     const id = typeof body.deviceId === "string" ? body.deviceId : "";
     let outputId = typeof body.outputId === "string" ? body.outputId : "";
     if (!id) {
       error(res, "body.deviceId is required");
       return;
     }
+    // Refused before a screen is made for it: a restore is landing, and the binding
+    // could not be written. The dispatcher answers it 503, try again in a moment.
+    if (bindingWritesHeld()) throw new BindingsRestoring();
     const seen = seenDevices().find((d) => d.id === id);
     // No output named: this is a brand new screen. Creating one HERE rather than
     // when the device was first heard is deliberate — a spare machine booting
@@ -568,7 +574,7 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
   }
 
   if (method === "POST" && pathname === "/api/devices/release") {
-    const body = (await readBody(req)) as Record<string, unknown>;
+    const body = await readJsonObject(req);
     const id = typeof body.deviceId === "string" ? body.deviceId : "";
     if (!id) {
       error(res, "body.deviceId is required");
@@ -586,7 +592,8 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
       stageController.refreshDisplays("all");
       json(res, { ok: true });
     } catch (err) {
-      if (err instanceof StoreReadError) throw err;
+      // Not the caller's mistake: the dispatcher answers these 503.
+      if (err instanceof StoreReadError || err instanceof BindingsRestoring) throw err;
       error(res, errorMessage(err));
     }
     return;
@@ -595,8 +602,9 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
   // Switch one output of a Mac helper on or off. The helper hears it in the
   // answer to its next health post. Same-origin like every other write here.
   if (method === "POST" && pathname === "/api/devices/enabled") {
-    // A body of `null` or an array is a 400 here, not a 500.
-    const body = await readBodyOrEmpty(req);
+    // Answered here, not by the dispatcher: a body that is not JSON, or JSON that is not an object, is a 400 with why.
+    const body = await readObjectBody(req, res);
+    if (!body) return;
     const id = typeof body.deviceId === "string" ? body.deviceId : "";
     if (!id) {
       error(res, "body.deviceId is required");
@@ -624,7 +632,8 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
       }
       json(res, { ok: true, enabled });
     } catch (err) {
-      if (err instanceof StoreReadError) throw err;
+      // Not the caller's mistake: the dispatcher answers these 503.
+      if (err instanceof StoreReadError || err instanceof BindingsRestoring) throw err;
       error(res, errorMessage(err));
     }
     return;

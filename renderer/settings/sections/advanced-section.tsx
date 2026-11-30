@@ -3,7 +3,7 @@ import { availableCount } from "@main/services/update/availability";
 import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2Icon, RefreshCwIcon, DownloadIcon, CheckCircle2Icon, AlertTriangleIcon, XIcon, RotateCwIcon, LockIcon, FileTextIcon } from "lucide-react";
-import { invoke, onNotification } from "../../lib/api";
+import { invoke, onNotification, type ApiError } from "../../lib/api";
 import { useServerNow } from "../../lib/server-clock";
 import { useFailedReads } from "../../lib/use-failed-reads";
 import {
@@ -19,7 +19,6 @@ import {
   NumberInput,
   Button,
   ButtonGroup,
-  type ButtonProps,
   ErrorNote,
   Select,
   SelectTrigger,
@@ -28,15 +27,24 @@ import {
   SelectValue,
   toast,
   confirm,
+  confirmWith,
 } from "../../components/ui";
 import { DownloadIcon as DlIcon, UploadIcon, SaveIcon, RotateCcwIcon, Trash2Icon } from "lucide-react";
+import { configServerId, restoreQuestion } from "../../lib/restore-server-id";
+import { logReadFailure } from "../../lib/client-log";
 import { DataArchivePanel } from "./data-archive-panel";
+import { SERVER_ID_FLASH, ServerIdStatus } from "./server-id-field";
 import { HostNamesCard } from "./host-names-card";
 import { HistoryMilestonesPanel } from "./history-milestones-panel";
+import { WhatsNewButton } from "./whats-new";
+import { GuardedButton } from "./guarded-button";
+import { PublicLinkPanel } from "./servicecue-public-link";
 import { VideoRelayFfmpegPanel } from "./video-relay-ffmpeg";
 import { VideoRelayPortsPanel, VIDEO_PORTS_FLASH_ID } from "./video-relay-ports";
-import { BarConfigurator } from "../../app/bar-configurator";
+import { useCustomize } from "../../app/customize-mode";
 import { clockOptions, formatClock } from "../../lib/clock-format";
+import { appZoneOf } from "../../lib/app-zone";
+import { weekdayOf } from "@main/services/app-timezone";
 import type { BackupSchedule } from "../../../main/services/backup-scheduler";
 import type { SectionProps } from "../types";
 import { restartConsequence, restartOutcome } from "../../lib/restart-warning";
@@ -169,7 +177,7 @@ function isRecordOpen(payload: unknown): boolean {
 
 /**
  * The one fact each lock-relevant channel carries that the server's lock
- * (serviceActivity() in main/services/routes/system-routes.ts) actually
+ * (serviceActivity() in main/services/service-activity.ts) actually
  * depends on — never the rest of the payload, which changes far more often
  * than the lock does.
  */
@@ -179,6 +187,14 @@ const LOCK_CHANNELS: readonly (readonly [string, (payload: unknown) => boolean])
   ["attendance:history", isRecordOpen],
   ["service-timeline:history", isRecordOpen],
 ];
+
+/** "3:00 AM Sunday is inside a service window; the update waits until it closes at 1:15 PM Sunday.": a schedule that
+ *  falls in a window still applies, late, and the operator should not have to find that in the log. Weekdays always: the
+ *  sentence is about a schedule, not about today. */
+function windowedSchedule(w: { at: number; until: number }, timeZone: string | undefined): string {
+  const when = (ms: number) => `${formatClock(ms, { timeZone })} ${weekdayOf(ms, timeZone)}`;
+  return `${when(w.at)} is inside a service window; the update waits until it closes at ${when(w.until)}.`;
+}
 
 /** An hour of the day, in the app's clock format. A fixed date: only the hour is read. */
 function formatHour(h: number): string {
@@ -220,64 +236,13 @@ function UpdateProgress({ step }: { step: UpdateStatus["step"] }) {
   );
 }
 
-/**
- * A control the update lock guards.
- *
- * The lock deliberately does NOT disable these. A live service can go wrong and
- * the operator may genuinely need to update or restart in the middle of one, so
- * each of these opens a destructive override dialog instead of refusing — that
- * is the "or override in the dialog" the lock warning promises. What was missing
- * was the affordance: while locked they rendered exactly as they do when there
- * is nothing to worry about, so the warning above them was the only thing on
- * screen saying otherwise, and "Update now" in full accent said the opposite.
- *
- * Locked, a control takes an amber lock in place of whatever icon it had and a
- * label saying that pressing it now is an override; the two that are `accent`
- * also drop to `filled`, off the encouraged primary weight. Never colour alone.
- * The tooltip repeats the reasons for a pointer user; it is never the only place
- * they are said.
- *
- * The guarded look follows being PRESSABLE, not the lock alone. A control its own
- * rules have already disabled cannot reach the override, so promising "anyway" on
- * it would be the same lie pointing the other way. That is also what keeps the
- * deferred-update banner honest: it is the one control nothing else disables, so
- * it stays guarded even mid-update, when the others have gone quiet behind their
- * own `disabled`. Tying this to `updating` instead left exactly that button
- * clickable, in full accent, on an active lock.
- */
-function GuardedButton({
-  guard,
-  variant,
-  icon,
-  label,
-  lockedLabel,
-  ...props
-}: Omit<ButtonProps, "children" | "tooltip"> & {
-  /** Why the lock is active, or null when it is not. Never feeds `disabled`. */
-  guard: string[] | null;
-  /** The action's own icon, shown when nothing is locked. */
-  icon?: ReactNode;
-  label: string;
-  lockedLabel: string;
-}) {
-  const locked = guard !== null && !props.disabled;
-  return (
-    <Button
-      {...props}
-      variant={locked ? "filled" : variant}
-      tooltip={locked ? `Locked — ${guard.join(" · ")}. You'll be asked to confirm.` : ""}
-    >
-      {locked ? <LockIcon className="size-3.5 text-amber-11" /> : icon}
-      {locked ? lockedLabel : label}
-    </Button>
-  );
-}
-
 // Exported for update-lock-affordance.test.tsx, which renders it directly — the
 // whole AdvancedSection needs a full StageState it has no opinion about.
 export function UpdatesPanel({
   updateStatus,
   autoUpdate,
+  autoUpdateWindow = null,
+  timeZone,
   handlers,
   justUpdated,
   show = SHOW_ALL,
@@ -285,6 +250,10 @@ export function UpdatesPanel({
 }: {
   updateStatus: SectionProps["updateStatus"];
   autoUpdate: StageState["autoUpdate"];
+  /** The next scheduled time that falls in a service window, and when that closes: said under the schedule. */
+  autoUpdateWindow?: StageState["autoUpdateWindow"];
+  /** The app's zone, which those times are written in. */
+  timeZone?: string;
   handlers: SectionProps["handlers"];
   /** Set while the post-update banner is up: the result lines beneath would contradict it. */
   justUpdated?: { version: string } | null;
@@ -347,7 +316,7 @@ export function UpdatesPanel({
     // keepalive) with the lock's own fact unchanged, so a read is worth
     // repeating only when that fact — a PCO item live, or a recorder's
     // record newly opened/closed — actually flips. See serviceActivity() in
-    // main/services/routes/system-routes.ts for what the lock reads.
+    // main/services/service-activity.ts for what the lock reads.
     const lastFact = new Map<string, boolean>();
     const offs = LOCK_CHANNELS.map(([ch, fact]) =>
       onNotification(ch, (payload, replayed) => {
@@ -393,25 +362,34 @@ export function UpdatesPanel({
   }
 
   async function onRestart() {
-    const doRestart = () =>
-      void invoke<RestartAnswer>("update:restart")
+    /** What the operator is asked before a restart overrides a service under way. */
+    const confirmOverride = (reasons: string[]) =>
+      confirm({
+        title: "Service in progress",
+        message: `Restarting the server would interrupt: ${reasons.join(", ")}. It's safest to wait until the service is over.`,
+        confirmLabel: "Override & restart anyway",
+        destructive: true,
+      });
+    // `override` is sent only after a confirm said so. A lock that started after it was read is refused by the
+    // server with its reasons, and asked about then; asked once, never in a loop.
+    const doRestart = (override = false): void =>
+      void invoke<RestartAnswer>("update:restart", override ? { override: true } : undefined)
         .then((r) => {
           if (r?.relaunchFailure) window.alert(restartOutcome(s?.selfRecovers, "Restarting.", r.relaunchFailure));
         })
-        .catch((e) => window.alert(`Restart failed: ${errorMessage(e)}`));
+        .catch(async (e: unknown) => {
+          const refused = e as Partial<ApiError>;
+          const reasons = refused.status === 409 && Array.isArray(refused.body?.reasons) ? refused.body.reasons.map(String) : null;
+          if (reasons && !override) {
+            if (await confirmOverride(reasons)) doRestart(true);
+            return;
+          }
+          window.alert(`Restart failed: ${errorMessage(e)}`);
+        });
     // Locked during a live service / recording, same as self-update — a manual
     // restart interrupts displays too. Overridable for a genuine emergency.
     if (lock?.active) {
-      if (
-        await confirm({
-          title: "Service in progress",
-          message: `Restarting the server would interrupt: ${lock.reasons.join(", ")}. It's safest to wait until the service is over.`,
-          confirmLabel: "Override & restart anyway",
-          destructive: true,
-        })
-      ) {
-        doRestart();
-      }
+      if (await confirmOverride(lock.reasons)) doRestart(true);
       return;
     }
     if (lockUnread) {
@@ -423,7 +401,7 @@ export function UpdatesPanel({
           destructive: true,
         })
       ) {
-        doRestart();
+        doRestart(true);
       }
       return;
     }
@@ -472,11 +450,14 @@ export function UpdatesPanel({
             <Field orientation="vertical" data-setting-id="update-status">
               <FieldContent>
                 <FieldLabel>{settingText("update-status").name}</FieldLabel>
-                <FieldDescription>
-                  {s.updateBlockedReason ??
-                    "In-app updates aren't available for this install. Update from the command line on the server (see INSTALL.md)."}{" "}
-                  Current version: v{s.version}.
-                </FieldDescription>
+                <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <FieldDescription className="mt-0">
+                    {s.updateBlockedReason ??
+                      "In-app updates aren't available for this install. Update from the command line on the server (see INSTALL.md)."}{" "}
+                    Current version: <span className="font-mono">v{s.version}</span>.
+                  </FieldDescription>
+                  <WhatsNewButton version={s.version} />
+                </div>
               </FieldContent>
             </Field>
           )}
@@ -497,39 +478,47 @@ export function UpdatesPanel({
                   ? "Checking for updates…"
                   : available > 0
                     ? s.tagBased && s.targetTag
-                      ? `${s.targetTag} available`
+                      ? <><span className="font-mono">{s.targetTag}</span> available</>
                       : `${plural(available, "update")} available`
                     : "Up to date"}
               </FieldLabel>
-              <FieldDescription>
-                {s ? (
-                  <>
-                    Running {s.currentTag ?? `v${s.version}`}
-                    {s.currentSha ? ` · ${s.currentSha}` : ""}
-                    {s.currentDate ? ` · ${new Date(s.currentDate).toLocaleDateString()}` : ""}
+              {s ? (
+                // The status line, and What's new at its end: the notes of the
+                // release this line names. It wraps under the line on a narrow card.
+                <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <FieldDescription className="mt-0">
+                    Running <span className="font-mono">{s.currentTag ?? `v${s.version}`}</span>
+                    {s.currentSha ? <> · <span className="font-mono">{s.currentSha}</span></> : null}
+                    {s.currentDate ? <> · <span className="font-mono">{new Date(s.currentDate).toLocaleDateString()}</span></> : null}
                     {s.branch ? ` (${s.branch})` : ""}.
                     {available > 1 ? ` ${available} releases behind.` : ""}
-                    {s.lastCheckedAt ? ` Last checked ${new Date(s.lastCheckedAt).toLocaleString()}.` : ""}
+                    {s.lastCheckedAt ? <> Last checked <span className="font-mono">{new Date(s.lastCheckedAt).toLocaleString()}</span>.</> : null}
                     {/* Said plainly rather than hidden. The banner stays quiet because
                         nothing pending changes what the app does, but Update still
                         works if you want the version number to line up. */}
                     {!s.tagBased && behindNews === 0 && behind > 0
                       ? ` A version bump is pending (${plural(behind, "commit")}) — nothing user-facing.`
                       : ""}
-                  </>
-                ) : (
-                  "Comparing this install against the latest release…"
-                )}
-              </FieldDescription>
+                  </FieldDescription>
+                  <WhatsNewButton version={s.version} />
+                </div>
+              ) : (
+                <FieldDescription>Comparing this install against the latest release…</FieldDescription>
+              )}
 
               {/* Live progress while applying (survives until the page auto-reloads). */}
               {updating ? <UpdateProgress step={s?.step ?? null} /> : null}
 
-              {/* Changelog of pending commits */}
+              {/* Changelog of pending commits. Named for the release it is coming
+                  in, not "What's new": that is the running release's button above. */}
               {!updating && available > 0 && s?.changelog?.length ? (
                 <div className="mt-2 rounded-md border border-gray-a4 bg-gray-a2">
                   <p className="border-b border-gray-a4 px-2.5 py-1.5 text-caption2 font-medium text-gray-11">
-                    What's new
+                    {s.tagBased && s.targetTag ? (
+                      <>Coming in <span className="font-mono">{s.targetTag}</span></>
+                    ) : (
+                      "Coming in the next update"
+                    )}
                   </p>
                   <ul className="flex max-h-44 flex-col gap-1 overflow-y-auto p-2.5 text-caption2 text-gray-11">
                     {s.changelog.map((line, i) => (
@@ -738,6 +727,11 @@ export function UpdatesPanel({
             </div>
           </Field>
         ) : null}
+        {show("update-window") && drawsWindowRow(s, autoUpdate) && autoUpdateWindow ? (
+          <p className="text-caption1 text-warn-11" data-auto-update-window>
+            {windowedSchedule(autoUpdateWindow, timeZone)}
+          </p>
+        ) : null}
         {children}
       </FieldGroup>
     </FieldSet>
@@ -750,6 +744,28 @@ interface SnapshotMeta {
   createdAt: string;
   appVersion: string;
   fileCount: number;
+  /** The server it was saved on. Absent from a server older than the field. */
+  serverId?: string | null;
+  /** Whether it brings screens and screen bindings. Absent from an older server:
+   *  then both are assumed, so a release is said rather than missed. */
+  carriesScreens?: boolean;
+  carriesBindings?: boolean;
+}
+
+/**
+ * How many screens are set up on this server, read when a restore dialog opens:
+ * the dialog says when a restore will release them. Null when the read fails,
+ * which goes to /log (the restore itself still logs every release on
+ * [config-snapshot]); the dialog then says the line rather than promise silence.
+ */
+async function boundScreens(): Promise<number | null> {
+  try {
+    const devices = await invoke<{ bound?: unknown[] }>("devices:list");
+    return Array.isArray(devices?.bound) ? devices.bound.length : null;
+  } catch (e) {
+    logReadFailure("config-snapshot", "the screens set up on this server, for the restore dialog", e);
+    return null;
+  }
 }
 
 // Backup / restore the whole config (secrets excluded). Download/upload a file,
@@ -892,7 +908,7 @@ function AutoBackupPanel() {
   );
 }
 
-function ConfigSnapshotPanel() {
+function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
   const queryClient = useQueryClient();
   // Read here rather than threaded down: the warning belongs beside the button
   // that causes it, and this is the same query the update panel already polls.
@@ -935,14 +951,26 @@ function ConfigSnapshotPanel() {
     }
   }
 
-  async function recall(id: string, label: string) {
-    if (!(await confirm({
-      title: `Recall "${label}"?`,
+  async function recall(s: SnapshotMeta) {
+    // Asked only when the snapshot was saved under another id, and the release
+    // line only when it will happen: see restore-server-id.ts.
+    const facts = {
+      configId: s.serverId,
+      ownId: ownServerId,
+      carriesScreens: s.carriesScreens ?? true,
+      carriesBindings: s.carriesBindings ?? true,
+      ownBindings: await boundScreens(),
+    };
+    const id = s.id;
+    const answer = await confirmWith({
+      title: `Recall "${s.name}"?`,
       message: `This overwrites the current config (views, integrations, branding, etc.). ${restartConsequence(selfRecovers)} Secrets (API keys/passwords) are kept as-is.`,
       confirmLabel: "Recall",
-    }))) return;
+      ...restoreQuestion(facts, "Recall as replacement"),
+    });
+    if (!answer.ok) return;
     try {
-      toastRestored(await invoke<RestartAnswer>("config:recallSnapshot", { id }));
+      toastRestored(await invoke<RestartAnswer>("config:recallSnapshot", { id, replacesOriginal: answer.checked }));
     } catch (e) {
       toast.error(`Recall failed: ${errorMessage(e)}`);
     }
@@ -962,13 +990,24 @@ function ConfigSnapshotPanel() {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const bundle = JSON.parse(await file.text());
-      if (await confirm({
+      const bundle: unknown = JSON.parse(await file.text());
+      const files = (bundle as { files?: unknown } | null)?.files;
+      const carries = (name: string) => !!files && typeof files === "object" && Object.hasOwn(files, name);
+      const facts = {
+        configId: configServerId(bundle),
+        ownId: ownServerId,
+        carriesScreens: carries("settings.json"),
+        carriesBindings: carries("kiosk-devices.json"),
+        ownBindings: await boundScreens(),
+      };
+      const answer = await confirmWith({
         title: `Restore from "${file.name}"?`,
         message: `This overwrites the current config. ${restartConsequence(selfRecovers)} Secrets aren't included — you'll re-enter API keys/passwords after.`,
         confirmLabel: "Restore",
-      })) {
-        toastRestored(await invoke<RestartAnswer>("config:import", { bundle }));
+        ...restoreQuestion(facts, "Restore as replacement"),
+      });
+      if (answer.ok) {
+        toastRestored(await invoke<RestartAnswer>("config:import", { bundle, replacesOriginal: answer.checked }));
       }
     } catch (err) {
       toast.error(`Import failed: ${errorMessage(err)}`);
@@ -1025,7 +1064,7 @@ function ConfigSnapshotPanel() {
                       {new Date(s.createdAt).toLocaleString()} · v{s.appVersion} · {plural(s.fileCount, "file")}
                     </p>
                   </div>
-                  <Button variant="filled" size="small" onClick={() => recall(s.id, s.name)}>
+                  <Button variant="filled" size="small" onClick={() => void recall(s)}>
                     <RotateCcwIcon className="size-3.5 text-gray-9" /> Recall
                   </Button>
                   <Button variant="transparent" size="small" iconOnly onClick={() => remove(s.id)} aria-label="Delete snapshot">
@@ -1167,6 +1206,7 @@ const SAMPLE_EVENING = new Date(2026, 0, 1, 20, 45, 30).getTime();
 /** Flash targets on this page, and the tab each one sits on. */
 const FLASH_TABS: Readonly<Record<string, AdvancedTabId>> = {
   [VIDEO_PORTS_FLASH_ID]: "video",
+  [SERVER_ID_FLASH]: "network",
 };
 
 /** The `data-flash-id` a card carries, when something elsewhere in the app points at it. */
@@ -1289,7 +1329,7 @@ export function AdvancedSection({
 }) {
   // Local field state so typing doesn't fight the live store; commit on blur.
   const [publicUrl, setPublicUrl] = useState(stageState.publicUrl ?? "");
-  const [configuringBar, setConfiguringBar] = useState(false);
+  const customize = useCustomize();
   // Bulky and rarely needed — collapsed by default, expanded with a plain
   // inline text button rather than a Collapsible.
   const [showCommands, setShowCommands] = useState(false);
@@ -1322,7 +1362,7 @@ export function AdvancedSection({
   const tw = stageState.taperWindow ?? { preMin: 60, postMin: 60 };
   const autoUpdate = stageState.autoUpdate ?? DEFAULT_AUTO_UPDATE;
 
-  const signals = useAdvancedSignals();
+  const signals = useAdvancedSignals(stageState);
   const available = availableCount(updateStatus);
   const updatesBadge = !updateStatus
     ? undefined
@@ -1346,14 +1386,31 @@ export function AdvancedSection({
         {show("clock-format") && (
           <HourCycleField hourCycle={stageState.hourCycle ?? "24h"} onChange={handlers.handleSetHourCycle} />
         )}
+      </FieldCard>
+    ),
+
+    // How the app's chrome is arranged: the sidebar and the bar above every page.
+    "general/Layout": (show, title) => (
+      <FieldCard title={title}>
+        {show("sidebar") && (
+          <Field orientation="horizontal" data-setting-id="sidebar">
+            <FieldContent>
+              <FieldLabel>{settingText("sidebar").name}</FieldLabel>
+              <FieldDescription>{settingText("sidebar").description}</FieldDescription>
+            </FieldContent>
+            <Button variant="filled" size="small" onClick={() => customize.open("sidebar")}>
+              Customize…
+            </Button>
+          </Field>
+        )}
         {show("context-bar") && (
           <Field orientation="horizontal" data-setting-id="context-bar">
             <FieldContent>
               <FieldLabel>{settingText("context-bar").name}</FieldLabel>
               <FieldDescription>{settingText("context-bar").description}</FieldDescription>
             </FieldContent>
-            <Button variant="filled" size="small" onClick={() => setConfiguringBar(true)}>
-              Configure…
+            <Button variant="filled" size="small" onClick={() => customize.open("bar")}>
+              Customize…
             </Button>
           </Field>
         )}
@@ -1365,6 +1422,8 @@ export function AdvancedSection({
         <UpdatesPanel
           updateStatus={updateStatus}
           autoUpdate={autoUpdate}
+          autoUpdateWindow={stageState.autoUpdateWindow ?? null}
+          timeZone={appZoneOf(stageState)}
           handlers={handlers}
           justUpdated={justUpdated ?? null}
           show={show}
@@ -1521,6 +1580,15 @@ export function AdvancedSection({
             />
           </Field>
         )}
+        {show("server-id") && (
+          <Field orientation="vertical" data-setting-id="server-id" data-flash-id={SERVER_ID_FLASH}>
+            <FieldContent>
+              <FieldLabel>{settingText("server-id").name}</FieldLabel>
+              <FieldDescription>{settingText("server-id").description}</FieldDescription>
+            </FieldContent>
+            <ServerIdStatus identity={stageState.serverIdentity} timeZone={stageState.timezone} />
+          </Field>
+        )}
         {show("kiosk-setup") && (
           <Field orientation="vertical" data-setting-id="kiosk-setup">
             <FieldContent>
@@ -1563,7 +1631,7 @@ export function AdvancedSection({
     "data/Backups": (show, title) => (
       <CardFrame title={title}>
         {show("auto-backups") && <AutoBackupPanel />}
-        {show("config-snapshot") && <ConfigSnapshotPanel />}
+        {show("config-snapshot") && <ConfigSnapshotPanel ownServerId={stageState.serverIdentity?.id ?? null} />}
       </CardFrame>
     ),
 
@@ -1571,6 +1639,16 @@ export function AdvancedSection({
       <CardFrame title={title}>
         {show("data-archive") && <DataArchivePanel />}
         {show("history-milestones") && <HistoryMilestonesPanel />}
+      </CardFrame>
+    ),
+
+    "public-link/Public link": (show, title) => (
+      <CardFrame title={title}>
+        {show("public-link") && (
+          <div className="p-4" data-setting-id="public-link">
+            <PublicLinkPanel />
+          </div>
+        )}
       </CardFrame>
     ),
 
@@ -1697,7 +1775,6 @@ export function AdvancedSection({
         {panel}
       </div>
 
-      <BarConfigurator open={configuringBar} onOpenChange={setConfiguringBar} />
     </div>
   );
 }

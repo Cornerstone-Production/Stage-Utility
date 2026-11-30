@@ -29,7 +29,7 @@ const FAST: Partial<DeployTimings> = { backoffMinMs: 30, backoffMaxMs: 60, liveR
 
 interface World {
   creds: DeployCredentials | null;
-  /** Is a service live, as stageController.isServiceLive() says? */
+  /** Is a service under way, as service-activity.ts serviceActivity() says? */
   live: boolean;
   /** When the service window open now closes, as serviceWindow.activeUntil() says. */
   windowCloses: number | null;
@@ -38,6 +38,10 @@ interface World {
   version: string;
 }
 let world: World;
+
+/** What service-activity.ts answers, for a service under way or not. */
+const LIVE_REASONS = ["A PCO service is live", "SPL is recording"];
+const activityOf = (live: boolean) => (live ? { active: true, reasons: LIVE_REASONS } : { active: false, reasons: [] });
 
 /** Until `check` holds, bounded on the real clock; the poll stops when the wait does. */
 async function until(check: () => boolean, what: string): Promise<void> {
@@ -60,7 +64,7 @@ function makeDeployer(timings: Partial<DeployTimings> = FAST): ServiceCueDeploye
   const d = new ServiceCueDeployer({
     bundleDir: bundle.dir,
     version: () => world.version,
-    serviceLive: () => world.live,
+    serviceActivity: () => activityOf(world.live),
     windowCloses: () => world.windowCloses,
     serviceTimesKnown: () => world.known,
     credentials: async () => world.creds,
@@ -277,7 +281,8 @@ describe("a service being live", () => {
     assert.equal(d.status().waitingFor, "live");
     await sleep(100);
     assert.equal(apiCalls(), 0, "Cloudflare was called during a live service");
-    assert.equal(lines.filter((l) => /a service is live/.test(l)).length, 1, "said once, however long the wait");
+    assert.equal(lines.filter((l) => /a service is under way \(A PCO service is live, SPL is recording\), so the page is not updated now/.test(l)).length, 1, "said once, naming what is under way, however long the wait");
+    assert.deepEqual(d.status().liveReasons, LIVE_REASONS, "the card is not told what a deploy would interrupt");
 
     world.live = false;
     await reaches(d, "current");
@@ -296,7 +301,7 @@ describe("a service being live", () => {
     assert.equal(d.status().waitingUntil, world.windowCloses);
     await sleep(100);
     assert.equal(apiCalls(), 0, "Cloudflare was called inside the service window");
-    assert.equal(lines.filter((l) => /the service window is open until \d\d:\d\d:\d\d, so the page is not updated now/.test(l)).length, 1, lines.join("\n"));
+    assert.equal(lines.filter((l) => /the service window is open until \d\d:\d\d( [A-Z][a-z]+day)?, so the page is not updated now/.test(l)).length, 1, lines.join("\n"));
 
     world.windowCloses = null;
     await reaches(d, "current");
@@ -310,6 +315,20 @@ describe("a service being live", () => {
     const d = makeDeployer();
     assert.equal((await d.deployNow()).kind, "deployed");
     assert.equal(puts(), 1);
+  });
+
+  it("an Update the page now without override is refused if a service went live during the checks, and goes with it", async (t) => {
+    captureConsole(t, "log", "warn");
+    fake.respond = (r) => {
+      if (/\/tokens\/verify$/.test(r.path)) world.live = true;
+      return undefined;
+    };
+    const d = makeDeployer({ ...FAST, nowEveryMs: 0 });
+    assert.deepEqual(await d.deployNow(), { kind: "waiting", reasons: LIVE_REASONS });
+    assert.equal(puts(), 0, "the page was deployed into a service that went live during the checks, with no override");
+    assert.equal((await d.deployNow({ override: true })).kind, "deployed");
+    assert.equal(puts(), 1);
+    fake.respond = () => undefined;
   });
 
   it("is checked again just before the upload: a service that went live during the checks is waited out", async (t) => {
@@ -476,6 +495,93 @@ describe("a failure", () => {
   });
 });
 
+describe("a deploy whose answer was lost", () => {
+  // Cloudflare swapped the Worker and the answer to the script PUT never arrived, or came back a 5xx. A deploy asked for
+  // with no page read behind it (publishing off, or not yet verified) has no retry to settle it, so the deployer asks.
+  const SCRIPT_PUT = (r: { method: string; path: string }) => r.method === "PUT" && r.path.startsWith(`/accounts/${ACCOUNT_ID}/workers/scripts/`);
+
+  for (const [name, lost] of [
+    ["the connection drops", "drop"],
+    ["Cloudflare answers 502", failure(502, 10013, "bad gateway")],
+  ] as const) {
+    it(`counts as deployed when Cloudflare holds this build: ${name}`, async (t) => {
+      const lines = captureConsole(t, "log", "warn");
+      fake.lose = (r) => (SCRIPT_PUT(r) ? lost : undefined);
+      const d = makeDeployer();
+      let told = 0;
+      d.onDeployed(() => (told += 1));
+      const outcome = await d.deployNow();
+      assert.equal(fake.deployed?.tag, BUILD_B, "Cloudflare did not take the deploy; the test is not testing a lost answer");
+      assert.equal(outcome.kind, "deployed", JSON.stringify(outcome));
+      const s = d.status();
+      assert.equal(s.state, "current");
+      assert.equal(s.error, null);
+      assert.equal(s.page?.build, BUILD_B);
+      assert.equal(told, 1, "a held publisher was not told the page was deployed");
+      assert.equal(puts(), 1);
+      assert.ok(lines.some((l) => /^\[servicecue-deploy\] the update failed at "upload the Worker" .*, but Cloudflare holds build bbbbbbbbbbbb as 1\.28\.0: it went through/.test(l)), lines.join("\n"));
+      assert.ok(!lines.some((l) => /The page is unchanged/.test(l)), "a deploy that went through was said to have left the page unchanged");
+    });
+  }
+
+  it("is not known when what Cloudflare holds cannot be read either, and says so instead of the page being unchanged", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    fake.lose = (r) => (SCRIPT_PUT(r) ? "drop" : undefined);
+    fake.respond = (r) => (fake.puts.length > 0 && r.method === "GET" && r.path.endsWith("/deployments") ? failure(500, 10013, "internal error") : undefined);
+    const d = makeDeployer();
+    const outcome = await d.deployNow();
+    assert.equal(outcome.kind, "failed");
+    assert.equal(d.status().state, "failed");
+    assert.equal(d.status().error?.unsure, true, "the card was not told whether the page took it is not known");
+    assert.equal(outcome.kind === "failed" && outcome.unsure, true, "the caller (Update the page now) was not told whether the page took it is not known");
+    assert.ok(lines.some((l) => /what Cloudflare holds could not be read to see whether it went through: .*internal error/.test(l)), lines.join("\n"));
+    assert.ok(lines.some((l) => /the update failed at "upload the Worker" \(no answer\).*Whether the page took it is not known\./.test(l)), lines.join("\n"));
+    assert.ok(!lines.some((l) => /The page is unchanged/.test(l)), lines.join("\n"));
+  });
+
+  // A 502 the fake never applies, with Cloudflare already holding a near miss: each half of "this build at this version" is needed.
+  for (const [name, held, confirmDowngrade] of [
+    ["this build at another version", { tag: BUILD_B, message: "Stage Utility 1.20.0" }, false],
+    ["another build at this version", { tag: BUILD_A, message: "Stage Utility 1.28.0" }, true],
+  ] as const) {
+    it(`is a failure when Cloudflare holds ${name}`, async (t) => {
+      const lines = captureConsole(t, "log", "warn");
+      fake.deployed = { ...held, at: new Date().toISOString() };
+      fake.respond = (r) => (SCRIPT_PUT(r) ? failure(502, 10013, "bad gateway") : undefined);
+      const d = makeDeployer();
+      const outcome = await d.deployNow({ confirmDowngrade });
+      assert.equal(outcome.kind, "failed", JSON.stringify(outcome));
+      assert.equal(d.status().state, "failed");
+      assert.ok(!lines.some((l) => /it went through/.test(l)), lines.join("\n"));
+    });
+  }
+
+  it("is only asked about for the script upload: an earlier step's failure cannot have changed the page", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    let checked = false;
+    fake.lose = (r) => {
+      if (r.method !== "GET" || !r.path.endsWith("/settings")) return undefined;
+      checked = true;
+      return "drop";
+    };
+    // Were Cloudflare asked after that, it could not answer, and the failure would read as not known.
+    fake.respond = (r) => (checked && r.method === "GET" && r.path.endsWith("/deployments") ? failure(500, 10013, "internal error") : undefined);
+    const d = makeDeployer();
+    assert.equal((await d.deployNow()).kind, "failed");
+    assert.equal(d.status().error?.step, "check the Worker exists");
+    assert.equal(d.status().error?.unsure, undefined, "a failure before the upload was reported as one the page may have taken");
+    assert.ok(lines.some((l) => /at "check the Worker exists" \(no answer\).*The page is unchanged\./.test(l)), lines.join("\n"));
+  });
+
+  it("is a failure when Cloudflare does not hold this build: the answer was an answer", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    fake.respond = (r) => (SCRIPT_PUT(r) ? failure(502, 10013, "bad gateway") : undefined);
+    const d = makeDeployer();
+    assert.equal((await d.deployNow()).kind, "failed");
+    assert.ok(lines.some((l) => /the update failed at "upload the Worker" \(HTTP 502, code 10013\): bad gateway\. The page is unchanged\./.test(l)), lines.join("\n"));
+  });
+});
+
 describe("Update the page now", () => {
   const deployedFrom = (version: string) => {
     fake.deployed = { tag: BUILD_A, message: `Stage Utility ${version}`, at: new Date().toISOString() };
@@ -511,12 +617,48 @@ describe("Update the page now", () => {
     assert.ok(lines.some((l) => /over a page left alone until now, as confirmed/.test(l)));
   });
 
-  it("is not made during a live service, and says so", async (t) => {
+  it("is not made while a service is under way, and says what it would interrupt", async (t) => {
     captureConsole(t, "log");
     world.live = true;
     const d = makeDeployer();
-    assert.deepEqual(await d.deployNow({ confirmDowngrade: true }), { kind: "waiting" });
+    assert.deepEqual(await d.deployNow({ confirmDowngrade: true }), { kind: "waiting", reasons: LIVE_REASONS });
     assert.equal(apiCalls(), 0);
+  });
+
+  it("is made while a service is under way with override, as the app's own Update now is, and the override is logged once", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    world.live = true;
+    const d = makeDeployer({ ...FAST, nowEveryMs: 0 });
+    const outcome = await d.deployNow({ override: true });
+    assert.deepEqual(outcome, { kind: "deployed", uploaded: 6, held: 0, overrode: LIVE_REASONS });
+    assert.equal(puts(), 1);
+    const said = lines.filter((l) => l.startsWith("[servicecue-deploy] Update the page now goes ahead while a service is under way"));
+    assert.deepEqual(said, ["[servicecue-deploy] Update the page now goes ahead while a service is under way (A PCO service is live, SPL is recording): overridden, as asked"]);
+    // Nothing under way: an override is not one, and says nothing.
+    world.live = false;
+    fake.deployed = null;
+    d.consider("dddddddddddd");
+    await d.settled();
+    lines.length = 0;
+    const plain = await d.deployNow({ override: true });
+    assert.equal(plain.kind, "deployed");
+    assert.equal("overrode" in plain, false);
+    assert.equal(lines.some((l) => /overridden, as asked/.test(l)), false, lines.join("\n"));
+  });
+
+  it("composes override with confirmDowngrade: a newer page under a live service needs both", async (t) => {
+    captureConsole(t, "log", "warn");
+    world.live = true;
+    world.version = "1.27.0";
+    fake.deployed = { tag: BUILD_A, message: "Stage Utility 1.28.0", at: new Date().toISOString() };
+    const d = makeDeployer({ ...FAST, nowEveryMs: 0 });
+    d.consider(BUILD_A);
+    await d.settled();
+    assert.deepEqual(await d.deployNow({ confirmDowngrade: true }), { kind: "waiting", reasons: LIVE_REASONS });
+    assert.equal((await d.deployNow({ override: true })).kind, "newer");
+    assert.equal(puts(), 0);
+    assert.equal((await d.deployNow({ override: true, confirmDowngrade: true })).kind, "deployed");
+    assert.equal(puts(), 1);
   });
 
   it("says there is no token, and no copy of the page, without calling Cloudflare", async (t) => {
@@ -654,7 +796,7 @@ describe("another server at the same version", () => {
       first.consider("cccccccccccc");
       await first.settled();
       assert.equal(puts(), 1, "the first server deploys over an older page");
-      const other = new ServiceCueDeployer({ bundleDir: second.dir, version: () => "1.28.0", serviceLive: () => false, windowCloses: () => null, serviceTimesKnown: () => true, credentials: async () => CREDS, apiOrigin: cloudflareOrigin(fake.origin), timings: FAST });
+      const other = new ServiceCueDeployer({ bundleDir: second.dir, version: () => "1.28.0", serviceActivity: () => activityOf(false), windowCloses: () => null, serviceTimesKnown: () => true, credentials: async () => CREDS, apiOrigin: cloudflareOrigin(fake.origin), timings: FAST });
       deployers.push(other);
       // The first server's page is what the other reads: another build, the same version.
       other.consider(BUILD_B);
@@ -699,7 +841,7 @@ describe("another server at the same version", () => {
 describe("a live state that is not known", () => {
   it("counts as live on the server's own account: after a restart, or a Planning Center outage, nothing is deployed until the service times are known", async (t) => {
     const lines = captureConsole(t, "log");
-    world.live = false; // as isServiceLive() is, after a restart, until the first Planning Center read
+    world.live = false; // as serviceActivity() is, after a restart, until the first Planning Center read
     world.known = false;
     const d = makeDeployer();
     d.consider(BUILD_A);
@@ -715,7 +857,7 @@ describe("a live state that is not known", () => {
     assert.equal(puts(), 1);
   });
 
-  it("is gone ahead of by an explicit Update the page now, which says so, and never when a service is known to be live", async (t) => {
+  it("is gone ahead of by an explicit Update the page now, which says so, and never when a service is known to be under way without override", async (t) => {
     const lines = captureConsole(t, "log");
     world.known = false;
     const d = makeDeployer();
@@ -728,7 +870,7 @@ describe("a live state that is not known", () => {
     fake.reset();
     world.live = true;
     const e = makeDeployer({ ...FAST, nowEveryMs: 0 });
-    assert.deepEqual(await e.deployNow({ confirmDowngrade: true }), { kind: "waiting" });
+    assert.deepEqual(await e.deployNow({ confirmDowngrade: true }), { kind: "waiting", reasons: LIVE_REASONS });
     assert.equal(apiCalls(), 0);
 
     // And known, it carries no such word.
@@ -932,7 +1074,13 @@ describe("Update the page now, repeated", () => {
 
   it("allows another deploy once the minute is up, and does not count a refusal or a failure against it", async (t) => {
     captureConsole(t, "log", "warn");
-    const d = makeDeployer({ ...FAST, nowEveryMs: 40 });
+    // A real minute, and the clock moved past it by hand: a 40 ms window was
+    // outrun by a loaded machine between the deploy and the press that must be
+    // limited. Only Date.now is shifted; timers and the fake Cloudflare stay real.
+    const realNow = Date.now;
+    let skewMs = 0;
+    t.mock.method(Date, "now", () => realNow() + skewMs);
+    const d = makeDeployer(FAST);
     fake.respond = (r) => (r.method === "PUT" ? failure(500, 1, "down") : undefined);
     assert.equal((await d.deployNow()).kind, "failed");
     fake.respond = () => undefined;
@@ -940,7 +1088,7 @@ describe("Update the page now, repeated", () => {
     d.consider(BUILD_A);
     await d.settled();
     assert.equal((await d.deployNow()).kind, "limited");
-    await sleep(60);
+    skewMs += 60_001;
     assert.equal((await d.deployNow()).kind, "deployed");
   });
 });

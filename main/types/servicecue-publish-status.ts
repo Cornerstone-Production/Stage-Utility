@@ -81,7 +81,7 @@ export interface PublisherStatus {
  *  current    the page is the build this server carries
  *  updating   a deploy is under way
  *  waiting    a service is live, or the live state is not known yet after a restart; the update goes out when that is over
- *  failed     the last attempt did not work, or a read of what is deployed did not; the page is unchanged
+ *  failed     the last attempt did not work, or a read of what is deployed did not; the page is unchanged, unless `error.unsure`
  *  newer      the page was deployed from a newer version than this server runs; it is left as it is
  *  other-build  the page was deployed from this server's own version by another build; it is left as it is
  *  no-bundle  this build carries no copy of the page, so there is nothing to deploy
@@ -103,6 +103,8 @@ export interface DeployError {
   refused: boolean;
   /** Epoch ms of the next attempt, or null when there will not be one on its own. */
   retryAt: number | null;
+  /** The deploy got no answer, and what Cloudflare holds could not be read either: the page may have taken it. Absent otherwise. */
+  unsure?: true;
 }
 
 export interface DeployStatus {
@@ -125,6 +127,9 @@ export interface DeployStatus {
   waitingFor: "live" | "unknown" | "window" | null;
   /** When the service window closes, while `waitingFor` is "window"; null otherwise. */
   waitingUntil: number | null;
+  /** What updating the page now would interrupt, read with this status: the update lock's reasons
+   *  ("A PCO service is live", "SPL is recording"), or null when no service is under way. */
+  liveReasons: string[] | null;
   /** The last failure, until a deploy or a read works again. */
   error: DeployError | null;
   /** The server's clock when this was built. */

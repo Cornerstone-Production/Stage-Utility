@@ -7,7 +7,7 @@
 //   POST /api/servicecue/publish/test   { url?, token? } → whether the page answers
 //   POST /api/servicecue/publish/deploy-credentials   { accountId?, token? }: the Cloudflare account and API
 //                                        token the server keeps the page itself up to date with
-//   POST /api/servicecue/publish/deploy  { confirmDowngrade? }: "Update the page now"
+//   POST /api/servicecue/publish/deploy  { confirmDowngrade?, override? }: "Update the page now"
 //
 // THE TOKENS ARE WRITE-ONLY. It is stored encrypted with the address it was saved for, never
 // returned, and read back only for that address. The app has no login, so anyone on the
@@ -30,6 +30,7 @@ import {
   servicecuePublishStore,
 } from "../servicecue-publish-store.js";
 import { servicecueDeployer, servicecuePublisher } from "../servicecue-publisher-instance.js";
+import { stageplotsPublisher } from "../stageplots-publish-instance.js";
 import {
   checkAccountId,
   checkDeployToken,
@@ -39,7 +40,7 @@ import {
   DEPLOY_SECRET_SLOT,
 } from "../servicecue-deploy-store.js";
 import type { PublishSettingsDTO, PublishTestResult } from "../../types/servicecue-publish-status.js";
-import { type RouteCtx, json, error, readBody } from "./context.js";
+import { type RouteCtx, json, error, readJsonObject } from "./context.js";
 
 /** The token stored for the page at `url`, masked. */
 async function maskedToken(url: string): Promise<string> {
@@ -114,7 +115,7 @@ export async function serviceCuePublishRoutes(c: RouteCtx): Promise<void> {
   }
 
   if (method === "POST" && pathname === "/api/servicecue/publish") {
-    const body = (await readBody(req)) as Record<string, unknown>;
+    const body = await readJsonObject(req);
     const wrong = wrongType(body, [["enabled", "boolean"], ["url", "string"], ["token", "string"]]);
     if (wrong) {
       error(res, wrong);
@@ -125,7 +126,7 @@ export async function serviceCuePublishRoutes(c: RouteCtx): Promise<void> {
   }
 
   if (method === "POST" && pathname === "/api/servicecue/publish/deploy-credentials") {
-    const body = (await readBody(req)) as Record<string, unknown>;
+    const body = await readJsonObject(req);
     const wrong = wrongType(body, [["accountId", "string"], ["token", "string"]]);
     if (wrong) {
       error(res, wrong);
@@ -136,18 +137,18 @@ export async function serviceCuePublishRoutes(c: RouteCtx): Promise<void> {
   }
 
   if (method === "POST" && pathname === "/api/servicecue/publish/deploy") {
-    const body = (await readBody(req)) as Record<string, unknown>;
-    const wrong = wrongType(body, [["confirmDowngrade", "boolean"]]);
+    const body = await readJsonObject(req);
+    const wrong = wrongType(body, [["confirmDowngrade", "boolean"], ["override", "boolean"]]);
     if (wrong) {
       error(res, wrong);
       return;
     }
-    await deployNow(c, body.confirmDowngrade === true);
+    await deployNow(c, { confirmDowngrade: body.confirmDowngrade === true, override: body.override === true });
     return;
   }
 
   if (method === "POST" && pathname === "/api/servicecue/publish/test") {
-    const body = (await readBody(req)) as Record<string, unknown>;
+    const body = await readJsonObject(req);
     const saved = await servicecuePublishStore.load();
     const parsed = parsePublishUrl(typeof body.url === "string" && body.url.trim() !== "" ? body.url : saved.url);
     if (!parsed.ok) {
@@ -245,9 +246,9 @@ async function saveDeployCredentialsFrom(c: RouteCtx, body: DeployCredentialsBod
 }
 
 /** POST /api/servicecue/publish/deploy: the card's "Update the page now". Every outcome has its status and code; the compiler holds this to all of them. */
-async function deployNow(c: RouteCtx, confirmDowngrade: boolean): Promise<void> {
+async function deployNow(c: RouteCtx, opts: { confirmDowngrade: boolean; override: boolean }): Promise<void> {
   const { res } = c;
-  const outcome = await servicecueDeployer.deployNow({ confirmDowngrade });
+  const outcome = await servicecueDeployer.deployNow(opts);
   const dto = await settingsDto();
   const refuse = (message: string, status: number, code: string, more: Record<string, unknown> = {}) => json(res, { error: message, code, ...more, deploy: dto.deploy }, status);
   switch (outcome.kind) {
@@ -265,7 +266,13 @@ async function deployNow(c: RouteCtx, confirmDowngrade: boolean): Promise<void> 
       refuse(outcome.message, 409, "no-bundle");
       return;
     case "waiting":
-      refuse("A service is live. The page is not updated during one: it updates when the service ends.", 409, "service-live");
+      // The update lock's own reasons, and its own way past them: the app's Update now answers 409 "locked" the same way.
+      refuse(
+        `Updating the page now would interrupt: ${outcome.reasons.join(", ")}. It updates when the service ends, or send override: true to update it anyway.`,
+        409,
+        "service-live",
+        { reasons: outcome.reasons },
+      );
       return;
     case "newer":
       refuse(
@@ -288,7 +295,8 @@ async function deployNow(c: RouteCtx, confirmDowngrade: boolean): Promise<void> 
       refuse(`The page was updated a moment ago. Try again in ${outcome.retryAfterSec} seconds.`, 429, "too-soon", { retryAfterSec: outcome.retryAfterSec });
       return;
     case "failed":
-      refuse(`The page could not be updated: ${outcome.message}. It is unchanged.`, 502, "failed");
+      // Unsure: the upload got no answer and the page could not be read to tell, so it may have taken it.
+      refuse(`The page could not be updated: ${outcome.message}. ${outcome.unsure ? "Whether the page took it is not known." : "It is unchanged."}`, 502, "failed");
       return;
   }
 }
@@ -298,7 +306,8 @@ async function saveSettings(c: RouteCtx, body: SaveBody): Promise<void> {
   const { res } = c;
   const before = await servicecuePublishStore.load();
   const beforeParsed = parsePublishUrl(before.url);
-  const hadToken = beforeParsed.ok && hasSecretValue(await readPublishToken(beforeParsed.origin));
+  const beforeToken = beforeParsed.ok ? (await readPublishToken(beforeParsed.origin)).trim() : "";
+  const hadToken = beforeParsed.ok && hasSecretValue(beforeToken);
 
   let url = before.url;
   if (typeof body.url === "string") {
@@ -340,6 +349,15 @@ async function saveSettings(c: RouteCtx, body: SaveBody): Promise<void> {
     return;
   }
 
+  // Refused while a config restore lands: the stage plots publisher is paused then, and could not
+  // take the old page's links down with the token this save is about to replace.
+  if (stageplotsPublisher.restoring) {
+    const message = "A config restore is under way; try again once the server is back.";
+    console.warn(`[publish] the Public link was not saved: ${scrub(message)}`);
+    json(res, { error: message }, 503);
+    return;
+  }
+
   // The token and its address in one write, then the settings. If the second fails the first is put back, so a token
   // is never left beside an address it was not saved for; and a token read back for any address but its own reads as none.
   const previous = await secretsStore.getSecrets(PUBLISH_SECRET_SLOT);
@@ -363,6 +381,14 @@ async function saveSettings(c: RouteCtx, body: SaveBody): Promise<void> {
     );
     await servicecueDeployer.credentialsChanged();
   }
+
+  // Published stage plots follow the page: each venue moves to a new address, and what is left on
+  // the old one is removed with its token, which only this request still holds. In the
+  // background, since a move uploads every background and would hold this answer past the card's
+  // wait; the publisher hands the old token on to every step, never rejects, and leaves each
+  // failure on the StagePlots card as the venue's last error (stageplots-publish.ts pageSaved).
+  const oldPage = beforeParsed.ok && hadToken ? { origin: beforeParsed.origin, token: beforeToken } : null;
+  void stageplotsPublisher.pageSaved(oldPage, target.ok ? target.origin : null);
 
   const { dropped } = await servicecuePublisher.apply({ dropCopy: before.enabled && !enabled });
   json(res, await settingsDto(dropped, dropDeploy));
