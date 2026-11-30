@@ -18,6 +18,25 @@ import { errorMessage } from "./errors.js";
 import { scrub } from "./scrub.js";
 import { WriteQueue } from "./write-queue.js";
 
+/** Held while a config restore lands: see pauseOwedSaves. */
+let owedHeld = false;
+/** Every owed save queued or out, across lists. None rejects. */
+const owedInFlight = new Set<Promise<void>>();
+
+/**
+ * Hold every owed save until the function returned is called, once those already
+ * out have landed. A config restore writes the list files itself, and a write
+ * landing anywhere before the process exits would otherwise have a list save its
+ * pre-restore entries over them (config-snapshot.ts pauseBackgroundWriters).
+ */
+export async function pauseOwedSaves(): Promise<() => void> {
+  owedHeld = true;
+  await Promise.all(owedInFlight);
+  return () => {
+    owedHeld = false;
+  };
+}
+
 /** How an entry is taken out of service. */
 export type Withdrawal = "remove" | "disable";
 
@@ -58,10 +77,10 @@ export class SavedList<T extends { id: string; name: string }> {
    * is queued behind the edits already out and says on the list's tag how it went.
    */
   private saveOwed(): void {
-    if (this.withdrawn.size === 0 || this.owedSaving) return;
+    if (this.withdrawn.size === 0 || this.owedSaving || owedHeld) return;
     this.owedSaving = true;
     let saved = false;
-    void this.edit((list) => {
+    const done = this.edit((list) => {
       saved = this.withdrawn.size > 0;
       return saved ? [...list] : list;
     }).then(
@@ -76,7 +95,9 @@ export class SavedList<T extends { id: string; name: string }> {
       },
     ).finally(() => {
       this.owedSaving = false;
+      owedInFlight.delete(done);
     });
+    owedInFlight.add(done);
   }
 
   /**

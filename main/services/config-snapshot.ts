@@ -636,6 +636,8 @@ async function pauseBackgroundWriters(): Promise<() => void> {
     // Holds every write to the screen bindings: a probe or heartbeat would write the
     // store's cached, pre-restore bindings back over the restored kiosk-devices.json.
     ["the screen bindings", () => import("./kiosk-devices-store.js").then((m) => m.pauseBindingWrites())],
+    // A target or rule list saving a removal whose own save failed, set off by any write landing.
+    ["the target and rule lists", () => import("./saved-list.js").then((m) => m.pauseOwedSaves())],
   ] as const;
   const settled = await Promise.allSettled(writers.map(([, pause]) => pause()));
   const undos = settled.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));

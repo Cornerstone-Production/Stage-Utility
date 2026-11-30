@@ -24,6 +24,8 @@ const { configSnapshot } = await import("./config-snapshot.js");
 const { kioskDevicesStore, recordDisplayScreen, updateDevices, touch, BindingsRestoring } = await import("./kiosk-devices-store.js");
 const { livePoller } = await import("./live-poller.js");
 const { stageController } = await import("./stage-controller.js");
+const { oscManager } = await import("./osc-manager.js");
+const { rosstalkStore } = await import("./rosstalk-store.js");
 
 const SETTINGS = path.join(TMP, "settings.json");
 const DEVICES = path.join(TMP, "kiosk-devices.json");
@@ -34,6 +36,7 @@ const restored = [{ id: "dev-restored", token: "", outputId: "display-2", label:
 
 after(async () => {
   livePoller.stop();
+  oscManager.stop();
   const c = stageController as unknown as Record<string, ReturnType<typeof setInterval> | null>;
   for (const k of ["autoRefreshTimer", "updateCheckTimer"]) if (c[k]) clearInterval(c[k]!);
   await fs.rm(TMP, { recursive: true, force: true });
@@ -68,5 +71,39 @@ describe("a restore landing while a bound screen checks in", () => {
       BindingsRestoring,
     );
     assert.deepEqual(await onDisk(), ["dev-restored"], "a probe wrote the pre-restore bindings back over the restored file");
+  });
+});
+
+// A target removed while the disk was full is saved by its list once any store's
+// write lands (saved-list.ts saveOwed). A write landing in the window between a
+// restore and the exit must not have that list write its pre-restore targets over
+// the restored file.
+describe("a restore landing while a removal's save is still owed", () => {
+  it("keeps the restored targets on disk through a write that lands after it", async (t) => {
+    t.mock.method(console, "warn", () => {});
+    t.mock.method(console, "log", () => {});
+    const TARGETS = path.join(TMP, "osc-targets.json");
+    const id = (await oscManager.addTarget({ name: "Removed while full" })).at(-1)!.id;
+    // The removal's save fails: a non-empty directory sits where the file was.
+    await fs.rename(TARGETS, `${TARGETS}.aside`);
+    await fs.mkdir(TARGETS);
+    await fs.writeFile(path.join(TARGETS, "keep"), "");
+    await assert.rejects(oscManager.removeTarget({ id }));
+    await fs.rm(TARGETS, { recursive: true, force: true });
+    await fs.rename(`${TARGETS}.aside`, TARGETS);
+
+    const restoredTargets = [{ id: "osc-restored", name: "Restored", enabled: false, config: { port: 8000 } }];
+    await configSnapshot.apply({
+      kind: "stage-utility-config",
+      version: 1,
+      createdAt: "2026-11-24T00:00:00.000Z",
+      files: { "osc-targets.json": restoredTargets },
+    });
+    // Any store's write: the disk takes writes again.
+    await rosstalkStore.saveSimulate(true);
+    // Whatever that queued on the target list has run once a no-op queued after it has.
+    await (oscManager as unknown as { saved: { queue: { enqueue: (fn: () => Promise<void>) => Promise<void> } } }).saved.queue.enqueue(async () => {});
+    const ids = (JSON.parse(await fs.readFile(TARGETS, "utf8")) as { id: string }[]).map((x) => x.id);
+    assert.deepEqual(ids, ["osc-restored"], "the target list wrote its pre-restore targets over the restored file");
   });
 });

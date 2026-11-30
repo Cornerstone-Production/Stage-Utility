@@ -418,8 +418,10 @@ a layout upload checks, which has never included its contents. If any file or
 image breaks a rule, the whole restore is refused with each one and the reason,
 and nothing on the machine changes: nothing is written, no stored credential is
 cleared, and nothing that runs in the background is paused. Once the files pass, the
-live poller, the stage controller's timers and the stage plots publisher are paused
-before anything is written; if any of them cannot be, the restore is refused, the
+live poller, the stage controller's timers, the stage plots publisher, writes to the
+screen bindings and the late save of a removed or switched-off target or rule
+([When a target or rule will not save](#when-a-target-or-rule-will-not-save)) are
+paused before anything is written; if any of them cannot be, the restore is refused, the
 others are resumed, nothing is written, and `[config-snapshot]` names which.
 
 - A restore never writes `secrets.bin` or `encryption.key`. A credential found
