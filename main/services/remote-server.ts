@@ -72,7 +72,7 @@ import { CHARGER_BAYS_CHANNEL, WIRELESS_STATUS_CHANNEL } from "../types/devices.
 import { updater } from "./updater.js";
 import { SERVER_VERSION } from "./server-version.js";
 
-import { type RouteCtx, json, error, readBodyOrEmpty, refuseCrossOrigin, MAX_IMAGE_BODY_BYTES } from "./routes/context.js";
+import { type RouteCtx, json, error, queryNumber, readBodyOrEmpty, refuseCrossOrigin, MAX_IMAGE_BODY_BYTES } from "./routes/context.js";
 import { statusRoutes } from "./routes/status-routes.js";
 import { clientLogRoutes } from "./routes/client-log-routes.js";
 import { historyRoutes } from "./routes/history-routes.js";
@@ -1237,9 +1237,7 @@ export class RemoteServer {
         error(res, `cid is required, at most ${MAX_CID_LENGTH} characters`, 400);
         return;
       }
-      const sinceRaw = _url.searchParams.get("since");
-      const sinceNum = sinceRaw === null ? null : Number(sinceRaw);
-      const since = sinceNum !== null && Number.isFinite(sinceNum) ? sinceNum : null;
+      const since = queryNumber(_url, "since");
       // Held while this client keeps polling; the hub's expiry releases it.
       channelReports.claim(cid, POLL_CLAIM);
       const chans = channelReports.get(cid);

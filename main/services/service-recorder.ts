@@ -569,7 +569,7 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
       // would cost the server.
       void this.store
         .upsert(this.current)
-        .catch((err) => console.error(`[${this.label}] persist failed:`, err));
+        .catch((err) => console.error(`[${this.label}] persist failed: ${scrubError(err)}`));
     }, this.persistDebounceMs);
   }
 
