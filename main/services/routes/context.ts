@@ -10,7 +10,7 @@ import * as http from "http";
 import * as zlib from "node:zlib";
 
 import { errorMessage } from "../errors.js";
-import { logShortened, replyText } from "../reply-error.js";
+import { logShortened, replyMessage, replyStatus, replyText } from "../reply-error.js";
 import { isRecord } from "../../types/is-record.js";
 import { PcoUrlRefused } from "../pco-path.js";
 import { isCrossOrigin } from "../http-origin.js";
@@ -133,6 +133,17 @@ export function replyShown(message: string): string {
 export function error(res: http.ServerResponse, message: string, status = 400, code?: string): void {
   const shown = replyShown(message);
   json(res, code ? { error: shown, code } : { error: shown }, status);
+}
+
+/**
+ * Answer a caught error: its message as a reply may say it (replyMessage), at the
+ * status it deserves. `fallback` is what the route refusing a body answers (400);
+ * a failed write is a 500 and an unreadable store a 503 whatever `fallback` is
+ * (replyStatus, the dispatcher's rule), so a disk failure never reads as the caller's
+ * own bad request.
+ */
+export function replyFailure(res: http.ServerResponse, err: unknown, fallback = 400): void {
+  error(res, replyMessage(err), replyStatus(err, fallback));
 }
 
 /**

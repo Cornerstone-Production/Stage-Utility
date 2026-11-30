@@ -1,10 +1,10 @@
-// The receive half of the OSC manager: which target a packet is attributed to,
-// and how much of the message survives being stored.
+// The OSC manager: which target a packet is attributed to, how much of the
+// message survives being stored, and which targets send() reaches.
 //
 // Drives the REAL receive path — the same method the UDP socket's "message"
-// handler calls — with a stubbed DNS lookup. No packet is sent anywhere: the
-// manager's send socket is never used here, and the only target configured
-// carries no subscribe address, so nothing goes out on the wire.
+// handler calls — with a stubbed DNS lookup. No target carries a subscribe
+// address, so no keepalive goes out. The only packets put on a wire go to
+// 127.0.0.1, to sockets this process bound on ports the OS handed out.
 
 import assert from "node:assert/strict";
 import { describe, test, before, beforeEach, after } from "node:test";
@@ -21,8 +21,7 @@ process.env.STAGE_UTILITY_DATA = TMP;
 process.env.HOME = path.join(TMP, "home");
 
 const { oscManager, oscDeps } = await import("./osc-manager.js");
-const { oscStore } = await import("./osc-store.js");
-const { encodeMessage } = await import("./osc-codec.js");
+const { decodePacket, encodeMessage } = await import("./osc-codec.js");
 
 const BY_IP = "11111111-1111-4111-8111-111111111111";
 const BY_NAME = "22222222-2222-4222-8222-222222222222";
@@ -54,30 +53,28 @@ let PORT = 0;
 
 before(async () => {
   PORT = await oscManager.bindEphemeralFeedbackPort();
-  await fs.writeFile(path.join(TMP, "osc-targets.json"), JSON.stringify(TARGETS), "utf8");
   oscDeps.lookup = async (hostname) => {
     if (hostname === NAME_HOST) return [NAME_IP];
     throw new Error(`unexpected lookup of ${hostname}`);
   };
-  await oscManager.reloadTargets();
-  await settle();
 });
 
 after(() => {
   oscManager.stop();
 });
 
-/** Put the target list back and re-resolve. Through the STORE, not by writing
- *  the file: DataStore.load answers from an in-memory cache once it has read
- *  once, so a direct write after that is invisible to reloadTargets. Two tests
- *  change the list — one removes a target, one replaces it — and every test
- *  below starts from the canonical two. Each uses its own address, so stored
- *  values do not collide. */
-beforeEach(async () => {
-  await oscStore.save(TARGETS);
-  await oscManager.reloadTargets();
+/** Make the manager's list exactly `list`, through its own edits, and wait for
+ *  the resolve pass that follows. */
+async function setTargets(list: typeof TARGETS): Promise<void> {
+  for (const t of oscManager.listTargets()) await oscManager.removeTarget({ id: t.id });
+  await oscManager.importTargets(list);
   await settle();
-});
+}
+
+/** Some tests change the list (one removes a target, others replace it), and
+ *  every test below starts from the canonical two. Each uses its own address, so
+ *  stored values do not collide. */
+beforeEach(() => setTargets(TARGETS));
 
 const values = () => oscManager.getFeedback().values;
 
@@ -117,8 +114,7 @@ describe("which target a packet is attributed to", () => {
       if (hostname === NAME_HOST) throw new Error("EAI_AGAIN");
       return [];
     };
-    await oscManager.reloadTargets();
-    await settle();
+    await setTargets(TARGETS);
     oscManager.receive(encodeMessage("/ch/01/mix/on", [{ type: "i", value: 1 }]), IP_HOST);
     assert.equal(values()[`${BY_IP}::/ch/01/mix/on`], 1);
     // Restore for the rest of the file.
@@ -137,12 +133,10 @@ describe("two targets on one address", () => {
     const A = "aaaaaaaa-0000-4000-8000-000000000001";
     const B = "bbbbbbbb-0000-4000-8000-000000000002";
     const warnings = captureConsole(t, "warn");
-    await oscStore.save([
+    await setTargets([
       { id: A, name: "Desk send", enabled: true, config: { host: SHARED, port: 10023 } },
       { id: B, name: "Desk subscribe", enabled: true, config: { host: SHARED, port: 10024 } },
     ]);
-    await oscManager.reloadTargets();
-    await settle();
     oscManager.receive(encodeMessage("/shared", [{ type: "i", value: 1 }]), SHARED);
     const keys = Object.keys(values()).filter((k) => k.endsWith("::/shared")).sort();
     assert.deepEqual(keys, [`${A}::/shared`, "*::/shared"].sort(), "the FIRST target wins the key");
@@ -164,12 +158,10 @@ describe("two targets on one address", () => {
     captureConsole(t, "warn");
     try {
       oscDeps.lookup = async () => [ONE_IP];
-      await oscStore.save([
+      await setTargets([
         { id: A, name: "By name one", enabled: true, config: { host: "one.invalid", port: 10023 } },
         { id: B, name: "By name two", enabled: true, config: { host: "two.invalid", port: 10024 } },
       ]);
-      await oscManager.reloadTargets();
-      await settle();
       oscManager.receive(encodeMessage("/tie", [{ type: "i", value: 1 }]), ONE_IP);
       assert.equal(
         values()[`${A}::/tie`],
@@ -381,5 +373,36 @@ describe("the socket is wired to the ingest path", () => {
     } finally {
       await new Promise<void>((resolve) => sender.close(resolve));
     }
+  });
+});
+
+describe("which targets send() reaches", () => {
+  test("a target switched off is sent nothing, and the caller is told", async (t) => {
+    // The listener stands in for the device. Sending while on, then while off,
+    // then on again, and reading what arrived in order, is the proof that the
+    // off one never left: UDP to loopback keeps its order, so "/on-2" arriving
+    // straight after "/on-1" leaves no place where "/off" could have landed.
+    const device = dgram.createSocket("udp4");
+    const port = await new Promise<number>((resolve) => {
+      device.bind(0, "127.0.0.1", () => resolve((device.address() as { port: number }).port));
+    });
+    t.after(() => device.close());
+    const arrived: string[] = [];
+    device.on("message", (msg) => arrived.push(...decodePacket(msg).map((m) => m.address)));
+    const received = async (n: number) => {
+      const deadline = Date.now() + 2000;
+      while (arrived.length < n && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+    };
+    const ID = "eeeeeeee-0000-4000-8000-000000000005";
+    await setTargets([{ id: ID, name: "Loopback desk", enabled: true, config: { host: "127.0.0.1", port } }]);
+
+    await oscManager.send(ID, "/on-1");
+    await received(1);
+    await oscManager.updateTarget({ id: ID, patch: { enabled: false } });
+    await assert.rejects(oscManager.send(ID, "/off"), /switched off/, "a target switched off was sent to");
+    await oscManager.updateTarget({ id: ID, patch: { enabled: true } });
+    await oscManager.send(ID, "/on-2");
+    await received(2);
+    assert.deepEqual(arrived, ["/on-1", "/on-2"], "a message reached a target that was switched off");
   });
 });

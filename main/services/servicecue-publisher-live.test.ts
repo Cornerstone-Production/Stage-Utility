@@ -21,7 +21,15 @@ installPublisherHooks();
 const canaries = (h: Awaited<ReturnType<typeof harness>>) => h.page.requests.filter((r) => /canary/i.test(`${r.path}${r.body}`)).map((r) => `${r.method} ${r.path}`);
 
 describe("the state", () => {
-  const ALLOWED = ["accentColor", "appLogo", "appLogoMonochrome", "hourCycle", "pcoConfigured", "timezone"];
+  const ALLOWED = [
+    "accentColor",
+    "appLogo",
+    "appLogoMonochrome",
+    "emptySlotLogo",
+    "hourCycle",
+    "pcoConfigured",
+    "timezone",
+  ];
 
   it("is exactly these fields, in the frame and in what the page holds, whatever else the state carries", async () => {
     const h = await harness();

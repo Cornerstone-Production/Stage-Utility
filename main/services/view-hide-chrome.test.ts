@@ -110,7 +110,7 @@ describe("hiding a console's chrome", () => {
   it("refuses a view that does not exist", async () => {
     await assert.rejects(
       () => stageController.setViewHideChrome("view-not-here", true),
-      /views:setHideChrome/,
+      /not found/,
       "an unknown id was accepted and wrote nothing anybody could find",
     );
   });

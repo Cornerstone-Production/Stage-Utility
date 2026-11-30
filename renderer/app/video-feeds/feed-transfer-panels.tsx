@@ -261,7 +261,7 @@ function shown(field: FeedDifference["field"], v: string | undefined): string {
 }
 
 function DiffLine({ d }: { d: FeedDifference }) {
-  if (d.field === "password") return <div className={MONO}>password differs</div>;
+  if (d.field === "password") return <div className={MONO}>password set in the file · importing replaces this server&apos;s</div>;
   return (
     <div className={MONO}>
       {FIELD_LABEL[d.field]} <del className="text-danger-11">{shown(d.field, d.here)}</del> →{" "}

@@ -13,6 +13,7 @@ process.env.STAGE_UTILITY_DATA = TMP;
 process.env.HOME = path.join(TMP, "home");
 
 const { pruneLayoutImages } = await import("./layout-image-store.js");
+const { viewsStore } = await import("./views-store.js");
 
 const IMAGES = path.join(TMP, "layout-images");
 const OLD = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
@@ -48,5 +49,22 @@ describe("pruneLayoutImages", () => {
     const files = [path.join(IMAGES, "in-use.png"), await oldImage("orphan.png")];
     assert.equal(await pruneLayoutImages(), files.length);
     for (const f of files) await assert.rejects(fs.access(f));
+  });
+
+  it("keeps an image only a nested object shows", async () => {
+    const nested = await oldImage("nested.png");
+    const image = { id: "img-1", x: 0, y: 0, w: 1, h: 1, z: 1, config: { type: "image", src: "/layout-images/nested.png" }, style: {} };
+    const box = { id: "box-1", x: 0, y: 0, w: 1, h: 1, z: 1, config: { type: "container" }, style: {}, children: [image] };
+    // Written beside the store, not through it: the first case left it refusing saves.
+    const views = [{ id: "v-1", name: "Lobby", kind: "custom", createdAt: OLD.toISOString(), layout: { version: 1, canvas: { width: 1920, height: 1080 }, objects: [box] } }];
+    await fs.writeFile(path.join(TMP, "views.json"), JSON.stringify(views));
+    await viewsStore.reload();
+    try {
+      assert.equal(await pruneLayoutImages(), 0, "an image a container's child shows was removed");
+      await fs.access(nested);
+    } finally {
+      await fs.rm(path.join(TMP, "views.json"));
+      await viewsStore.reload();
+    }
   });
 });

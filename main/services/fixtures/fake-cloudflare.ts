@@ -8,6 +8,10 @@
 //
 // A test that needs a failure sets `respond`, which sees each request first and may answer it, or
 // `lose`, which sees it once the fake has done it and may lose the answer.
+//
+// A secret written to the Worker is what Cloudflare does with one: a new version, with none of the
+// deploy's annotations, served at once; the one it replaced is kept in `history`, newest first,
+// as the versions list answers.
 
 import type * as http from "node:http";
 import { startHttpFixture, type HttpFixture } from "./http-fixture.js";
@@ -27,6 +31,15 @@ export interface Seen {
   bytes: Buffer;
   /** What the request body says, for a JSON one. */
   json?: unknown;
+}
+
+/** One version of the Worker, as the version detail answers it. */
+export interface FakeVersion {
+  tag?: string;
+  message?: string;
+  at: string;
+  /** What made it, as Cloudflare annotates `workers/triggered_by`: "upload" for a script PUT, "secret" for a secret. Absent: not said. */
+  trigger?: string;
 }
 
 export interface FakeAnswer {
@@ -67,7 +80,13 @@ export class FakeCloudflare {
   /** Is the token one made under the account, verified at the account's address and refused at the user's. */
   accountToken = false;
   /** What the Worker's last deploy was annotated with, as the deployments and versions answers say it. null: no deployment. */
-  deployed: { tag?: string; message?: string; at: string } | null = null;
+  deployed: FakeVersion | null = null;
+  /** The versions before the one served, newest first. */
+  history: FakeVersion[] = [];
+  /** Every secret set on the Worker, by name. */
+  readonly secrets = new Map<string, string>();
+  /** Called with each secret as it is set: a test hands the publishing token on to the page it stands in front of. */
+  onSecret: (name: string, text: string) => void = () => undefined;
   /** The Worker is not on the account: its own reads answer 404. */
   missingWorker = false;
   /** The token has no role on this Worker: its own reads answer 403, as real Cloudflare does for a Worker outside a per-Worker token's scope. */
@@ -117,6 +136,9 @@ export class FakeCloudflare {
     this.uploaded.clear();
     this.puts.length = 0;
     this.deployed = null;
+    this.history = [];
+    this.secrets.clear();
+    this.onSecret = () => undefined;
     this.respond = () => undefined;
     this.lose = () => undefined;
     this.singleUploads = false;
@@ -226,8 +248,23 @@ export class FakeCloudflare {
       }
       this.puts.push({ query: query.toString(), metadata, parts });
       const annotations = metadata.annotations as Record<string, string> | undefined;
-      this.deployed = { tag: annotations?.["workers/tag"], message: annotations?.["workers/message"], at: new Date().toISOString() };
+      this.serve({ tag: annotations?.["workers/tag"], message: annotations?.["workers/message"], at: new Date().toISOString(), trigger: "upload" });
       return this.ok({ id: `version-${this.puts.length}` });
+    }
+
+    if (req.method === "PUT" && tail === "/secrets") {
+      const { name, text, type } = (req.json ?? {}) as { name?: unknown; text?: unknown; type?: unknown };
+      if (typeof name !== "string" || typeof text !== "string" || type !== "secret_text") return failure(400, 10001, "a secret needs a name, its text and type secret_text");
+      this.secrets.set(name, text);
+      this.serve({ at: new Date().toISOString(), trigger: "secret" });
+      this.onSecret(name, text);
+      return this.ok({ name, type });
+    }
+
+    if (req.method === "GET" && tail === "/versions") {
+      const served = this.deployed ? [{ id: "live", number: this.history.length + 1, metadata: { created_on: this.deployed.at } }] : [];
+      const older = this.history.map((v, i) => ({ id: `older-${i}`, number: this.history.length - i, metadata: { created_on: v.at } }));
+      return this.ok({ items: [...served, ...older] });
     }
 
     if (req.method === "GET" && tail === "/deployments") {
@@ -236,13 +273,22 @@ export class FakeCloudflare {
     }
     const version = /^\/versions\/([^/]+)$/.exec(tail);
     if (req.method === "GET" && version) {
-      if (version[1] !== "live" || !this.deployed) return failure(404, 10007, "version not found");
+      const older = /^older-(\d+)$/.exec(version[1]);
+      const v = version[1] === "live" ? this.deployed : older ? this.history[Number(older[1])] : undefined;
+      if (!v) return failure(404, 10007, "version not found");
       const annotations: Record<string, string> = {};
-      if (this.serveAnnotations && this.deployed.tag) annotations["workers/tag"] = this.deployed.tag;
-      if (this.serveAnnotations && this.deployed.message) annotations["workers/message"] = this.deployed.message;
-      return this.ok({ id: "live", annotations });
+      if (this.serveAnnotations && v.tag) annotations["workers/tag"] = v.tag;
+      if (this.serveAnnotations && v.message) annotations["workers/message"] = v.message;
+      if (v.trigger) annotations["workers/triggered_by"] = v.trigger;
+      return this.ok({ id: version[1], annotations });
     }
     return failure(404, 7003, "no route");
+  }
+
+  /** A new version, served at once: the one it replaces goes to the front of `history`. */
+  private serve(v: FakeVersion): void {
+    if (this.deployed) this.history.unshift(this.deployed);
+    this.deployed = v;
   }
 
   /** The upload's answer: the completion token once everything wanted is held, nothing before. */

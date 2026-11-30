@@ -95,11 +95,11 @@ describe("docText", () => {
 });
 
 describe("the state's fields", () => {
-  const good = { accentColor: "#2e6691", appLogo: "/branding-images/logo-9f3a2c.png", appLogoMonochrome: true, hourCycle: "12h", pcoConfigured: true, timezone: "America/Chicago" } as const;
+  const good = { accentColor: "#2e6691", appLogo: "/branding-images/logo-9f3a2c.png", appLogoMonochrome: true, emptySlotLogo: "/branding-images/empty-1b2c3d.png", hourCycle: "12h", pcoConfigured: true, timezone: "America/Chicago" } as const;
 
   test("a state of well-formed fields, nulls where the app has them, and none at all is let through", () => {
     assert.equal(publicStateProblem(good), null);
-    assert.equal(publicStateProblem({ accentColor: null, appLogo: null, timezone: null }), null);
+    assert.equal(publicStateProblem({ accentColor: null, appLogo: null, emptySlotLogo: null, timezone: null }), null);
     assert.equal(publicStateProblem({}), null);
     assert.equal(publicStateProblem({ hourCycle: "24h", timezone: "UTC" }), null);
   });
@@ -129,6 +129,9 @@ describe("the state's fields", () => {
       ["appLogo", "/branding-images/../state"],
       ["appLogo", "branding-images/logo.png"],
       ["appLogo", 5],
+      ["emptySlotLogo", "http://example.com/x.png"],
+      ["emptySlotLogo", "/branding-images/../state"],
+      ["emptySlotLogo", 5],
     ];
     for (const [field, value] of bad) {
       const problem = publicStateProblem({ ...good, [field]: value });

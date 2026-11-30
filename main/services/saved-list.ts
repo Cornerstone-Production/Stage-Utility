@@ -9,13 +9,33 @@
 // The exception is taking an entry out of service (removing it, or switching it
 // off): that applies at once and stays applied if its save fails, so a full disk
 // cannot keep a rule firing or a switcher reachable after the operator stopped it.
-// The failure is logged and rethrown; the change rides the next save that lands,
-// and until one does a restart brings the entry back. RossTalk simulate ON
-// (rosstalk-manager.ts setSimulate) makes the same choice.
+// The failure is logged and rethrown, and the change is saved with the next
+// write that lands (saveOwed); until one does, a restart brings the entry back.
+// RossTalk simulate ON (rosstalk-manager.ts setSimulate) makes the same choice.
 
+import { onAnyStoreSaved } from "./data-store.js";
 import { errorMessage } from "./errors.js";
 import { scrub } from "./scrub.js";
 import { WriteQueue } from "./write-queue.js";
+
+/** Held while a config restore lands: see pauseOwedSaves. */
+let owedHeld = false;
+/** Every owed save queued or out, across lists. None rejects. */
+const owedInFlight = new Set<Promise<void>>();
+
+/**
+ * Hold every owed save until the function returned is called, once those already
+ * out have landed. A config restore writes the list files itself, and a write
+ * landing anywhere before the process exits would otherwise have a list save its
+ * pre-restore entries over them (config-snapshot.ts pauseBackgroundWriters).
+ */
+export async function pauseOwedSaves(): Promise<() => void> {
+  owedHeld = true;
+  await Promise.all(owedInFlight);
+  return () => {
+    owedHeld = false;
+  };
+}
 
 /** How an entry is taken out of service. */
 export type Withdrawal = "remove" | "disable";
@@ -41,8 +61,44 @@ export class SavedList<T extends { id: string; name: string }> {
    *  each with the number it was given, so a save built before it cannot undo it. */
   private readonly withdrawn = new Map<string, { seq: number; how: Withdrawal }>();
   private seq = 0;
+  /** A save of what a failed withdrawal left owed is queued or out. */
+  private owedSaving = false;
+  /** That save's failure has been said: a file that stays unwritable is said once
+   *  until it saves, not once per write that lands elsewhere. */
+  private owedFailureSaid = false;
 
-  constructor(private readonly opts: SavedListOptions<T>) {}
+  constructor(private readonly opts: SavedListOptions<T>) {
+    onAnyStoreSaved(() => this.saveOwed());
+  }
+
+  /**
+   * A write landed somewhere, so the disk takes writes again: save the list in
+   * memory if a withdrawal is still owed to the file. Not awaited by anyone; it
+   * is queued behind the edits already out and says on the list's tag how it went.
+   */
+  private saveOwed(): void {
+    if (this.withdrawn.size === 0 || this.owedSaving || owedHeld) return;
+    this.owedSaving = true;
+    let saved = false;
+    const done = this.edit((list) => {
+      saved = this.withdrawn.size > 0;
+      return saved ? [...list] : list;
+    }).then(
+      () => {
+        this.owedFailureSaid = false;
+        if (saved) console.log(`[${scrub(this.opts.tag)}] ${scrub(this.opts.noun)}(s) taken out of service earlier are saved now`);
+      },
+      (err: unknown) => {
+        if (this.owedFailureSaid) return;
+        this.owedFailureSaid = true;
+        console.warn(`[${scrub(this.opts.tag)}] ${scrub(this.opts.noun)}(s) taken out of service are still not saved: ${scrub(errorMessage(err))}`);
+      },
+    ).finally(() => {
+      this.owedSaving = false;
+      owedInFlight.delete(done);
+    });
+    owedInFlight.add(done);
+  }
 
   /**
    * Build the next list from the current one, save it, then put it in memory.
@@ -69,6 +125,19 @@ export class SavedList<T extends { id: string; name: string }> {
   }
 
   /**
+   * Edit entry `id`, switching it off when `off`. A switch-off takes it out of
+   * service whatever the row reads now (a switch-on still saving would otherwise
+   * land after it and put it back): a withdrawal, with `applied` run as soon as it
+   * is in memory. Any other edit, switching on included, waits for its save.
+   */
+  update(id: string, off: boolean, build: (list: readonly T[]) => readonly T[], applied: () => void): Promise<void> {
+    if (!off) return this.edit(build);
+    const saving = this.withdraw(id, "disable", build);
+    applied();
+    return saving;
+  }
+
+  /**
    * Take entry `id` out of service now, then save. `build` makes the rest of the
    * edit, if there is any (the other fields of a patch that also switches it off);
    * without one the list in memory, withdrawal and all, is what is saved.
@@ -90,7 +159,7 @@ export class SavedList<T extends { id: string; name: string }> {
         const done = how === "remove" ? "removed" : "switched off";
         console.warn(
           `[${scrub(this.opts.tag)}] ${scrub(this.opts.noun)} "${scrub(name)}" is ${scrub(done)} but that was not saved, ` +
-            `so it stays ${scrub(done)} until a restart, unless a later change is saved: ${scrub(errorMessage(err))}`,
+            `so it stays ${scrub(done)} until a restart, unless it is saved once the disk takes a write: ${scrub(errorMessage(err))}`,
         );
       }
       throw err;
@@ -98,14 +167,24 @@ export class SavedList<T extends { id: string; name: string }> {
   }
 
   /**
-   * Put a list read from disk in memory, once the edits before it have settled.
-   * For a writer that saves the file behind the manager's back (the view importer).
-   * A withdrawal no save has carried still applies.
+   * Add each entry whose id the list does not have yet, in one edit; an entry
+   * whose id is already there, or earlier in `incoming`, is kept as the list has
+   * it. For the view importer, which must never overwrite what is here.
    */
-  reload(load: () => Promise<T[]>): Promise<void> {
-    return this.queue.enqueue(async () => {
-      this.opts.write(this.applyWithdrawals(await load()));
+  async addMissing(incoming: readonly T[]): Promise<{ added: T[]; kept: T[] }> {
+    const out = { added: [] as T[], kept: [] as T[] };
+    await this.edit((list) => {
+      const have = new Set(list.map((e) => e.id));
+      for (const e of incoming) {
+        if (have.has(e.id)) out.kept.push(e);
+        else {
+          have.add(e.id);
+          out.added.push(e);
+        }
+      }
+      return out.added.length > 0 ? [...list, ...out.added] : list;
     });
+    return out;
   }
 
   private applyWithdrawals(list: readonly T[]): T[] {

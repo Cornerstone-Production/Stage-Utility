@@ -850,7 +850,7 @@ export function AutomationSection({
       .map((r) => ({
         kind: "rule" as const,
         key: r.id,
-        sortBy: spokenCueName(r.trigger.params, String(r.trigger.params.name ?? r.name)),
+        sortBy: r.name,
         rule: r,
       }))
       .sort(byName);
@@ -868,10 +868,13 @@ export function AutomationSection({
    * be a pair that cannot be found by half its own names. The screens a command is
    * used on, and its Buttons' labels, are part of what a rule is found by.
    */
-  const searching = query.trim() !== "";
+  const needle = query.trim().toLowerCase();
+  const searching = needle !== "";
   const matchedIds = useMemo(() => {
     if (!searching) return new Set<string>();
     const out = new Set<string>();
+    // A pair draws its own words, which no half's haystack holds.
+    for (const p of pairRows) if (p.name.toLowerCase().includes(needle)) out.add(p.on.id);
     for (const r of rules) {
       const uses = usesByRuleId?.get(r.id) ?? [];
       const onScreens = [...screenNames(uses), ...uses.map((u) => u.label).filter((l) => l !== "")];
@@ -888,7 +891,7 @@ export function AutomationSection({
       }
     }
     return out;
-  }, [rules, query, searching, registry, usesByRuleId]);
+  }, [rules, query, searching, needle, registry, usesByRuleId, pairRows]);
   const found = useMemo(
     () => ({
       commands: commandEntries.filter((e) => entryMatches(e, matchedIds)),

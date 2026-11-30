@@ -520,8 +520,7 @@ describe("On a console", () => {
     await act(async () => {
       fireEvent.click(button("Create")!);
     });
-    for (let i = 0; i < 4; i++) await settle();
-    assert.equal(rules().length, 1, "the rule should exist while the button write is held");
+    await eventually(() => assert.equal(rules().length, 1, "the rule should exist while the button write is held"));
     assert.ok(button("Creating…"), "Create finished before the held write did");
     assert.ok(cueRow().includes("stage_reset") && !cueRow().includes("stage_reset_2"), `the Review renamed the cue: ${cueRow()}`);
     release();
@@ -536,8 +535,7 @@ describe("On a console", () => {
     await act(async () => {
       fireEvent.click(button("Create")!);
     });
-    for (let i = 0; i < 4; i++) await settle();
-    assert.ok(button("Creating…"), "Create finished before the held write did");
+    await eventually(() => assert.ok(button("Creating…"), "Create finished before the held write did"));
     await press(document.querySelector('[aria-label="Close"]'), "the close button");
     await act(async () => {
       fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
