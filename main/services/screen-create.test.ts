@@ -76,14 +76,14 @@ const viewsOnDisk = () =>
   readDisk("views.json", (r) => (Array.isArray(r) ? (r as View[]) : ((r as { views?: View[] }).views ?? [])));
 
 /** Make one controller method fail the next time it is called, then restore it. */
-function failNext<K extends keyof typeof stageController>(method: K, message: string): () => void {
+function failNext(method: string, message: string): () => void {
   const target = stageController as unknown as Record<string, unknown>;
-  const original = target[method as string] as (...a: unknown[]) => unknown;
-  target[method as string] = async () => {
-    target[method as string] = original;
+  const original = target[method] as (...a: unknown[]) => unknown;
+  target[method] = async () => {
+    target[method] = original;
     throw new Error(message);
   };
-  return () => { target[method as string] = original; };
+  return () => { target[method] = original; };
 }
 
 describe("createScreen — { name, viewId }", () => {
