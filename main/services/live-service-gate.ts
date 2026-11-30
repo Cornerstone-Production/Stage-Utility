@@ -39,8 +39,8 @@ import { zonedDateKey } from "./app-timezone.js";
 
 /**
  * A pco:live payload off a channel, for the readers below; null for anything that
- * is not an object. The gate reads only `mode`, `currentItemId`, `serviceEnded`,
- * `serviceTimeId` and the start times, and tolerates any of them missing.
+ * is not an object. The gate reads only `mode`, `currentItemId`, `serviceEnded`
+ * and the start times, and tolerates any of them missing.
  */
 export function asPcoLive(payload: unknown): PcoLiveDTO | null {
   return isRecord(payload) ? (payload as unknown as PcoLiveDTO) : null;
