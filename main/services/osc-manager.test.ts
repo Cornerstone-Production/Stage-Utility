@@ -493,6 +493,26 @@ describe("OSC targets are switched on", () => {
     await oscManager.whenListening();
   });
 
+  test("when the bridge cannot save, the store's list reads off, so an export carries them off, and the flag stays", async (t) => {
+    captureConsole(t, "log");
+    const warned = captureConsole(t, "warn");
+    const OFF = "bcbcbcbc-0000-4000-8000-00000000000e";
+    await fs.writeFile(path.join(TMP, "osc-targets.json"), JSON.stringify([{ id: OFF, name: "Off on beta.4", enabled: false, config: { host: IP_HOST, port: 8000 } }]), "utf8");
+    await settingsStore.patch({ oscFeedbackPort: PORT, oscTargetsSwitchedOn: true });
+    await oscStore.reload();
+    // A read-only data directory fails the atomic write for real (as data-store.test.ts does).
+    await fs.chmod(TMP, 0o555);
+    try {
+      await oscManager.init();
+    } finally {
+      await fs.chmod(TMP, 0o755);
+    }
+    assert.equal((await oscStore.load()).find((x) => x.id === OFF)?.enabled, false, "the store's list shows beta.4's off ON after the failed save");
+    assert.equal((await settingsStore.load()).oscTargetsSwitchedOn, true, "the flag went with the targets unsaved");
+    assert.ok(warned.some((l) => l.includes("runs again at the next start")), `no [osc] warning: ${warned.join("|")}`);
+    await oscManager.whenListening();
+  });
+
   test("restoring a 1.29.1-beta.4 backup keeps the targets switched off there off", async (t) => {
     captureConsole(t, "log");
     captureConsole(t, "warn");
