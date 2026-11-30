@@ -175,16 +175,3 @@ export function isLockedInTree(nodes: LayoutObject[], id: string): boolean {
   walk(nodes, false);
   return result ?? false;
 }
-
-/** Deep-clone an object (and its whole subtree), minting a fresh id at every
- *  depth via `uid`. Copies `style`/`config`/`children` so no references are shared
- *  with the source — required when duplicating objects or loading templates. */
-export function deepCloneFreshIds(o: LayoutObject, uid: () => string): LayoutObject {
-  return {
-    ...o,
-    id: uid(),
-    style: o.style ? { ...o.style } : undefined,
-    config: { ...o.config },
-    children: o.children?.map((c) => deepCloneFreshIds(c, uid)),
-  };
-}

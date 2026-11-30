@@ -42,3 +42,21 @@ export function mapLayoutObjects(
   // mutates it, and callers treat the answer as immutable like the input.
   return changed ? out : (objects as LayoutObject[]);
 }
+
+/**
+ * Deep-copy an object and its whole subtree, minting every copy's id with
+ * `mint()`. It is told nothing of the old id: the renderer's `uid` reads its argument
+ * as a prefix, so handing it the old id grows every copy's id by a uuid per generation. `style`, `config` and `children` are copied at every depth, so
+ * the copy shares no reference with the source: a duplicated View, template or
+ * group whose children kept the source's ids would collide the moment either
+ * was edited.
+ */
+export function cloneWithFreshIds(o: LayoutObject, mint: () => string): LayoutObject {
+  return {
+    ...o,
+    id: mint(),
+    style: o.style ? { ...o.style } : undefined,
+    config: { ...o.config },
+    children: o.children?.map((c) => cloneWithFreshIds(c, mint)),
+  };
+}
