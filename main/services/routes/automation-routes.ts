@@ -66,7 +66,7 @@ function stepOf(field: string, v: unknown): { id: string; params: Record<string,
 }
 
 /**
- * The steps of a rule body, checked and normalised BEFORE anything reads them:
+ * The name and steps of a rule body, checked and normalised BEFORE anything reads them:
  * the engine, ruleIssues and the validators all assume trigger and action are
  * objects and conditions an array, so a body that is not is the caller's
  * mistake, a 400 here, not a TypeError out of them.
@@ -82,6 +82,10 @@ function normalizeSteps(
   body: Record<string, unknown>,
   forCreate: boolean,
 ): { body: Record<string, unknown> } | { problem: string } {
+  // A name of only spaces lists as an empty row in Automation, with nothing to find it by.
+  if ("name" in body && (typeof body.name !== "string" || !body.name.trim())) {
+    return { problem: "body.name must be text that is not blank" };
+  }
   const out = { ...body };
   for (const key of ["trigger", "action"] as const) {
     if (!(key in body)) continue;
