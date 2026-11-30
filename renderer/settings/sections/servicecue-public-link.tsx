@@ -488,10 +488,12 @@ export function PublicLinkCard({
    * Setup's Generate token: the address, then the Cloudflare credentials, are saved first, each refusal said in the
    * block like the generate's own.
    */
-  function generateHere(credentials: SetupCredentials) {
+  async function generateHere(credentials: SetupCredentials) {
+    // A new address leaves the old one's token and Cloudflare connection behind: asked as any change of address is.
+    if (!sameAddress && !(await movingIsOk(addr.trim()))) return;
     void generation.run({
       // Off is not always setup: publishing switched off keeps its token, which this would replace.
-      confirmFirst: tokenStored,
+      confirmFirst: tokenStored && sameAddress,
       before: async () => {
         adopt(await invoke<PublishSettingsDTO>("servicecue:setPublish", { url: addr.trim() }));
         if (credentials) adopt(await invoke<PublishSettingsDTO>("servicecue:setDeployCredentials", credentials));
@@ -499,6 +501,8 @@ export function PublicLinkCard({
     });
   }
 
+  /** The address typed is the one saved: what is stored for it (token, Cloudflare connection) is its own. */
+  const sameAddress = originOf(addr) === originOf(dto?.url ?? "");
   const madeHere = view === "off" && generation.state.phase === "done";
   /** Setup's "Make the token from this server": opened, or kept after the token it made. */
   const makeShown = makeOpen || madeHere;
@@ -704,12 +708,13 @@ export function PublicLinkCard({
           {fields}
           {makeShown && (
             <MakeTokenHere
-              deploy={dto.deploy}
+              // The Cloudflare connection saved is the saved address's: a new address needs its own typed.
+              deploy={sameAddress ? dto.deploy : undefined}
               guideHref={`${docsPageUrl("ops/servicecue-on-the-web", branch)}#keeping-it-up-to-date`}
               state={generation.state}
               progress={dto.generating ?? null}
               timeZone={timeZone}
-              onGenerate={generateHere}
+              onGenerate={(credentials) => void generateHere(credentials)}
               onClose={() => setMakeOpen(false)}
             />
           )}

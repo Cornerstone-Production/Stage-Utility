@@ -479,6 +479,33 @@ describe("Not set up, making the token here", () => {
     });
   }
 
+  test("for a new address, asks to move off the old one, and waits for credentials typed for the new one", async () => {
+    // Publishing off, the old address still holding its token and its Cloudflare connection.
+    server.dto = { ...off(), url: ORIGIN, token: MASK, deploy: { ...NO_DEPLOY, state: "unchecked", accountId: ACCOUNT, token: MASK } };
+    const MOVED = "https://servicecue.moved.example";
+    await mount();
+    await fire.change(input("Page address"), { target: { value: MOVED } });
+    await openIt();
+    const button = () => screen.getByRole("button", { name: "Generate token" }) as HTMLButtonElement;
+    assert.equal((screen.getByLabelText("API token") as HTMLInputElement).value, "", "the old address's API token is offered for the new one");
+    assert.equal(button().disabled, true, "the old address's Cloudflare connection counts for the new one");
+    await fire.change(screen.getByLabelText("Cloudflare account ID"), { target: { value: ACCOUNT } });
+    await fire.change(screen.getByLabelText("API token"), { target: { value: CF_TOKEN } });
+    await fire.click(button());
+    const d = await screen.findByRole("alertdialog");
+    assert.match(d.textContent ?? "", /Remove the Cloudflare connection\?/);
+    await act(async () => {
+      fireEvent.click(within(d).getByRole("button", { name: "Change the address" }));
+      await settle();
+    });
+    await eventually(() => assert.match(text(), /Token made, set on the page and saved here at/));
+    assert.deepEqual(server.posts, [
+      ["save", { url: MOVED }],
+      ["credentials", { accountId: ACCOUNT, token: CF_TOKEN }],
+      ["generate", {}],
+    ]);
+  });
+
   test("a refused Cloudflare connection is said in the block, and no token is made", async () => {
     server.refuseCredentials = "The Cloudflare account ID is 32 letters and digits (Workers & Pages, on the right of the page).";
     await mount();
