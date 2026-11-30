@@ -129,14 +129,11 @@ class RossTalkManager {
     this.reapply();
   }
 
-  /** Re-read targets from disk and reapply. Same reason as the OSC manager's:
-   *  the view importer merges targets in behind this manager's back, and a
-   *  stale in-memory array would be written back over them. */
-  async reloadTargets(): Promise<void> {
-    await this.saved.reload(async () =>
-      (await rosstalkStore.loadTargets()).map(idleTarget),
-    );
-    this.reapply();
+  /** Add the targets a view import carries that are not here: see SavedList.addMissing. */
+  async importTargets(incoming: readonly RossTalkTargetConfig[]): Promise<{ added: RossTalkTarget[]; kept: RossTalkTarget[] }> {
+    const result = await this.saved.addMissing(incoming.map(idleTarget));
+    if (result.added.length > 0) this.reapply();
+    return result;
   }
 
   listTargets(): RossTalkTarget[] {
@@ -213,16 +210,10 @@ class RossTalkManager {
       if (p.config) next.config = { ...t.config, ...p.config };
       return list.map((x) => (x.id === t.id ? next : x));
     };
-    // Whatever the row reads now: a switch-on still saving would otherwise land
-    // after this and put it back in service.
-    if (p.enabled === false) {
-      const saving = this.saved.withdraw(params.id, "disable", change);
+    await this.saved.update(params.id, p.enabled === false, change, () => {
       this.reapply();
       this.broadcastTargets();
-      await saving;
-    } else {
-      await this.saved.edit(change);
-    }
+    });
     this.reapply();
     return this.listTargets();
   }

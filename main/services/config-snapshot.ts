@@ -636,6 +636,8 @@ async function pauseBackgroundWriters(): Promise<() => void> {
     // Holds every write to the screen bindings: a probe or heartbeat would write the
     // store's cached, pre-restore bindings back over the restored kiosk-devices.json.
     ["the screen bindings", () => import("./kiosk-devices-store.js").then((m) => m.pauseBindingWrites())],
+    // A target or rule list saving a removal whose own save failed, set off by any write landing.
+    ["the target and rule lists", () => import("./saved-list.js").then((m) => m.pauseOwedSaves())],
   ] as const;
   const settled = await Promise.allSettled(writers.map(([, pause]) => pause()));
   const undos = settled.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
@@ -1041,7 +1043,14 @@ class ConfigSnapshotService {
 
   async get(id: string): Promise<ConfigSnapshot> {
     if (!/^[A-Za-z0-9-]+$/.test(id)) throw new Error("Invalid snapshot id.");
-    const raw = await fs.readFile(path.join(this.snapshotsDir(), `${id}.json`), "utf8");
+    let raw: string;
+    try {
+      raw = await fs.readFile(path.join(this.snapshotsDir(), `${id}.json`), "utf8");
+    } catch (err) {
+      // An id nothing was saved under is the caller's mistake (a 400), not a disk failure (a 500).
+      if (isNotFound(err)) throw new Error(`There is no saved snapshot "${id}".`, { cause: err });
+      throw err;
+    }
     return JSON.parse(raw) as ConfigSnapshot;
   }
 

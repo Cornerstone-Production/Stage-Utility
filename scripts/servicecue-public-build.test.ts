@@ -183,6 +183,7 @@ describe("what is in the bundle", () => {
       // The stage plots page's plot width, which its labels are sized by.
       "renderer/lib/use-element-size.ts",
       "renderer/lib/use-failed-reads.ts",
+      "renderer/lib/use-image-load.ts",
       // The stage plots page's pan and zoom.
       "renderer/lib/use-latest-ref.ts",
       // The layouts and roles read again when saved; on the public page the Worker's doc notices.

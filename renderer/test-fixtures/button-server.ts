@@ -124,12 +124,12 @@ export function serve(opts: {
       }
       return reply(200, { rules: s.rules, settings: {} });
     }
-    if (path === "/api/automation/owned-press" && init?.method === "POST") {
+    if (path === "/api/automation/owned-press" && init?.method === "POST") return (async () => {
       // The server's one request, answered by the server's own plan over this rule list, and
       // recorded as the POST or PATCH it comes to: what these tests have always asserted on.
       const request = JSON.parse(String(init.body)) as OwnedPressRequest;
       const usage = new Map(Object.entries((opts.usage ?? {}) as Record<string, { viewId: string; objectId: string }[]>));
-      const plan = planOwnedPress(request, { rules: s.rules, usage: usage as never, manifest: manifest().manifest });
+      const plan = await planOwnedPress(request, { rules: s.rules, usage: usage as never, manifest: () => manifest().manifest });
       if (plan.kind === "update") {
         s.patches.push({ id: plan.id, patch: plan.patch });
         if (opts.refuse) return reply(400, { error: "refused" });
@@ -148,7 +148,7 @@ export function serve(opts: {
         s.rules[at] = { ...s.rules[at], ownedBy: plan.handOver.to } as Rule;
       }
       return held(reply(201, { cue: plan.cue, rule: { ...made, issues: [] } }));
-    }
+    })();
     const one = /^\/api\/automation\/rules\/([^/]+)$/.exec(path);
     if (one && init?.method === "PATCH") {
       const patch = JSON.parse(String(init.body)) as Record<string, unknown>;

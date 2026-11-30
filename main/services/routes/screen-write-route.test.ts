@@ -795,10 +795,12 @@ describe("DELETE /api/views/:id?ifUnshown=1 — delete a view only if no screen 
     const real = store.forget.bind(notesStore);
     let release!: () => void;
     const held = new Promise<void>((r) => { release = r; });
-    store.forget = async (ids: string[]) => { await held; return real(ids); };
+    let entered!: () => void;
+    const inForget = new Promise<void>((r) => { entered = r; });
+    store.forget = async (ids: string[]) => { entered(); await held; return real(ids); };
     const deleting = del("/api/views/inline?ifUnshown=1");
     try {
-      await new Promise((r) => setTimeout(r, 5));
+      await inForget;
       const routed = await callRoute(viewRoutes, "/api/outputs/display-1", { method: "PATCH", body: { viewId: "inline" } });
       assert.equal(routed.status, 400, JSON.stringify(routed.json));
       assert.match((routed.json as { error: string }).error, /being deleted/);
@@ -811,6 +813,181 @@ describe("DELETE /api/views/:id?ifUnshown=1 — delete a view only if no screen 
     assert.equal((await deleting).status, 200);
     assert.equal(outputs().find((o) => o.id === "display-1")?.viewId, "wall-a", "a screen was pointed at a view that is gone");
     assert.equal(outputs().some((o) => o.name === "Wing"), false);
+  });
+
+  it("keeps every view write that lands while its objects are cleaned up: a layout save, a rename and a new view", async () => {
+    // The same window: hold the notes cleanup open and write to OTHER views in it.
+    // The delete commits the views without this one after the cleanup, so a list
+    // read before it would put back what these writes replaced, in memory and on disk.
+    const inline = {
+      id: "inline", name: "Mic wall", kind: "custom", surface: "display", createdAt: NOW,
+      layout: { ...layout, objects: [
+        { id: "grid-1", x: 0, y: 0, w: 1, h: 1, z: 1, config: { type: "slots-grid", source: "inline" }, style: {} },
+        { id: "box-1", x: 0, y: 0, w: 1, h: 1, z: 2, config: { type: "container" }, style: {}, children: [
+          { id: "note-1", x: 0, y: 0, w: 1, h: 1, z: 1, config: { type: "notes" }, style: {} },
+        ] },
+      ] },
+    };
+    ctl.state = { ...ctl.state, views: [...views(), inline] as unknown as View[] };
+    const { notesStore } = await import("../notes-store.js");
+    const store = notesStore as unknown as { forget: (ids: string[]) => Promise<unknown> };
+    const real = store.forget.bind(notesStore);
+    let release!: () => void;
+    const held = new Promise<void>((r) => { release = r; });
+    let forgotten: string[] = [];
+    let entered!: () => void;
+    const inForget = new Promise<void>((r) => { entered = r; });
+    store.forget = async (ids: string[]) => { forgotten = ids; entered(); await held; return real(ids); };
+    const deleting = del("/api/views/inline");
+    let saving: Promise<unknown> | undefined;
+    try {
+      await inForget;
+      // Not awaited here: a layout save may wait for the delete, which waits for
+      // the release below. Either order is fine; losing the save is not.
+      const text = { id: "text-1", x: 0, y: 0, w: 1, h: 1, z: 1, config: { type: "text", text: "Welcome" }, style: {} };
+      saving = stageController.setViewLayout("ctl-a", { ...layout, objects: [text] } as unknown as LayoutDTO);
+      await stageController.renameView("wall-a", "Lobby loop, renamed");
+      await stageController.createView("Overflow", "custom");
+    } finally {
+      release();
+      store.forget = real;
+    }
+    assert.equal((await deleting).status, 200);
+    await saving;
+    assert.deepEqual([...forgotten].sort(), ["box-1", "grid-1", "note-1"], "the notes of a nested object were kept");
+    for (const [where, list] of [["in memory", views()], ["on disk", await viewsStore.load()]] as const) {
+      assert.equal(list.some((v) => v.id === "inline"), false, `the deleted view is back ${where}`);
+      assert.equal(list.find((v) => v.id === "ctl-a")?.layout?.objects.length, 1, `the layout saved during the delete was lost ${where}`);
+      assert.equal(list.find((v) => v.id === "wall-a")?.name, "Lobby loop, renamed", `the rename made during the delete was lost ${where}`);
+      assert.equal(list.some((v) => v.name === "Overflow"), true, `the view made during the delete was lost ${where}`);
+    }
+  });
+
+  it("a delete that lands while a layout save is in flight waits for it: the save keeps its layout, then the view goes", async () => {
+    const { automationEngine } = await import("../automation-engine.js");
+    const engine = automationEngine as unknown as { listRules: () => Promise<unknown> };
+    const real = engine.listRules.bind(automationEngine);
+    let release!: () => void;
+    const held = new Promise<void>((r) => { release = r; });
+    let entered!: () => void;
+    const inSave = new Promise<void>((r) => { entered = r; });
+    // The save reads the rules for its Button conversion after it found the view: hold it there.
+    engine.listRules = async () => { entered(); await held; return real(); };
+    const text = { id: "text-1", x: 0, y: 0, w: 1, h: 1, z: 1, config: { type: "text", text: "Welcome" }, style: {} };
+    const saving = callRoute(viewRoutes, "/api/views/ctl-a", { method: "PATCH", body: { layout: { ...layout, objects: [text] } } });
+    // Cleaning up the notes of the objects the view held is what a delete does first: it
+    // sees the saved layout's objects only if it ran after the save, not beside it.
+    const { notesStore } = await import("../notes-store.js");
+    const notes = notesStore as unknown as { forget: (ids: string[]) => Promise<unknown> };
+    const realForget = notes.forget.bind(notesStore);
+    let forgotten: string[] = [];
+    notes.forget = async (ids: string[]) => { forgotten = ids; return realForget(ids); };
+    let deleting: Promise<unknown> | undefined;
+    try {
+      await inSave;
+      deleting = stageController.deleteView("ctl-a");
+    } finally {
+      release();
+      engine.listRules = real;
+    }
+    assert.equal((await saving).status, 200);
+    try {
+      await deleting;
+    } finally {
+      notes.forget = realForget;
+    }
+    assert.deepEqual(forgotten, ["text-1"], "the delete ran beside the save, not after it");
+    assert.equal(views().some((v) => v.id === "ctl-a"), false);
+    assert.equal((await viewsStore.load()).some((v) => v.id === "ctl-a"), false, "the view is back on disk");
+  });
+
+  // The other writers that await between finding the view and committing it. Held at that await:
+  // a delete that did not wait for them would commit first, and the write would then patch a list
+  // that no longer has the view and answer 200 having kept nothing.
+  const HELD: [string, string, (id: string) => Promise<unknown>, (v: View) => boolean][] = [
+    ["setViewKind", "newBoard", (id) => stageController.setViewKind(id, "slots"), (v) => v.kind === "slots"],
+    ["setViewServiceCueLayout", "serviceCueLayoutRefusal", (id) => stageController.setViewServiceCueLayout(id, "layout-1"), (v) => v.serviceCueLayoutId === "layout-1"],
+    ["setViewSlotsLayout", "updateBoard", (id) => stageController.setViewSlotsLayout(id, { displayWidthIn: 20, columnWidthIn: 6 }), (v) => v.slotsLayout?.displayWidthIn === 20],
+  ];
+  for (const [setter, held, write, landed] of HELD) {
+    it(`${setter}: a delete that lands while it awaits waits for it, so the write is kept before the view goes`, async () => {
+      const target = setter === "setViewSlotsLayout" ? { id: "doomed", name: "Wall", kind: "slots", surface: "display", boardId: "b-doomed", createdAt: NOW } : { id: "doomed", name: "Wall", kind: "custom", surface: "display", createdAt: NOW, layout };
+      ctl.state = { ...ctl.state, views: [...views(), target] as unknown as View[] };
+      const internals = ctl as unknown as Record<string, unknown> & { boards: Map<string, unknown> };
+      internals.boards.set("b-doomed", { id: "b-doomed", name: "Wall", columnWidthIn: 5 });
+      const real = internals[held] as (...a: unknown[]) => Promise<unknown>;
+      let release!: () => void;
+      const gate = new Promise<void>((r) => { release = r; });
+      let entered!: () => void;
+      const inWrite = new Promise<void>((r) => { entered = r; });
+      internals[held] = async () => { entered(); await gate; return held === "updateBoard" ? ctl.state : held === "newBoard" ? "b-new" : null; };
+      const saved: View[][] = [];
+      const realSave = viewsStore.save.bind(viewsStore);
+      viewsStore.save = async (list: View[]) => { saved.push(list); return realSave(list); };
+      let writing: Promise<unknown>;
+      let deleting: Promise<unknown>;
+      try {
+        writing = write("doomed");
+        await inWrite;
+        deleting = stageController.deleteView("doomed");
+      } finally {
+        release();
+      }
+      try {
+        await writing;
+        await deleting;
+      } finally {
+        internals[held] = real;
+        viewsStore.save = realSave;
+        internals.boards.delete("b-doomed");
+      }
+      const first = saved[0]?.find((v) => v.id === "doomed");
+      assert.ok(first, "the delete committed first: the write was made to a view already gone");
+      assert.equal(landed(first), true, "the delete committed first: the write was made to a view already gone");
+      assert.equal(views().some((v) => v.id === "doomed"), false);
+    });
+  }
+
+  it("deletes queued behind a write in flight are judged in their turn: the same view twice is not found, and the last two views are not both deleted", async () => {
+    const { ViewNotFoundError } = await import("../stage-controller.js");
+    const internals = ctl as unknown as Record<string, unknown>;
+    ctl.state = { ...ctl.state, views: [
+      { id: "one", name: "One", kind: "custom", surface: "display", createdAt: NOW, layout },
+      { id: "two", name: "Two", kind: "custom", surface: "display", createdAt: NOW, layout },
+    ] as unknown as View[], outputs: [] };
+    const real = internals.serviceCueLayoutRefusal;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    let entered!: () => void;
+    const inWrite = new Promise<void>((r) => { entered = r; });
+    internals.serviceCueLayoutRefusal = async () => { entered(); await gate; return null; };
+    let outcomes: PromiseSettledResult<unknown>[];
+    try {
+      const writing = stageController.setViewServiceCueLayout("one", null);
+      await inWrite;
+      const asked = [stageController.deleteView("one"), stageController.deleteView("one"), stageController.deleteView("two")];
+      release();
+      await writing;
+      outcomes = await Promise.allSettled(asked);
+    } finally {
+      release();
+      internals.serviceCueLayoutRefusal = real;
+    }
+    assert.equal(outcomes[0]!.status, "fulfilled");
+    assert.ok(outcomes[1]!.status === "rejected" && outcomes[1]!.reason instanceof ViewNotFoundError, "the second delete of one view answered 200 having deleted nothing");
+    assert.ok(outcomes[2]!.status === "rejected" && /last view/.test(String(outcomes[2]!.reason)), "the last view was deleted");
+    assert.deepEqual(views().map((v) => v.id), ["two"]);
+  });
+
+  it("every view write that finds no view answers 404 with the one sentence, not 500", async () => {
+    const asked = [{ layout }, { name: "x" }, { hideChrome: true }, { showInSidebar: false }, { ndiSource: "a" }, { kind: "custom" }, { surface: "display" }, { slotsLayout: null }, { serviceCueLayoutId: null }];
+    for (const patch of asked) {
+      const r = await callRoute(viewRoutes, "/api/views/ghost", { method: "PATCH", body: patch });
+      assert.equal(r.status, 404, `${Object.keys(patch)[0]}: ${JSON.stringify(r.json)}`);
+      assert.match((r.json as { error: string }).error, /not found/);
+    }
+    const gone = await callRoute(viewRoutes, "/api/views/ghost", { method: "DELETE" });
+    assert.equal(gone.status, 404, JSON.stringify(gone.json));
   });
 });
 

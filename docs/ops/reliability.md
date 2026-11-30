@@ -359,18 +359,24 @@ and the list stays as the file has it. Edits to one list are saved one at a time
 in the order they were made, so a second edit made before the first was saved
 cannot write over it.
 
-Taking something out of service is the exception: removing a RossTalk target, an
-OSC target or a rule, and switching off a RossTalk target or a rule, applies at
-once and stays applied if its save fails. A full disk cannot keep a rule firing,
+Taking something out of service is the exception: removing or switching off a
+RossTalk target, an OSC target or a rule applies at once and stays applied if its
+save fails. A full disk cannot keep a rule firing,
 or a switcher reachable, after the operator stopped it. The change is saved with
-the next edit to that list that lands; until one does, a restart brings the
-target or rule back. RossTalk's simulate switch works the same way: turning it on
-applies at once, turning it off waits for its save. Each says so under its own tag:
+the next edit to that list, or on its own as soon as any other store's save
+lands, since that is the disk taking writes again. Until one lands, a
+restart brings the target or rule back. RossTalk's simulate switch works the same
+way: turning it on applies at once, turning it off waits for its save. Each says
+so under its own tag:
 
 ```
 [rosstalk] RossTalk target "Switcher" is removed but that was not saved, so it stays
-removed until a restart, unless a later change is saved: ENOSPC: no space left on device
+removed until a restart, unless it is saved once the disk takes a write: ENOSPC: no space left on device
+[rosstalk] RossTalk target(s) taken out of service earlier are saved now
 ```
+
+If that later save fails as well, `… are still not saved: <reason>` is said once,
+not again until a save lands.
 
 A wireless connection's password is saved to `secrets.bin` along with the
 connection. If the connection does not save, the password is put back as it was,
@@ -422,8 +428,10 @@ a layout upload checks, which has never included its contents. If any file or
 image breaks a rule, the whole restore is refused with each one and the reason,
 and nothing on the machine changes: nothing is written, no stored credential is
 cleared, and nothing that runs in the background is paused. Once the files pass, the
-live poller, the stage controller's timers and the stage plots publisher are paused
-before anything is written; if any of them cannot be, the restore is refused, the
+live poller, the stage controller's timers, the stage plots publisher, writes to the
+screen bindings and the late save of a removed or switched-off target or rule
+([When a target or rule will not save](#when-a-target-or-rule-will-not-save)) are
+paused before anything is written; if any of them cannot be, the restore is refused, the
 others are resumed, nothing is written, and `[config-snapshot]` names which.
 
 - A restore never writes `secrets.bin` or `encryption.key`. A credential found

@@ -46,14 +46,14 @@ describe("device routes with unreadable bindings", () => {
   }
 
   // A refusal the operator can act on is a 400; a store the server cannot read is
-  // a 503 (the dispatcher answers a thrown StoreReadError so), not a 400 that
-  // reads as a mistake in the request.
+  // a 503, not a 400 that reads as a mistake in the request.
   for (const [route, body] of [
     ["/api/devices/release", { deviceId: "pi-1" }],
     ["/api/devices/claim", { deviceId: "pi-1", outputId: "wall" }],
   ] as const) {
-    it(`POST ${route} fails with the read error rather than answering 400`, async () => {
-      await assert.rejects(callRoute(kioskDeviceRoutes, route, { method: "POST", body }), { name: "StoreReadError" });
+    it(`POST ${route} answers 503, not 400`, async () => {
+      const r = await callRoute(kioskDeviceRoutes, route, { method: "POST", body });
+      assert.equal(r.status, 503, r.body);
     });
   }
 });

@@ -6,13 +6,12 @@
 // (editor/button-presses.tsx), so the two cannot drift.
 //
 // Companion and App action write the tile's own command the moment a pick is made,
-// owned by this tile on view `"home"`; Save then stores the tile's new config on
-// Home. Cancel stores nothing about the TILE, but it does not take back a command
-// already written: the tile then presses what it pressed before, and the command made
-// for the abandoned pick stays, owned by the tile, and is rewritten in place by the
-// next pick (it is looked up by its owner). Save waits for any write still running, so
-// the tile is never stored without the command it was just given, and when that write
-// failed Save stores nothing and the sheet stays open with the reason.
+// owned by this tile on view `"home"`, and the same request points the stored tile at
+// it; Save then stores the Label and the rest of the tile's config on Home. Cancel
+// does not take back a pick: the command and the tile's binding to it are already
+// saved. Save waits for any write still running, so the tile is never stored without
+// the command it was just given, and when that write failed Save stores nothing and
+// the sheet stays open with the reason.
 
 import { useRef, useState } from "react";
 

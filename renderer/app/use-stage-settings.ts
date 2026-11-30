@@ -403,11 +403,11 @@ export function useStageSettings(pinnedViewId?: string) {
         });
         if (overwrite) {
           // No layoutRev = save unconditionally. Deliberate, and only reachable
-          // from the dialog above.
-          const next = await ipc<StageState>("views:setLayout", { id, layout });
-          queryClient.setQueryData(QUERY_KEYS.stageState, next);
+          // from the dialog above. Through this same function, so a failure is
+          // toasted and logged like any other save's.
+          const saved = await handleSetViewLayout(id, layout);
           toast.success("Layout saved, replacing the other version.");
-          return { rev: revOf(next, id), discarded: false };
+          return saved;
         }
         await queryClient.invalidateQueries({ queryKey: QUERY_KEYS.stageState });
         toast.success("Loaded their version. Your changes were discarded.");

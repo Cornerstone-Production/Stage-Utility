@@ -2505,10 +2505,8 @@ class VideoService {
         const newKind = parsed.source.kind;
         const oldKind = prior?.source.kind;
         if (parsed.password !== undefined) {
-          if (parsed.password !== stored.password) {
-            await this.setFeedPassword(id, parsed.password);
-            passwordsWritten++;
-          }
+          await this.setFeedPassword(id, parsed.password);
+          passwordsWritten++;
         } else if (oldKind === newKind) {
           // A replaced feed of the same kind keeps this server's password,
           // unless it now pulls from another camera, whose was cleared above.

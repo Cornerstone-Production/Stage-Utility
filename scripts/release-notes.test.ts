@@ -420,8 +420,9 @@ describe("an override for a Beta-only decision that can no longer be made in the
     ], () => runNotes(VERSION, "v1.0.0", repo.dir));
     assert.notEqual(r.status, 0);
     assert.match(r.stderr, /which is not a non-breaking .+ commit in/);
-    // And it says what an override CAN name: every patch type the shared list has.
-    for (const t of COMMIT_TYPE_FILE.patch) assert.match(r.stderr, new RegExp(`\\b${t}:`), `${t} is not named`);
+    // And it says what an override CAN name: every patch type the shared list has
+    // but a capability, which is never beta-only.
+    for (const t of COMMIT_TYPE_FILE.patch.filter((t) => !COMMIT_TYPE_FILE.capability.includes(t))) assert.match(r.stderr, new RegExp(`\\b${t}:`), `${t} is not named`);
   });
 
   it("an override naming something that is not a fix stops the release", () => {
@@ -432,6 +433,32 @@ describe("an override for a Beta-only decision that can no longer be made in the
     ], () => runNotes(VERSION, "v1.0.0", repo.dir));
     assert.notEqual(r.status, 0);
     assert.match(r.stderr, /which is not a non-breaking .+ commit in/);
+  });
+
+  it("an \"as\" lists a feat as the type it names: polish under Improved, not New", () => {
+    const r = withOverride(file, [
+      { commit: repo.sha.diagramFeat, as: "polish", reason: "Too small to name a release after." },
+    ], () => runNotes(VERSION, "v1.0.0", repo.dir));
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(sectionText(r.stdout, "Improved"), /a printable diagram/);
+    assert.doesNotMatch(sectionText(r.stdout, "New"), /a printable diagram/);
+    assert.match(r.stderr, /counted as polish: — Too small to name a release after\./);
+  });
+
+  it("an \"as\" that would raise a commit's level stops the release", () => {
+    const r = withOverride(file, [
+      { commit: repo.sha.rackColour, as: "feat", reason: "trying to make it bigger" },
+    ], () => runNotes(VERSION, "v1.0.0", repo.dir));
+    assert.notEqual(r.status, 0, "a raising override was applied");
+    assert.match(r.stderr, /would raise "fix\(patch\): the rack colour bled onto the row stripes" from patch to minor/);
+  });
+
+  it("an \"as\" that names no type stops the release", () => {
+    const r = withOverride(file, [
+      { commit: repo.sha.diagramFeat, as: "tweak", reason: "not a type" },
+    ], () => runNotes(VERSION, "v1.0.0", repo.dir));
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /"as" must be one of/);
   });
 
   it("omits a feature from the notes, and counts it nowhere", () => {
@@ -553,9 +580,10 @@ describe("the overrides in docs/release-notes/overrides", () => {
     "1.27.0",
     "1.28.1",
     "1.29.0",
+    "1.29.1",
   ];
 
-  interface Override { commit: string; betaOnly?: boolean; omit?: boolean; reason: string }
+  interface Override { commit: string; betaOnly?: boolean; omit?: boolean; as?: string; reason: string }
 
   function subjectOf(sha: string): string {
     return execFileSync("git", ["log", "-1", "--format=%s", sha], {
@@ -574,10 +602,11 @@ describe("the overrides in docs/release-notes/overrides", () => {
       const list = JSON.parse(fs.readFileSync(path.join(SHIPPED_OVERRIDE_DIR, `${v}.json`), "utf8")) as Override[];
       assert.ok(list.length, `${v}.json is empty`);
       for (const e of list) {
-        // A direction, or an omission: exactly one of the two.
-        assert.ok(
-          (typeof e.betaOnly === "boolean") !== (e.omit === true),
-          `${v}.json: ${e.commit} needs "betaOnly": true or false, or "omit": true, and not both`,
+        // A direction, an omission, or a type: exactly one of the three.
+        assert.equal(
+          [typeof e.betaOnly === "boolean", e.omit === true, typeof e.as === "string"].filter(Boolean).length,
+          1,
+          `${v}.json: ${e.commit} needs exactly one of "betaOnly", "omit": true, or "as"`,
         );
         assert.ok(e.reason?.trim(), `${v}.json: ${e.commit} has no reason`);
         // Reachable from HEAD, not merely a valid-looking hex string.
@@ -645,6 +674,19 @@ describe("the overrides in docs/release-notes/overrides", () => {
       "polish: OpenAI sits with the other integrations as a tile that opens its key dialog",
       "polish: Theme photos and the OpenAI dialog draw their links with the shared inline-link style",
       "polish: Theme photos names a plan's day in the Mic slots page's own order",
+    ]);
+  });
+
+  it("1.29.1 counts exactly the publishing-token generator's commits as add", () => {
+    // Too small a feature to make 1.29.1 a minor: listed under New, released as a
+    // patch. Matched by the SUBJECT git reports for each SHA, sorted, one per line.
+    const list = JSON.parse(fs.readFileSync(path.join(SHIPPED_OVERRIDE_DIR, "1.29.1.json"), "utf8")) as Override[];
+    assert.ok(list.every((e) => e.as === "add"), "1.29.1 re-types only to add");
+    assert.deepEqual(list.map((e) => subjectOf(e.commit)).sort(), [
+      "feat(servicecue): Generate new token on the Public link card",
+      "feat(servicecue): generate the publishing token from the server",
+      "feat(servicecue): make the first publishing token from setup",
+      "feat(servicecue): the Cloudflare client sets a secret on the Worker",
     ]);
   });
 
@@ -769,6 +811,24 @@ describe("a change to the release tooling itself is not user-visible", () => {
       [...shared.scopes].sort(),
       "keep this list sorted so two branches adding entries merge cleanly",
     );
+  });
+});
+
+describe("add is a small capability: New in the notes, patch in the level", () => {
+  const repo = buildRepo();
+  after(() => fs.rmSync(repo.dir, { recursive: true, force: true }));
+  // Past v1.1.0, on the old `patch` scope. The trailer is there to prove it is
+  // ignored: a capability is never "beta-only", whatever its level.
+  repo.commit("tokenAdd", "add(patch): generate the publishing token from setup", "Beta-only: true");
+  repo.commit("laterFix", "fix(patch): the token field keeps its value");
+  repo.git("tag", "v1.1.1");
+
+  it("lists an add under New, not Improved or Fixed, and holds none of it back", () => {
+    const out = notesFor("1.1.1", "v1.1.0", repo.dir);
+    assert.match(sectionText(out, "New"), /generate the publishing token from setup/);
+    assert.doesNotMatch(sectionText(out, "Improved"), /publishing token/);
+    assert.doesNotMatch(sectionText(out, "Fixed"), /publishing token from setup/);
+    assert.doesNotMatch(out, /further improvement/, "an add was counted as a held-back improvement");
   });
 });
 
@@ -956,12 +1016,13 @@ describe("every commit type the shared list names is routed by its level", () =>
   const where = (words: string) =>
     ["Breaking", "New", "Improved", "Fixed"].filter((s) => sectionText(out, s).includes(`**patch** — ${words}`));
 
-  it("a minor type is New", () => {
-    for (const t of COMMIT_TYPE_FILE.minor) assert.deepEqual(where(`the ${t} commit`), ["New"], t);
+  it("a capability type is New, at either level", () => {
+    for (const t of COMMIT_TYPE_FILE.capability) assert.deepEqual(where(`the ${t} commit`), ["New"], t);
+    for (const t of COMMIT_TYPE_FILE.minor) assert.ok(COMMIT_TYPE_FILE.capability.includes(t), `${t} is minor and not New`);
   });
 
-  it("fix is Fixed and every other patch type is Improved", () => {
-    for (const t of COMMIT_TYPE_FILE.patch) {
+  it("fix is Fixed and every other patch type that is not a capability is Improved", () => {
+    for (const t of COMMIT_TYPE_FILE.patch.filter((t) => !COMMIT_TYPE_FILE.capability.includes(t))) {
       assert.deepEqual(where(`the ${t} commit`), [t === "fix" ? "Fixed" : "Improved"], t);
     }
   });

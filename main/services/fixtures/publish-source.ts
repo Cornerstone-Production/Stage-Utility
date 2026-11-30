@@ -105,6 +105,7 @@ export function fixtureState(over: Partial<Record<string, unknown>> = {}): Stage
     accentColor: "#2e6691",
     appLogo: "/branding-images/0123456789abcdef.png",
     appLogoMonochrome: true,
+    emptySlotLogo: null,
     hourCycle: "12h",
     timezone: "America/Chicago",
     // None of these may leave the building. The custom tab icon is one: its image is served by

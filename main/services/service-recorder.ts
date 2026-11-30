@@ -762,35 +762,39 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
     return { hold, why: "clock", untilMs, startsAtMs };
   }
 
-  /** Say what shouldHoldThroughServiceTimeChange decided, once per transition. */
-  private announceHold(verdict: HoldVerdict, live: PcoLiveDTO): void {
+  /**
+   * Say what shouldHoldThroughServiceTimeChange decided, once per transition.
+   * `stopped` is the record of the service that stopped: the armed go-back's when
+   * a ramp record is being split again, else the open record. What is closed is
+   * always the open record.
+   */
+  private announceHold(verdict: HoldVerdict, live: PcoLiveDTO, stopped: string): void {
     // Logged unconditionally, not through loggedServiceTimeChange: the split
     // this announces changes currentKey on THIS tick, so this transition is
     // never asked about again and nothing can double-log it.
     if (verdict.why === "opening-item") {
       console.log(
-        `[service-recorder] ${this.label}: "${scrub(live.label ?? live.currentItemTitle ?? live.currentItemId ?? "")}" went live again during the hold — the next service has begun, closing ${this.current?.serviceKey ?? "the open record"} and opening a new record`,
+        `[service-recorder] ${this.label}: "${scrub(live.label ?? live.currentItemTitle ?? live.currentItemId ?? "")}" went live again during the hold — the next service has begun, closing ${scrub(this.current?.serviceKey ?? "the open record")} and opening a new record`,
       );
       return;
     }
     if (verdict.why === "ended") {
-      const ended = this.current?.serviceKey ?? "the open record";
       console.log(
-        `[service-recorder] ${this.label}: "${scrub(live.label ?? live.currentItemTitle ?? live.currentItemId ?? "")}" went live after the service in ${ended} stopped, ${Math.round(verdict.untilMs / 60_000)} min before service time ${live.serviceTimeId} — the next service's, closing ${ended} and opening a new record`,
+        `[service-recorder] ${this.label}: "${scrub(live.label ?? live.currentItemTitle ?? live.currentItemId ?? "")}" went live after the service in ${scrub(stopped)} stopped, ${Math.round(verdict.untilMs / 60_000)} min before service time ${live.serviceTimeId} — the next service's, closing ${this.current?.serviceKey ?? "the open record"} and opening a new record`,
       );
       return;
     }
     if (verdict.why === "ramp") {
-      const ended = this.current?.serviceKey ?? "the open record";
+      const closing = this.current?.serviceKey ?? "the open record";
       // Two calls, not one with a ternary: the log-injection scan reads each
       // call's argument and cannot follow a ternary.
       if (verdict.untilMs == null) {
         console.log(
-          `[service-recorder] ${this.label}: the service in ${ended} stopped ${Math.round(verdict.gapSinceLive / 60_000)} min ago, and service time ${live.serviceTimeId} has no start time — its arrivals are the next service's, closing ${ended} and opening a new record`,
+          `[service-recorder] ${this.label}: the service in ${scrub(stopped)} stopped ${Math.round(verdict.gapSinceLive / 60_000)} min ago, and service time ${live.serviceTimeId} has no start time — its arrivals are the next service's, closing ${scrub(closing)} and opening a new record`,
         );
       } else {
         console.log(
-          `[service-recorder] ${this.label}: the service in ${ended} stopped ${Math.round(verdict.gapSinceLive / 60_000)} min ago, and service time ${live.serviceTimeId} starts in ${Math.round(verdict.untilMs / 60_000)} min — its arrivals are the next service's, closing ${ended} and opening a new record`,
+          `[service-recorder] ${this.label}: the service in ${scrub(stopped)} stopped ${Math.round(verdict.gapSinceLive / 60_000)} min ago, and service time ${live.serviceTimeId} starts in ${Math.round(verdict.untilMs / 60_000)} min — its arrivals are the next service's, closing ${scrub(closing)} and opening a new record`,
         );
       }
       return;
@@ -982,7 +986,9 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
       this.captureOpeningItem(live); // backfill for a record that opened before any item was live
       return;
     }
-    if (place.verdict) this.announceHold(place.verdict, live);
+    // The service that stopped is the armed go-back's, when a ramp record is being split again.
+    const stopped = (back ?? this.splitOnRamp)?.key ?? this.current?.serviceKey ?? "the open record";
+    if (place.verdict) this.announceHold(place.verdict, live, stopped);
     if (place.kind === "held") return;
     const { key, serviceTypeId, planId, date } = place;
     const serviceTimeId = live.serviceTimeId;

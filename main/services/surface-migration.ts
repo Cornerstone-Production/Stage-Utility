@@ -17,6 +17,7 @@
 import { isControl } from "../types/object-capabilities.js";
 import { screenIsControlSurface, screenName, screensShowing, viewSurface } from "../types/views.js";
 import { plural } from "./plural.js";
+import { walkLayoutObjects } from "./view-refs.js";
 import type { StoredOutput } from "./screen-role-migration.js";
 
 export interface MigrationNote {
@@ -48,17 +49,11 @@ export interface MigrationResult {
  */
 function controlsIn(objects: readonly LayoutObject[] | undefined): string[] {
   const found = new Set<string>();
-  const walk = (list: readonly LayoutObject[] | undefined) => {
-    for (const o of list ?? []) {
-      // The object's type lives on its `config`, not the object itself.
-      const type = o.config?.type;
-      if (type && isControl(type)) found.add(type);
-      // Containers hold children; reading the property rather than checking for
-      // type === "container" means anything that grows children later is covered.
-      walk(o.children);
-    }
-  };
-  walk(objects);
+  walkLayoutObjects(objects ?? [], (o) => {
+    // The object's type lives on its `config`, not the object itself.
+    const type = o.config?.type;
+    if (type && isControl(type)) found.add(type);
+  });
   return [...found].sort();
 }
 
