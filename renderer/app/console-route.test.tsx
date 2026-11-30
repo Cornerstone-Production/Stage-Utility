@@ -30,7 +30,7 @@ class FakeEventSource {
 }
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, cleanup, screen, fireEvent } = await import("@testing-library/react");
+const { render, cleanup, screen, fireEvent, within } = await import("@testing-library/react");
 const React = (await import("react")).default;
 const { createRootRoute, createRoute, createRouter, createMemoryHistory, RouterProvider } = await import("@tanstack/react-router");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
@@ -128,16 +128,11 @@ describe("the console editor's save", () => {
   const onSave = (respond: (body: { layoutRev?: number }) => unknown) => (u: string, init?: RequestInit) =>
     init?.method === "PATCH" && u.includes(`/api/views/${NEVER_SAVED.id}`) ? respond(JSON.parse(String(init.body))) : undefined;
 
-  /** Open the editor, delete the one object so there is something to save, and press Save. */
+  /** Open the editor if it is not open, add a clock so there is something to save, and press Save. */
   async function editAndSave(): Promise<void> {
-    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    const layer = await eventually(() => {
-      const l = screen.getAllByRole("button").find((b) => b.getAttribute("draggable") === "true" && !b.getAttribute("aria-label"));
-      assert.ok(l, "no layer row in the console editor");
-      return l;
-    });
-    fireEvent.click(layer);
-    fireEvent.keyDown(window, { key: "Delete" });
+    if (has("Edit")) fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const shelf = await eventually(() => screen.getByRole("region", { name: "Widgets" }));
+    fireEvent.click(within(shelf).getAllByRole("button", { name: /^Clock:/ })[0]!);
     const save = await eventually(() => screen.getByRole("button", { name: "Save" }));
     fireEvent.click(save);
     // In the same turn as the click: Save's own awaits then land inside act.
@@ -171,5 +166,21 @@ describe("the console editor's save", () => {
     await editAndSave();
     fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Overwrite theirs" })));
     await eventually(() => assert.match(document.body.textContent ?? "", /Failed to save layout: disk full/, "the failed Overwrite told the operator nothing"));
+  });
+
+  test("Overwrite theirs saves without a revision, says so, and the next save carries the new one", async () => {
+    const sent: { layoutRev?: number }[] = [];
+    await openConsole(NEVER_SAVED.id, onSave((body) => {
+      sent.push(body);
+      if (body.layoutRev === 0) return reply(409, { error: "Changed by someone else.", code: "layout-conflict", currentRev: 1 });
+      return ok({ views: [CALENDAR, CUSTOM, { ...NEVER_SAVED, layoutRev: sent.length }], outputs: [] });
+    }));
+    await editAndSave();
+    fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Overwrite theirs" })));
+    await eventually(() => assert.match(document.body.textContent ?? "", /Layout saved, replacing the other version/));
+    assert.deepEqual(sent.map((b) => b.layoutRev), [0, undefined], "the Overwrite carried a revision, so it could be refused again");
+    await editAndSave();
+    await eventually(() => assert.equal(sent.length, 3, "the save after the Overwrite was never sent"));
+    assert.equal(sent[2]!.layoutRev, 2, "the save after the Overwrite did not carry the revision the Overwrite produced");
   });
 });
