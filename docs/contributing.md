@@ -284,6 +284,16 @@ addresses and credentials, and the test server will connect to all of them.
 npm run lint && npm run type-check && npm test && npm run build
 ```
 
+Every PR body carries a `Net:` line: production lines added and removed, then test
+lines. A fix, chore, refactor or polish aims for a negative production number, and
+says in a few words why when it cannot (see "Fix the code, not around it" in
+CLAUDE.md):
+
+```bash
+git diff --numstat origin/beta...HEAD -- main renderer publish scripts ':(exclude)*.test.*' ':(exclude)**/test/**' | awk '{a+=$1; d+=$2} END {printf "production +%d -%d\n", a, d}'
+git diff --numstat origin/beta...HEAD -- '*.test.*' '**/test/**' | awk '{a+=$1; d+=$2} END {printf "tests +%d -%d\n", a, d}'
+```
+
 CI runs the same four, plus `npm audit --audit-level=high`. Lint is clean; a new
 warning is yours to fix. Two cheap checks run on every pull request and are worth
 running first: `node scripts/check-public-hygiene.ts` (see

@@ -148,6 +148,37 @@ and the two disagreed:
 
 A helper that replaces a copy goes in that table in the same commit.
 
+## Fix the code, not around it
+
+A fix rewrites the code that is wrong. It does not wrap it. A guard, retry, flag,
+special case or second path laid over broken code is a bandaid: it makes the
+symptom stop while the broken code stays, and the next reader now has to
+understand both. Find where the behaviour is decided, change it there, and delete
+what the change makes unnecessary in the same commit.
+
+A bug fix, chore, refactor or polish aims to leave **less production code** than
+it found. New behaviour costs lines; a fix usually should not. When a fix has to
+grow the code, the PR says why on its `Net:` line (see
+[Before you open a PR](docs/contributing.md#before-you-open-a-pr)). Only features
+are expected to add code.
+
+This is a rule because the opposite became the norm. v1.29.1 was the
+consolidation release, yet production code on beta had grown by about 4,700 lines
+since v1.29.0, and of the twenty fix and chore PRs before this rule, two removed
+more than they added.
+
+- Before adding a branch, ask whether the code it guards should exist. A failed
+  save that leaves memory wrong is fixed by saving before assigning, not by an
+  undo bolted on after.
+- When the fix is local but the fault is structural, fix the structure: one
+  shared path instead of a patch in each copy (see
+  [Fixing a repeated pattern](#fixing-a-repeated-pattern)).
+- Tests prove the bug, and they count too. Extend an existing table, fixture or
+  file before starting a new one; one test that fails on the bug beats five that
+  restate it.
+- The simplification review pass reads every added branch and asks whether a
+  rewrite would have removed it.
+
 ## Fixing a repeated pattern
 
 Before committing a fix to something that appears more than once, grep for every
