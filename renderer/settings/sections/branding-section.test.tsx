@@ -62,17 +62,17 @@ function mount(state: Partial_ = {}, accept = true) {
     },
     handleShowQrChange: (v: boolean) => qr.push(v),
   };
-  render(
+  const page = (st: Partial_) =>
     React.createElement(
       TooltipProvider,
       null,
       React.createElement(BrandingSection, {
-        stageState: stateOf(state),
+        stageState: stateOf(st),
         handlers,
       } as never),
-    ),
-  );
-  return { writes, qr };
+    );
+  const { rerender } = render(page(state));
+  return { writes, qr, rerenderWith: (next: Partial_) => rerender(page(next)) };
 }
 
 /** Asserts absence WITHOUT handing the node to assert, whose failure message would inspect it. */
@@ -510,7 +510,7 @@ const SAVED_ICON = {
 describe("an icon whose images are not in the saved colour", () => {
   // A colour saved alone as the tab closed (the images cannot be redrawn as a page goes).
   // Branding redraws them when it opens, from the saved art, and saves them once.
-  async function opened(state: Partial_) {
+  async function opened(state: Partial_, accept = true) {
     const restoreCanvas = fakeCanvas();
     const before = globalThis.fetch;
     const beforeTimeout = AbortSignal.timeout;
@@ -521,7 +521,7 @@ describe("an icon whose images are not in the saved colour", () => {
       json: async () => ({ original: null, crop: { scale: 1, x: 0, y: 0 }, art: "/branding-images/cccccccccccccccc.png" }),
     })) as unknown as typeof fetch;
     try {
-      const { writes } = mount({ ...SAVED_ICON, ...state });
+      const { writes } = mount({ ...SAVED_ICON, ...state }, accept);
       await act(async () => new Promise((r) => setTimeout(r, 50)));
       return writes;
     } finally {
@@ -536,6 +536,43 @@ describe("an icon whose images are not in the saved colour", () => {
     const icons = writes.filter((w) => w.icon).map((w) => w.icon as { background: string; tabBackground: string });
     assert.deepEqual(icons.map((i) => [i.background, i.tabBackground]), [["#123456", "#2e6691"]]);
     assert.equal(writes.length, 1);
+  });
+
+  const MISMATCH = { appIconBackground: "#123456", appIconDrawnBackground: "#000000" };
+
+  // The server records the drawn colour only when it takes the upload, so a refused one leaves the
+  // mismatch in the stored state and the next open finds it again.
+  test("a redraw the server refuses is tried again the next time Branding opens", async () => {
+    assert.equal((await opened(MISMATCH, false)).filter((w) => w.icon).length, 1, "the first open did not try");
+    cleanup();
+    assert.equal((await opened(MISMATCH, false)).filter((w) => w.icon).length, 1, "the next open did not try again");
+  });
+
+  test("a rerender while the redraw is still running does not start a second", async () => {
+    const restoreCanvas = fakeCanvas();
+    const before = globalThis.fetch;
+    const beforeTimeout = AbortSignal.timeout;
+    AbortSignal.timeout = () => new AbortController().signal;
+    let release: () => void = () => {};
+    const held = new Promise<void>((r) => (release = r));
+    globalThis.fetch = (async () => {
+      await held;
+      return { ok: true, status: 200, json: async () => ({ original: null, crop: { scale: 1, x: 0, y: 0 }, art: "/branding-images/cccccccccccccccc.png" }) };
+    }) as unknown as typeof fetch;
+    try {
+      const { writes, rerenderWith } = mount({ ...SAVED_ICON, ...MISMATCH });
+      await act(async () => new Promise((r) => setTimeout(r, 20)));
+      // The icon's image reference changing re-runs the effect with the same colour pair, still mid-draw.
+      rerenderWith({ ...SAVED_ICON, ...MISMATCH, appIcon192: "/branding-images/dddddddddddddddd.png" });
+      await act(async () => new Promise((r) => setTimeout(r, 20)));
+      release();
+      await act(async () => new Promise((r) => setTimeout(r, 50)));
+      assert.equal(writes.filter((w) => w.icon).length, 1, "the redraw ran twice");
+    } finally {
+      restoreCanvas();
+      globalThis.fetch = before;
+      AbortSignal.timeout = beforeTimeout;
+    }
   });
 
   // An install that never stored the colour the images were drawn in is told they match by the
