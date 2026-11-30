@@ -34,6 +34,8 @@ export interface BrandingPatch {
   avatarCrop?: LogoCrop | null;
   /** The tab and home-screen icon, set as a whole; `null` removes it. */
   icon?: AppIconInput | null;
+  /** The tab icon's background alone, for an icon that is set: `#rrggbb` or "none". The icon's images are not touched. */
+  iconTabBackground?: string;
 }
 
 /**

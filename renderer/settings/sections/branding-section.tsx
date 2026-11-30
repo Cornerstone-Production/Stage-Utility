@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, type ChangeEvent } from "react";
 import { Tooltip } from "../../components/ui/tooltip";
 import { FieldLabel, Button, Input, Switch, toast } from "../../components/ui";
-import { invoke } from "../../lib/api";
+import { invoke, pageIsLeaving } from "../../lib/api";
 import type { SectionProps } from "../types";
 import { cn } from "../../lib/cn";
 import { ColorField } from "../../components/ui/color-field";
@@ -244,21 +244,34 @@ export function BrandingSection({
    * two overlapping ones would land in whichever order their image decodes finished.
    */
   async function makeIcon(build: () => Promise<IconSpec>): Promise<boolean> {
-    if (iconRunning.current) return false;
+    return holdIcon(async () => {
+      try {
+        const { monochrome, ...spec } = await build();
+        const art = await toIconArt(spec.art);
+        const sizes = await renderIconSizes(art, spec.background, monochrome ?? stageState.appLogoMonochrome);
+        return await handlers.handleSetBranding({
+          icon: { ...spec, art, ...sizes },
+          ...(monochrome === undefined ? {} : { monochrome }),
+        });
+      } catch (err) {
+        logToServer("branding", `the tab and home-screen icon could not be made: ${errorMessage(err)}`);
+        toast.error(`Could not make the icon: ${errorMessage(err)}`);
+        return false;
+      }
+    });
+  }
+
+  /**
+   * Run an icon write with the icon's controls waiting, and drop a second one that starts
+   * while it runs, from the moment of the click. A page that is closing does not wait: a
+   * write that has to leave with it cannot queue behind one that will never land.
+   */
+  async function holdIcon(write: () => Promise<boolean>): Promise<boolean> {
+    if (iconRunning.current && !pageIsLeaving()) return false;
     iconRunning.current = true;
     setIconBusy(true);
     try {
-      const { monochrome, ...spec } = await build();
-      const art = await toIconArt(spec.art);
-      const sizes = await renderIconSizes(art, spec.background, monochrome ?? stageState.appLogoMonochrome);
-      return await handlers.handleSetBranding({
-        icon: { ...spec, art, ...sizes },
-        ...(monochrome === undefined ? {} : { monochrome }),
-      });
-    } catch (err) {
-      logToServer("branding", `the tab and home-screen icon could not be made: ${errorMessage(err)}`);
-      toast.error(`Could not make the icon: ${errorMessage(err)}`);
-      return false;
+      return await write();
     } finally {
       iconRunning.current = false;
       setIconBusy(false);
@@ -310,24 +323,36 @@ export function BrandingSection({
 
   /** A home-screen swatch. */
   async function pickBackground(hex: string, options?: PickOptions) {
-    if (options?.whenFree && iconRunning.current) {
+    if (options?.whenFree && iconRunning.current && !pageIsLeaving()) {
       queuedPick.current = () => pickBackground(hex);
       return;
     }
     if (!stageState.appIcon192) return setDraftBackground(hex);
     if (hex === stageState.appIconBackground) return;
+    if (pageIsLeaving()) {
+      // The home-screen colour is baked into four PNGs the browser draws (it decodes the art
+      // first), which cannot finish as the page goes, and the icon's body is over what a
+      // keepalive request may carry. Said, not started: a redraw that dies with the page
+      // reads as saved until the next load shows the old colour.
+      logToServer("branding", `the home-screen icon colour ${hex} was picked just before the page closed and was not saved: the icon is redrawn in the browser, which cannot finish as the page goes`);
+      return;
+    }
     await redrawIcon({ background: hex });
   }
 
-  /** A tab swatch: a colour, or "none" for the logo alone. */
+  /**
+   * A tab swatch: a colour, or "none" for the logo alone. The browser draws the tab icon from
+   * the stored art and this colour, so it is a small write of its own and no icon is redrawn:
+   * which is also what lets one still pending as the page closes leave with it.
+   */
   async function pickTabBackground(value: string, options?: PickOptions) {
-    if (options?.whenFree && iconRunning.current) {
+    if (options?.whenFree && iconRunning.current && !pageIsLeaving()) {
       queuedPick.current = () => pickTabBackground(value);
       return;
     }
     if (!stageState.appIcon192) return setDraftTabBackground(value);
     if (value === stageState.appIconTabBackground) return;
-    await redrawIcon({ tabBackground: value });
+    await holdIcon(() => handlers.handleSetBranding({ iconTabBackground: value }));
   }
 
   /**

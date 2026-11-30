@@ -3891,6 +3891,8 @@ export class StageController {
     avatarCrop?: { scale: number; x: number; y: number } | null;
     /** The custom tab and home-screen icon, set as a whole; `null` removes it. */
     icon?: AppIconInput | null;
+    /** The tab icon's background alone, for an icon that is set: `#rrggbb` or "none". The route checks it. */
+    iconTabBackground?: string;
   }): Promise<StageState> {
     // Fields that live in both the broadcast state and settings.
     const stateNext: Partial<Pick<StageState, "appName" | "accentColor" | "appLogo" | "appLogoMonochrome" | "emptySlotLogo" | "defaultAvatar" | "appIcon192" | "appIconMaskable" | "appIconBackground" | "appIconTabBackground">> = {};
@@ -3900,6 +3902,7 @@ export class StageController {
     if (typeof partial.monochrome === "boolean") stateNext.appLogoMonochrome = partial.monochrome;
     if (partial.emptyLogo !== undefined) stateNext.emptySlotLogo = partial.emptyLogo;
     if (partial.avatar !== undefined) stateNext.defaultAvatar = partial.avatar;
+    if (partial.iconTabBackground !== undefined) stateNext.appIconTabBackground = partial.iconTabBackground;
     // One icon is five images that stand or fall together, so it is decided once
     // here and fanned out to both halves below.
     const iconSettings = partial.icon === undefined ? null : iconToSettings(partial.icon);
@@ -3966,6 +3969,8 @@ export class StageController {
       console.log(
         `[branding] custom tab and home-screen icon set, home-screen background ${scrub(partial.icon.background)}, tab background ${scrub(partial.icon.tabBackground ?? NO_TAB_BACKGROUND)}`,
       );
+    } else if (partial.iconTabBackground !== undefined) {
+      console.log(`[branding] tab icon background set to ${scrub(partial.iconTabBackground)}`);
     } else if (partial.icon === null) {
       console.log("[branding] custom tab and home-screen icon removed; the tab follows the logo and phones show the built-in icon");
     }
