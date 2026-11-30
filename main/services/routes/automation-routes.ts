@@ -4,6 +4,7 @@
 
 import { isRecord } from "../../types/is-record.js";
 import { type RouteCtx, error, json, readObjectBody, replyFailure } from "./context.js";
+import { replyMessage } from "../reply-error.js";
 import { AUTOMATION_ACTIONS } from "../automation-actions.js";
 import { invokeAction } from "../action-invoke.js";
 import { AUTOMATION_CONDITIONS } from "../automation-conditions.js";
@@ -419,7 +420,7 @@ export async function automationRoutes(c: RouteCtx): Promise<void> {
     } catch (err) {
       // A duplicate or refused command name is the caller's problem, as on POST /rules.
       console.warn(`[automation] could not write a command for button ${scrub(request.owner.objectId)} on view ${scrub(request.owner.viewId)}: ${scrub(replyMessage(err))}`);
-      error(res, replyMessage(err), 400);
+      replyFailure(res, err);
     }
     return;
   }
