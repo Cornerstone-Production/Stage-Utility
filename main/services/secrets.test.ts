@@ -196,41 +196,36 @@ describe("secrets store", () => {
       assert.doesNotMatch(text, /encryption key/, `a damaged file read as a key problem:\n${text}`);
     });
 
-    // The rule lives in the store, where slots are written: a save replaces a
-    // slot's text entries and carries every other entry along. Callers read text
-    // only, so without this a save rebuilt the slot from that read and the entry
-    // an operator wrote vanished from disk.
-    it("saves a slot through every writer without losing its non-text entries", async () => {
-      const keep = { pin: 1234, nested: { a: "leak-1" }, gone: null };
+    // The rule lives in the store, where slots are written: a save replaces the
+    // slot, and a non-text entry it held goes with it, named once on a line
+    // logged after the write lands, never its value.
+    it("a save replaces its slot through every writer, and names what it dropped", async (t) => {
       const cases: [string, () => Promise<void>, string | undefined][] = [
         ["setSecrets", () => secretsStore.setSecrets("good", { token: "new" }), "new"],
         ["setManySecrets", () => secretsStore.setManySecrets({ good: { token: "new" } }), "new"],
         ["setSecret", () => secretsStore.setSecret("good", "token", "new"), "new"],
         ["clearSecrets", () => secretsStore.clearSecrets("good"), undefined],
-        ["setSecrets with none", () => secretsStore.setSecrets("good", {}), undefined],
       ];
       for (const [name, save, token] of cases) {
         await reload(WRONG);
+        const lines: string[] = [];
+        const log = t.mock.method(console, "error", (...args: unknown[]) => void lines.push(args.map(String).join(" ")));
         await save();
-        const slot = (await onDisk()).good;
-        assert.deepEqual({ pin: slot.pin, nested: slot.nested, gone: slot.gone }, keep, name);
-        assert.equal(slot.token, token, name);
+        log.mock.restore();
+        assert.equal((await onDisk()).good?.token, token, name);
+        assert.deepEqual((await onDisk()).good?.pin, undefined, name);
+        const text = lines.filter((l) => /dropped/.test(l)).join("\n");
+        for (const key of ["good.pin", "good.nested", "good.gone"]) assert.match(text, new RegExp(key.replace(".", "\\.")), `${name}: ${key}`);
+        assert.doesNotMatch(text, /1234|leak-1|new/, `${name}: a value reached the log`);
       }
     });
 
-    it("a slot with only non-text entries survives being cleared, and a slot with none is removed", async () => {
-      await reload({ only: { pin: 1 }, text: { token: "t" } });
-      await secretsStore.clearSecrets("only");
-      await secretsStore.clearSecrets("text");
-      assert.deepEqual(await onDisk(), { only: { pin: 1 } });
-    });
-
-    it("keeps entries named like Object.prototype members, and leaves a non-slot alone when cleared", async () => {
-      await reload({ good: { constructor: 5, toString: 7, token: "a" }, "not-a-slot": 7 });
-      await secretsStore.setSecrets("good", { token: "b" });
-      await secretsStore.clearSecrets("not-a-slot");
-      await secretsStore.setSecrets("not-a-slot", {});
-      assert.deepEqual(await onDisk(), { good: { constructor: 5, toString: 7, token: "b" }, "not-a-slot": 7 });
+    it("names a slot that is not an object when a save replaces it", async (t) => {
+      await reload(WRONG);
+      const lines: string[] = [];
+      t.mock.method(console, "error", (...args: unknown[]) => void lines.push(args.map(String).join(" ")));
+      await secretsStore.setSecrets("text-slot", { k: "v" });
+      assert.match(lines.filter((l) => /dropped/.test(l)).join("\n"), /text-slot/);
     });
 
     it("says nothing about a replacement when the save fails", async (t) => {
@@ -243,24 +238,7 @@ describe("secrets store", () => {
       } finally {
         await fs.chmod(TMP, 0o700);
       }
-      assert.ok(!lines.some((l) => /replaced/.test(l)), lines.join("\n"));
-    });
-
-    it("drops an entry only when the save sets that key, and names the key, never the value", async (t) => {
-      await reload(WRONG);
-      const lines: string[] = [];
-      t.mock.method(console, "error", (...args: unknown[]) => void lines.push(args.map(String).join(" ")));
-      await secretsStore.setSecrets("good", { pin: "5678" });
-      await secretsStore.setSecrets("text-slot", { k: "v" });
-      const disk = await onDisk();
-      assert.equal(disk.good.pin, "5678");
-      assert.deepEqual(disk.good.nested, { a: "leak-1" });
-      assert.deepEqual(disk["text-slot"], { k: "v" });
-      const text = lines.filter((l) => /replaced/.test(l)).join("\n");
-      assert.match(text, /good\.pin/);
-      assert.match(text, /text-slot/);
-      assert.doesNotMatch(text, /1234|5678|leak-1|leak-2/);
-      assert.doesNotMatch(text, /good\.nested|good\.gone/, "an entry the save did not set was reported dropped");
+      assert.ok(!lines.some((l) => /dropped/.test(l)), lines.join("\n"));
     });
 
     it("leaves the file as it was across a save of another slot", async () => {

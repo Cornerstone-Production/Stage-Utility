@@ -172,14 +172,10 @@ A file that decrypts but holds something other than text where a credential
 belongs (a hand edit, a damaged write) reads that one credential as not set, and
 `/log` names it once under `[secrets]`, for example `[secrets] planning-center.secret
 (number) in secrets.bin is not text`. The value is never logged and the file is left
-as it is. A save never removes such an entry on its own: it replaces the text
-credentials of the slot being saved and carries everything else along. The one thing
-it replaces is an entry under a key the save itself sets, or a slot that is not an
-object when the save puts credentials into it, and that is logged once the write
-lands, naming the key (`[secrets] replaced planning-center.secret (number) in
-secrets.bin with what was saved`). Clearing a slot that is not an object leaves it.
-A failed import puts back the text credentials it replaced, not an entry that was
-not text and sat under a key the import set. A file that is not a JSON object at all is damaged whatever the
+as it is until a save replaces the slot it sits in. That save drops the entry and
+logs it, once the write lands, naming the key (`[secrets] dropped
+planning-center.secret (number) from secrets.bin: the save replaced its slot`);
+saving a different integration's credential keeps it. A file that is not a JSON object at all is damaged whatever the
 key, is logged as that, and is treated like an unreadable one.
 
 ### When a credential will not save

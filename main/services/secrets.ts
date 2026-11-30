@@ -41,8 +41,8 @@ const kindOf = (v: unknown): string => (v === null ? "null" : typeof v);
  * is not an object, or a field that is not a string. A hand-edited or damaged
  * secrets.bin decrypts and parses fine, so this is the one place that sees it.
  * Names only, never a value (these are credentials). The entries stay in the
- * cache, and so in the file: reads skip them (getSecrets) and a save carries
- * them along (putSlot), because an operator's data is not ours to tidy away.
+ * cache, and so in the file: reads skip them (getSecrets) and a save of
+ * the slot that holds one replaces it and says so (putSlot).
  */
 function reportNonText(blob: SecretsBlob): void {
   for (const [id, slot] of Object.entries(blob as Record<string, unknown>)) {
@@ -56,34 +56,18 @@ function reportNonText(blob: SecretsBlob): void {
 }
 
 /**
- * THE rule for writing a slot, for every writer below: a save owns the slot's
- * TEXT entries and replaces them with `text`; every other entry in the slot is
- * carried along untouched. Callers only ever read text (getSecrets), so a save
- * that rebuilt the slot from that read silently erased what an operator wrote.
- * An empty `text` clears the slot's text, and the slot with it when nothing
- * else is in it.
- *
- * The only thing ever dropped is what a save cannot coexist with: a non-text
- * entry under a key the save sets, or a slot that is not an object when the
- * save sets something into it. Each is named on a tagged line, never its value.
+ * THE rule for writing a slot, for every writer below: a save replaces the slot
+ * with `text` (none removes it). Callers only ever read text (getSecrets), so a
+ * non-text entry the slot held (see reportNonText) goes with it, and is returned
+ * by name for commit() to log once the write has landed. Never a value.
  */
 function putSlot(blob: SecretsBlob, id: string, text: Record<string, string>): string[] {
-  const dropped: string[] = [];
   const old = (blob as Record<string, unknown>)[id];
-  const setsAny = Object.keys(text).length > 0;
-  if (old !== undefined && !isRecord(old)) {
-    if (!setsAny) return dropped;
-    dropped.push(`${scrub(id)} (${kindOf(old)}, not a slot)`);
-  }
-  const kept = (isRecord(old) ? Object.entries(old) : []).filter(([k, v]) => {
-    if (typeof v === "string") return false;
-    if (!Object.hasOwn(text, k)) return true;
-    dropped.push(`${scrub(id)}.${scrub(k)} (${kindOf(v)})`);
-    return false;
-  });
-  const next = { ...Object.fromEntries(kept), ...text };
-  if (Object.keys(next).length === 0) delete blob[id];
-  else blob[id] = next as Record<string, string>; // may carry non-text entries the type does not name
+  const dropped = isRecord(old)
+    ? Object.entries(old).filter(([, v]) => typeof v !== "string").map(([k, v]) => `${scrub(id)}.${scrub(k)} (${kindOf(v)})`)
+    : old === undefined ? [] : [`${scrub(id)} (${kindOf(old)}, not a slot)`];
+  if (Object.keys(text).length === 0) delete blob[id];
+  else blob[id] = { ...text };
   return dropped;
 }
 
@@ -273,9 +257,7 @@ class SecretsStore {
     // loadOnce already shares one in-flight read between concurrent callers.
     await this.load();
     return this.writes.enqueue(async () => {
-      // A deep copy, so no mutator can edit a cached slot in place, and so a slot
-      // that is not an object (see reportNonText) is written back as it was
-      // rather than respread.
+      // A deep copy, so no mutator can edit a cached slot in place.
       // Re-read rather than `?? {}` if the cache is somehow gone by the time our
       // turn comes: starting from empty here would write a blob with every other
       // credential missing, which is the one outcome worse than not saving.
@@ -294,7 +276,7 @@ class SecretsStore {
       }
       this.cache = next;
       // After the bytes are down, so the line is never about a save that failed.
-      for (const what of dropped) console.error(`[secrets] replaced ${what} in secrets.bin with what was saved.`);
+      for (const what of dropped) console.error(`[secrets] dropped ${what} from secrets.bin: the save replaced its slot.`);
     });
   }
 
