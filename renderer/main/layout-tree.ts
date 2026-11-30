@@ -35,14 +35,18 @@ export function mapById(
   id: string,
   fn: (o: LayoutObject) => LayoutObject,
 ): LayoutObject[] {
-  return nodes.map((n) => {
-    if (n.id === id) return fn(n);
-    if (n.children?.length) {
-      const next = mapById(n.children, id, fn);
-      if (next !== n.children) return { ...n, children: next };
+  let changed = false;
+  const out = nodes.map((n) => {
+    let next = n;
+    if (n.id === id) next = fn(n);
+    else if (n.children?.length) {
+      const children = mapById(n.children, id, fn);
+      if (children !== n.children) next = { ...n, children };
     }
-    return n;
+    if (next !== n) changed = true;
+    return next;
   });
+  return changed ? out : nodes;
 }
 
 /** Remove the node with `id` from anywhere in the tree. Returns the new tree and
