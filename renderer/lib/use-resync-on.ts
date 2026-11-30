@@ -41,7 +41,8 @@ export function useResyncOn(deps: readonly unknown[], reset: () => void): void {
 }
 
 /** State that starts as `saved` and goes back to it whenever `saved` changes: a
- *  field draft that follows its own stored value and nothing else. */
+ *  field draft that follows its own stored value and nothing else. `saved` is
+ *  compared with `Object.is`, so pass a primitive. */
 export function useSavedState<T>(saved: T): [T, Dispatch<SetStateAction<T>>] {
   const [value, setValue] = useState(saved);
   useResyncOn([saved], () => setValue(saved));
