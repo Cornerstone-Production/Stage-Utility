@@ -118,6 +118,8 @@ interface Server {
   slowRead: number;
   /** When set, a settings write is refused with this message, as the route refuses a bad token or address. */
   refuseSave: string | null;
+  /** When set, a Cloudflare credentials write is refused with this message. */
+  refuseCredentials: string | null;
 }
 
 let server: Server;
@@ -139,6 +141,7 @@ beforeEach(() => {
     reads: 0,
     slowRead: 0,
     refuseSave: null,
+    refuseCredentials: null,
   };
   const f = stubFetchWithLog((url, init) => {
     if (init?.method === "POST") {
@@ -146,6 +149,17 @@ beforeEach(() => {
       if (url === "/api/servicecue/publish/test") {
         server.posts.push(["test", body]);
         return ok(server.test);
+      }
+      if (url === "/api/servicecue/publish/deploy-credentials") {
+        server.posts.push(["credentials", body]);
+        if (server.refuseCredentials) return reply(400, { error: server.refuseCredentials });
+        server.dto = { ...server.dto, deploy: { ...NO_DEPLOY, state: "unchecked", accountId: String(body.accountId), token: MASK } };
+        return ok(server.dto);
+      }
+      if (url === "/api/servicecue/publish/generate-token") {
+        server.posts.push(["generate", body]);
+        server.dto = { ...server.dto, token: MASK };
+        return ok({ ...server.dto, generate: { kind: "ok", at: NOW } });
       }
       if (url === "/api/servicecue/publish") {
         server.posts.push(["save", body]);
@@ -347,6 +361,68 @@ describe("Not set up", () => {
     } finally {
       globalThis.fetch = real;
     }
+  });
+});
+
+describe("Not set up, making the token here", () => {
+  const ACCOUNT = "0123456789abcdef0123456789abcdef";
+  const CF_TOKEN = "cf-token-typed-0123456789abcdef";
+  const openIt = () => fire.click(screen.getByRole("button", { name: "Or make one here" }));
+  const heading = () => screen.queryByRole("heading", { name: "Make the token from this server" });
+
+  test("Or make one here opens the Cloudflare fields and Generate token, and Paste a token instead puts the link back", async () => {
+    await mount();
+    assert.equal(heading(), null);
+    await openIt();
+    assert.ok(heading());
+    assert.ok(
+      text().includes(
+        "Make the token from this server Connect the page's Cloudflare Worker and this server makes the publishing token, sets it on the page and saves it. The same connection keeps the page up to date after each update. Clear the API token to stop.",
+      ),
+      text(),
+    );
+    assert.equal(document.activeElement?.id, "pl-cf-acct", "the account ID does not take focus");
+    assert.ok(text().includes("Generate token Makes a token, sets it on the page with the Cloudflare token below and saves it here. You never copy it."), text());
+    assert.equal(screen.queryByRole("button", { name: "Or make one here" }), null);
+    await fire.click(screen.getByRole("button", { name: "Paste a token instead" }));
+    assert.equal(heading(), null);
+    assert.ok(screen.getByRole("button", { name: "Or make one here" }));
+    assert.deepEqual(server.posts, []);
+  });
+
+  test("Generate token saves the address, then the credentials, then makes the token, asks nothing, and the switch can turn on", async () => {
+    await mount();
+    await fire.change(input("Page address"), { target: { value: ORIGIN } });
+    await openIt();
+    await fire.change(screen.getByLabelText("Cloudflare account ID"), { target: { value: ACCOUNT } });
+    await fire.change(screen.getByLabelText("API token"), { target: { value: CF_TOKEN } });
+    assert.equal(sw().disabled, true);
+    await fire.click(screen.getByRole("button", { name: "Generate token" }));
+    await eventually(() => assert.match(text(), /Token made, set on the page and saved here at .+\. Turn publishing on above\./));
+    assert.deepEqual(server.posts, [
+      ["save", { url: ORIGIN }],
+      ["credentials", { accountId: ACCOUNT, token: CF_TOKEN }],
+      ["generate", {}],
+    ]);
+    assert.equal(screen.queryByRole("alertdialog"), null);
+    assert.ok(text().includes("Saved. The page takes it."), text());
+    assert.equal(input("Publishing token").value, FORM_MASK);
+    assert.equal(sw().disabled, false, "the switch cannot be turned on with the token made here");
+    assert.equal(screen.queryByRole("button", { name: "Paste a token instead" }), null);
+    assert.equal(text().includes(CF_TOKEN), false);
+  });
+
+  test("a refused Cloudflare connection is said in the block, and no token is made", async () => {
+    server.refuseCredentials = "The Cloudflare account ID is 32 letters and digits (Workers & Pages, on the right of the page).";
+    await mount();
+    await fire.change(input("Page address"), { target: { value: ORIGIN } });
+    await openIt();
+    await fire.change(screen.getByLabelText("Cloudflare account ID"), { target: { value: "abc" } });
+    await fire.change(screen.getByLabelText("API token"), { target: { value: CF_TOKEN } });
+    await fire.click(screen.getByRole("button", { name: "Generate token" }));
+    await eventually(() => assert.ok(alerts().includes(server.refuseCredentials!), alerts()));
+    assert.deepEqual(server.posts.map(([p]) => p), ["save", "credentials"]);
+    assert.ok(screen.getByRole("button", { name: "Generate token" }), "the button went with the refusal");
   });
 });
 

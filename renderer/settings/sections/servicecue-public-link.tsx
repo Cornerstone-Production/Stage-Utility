@@ -21,6 +21,7 @@ import { parsePublishUrl } from "@main/services/servicecue-publish-rules";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircleIcon } from "lucide-react";
 import { useEffect, useState, type FocusEvent, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 
 import { AppLink } from "../../app/app-link";
 import { appZoneOf } from "../../lib/app-zone";
@@ -39,8 +40,8 @@ import { useNow } from "../../lib/use-now";
 import { ConnectionField } from "./connection-field";
 import { PUBLISH_QUERY_KEY, usePublishQuery } from "./servicecue-publish-query";
 import { selectMask, tokenReason, typedTokenOf } from "./servicecue-token";
-import { KeepPageUpToDate, Note } from "./servicecue-deploy-section";
-import { GENERATING_POLL_MS, GenerateToken, stoppedPublishing, useGenerateToken } from "./servicecue-generate-token";
+import { ACCOUNT_FIELD, KeepPageUpToDate, Note } from "./servicecue-deploy-section";
+import { GENERATING_POLL_MS, GenerateToken, MakeTokenHere, stoppedPublishing, useGenerateToken, type SetupCredentials } from "./servicecue-generate-token";
 import { useResyncOn } from "../../lib/use-resync-on";
 import { advancedTabPath } from "./advanced-settings";
 import { byOrder } from "./servicecue-layouts-model";
@@ -345,6 +346,8 @@ export function PublicLinkCard({
   const [connOpen, setConnOpen] = useState<boolean | null>(null);
   // Once the update has needed the operator the section stays in view: fixing it must not make the answer disappear.
   const [deployShown, setDeployShown] = useState(false);
+  /** Setup's "Or make one here" is open. */
+  const [makeOpen, setMakeOpen] = useState(false);
   const { failed, fail, clear } = useFailedReads<"publish">("servicecue");
 
   useEffect(() => {
@@ -481,13 +484,33 @@ export function PublicLinkCard({
     );
   }
 
+  /**
+   * Setup's Generate token: the address, then the Cloudflare credentials, are saved first, each refusal said in the
+   * block like the generate's own.
+   */
+  function generateHere(credentials: SetupCredentials) {
+    void generation.run({
+      confirmFirst: false,
+      before: async () => {
+        adopt(await invoke<PublishSettingsDTO>("servicecue:setPublish", { url: addr.trim() }));
+        if (credentials) adopt(await invoke<PublishSettingsDTO>("servicecue:setDeployCredentials", credentials));
+      },
+    });
+  }
+
+  const madeHere = view === "off" && generation.state.phase === "done";
+
   // Under the token field, where the eye is while typing; the switch points at it. Until both
   // fields are filled it is the hint; then the token's own state, said before the flip. The
   // setup guide stays beside it whichever is showing.
   const tokenLine =
     view === "off" ? (
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-        {addr.trim() !== "" && typedToken !== null ? (
+        {madeHere ? (
+          <span id={TOKEN_LINE_ID} className="text-caption1 text-ok-11">
+            Saved. The page takes it.
+          </span>
+        ) : addr.trim() !== "" && typedToken !== null ? (
           <span id={TOKEN_LINE_ID} className={cn("text-caption1", reason ? "text-warn-11" : "text-ok-11")}>
             {reason ?? "The token is long enough."}
           </span>
@@ -515,10 +538,36 @@ export function PublicLinkCard({
     />
   );
 
+  const makeHere =
+    !makeOpen && !madeHere ? (
+      <Button
+        variant="transparent"
+        size="small"
+        className="self-start px-1 text-accent"
+        aria-expanded={false}
+        onClick={() => {
+          // Drawn now, so the account ID is there to take focus.
+          flushSync(() => setMakeOpen(true));
+          document.getElementById(ACCOUNT_FIELD)?.focus();
+        }}
+      >
+        Or make one here
+      </Button>
+    ) : null;
+
   const fields = (
     <ConnectionFields
       setup={view === "off"}
-      below={view === "off" ? tokenLine : generate}
+      below={
+        view === "off" ? (
+          <>
+            {tokenLine}
+            {makeHere}
+          </>
+        ) : (
+          generate
+        )
+      }
       addr={addr}
       tok={tok}
       disabled={working || generation.state.phase === "working"}
@@ -650,6 +699,17 @@ export function PublicLinkCard({
         <div className="flex flex-col gap-2.5">
           {notice && <Note>{notice}</Note>}
           {fields}
+          {(makeOpen || madeHere) && (
+            <MakeTokenHere
+              deploy={dto.deploy}
+              guideHref={`${docsPageUrl("ops/servicecue-on-the-web", branch)}#keeping-it-up-to-date`}
+              state={generation.state}
+              progress={dto.generating ?? null}
+              timeZone={timeZone}
+              onGenerate={generateHere}
+              onClose={() => setMakeOpen(false)}
+            />
+          )}
         </div>
       )}
 

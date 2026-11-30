@@ -31,7 +31,7 @@ import type { DeployStatus, PublishSettingsDTO } from "../../../main/types/servi
 type Tone = "ok" | "busy" | "warn" | "bad" | "quiet";
 
 /** The two credential fields, which are saved together. */
-const ACCOUNT_FIELD = "pl-cf-acct";
+export const ACCOUNT_FIELD = "pl-cf-acct";
 const TOKEN_FIELD = "pl-cf-tok";
 
 const TONE: Record<Tone, { text: string; dot: string }> = {

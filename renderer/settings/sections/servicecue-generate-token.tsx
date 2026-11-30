@@ -9,9 +9,14 @@
 // its "refused" one.
 //
 // The steps come from the settings the card polls (`generating`), read every second while this runs.
+//
+// In setup there is no token yet, so publishing cannot be switched on to reach the Cloudflare fields:
+// "Or make one here" opens them in a block of their own (MakeTokenHere), the same fields Keep the page
+// up to date draws, and Generate token saves the address and the credentials before it makes one.
 
 import { errorMessage } from "@main/services/errors";
-import { DISK_FULL, TOKEN_CHECK_TRIES, type GenerateOutcome, type PublishSettingsDTO, type TokenProgress } from "@main/types/servicecue-publish-status";
+import { FORM_MASK, isMask } from "@main/services/mask";
+import { DISK_FULL, TOKEN_CHECK_TRIES, type DeployStatus, type GenerateOutcome, type PublishSettingsDTO, type TokenProgress } from "@main/types/servicecue-publish-status";
 import { AlertCircleIcon, CheckIcon, Loader2Icon, XIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
@@ -19,6 +24,8 @@ import { Button, confirm } from "../../components/ui";
 import { invoke, isTimeoutError, type ApiError } from "../../lib/api";
 import { cn } from "../../lib/cn";
 import { formatClock } from "../../lib/clock-format";
+import { CloudflareCredentialFields } from "./servicecue-deploy-section";
+import { typedTokenOf } from "./servicecue-token";
 
 /** How often the card reads the settings while a token is being made: often enough to follow its steps. */
 export const GENERATING_POLL_MS = 1_000;
@@ -289,6 +296,61 @@ export function GenerateToken({
         <p role="alert" className="rounded-[9px] bg-warn-9/12 px-3 py-[9px] text-caption1 text-warn-11">
           {state.message}
         </p>
+      )}
+    </div>
+  );
+}
+
+/** What setup saves before it generates: the account and a typed token, the account alone, or nothing new. */
+export type SetupCredentials = { accountId: string; token?: string } | null;
+
+/**
+ * Setup's "Make the token from this server": the Cloudflare fields, and Generate token. Nothing is saved
+ * until Generate token, which saves the address and these, then makes the token; no confirm, since there
+ * is no token to replace.
+ */
+export function MakeTokenHere({
+  deploy,
+  guideHref,
+  state,
+  progress,
+  timeZone,
+  onGenerate,
+  onClose,
+}: {
+  deploy: DeployStatus | undefined;
+  guideHref: string;
+  state: GenerateState;
+  progress: TokenProgress | null;
+  timeZone: string | undefined;
+  onGenerate: (credentials: SetupCredentials) => void;
+  /** "Paste a token instead". */
+  onClose: () => void;
+}) {
+  const [acctDraft, setAcctDraft] = useState<string | null>(null);
+  const [tokDraft, setTokDraft] = useState<string | null>(null);
+  const savedAccount = deploy?.accountId ?? "";
+  const acct = acctDraft ?? savedAccount;
+  const tok = tokDraft ?? (isMask(deploy?.token) ? FORM_MASK : "");
+  const typed = typedTokenOf(tokDraft);
+  const credentials: SetupCredentials = typed !== null ? { accountId: acct.trim(), token: typed } : acct.trim() !== savedAccount ? { accountId: acct.trim() } : null;
+  return (
+    <div className="flex flex-col gap-3 rounded-[10px] border border-line bg-surface-raised p-3.5">
+      <div className="flex flex-col gap-0.5">
+        <h3 className="text-footnote font-semibold text-fg">Make the token from this server</h3>
+        <p className="max-w-[72ch] text-caption1 text-fg-muted">
+          Connect the page's Cloudflare Worker and this server makes the publishing token, sets it on the page and saves it. The same connection keeps
+          the page up to date after each update. Clear the API token to stop.
+        </p>
+      </div>
+      <CloudflareCredentialFields acct={acct} tok={tok} disabled={state.phase === "working"} guideHref={guideHref} onAcct={setAcctDraft} onTok={setTokDraft} />
+      <GenerateToken setup connected state={state} progress={progress} timeZone={timeZone} onGenerate={() => onGenerate(credentials)} />
+      {state.phase === "idle" && (
+        <div>
+          <Button variant="transparent" size="small" className="text-fg-muted hover:bg-fill hover:text-fg" onClick={onClose}>
+            Paste a token instead
+          </Button>
+        </div>
       )}
     </div>
   );
