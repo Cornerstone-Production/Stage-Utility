@@ -4518,6 +4518,7 @@ export class StageController {
     const current = this.requireView(id, "views:setLayout");
     const rev = current.layoutRev ?? 0;
     if (expectedRev !== undefined && expectedRev !== rev) {
+      console.log(`[stage-controller] setViewLayout id=${scrub(id)} refused: the editor opened rev=${scrub(expectedRev)}, it is at rev=${scrub(rev)}`);
       throw new LayoutConflictError(id, expectedRev, rev);
     }
     const pointedGrids = await this.pointLayoutGrids(current, layout);

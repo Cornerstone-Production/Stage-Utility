@@ -1,7 +1,9 @@
 // The console page for the two kinds that can be a console: a custom layout and
 // a calendar. The calendar has no layout, so the page draws it through
 // CalendarView, with its month chevrons (the reason a calendar is worth making a
-// console), and offers no layout editor; a custom console still offers one.
+// console), and offers no layout editor; a custom console still offers one, and
+// its first save carries the revision it opened (a view never saved is revision
+// 0), so a save made by another editor since is refused and the operator asked.
 //
 // Run through the real route against a stubbed /api/state, so what is asserted is
 // what the page puts on the screen. NOT asserted: how the editor looks, or that
@@ -14,8 +16,8 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
-import { installDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
-import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { eventually, installDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
+import { ok, reply, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
 
 const teardown = installDom(undefined, { intersectionObserver: true, matchMedia: true });
 
@@ -28,14 +30,17 @@ class FakeEventSource {
 }
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, cleanup, screen } = await import("@testing-library/react");
+const { render, cleanup, screen, fireEvent } = await import("@testing-library/react");
 const React = (await import("react")).default;
 const { createRootRoute, createRoute, createRouter, createMemoryHistory, RouterProvider } = await import("@tanstack/react-router");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { TooltipProvider, ConfirmHost } = await import("../components/ui/index.js");
 const { ConsoleRoute } = await import("./console-route.js");
 
+let restoreFetch = () => {};
 afterEach(async () => {
   cleanup();
+  restoreFetch();
   await resetClientCaches();
 });
 after(() => unmountAndTeardown(cleanup, teardown));
@@ -44,6 +49,11 @@ const NOW = "2026-01-01T00:00:00.000Z";
 const layout = { version: 1, canvas: { width: 1920, height: 1080, background: null }, objects: [] };
 const CALENDAR = { id: "cal-console", name: "Week ahead", kind: "calendar", surface: "console", createdAt: NOW };
 const CUSTOM = { id: "pad-console", name: "Booth pad", kind: "custom", surface: "console", createdAt: NOW, layout };
+/** A console never saved since it was made: no `layoutRev` at all, which is revision 0. */
+const NEVER_SAVED = {
+  id: "fresh-console", name: "Wing pad", kind: "custom", surface: "console", createdAt: NOW,
+  layout: { ...layout, objects: [{ id: "text-1", x: 0, y: 0, w: 0.2, h: 0.2, z: 1, config: { type: "text", text: "Hello" }, style: {} }] },
+};
 
 /** A six-week grid for August 2026, no events: CalendarView draws a notice rather
  *  than its header (and chevrons) until it has one. */
@@ -56,12 +66,18 @@ function grid() {
   return { monthLabel: "August 2026", days, zone: "UTC", unplaceable: 0 };
 }
 
-async function openConsole(id: string): Promise<void> {
-  const f = stubFetchWithLog((u) => {
+/** `answer` sees each request first; undefined falls through to the stubs below. */
+async function openConsole(id: string, answer: (url: string, init?: RequestInit) => unknown = () => undefined): Promise<void> {
+  const f = stubFetchWithLog((u, init) => {
+    const answered = answer(u, init);
+    if (answered !== undefined) return answered;
     if (u.includes("/api/state")) {
-      return ok({ views: [CALENDAR, CUSTOM], outputs: [], appName: "Stage Utility", pcoConfigured: true });
+      return ok({ views: [CALENDAR, CUSTOM, NEVER_SAVED], outputs: [], appName: "Stage Utility", pcoConfigured: true });
     }
     if (u.includes("/api/pco/calendar")) return ok(grid());
+    // The editor's cue read iterates these; an empty {} takes the editor down.
+    if (u.includes("/api/cues/manifest")) return ok({ version: 1, switches: [], buttons: [] });
+    if (u.includes("/api/layout-groups")) return ok([]);
     return ok({});
   });
   const rootRoute = createRootRoute();
@@ -74,13 +90,13 @@ async function openConsole(id: string): Promise<void> {
     React.createElement(
       QueryClientProvider,
       { client: new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }) },
-      React.createElement(RouterProvider, { router }),
+      React.createElement(TooltipProvider, null, React.createElement(RouterProvider, { router }), React.createElement(ConfirmHost)),
     ),
   );
   await settle();
   await settle();
   await settle();
-  f.restore();
+  restoreFetch = f.restore;
 }
 
 const has = (name: string) => screen.queryByRole("button", { name }) !== null;
@@ -104,5 +120,46 @@ describe("the console page of a custom layout", () => {
     await openConsole(CUSTOM.id);
     assert.equal(has("Edit"), true, "a custom console lost its Edit button");
     assert.equal(has("Next month"), false, "a custom console drew a calendar's chevrons");
+  });
+});
+
+describe("the console editor's save", () => {
+  /** Open the editor, delete the one object so there is something to save, and press Save. */
+  async function editAndSave(): Promise<void> {
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const layer = await eventually(() => {
+      const l = screen.getAllByRole("button").find((b) => b.getAttribute("draggable") === "true" && !b.getAttribute("aria-label"));
+      assert.ok(l, "no layer row in the console editor");
+      return l;
+    });
+    fireEvent.click(layer);
+    fireEvent.keyDown(window, { key: "Delete" });
+    const save = await eventually(() => screen.getByRole("button", { name: "Save" }));
+    fireEvent.click(save);
+    // In the same turn as the click: Save's own awaits then land inside act.
+    await settle();
+  }
+
+  test("the first save carries the revision the editor opened, so a save made since is not overwritten", async () => {
+    const sent: Record<string, unknown>[] = [];
+    await openConsole(NEVER_SAVED.id, (u, init) => {
+      if (init?.method !== "PATCH" || !u.includes(`/api/views/${NEVER_SAVED.id}`)) return undefined;
+      sent.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+      return ok({ views: [CALENDAR, CUSTOM, { ...NEVER_SAVED, layout, layoutRev: 1 }], outputs: [] });
+    });
+    await editAndSave();
+    await eventually(() => assert.equal(sent.length, 1, "the save was never sent"));
+    assert.equal(sent[0]!.layoutRev, 0, "the first save went out with no revision: the server writes it over anything");
+  });
+
+  test("a first save refused as stale asks the operator, rather than saving or dropping it", async () => {
+    await openConsole(NEVER_SAVED.id, (u, init) => {
+      if (init?.method !== "PATCH" || !u.includes(`/api/views/${NEVER_SAVED.id}`)) return undefined;
+      // What the server answers a save whose revision is behind (view-routes.ts).
+      return reply(409, { error: "This view was changed by someone else while you were editing it (you started from revision 0, it is now 1).", code: "layout-conflict", currentRev: 1 });
+    });
+    await editAndSave();
+    await eventually(() => assert.ok(screen.getByText("Someone else changed this view"), "no conflict dialog"));
+    assert.ok(screen.getByRole("button", { name: "Keep theirs" }));
   });
 });
