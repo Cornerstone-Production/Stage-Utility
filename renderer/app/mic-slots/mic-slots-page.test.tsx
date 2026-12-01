@@ -119,6 +119,8 @@ let holdSave: Promise<void> | null = null;
 /** While set, Save all WRITES (the revisions move) and then answers only once it resolves:
  *  the server's boards:changed frame can reach the page before the answer does. */
 let holdAfterWrite: Promise<void> | null = null;
+/** While set, a board PATCH answers (with the list as it was when the write arrived) only once it resolves. */
+let holdBoardWrite: Promise<void> | null = null;
 /** A custom view with two slots widgets on Left wall, and its layout revision. */
 let withWidgets = false;
 let padRev = 0;
@@ -220,7 +222,15 @@ const STATE = () =>
     }
   } else if (/^\/api\/boards\/[^/]+$/.test(path) && method === "DELETE") out = STATE();
   else if (/\/copy-from$|\/promote$|\/override\/[^/]+$/.test(path)) out = STATE();
-  else if (/^\/api\/boards\/[^/]+$/.test(path) && method === "PATCH") out = boards;
+  else if (/^\/api\/boards\/[^/]+\/duplicate$/.test(path) && method === "POST") {
+    boards = [...boards, { id: "b-copy", name: "Left wall copy", columnWidthIn: null, createdAt: "", shownOn: [] } as unknown as SlotBoardDTO];
+    out = { id: "b-copy", boards };
+  } else if (/^\/api\/boards\/[^/]+$/.test(path) && method === "PATCH") {
+    const id = path.split("/")[3];
+    const answer = boards.map((b) => (b.id === id ? { ...b, ...JSON.parse(body ?? "{}") } : { ...b }));
+    if (holdBoardWrite) await holdBoardWrite;
+    out = answer;
+  }
   else if (path === "/api/views/v-pad" && method === "PATCH") {
     const sent = JSON.parse(body ?? "{}") as { layout: unknown; layoutRev?: number };
     if (sent.layoutRev !== undefined && sent.layoutRev !== padRev) {
@@ -276,6 +286,7 @@ beforeEach(async () => {
   revs = {};
   holdSave = null;
   holdAfterWrite = null;
+  holdBoardWrite = null;
   wirelessStatuses = [];
   chargerBays = [];
   withWidgets = false;
@@ -1758,6 +1769,77 @@ describe("a dialog whose write failed", () => {
     await click(screen.getByRole("switch", { name: "Align to chargers" }));
     await click(within(screen.getByRole("dialog")).getByRole("button", { name: "Apply" }));
     assert.ok(dialogOpen(), "the dialog closed on a width that was never set");
+  });
+});
+
+// A board write answers the whole list as the write left it. The server announces the change on
+// boards:changed before it answers, and the frame only triggers a re-read, so a re-read that lands
+// first used to be overwritten by the older list. Each case holds the write, has another window
+// rename the board, lets the page re-read, and then lets the old answer through.
+describe("a board write answered after a newer boards:changed frame", () => {
+  const elsewhere = () => {
+    boards = boards.map((b) => (b.id === "b-left" ? { ...b, name: "Renamed elsewhere" } : b));
+  };
+  /** `named`: what the board is called once the write's own answer is installed. */
+  const sites: [string, string, () => Promise<void>][] = [
+    [
+      "rename",
+      "Sanctuary",
+      async () => {
+        await openMenu(screen.getByRole("button", { name: "Board actions for Left wall" }));
+        await choose(screen.getByRole("menuitem", { name: "Rename" }));
+        const field = screen.getByLabelText("Rename Left wall") as HTMLInputElement;
+        await act(async () => {
+          fireEvent.change(field, { target: { value: "Sanctuary" } });
+          fireEvent.blur(field);
+        });
+        await settle();
+      },
+    ],
+    [
+      "charger layout",
+      "Left wall",
+      async () => {
+        await openMenu(screen.getByRole("button", { name: "Board actions for Left wall" }));
+        await choose(screen.getByRole("menuitem", { name: "Charger layout…" }));
+        await click(screen.getByRole("switch", { name: "Align to chargers" }));
+        await click(within(screen.getByRole("dialog")).getByRole("button", { name: "Apply" }));
+      },
+    ],
+  ];
+  for (const [what, named, write] of sites) {
+    for (const [when, pushed] of [
+      ["does not paint over the list that frame re-read", true],
+      ["control: is installed when no frame arrived while it was out", false],
+    ] as const) {
+      test(`${what} ${when}`, async () => {
+        await mount();
+        let release!: () => void;
+        holdBoardWrite = new Promise<void>((r) => (release = r));
+        await write();
+        if (pushed) {
+          elsewhere();
+          await act(async () => emit("boards:changed", { epoch: "e1", seq: 1, boards: [{ id: "b-left", meta: true, targets: [] }] }));
+          await settle();
+          assert.ok(screen.queryByLabelText("Renamed elsewhere"), "the re-read never landed");
+        }
+        release();
+        await settle();
+        assert.equal(!!screen.queryByLabelText("Renamed elsewhere"), pushed, "the write's older list replaced the re-read");
+        if (!pushed) assert.ok(screen.queryByLabelText(named), `the answer was not installed (no board called ${named})`);
+      });
+    }
+  }
+});
+
+describe("duplicating a board", () => {
+  // The copy is in the list because the page re-reads it after the answer, not because the answer is installed.
+  test("the copy appears", async () => {
+    await mount();
+    await openMenu(screen.getByRole("button", { name: "Board actions for Left wall" }));
+    await choose(screen.getByRole("menuitem", { name: "Duplicate board" }));
+    await settle();
+    assert.ok(screen.queryByLabelText("Left wall copy"), "the copy never showed");
   });
 });
 

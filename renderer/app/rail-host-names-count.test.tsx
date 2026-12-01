@@ -196,3 +196,64 @@ describe("the Advanced row leads to the tab its mark is about", () => {
     assert.equal(await clickAdvanced(c), "/settings/advanced");
   });
 });
+
+// A change's reply is the list as the write left it. The server pushes the change before it
+// answers, and the push only triggers a refetch, so on a fast LAN the refetch can land first and
+// the older reply was then set over it: the list went back to what it was before another
+// window's change, until the next push.
+describe("a host names change answered after a newer push", () => {
+  const OLD = () => ({ enforce: false, automatic: [], accepted: [], waiting: [], dismissed: [] });
+
+  /** Mount the hooks, send one change held at the server, run `between`, release, read the cache. */
+  async function waitingAfter(between: (cached: () => string[]) => Promise<void>): Promise<string[]> {
+    const { renderHook } = await import("@testing-library/react");
+    const { useHostNames, useHostNamesChange } = await import("./host-names-query.js");
+    const inner = globalThis.fetch;
+    let release = () => {};
+    const held = new Promise<void>((r) => (release = r));
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+      if (String(input).startsWith("/api/security/host-names") && init?.method === "POST") {
+        await held;
+        return ok(OLD());
+      }
+      return inner(input as RequestInfo, init);
+    }) as typeof fetch;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    const hook = renderHook(() => ({ q: useHostNames(), change: useHostNamesChange() }), {
+      wrapper: ({ children }: { children: React.ReactNode }) => React.createElement(QueryClientProvider, { client }, children),
+    });
+    const cached = () => client.getQueryData<{ waiting: { name: string }[] }>(["security:host-names"])?.waiting.map((w) => w.name) ?? [];
+    try {
+      await eventually(() => assert.ok(hook.result.current.q.data, "the first read never landed"));
+      let done!: Promise<unknown>;
+      act(() => {
+        done = hook.result.current.change({ accept: "x.example.org" });
+      });
+      await settle();
+      await between(cached);
+      await act(async () => release());
+      await done;
+      await settle();
+      return cached();
+    } finally {
+      release();
+      globalThis.fetch = inner;
+      client.clear();
+    }
+  }
+
+  test("does not paint over the list a push already refetched", async () => {
+    const names = await waitingAfter(async (cached) => {
+      waiting = [waitingName("newer.example.org")];
+      await act(async () => FakeEventSource.last!.push("security:host-names", { waiting: 1, enforce: false }));
+      await eventually(() => assert.deepEqual(cached(), ["newer.example.org"], "the refetch never landed"));
+    });
+    assert.deepEqual(names, ["newer.example.org"], "the reply's older list replaced the refetched one");
+  });
+
+  test("control: a reply with no push in the window is installed", async () => {
+    waiting = [waitingName("newer.example.org")];
+    const names = await waitingAfter(async () => {});
+    assert.deepEqual(names, [], "the reply was not installed");
+  });
+});

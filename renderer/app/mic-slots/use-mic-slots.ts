@@ -26,7 +26,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { confirm, toast } from "../../components/ui";
-import { invoke as ipc, onNotification, type IpcChannel } from "../../lib/api";
+import { applyReplyUnlessPushed, invoke as ipc, onNotification, type IpcChannel } from "../../lib/api";
 import { installReply } from "../../lib/optimistic";
 import { joinWithAnd } from "../../lib/join-with-and";
 import { BOARDS_CHANGED_CHANNEL, type BoardsChanged } from "@main/types/boards-changed";
@@ -676,6 +676,10 @@ export function useMicSlots() {
     }
   }
 
+  /** A write that answers the board list: installed, unless boards:changed (sent before the answer) already had the page re-read it. */
+  const writeBoards = (write: () => Promise<SlotBoardDTO[]>) =>
+    applyReplyUnlessPushed(BOARDS_CHANGED_CHANNEL, write, (list) => qc.setQueryData(BOARDS_KEY, list));
+
   async function createBoard(input: {
     name: string;
     from?: { boardId: string } | { presetId: string };
@@ -686,7 +690,6 @@ export function useMicSlots() {
       ipc<{ id: string; boards: SlotBoardDTO[] }>("boards:create", { name: input.name, from: input.from, target }),
     );
     if (!made) return null;
-    qc.setQueryData(BOARDS_KEY, made.boards);
     for (const t of input.showOn) await showOn(t, made.id);
     await refresh();
     setPicked(null);
@@ -694,8 +697,7 @@ export function useMicSlots() {
   }
 
   async function renameBoard(boardId: string, name: string): Promise<void> {
-    const list = await attempt("rename the board", () => ipc<SlotBoardDTO[]>("boards:update", { id: boardId, name }));
-    if (list) qc.setQueryData(BOARDS_KEY, list);
+    await attempt("rename the board", () => writeBoards(() => ipc<SlotBoardDTO[]>("boards:update", { id: boardId, name })));
   }
 
   async function duplicateBoard(boardId: string): Promise<string | null> {
@@ -713,7 +715,6 @@ export function useMicSlots() {
       ipc<{ id: string; boards: SlotBoardDTO[] }>("boards:duplicate", { id: boardId }),
     );
     if (!made) return null;
-    qc.setQueryData(BOARDS_KEY, made.boards);
     await refresh();
     return made.id;
   }
@@ -731,9 +732,7 @@ export function useMicSlots() {
   }
 
   async function setColumnWidth(boardId: string, columnWidthIn: number | null): Promise<boolean> {
-    const list = await attempt("set the charger layout", () => ipc<SlotBoardDTO[]>("boards:update", { id: boardId, columnWidthIn }));
-    if (list) qc.setQueryData(BOARDS_KEY, list);
-    return !!list;
+    return !!(await attempt("set the charger layout", () => writeBoards(() => ipc<SlotBoardDTO[]>("boards:update", { id: boardId, columnWidthIn }))));
   }
 
   /**
