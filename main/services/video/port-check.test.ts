@@ -91,9 +91,11 @@ describe("busyPorts", () => {
     try {
       const busy = await busyPorts(ports);
       assert.equal(busy.length, 2, `expected exactly the two held ports busy, got ${JSON.stringify(busy)}`);
-      const byPort = new Map(busy.map((b) => [b.port, b]));
-      assert.equal(byPort.get(heldTcp.port)?.proto, "tcp");
-      assert.equal(byPort.get(heldUdp.port)?.proto, "udp");
+      // Keyed by protocol and port: TCP and UDP are separate port spaces, so the
+      // OS can hand heldTcp and heldUdp the same number, and a map on the number
+      // alone then keeps only one of them.
+      const busyKeys = busy.map((b) => `${b.proto}:${b.port}`).sort();
+      assert.deepEqual(busyKeys, [`tcp:${heldTcp.port}`, `udp:${heldUdp.port}`].sort());
       // Held by this very process, so the real lsof/ss lookup must name it.
       for (const entry of busy) {
         assert.deepEqual(
