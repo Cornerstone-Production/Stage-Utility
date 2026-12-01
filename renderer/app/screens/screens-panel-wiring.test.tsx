@@ -33,6 +33,7 @@ const { RouterProvider, createRootRoute, createRoute, createRouter, createMemory
 const { TooltipProvider, Toaster, ConfirmHost } = await import("../../components/ui/index.js");
 const { DEFAULT_STAGE_STATE } = await import("../../main/test-render-ctx.js");
 const { __resetReplayCacheForTests } = await import("../../lib/api.js");
+const { shareStageState, __resetForTests: resetStageState } = await import("../../main/use-stage-state.js");
 const { ScreensRoute } = await import("./screens-route.js");
 const { PageActionsProvider, PageActionsSlot } = await import("../page-actions.js");
 // The key an older build kept the panel's open/closed choice under. Nothing reads or
@@ -55,6 +56,7 @@ after(async () => {
 afterEach(async () => {
   cleanup();
   fetchStub.restore();
+  resetStageState();
   __resetReplayCacheForTests();
   await settle();
 });
@@ -225,6 +227,8 @@ async function mountScreens() {
     history: createMemoryHistory({ initialEntries: ["/screens"] }),
   });
   client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  // The client the app keeps its stage state in, as router.tsx hands over its own.
+  shareStageState(client);
   render(
     React.createElement(
       QueryClientProvider,
