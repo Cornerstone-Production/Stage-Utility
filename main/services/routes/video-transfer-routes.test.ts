@@ -634,18 +634,13 @@ const ROLLBACK_FILE = (box: string) => bundleOf([
 test("a failure on a later secret restores the earlier ones, empties slots that were empty, and restores the feeds", async () => {
   const box = await add(PULL);
   const restore = failNthSetSecret(3);
-  const cleared: string[] = [];
-  const realClear = secretsStore.clearSecrets.bind(secretsStore);
-  secretsStore.clearSecrets = async (slot: string) => { cleared.push(slot); return realClear(slot); };
   try {
     await assert.rejects(apply({ bundle: ROLLBACK_FILE(box) }), /disk full/);
   } finally {
     restore();
-    secretsStore.clearSecrets = realClear;
   }
   assert.equal(await pwOf(box), "cam-pass-1", "the replaced feed's previous password did not come back");
   assert.equal(await pwOf("gym"), undefined, "a slot that was empty before holds the file's password");
-  assert.ok(cleared.includes("video:gym"), "the empty slot was not emptied through clearSecrets");
   const feeds = (await state()).feeds as Json[];
   assert.deepEqual(feeds.map((f) => f.id), [box]);
   assert.equal(feeds[0].source.url, "rtsp://192.0.2.31:554/box");
