@@ -33,7 +33,7 @@ const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "su-new-cue-"));
 process.env.STAGE_UTILITY_DATA = TMP;
 process.env.HOME = path.join(TMP, "home");
 
-import { eventually, installRenderDom, settle } from "../../test-dom.js";
+import { eventually, installRenderDom, resetClientCaches, settle } from "../../test-dom.js";
 const teardown = installRenderDom();
 
 const { automationRoutes } = await import("../../../main/services/routes/automation-routes.js");
@@ -218,6 +218,8 @@ afterEach(async () => {
   Object.assign(consoleButtonDeps, realConsoleDeps);
   cleanup();
   client?.clear();
+  // The consoles come from the page's one stage state, which outlives a mount.
+  await resetClientCaches();
   await settle();
 });
 

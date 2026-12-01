@@ -161,6 +161,24 @@ describe("the console editor's save", () => {
     assert.ok(screen.getByRole("button", { name: "Keep theirs" }));
   });
 
+  test("Keep theirs whose read of their version fails says so, and keeps the edits", async () => {
+    // The conflict's Keep theirs reads the state again (reloadStageState). That read
+    // failing used to read as "Loaded their version", over the layout the editor had.
+    let conflicted = false;
+    await openConsole(NEVER_SAVED.id, (u, init) => {
+      if (u.includes(`/api/views/${NEVER_SAVED.id}`) && init?.method && init.method !== "GET") {
+        conflicted = true;
+        return reply(409, { error: "Changed by someone else.", code: "layout-conflict", currentRev: 1 });
+      }
+      if (conflicted && u.includes("/api/state")) throw new TypeError("fetch failed");
+      return undefined;
+    });
+    await editAndSave();
+    fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Keep theirs" })));
+    await eventually(() => assert.match(document.body.textContent ?? "", /Couldn't load their version/, "a failed read of their version was not said"));
+    assert.doesNotMatch(document.body.textContent ?? "", /Loaded their version/, "a read that failed was reported as loaded");
+  });
+
   test("an Overwrite the server then refuses says so, rather than failing quietly", async () => {
     // The first save is stale; the Overwrite (no revision) then fails on the server.
     await openConsole(NEVER_SAVED.id, onSave((body) => body.layoutRev === undefined

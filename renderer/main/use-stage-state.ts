@@ -1,4 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
+import { QueryClient } from "@tanstack/react-query";
 import { invoke, onNotification } from "../lib/api";
 import { applyDeviceTelemetry } from "../lib/apply-device-telemetry";
 import { applyAccentVar } from "../lib/apply-accent";
@@ -6,6 +7,7 @@ import { applyFavicon } from "../lib/apply-favicon";
 import { setDisplayHourCycle, setDisplayTimeZone } from "../lib/clock-format";
 import { currentSlug, isPreviewSlug } from "./preview-url";
 import { errorMessage } from "@main/services/errors";
+import { logReadFailure } from "../lib/client-log";
 import { DOCS_CHANNEL, type DocsFrameData } from "@main/types/servicecue-publish";
 
 interface UseStageStateResult {
@@ -41,15 +43,75 @@ interface UseStageStateResult {
 // would leave the next mount a choice between stale state and the refetch this
 // exists to remove.
 
+// THE STATE LIVES IN A QUERY CACHE, the page's own where it has one. The operator
+// app hands its client over at startup (shareStageState), and from then on the
+// document every consumer reads is the entry under STAGE_STATE_KEY in it: an
+// optimistic write, a write's reply and a push are one value, so the sidebar and
+// the Screens page cannot disagree about whether a console is listed. Held as a
+// second copy, a write patched one and the rail read the other, and only moved
+// when the push came (a refused write never showed there at all).
+
+/** The query key the state is kept under, in whichever client holds it. */
+export const STAGE_STATE_KEY = ["stage:getState"] as const;
+
 /** The single snapshot every consumer reads. Replaced, never mutated. */
 let snapshot: UseStageStateResult = { state: null, isLoading: true, error: null };
 const subscribers = new Set<() => void>();
 
 let started = false;
-let hydrating = false;
+/** The read in flight, shared by everything that asks for one while it is out:
+ *  whether the state is current once it settles. */
+let hydrating: Promise<boolean> | null = null;
+/** The read in flight was asked for by reloadStageState. */
+let rereading = false;
+/** The read reloadStageState starts once the one in flight is done. */
+let rereadQueued: Promise<boolean> | null = null;
 /** Set once a broadcast has landed, so a slow hydrate cannot overwrite it. */
 let broadcastSinceHydrateStarted = false;
 let unsubscribers: (() => void)[] = [];
+/** Set while the telemetry merge writes: it moves only the slots, so the page's
+ *  settings (clock, accent, tab icon) are not re-applied for a meter twitch. */
+let mergingTelemetry = false;
+
+let cache = new QueryClient();
+let unwatch = watch(cache);
+
+/**
+ * Keep the state in `client`, the page's own cache, so every write to its
+ * STAGE_STATE_KEY entry reaches every consumer. Call once, before anything
+ * renders. Whatever the store's own cache already held moves over.
+ */
+export function shareStageState(client: QueryClient): void {
+  if (client === cache) return;
+  const held = cache.getQueryData<StageState>(STAGE_STATE_KEY);
+  unwatch();
+  cache = client;
+  unwatch = watch(client);
+  if (held && !client.getQueryData(STAGE_STATE_KEY)) keep(held);
+  const now = client.getQueryData<StageState>(STAGE_STATE_KEY);
+  if (now && now !== snapshot.state) adoptState(now);
+}
+
+/** Every change to the entry, whoever made it, is what the consumers see next. */
+function watch(client: QueryClient): () => void {
+  // Kept for the life of the page and never refetched on its own: nothing
+  // observes it as a query, so without these it would be dropped five minutes
+  // after the last write and read back as empty.
+  client.setQueryDefaults(STAGE_STATE_KEY, { gcTime: Infinity, staleTime: Infinity });
+  return client.getQueryCache().subscribe((event) => {
+    // A write is an update; a removal (a test's reset, a cleared client) drops
+    // what was held, which is not news to show.
+    if (event.type !== "updated" || event.query.queryKey[0] !== STAGE_STATE_KEY[0]) return;
+    const next = event.query.state.data as StageState | undefined;
+    if (next === undefined || next === snapshot.state) return;
+    if (mergingTelemetry) publish({ ...snapshot, state: next });
+    else adoptState(next);
+  });
+}
+
+
+/** Write the state where it is kept; the watch above takes it from there. */
+const keep = (next: StageState): void => void cache.setQueryData(STAGE_STATE_KEY, next);
 
 function publish(next: UseStageStateResult): void {
   snapshot = next;
@@ -57,7 +119,7 @@ function publish(next: UseStageStateResult): void {
 }
 
 /**
- * Take a full StageState — from the hydrate or from a broadcast — as the truth.
+ * Take a full StageState, whoever wrote it to the cache, as the truth.
  *
  * `setDisplayHourCycle` and `setDisplayTimeZone` are called HERE, before the first render that could show
  * a clock, because every surface (operator app and stage display alike) hydrates
@@ -89,23 +151,50 @@ function adoptState(next: StageState): void {
   publish({ state: next, isLoading: false, error: null });
 }
 
-function hydrate(): void {
-  if (hydrating) return;
-  hydrating = true;
+/**
+ * Read the whole state again. Resolves true when it is in (or a newer push kept
+ * it out), false when the read failed. Never rejects. A read already out began
+ * before whatever write asked for this one and may answer with the state before
+ * it, so this waits for that read and then reads again; reloads asked for while
+ * it waits share the one read after it. A failure
+ * with a state already in hand leaves it on screen and says so on /log: a write
+ * asking for a fresh copy is no reason to blank a console that has one. With
+ * none, it is handed to the consumers as `error`.
+ */
+export function reloadStageState(): Promise<boolean> {
+  // Not started: the read start() sends goes out now, after the write.
+  if (!started) {
+    start();
+    return hydrating!;
+  }
+  if (!hydrating) return hydrate(true);
+  return (rereadQueued ??= hydrating!.then(() => {
+    rereadQueued = null;
+    return hydrate(true);
+  }));
+}
+
+function hydrate(reread = false): Promise<boolean> {
+  if (hydrating) return hydrating;
+  rereading = reread;
   broadcastSinceHydrateStarted = false;
-  invoke<StageState>("stage:getState")
+  hydrating = invoke<StageState>("stage:getState")
     .then((s: StageState) => {
-      hydrating = false;
+      hydrating = null;
+      rereading = false;
       // A broadcast that landed while this was in flight is NEWER than what the
       // fetch is carrying. Keep it, and just retire the loading flag.
       if (broadcastSinceHydrateStarted) {
         if (snapshot.isLoading) publish({ ...snapshot, isLoading: false });
-        return;
+        return true;
       }
-      adoptState(s);
+      keep(s);
+      return true;
     })
     .catch((err: unknown) => {
-      hydrating = false;
+      hydrating = null;
+      const reread = rereading;
+      rereading = false;
       // Same rule as the success arm, and for a worse reason. api.ts replays the
       // hello-burst frame of every hydrated channel to a late subscriber, so on a
       // normal page load a GOOD `stage:state-changed` lands while this read is
@@ -124,14 +213,20 @@ function hydrate(): void {
       if (broadcastSinceHydrateStarted) {
         console.warn("[useStageState] hydrate failed; keeping the newer broadcast", err);
         if (snapshot.isLoading) publish({ ...snapshot, isLoading: false });
-        return;
+        return true;
       }
       // Handed to every consumer as `error`, and a consumer mounting later
       // retries (see `subscribe`), so a server that was down at page load does
       // not blank the wall for ever.
+      if (reread && snapshot.state) {
+        logReadFailure("stage", "the stage state again", err);
+        return false;
+      }
       console.error("[useStageState] hydrate error", err);
       publish({ state: snapshot.state, isLoading: false, error: errorMessage(err) });
+      return false;
     });
+  return hydrating;
 }
 
 function start(): void {
@@ -141,7 +236,7 @@ function start(): void {
   unsubscribers.push(
     onNotification("stage:state-changed", (payload: unknown) => {
       broadcastSinceHydrateStarted = true;
-      adoptState(payload as StageState);
+      keep(payload as StageState);
     }),
   );
 
@@ -150,7 +245,7 @@ function start(): void {
   unsubscribers.push(
     onNotification(DOCS_CHANNEL, (payload: unknown) => {
       const keys = (payload as Partial<DocsFrameData> | null)?.keys;
-      if (Array.isArray(keys) && keys.includes("state")) hydrate();
+      if (Array.isArray(keys) && keys.includes("state")) void hydrate();
     }),
   );
 
@@ -165,11 +260,17 @@ function start(): void {
       const next = applyDeviceTelemetry(prev, payload as Record<string, SlotDevice>);
       // applyDeviceTelemetry returns the same object when nothing moved, which
       // is what keeps a no-op push from re-rendering every display.
-      if (next !== prev) publish({ ...snapshot, state: next });
+      if (next === prev) return;
+      mergingTelemetry = true;
+      try {
+        keep(next);
+      } finally {
+        mergingTelemetry = false;
+      }
     }),
   );
 
-  hydrate();
+  void hydrate();
 }
 
 function subscribe(notify: () => void): () => void {
@@ -178,7 +279,7 @@ function subscribe(notify: () => void): () => void {
   // A hydrate that failed left every consumer with an error and no state. A new
   // consumer arriving is the cheapest honest moment to try again — at worst that
   // is the old per-mount fetch, and only while the state is still missing.
-  if (!hydrating && snapshot.error && !snapshot.state) hydrate();
+  if (!hydrating && snapshot.error && !snapshot.state) void hydrate();
   return () => {
     subscribers.delete(notify);
   };
@@ -193,8 +294,13 @@ export function __resetForTests(): void {
   subscribers.clear();
   snapshot = { state: null, isLoading: true, error: null };
   started = false;
-  hydrating = false;
+  hydrating = null;
+  rereading = false;
+  rereadQueued = null;
   broadcastSinceHydrateStarted = false;
+  // The page's client stays the one the state is kept in, as it would for the
+  // life of a page; only what it held is dropped.
+  cache.removeQueries({ queryKey: STAGE_STATE_KEY });
 }
 
 /**

@@ -32,6 +32,7 @@ const { RouterProvider, createRootRoute, createRoute, createRouter, createMemory
 const { TooltipProvider, Toaster } = await import("../../components/ui/index.js");
 const { DEFAULT_STAGE_STATE } = await import("../../main/test-render-ctx.js");
 const { __resetReplayCacheForTests } = await import("../../lib/api.js");
+const { shareStageState, __resetForTests: resetStageState } = await import("../../main/use-stage-state.js");
 const { ScreensRoute } = await import("./screens-route.js");
 const { ALL_DESTINATIONS, NESTED_ROUTES } = await import("../destinations.js");
 
@@ -48,6 +49,7 @@ after(async () => {
 afterEach(async () => {
   cleanup();
   fetchStub.restore();
+  resetStageState();
   __resetReplayCacheForTests();
   await settle();
 });
@@ -105,6 +107,8 @@ async function mountScreens() {
     history: createMemoryHistory({ initialEntries: ["/screens"] }),
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  // The client the app keeps its stage state in, as router.tsx hands over its own.
+  shareStageState(client);
   render(
     React.createElement(
       QueryClientProvider,
