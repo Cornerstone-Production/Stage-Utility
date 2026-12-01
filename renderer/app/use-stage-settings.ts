@@ -29,7 +29,6 @@ import { changeViewRole } from "../settings/view-role-change";
 import { askDuplicateView } from "../settings/sections/screen-confirms";
 import type { CreateScreenOutcome, RemoveViewOutcome, SectionHandlers } from "../settings/types";
 import {
-  useStageStateQuery,
   useServiceTypes,
   usePlans,
   useWirelessChannels,
@@ -38,6 +37,7 @@ import {
   useUpdateStatus,
   QUERY_KEYS,
 } from "./queries";
+import { reloadStageState, useStageState } from "../main/use-stage-state";
 import { markUpdatePending } from "./update-lifecycle";
 import { setBranding, type BrandingPatch } from "./set-branding";
 import { setViewShowInSidebar } from "./set-view-show-in-sidebar";
@@ -164,7 +164,8 @@ export function useStageSettings(pinnedViewId?: string) {
     fail?: string,
   ) => writeOptimistic<T>(queryClient, key, project, send, { tag: "settings", fail });
 
-  const { data: stageState, isLoading: stageLoading } = useStageStateQuery();
+  const { state: liveState, isLoading: stageLoading } = useStageState();
+  const stageState = liveState ?? undefined;
   const { data: serviceTypes = [] } = useServiceTypes(stageState);
   const { data: plans = [] } = usePlans(stageState);
   const { data: wirelessChannels = [] } = useWirelessChannels();
@@ -423,7 +424,7 @@ export function useStageSettings(pinnedViewId?: string) {
           toast.success("Layout saved, replacing the other version.");
           return saved;
         }
-        await queryClient.invalidateQueries({ queryKey: QUERY_KEYS.stageState });
+        await reloadStageState();
         toast.success("Loaded their version. Your changes were discarded.");
         // Not an error to the caller — a chosen outcome. `discarded` tells the
         // editor to restart on the layout it just pulled.
@@ -463,7 +464,7 @@ export function useStageSettings(pinnedViewId?: string) {
    */
   function createRefusal(err: unknown): CreateScreenOutcome {
     const viewChanged = (err as ApiError).code === "surface-changed";
-    if (viewChanged) void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.stageState });
+    if (viewChanged) void reloadStageState();
     return { refused: errorMessage(err), outputId: null, ...(viewChanged ? { viewChanged } : {}) };
   }
 

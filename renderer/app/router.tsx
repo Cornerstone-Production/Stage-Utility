@@ -11,6 +11,7 @@ import { SettingsIndexRoute } from "./settings-index";
 import { MOVED_PAGE_ROUTE_PATTERNS, MOVED_ROUTES, makeRedirect, redirectMovedPage } from "./redirects";
 import { ErrorBoundaryView } from "../components/ui/error-boundary-view";
 import { PAGE_SCROLLER_SELECTOR } from "./route-reset";
+import { shareStageState } from "../main/use-stage-state";
 
 const rootRoute = createRootRoute({
   component: Shell,
@@ -82,6 +83,9 @@ const routeTree = rootRoute.addChildren([...routes, ...movedPageRoutes]);
 export const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
 });
+// The stage state lives in this cache, so a write that patches it is what every
+// reader of the state sees at once (main/use-stage-state.ts).
+shareStageState(queryClient);
 
 // A NEW PAGE OPENS AT THE TOP. `scrollRestoration: true` alone did not do that,
 // and the reason is worth writing down because the option reads as if it would.

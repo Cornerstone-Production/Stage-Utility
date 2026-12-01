@@ -5,7 +5,7 @@
 // older document was then set over it. Every site that writes a StageState reply
 // into the cache goes through lib/optimistic.ts installReply (applyReplyUnlessPushed
 // underneath); one site per call shape is driven here, through the real hooks, the
-// real api.ts, and the real live wiring that writes a push into the cache.
+// real api.ts, and the real stage-state store that writes a push into the cache.
 //
 // Sites NOT driven one by one: the rest are the same installReply call (the
 // use-stage-settings handlers, set-sidebar, and the mic-slots page's sendState,
@@ -26,7 +26,7 @@ const React = await import("react");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { __resetReplayCacheForTests } = await import("../lib/api.js");
 const { useStageSettings } = await import("./use-stage-settings.js");
-const { useStageLiveWiring } = await import("./live-wiring.js");
+const { shareStageState, __resetForTests: resetStageState } = await import("../main/use-stage-state.js");
 const { setViewShowInSidebar } = await import("./set-view-show-in-sidebar.js");
 const { saveBarSet } = await import("./set-bar-items.js");
 
@@ -42,6 +42,7 @@ const nameIn = (client: InstanceType<typeof QueryClient>) => client.getQueryData
 const clients: InstanceType<typeof QueryClient>[] = [];
 afterEach(() => {
   cleanup();
+  resetStageState();
   __resetReplayCacheForTests();
   for (const c of clients.splice(0)) c.clear();
 });
@@ -55,6 +56,7 @@ function holdWrites(reply: unknown, status = 200) {
   globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
     const url = String(input);
     if (isPlumbing(url) || url.endsWith("/events/subscribe")) return answer({});
+    if (url.endsWith("/api/state")) return answer(named("Before"));
     if ((init?.method ?? "GET") === "GET") return answer([]);
     await held;
     return answer(reply, status);
@@ -65,15 +67,10 @@ function holdWrites(reply: unknown, status = 200) {
 function mount() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: 0 } } });
   clients.push(client);
+  shareStageState(client);
   client.setQueryData(["stage:getState"], named("Before"));
   const wrapper = ({ children }: { children: React.ReactNode }) => React.createElement(QueryClientProvider, { client }, children);
-  const hook = renderHook(
-    () => {
-      useStageLiveWiring(null);
-      return useStageSettings();
-    },
-    { wrapper },
-  );
+  const hook = renderHook(() => useStageSettings(), { wrapper });
   return { client, hook };
 }
 

@@ -23,7 +23,7 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { eventually, installRenderDom, isPlumbing, settle, unmountAndTeardown } from "../test-dom.js";
+import { eventually, installRenderDom, isPlumbing, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
 
 const teardown = installRenderDom();
 
@@ -31,8 +31,8 @@ const { renderHook, screen, cleanup, fireEvent, act } = await import("@testing-l
 const React = await import("react");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { ConfirmHost } = await import("../components/ui/index.js");
-const { __resetReplayCacheForTests } = await import("../lib/api.js");
 const { useStageSettings } = await import("./use-stage-settings.js");
+const { shareStageState } = await import("../main/use-stage-state.js");
 
 type StageState = import("@main/types/stage").StageState;
 
@@ -107,6 +107,8 @@ const clients: InstanceType<typeof QueryClient>[] = [];
 function mountHook(state: StageState) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: 0 } } });
   clients.push(client);
+  // The client the app keeps its stage state in, as router.tsx makes its own.
+  shareStageState(client);
   client.setQueryData(["stage:getState"], state);
   const wrapper = ({ children }: { children: React.ReactNode }) =>
     React.createElement(QueryClientProvider, { client }, children, React.createElement(ConfirmHost));
@@ -134,9 +136,9 @@ async function opened(says?: RegExp): Promise<HTMLElement> {
   });
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   cleanup();
-  __resetReplayCacheForTests();
+  await resetClientCaches();
 });
 afterEach(() => {
   cleanup();

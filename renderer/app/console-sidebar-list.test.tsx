@@ -12,14 +12,16 @@
 // Both halves are run, and so is the real Rail against a hidden console, because
 // a helper that filters correctly proves nothing if the rail reads the other one.
 //
-// NOT asserted here: that the row leaves the rail without a reload when the flag
-// flips — that is the live state store feeding the rail, driven in a browser.
+// The switch is optimistic: the Screens page and the rail read one state, kept in
+// the operator app's query cache, so the row leaves the rail the moment it is
+// flipped and comes back if the server refuses. Driven through the app's own
+// client (router.tsx), which is where the store is told to keep the state.
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
 import { eventually, installDom, resetClientCaches, unmountAndTeardown } from "../test-dom.js";
-import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { ok, reply, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
 import type { View } from "../../main/types/views.js";
 
 const teardown = installDom(undefined, { intersectionObserver: true, matchMedia: true });
@@ -36,11 +38,13 @@ class FakeEventSource {
 const {
   consoleHidesChrome, consolePages, consoleViewList, isConsolePath, isFullBleedPath, resolvePage, sidebarConsoleList,
 } = await import("./active-page.js");
-const { render, cleanup } = await import("@testing-library/react");
+const { render, cleanup, act } = await import("@testing-library/react");
 const React = (await import("react")).default;
 const { createRootRoute, createRouter, createMemoryHistory, RouterProvider } = await import("@tanstack/react-router");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { Rail } = await import("./rail.js");
+const { queryClient: appClient } = await import("./router.js");
+const { setViewShowInSidebar } = await import("./set-view-show-in-sidebar.js");
 
 afterEach(async () => {
   cleanup();
@@ -110,16 +114,22 @@ describe("the real rail", () => {
    *  is drawn, which is what the hidden-console case is asserting. */
   const STATE_ARRIVED = "Rail test app";
 
-  async function renderRailAt(views: unknown[], url: string): Promise<HTMLElement> {
-    const f = stubFetchWithLog((u) => {
+  async function renderRailAt(
+    views: unknown[],
+    url: string,
+    opts: { client?: InstanceType<typeof QueryClient>; write?: () => Promise<unknown> } = {},
+  ): Promise<{ container: HTMLElement; restore: () => void }> {
+    const f = stubFetchWithLog((u, init) => {
       if (u.includes("/api/state")) return ok({ views, outputs: [], appName: STATE_ARRIVED });
+      if (opts.write && (init?.method ?? "GET") !== "GET" && u.includes("/api/views/")) return opts.write();
       return ok({});
     });
+    const client = opts.client ?? new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
     const rootRoute = createRootRoute({
       component: () =>
         React.createElement(
           QueryClientProvider,
-          { client: new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }) },
+          { client },
           React.createElement(Rail, { onToggleCollapsed() {}, dragging: false, onStartResize() {}, onResetWidth() {} }),
         ),
     });
@@ -127,14 +137,16 @@ describe("the real rail", () => {
     const { container } = render(React.createElement(RouterProvider, { router }));
     try {
       await eventually(() => assert.ok(text(container).includes(STATE_ARRIVED), "the rail never read the state"));
-    } finally {
+    } catch (err) {
       f.restore();
+      throw err;
     }
-    return container;
+    if (!opts.write) f.restore();
+    return { container, restore: f.restore };
   }
 
   test("lists a shown console and leaves a hidden one out", async () => {
-    const c = await renderRailAt(VIEWS, "/");
+    const { container: c } = await renderRailAt(VIEWS, "/");
     const rail = text(c);
     assert.ok(rail.includes("Consoles"), `the Consoles group is missing: ${rail.slice(0, 200)}`);
     assert.ok(rail.includes("Booth"), "a console with the field absent is not in the rail");
@@ -143,7 +155,43 @@ describe("the real rail", () => {
   });
 
   test("the Consoles group goes away when every console is hidden", async () => {
-    const c = await renderRailAt([HIDDEN], "/");
+    const { container: c } = await renderRailAt([HIDDEN], "/");
     assert.ok(!text(c).includes("Consoles"), "an empty Consoles group is drawn");
   });
+
+  for (const [what, status, after] of [
+    ["a switch that saves takes the console out at once, before the server answers", 200, false],
+    ["a switch the server refuses puts the console back", 500, true],
+  ] as const) {
+    test(what, async () => {
+      let answer!: () => void;
+      const held = new Promise<void>((r) => (answer = r));
+      const { container, restore } = await renderRailAt(VIEWS, "/", {
+        client: appClient,
+        write: async () => {
+          await held;
+          return status === 200 ? ok({ views: VIEWS.map((v) => (v.id === SHOWN.id ? { ...v, showInSidebar: false } : v)), outputs: [], appName: STATE_ARRIVED }) : reply(status, { error: "no" });
+        },
+      });
+      try {
+        let saved!: Promise<boolean>;
+        await act(async () => {
+          saved = setViewShowInSidebar(appClient, SHOWN.id, false);
+        });
+        assert.ok(!text(container).includes("Booth"), "the rail still lists the console while its write is out");
+        await act(async () => {
+          answer();
+          await saved;
+        });
+        assert.equal(text(container).includes("Booth"), after, after ? "a refused switch left the console out of the rail" : "the saved switch put the console back");
+      } finally {
+        answer();
+        restore();
+        // Unmounted first: the app's client keeps an unobserved query for five
+        // minutes, and its timer would hold the run open.
+        cleanup();
+        appClient.clear();
+      }
+    });
+  }
 });

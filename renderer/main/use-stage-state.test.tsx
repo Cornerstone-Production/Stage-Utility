@@ -81,7 +81,8 @@ const requests: string[] = [];
 
 const { render, screen, cleanup, act } = await import("@testing-library/react");
 const React = (await import("react")).default;
-const { useStageState } = await import("./use-stage-state.js");
+const { reloadStageState, shareStageState, useStageState } = await import("./use-stage-state.js");
+const { QueryClient } = await import("@tanstack/react-query");
 const { __resetForTests: __resetFavicon, STOCK_FAVICON, STOCK_FAVICON_TYPE } = await import("../lib/apply-favicon.js");
 
 /** Deliver a `stage:state-changed` frame to whatever subscribed to it. */
@@ -431,5 +432,54 @@ describe("a failed hydrate", () => {
       "Live",
       "a failed hydrate blanked live state — every routed screen now draws 'Could not load stage state'",
     );
+  });
+
+  test("a re-read a write asked for leaves the state it had on screen, and says so on /log", async () => {
+    // reloadStageState is how a write that changed what the page should hold
+    // (a screen made, a layout conflict discarded, Planning Center connecting)
+    // asks for a fresh copy. Failing, it must not blank a console that has one.
+    function Watcher(): React.ReactElement {
+      const { state, error } = useStageState();
+      return React.createElement("div", { "data-testid": "reread" }, error ? `error:${error}` : (state?.appName ?? ""));
+    }
+    render(React.createElement(Watcher));
+    await eventually(() => assert.equal(screen.getByTestId("reread").textContent, "Stage"));
+    const realFetch = (globalThis as unknown as { fetch: unknown }).fetch;
+    const logged: string[] = [];
+    (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: { body?: string }) => {
+      if (String(input).includes("/api/log/client")) logged.push(String(init?.body ?? ""));
+      if (String(input).includes("/api/state")) throw new Error("wifi blip");
+      return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
+    };
+    try {
+      await act(async () => {
+        await reloadStageState();
+      });
+      assert.equal(screen.getByTestId("reread").textContent, "Stage", "a failed re-read blanked the state the page had");
+      await eventually(() => assert.ok(logged.some((l) => l.includes("could not read the stage state again")), `not on /log: ${logged.join(" | ")}`));
+    } finally {
+      (globalThis as unknown as { fetch: unknown }).fetch = realFetch;
+    }
+  });
+});
+
+describe("the state is kept in a query cache", () => {
+  test("a write to the page's cache reaches every consumer at once, and the store's pushes land in it", async () => {
+    // The operator app hands its client over (router.tsx), so an optimistic
+    // write there is what the sidebar reads, not a second copy that waits for
+    // the push.
+    const client = new QueryClient();
+    shareStageState(client);
+    render(React.createElement(ThreeConsumers));
+    await eventually(() => assert.equal(screen.getAllByTestId("app-name")[0]?.textContent, "Stage"));
+    act(() => {
+      client.setQueryData(["stage:getState"], { ...BASE, appName: "Patched" });
+    });
+    assert.deepEqual(screen.getAllByTestId("app-name").map((n) => n.textContent), ["Patched", "Patched", "Patched"]);
+    act(() => {
+      emitStateChanged({ ...BASE, appName: "Pushed" });
+    });
+    assert.equal(client.getQueryData<StageState>(["stage:getState"])?.appName, "Pushed");
+    client.clear();
   });
 });
