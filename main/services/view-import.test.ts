@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, describe, test, beforeEach } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import { captureConsole } from "./fixtures/capture-console.js";
 
 // A real data directory, never the operator's.
 tempDataDir("su-import-");
@@ -8,6 +9,7 @@ tempDataDir("su-import-");
 const { viewsStore } = await import("./views-store.js");
 const { oscStore } = await import("./osc-store.js");
 const { applyViewBundle } = await import("./view-import.js");
+const { buildViewBundle } = await import("./view-export.js");
 const { addBroadcastListener } = await import("./broadcaster.js");
 const { oscManager } = await import("./osc-manager.js");
 const { rosstalkManager } = await import("./rosstalk-manager.js");
@@ -182,6 +184,41 @@ describe("importing a bundle", () => {
     const again = await applyViewBundle(bundle({ targets: { osc: [], rosstalk: [{ ...t, name: "Theirs" }] } }));
     assert.deepEqual(again.targetsKept, [{ kind: "rosstalk", id: "rt-1", name: "Theirs" }]);
     assert.equal(rosstalkManager.listTargets().find((x) => x.id === "rt-1")?.name, "Switcher");
+  });
+
+  test("a target exported switched off by a release that still sent to it arrives on, and one exported since stays off", async (t) => {
+    const logged = captureConsole(t, "log");
+    const target = { name: "Earlier", enabled: false, config: { host: "192.168.1.50", port: 8000 } };
+    // One already here is kept as it is, so the line must not name it.
+    await oscManager.importTargets([{ ...target, id: "osc-here", name: "Here", offMeansOff: true }]);
+    await applyViewBundle(bundle({
+      targets: { osc: [
+        { ...target, id: "osc-earlier" },
+        { ...target, id: "osc-since", name: "Since", offMeansOff: true },
+        { ...target, id: "osc-here", name: "Here" },
+      ], rosstalk: [] },
+    }));
+    const enabled = (id: string) => oscManager.listTargets().find((x) => x.id === id)?.enabled;
+    assert.equal(enabled("osc-earlier"), true, "a target exported before off meant off arrived switched off, and goes silent");
+    assert.equal(enabled("osc-since"), false, "a target switched off since the upgrade arrived on");
+    assert.equal(enabled("osc-here"), false, "an import switched on a target that was already here");
+    const lines = logged.filter((l) => l.startsWith("[osc]"));
+    assert.ok(lines.length === 1 && lines[0].includes("Earlier") && !/Since|Here/.test(lines[0]), `no [osc] line names only it: ${lines.join("|")}`);
+  });
+
+  test("a target switched off here travels off: an export made since keeps its switch", async () => {
+    const [made] = await oscManager.addTarget({ name: "Off here" });
+    await oscManager.updateTarget({ id: made.id, patch: { enabled: false } });
+    await viewsStore.save([{
+      id: "view-osc", name: "Desk", kind: "custom", createdAt: 0,
+      layout: { version: 1, canvas: { width: 1920, height: 1080 }, objects: [{
+        id: "b1", x: 0, y: 0, w: 1, h: 1, z: 0, style: {}, config: { type: "osc-button", targetId: made.id },
+      }] },
+    }] as never);
+    const exported = await buildViewBundle("view-osc");
+    await oscManager.removeTarget({ id: made.id });
+    await applyViewBundle(exported);
+    assert.equal(oscManager.listTargets().find((x) => x.id === made.id)?.enabled, false, "a target exported switched off arrived on");
   });
 
   test("a target that is not here is added", async () => {

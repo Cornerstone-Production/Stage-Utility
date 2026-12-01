@@ -25,6 +25,7 @@ import { notesStore } from "./notes-store.js";
 import { adoptLegacyViewFields, bundledServiceCueLayouts } from "./servicecue-legacy-names.js";
 import { serviceCueLayoutsStore } from "./servicecue-layouts-store.js";
 import { oscManager } from "./osc-manager.js";
+import { logSwitchedOn, readAsSwitchedOn } from "./osc-store.js";
 import { rosstalkManager } from "./rosstalk-manager.js";
 import { saveLayoutImageBytes } from "./layout-image-store.js";
 import { isSafeKey } from "./safe-key.js";
@@ -472,7 +473,15 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
     for (const t of r.added) targetsAdded.push({ kind, id: t.id, name: t.name });
     for (const t of r.kept) targetsKept.push({ kind, id: t.id, name: t.name });
   };
-  if (bundle.targets?.osc?.length) note("osc", await oscManager.importTargets(bundle.targets.osc));
+  // Read as the store reads its file: an export from an earlier release carries
+  // targets it saved off, which would go silent here. Named only once added.
+  if (bundle.targets?.osc?.length) {
+    const { list, switchedOn } = readAsSwitchedOn(bundle.targets.osc);
+    const r = await oscManager.importTargets(list);
+    note("osc", r);
+    const added = new Set(r.added.map((t) => t.id));
+    logSwitchedOn("view import", switchedOn.filter((t) => added.has(t.id)));
+  }
   if (bundle.targets?.rosstalk?.length) note("rosstalk", await rosstalkManager.importTargets(bundle.targets.rosstalk));
 
   // Images. Content-addressed, so a logo already here collapses to the same file

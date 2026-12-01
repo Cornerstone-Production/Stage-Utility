@@ -24,6 +24,7 @@ const { oscManager, oscDeps } = await import("./osc-manager.js");
 const { decodePacket, encodeMessage } = await import("./osc-codec.js");
 const { oscStore } = await import("./osc-store.js");
 const { settingsStore } = await import("./settings-store.js");
+const { configSnapshot } = await import("./config-snapshot.js");
 
 const BY_IP = "11111111-1111-4111-8111-111111111111";
 const BY_NAME = "22222222-2222-4222-8222-222222222222";
@@ -411,69 +412,126 @@ describe("which targets send() reaches", () => {
 
 describe("OSC targets are switched on", () => {
   // send() used to ignore the switch, so a target left off (as every new one was
-  // made) still received every press. Now that off means off, the first start
-  // after the upgrade switches every stored target on, once; a target switched
-  // off after that stays off.
-  test("once, at the first start: a target switched off later stays off through a restart", async (t) => {
+  // made) still received every press. Now that off means off, a target an earlier
+  // release wrote is read as on; every target saved since says its switch holds.
+  test("a target an earlier release left off is read as on, and one switched off since stays off through a restart", async (t) => {
     const logged = captureConsole(t, "log");
     const OFF = "ffffffff-0000-4000-8000-000000000006";
-    await setTargets([{ id: OFF, name: "Left off", enabled: false, config: { host: IP_HOST, port: 8000 } }]);
+    // As an earlier release wrote it: no mark, a field this build does not know,
+    // and its own key order.
+    const stored = { config: { port: 8000, host: IP_HOST }, enabled: false, name: "Left off", id: OFF, extra: "kept" };
+    const file = path.join(TMP, "osc-targets.json");
+    await fs.writeFile(file, JSON.stringify([stored]), "utf8");
     // init() binds the feedback port from settings: this file's own, never 9000.
     await settingsStore.patch({ oscFeedbackPort: PORT });
+    await oscStore.reload();
     await oscManager.init();
     assert.equal(oscManager.listTargets().find((x) => x.id === OFF)?.enabled, true, "a stored target left off was not switched on");
-    assert.equal((await oscStore.load()).find((x) => x.id === OFF)?.enabled, true, "the switch-on was not saved");
+    assert.deepEqual(await oscStore.load(), [{ ...stored, enabled: true, offMeansOff: true }], "reading it changed more than the switch");
+    assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")), [stored], "reading it wrote the file");
     assert.ok(logged.some((l) => l.startsWith("[osc]") && l.includes("Left off")), `no [osc] line names it: ${logged.join("|")}`);
 
     await oscManager.updateTarget({ id: OFF, patch: { enabled: false } });
+    await oscStore.reload();
     await oscManager.init();
     assert.equal(oscManager.listTargets().find((x) => x.id === OFF)?.enabled, false, "the restart switched the operator's choice back on");
+    await oscManager.whenListening();
+  });
+
+  test("restoring a backup with no targets in it keeps a target switched off after the upgrade off", async (t) => {
+    captureConsole(t, "log");
+    captureConsole(t, "warn");
+    const OFF = "efefefef-0000-4000-8000-000000000009";
+    await setTargets([{ id: OFF, name: "Switched off since", enabled: true, config: { host: IP_HOST, port: 8000 } }]);
+    await settingsStore.patch({ oscFeedbackPort: PORT });
+    await oscManager.init();
+    await oscManager.updateTarget({ id: OFF, patch: { enabled: false } });
+    // A backup from before the upgrade: settings.json, and no osc-targets.json in it.
+    await configSnapshot.apply({ kind: "stage-utility-config", version: 1, createdAt: "2026-07-26T00:00:00.000Z", files: { "settings.json": { oscFeedbackPort: PORT, onboardingDismissed: true } } });
+    // The restart a restore ends in: every file read cold from disk.
+    const restored = JSON.parse(await fs.readFile(path.join(TMP, "settings.json"), "utf8"));
+    assert.equal(restored.onboardingDismissed, true, "the backup's settings.json did not land");
+    t.mock.method(settingsStore, "load", async () => restored);
+    await oscStore.reload();
+    await oscManager.init();
+    assert.equal(oscManager.listTargets().find((x) => x.id === OFF)?.enabled, false, "the restore switched the operator's off back on");
+    await oscManager.whenListening();
+  });
+
+  test("a restored backup's targets carry their own answer", async (t) => {
+    const logged = captureConsole(t, "log");
+    captureConsole(t, "warn");
+    const target = { enabled: false, config: { host: IP_HOST, port: 8000 } };
+    const SINCE = "efefefef-0000-4000-8000-00000000000a";
+    const EARLIER = "efefefef-0000-4000-8000-00000000000b";
+    await configSnapshot.apply({ kind: "stage-utility-config", version: 1, createdAt: "2026-07-26T00:00:00.000Z", files: { "osc-targets.json": [
+      { ...target, id: SINCE, name: "Off since", offMeansOff: true },
+      { ...target, id: EARLIER, name: "Off earlier" },
+    ] } });
+    await oscStore.reload();
+    await oscManager.init();
+    const enabled = (id: string) => oscManager.listTargets().find((x) => x.id === id)?.enabled;
+    assert.equal(enabled(SINCE), false, "a backup's target switched off since the upgrade was restored on");
+    assert.equal(enabled(EARLIER), true, "a backup's target an earlier release left off was restored off, and goes silent");
+    assert.ok(logged.some((l) => l.startsWith("[osc] osc-targets.json") && l.includes("Off earlier") && !l.includes("Off since")), `no [osc] line names only it: ${logged.join("|")}`);
+    await oscManager.whenListening();
+  });
+
+  test("on a 1.29.1-beta.4 install, whose one-time pass already ran, a target switched off since stays off and the flag goes", async (t) => {
+    const logged = captureConsole(t, "log");
+    // As beta.4 left it: the pass recorded in settings.json, and a target the
+    // operator switched off after it, saved without the mark.
+    const OFF = "bcbcbcbc-0000-4000-8000-00000000000c";
+    await fs.writeFile(path.join(TMP, "osc-targets.json"), JSON.stringify([{ id: OFF, name: "Off on beta.4", enabled: false, config: { host: IP_HOST, port: 8000 } }]), "utf8");
+    await settingsStore.patch({ oscFeedbackPort: PORT, oscTargetsSwitchedOn: true });
+    await oscStore.reload();
+    await oscManager.init();
+    assert.equal(oscManager.listTargets().find((x) => x.id === OFF)?.enabled, false, "the upgrade switched beta.4's off back on");
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(TMP, "osc-targets.json"), "utf8")).map((x: { offMeansOff?: true }) => x.offMeansOff), [true], "the off was not saved with the mark");
+    assert.equal("oscTargetsSwitchedOn" in JSON.parse(await fs.readFile(path.join(TMP, "settings.json"), "utf8")), false, "the flag is still in settings.json");
+    assert.ok(logged.some((l) => l.startsWith("[osc]") && l.includes("Off on beta.4")), `no [osc] line names it: ${logged.join("|")}`);
+    await oscManager.whenListening();
+  });
+
+  test("when the bridge cannot save, the store's list reads off, so an export carries them off, and the flag stays", async (t) => {
+    captureConsole(t, "log");
+    const warned = captureConsole(t, "warn");
+    const OFF = "bcbcbcbc-0000-4000-8000-00000000000e";
+    await fs.writeFile(path.join(TMP, "osc-targets.json"), JSON.stringify([{ id: OFF, name: "Off on beta.4", enabled: false, config: { host: IP_HOST, port: 8000 } }]), "utf8");
+    await settingsStore.patch({ oscFeedbackPort: PORT, oscTargetsSwitchedOn: true });
+    await oscStore.reload();
+    // A read-only data directory fails the atomic write for real (as data-store.test.ts does).
+    await fs.chmod(TMP, 0o555);
+    try {
+      await oscManager.init();
+    } finally {
+      await fs.chmod(TMP, 0o755);
+    }
+    assert.equal((await oscStore.load()).find((x) => x.id === OFF)?.enabled, false, "the store's list shows beta.4's off ON after the failed save");
+    assert.equal((await settingsStore.load()).oscTargetsSwitchedOn, true, "the flag went with the targets unsaved");
+    assert.ok(warned.some((l) => l.includes("runs again at the next start")), `no [osc] warning: ${warned.join("|")}`);
+    await oscManager.whenListening();
+  });
+
+  test("restoring a 1.29.1-beta.4 backup keeps the targets switched off there off", async (t) => {
+    captureConsole(t, "log");
+    captureConsole(t, "warn");
+    const OFF = "bcbcbcbc-0000-4000-8000-00000000000d";
+    await configSnapshot.apply({ kind: "stage-utility-config", version: 1, createdAt: "2026-07-26T00:00:00.000Z", files: {
+      "settings.json": { oscFeedbackPort: PORT, oscTargetsSwitchedOn: true },
+      "osc-targets.json": [{ id: OFF, name: "Off in the backup", enabled: false, config: { host: IP_HOST, port: 8000 } }],
+    } });
+    // The restart a restore ends in: every file read cold from disk.
+    const restored = JSON.parse(await fs.readFile(path.join(TMP, "settings.json"), "utf8"));
+    t.mock.method(settingsStore, "load", async () => restored);
+    await oscStore.reload();
+    await oscManager.init();
+    assert.equal(oscManager.listTargets().find((x) => x.id === OFF)?.enabled, false, "the restore switched beta.4's off back on");
     await oscManager.whenListening();
   });
 
   test("a new target is made switched on", async () => {
     const made = (await oscManager.addTarget({ name: "New desk" })).find((x) => x.name === "New desk");
     assert.equal(made?.enabled, true);
-  });
-
-  test("a start that read settings.json from defaults leaves the targets as they are", async (t) => {
-    captureConsole(t, "log");
-    captureConsole(t, "warn");
-    // A corrupt settings.json is set aside and served as the defaults: no flag,
-    // though the pass may well have run. Switching on then would undo the operator's offs.
-    const OFF = "cdcdcdcd-0000-4000-8000-000000000008";
-    await setTargets([{ id: OFF, name: "Operator off", enabled: false, config: { host: IP_HOST, port: 8000 } }]);
-    const real = await settingsStore.load();
-    t.mock.method(settingsStore, "load", async () => ({ ...real, oscFeedbackPort: PORT, oscTargetsSwitchedOn: undefined }));
-    t.mock.method(settingsStore, "loadedFromCorrupt", () => true);
-    await oscManager.init();
-    assert.equal(oscManager.listTargets().find((x) => x.id === OFF)?.enabled, false, "a settings file read from defaults switched the operator's off back on");
-  });
-
-  // Last: a store that failed to read refuses saves for the rest of the process.
-  test("a start that could not read the targets leaves the pass for one that can", async (t) => {
-    captureConsole(t, "log");
-    captureConsole(t, "warn");
-    captureConsole(t, "error");
-    // Stored off, with a field this build does not know and its own key order:
-    // only `enabled` may change.
-    const OFF = "abababab-0000-4000-8000-000000000007";
-    const stored = { config: { port: 8000, host: IP_HOST }, enabled: false, name: "Unread", id: OFF, extra: "kept" };
-    await settingsStore.patch({ oscFeedbackPort: PORT, oscTargetsSwitchedOn: undefined });
-    await fs.writeFile(path.join(TMP, "osc-targets.json"), JSON.stringify([stored]), "utf8");
-    await fs.chmod(path.join(TMP, "osc-targets.json"), 0o000);
-    await oscStore.reload();
-    await oscManager.init();
-    assert.notEqual((await settingsStore.get()).oscTargetsSwitchedOn, true, "the pass was recorded without reading the targets");
-    // A later start can read it, and switches it on.
-    await fs.chmod(path.join(TMP, "osc-targets.json"), 0o644);
-    t.mock.method(oscStore, "refusingSaves", () => null);
-    let saved: unknown = null;
-    t.mock.method(oscStore, "save", async (next: unknown) => {
-      saved = next;
-    });
-    t.mock.method(oscStore, "load", async () => [stored]);
-    await oscManager.init();
-    assert.deepEqual(saved, [{ ...stored, enabled: true }], "the pass changed more than the switch");
   });
 });

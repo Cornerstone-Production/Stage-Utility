@@ -158,7 +158,9 @@ const lists: List[] = [
     owner: oscStore,
     method: "save",
     rows: () => oscManager.listTargets().map(configRow),
-    saved: (p) => p as Record<string, unknown>[],
+    // Every save marks its targets as kept since off meant off (osc-store.ts
+    // readAsSwitchedOn); the mark is the file's, not a field of the list.
+    saved: (p) => asRows(p).map(({ offMeansOff: _o, ...r }) => r),
     seed: () => {
       clearWithdrawals(oscManager);
       internals<unknown>(oscManager).targets = [oscTarget("a"), oscTarget("b")];

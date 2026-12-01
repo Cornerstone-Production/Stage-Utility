@@ -348,7 +348,7 @@ const kioskDiscoveryPort: KeyCheck = (v, k) => {
 };
 
 /**
- * Every settings key, and what a restore holds it to. The three layout migration
+ * Every settings key, and what a restore holds it to. The three migration
  * flags (layoutDefaultsCleaned, cardHairlineRaised, screenRolesFromView) are restored with the backup's views.json, which they
  * describe: a backup taken after a pass carries views that pass already changed, and dropping the flag
  * would run it again over them (the first of those passes, run twice, took the
@@ -434,8 +434,8 @@ const KEYS: { [K in keyof Required<SettingsData>]: KeyCheck } = {
   layoutDefaultsCleaned: bool,
   cardHairlineRaised: bool,
   screenRolesFromView: bool,
-  // Restored as the backup has it. A snapshot carrying osc-targets.json without
-  // settings.json keeps the live flag over its targets.
+  // Restored as a 1.29.1-beta.4 backup has it: it says that backup's switched-off
+  // OSC targets were switched off on purpose (osc-manager.ts bridgeBeta4).
   oscTargetsSwitchedOn: bool,
 };
 
