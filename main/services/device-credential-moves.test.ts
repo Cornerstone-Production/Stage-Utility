@@ -9,7 +9,8 @@
 // and importFeeds, the bodies of their routes. Connections stay disabled and no
 // relay is attached, so nothing is dialled, apart from the one enabled Spectera
 // case, which dials two loopback HTTPS servers made for the run, and the
-// provider switch and the overlapping reconciles, which run fake drivers. The import's
+// provider switch and the overlapping reconciles, which run fake drivers. The
+// import's
 // ordinary cases are driven through its route in video-transfer-routes.test.ts.
 
 import assert from "node:assert/strict";
@@ -148,14 +149,17 @@ describe("a Spectera connection", () => {
 /** Fake drivers in place of the real ones: nothing is dialled. Each connect waits
  *  for `gate`, as a driver that dials before it returns would. */
 function fakeDrivers(t: TestContext, gate: Promise<void> = Promise.resolve()) {
-  const made: { providerId: string; stopped: boolean }[] = [];
+  const made: { providerId: string; stopped: boolean; meterRateMs?: unknown }[] = [];
   t.mock.method(providerRegistry, "createProvider", (providerId: string) => {
-    const driver = { providerId, stopped: false };
+    const driver: (typeof made)[number] = { providerId, stopped: false };
     made.push(driver);
     return {
       id: providerId,
       label: providerId,
-      connect: () => gate,
+      connect: (cfg: Record<string, unknown>) => {
+        driver.meterRateMs = cfg.meterRateMs;
+        return gate;
+      },
       disconnect: async () => {
         driver.stopped = true;
       },
@@ -165,7 +169,8 @@ function fakeDrivers(t: TestContext, gate: Promise<void> = Promise.resolve()) {
       getConnectionState: () => "connected" as const,
     };
   });
-  return { started: () => made.length, running: () => made.filter((d) => !d.stopped).map((d) => d.providerId) };
+  const live = () => made.filter((d) => !d.stopped);
+  return { started: () => made.length, running: () => live().map((d) => d.providerId), rates: () => live().map((d) => d.meterRateMs) };
 }
 
 /** A promise and the function that resolves it. */
@@ -195,9 +200,8 @@ describe("a running connection switched to another provider at the same address"
 describe("overlapping reconciles, with a driver whose connect waits on the network", () => {
   // Each reconcile checks for a running driver, awaits a connect, then records
   // the driver: two at once both found none, and both started one. Each test
-  // holds the first connect open, starts the second change, and lets it run for
-  // a moment before the connect returns: a fixed wait, because once fixed the
-  // second change waits, so there is nothing of it to wait for.
+  // holds a connect open while a second change runs for a fixed 50 ms: once
+  // fixed, that change waits, so there is nothing of it to wait for.
   async function receivers(): Promise<string> {
     const list = await wirelessManager.addConnection({ name: "Receivers", providerId: "shure-ulxd" });
     return list[list.length - 1]!.id;
@@ -238,6 +242,26 @@ describe("overlapping reconciles, with a driver whose connect waits on the netwo
       assert.equal(row?.connection, "disconnected");
     } finally {
       gate.resolve();
+      await wirelessManager.updateConnection({ id, patch: { enabled: false } });
+    }
+  });
+
+  test("a meter rate set while one is out restarts the driver it was connecting", async (t) => {
+    const gate = deferred();
+    const drivers = fakeDrivers(t, gate.promise);
+    const id = await receivers();
+    const before = wirelessManager.getMeterRate();
+    try {
+      const enabling = wirelessManager.updateConnection({ id, patch: { enabled: true, config: { host: "receivers.example" } } });
+      await until(() => drivers.started() === 1, "the first connect");
+      const setting = wirelessManager.setMeterRate(before + 500);
+      await sleep(50);
+      gate.resolve();
+      await within(Promise.all([enabling, setting]), "the save and the meter rate");
+      assert.deepEqual(drivers.rates(), [before + 500], "the meter rate of each driver still running");
+    } finally {
+      gate.resolve();
+      await wirelessManager.setMeterRate(before);
       await wirelessManager.updateConnection({ id, patch: { enabled: false } });
     }
   });
