@@ -93,13 +93,16 @@ async function openConsole(id: string, answer: (url: string, init?: RequestInit)
       React.createElement(TooltipProvider, null, React.createElement(RouterProvider, { router }), React.createElement(ConfirmHost), React.createElement(Toaster)),
     ),
   );
-  await settle();
-  await settle();
-  await settle();
   restoreFetch = f.restore;
+  // Wait for the page, not for a count of turns: the state read, the render and the
+  // calendar's own read are each a fetch, and how many turns they take is the machine's
+  // to decide. A calendar is drawn once its chevrons are; a custom console once its Edit is.
+  await eventually(() => assert.equal(has(id === CALENDAR.id ? "Previous month" : "Edit"), true, "the console page never finished drawing"));
 }
 
-const has = (name: string) => screen.queryByRole("button", { name }) !== null;
+function has(name: string): boolean {
+  return screen.queryByRole("button", { name }) !== null;
+}
 
 describe("the console page of a calendar", () => {
   test("draws the calendar with its month chevrons", async () => {
