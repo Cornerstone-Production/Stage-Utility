@@ -445,11 +445,13 @@ jobs:
             echo
             echo "Artifacts are built once the tag lands."
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "skip=false" >> "$GITHUB_OUTPUT"
-          echo "version=$NEXT" >> "$GITHUB_OUTPUT"
-          echo "level=$LEVEL" >> "$GITHUB_OUTPUT"
-          echo "last=$LAST" >> "$GITHUB_OUTPUT"
-          echo "stable=$STABLE" >> "$GITHUB_OUTPUT"
+          {
+            echo "skip=false"
+            echo "version=$NEXT"
+            echo "level=$LEVEL"
+            echo "last=$LAST"
+            echo "stable=$STABLE"
+          } >> "$GITHUB_OUTPUT"
 
       # The sign job signs every payload a machine updates itself from (see
       # scripts/sign-release-assets.sh), and a published release cannot be added
@@ -839,7 +841,7 @@ jobs:
           test "$(./node -v)" != "" || { echo "bundled node will not run"; exit 1; }
           STAGE_UTILITY_DATA=/tmp/smoke-data STAGE_UTILITY_PORT=8912 \
             STAGE_UTILITY_FRIENDLY_PORT=0 ./node server.mjs > /tmp/smoke.log 2>&1 &
-          for i in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             sleep 1
             curl -fsS --max-time 3 http://localhost:8912/api/state >/dev/null 2>&1 && break
           done
@@ -1015,10 +1017,11 @@ jobs:
           else
             echo "::error title=Release signing::v$V is published WITHOUT signatures: $why. Every Mac helper and Windows kiosk refuses an unsigned update, so they stay on the version they have until a signed release."
           fi
+          if [ "$PRE" = true ]; then kind=--prerelease; else kind=--latest; fi
           gh release create "v$V" \
             --title "v$V" \
             --notes-file /tmp/notes.md \
-            $([ "$PRE" = true ] && echo --prerelease || echo --latest) \
+            "$kind" \
             "${assets[@]}"
           echo "published v$V with ${#assets[@]} assets"
 
