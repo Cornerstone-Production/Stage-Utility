@@ -377,9 +377,10 @@ export class NoDuplicateServerError extends Error {
   }
 }
 
-/** A write to a view that is not there (never was, or was deleted): the views router answers 404. */
+/** A write to a view that is not there (never was, or was deleted): a 404. */
 export class ViewNotFoundError extends Error {
   readonly code = "view-not-found";
+  readonly status = 404;
   constructor() {
     super("That view was not found: it may have been deleted.");
     this.name = "ViewNotFoundError";
@@ -5889,7 +5890,16 @@ export class StageController {
    * `this.state`.
    */
   async reloadViews(): Promise<StageState> {
-    const views = await viewsStore.load();
+    // A write's change is in the state before its save is in the cache `load` reads: wait for the
+    // saves queued, and go round again if a write began meanwhile, so nothing awaits between the
+    // read and the assignment below.
+    let before: View[];
+    let views: View[];
+    do {
+      before = this.state.views;
+      await viewsStore.settled();
+      views = await viewsStore.load();
+    } while (this.state.views !== before);
     this.state = { ...this.state, views };
     // An import adds boards as well as views, and the rows of every board an
     // imported screen or widget shows are on disk but not yet in memory.
