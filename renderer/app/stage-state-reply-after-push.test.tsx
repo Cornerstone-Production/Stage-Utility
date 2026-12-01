@@ -158,6 +158,39 @@ describe("an optimistic write that is refused after a newer push", () => {
   }
 });
 
+describe("an optimistic write that is refused after telemetry moved", () => {
+  // slots:devices merges meters into the same entry several times a second while
+  // the write is out. Putting the whole entry back would drop those readings until
+  // the next one; only what the write changed goes back.
+  test("puts back the field it changed and keeps the telemetry", async () => {
+    const net = holdWrites({ error: "no" }, 500);
+    try {
+      const m = mount();
+      const slot = { id: "slot-1", name: "Lead vocal", device: null };
+      await settle(); // the store's first read is in, so it does not land over the slot below
+      act(() => {
+        m.client.setQueryData(["stage:getState"], { ...named("Before"), slotsByView: { v1: [slot] } });
+      });
+      await settle();
+      let done!: Promise<unknown>;
+      act(() => {
+        done = setViewShowInSidebar(m.client, "v1", false);
+      });
+      await settle();
+      await act(async () => FakeEventSource.last!.push("slots:devices", { "slot-1": { battery: 42 } }));
+      await act(async () => net.release());
+      await done;
+      await settle();
+      const state = m.client.getQueryData<StageState>(["stage:getState"])!;
+      assert.equal(state.views[0]!.showInSidebar, undefined, "the refused change was left on screen");
+      assert.equal((state.slotsByView.v1![0] as { device?: { battery?: number } }).device?.battery, 42, "the rollback dropped telemetry merged while the write was out");
+    } finally {
+      net.release();
+      net.restore();
+    }
+  });
+});
+
 describe("a write that makes a view or a screen, answered after a push that predates it", () => {
   // The id the handler returns is selected or opened at once. The push that skipped the reply does
   // not hold the new thing yet (its own push is still on the way: milliseconds on the stream, a poll
