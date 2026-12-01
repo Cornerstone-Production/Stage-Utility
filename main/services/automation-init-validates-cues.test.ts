@@ -24,15 +24,13 @@
 // and why.
 
 import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
+import { before, describe, test } from "node:test";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "cue-init-validate-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("cue-init-validate-", { home: true });
 
 /** One call-by-name cue, exactly as automation-rules.json stores it. */
 function cue(name: string, params: Record<string, string | number> = {}) {
@@ -70,10 +68,6 @@ await fs.writeFile(
 );
 
 const { automationEngine } = await import("./automation-engine.js");
-
-after(async () => {
-  await fs.rm(TMP, { recursive: true, force: true });
-});
 
 let warnings: string[] = [];
 

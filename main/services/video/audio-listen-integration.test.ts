@@ -11,17 +11,16 @@
 import { strict as assert } from "node:assert";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, test } from "node:test";
 import { promisify } from "node:util";
 import { sleep, untilValue } from "../fixtures/within.js";
 import { tcpPort, udpPort } from "../fixtures/free-port.js";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 const execFileP = promisify(execFile);
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-listen-int-"));
-process.env.STAGE_UTILITY_DATA = TMP;
+const TMP = tempDataDir("stage-listen-int-");
 const { ensureBinary } = await import("./acquire.js");
 const { findFfmpeg } = await import("./ffmpeg-system.js");
 const { MediaMtxRelay } = await import("./mediamtx-relay.js");

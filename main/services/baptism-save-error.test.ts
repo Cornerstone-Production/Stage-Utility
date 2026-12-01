@@ -22,12 +22,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-baptism-save-error-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-baptism-save-error-", { home: true });
 
 import { baptismSessionId, type BaptismSaveError, type BaptismState } from "../types/stage.js";
 import { interceptAddSession, sleep, type AddSession } from "./baptism-save-harness.js";

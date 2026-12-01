@@ -11,14 +11,12 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { afterEach, describe, test } from "node:test";
-import * as os from "node:os";
-import * as path from "node:path";
-import * as fsp from "node:fs/promises";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 // The route pulls in the integration manager, which resolves the data directory
 // at import. Point it somewhere disposable BEFORE that happens — never at the
 // operator's real ~/.stage-utility.
-process.env.STAGE_UTILITY_DATA = await fsp.mkdtemp(path.join(os.tmpdir(), "log-routes-"));
+tempDataDir("log-routes-");
 
 const { logAuthed, logRoutes } = await import("./log-routes.js");
 const { captureConsole } = await import("../fixtures/capture-console.js");

@@ -18,16 +18,12 @@
 
 import assert from "node:assert/strict";
 import { describe, it, beforeEach, afterEach, mock, type TestContext } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 
 import type { ServiceAttendance } from "../types/stage.js";
 import { makeLive } from "./fixtures/live-dto.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-attendance-taper-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-attendance-taper-", { home: true });
 
 const { settingsStore, DEFAULT_TAPER_WINDOW } = await import("./settings-store.js");
 await settingsStore.patch({ timezone: "America/Chicago" });
