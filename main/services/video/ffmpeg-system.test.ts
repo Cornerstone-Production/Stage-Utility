@@ -1,13 +1,12 @@
 import { strict as assert } from "node:assert";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { captureConsole } from "../fixtures/capture-console.js";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-ffmpeg-system-"));
-process.env.STAGE_UTILITY_DATA = path.join(TMP, "data");
+const TMP = tempDataDir("stage-ffmpeg-system-");
 const { createFfmpegFinder, findFfmpeg, installHint, namesFfmpeg, parseFfmpegPath, publicFfmpegStatus, RECHECK_AFTER_MS, setFfmpegPath } = await import("./ffmpeg-system.js");
 const { loadFfmpegPath } = await import("./ffmpeg-path-store.js");
 

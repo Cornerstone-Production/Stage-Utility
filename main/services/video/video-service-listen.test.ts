@@ -4,17 +4,15 @@
 // and supervisor; the one real ffmpeg is in audio-listen-integration.test.ts.
 
 import { strict as assert } from "node:assert";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, test } from "node:test";
 
 import { captureConsole } from "../fixtures/capture-console.js";
 import { within } from "../fixtures/within.js";
 import { FakeSupervisor } from "../fixtures/fake-supervisor.js";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-video-listen-"));
-process.env.STAGE_UTILITY_DATA = TMP;
+tempDataDir("stage-video-listen-");
 const { videoService, videoPollDeps } = await import("./video-service.js");
 const { fakeRelay } = await import("../fixtures/fake-relay.js");
 const { DEFAULT_VIDEO_PORTS } = await import("../../types/video.js");
@@ -23,7 +21,6 @@ type RelayRtsp = import("./video-service.js").RelayRtsp;
 type RelayFeed = import("./relay.js").RelayFeed;
 type FfmpegResult = import("./ffmpeg-system.js").FfmpegResult;
 type FfmpegFinder = import("./ffmpeg-system.js").FfmpegFinder;
-
 
 const FFMPEG_OK: FfmpegResult = { ok: true, path: "/usr/bin/ffmpeg", resolvedPath: "/usr/bin/ffmpeg", version: "7.1", source: "automatic" };
 const FFMPEG_MISSING: FfmpegResult = {

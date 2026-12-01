@@ -4,15 +4,11 @@
 // no sockets, no devices.
 
 import assert from "node:assert/strict";
-import { test, describe, beforeEach, after } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { test, describe, beforeEach } from "node:test";
 import { captureConsole, captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-automation-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-automation-", { home: true });
 
 const { automationEngine } = await import("./automation-engine.js");
 const { automationLog } = await import("./automation-log.js");
@@ -54,10 +50,6 @@ AUTOMATION_ACTIONS["test.fail"] = {
   params: [],
   run: async () => ({ ok: false, detail: "the timer is idle, so there is no next person" }),
 };
-
-after(async () => {
-  await fs.rm(TMP, { recursive: true, force: true });
-});
 
 const NOW = Date.parse("2026-07-26T10:00:00Z");
 // Item mode always carries the live item's id (pco-service.ts getLive).

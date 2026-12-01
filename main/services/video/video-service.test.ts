@@ -2,17 +2,15 @@ import { strict as assert } from "node:assert";
 import { beforeEach, test } from "node:test";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { captureConsole } from "../fixtures/capture-console.js";
 import { within, until } from "../fixtures/within.js";
 import { FakeSupervisor } from "../fixtures/fake-supervisor.js";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 // Before any store is constructed: every import below builds its stores
 // against this directory, never the default data folder.
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-video-service-"));
-process.env.STAGE_UTILITY_DATA = TMP;
+const TMP = tempDataDir("stage-video-service-");
 const { videoService, STATUS_POLL_MS, PENDING_MARK_TTL_MS, RELAY_BOOT_GRACE_MS, RECENT_REQUEST_MS, videoPollDeps } =
   await import("./video-service.js");
 const { feedSecretSlot } = await import("./feed-id.js");
@@ -139,7 +137,6 @@ test("a pull or push feed reads standby, not offline, while no relay is attached
 // to a single process), a failing poll's behaviour, the seen store's
 // write-failure handling, and the guard against a stale in-flight poll.
 
-
 /** A fake child process for the tests that drive a REAL RelaySupervisor —
  *  structurally satisfies SupervisedChild (an EventEmitter with
  *  pid/stdout/stderr/kill) with no cast, the same way supervisor.test.ts's
@@ -153,7 +150,6 @@ class FakeChild extends EventEmitter {
     return true;
   }
 }
-
 
 const readyPath = (overrides: Partial<RelayPath> = {}): RelayPath => ({
   name: "cam",

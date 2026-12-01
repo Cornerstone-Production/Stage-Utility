@@ -1,13 +1,9 @@
 import assert from "node:assert/strict";
-import { describe, it, after, type TestContext } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-invoke-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-invoke-", { home: true });
 
 const { invokeAction } = await import("./action-invoke.js");
 const { AUTOMATION_ACTIONS } = await import("./automation-actions.js");
@@ -139,4 +135,3 @@ describe("invokeAction — a refusal leaves a line on /log", () => {
   });
 });
 
-after(() => fs.rm(TMP, { recursive: true, force: true }));
