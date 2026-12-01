@@ -9,6 +9,11 @@ you can place on a screen.
 **Planning Center is the exception** — it supplies the plan, the people and the
 countdown, so the app needs it.
 
+An OSC, RossTalk or wireless target takes effect once it is saved, and a refused save leaves it
+as it was. Removing an OSC or RossTalk target, or switching one off, applies at once and stays
+that way if the save fails; the `[osc]` or `[rosstalk]` line says so ([When a target or rule will
+not save](../ops/reliability.md#when-a-target-or-rule-will-not-save)).
+
 | Integration | What it surfaces |
 |---|---|
 | [Planning Center](planning-center.md) | Service plans, live rundown, pre-service countdown, room and event calendar |

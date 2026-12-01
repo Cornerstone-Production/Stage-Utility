@@ -38,7 +38,7 @@ exists. The username is fixed and not asked for.
 A saved change to a running connection's provider, address, password or other
 setting reconnects it with the new settings, so its readings drop for a moment;
 `/log` records `[device-manager] reconnecting changed connection: <id>`. A rename
-does not reconnect.
+does not reconnect, and neither does a blank field saved where none was set.
 
 State broadcasts on the `wireless:connections-changed` SSE channel (connection
 list + runtime status). Charger bays are pushed on `wireless:chargers` whenever a
@@ -68,7 +68,8 @@ control / telemetry (Shure networked gear uses TCP 2202).
 toggle → **Add connection** → pick the provider, name it, and enter Device IP,
 TCP Port, and Number of Channels (Number of Bays for an SBC charger: two per
 SBC220, up to four linked behind one IP) → enable it → **Test connection**. The global
-meter rate is set once and applies to all wireless gear.
+meter rate is set once and applies to all wireless gear; it defaults to 1000 ms, is never
+below 100 ms, and changing it reconnects every connection.
 
 **On a layout:** add object → wireless:
 - **Wireless summary** — online count (`online/total`), the lowest battery %, and
@@ -179,6 +180,12 @@ answer means it is idle and stays connected, no answer within 10 s marks its
 packs offline and starts the retries. How often a quiet Spectera base station
 sends on its own has not been measured on hardware, which is why silence alone
 never marks it offline.
+
+A Shure link that sends more than 64 KiB with no frame end has its buffer dropped,
+logged once as `[shure:<id>] receive buffer passed 65536 characters with no frame end`,
+and resumes at the next frame. A Spectera base station that refuses the telemetry
+subscription, does not open the stream within 20 s, or overruns the stream buffer is
+logged the same way, once per outage.
 
 A failed link is logged once per outage rather than once per retry, tagged by
 driver and naming the device's address: a refused Spectera password
