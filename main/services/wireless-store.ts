@@ -2,9 +2,9 @@
 // enabled, config, and a remembered certificate). Runtime fields
 // (connection/message/certificateChange) are never persisted.
 
-import { isStoredPinShape, pinFromStored, toStoredPin } from "../providers/wireless/tls-certificate.js";
+import { pinFromStored, toStoredPin } from "../providers/wireless/tls-certificate.js";
 import { DataStore } from "./data-store.js";
-import { checked, optional, refuse, targetEntries } from "./restore-check.js";
+import { checked, optional, targetEntries } from "./restore-check.js";
 import { splitConfig } from "./wireless-credentials.js";
 
 export interface WirelessConnectionConfig {
@@ -30,18 +30,18 @@ export const wirelessStore = new DataStore<WirelessConnectionConfig[]>("wireless
   // this file, which splitConfig keeps out on a save. A restore cannot write
   // secrets.bin, so a credential in a restored config is dropped, not stored.
   // A remembered certificate comes back as the certificate and its date only:
-  // fingerprints are worked out from it on load. One that cannot be read (a
-  // damaged file, which every backup of that box carries) is restored as it is:
-  // nothing is sent to that base station until a certificate is trusted.
+  // fingerprints are worked out from it on load. Anything else stored there (a
+  // damaged file, of any shape, which every backup of that box carries) is
+  // restored as it is and loads as unreadable: nothing is sent to that base
+  // station until a certificate is trusted.
   restoreCheck: checked((raw) =>
     targetEntries(raw, "the wireless connections").map((c, i) => {
       optional(c.providerId, "string", `wireless connection ${i + 1}'s provider`);
       const { tlsPin, ...rest } = c;
       const entry = { ...rest, config: splitConfig((c.config ?? {}) as Record<string, unknown>).safe };
       if (tlsPin === undefined) return entry;
-      if (!isStoredPinShape(tlsPin)) refuse(`wireless connection ${i + 1}'s remembered certificate is not a certificate with a date it was trusted`);
       const pin = pinFromStored(tlsPin);
-      return { ...entry, tlsPin: toStoredPin(pin ?? tlsPin) };
+      return { ...entry, tlsPin: pin ? toStoredPin(pin) : tlsPin };
     }),
   ),
 });

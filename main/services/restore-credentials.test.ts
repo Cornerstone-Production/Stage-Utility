@@ -246,3 +246,18 @@ test("a backup taken while a certificate is unreadable restores, and the driver 
     await station.close();
   }
 });
+
+test("a backup of a box whose remembered certificate has lost its shape restores", async () => {
+  // The reviewer's case: damaged on disk, written back by a save, copied into the backup.
+  const { wirelessManager } = await import("./wireless-manager.js");
+  for (const damaged of [{ certPem: "x" }, null, "garbage"]) {
+    await fs.writeFile(path.join(getUserDataPath(), "wireless-connections.json"), JSON.stringify([{ ...spectera("u", "base-a.example"), tlsPin: damaged }]));
+    await wirelessStore.reload();
+    await wirelessManager.init();
+    await wirelessManager.updateConnection({ id: "u", patch: { name: "renamed" } });
+    const bundle = JSON.parse(JSON.stringify(await configSnapshot.build()));
+    const out = await configSnapshot.apply(bundle).then(() => "applied", (e: unknown) => `refused: ${String(e)}`);
+    assert.equal(out, "applied", `a backup holding ${JSON.stringify(damaged)} could not be restored`);
+    assert.deepEqual(await writtenPin("u"), damaged);
+  }
+});

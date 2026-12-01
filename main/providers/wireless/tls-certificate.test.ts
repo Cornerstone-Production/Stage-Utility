@@ -18,7 +18,7 @@ import ts from "typescript";
 
 import { makeCertificate, startSelfSignedServer, type CertificatePair, type SelfSignedServer } from "../../services/fixtures/self-signed-page.js";
 import * as https from "node:https";
-import { certificateFromPem, PinnedAgent, presentedInstead, readPresentedCertificate, type PresentedCertificate } from "./tls-certificate.js";
+import { certificateFromPem, PinnedAgent, presentedInstead, readPresentedCertificate, storedPinKey, type PresentedCertificate } from "./tls-certificate.js";
 
 describe("reading a presented certificate", () => {
   let pair: CertificatePair;
@@ -65,6 +65,16 @@ describe("reading a presented certificate", () => {
     assert.notEqual(again.certSha256, first.certSha256, "the re-issue is the same certificate, so this case proves nothing");
     assert.equal(again.spkiSha256, first.spkiSha256, "a re-issue for the same key reads as a different key");
     assert.notEqual(different.spkiSha256, first.spkiSha256, "a certificate for another key reads as the same key");
+  });
+
+  it("gives every stored pin but none a key: unreadable ones, null included, a key of their own", () => {
+    // Load treats anything but undefined as a remembered certificate; the
+    // restore's password rule must read them the same way.
+    assert.equal(storedPinKey(undefined), null);
+    for (const damaged of [null, "garbage", { certPem: "x" }, { certPem: 42, trustedAt: "2026-09-14T10:00:00.000Z" }]) {
+      assert.equal(storedPinKey(damaged), "unreadable", `${JSON.stringify(damaged)} read as no pin at all`);
+    }
+    assert.equal(storedPinKey({ certPem: pair.cert, trustedAt: "2026-09-14T10:00:00.000Z" }), certificateFromPem(pair.cert).spkiSha256);
   });
 
   it("refuses text that is not a certificate", () => {

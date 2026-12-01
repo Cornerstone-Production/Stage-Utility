@@ -60,7 +60,7 @@ export function toStoredPin(pin: StoredTlsPin): StoredTlsPin {
 }
 
 /** Whether `stored` has the shape of a stored pin: certificate text and a date. It may still not be a certificate. */
-export function isStoredPinShape(stored: unknown): stored is StoredTlsPin {
+function isStoredPinShape(stored: unknown): stored is StoredTlsPin {
   if (!stored || typeof stored !== "object") return false;
   const { certPem, trustedAt } = stored as Record<string, unknown>;
   return typeof certPem === "string" && typeof trustedAt === "string";
@@ -68,12 +68,13 @@ export function isStoredPinShape(stored: unknown): stored is StoredTlsPin {
 
 /**
  * Which key a stored pin requires, for deciding where a password may go: its
- * SHA-256; "unreadable" for one stored that cannot be read, which requires no
- * key at all (nothing is sent until one is trusted) and so is a key of its own,
- * unlike none and unlike every real one; null for no pin.
+ * SHA-256; "unreadable" for anything else stored there, null and a lost shape
+ * included, which requires no key at all (nothing is sent until one is
+ * trusted) and so is a key of its own, unlike none and unlike every real one;
+ * null only for no pin, as load reads it.
  */
 export function storedPinKey(stored: unknown): string | null {
-  if (stored === undefined || stored === null) return null;
+  if (stored === undefined) return null;
   return pinFromStored(stored)?.spkiSha256 ?? "unreadable";
 }
 
