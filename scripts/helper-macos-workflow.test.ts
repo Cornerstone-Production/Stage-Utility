@@ -355,18 +355,20 @@ describe("the release build selects the Xcode the CI selects", () => {
   });
 
   it("is the same step, in the same place, in both workflows: after checkout, before the build", () => {
-    for (const [name, steps, build] of [
-      ["helper-macos.yml", job.steps ?? [], "./test.sh"],
-      ["release.yml", releaseHelper.steps ?? [], "build-app.sh"],
+    // release.yml reads the action from the tagged tree it checked out (`./`), not from the
+    // commit whose workflow runs (`$/`): an hourly beta release runs main's workflow.
+    for (const [name, steps, build, ref] of [
+      ["helper-macos.yml", job.steps ?? [], "./test.sh", SELECT_XCODE],
+      ["release.yml", releaseHelper.steps ?? [], "build-app.sh", SELECT_XCODE.replace("$/", "./")],
     ] as const) {
       const uses = steps.map((s) => s.uses ?? "");
       const checkout = uses.findIndex((u) => u.startsWith("actions/checkout@"));
-      const select = uses.indexOf(SELECT_XCODE);
+      const select = uses.indexOf(ref);
       const built = steps.findIndex((s) => s.run?.includes(build));
       assert.ok(checkout >= 0, `${name} checks out`);
       assert.ok(select > checkout, `${name} selects the Xcode after checkout`);
       assert.ok(built > select, `${name} builds after it selects the Xcode`);
-      assert.equal(uses.filter((u) => u === SELECT_XCODE).length, 1, `${name} selects it once`);
+      assert.equal(uses.filter((u) => u.endsWith("/.github/actions/select-xcode")).length, 1, `${name} selects it once`);
     }
   });
 });

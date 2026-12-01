@@ -214,12 +214,12 @@ its range. An entry has one of `betaOnly`, `omit` and `as`.
 Automated from the commit types above, by `.github/workflows/release.yml`. Your
 commit type is what picks the version, so it is worth getting right.
 
-| Push to | Produces |
-|---|---|
-| `beta` | a prerelease `X.Y.Z-beta.N`, tagged, published as a GitHub prerelease |
-| `main` | the release `X.Y.Z`, tagged, published as the latest GitHub release |
+| Branch | Released | Produces |
+|---|---|---|
+| `beta` | on the hour, when anything merged since the last tag | a prerelease `X.Y.Z-beta.N`, tagged, published as a GitHub prerelease |
+| `main` | on every push | the release `X.Y.Z`, tagged, published as the latest GitHub release |
 
-A push containing only `docs`/`chore`/`refactor`/`test`/`ci`/`build`/`revert`, or only
+A release containing only `docs`/`chore`/`refactor`/`test`/`ci`/`build`/`revert`, or only
 `feat`/`add`/`fix`/`perf`/`polish` commits scoped to the tooling (`release`, `ci`, `dx`,
 `test`), produces **no release at all**, so documentation churn and
 release-machinery fixes do not mint versions. The rule is
@@ -232,12 +232,12 @@ How that turns into a number, and how a running server gets the result, is in
 
 `package.json` is bumped and committed forward, then tagged. **Nothing is ever
 force-pushed** — deployments track `beta` and a rewrite breaks their in-app updater.
-The workflow runs lint, type-check, tests and build over the merged tree on every
-push to `beta` or `main`, releasable or not, and only then tags, so a red build
-cannot become a release. It is the one gate a push gets: the CI workflow runs on
+The workflow runs lint, type-check, tests and build over the merged tree, on every
+push to `main` and on each new `beta` head at the top of the hour, releasable or
+not, and only then tags, so a red build cannot become a release. It is the one gate a push gets: the CI workflow runs on
 pull requests only, and the release PR from `beta` to `main` is skipped there
-because its head is a `beta` commit the release run has already verified and
-marked with a `build` status. On `main` the gate is not run again when beta's release
+because its head is a `beta` commit the release run verifies and marks with a
+`build` status at the next hourly run. On `main` the gate is not run again when beta's release
 run passed it on the same tree, apart from the version its release bump changed in
 `package.json` and `package-lock.json` (`scripts/verified-tree.ts`); any other
 difference, or any doubt, and it runs.
@@ -247,8 +247,10 @@ the body.
 
 ### Release rhythm
 
-Beta prereleases ship continuously: every push to `beta` that carries a releasable
-commit mints one. Stable releases are promoted on a cadence instead: the release PR
+Beta prereleases ship on the hour: merges to `beta` queue, and the next hourly run
+releases all of them as one prerelease when any is releasable
+([Beta on the hour](ops/distribution.md#beta-on-the-hour); `gh workflow run
+release.yml --ref beta` releases it now). Stable releases are promoted on a cadence instead: the release PR
 from `beta` to `main` stays open and accumulates, and is merged about every two
 weeks, or sooner for a fix that cannot wait. The release it produces is the level of
 everything since the last stable tag.
@@ -378,8 +380,9 @@ read, or the Xcode selection (`.github/actions/select-xcode`) that the release
 workflow's helper build shares, changes. A gate job on Ubuntu decides that, and the
 build shows as skipped when it says no. On the release pull request the gate looks
 at the files of the latest push, as CodeQL does (above).
-A push to `beta` or `main` runs the gate once, in the release workflow, before it
-tags, and writes the result to the commit as a `build` status, red or green. The
+A push to `main`, and each new `beta` head at the next hourly run, runs the gate
+once, in the release workflow, before it tags, and writes the result to the commit
+as a `build` status, red or green. The
 release PR from `beta` to `main` therefore shows no CI job of its own: its
 `build` is that status on the `beta` head.
 

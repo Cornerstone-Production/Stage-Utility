@@ -245,10 +245,11 @@ describe("a workflow job that runs a TypeScript script", () => {
       "commit-lint.yml conventional-commits",
       "coverage.yml coverage",
       "public-hygiene.yml hygiene",
-      "release.yml already-verified",
       "release.yml archives",
       "release.yml artifacts",
+      "release.yml hourly",
       "release.yml release",
+      "release.yml target",
       "release.yml verify-checks",
       "release.yml verify-tests",
     ]);
