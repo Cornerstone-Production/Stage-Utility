@@ -5,13 +5,12 @@
 
 import { strict as assert } from "node:assert";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { describe, test } from "node:test";
 import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const DATA = fs.mkdtempSync(path.join(os.tmpdir(), "messaging-file-"));
-process.env.STAGE_UTILITY_DATA = DATA;
+const DATA = tempDataDir("messaging-file-");
 
 fs.writeFileSync(
   path.join(DATA, "messaging.json"),

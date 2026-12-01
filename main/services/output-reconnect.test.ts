@@ -11,23 +11,15 @@
 // walked without waiting it out.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
 import * as net from "node:net";
-import * as os from "node:os";
-import * as path from "node:path";
-import { after, test, type TestContext } from "node:test";
+import { test, type TestContext } from "node:test";
 import { until } from "./fixtures/within.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-output-reconnect-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-output-reconnect-", { home: true });
 
 const { RossTalkConnection } = await import("./rosstalk-manager.js");
 const { tslService } = await import("./tsl-service.js");
-
-after(async () => {
-  await fs.rm(TMP, { recursive: true, force: true });
-});
 
 /** A port that refuses: bound, read, and closed again. */
 async function refusingPort(): Promise<number> {

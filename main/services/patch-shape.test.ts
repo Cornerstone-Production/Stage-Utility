@@ -4,13 +4,12 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, describe, mock, test } from "node:test";
+import { describe, test } from "node:test";
+import { captureConsole } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "patch-shape-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("patch-shape-", { home: true });
 // patch.json as an older build, a hand edit or a restore might have left it, there before the store first reads it.
 await fs.writeFile(
   path.join(TMP, "patch.json"),
@@ -38,8 +37,6 @@ const { serviceCueRoutes } = await import("./routes/servicecue-routes.js");
 const { patchStore } = await import("./patch-store.js");
 
 import type { PatchEndpoint, PatchFile, PatchSheet } from "../types/patch.js";
-
-after(() => fs.rm(TMP, { recursive: true, force: true }));
 
 const endpoint = (index: number, label: string) => ({ rackId: "r1", dir: "in", index, label }) as PatchEndpoint;
 
@@ -74,17 +71,11 @@ const MALFORMED: [string, Record<string, unknown>][] = [
 ];
 
 describe("patch.json on disk", () => {
-  test("is read clean, each value left out said once on [patch], however often it is read", async () => {
-    const warned: string[] = [];
-    const spy = mock.method(console, "warn", (...a: unknown[]) => void warned.push(a.map(String).join(" ")));
-    let read: PatchFile;
-    try {
-      read = await patchStore.load();
-      await patchStore.load();
-      await patchStore.loadStrict();
-    } finally {
-      spy.mock.restore();
-    }
+  test("is read clean, each value left out said once on [patch], however often it is read", async (t) => {
+    const warned = captureConsole(t, "warn");
+    const read = await patchStore.load();
+    await patchStore.load();
+    await patchStore.loadStrict();
     const s = read.sheets[0]!;
     assert.deepEqual(s.assignments.byPlan, {});
     assert.deepEqual(s.variants[0]!.overrides, {});
@@ -122,21 +113,16 @@ describe("the one reader", () => {
 });
 
 describe("POST /api/patch", () => {
-  test("refuses a sheet the readers cannot take, says why on [patch], and saves nothing", async () => {
-    const warned: string[] = [];
-    const spy = mock.method(console, "warn", (...a: unknown[]) => void warned.push(a.map(String).join(" ")));
-    try {
-      const before = await patchStore.load();
-      const r = await callRoute(serviceCueRoutes, "/api/patch", { method: "POST", body: { file: file(sheet({ variants: [{ id: "v1", name: "Week", overrides: { "r1:in:1": null } }] })) } });
-      assert.equal(r.status, 400);
-      assert.match((r.json as { error: string }).error, /"r1:in:1" is not an object/);
-      assert.deepEqual(await patchStore.load(), before, "a refused patch was saved");
-      assert.ok(warned.some((l) => l.startsWith("[patch] save refused:")), warned.join(" / "));
-      const ok = await callRoute(serviceCueRoutes, "/api/patch", { method: "POST", body: { file: file(sheet()) } });
-      assert.equal(ok.status, 200, "a sheet the editor writes was refused");
-    } finally {
-      spy.mock.restore();
-    }
+  test("refuses a sheet the readers cannot take, says why on [patch], and saves nothing", async (t) => {
+    const warned = captureConsole(t, "warn");
+    const before = await patchStore.load();
+    const r = await callRoute(serviceCueRoutes, "/api/patch", { method: "POST", body: { file: file(sheet({ variants: [{ id: "v1", name: "Week", overrides: { "r1:in:1": null } }] })) } });
+    assert.equal(r.status, 400);
+    assert.match((r.json as { error: string }).error, /"r1:in:1" is not an object/);
+    assert.deepEqual(await patchStore.load(), before, "a refused patch was saved");
+    assert.ok(warned.some((l) => l.startsWith("[patch] save refused:")), warned.join(" / "));
+    const ok = await callRoute(serviceCueRoutes, "/api/patch", { method: "POST", body: { file: file(sheet()) } });
+    assert.equal(ok.status, 200, "a sheet the editor writes was refused");
   });
 });
 
