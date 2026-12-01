@@ -5,13 +5,11 @@
 // pinned in home-assistant-yaml.test.ts. Where the two agree is asserted here.
 
 import assert from "node:assert/strict";
-import * as fsp from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 import { beforeEach, describe, test } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 // stage-controller resolves the data directory at import.
-process.env.STAGE_UTILITY_DATA = await fsp.mkdtemp(path.join(os.tmpdir(), "spoken-name-"));
+tempDataDir("spoken-name-");
 
 const { cueManifest, cueManifestDeps } = await import("./cue-manifest.js");
 const { homeAssistantYaml } = await import("./home-assistant-yaml.js");

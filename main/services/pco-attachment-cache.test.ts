@@ -11,7 +11,8 @@ import * as fs from "node:fs/promises";
 import fsp from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
-import { after, describe, mock, test } from "node:test";
+import { after, describe, mock, test, type TestContext } from "node:test";
+import { captureConsole } from "./fixtures/capture-console.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const dataDir = tempDataDir("attach-cache-");
@@ -178,8 +179,8 @@ describe("attachment cache", () => {
       Promise.race([p, new Promise<never>((_, rej) => setTimeout(() => rej(new Error(`${what} did not settle in ${ms} ms`)), ms).unref())]);
 
     test("a body that stalls mid-transfer times out, leaves no file, and the next request starts afresh", async (t) => {
-      t.after(() => { globalThis.fetch = realFetch; mock.restoreAll(); });
-      mock.method(console, "error", () => {});
+      t.after(() => { globalThis.fetch = realFetch; });
+      captureConsole(t, "error");
       let fetches = 0;
       globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
         fetches += 1;
@@ -202,8 +203,8 @@ describe("attachment cache", () => {
     });
 
     test("a link that never answers times out too", async (t) => {
-      t.after(() => { globalThis.fetch = realFetch; mock.restoreAll(); });
-      mock.method(console, "error", () => {});
+      t.after(() => { globalThis.fetch = realFetch; });
+      captureConsole(t, "error");
       globalThis.fetch = ((_url: unknown, init?: RequestInit) =>
         new Promise<Response>((_res, rej) => init?.signal?.addEventListener("abort", () => rej(init.signal?.reason)))) as typeof fetch;
       const file = await within(getAttachmentFile("stall-2", "application/pdf", "plot.pdf", open, "", LIMITS), 3_000, "a link that never answers");
@@ -211,8 +212,8 @@ describe("attachment cache", () => {
     });
 
     test("a PCO open that never answers times out too, and the next request starts afresh", async (t) => {
-      t.after(() => { globalThis.fetch = realFetch; mock.restoreAll(); });
-      mock.method(console, "error", () => {});
+      t.after(() => { globalThis.fetch = realFetch; });
+      captureConsole(t, "error");
       let opens = 0;
       const hung = () => { opens += 1; return new Promise<string>(() => {}); };
       const file = await within(getAttachmentFile("stall-3", "application/pdf", "plot.pdf", hung, "", LIMITS), 3_000, "a hung open");
@@ -239,9 +240,8 @@ describe("attachment cache", () => {
     });
 
     test("a body past the size cap is refused, and nothing is written", async (t) => {
-      t.after(() => { globalThis.fetch = realFetch; mock.restoreAll(); });
-      const errors: string[] = [];
-      mock.method(console, "error", (...a: unknown[]) => { errors.push(a.map(String).join(" ")); });
+      t.after(() => { globalThis.fetch = realFetch; });
+      const errors = captureConsole(t, "error");
       globalThis.fetch = (async () => resp(200, Buffer.alloc(LIMITS.maxBytes + 1, 1))) as typeof fetch;
       const file = await getAttachmentFile("big-1", "application/pdf", "plot.pdf", open, "", LIMITS);
       assert.equal(file, null, "an over-cap attachment must be refused");
@@ -313,15 +313,11 @@ describe("attachment cache", () => {
 // wrote a line (with a stack, for a thrown error) per request per display. It is
 // now one line per distinct failure, naming the file and the reason.
 describe("attachment cache logging", () => {
-  function capture(t: { after: (fn: () => void) => void }) {
-    const errors: string[] = [];
-    const logs: string[] = [];
-    const warns: string[] = [];
-    mock.method(console, "error", (...a: unknown[]) => { errors.push(a.map(String).join(" ")); });
-    mock.method(console, "log", (...a: unknown[]) => { logs.push(a.map(String).join(" ")); });
-    mock.method(console, "warn", (...a: unknown[]) => { warns.push(a.map(String).join(" ")); });
+  function capture(t: TestContext) {
+    const errors = captureConsole(t, "error");
+    const logs = captureConsole(t, "log");
+    const warns = captureConsole(t, "warn");
     t.after(() => {
-      mock.restoreAll();
       globalThis.fetch = realFetch;
     });
     return { errors, logs, warns };
@@ -475,8 +471,7 @@ describe("attachment cache and a replaced file", () => {
 
   test("failing to look for older copies does not fail the download", async (t) => {
     t.after(() => { globalThis.fetch = realFetch; mock.restoreAll(); syncBuiltinESMExports(); });
-    const warns: string[] = [];
-    mock.method(console, "warn", (...a: unknown[]) => { warns.push(a.map(String).join(" ")); });
+    const warns = captureConsole(t, "warn");
     serve(Buffer.from("bytes"));
     const realReaddir = fsp.readdir;
     mock.method(fsp, "readdir", async (...args: Parameters<typeof realReaddir>) => {

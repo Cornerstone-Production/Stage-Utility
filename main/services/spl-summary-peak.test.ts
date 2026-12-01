@@ -7,20 +7,12 @@
 // page that needs it.
 
 import assert from "node:assert/strict";
-import { after, describe, it } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { describe, it } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-spl-summary-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-spl-summary-", { home: true });
 
 const { splHistoryStore } = await import("./spl-history-store.js");
-
-after(() => {
-  fs.rm(TMP, { recursive: true, force: true }).catch(() => {});
-});
 
 /** One recording of two items. Each item's metrics are given verbatim. */
 function record(serviceKey: string, items: Record<string, unknown>[]): ServiceSplHistory {

@@ -18,13 +18,9 @@
 
 import assert from "node:assert/strict";
 import { after, beforeEach, describe, it } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-plan-outage-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-plan-outage-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
 const { pcoService } = await import("./pco-service.js");
@@ -97,7 +93,6 @@ beforeEach(() => {
 after(async () => {
   Object.assign(pco, real);
   ctl.broadcast = realBroadcast;
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 describe("selectGlobalNextPlan during an outage", () => {

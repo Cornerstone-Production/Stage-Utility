@@ -23,21 +23,15 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { after, before, describe, it } from "node:test";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-settings-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-settings-", { home: true });
 
 const { settingsStore } = await import("./settings-store.js");
 const { secretsStore } = await import("./secrets.js");
 const { integrationManager } = await import("./integration-manager.js");
 import type { IntegrationState } from "../types/integrations.js";
-
-after(async () => {
-  await fs.rm(TMP, { recursive: true, force: true });
-});
 
 /** settings.json as it actually sits on disk. */
 async function onDisk(): Promise<{

@@ -4,26 +4,21 @@
 // archive ids) must come out identical for every name an install could hold.
 
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { test } from "node:test";
 
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 
 import { slugText } from "./slug.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 // The real callers, reached through their exports, so a caller that changes the options it
 // passes is caught. Stores read their data dir on import, so it is an empty one.
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-slug-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-slug-", { home: true });
 const { slugify } = await import("./servicecue-slug.js");
 const { filenameSlug } = await import("./export-filename.js");
 const { feedIdFor } = await import("./video/feed-id.js");
 const { slugFromName } = await import("./stageplots-store.js");
 const { idFor } = await import("./servicecue-roles-store.js");
 const { titleSlug } = await import("./archive/rebuild.js");
-after(() => fs.rm(TMP, { recursive: true, force: true }));
 
 const legacy = {
   servicecue: (s: string) => s.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "x",
