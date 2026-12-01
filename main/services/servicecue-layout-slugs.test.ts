@@ -10,14 +10,12 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, afterEach, describe, mock, test } from "node:test";
+import { afterEach, describe, mock, test } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const dir = await fs.mkdtemp(path.join(os.tmpdir(), "su-layout-slugs-"));
-process.env.STAGE_UTILITY_DATA = dir;
-process.env.HOME = path.join(dir, "home");
+const dir = tempDataDir("su-layout-slugs-", { home: true });
 
 const { serviceCueLayoutsStore } = await import("./servicecue-layouts-store.js");
 const { assignSlugs, layoutNameRefusal, slugify } = await import("./servicecue-slug.js");
@@ -28,8 +26,6 @@ const { servicecuePublisher } = await import("./servicecue-publisher-instance.js
 const { callRoute } = await import("./routes/route-harness.js");
 
 afterEach(() => mock.restoreAll());
-
-after(() => fs.rm(dir, { recursive: true, force: true }));
 
 const FILE = path.join(dir, "servicecue-layouts.json");
 const rolesFile = path.join(dir, "servicecue-roles.json");
@@ -225,9 +221,9 @@ describe("an imported layout", () => {
     assert.equal(saved.find((l) => l.id === "f1")?.slug, "audio-2");
   });
 
-  test("through a view import, a clashing name is renamed and reported rather than failing the import", async () => {
+  test("through a view import, a clashing name is renamed and reported rather than failing the import", async (t) => {
     const { applyViewBundle } = await import("./view-import.js");
-    const logged = mock.method(console, "log", () => undefined);
+    const logLines = captureConsole(t, "log");
     await serviceCueLayoutsStore.save([]);
     await serviceCueLayoutsStore.save([{ id: "here", name: "Audio", order: 0, columnRoles: [] }]);
     const report = await applyViewBundle({
@@ -242,8 +238,7 @@ describe("an imported layout", () => {
     assert.deepEqual([f1?.name, f1?.autoNamed], ["AUDIO 2", undefined]);
     assert.ok(report.skipped.some((s) => s.includes('"AUDIO" — imported as "AUDIO 2"')), report.skipped.join("\n"));
     // And on /log, where an operator can find it after the dialog has closed.
-    const lines = logged.mock.calls.map((c) => c.arguments.join(" "));
-    assert.deepEqual(lines.filter((l) => l.startsWith("[view-import] ServiceCue layout")), [
+    assert.deepEqual(logLines.filter((l) => l.startsWith("[view-import] ServiceCue layout")), [
       '[view-import] ServiceCue layout "AUDIO" imported as "AUDIO 2": that name was taken here',
     ]);
   });

@@ -16,13 +16,12 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { afterEach, beforeEach, describe, test } from "node:test";
+import { captureConsole, captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const dir = await fs.mkdtemp(path.join(os.tmpdir(), "su-servicecue-migration-"));
-process.env.STAGE_UTILITY_DATA = dir;
-process.env.HOME = path.join(dir, "home");
+const dir = tempDataDir("su-servicecue-migration-", { home: true });
 
 const { DataStore } = await import("./data-store.js");
 const { adoptLegacyStoreFiles, resetStoreFileAdoptionForTests } = await import("./store-file-adoption.js");
@@ -36,8 +35,6 @@ const { applyViewBundle } = await import("./view-import.js");
 const { stageController } = await import("./stage-controller.js");
 const { buildViewBundle } = await import("./view-export.js");
 
-after(() => fs.rm(dir, { recursive: true, force: true }));
-
 const read = (name: string) => fs.readFile(path.join(dir, name), "utf8");
 const has = (name: string) =>
   fs.access(path.join(dir, name)).then(
@@ -45,24 +42,6 @@ const has = (name: string) =>
     () => false,
   );
 const put = (name: string, value: unknown) => fs.writeFile(path.join(dir, name), JSON.stringify(value, null, 2), "utf8");
-
-/** Capture what the code under test says to /log, then give it back. */
-function captureLog() {
-  const lines: string[] = [];
-  const real = { log: console.log, warn: console.warn, error: console.error };
-  const grab = (...args: unknown[]) => void lines.push(args.map(String).join(" "));
-  console.log = grab;
-  console.warn = grab;
-  console.error = grab;
-  return {
-    lines,
-    done: () => {
-      console.log = real.log;
-      console.warn = real.warn;
-      console.error = real.error;
-    },
-  };
-}
 
 // ── Invented fixtures ───────────────────────────────────────────────────────
 
@@ -76,12 +55,11 @@ const CONFIG = { serviceTypeIds: ["st-weekend"] };
 // ── The three data files ────────────────────────────────────────────────────
 
 describe("the three ServiceCue data files, on an install that has the old names", () => {
-  let log: ReturnType<typeof captureLog>;
-  beforeEach(() => {
+  let lines: string[] = [];
+  beforeEach((t) => {
     resetStoreFileAdoptionForTests();
-    log = captureLog();
+    lines = captureConsole(t, "log", "warn", "error");
   });
-  afterEach(() => log.done());
 
   test("registered: exactly these three stores declare a rename, sorted, one per line", () => {
     const pairs = renamedStores()
@@ -110,8 +88,8 @@ describe("the three ServiceCue data files, on an install that has the old names"
       assert.equal(await has(old), false, `${old} is still there`);
     }
     assert.equal(await read("servicecue-layouts.json"), before, "the bytes changed in the move");
-    const said = log.lines.filter((l) => l.startsWith("[servicecue] moved scriptview-layouts.json to servicecue-layouts.json"));
-    assert.equal(said.length, 1, `expected one [servicecue] line for the layouts, got ${JSON.stringify(log.lines)}`);
+    const said = lines.filter((l) => l.startsWith("[servicecue] moved scriptview-layouts.json to servicecue-layouts.json"));
+    assert.equal(said.length, 1, `expected one [servicecue] line for the layouts, got ${JSON.stringify(lines)}`);
 
     // And the stores, read for the first time after the move, hold the work.
     assert.deepEqual(await serviceCueConfigStore.load(), CONFIG);
@@ -122,7 +100,7 @@ describe("the three ServiceCue data files, on an install that has the old names"
   test("a second boot finds nothing to do and says nothing", async () => {
     const { reports } = await adoptLegacyStoreFiles(dir);
     assert.deepEqual(reports.filter((r) => r.outcome !== "none"), []);
-    assert.deepEqual(log.lines, []);
+    assert.deepEqual(lines, []);
   });
 
   test("a store's first read moves the file itself, with no boot pass", async () => {
@@ -159,8 +137,8 @@ describe("the three ServiceCue data files, on an install that has the old names"
     assert.deepEqual(await store.load(), { which: "new" });
     assert.equal(await read("both-old.json"), oldBytes, "the old file was touched");
     assert.deepEqual(JSON.parse(await read("both-new.json")), { which: "new" });
-    const said = log.lines.filter((l) => l.includes("both-old.json and both-new.json both exist"));
-    assert.equal(said.length, 1, `expected the standoff to be logged once: ${JSON.stringify(log.lines)}`);
+    const said = lines.filter((l) => l.includes("both-old.json and both-new.json both exist"));
+    assert.equal(said.length, 1, `expected the standoff to be logged once: ${JSON.stringify(lines)}`);
     assert.ok(said[0]!.startsWith("[servicecue]"), "it is not under the [servicecue] tag");
   });
 
@@ -171,7 +149,7 @@ describe("the three ServiceCue data files, on an install that has the old names"
     assert.deepEqual(await store.load(), { n: 5 });
     assert.equal(await has("none-old.json"), false);
     assert.equal(await has("none-new.json"), false);
-    assert.deepEqual(log.lines, []);
+    assert.deepEqual(lines, []);
   });
 
   test("new only: left exactly as it is", async () => {
@@ -182,7 +160,7 @@ describe("the three ServiceCue data files, on an install that has the old names"
     });
     assert.deepEqual(await store.load(), { n: 3 });
     assert.equal(await read("only-new.json"), bytes);
-    assert.deepEqual(log.lines, []);
+    assert.deepEqual(lines, []);
   });
 
   describe("a move that fails", () => {
@@ -289,17 +267,12 @@ describe("restoring a backup taken before the rename", () => {
         order === "old key first"
           ? { "scriptview-layouts.json": stale, "servicecue-layouts.json": LAYOUTS }
           : { "servicecue-layouts.json": LAYOUTS, "scriptview-layouts.json": stale };
-      const log = captureLog();
-      try {
-        await configSnapshot.apply(oldBackup(files));
-      } finally {
-        log.done();
-      }
+      const lines = await captureConsoleDuringAsync(["log", "warn", "error"], () => configSnapshot.apply(oldBackup(files)));
       assert.deepEqual(JSON.parse(await read("servicecue-layouts.json")), LAYOUTS);
       assert.equal(await has("scriptview-layouts.json"), false);
       assert.ok(
-        log.lines.some((l) => l.includes("lists both scriptview-layouts.json and servicecue-layouts.json")),
-        JSON.stringify(log.lines),
+        lines.some((l) => l.includes("lists both scriptview-layouts.json and servicecue-layouts.json")),
+        JSON.stringify(lines),
       );
     });
   }

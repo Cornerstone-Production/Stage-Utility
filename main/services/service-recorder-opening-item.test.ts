@@ -20,14 +20,11 @@
 
 import assert from "node:assert/strict";
 import { describe, it, beforeEach, afterEach, mock } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 import { feedLiveTick, loadLiveConsumers, makeLive } from "./fixtures/live-dto.js";
+import { captureConsole } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-opening-item-split-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-opening-item-split-", { home: true });
 
 // Through the settings store, not setAppTimeZone: every settings read re-applies
 // the saved zone (null means the host's), so a recorder that reads settings on
@@ -94,11 +91,10 @@ function tick(
 
 describe("a held record splits when the next service's OPENING item goes live", () => {
   let logs: string[] = [];
-  let originalLog: typeof console.log;
   let planId = "";
   let n = 0;
 
-  beforeEach(() => {
+  beforeEach((t) => {
     mock.timers.enable({ apis: ["Date"] }); // Date only — the debounced persist still uses a real timer
     planId = `plan-${++n}`; // a fresh key space per case, so no store entry leaks between them
     (stageController as unknown as { getState(): unknown }).getState = () => ({
@@ -116,15 +112,10 @@ describe("a held record splits when the next service's OPENING item goes live", 
       (rec as unknown as { lastAiring: unknown; inheritedAiring: unknown }).lastAiring = null;
       (rec as unknown as { lastAiring: unknown; inheritedAiring: unknown }).inheritedAiring = null;
     }
-    logs = [];
-    originalLog = console.log;
-    console.log = (...args: unknown[]) => {
-      logs.push(args.map(String).join(" "));
-    };
+    logs = captureConsole(t, "log");
   });
 
   afterEach(() => {
-    console.log = originalLog;
     for (const { rec } of RECORDERS) {
       rec.forget(rec.currentKey ?? "");
       rec.current = null;

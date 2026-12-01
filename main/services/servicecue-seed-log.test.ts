@@ -8,21 +8,16 @@
 // stubbed on the controller.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
-import { after, afterEach, test, mock } from "node:test";
+import { afterEach, test, mock } from "node:test";
 import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const dir = await fs.mkdtemp(path.join(os.tmpdir(), "su-seed-log-"));
-process.env.STAGE_UTILITY_DATA = dir;
-process.env.HOME = path.join(dir, "home");
+tempDataDir("su-seed-log-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
 const { serviceCueRolesStore } = await import("./servicecue-roles-store.js");
 
 afterEach(() => mock.restoreAll());
-after(() => fs.rm(dir, { recursive: true, force: true }));
 
 /** Every console.log line `run` writes. */
 async function linesOf(run: () => Promise<unknown>): Promise<{ lines: string[]; error: unknown }> {

@@ -11,14 +11,12 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-screen-roles-interrupted-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-screen-roles-interrupted-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
 const { settingsStore } = await import("./settings-store.js");
@@ -37,10 +35,6 @@ const layout = (id: string) => ({
 });
 
 describe("a start that dies after saving a copy, before the screens are written", () => {
-  after(async () => {
-    await fs.rm(TMP, { recursive: true, force: true });
-  });
-
   it("reuses the copy it left, says so, and makes no second one", async (t) => {
     await fs.writeFile(
       path.join(TMP, "settings.json"),
