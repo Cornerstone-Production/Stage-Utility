@@ -17,21 +17,13 @@
 // the channel, and a test that called `broadcast` itself would prove nothing.
 
 import assert from "node:assert/strict";
-import { after, describe, it } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { describe, it } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-scores-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-scores-", { home: true });
 
 const { addBroadcastListener } = await import("./broadcaster.js");
 const { scoresStore } = await import("./scores-store.js");
-
-after(async () => {
-  await fs.rm(TMP, { recursive: true, force: true });
-});
 
 const seen: { channel: string; payload: unknown }[] = [];
 addBroadcastListener((channel, payload) => seen.push({ channel, payload }));

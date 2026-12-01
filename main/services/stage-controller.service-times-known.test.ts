@@ -8,13 +8,9 @@
 
 import assert from "node:assert/strict";
 import { describe, it, beforeEach, after, type TestContext } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-service-times-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-service-times-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
 // Wires the controller's auto-update to the update lock's check, as server.ts does.
@@ -65,7 +61,6 @@ describe("serviceTimesKnown", () => {
   });
   after(async () => {
     Object.assign(pco, real);
-    await fs.rm(TMP, { recursive: true, force: true });
   });
 
   it("is known without Planning Center at all", () => {

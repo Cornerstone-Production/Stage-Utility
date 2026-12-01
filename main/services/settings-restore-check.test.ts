@@ -8,14 +8,10 @@
 // the refusal must carry, or a value the setter normalises, with what it saves.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 import { describe, test, type TestContext } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-settings-restore-check-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-settings-restore-check-", { home: true });
 
 const { CHECKED_SETTINGS_KEYS, settingsRestoreCheck } = await import("./settings-restore-check.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");

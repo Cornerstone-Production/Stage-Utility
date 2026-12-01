@@ -19,13 +19,9 @@
 
 import assert from "node:assert/strict";
 import { describe, it, before, beforeEach, after } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-slot-preview-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-slot-preview-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
 const { pcoService } = await import("./pco-service.js");
@@ -103,7 +99,6 @@ before(() => {
 after(async () => {
   console.warn = realWarn;
   (pcoService as unknown as { listTeamMembers: unknown }).listTeamMembers = realList;
-  await fs.rm(TMP, { recursive: true, force: true }).catch(() => {});
 });
 
 beforeEach(() => {

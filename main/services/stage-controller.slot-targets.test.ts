@@ -19,13 +19,9 @@
 import assert from "node:assert/strict";
 import { describe, it, before, beforeEach, after } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-slot-targets-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-slot-targets-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
 const { slotsStore } = await import("./slots-store.js");
@@ -78,7 +74,6 @@ before(() => {
 
 after(() => {
   console.log = realLog;
-  fs.rm(TMP, { recursive: true, force: true }).catch(() => {});
 });
 
 /** A controller with one slots view, a service type and PLAN_A current. */
