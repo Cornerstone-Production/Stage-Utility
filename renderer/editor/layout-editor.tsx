@@ -59,7 +59,6 @@ import {
   forEachWithRect,
   composeRect,
   localizeRect,
-  deepCloneFreshIds,
   isLockedInTree,
   type FracRect,
 } from "../main/layout-tree";
@@ -88,6 +87,7 @@ import { displayType, readTimerObject } from "../main/timer-config";
 import { invoke } from "../lib/api";
 import { fitFor } from "../main/console-fit";
 import { HOME_VIEW_ID } from "@main/services/home-view";
+import { cloneWithFreshIds, walkLayoutObjects } from "@main/services/layout-walk";
 import { useInspectorWidth } from "../lib/use-sidebar-width";
 import { cn } from "../lib/cn";
 import { bindGesture, TOUCH_SLOP_PX, type GestureHandle } from "../lib/pointer-gesture";
@@ -919,8 +919,7 @@ export function EditorCanvas({
     // container (so nothing can be dropped INTO a locked container either).
     const excluded = new Set<string>();
     const dragged = findById(objects, o.id);
-    const collect = (n: LayoutObject) => { excluded.add(n.id); n.children?.forEach(collect); };
-    if (dragged) collect(dragged);
+    if (dragged) walkLayoutObjects([dragged], (n) => excluded.add(n.id));
     const targets: DropTarget[] = [];
     forEachWithRect(objects, (n) => {
       if (n.o.config.type === "container" && !excluded.has(n.o.id) && !isLockedInTree(objects, n.o.id)) targets.push({ id: n.o.id, abs: n.abs, depth: n.depth });
@@ -1542,7 +1541,7 @@ export function LayoutEditor({
   }
   function loadTemplate(t: LayoutTemplate) {
     pushHistory();
-    setObjects(t.layout.objects.map((o) => deepCloneFreshIds(o, uid)));
+    setObjects(t.layout.objects.map((o) => cloneWithFreshIds(o, uid)));
     setSelectedIds(new Set());
     setDirty(true);
   }
@@ -1638,7 +1637,7 @@ export function LayoutEditor({
   }
   function insertGroup(g: LayoutGroup) {
     pushHistory();
-    const copy = { ...deepCloneFreshIds(g.object, uid), z: zTop + 1 };
+    const copy = { ...cloneWithFreshIds(g.object, uid), z: zTop + 1 };
     setObjects((prev) => [...prev, copy]);
     setSelectedIds(new Set([copy.id]));
     setDirty(true);
@@ -1816,7 +1815,7 @@ export function LayoutEditor({
       const siblings = keepParent ? getSiblings(out, s.id) : out;
       const z = siblings.reduce((m, o) => Math.max(m, o.z), 0) + 1;
       const copy: LayoutObject = {
-        ...deepCloneFreshIds(s, uid),
+        ...cloneWithFreshIds(s, uid),
         x: clamp(s.x + 0.03, 0, 1 - s.w),
         y: clamp(s.y + 0.03, 0, 1 - s.h),
         z,
@@ -1860,7 +1859,7 @@ export function LayoutEditor({
   }
   function copyIds(selection: Set<string>) {
     const srcs = [...selection].map((id) => findById(objects, id)).filter((o): o is LayoutObject => !!o);
-    if (srcs.length) clipboard.current = srcs.map((o) => deepCloneFreshIds(o, uid));
+    if (srcs.length) clipboard.current = srcs.map((o) => cloneWithFreshIds(o, uid));
   }
   function pasteClipboard() {
     if (clipboard.current.length === 0) return;

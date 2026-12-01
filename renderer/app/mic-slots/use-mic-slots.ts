@@ -38,6 +38,7 @@ import type { DeviceStatus } from "@main/types/devices";
 import { useEditingTarget, registerTargetGuard, requestEditingTarget } from "../../settings/sections/editing-target";
 import { boardTargetsKey, confirmDiscardSlotEdits, namedType, useSlotsTarget, type SlotsTargetSide } from "../../settings/sections/slots-target-pill";
 import { errorMessage } from "@main/services/errors";
+import { walkLayoutObjects } from "@main/services/layout-walk";
 import { gridBoardId, gridDisplayWidthIn, forEachSlotsGrid, pointedGrid, positiveOrNull, viewBoardId } from "@main/services/slot-boards";
 import { plural } from "@main/services/plural";
 import {
@@ -750,13 +751,9 @@ export function useMicSlots() {
       return false;
     }
     const layout = structuredClone(view.layout);
-    const walk = (objs: LayoutObject[]): void => {
-      for (const o of objs) {
-        if (o.id === t.id && o.config.type === "slots-grid") o.config = change(o.config);
-        if (o.children?.length) walk(o.children);
-      }
-    };
-    walk(layout.objects);
+    walkLayoutObjects(layout.objects, (o) => {
+      if (o.id === t.id && o.config.type === "slots-grid") o.config = change(o.config);
+    });
     return !!(await attempt(what, () => sendState("views:setLayout", { id: t.viewId, layout, layoutRev: view.layoutRev ?? 0 })));
   }
 

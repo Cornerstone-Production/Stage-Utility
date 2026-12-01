@@ -15,7 +15,7 @@ import {
   repointBoards,
 } from "./slot-boards.js";
 import { checkBoards, noCapsuleSlots } from "./board-check.js";
-import { walkLayoutObjects } from "./view-refs.js";
+import { mapLayoutObjects, walkLayoutObjects } from "./layout-walk.js";
 import type { OwnedBy } from "../types/automation.js";
 import { migrateSurfaces, migrationLog } from "./surface-migration.js";
 import { asMigratedConsole, findLeftoverCopy, planScreenRoles } from "./screen-role-migration.js";
@@ -158,23 +158,14 @@ export function retuneEmbedFontSize(views: View[]): { views: View[]; changed: nu
   let changed = 0;
   const next = views.map((v) => {
     if (!v.layout?.objects?.length) return v;
-    let touched = false;
-    const objects = v.layout.objects.map(function retune(o): LayoutObject {
-      // Containers nest, and an embed inside one is just as wrong as a top-level
-      // one — the recursion is the whole reason this is not a flat filter.
-      const children = o.children?.map(retune);
-      const isStaleEmbed =
-        o.config.type === "view-embed" && o.style?.fontSize === EMBED_FONT_OLD_DEFAULT;
-      if (!isStaleEmbed && !children) return o;
-      if (isStaleEmbed) { changed++; touched = true; }
-      return {
-        ...o,
-        ...(children ? { children } : {}),
-        ...(isStaleEmbed ? { style: { ...o.style, fontSize: EMBED_FONT_NEW_DEFAULT } } : {}),
-      };
+    // Containers nest, and an embed inside one is just as wrong as a top-level
+    // one — the walk is the whole reason this is not a flat filter.
+    const objects = mapLayoutObjects(v.layout.objects, (o) => {
+      if (o.config.type !== "view-embed" || o.style?.fontSize !== EMBED_FONT_OLD_DEFAULT) return o;
+      changed++;
+      return { ...o, style: { ...o.style, fontSize: EMBED_FONT_NEW_DEFAULT } };
     });
-    // A child-only change still has to be written back up through the parent.
-    if (!touched && objects.every((o, i) => o === v.layout!.objects[i])) return v;
+    if (objects === v.layout.objects) return v;
     return { ...v, layout: { ...v.layout, objects } };
   });
   if (changed > 0) {
@@ -4611,16 +4602,12 @@ export class StageController {
     return this.viewWrites.enqueue(async () => {
       const view = this.state.views.find((v) => v.id === owner.viewId);
       if (!view?.layout) return null;
-      let bound = false;
-      const bind = (o: LayoutObject): LayoutObject => {
-        if (o.id === owner.objectId && o.config.type === "cue-button" && o.config.cue !== cue) {
-          bound = true;
-          return { ...o, config: { ...o.config, cue } };
-        }
-        return o.children ? { ...o, children: o.children.map(bind) } : o;
-      };
-      const objects = view.layout.objects.map(bind);
-      if (!bound) return null;
+      const objects = mapLayoutObjects(view.layout.objects, (o) =>
+        o.id === owner.objectId && o.config.type === "cue-button" && o.config.cue !== cue
+          ? { ...o, config: { ...o.config, cue } }
+          : o,
+      );
+      if (objects === view.layout.objects) return null;
       const layoutRev = (view.layoutRev ?? 0) + 1;
       await this.commitViewPatch(
         view.id,

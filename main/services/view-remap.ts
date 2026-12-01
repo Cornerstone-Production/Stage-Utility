@@ -8,7 +8,7 @@
 // is somebody else's view or nothing at all.
 
 import { cloneLayoutWithMap } from "./layout-clone.js";
-import { walkLayoutObjects } from "./view-refs.js";
+import { walkLayoutObjects } from "./layout-walk.js";
 import type { View, LayoutObject } from "../types/views.js";
 
 /** Rewrite embed references in place, on the CLONE. */

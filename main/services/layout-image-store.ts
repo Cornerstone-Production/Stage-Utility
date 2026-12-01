@@ -16,7 +16,7 @@ import { atomicWrite } from "./write-queue.js";
 import { errorMessage, isNotFound } from "./errors.js";
 import { fileExists } from "./file-exists.js";
 import { scrub } from "./scrub.js";
-import { walkLayoutObjects } from "./view-refs.js";
+import { walkLayoutObjects } from "./layout-walk.js";
 
 /** The folder under the data directory the images live in. */
 export const LAYOUT_IMAGE_DIR = "layout-images";
