@@ -1,5 +1,5 @@
 import { applyReplyUnlessPushed, invoke as ipc, onNotification } from "../lib/api";
-import { useResyncOn } from "@renderer/lib/use-resync-on";
+import { useResyncOn, useSavedState } from "@renderer/lib/use-resync-on";
 import { useNameDraft } from "@renderer/lib/use-name-draft";
 import { useEffect, useState, type ChangeEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -28,10 +28,13 @@ const CONFIG_DEFAULTS = { host: "", port: 8000, subscribeAddress: "", subscribeI
 function TargetCard({ target, onChange }: { target: OscTarget; onChange: (t: OscTarget[]) => void }) {
   // A refused rename, or an emptied field, puts the saved name back (useNameDraft).
   const name = useNameDraft(target.name, (renamed) => patch({ name: renamed }));
-  const [host, setHost] = useState(String(target.config.host ?? ""));
-  const [port, setPort] = useState<number>(Number(target.config.port ?? CONFIG_DEFAULTS.port));
-  const [sub, setSub] = useState(String(target.config.subscribeAddress ?? ""));
-  const [subSec, setSubSec] = useState<number>(Number(target.config.subscribeIntervalSec ?? CONFIG_DEFAULTS.subscribeIntervalSec));
+  // Each field follows its own saved value and nothing else: another window's change
+  // reaches an open card, and another field's save answering does not put back what
+  // is being typed in this one.
+  const [host, setHost] = useSavedState(String(target.config.host ?? ""));
+  const [port, setPort] = useSavedState(Number(target.config.port ?? CONFIG_DEFAULTS.port));
+  const [sub, setSub] = useSavedState(String(target.config.subscribeAddress ?? ""));
+  const [subSec, setSubSec] = useSavedState(Number(target.config.subscribeIntervalSec ?? CONFIG_DEFAULTS.subscribeIntervalSec));
   const test = useConnectionTest(
     () => ipc<TestOutcome>("osc:testTarget", { id: target.id }),
     (err) => logFailure("osc", "test target", err, target.id),

@@ -1,10 +1,10 @@
 // stageplots-shared.tsx — the small pieces the stage plots editor's cards share.
 
-import { useState, type KeyboardEvent, type ReactNode } from "react";
+import { type KeyboardEvent, type ReactNode } from "react";
 
 import { Input } from "../../components/ui/input";
 import { cn } from "../../lib/cn";
-import { useResyncOn } from "../../lib/use-resync-on";
+import { useSavedState } from "../../lib/use-resync-on";
 
 /** What a save answered: its value, or the sentence to show beside the control. */
 export type Saved<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -99,8 +99,7 @@ export function CommitText({
   maxLength?: number;
   "aria-label": string;
 }) {
-  const [draft, setDraft] = useState(value);
-  useResyncOn([value], () => setDraft(value));
+  const [draft, setDraft] = useSavedState(value);
   const commit = async () => {
     if (draft === value) return;
     if (!(await onCommit(draft))) setDraft(value);
