@@ -771,8 +771,10 @@ jobs:
           # For `git show v<version>:...`, which needs the tag itself.
           fetch-depth: 0
 
+      # Every architecture that built, whether or not the other one did: each
+      # uploads its artifact only after its own checks pass, so what is here is
+      # verified. None built, and this downloads nothing.
       - name: Fetch the Mac output helper
-        if: ${{ needs.helper.result == 'success' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: output-helper-*
@@ -926,12 +928,13 @@ jobs:
           path: dist
 
       - name: Fetch the Mac output helper
-        # Only a helper that built and verified. A skipped or failed one leaves the
-        # release without it, and the installer does NOT recover from that: the
-        # release has no zips, so a Mac whose server runs this version cannot
-        # install the helper, from the server or from GitHub, until the server
-        # updates to a release that has them. The step below makes that loud.
-        if: ${{ needs.helper.result == 'success' }}
+        # Every architecture that built and verified, whether or not the other
+        # did. `needs.helper.result` is the whole matrix's, so gating on it once
+        # dropped arm64's good zip because x86_64 never got a runner (v1.29.1-beta.5).
+        # A missing architecture leaves the release without it, and the installer
+        # does NOT recover from that: a Mac on that architecture whose server runs
+        # this version cannot install the helper until the server updates to a
+        # release that has it.
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: output-helper-*
@@ -946,7 +949,7 @@ jobs:
         env:
           V: ${{ needs.release.outputs.version }}
         run: |
-          echo "::error title=Mac output helper::the helper build failed or was cancelled, so v$V is released without StageUtilityOutput-<arch>.zip. Macs whose server runs this version cannot install the helper until the server updates to a release that has it."
+          echo "::error title=Mac output helper::a helper build failed or was cancelled, so v$V is released without StageUtilityOutput for that architecture. Those Macs cannot install the helper until their server updates to a release that has it."
 
       - name: Fetch the release signatures
         # Only from a sign job that succeeded. Without them the release is still

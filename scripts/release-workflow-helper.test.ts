@@ -235,7 +235,7 @@ describe("the release itself is unchanged by the helper", () => {
     assert.deepEqual(onTags, []);
   });
 
-  it("downloads every architecture's artifact only from a helper that succeeded, by a pattern that matches each name", () => {
+  it("downloads every architecture that built, even when the other did not, by a pattern that matches each name", () => {
     const upload = jobs["helper"].steps?.find((s) => s.uses?.startsWith("actions/upload-artifact@"));
     assert.ok(upload, "upload step missing");
     const names = (jobs["helper"].strategy?.matrix?.["arch"] as string[]).map((a) => String(upload.with?.["name"]).replace("${{ matrix.arch }}", a));
@@ -246,7 +246,9 @@ describe("the release itself is unchanged by the helper", () => {
       const glob = new RegExp(`^${String(download.with?.["pattern"]).replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`);
       for (const n of names) assert.match(n, glob, `${job}'s pattern misses ${n}`);
       assert.equal(download.with?.["merge-multiple"], true, `${job} would put each zip in a folder of its own`);
-      assert.equal(download.if, "${{ needs.helper.result == 'success' }}");
+      // needs.helper.result is the whole matrix's: gating on it dropped arm64's good zip
+      // from v1.29.1-beta.5 because x86_64 never got a runner.
+      assert.equal(download.if, undefined, `${job} fetches the helper only when every architecture built`);
     }
   });
 

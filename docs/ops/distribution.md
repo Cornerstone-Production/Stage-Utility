@@ -128,11 +128,14 @@ never reads them. Like the archives, they are verified against the SHA-256 `dige
 the releases API lists for the asset; no checksum file is published beside them. A
 release made before GitHub began serving asset digests (2025) has none, and its zips
 cannot be verified, so a server running one refuses them. A tree without the
-build script skips the job and releases as before, and a macOS build that fails or is
-cancelled releases without the zips rather than stopping the release (the archives are
-built beside it, but publishing waits for it, up to its 60-minute timeout); the run then carries an
-error annotation, and Macs whose server runs that version cannot install the helper
-until the server updates. The assets are made before
+build script skips the job and releases as before. The two architectures build
+independently: one that fails, is cancelled or never gets a runner releases without
+its zip and signature rather than stopping the release, and the other's are attached
+as usual (the archives are built beside them, but publishing waits for both, up to
+their 60-minute timeout). Macs on the missing architecture whose server runs that
+version cannot install the helper until the server updates.
+
+The assets are made before
 the release is created, because a published release cannot be added to.
 
 The app is compiled fresh for every release, since the version is stamped into it and
