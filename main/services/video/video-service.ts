@@ -2323,8 +2323,7 @@ class VideoService {
   }
 
   private async restoreFeedSecrets(id: string, previous: Record<string, string>): Promise<void> {
-    if (Object.keys(previous).length) await secretsStore.setSecrets(feedSecretSlot(id), previous);
-    else await secretsStore.clearSecrets(feedSecretSlot(id));
+    await secretsStore.setSecrets(feedSecretSlot(id), previous);
     this.bumpSecretRevision(id);
   }
 

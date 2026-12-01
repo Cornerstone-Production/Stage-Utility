@@ -13,7 +13,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { errorMessage, fetchFailureMessage, toError } from "./errors.js";
+import { errorMessage, fetchFailureMessage, toError, untrustedCertificateCode } from "./errors.js";
 
 describe("fetchFailureMessage", () => {
   test("says the CAUSE, which is the only part that names the errno", () => {
@@ -76,5 +76,27 @@ describe("toError", () => {
       assert.ok(out instanceof Error);
       assert.equal(out.message, errorMessage(value));
     }
+  });
+});
+
+describe("untrustedCertificateCode", () => {
+  test("names every code Node uses for a certificate it would not trust, on the error or its cause", () => {
+    // The one list: the camera probe and the fetch callers used to keep two that differed,
+    // so a not-yet-valid certificate was untrusted to one and a dead network to the other.
+    const codes = [
+      "CERT_HAS_EXPIRED",
+      "CERT_NOT_YET_VALID",
+      "DEPTH_ZERO_SELF_SIGNED_CERT",
+      "ERR_TLS_CERT_ALTNAME_INVALID",
+      "SELF_SIGNED_CERT_IN_CHAIN",
+      "UNABLE_TO_GET_ISSUER_CERT",
+      "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+      "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+    ];
+    for (const code of codes) {
+      assert.equal(untrustedCertificateCode(Object.assign(new Error("x"), { code })), code);
+      assert.equal(untrustedCertificateCode(new Error("fetch failed", { cause: Object.assign(new Error("x"), { code }) })), code);
+    }
+    assert.equal(untrustedCertificateCode(Object.assign(new Error("x"), { code: "ECONNREFUSED" })), null);
   });
 });

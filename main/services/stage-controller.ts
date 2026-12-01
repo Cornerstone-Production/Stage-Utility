@@ -368,9 +368,10 @@ export class NoDuplicateServerError extends Error {
   }
 }
 
-/** A write to a view that is not there (never was, or was deleted): the views router answers 404. */
+/** A write to a view that is not there (never was, or was deleted): a 404. */
 export class ViewNotFoundError extends Error {
   readonly code = "view-not-found";
+  readonly status = 404;
   constructor() {
     super("That view was not found: it may have been deleted.");
     this.name = "ViewNotFoundError";
@@ -497,6 +498,7 @@ export class StageController {
     appIconMaskable: null,
     appIconBackground: DEFAULT_ICON_BACKGROUND,
     appIconTabBackground: NO_TAB_BACKGROUND,
+    appIconDrawnBackground: DEFAULT_ICON_BACKGROUND,
     appIconArt: null,
     ndiEnabled: false,
     publicUrl: null,
@@ -793,6 +795,7 @@ export class StageController {
       appIconMaskable: settings.appIconMaskable ?? null,
       appIconBackground: iconBackgrounds(settings).home,
       appIconTabBackground: iconBackgrounds(settings).tab,
+      appIconDrawnBackground: iconBackgrounds(settings).drawn,
       appIconArt: settings.appIcon ?? null,
       ndiEnabled: settings.ndiEnabled ?? false,
       publicUrl: settings.publicUrl ?? null,
@@ -3896,9 +3899,11 @@ export class StageController {
     icon?: AppIconInput | null;
     /** The tab icon's background alone, for an icon that is set: `#rrggbb` or "none". The route checks it. */
     iconTabBackground?: string;
+    /** The home-screen colour alone, for an icon that is set: `#rrggbb`. The images are not redrawn here; Branding does that next time it opens. */
+    iconBackground?: string;
   }): Promise<StageState> {
     // Fields that live in both the broadcast state and settings.
-    const stateNext: Partial<Pick<StageState, "appName" | "accentColor" | "appLogo" | "appLogoMonochrome" | "emptySlotLogo" | "defaultAvatar" | "appIcon192" | "appIconMaskable" | "appIconBackground" | "appIconTabBackground">> = {};
+    const stateNext: Partial<Pick<StageState, "appName" | "accentColor" | "appLogo" | "appLogoMonochrome" | "emptySlotLogo" | "defaultAvatar" | "appIcon192" | "appIconMaskable" | "appIconBackground" | "appIconTabBackground" | "appIconDrawnBackground">> = {};
     if (typeof partial.name === "string") stateNext.appName = partial.name.trim() || "Stage Utility";
     if (partial.accentColor !== undefined) stateNext.accentColor = partial.accentColor;
     if (partial.logo !== undefined) stateNext.appLogo = partial.logo;
@@ -3906,6 +3911,12 @@ export class StageController {
     if (partial.emptyLogo !== undefined) stateNext.emptySlotLogo = partial.emptyLogo;
     if (partial.avatar !== undefined) stateNext.defaultAvatar = partial.avatar;
     if (partial.iconTabBackground !== undefined) stateNext.appIconTabBackground = partial.iconTabBackground;
+    if (partial.iconBackground !== undefined) {
+      stateNext.appIconBackground = partial.iconBackground;
+      // Written now, not left to read as "matches": a file from before the field existed would
+      // otherwise lose the mismatch at the next restart, with phones still on the old images.
+      stateNext.appIconDrawnBackground = this.state.appIconDrawnBackground;
+    }
     // One icon is five images that stand or fall together, so it is decided once
     // here and fanned out to both halves below.
     const iconSettings = partial.icon === undefined ? null : iconToSettings(partial.icon);
@@ -3914,6 +3925,7 @@ export class StageController {
       stateNext.appIconMaskable = iconSettings.appIconMaskable;
       stateNext.appIconBackground = iconSettings.appIconBackground;
       stateNext.appIconTabBackground = iconSettings.appIconTabBackground;
+      stateNext.appIconDrawnBackground = iconSettings.appIconDrawnBackground;
     }
 
     // Images arrive as base64 data URLs. settingsStore.patch stores them as files,
@@ -3972,8 +3984,13 @@ export class StageController {
       console.log(
         `[branding] custom tab and home-screen icon set, home-screen background ${scrub(partial.icon.background)}, tab background ${scrub(partial.icon.tabBackground ?? NO_TAB_BACKGROUND)}`,
       );
-    } else if (partial.iconTabBackground !== undefined) {
-      console.log(`[branding] tab icon background set to ${scrub(partial.iconTabBackground)}`);
+    } else if (partial.iconTabBackground !== undefined || partial.iconBackground !== undefined) {
+      const said: string[] = [];
+      if (partial.iconTabBackground !== undefined) said.push(`tab icon background set to ${partial.iconTabBackground}`);
+      if (partial.iconBackground !== undefined) {
+        said.push(`home-screen icon colour set to ${partial.iconBackground} without redrawing the images; Branding redraws them when it next opens`);
+      }
+      console.log(`[branding] ${scrub(said.join("; "))}`);
     } else if (partial.icon === null) {
       console.log("[branding] custom tab and home-screen icon removed; the tab follows the logo and phones show the built-in icon");
     }
@@ -4575,26 +4592,29 @@ export class StageController {
   /**
    * Point a stored Button at the command just written for it (POST
    * /api/automation/owned-press), in the same request, so the bind lands when the page
-   * that asked has closed and never reads the reply. Not a layout save, so `layoutRev`
-   * stays: the editor open on the layout binds its draft to the same command and saves
-   * at the revision it opened. Nothing is written when the stored view has no such Button
-   * (one only in an unsaved draft, which its editor binds) or it names the command already.
+   * that asked has closed and never reads the reply. It changes the layout, so `layoutRev`
+   * moves and an editor that opened it before is told it changed elsewhere; the new
+   * revision is returned so the editor that picked can move past its own bind. Nothing is
+   * written, and null returned, when the stored view has no such Button (one only in an
+   * unsaved draft, which its editor binds) or it names the command already.
    */
-  async bindButtonCue(owner: OwnedBy, cue: string): Promise<void> {
+  async bindButtonCue(owner: OwnedBy, cue: string): Promise<number | null> {
     return this.viewWrites.enqueue(async () => {
       const view = this.state.views.find((v) => v.id === owner.viewId);
-      if (!view?.layout) return;
+      if (!view?.layout) return null;
       const objects = mapLayoutObjects(view.layout.objects, (o) =>
         o.id === owner.objectId && o.config.type === "cue-button" && o.config.cue !== cue
           ? { ...o, config: { ...o.config, cue } }
           : o,
       );
-      if (objects === view.layout.objects) return;
+      if (objects === view.layout.objects) return null;
+      const layoutRev = (view.layoutRev ?? 0) + 1;
       await this.commitViewPatch(
         view.id,
-        { layout: { ...view.layout, objects } },
-        `[automation] button ${scrub(owner.objectId)} on view ${scrub(owner.viewId)} now presses ${scrub(cue)}`,
+        { layout: { ...view.layout, objects }, layoutRev },
+        `[automation] button ${scrub(owner.objectId)} on view ${scrub(owner.viewId)} now presses ${scrub(cue)} rev=${scrub(layoutRev)}`,
       );
+      return layoutRev;
     });
   }
 
@@ -5857,15 +5877,35 @@ export class StageController {
   // ── Refresh ───────────────────────────────────────────────────────────
 
   /**
+   * Add views an importer built to the stored list. The list is read here, in a view-writes
+   * turn, and not by the importer before its own awaits: a rename or a delete that landed
+   * in between would be written back over.
+   */
+  async addViews(added: View[]): Promise<void> {
+    return this.viewWrites.enqueue(() => this.commitViews([...this.state.views, ...added]));
+  }
+
+  /**
    * Re-read views from disk into the in-memory state, and broadcast.
    *
    * For a writer that legitimately bypasses this controller — the view importer
    * merges a bundle into several stores at once, which is not a shape any
-   * controller method has. Without this the file on disk is right and every open
-   * page still shows the old list, because `broadcast()` sends `this.state`.
+   * controller method has. The importer's views go through addViews; what it
+   * writes straight to disk (slot boards, notes) reaches memory here. Without
+   * this every open page still shows the old list, because `broadcast()` sends
+   * `this.state`.
    */
   async reloadViews(): Promise<StageState> {
-    const views = await viewsStore.load();
+    // A write's change is in the state before its save is in the cache `load` reads: wait for the
+    // saves queued, and go round again if a write began meanwhile, so nothing awaits between the
+    // read and the assignment below.
+    let before: View[];
+    let views: View[];
+    do {
+      before = this.state.views;
+      await viewsStore.settled();
+      views = await viewsStore.load();
+    } while (this.state.views !== before);
     this.state = { ...this.state, views };
     // An import adds boards as well as views, and the rows of every board an
     // imported screen or widget shows are on disk but not yet in memory.

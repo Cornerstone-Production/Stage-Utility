@@ -7,8 +7,10 @@
 // handed the password to whatever answered at the new one, on the next dial.
 // Driven through wirelessManager.updateConnection and videoService.updateFeed
 // and importFeeds, the bodies of their routes. Connections stay disabled and no
-// relay is attached, so nothing is dialled. The import's ordinary cases are
-// driven through its route in video-transfer-routes.test.ts.
+// relay is attached, so nothing is dialled, apart from the one enabled Spectera
+// case, which dials two loopback HTTPS servers made for the run, and the
+// provider switch, which runs fake drivers. The import's
+// ordinary cases are driven through its route in video-transfer-routes.test.ts.
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
@@ -16,6 +18,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { beforeEach, describe, test } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
+import { startSelfSignedServer } from "./fixtures/self-signed-page.js";
+import { until } from "./fixtures/within.js";
 
 const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-device-credential-moves-"));
 process.env.STAGE_UTILITY_DATA = TMP;
@@ -28,6 +32,7 @@ const { feedSecretSlot } = await import("./video/feed-id.js");
 const { videoFeedsStore } = await import("./video/feed-store.js");
 const { secretsStore } = await import("./secrets.js");
 const { MASK } = await import("./mask.js");
+const { providerRegistry } = await import("../providers/registry.js");
 
 let warned: string[] = [];
 beforeEach((t) => {
@@ -81,6 +86,53 @@ describe("a Spectera connection", () => {
     assert.equal(await password(id), "entered-for-a");
   });
 
+  test("moved while it is running, dials the new address with the password entered for it", async () => {
+    // The device manager left a running driver alone whatever its settings
+    // became, so a moved base station kept being dialled at the old address
+    // with the old password until the server restarted.
+    const seen = { a: [] as string[], b: [] as string[] };
+    const station = (into: string[]) =>
+      startSelfSignedServer((req, res) => {
+        into.push(req.headers.authorization ?? "");
+        res.writeHead(401).end();
+      });
+    const [a, b] = [await station(seen.a), await station(seen.b)];
+    const id = await connection({ host: "localhost", port: a.port, password: "entered-for-a" });
+    try {
+      await wirelessManager.updateConnection({ id, patch: { enabled: true } });
+      await until(() => seen.a.length > 0, "the first base station to be dialled");
+      await wirelessManager.updateConnection({ id, patch: { config: { host: "localhost", port: b.port, password: "entered-for-b" } } });
+      await until(() => seen.b.length > 0, "the moved connection to dial its new address");
+      const sent = Buffer.from(seen.b[0]!.replace(/^Basic /, ""), "base64").toString();
+      assert.equal(sent, "controlSennheiser:entered-for-b", "the new address was sent some other password");
+    } finally {
+      await wirelessManager.updateConnection({ id, patch: { enabled: false } });
+      await Promise.all([a.close(), b.close()]);
+    }
+  });
+
+  test("running, is not reconnected by a blank field saved where none was set", async (t) => {
+    // The panel saves "" for a field it shows empty: the same setting as none,
+    // which must not bounce a live receiver mid-service.
+    const dialled: string[] = [];
+    const station = await startSelfSignedServer((req, res) => {
+      dialled.push(req.url ?? "");
+      res.writeHead(401).end();
+    });
+    const config = { host: "localhost", port: station.port, password: "pw" };
+    const id = await connection(config);
+    try {
+      await wirelessManager.updateConnection({ id, patch: { enabled: true } });
+      await until(() => dialled.length > 0, "the base station to be dialled");
+      const logged = captureConsole(t, "log");
+      await wirelessManager.updateConnection({ id, patch: { config: { ...config, password: MASK, unused: "" } } });
+      assert.ok(!logged.some((l) => l.includes("reconnecting changed connection")), `a blank field reconnected a running connection: ${logged.join("\n")}`);
+    } finally {
+      await wirelessManager.updateConnection({ id, patch: { enabled: false } });
+      await station.close();
+    }
+  });
+
   test("switched to another provider at the same address loses it: the password was for the base station", async () => {
     const id = await connection({ host: "spectera-a.example", password: "entered-for-a" });
     await wirelessManager.updateConnection({ id, patch: { providerId: "shure-ulxd" } });
@@ -90,6 +142,43 @@ describe("a Spectera connection", () => {
     // Same host either side, so the line has to name the provider to say what moved.
     assert.match(line, /sennheiser-spectera/);
     assert.match(line, /shure-ulxd/);
+  });
+});
+
+describe("a running connection switched to another provider at the same address", () => {
+  test("is reconnected with the new provider's driver", async (t) => {
+    // Same address and no password, so the settings compare equal and only the
+    // provider says the running driver is the wrong one. Fake drivers: nothing is dialled.
+    const made: { providerId: string; stopped: boolean }[] = [];
+    t.mock.method(providerRegistry, "createProvider", (providerId: string) => {
+      const driver = { providerId, stopped: false };
+      made.push(driver);
+      return {
+        id: providerId,
+        label: providerId,
+        connect: async () => {},
+        disconnect: async () => {
+          driver.stopped = true;
+        },
+        listChannels: async () => [],
+        onStatus: () => {},
+        onConnectionStateChange: () => {},
+        getConnectionState: () => "connected" as const,
+      };
+    });
+    const list = await wirelessManager.addConnection({ name: "Receivers", providerId: "shure-ulxd" });
+    const id = list[list.length - 1]!.id;
+    try {
+      await wirelessManager.updateConnection({ id, patch: { enabled: true, config: { host: "receivers.example", port: 2202 } } });
+      await wirelessManager.updateConnection({ id, patch: { providerId: "shure-axient" } });
+      assert.deepEqual(
+        made.filter((d) => !d.stopped).map((d) => d.providerId),
+        ["shure-axient"],
+        "the drivers still running, by provider",
+      );
+    } finally {
+      await wirelessManager.updateConnection({ id, patch: { enabled: false } });
+    }
   });
 });
 

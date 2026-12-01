@@ -19,6 +19,7 @@ import type { PeopleCountDTO } from "../types/stage.js";
 import { ConnectionLifecycle, OUTPUT_RECONNECT_CEILING_MS } from "./integration-base.js";
 import { sensourceService } from "./sensource-service.js";
 import { scrub } from "./scrub.js";
+import { clearedInterval } from "./timers.js";
 
 
 /** Re-send the current labels on this cadence so a tile never goes stale/blank. */
@@ -123,10 +124,7 @@ class TslService extends ConnectionLifecycle {
   }
 
   protected override teardown(): void {
-    if (this.refreshTimer) {
-      clearInterval(this.refreshTimer);
-      this.refreshTimer = null;
-    }
+    this.refreshTimer = clearedInterval(this.refreshTimer);
     this.socket?.destroy();
     this.socket = null;
     this.connected = false;

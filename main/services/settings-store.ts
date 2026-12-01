@@ -176,11 +176,9 @@ export interface SettingsData extends AppIconSettings {
    */
   screenRolesFromView?: boolean;
   /**
-   * Whether the one pass switching every stored OSC target on has run
-   * (osc-manager.ts init). send() used to ignore the switch, so a target left off
-   * still received presses; once it read the switch, the first start switched them
-   * on so none went silent. Recorded so a target switched off after that stays off.
-   * Absent means never run.
+   * Written by 1.29.1-beta.4 only, when its one pass switched every OSC target on.
+   * Read once at start (osc-manager.ts bridgeBeta4) and removed. Kept as a key so
+   * a beta.4 backup restores it with the targets it describes.
    */
   oscTargetsSwitchedOn?: boolean;
   /**
@@ -278,11 +276,6 @@ export const settingsStore = {
   /** Why saves to settings.json are refused: see DataStore.refusingSaves(). */
   refusingSaves() {
     return store.refusingSaves();
-  },
-
-  /** settings.json was corrupt and set aside, so what load() serves is the defaults: see DataStore.loadedFromCorrupt. */
-  loadedFromCorrupt(): boolean {
-    return store.loadedFromCorrupt;
   },
 
   // There is deliberately no `save`. A whole-object write is a read-modify-write

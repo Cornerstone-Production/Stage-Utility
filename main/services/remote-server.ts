@@ -116,6 +116,7 @@ import { serviceCueListsState } from "./servicecue-lists-changed.js";
 import { calendarBroadcaster, CALENDAR_CHANNEL } from "./calendar-broadcaster.js";
 import { plural } from "./plural.js";
 import { SSE_HEARTBEAT_FRAME, SSE_HEARTBEAT_MS } from "../types/sse.js";
+import { cleared, clearedInterval } from "./timers.js";
 
 /**
  * The folders of uploads served as they are stored, each with its reader. A
@@ -950,7 +951,7 @@ export class RemoteServer {
     });
     friendly.listen(FRIENDLY_PORT, "0.0.0.0", () => {
       this.friendlyServer = friendly;
-      if (this.friendlyRetryTimer) { clearTimeout(this.friendlyRetryTimer); this.friendlyRetryTimer = null; }
+      this.friendlyRetryTimer = cleared(this.friendlyRetryTimer);
       console.log(`[remote-server] also listening on 0.0.0.0:${FRIENDLY_PORT} (port-free URL)${attempt > 0 ? ` — bound after ${plural(attempt, "retry", "retries")}` : ""}`);
     });
   }
@@ -958,10 +959,7 @@ export class RemoteServer {
   async stop(): Promise<void> {
     console.log("[remote-server] stopping");
     stopKioskResponder();
-    if (this.heartbeatTimer) {
-      clearInterval(this.heartbeatTimer);
-      this.heartbeatTimer = null;
-    }
+    this.heartbeatTimer = clearedInterval(this.heartbeatTimer);
     eventPoll.reset();
     channelReports.reset();
     await hostNames.stop();
@@ -971,10 +969,7 @@ export class RemoteServer {
     }
     this.sockets.clear();
 
-    if (this.friendlyRetryTimer) {
-      clearTimeout(this.friendlyRetryTimer);
-      this.friendlyRetryTimer = null;
-    }
+    this.friendlyRetryTimer = cleared(this.friendlyRetryTimer);
     if (this.friendlyServer) {
       await new Promise<void>((resolve) => this.friendlyServer!.close(() => resolve()));
       this.friendlyServer = null;

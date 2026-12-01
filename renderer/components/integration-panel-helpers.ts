@@ -3,7 +3,7 @@
 import { useState } from "react";
 
 import { sameJson } from "@main/services/canonical-json";
-import { invoke } from "../lib/api";
+import { applyReplyUnlessPushed, invoke } from "../lib/api";
 import { reportFailure } from "../lib/report-failure";
 import { uid } from "../lib/uid";
 import { toast } from "./ui";
@@ -94,8 +94,7 @@ export function useRepeaterRows<T extends { id: string }>(o: RepeaterRowsOptions
   async function save(): Promise<boolean> {
     setSaving(true);
     try {
-      const next = await invoke<IntegrationState>("integrations:setConfig", { id: o.integrationId, config: { [o.configKey]: rows } });
-      o.onStateChange(next);
+      await applyReplyUnlessPushed("integrations:state-changed", () => invoke<IntegrationState>("integrations:setConfig", { id: o.integrationId, config: { [o.configKey]: rows } }), o.onStateChange);
       toast.success(o.savedToast);
       return true;
     } catch (err) {

@@ -99,25 +99,30 @@ export async function brandingRoutes(c: RouteCtx): Promise<void> {
         partial.icon = icon.value;
       }
 
-      // The tab's background on its own: the browser draws the tab icon from the stored
-      // art and this colour, so none of the icon's images change with it. A few bytes,
-      // which is what lets a colour pending as the page closes go out as a keepalive
-      // request; the icon as a whole is five PNGs and cannot.
-      if ("iconTabBackground" in body) {
-        const v = body.iconTabBackground;
-        if (!isTabBackground(v)) {
-          error(res, `body.iconTabBackground must be a #rrggbb hex or "${NO_TAB_BACKGROUND}"`);
+      // One colour on its own, for an icon that is set. The tab's is drawn by the browser from the
+      // stored art, so no image changes. The home-screen's is baked into four PNGs the browser draws;
+      // saved alone it records the colour and Branding redraws the images when it next opens. A few
+      // bytes either way, which is what lets a colour pending as the page closes go out as a
+      // keepalive request; the icon as a whole is five PNGs and cannot.
+      for (const [field, valid, says] of [
+        ["iconBackground", isHex6, "a #rrggbb hex"],
+        ["iconTabBackground", isTabBackground, `a #rrggbb hex or "${NO_TAB_BACKGROUND}"`],
+      ] as const) {
+        if (!(field in body)) continue;
+        const v = body[field];
+        if (!valid(v)) {
+          error(res, `body.${field} must be ${says}`);
           return;
         }
         if ("icon" in body) {
-          error(res, "body.iconTabBackground cannot be sent with body.icon, which carries its own tab background");
+          error(res, `body.${field} cannot be sent with body.icon, which carries its own backgrounds`);
           return;
         }
         if (!stageController.getState().appIcon192) {
-          error(res, "body.iconTabBackground needs a custom icon, and none is set");
+          error(res, `body.${field} needs a custom icon, and none is set`);
           return;
         }
-        partial.iconTabBackground = v.toLowerCase();
+        partial[field] = v.toLowerCase();
       }
 
       const state = await stageController.setBranding(

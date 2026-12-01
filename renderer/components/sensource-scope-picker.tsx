@@ -1,6 +1,6 @@
 import { errorMessage } from "@main/services/errors";
 import { isSecretStored } from "@main/services/mask";
-import { invoke } from "../lib/api";
+import { applyReplyUnlessPushed, invoke } from "../lib/api";
 import { useState, useEffect, useCallback } from "react";
 import {
   Button,
@@ -61,11 +61,10 @@ function SafeSpaceIdMissingNotice({
       // `safeSpaceEnabled: false` is a COMMAND to the server, not a value it
       // stores — see the marker block in integration-manager.setConfig. It is
       // the only thing a body may say about this key, and it can only remove.
-      onStateChange(
-        await invoke<IntegrationState>("integrations:setConfig", {
-          id: "sensource",
-          config: { safeSpaceEnabled: false },
-        }),
+      await applyReplyUnlessPushed(
+        "integrations:state-changed",
+        () => invoke<IntegrationState>("integrations:setConfig", { id: "sensource", config: { safeSpaceEnabled: false } }),
+        onStateChange,
       );
       toast.success("SafeSpace turned off. The occupancy comes from Vea.");
     } catch (err) {
@@ -196,8 +195,7 @@ export function SenSourceScopePicker({
 
   async function save(patch: Record<string, unknown>) {
     try {
-      const next = await invoke<IntegrationState>("integrations:setConfig", { id: "sensource", config: patch });
-      onStateChange(next);
+      await applyReplyUnlessPushed("integrations:state-changed", () => invoke<IntegrationState>("integrations:setConfig", { id: "sensource", config: patch }), onStateChange);
     } catch (err) {
       reportFailure("sensource", "save", err);
     }

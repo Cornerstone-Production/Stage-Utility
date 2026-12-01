@@ -21,14 +21,25 @@ manager uses Node's built-in `dgram` plus a hand-rolled OSC codec.
   still sends its one probe to a target that is off, so an address can be checked
   before it is switched on. A new target is made switched on.
 
-  Earlier releases sent to a switched-off target all the same, and made new
-  targets off. The first start after updating from one switches every stored
-  target on, once, so none of those goes silent, and logs `[osc] switched on N target(s)
-  left off, once, …` naming them. A target switched off after that stays off.
-  Only the switch changes; nothing else in `osc-targets.json` is touched. A
-  start that cannot read that file or `settings.json` leaves the pass for one
-  that can. A target file recovered by hand from a `.corrupt-*` copy after the
-  pass has run keeps its targets as they were: switch them on in Integrations.
+  Releases before 1.29.1-beta.3 sent to a switched-off target all the same,
+  and made new targets off. Every target saved now carries
+  `"offMeansOff": true`; one without it was saved by an earlier release
+  and is read as switched on, so none of those goes silent, with `[osc]
+  osc-targets.json: switched on N target(s) an earlier release saved switched
+  off: …` naming them. On 1.29.1-beta.3, off already silenced a target but
+  saved no mark, so a target switched off there comes back on and has to be
+  switched off again. 1.29.1-beta.4 switched every target on once and recorded
+  that as `oscTargetsSwitchedOn` in `settings.json`; with that there, a target
+  off at the update was off on beta.4, so it stays off and is saved with
+  the mark (`[osc] kept N target(s) switched off on 1.29.1-beta.4 off: …`),
+  and the record is removed. A beta.4 backup restores the record with its
+  targets, so the same holds after restoring one. A target switched off since
+  stays off. A restored backup's targets and a view export's carry their own answer: a backup
+  without `osc-targets.json` leaves the switches as they are, and a view
+  exported by an earlier release adds its targets on (`[osc] view import:
+  switched on …`, naming only those it added). Only the switch changes, and
+  `osc-targets.json` keeps what it has (the line repeats at each start) until
+  a target is next saved.
 - **Feedback:** one shared UDP socket listens on the feedback port (default
   `9000`). Incoming OSC is stored per `targetId::address` (and under a `*`
   wildcard so a button can match regardless of which target replied) and

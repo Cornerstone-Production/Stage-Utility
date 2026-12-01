@@ -35,6 +35,11 @@ telemetry is read. **Spectera** needs an **API password**: set one on the base
 station in its WebUI or LinkDesk first, because its API stays disabled until one
 exists. The username is fixed and not asked for.
 
+A saved change to a running connection's provider, address, password or other
+setting reconnects it with the new settings, so its readings drop for a moment;
+`/log` records `[device-manager] reconnecting changed connection: <id>`. A rename
+does not reconnect.
+
 State broadcasts on the `wireless:connections-changed` SSE channel (connection
 list + runtime status). Charger bays are pushed on `wireless:chargers` whenever a
 bay's reading changes (see [Network traffic](../ops/network-traffic.md)), and are

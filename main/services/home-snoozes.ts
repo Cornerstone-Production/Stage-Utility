@@ -41,6 +41,7 @@ import {
   type HomeSnooze,
   type HomeSnoozesState,
 } from "../types/home-snoozes.js";
+import { cleared } from "./timers.js";
 
 interface SnoozeFile {
   snoozes: HomeSnooze[];
@@ -188,8 +189,7 @@ export class HomeSnoozes {
 
   /** One timer, aimed at the earliest expiry. Every snooze has one: 12 hours, or the 7-day backstop. */
   private armExpiry(): void {
-    if (this.expiry) clearTimeout(this.expiry);
-    this.expiry = null;
+    this.expiry = cleared(this.expiry);
     const times = [...this.snoozes.values()].flatMap((s) => (s.expiresAt === null ? [] : [s.expiresAt]));
     if (times.length === 0) return;
     const wait = Math.min(MAX_TIMER_MS, Math.max(0, Math.min(...times) - Date.now()));

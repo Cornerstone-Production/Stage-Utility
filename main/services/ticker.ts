@@ -39,6 +39,8 @@
 // server.ts's unhandledRejection handler and is written to /log — a visible,
 // once-per-occurrence trace, with the reading still running.
 
+import { cleared } from "./timers.js";
+
 /** The outcome alphabet most tick bodies want: it did the work, or it could not
  *  this time. `Ticker` does not care which — both re-arm — but the delay may. */
 export type TickOutcome = "done" | "skip";
@@ -101,10 +103,7 @@ export class Ticker<Outcome = TickOutcome> {
    *  `wanted()` has gone false by the time it finishes — which is why an owner
    *  clears its running flag before calling this, not after. */
   cancel(): void {
-    if (this.timer) {
-      clearTimeout(this.timer);
-      this.timer = null;
-    }
+    this.timer = cleared(this.timer);
   }
 
   /**

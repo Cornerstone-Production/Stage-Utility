@@ -31,6 +31,7 @@ import {
   type ObsEvent,
 } from "./obs-protocol.js";
 import { scrub } from "./scrub.js";
+import { clearedInterval } from "./timers.js";
 
 /**
  * How often the record anchor is re-read while recording.
@@ -436,10 +437,7 @@ class ObsService extends StatusIntegration<ObsStatusDTO> {
     // A run is about one connection to one OBS. Carried across a disconnect it
     // would suppress the first line of the next one.
     this.anchorOutages.forget();
-    if (this.pollTimer) {
-      clearInterval(this.pollTimer);
-      this.pollTimer = null;
-    }
+    this.pollTimer = clearedInterval(this.pollTimer);
   }
 }
 

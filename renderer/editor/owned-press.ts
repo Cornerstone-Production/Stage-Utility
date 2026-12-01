@@ -53,7 +53,8 @@ export function pressKindOf(rules: readonly Rule[], owner: PressOwner, cue: stri
 }
 
 /** `warning`: written, but a follow-up step failed and the operator should be told. */
-type Wrote = { ok: true; cue: string; rule: Rule; warning?: string } | { ok: false; error: string };
+/** `layoutRev`: the layout's revision after the server bound the stored Button, when it did. */
+type Wrote = { ok: true; cue: string; rule: Rule; warning?: string; layoutRev?: number } | { ok: false; error: string };
 
 /**
  * Every Button in a layout's objects, nested ones included, that names a command, with the
@@ -93,14 +94,14 @@ export async function writeOwnedRule(opts: {
   draftButtons?: readonly DraftButton[];
 }): Promise<Wrote> {
   try {
-    const made = await invoke<{ cue: string; rule: Rule; warning?: string }>("automation:writeOwnedPress", {
+    const made = await invoke<{ cue: string; rule: Rule; warning?: string; layoutRev?: number }>("automation:writeOwnedPress", {
       owner: opts.owner,
       cue: opts.cue,
       label: opts.label,
       target: opts.target,
       draftButtons: opts.draftButtons ?? [],
     });
-    return { ok: true, cue: made.cue, rule: made.rule, ...(made.warning ? { warning: made.warning } : {}) };
+    return { ok: true, ...made };
   } catch (e) {
     return { ok: false, error: errorMessage(e) };
   }

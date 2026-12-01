@@ -458,18 +458,20 @@ Uploaded logos, layout images and stage-plot backgrounds are files in
 and carried by a config snapshot. Uploaded stage-plot PDFs are in
 `stageplot-originals/`, carried by a snapshot and never served.
 
-The custom tab and home-screen icon is nine `settings.json` fields: `appIcon`
+The custom tab and home-screen icon is ten `settings.json` fields: `appIcon`
 (the square art the sizes are drawn from), `appIconOriginal` and `appIconCrop`
 (the upload and its crop, which the crop editor reopens on), `appIconBackground`
 (the home-screen background, `#rrggbb`, `#000000` by default), `appIconTabBackground`
 (the tab's background: `#rrggbb`, or `none` for the logo alone, which is the default and
-what a file without the field reads as) and the four sizes served to browsers and phones, `appIconApple`
+what a file without the field reads as), `appIconDrawnBackground` (the colour the four sizes were drawn in: it
+differs from `appIconBackground` only after a colour was saved alone as a page closed, and a file without the
+field reads as matching) and the four sizes served to browsers and phones, `appIconApple`
 (180 px), `appIcon192`, `appIcon512` and `appIconMaskable` (512 px, art inside the
 safe zone). The image fields are references into `branding-images/`. The icon is
-set or removed as a whole (the tab's background alone can be changed, since nothing is drawn from it on the server), so the seven image and crop fields are null until one is set; only
+set or removed as a whole (a background colour alone can be changed; the images are redrawn by the browser, never the server), so the seven image and crop fields are null until one is set; only
 `appIconOriginal` and `appIconCrop` may stay null in a set icon (one made through
 the API has no upload to adjust). The state carries `appIcon192`, `appIconMaskable`,
-`appIconBackground`, `appIconTabBackground` and `appIconArt` (the stored art, which the
+`appIconBackground`, `appIconTabBackground`, `appIconDrawnBackground` and `appIconArt` (the stored art, which the
 browser tab is drawn from), and nothing else of it.
 
 ## How state reaches a screen

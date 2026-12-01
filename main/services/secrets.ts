@@ -30,23 +30,45 @@ const emptyBlob = (): SecretsBlob => externKeyed({} as SecretsBlob);
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
+/** What a slot holds as text, which is all any caller reads or writes. */
+const textOf = (slot: unknown): Record<string, string> =>
+  Object.fromEntries(isRecord(slot) ? Object.entries(slot).filter(([, v]) => typeof v === "string") : []) as Record<string, string>;
+
+const kindOf = (v: unknown): string => (v === null ? "null" : typeof v);
+
 /**
  * Say, once per load, which entries of the parsed file are not text: a slot that
  * is not an object, or a field that is not a string. A hand-edited or damaged
  * secrets.bin decrypts and parses fine, so this is the one place that sees it.
  * Names only, never a value (these are credentials). The entries stay in the
- * cache, and so in the file: reads skip them (getSecrets) and a save carries
- * them along, because an operator's data is not ours to tidy away.
+ * cache, and so in the file: reads skip them (getSecrets) and a save of
+ * the slot that holds one replaces it and says so (putSlot).
  */
 function reportNonText(blob: SecretsBlob): void {
   for (const [id, slot] of Object.entries(blob as Record<string, unknown>)) {
     const bad = isRecord(slot)
-      ? Object.entries(slot).filter(([, v]) => typeof v !== "string").map(([k, v]) => `${id}.${k} (${v === null ? "null" : typeof v})`)
-      : [`${id} (${slot === null ? "null" : typeof slot}, not a slot)`];
+      ? Object.entries(slot).filter(([, v]) => typeof v !== "string").map(([k, v]) => `${id}.${k} (${kindOf(v)})`)
+      : [`${id} (${kindOf(slot)}, not a slot)`];
     for (const what of bad) {
       console.error(`[secrets] ${scrub(what, 200)} in secrets.bin is not text, so it reads as absent. The file has been left untouched.`);
     }
   }
+}
+
+/**
+ * THE rule for writing a slot, for every writer below: a save replaces the slot
+ * with `text` (none removes it). Callers only ever read text (getSecrets), so a
+ * non-text entry the slot held (see reportNonText) goes with it, and is returned
+ * by name for commit() to log once the write has landed. Never a value.
+ */
+function putSlot(blob: SecretsBlob, id: string, text: Record<string, string>): string[] {
+  const old = (blob as Record<string, unknown>)[id];
+  const dropped = isRecord(old)
+    ? Object.entries(old).filter(([, v]) => typeof v !== "string").map(([k, v]) => `${scrub(id)}.${scrub(k)} (${kindOf(v)})`)
+    : old === undefined ? [] : [`${scrub(id)} (${kindOf(old)}, not a slot)`];
+  if (Object.keys(text).length === 0) delete blob[id];
+  else blob[id] = { ...text };
+  return dropped;
 }
 
 class SecretsStore {
@@ -103,15 +125,12 @@ class SecretsStore {
       // restart. Degrade the way an undecryptable file does — empty, loudly, file
       // untouched — and let the `unreadable` flag protect the bytes on the next
       // save. That flag is what preserves the data; rejecting here never did.
-      this.unreadable = true;
-      console.error(
-        `[secrets] secrets.bin could not be read (${(err as NodeJS.ErrnoException)?.code ?? "error"}). ` +
+      return this.giveUp(
+        `secrets.bin could not be read (${(err as NodeJS.ErrnoException)?.code ?? "error"}). ` +
           "Starting with no secrets; the file has been left untouched. Fix the " +
           "permissions or the mount and restart to recover in place.",
-        scrubError(err),
+        err,
       );
-      this.cache = emptyBlob();
-      return this.cache;
     }
 
     const backend = getEncryptionBackend();
@@ -124,9 +143,15 @@ class SecretsStore {
         (await backend.isAvailable()) ? await backend.decrypt(raw) : raw.toString("utf-8"),
       );
       // A file that is not an object at all (a number, an array) used to become
-      // an empty blob that the next save overwrote. It is damage, like any
-      // other, and takes the same path: unreadable, kept aside before a save.
-      if (!isRecord(parsed)) throw new Error("secrets.bin does not hold a JSON object (damaged, not a key problem)");
+      // an empty blob that the next save overwrote. It is damage, not a key
+      // problem, and says so: unreadable, kept aside before a save.
+      if (!isRecord(parsed)) {
+        return this.giveUp(
+          `secrets.bin decrypts but is not a JSON object (it holds ${Array.isArray(parsed) ? "a list" : kindOf(parsed)}), ` +
+            "so the file is damaged, whatever the key. Starting with no secrets; the file has been left untouched. " +
+            "Re-entering credentials will set it aside as secrets.bin.unreadable-*.",
+        );
+      }
       this.cache = externKeyed(parsed as SecretsBlob);
       reportNonText(this.cache);
       return this.cache;
@@ -143,17 +168,22 @@ class SecretsStore {
       // So nothing is renamed here. The file stays exactly where it is, and the
       // flag makes the NEXT save preserve it first — a save is the only moment
       // where the old bytes were actually at risk.
-      this.unreadable = true;
-      console.error(
-        "[secrets] secrets.bin exists but could not be read — wrong or unavailable " +
+      return this.giveUp(
+        "secrets.bin exists but could not be read — wrong or unavailable " +
           "encryption key, or damaged ciphertext. Starting with no secrets; the file " +
           "has been left untouched. Restore the original key and restart to recover " +
           "in place. Re-entering credentials will set it aside as secrets.bin.unreadable-*.",
-        scrubError(err),
+        err,
       );
-      this.cache = emptyBlob();
-      return this.cache;
     }
+  }
+
+  /** The file exists and did not yield secrets: start empty, leave it alone, and flag it so the next save sets it aside first. */
+  private giveUp(message: string, err?: unknown): SecretsBlob {
+    this.unreadable = true;
+    console.error(`[secrets] ${message}`, ...(err === undefined ? [] : [scrubError(err)]));
+    this.cache = emptyBlob();
+    return this.cache;
   }
 
   /** Encrypt and write one blob. Throws on any failure; writes nothing else. */
@@ -222,20 +252,18 @@ class SecretsStore {
    * byte-for-byte what a fresh load from disk would give, and is RETHROWN so the
    * caller can tell a save that landed from one that did not.
    */
-  private async commit(mutate: (blob: SecretsBlob) => void): Promise<void> {
+  private async commit(mutate: (blob: SecretsBlob) => string[]): Promise<void> {
     // Outside the queue: the decrypt has nothing to serialise against, and
     // loadOnce already shares one in-flight read between concurrent callers.
     await this.load();
     return this.writes.enqueue(async () => {
-      // A deep copy, so no mutator can edit a cached slot in place, and so a slot
-      // that is not an object (see reportNonText) is written back as it was
-      // rather than respread.
+      // A deep copy, so no mutator can edit a cached slot in place.
       // Re-read rather than `?? {}` if the cache is somehow gone by the time our
       // turn comes: starting from empty here would write a blob with every other
       // credential missing, which is the one outcome worse than not saving.
       const base = this.cache ?? (await this.load());
       const next = externKeyed(structuredClone(base));
-      mutate(next);
+      const dropped = mutate(next);
       try {
         await this.writeBlob(next);
       } catch (err) {
@@ -247,6 +275,8 @@ class SecretsStore {
         throw err;
       }
       this.cache = next;
+      // After the bytes are down, so the line is never about a save that failed.
+      for (const what of dropped) console.error(`[secrets] dropped ${what} from secrets.bin: the save replaced its slot.`);
     });
   }
 
@@ -254,9 +284,8 @@ class SecretsStore {
    *  commit(), so handing out the live object would let a caller edit it into
    *  disagreeing with the file without ever writing. */
   async getSecrets(integrationId: string): Promise<Record<string, string>> {
-    const slot: unknown = (await this.load())[integrationId];
     // Text only: anything else in the file reads as absent (see reportNonText).
-    return Object.fromEntries(isRecord(slot) ? Object.entries(slot).filter(([, v]) => typeof v === "string") : []) as Record<string, string>;
+    return textOf((await this.load())[integrationId]);
   }
 
   /**
@@ -282,21 +311,16 @@ class SecretsStore {
   /** Set one field. Throws if the save did not reach disk, having changed
    *  nothing in memory — see commit(). */
   async setSecret(integrationId: string, key: string, value: string): Promise<void> {
-    await this.commit((blob) => {
-      const slot = blob[integrationId] as unknown;
-      blob[integrationId] = { ...(isRecord(slot) ? (slot as Record<string, string>) : {}), [key]: value };
-    });
+    await this.commit((blob) => putSlot(blob, integrationId, { ...textOf(blob[integrationId]), [key]: value }));
   }
 
-  /** Replace a whole slot. Same contract as setSecret. */
+  /** Replace a slot's text (see putSlot; none clears it). Same contract as setSecret. */
   async setSecrets(integrationId: string, secrets: Record<string, string>): Promise<void> {
-    await this.commit((blob) => {
-      blob[integrationId] = { ...secrets };
-    });
+    await this.commit((blob) => putSlot(blob, integrationId, secrets));
   }
 
   /**
-   * Replace several slots in one write.
+   * Replace several slots' text in one write (see putSlot).
    *
    * The whole blob is re-encrypted and rewritten on every save, so a caller with
    * N things to store must not call setSecrets N times — wireless did, once per
@@ -305,20 +329,13 @@ class SecretsStore {
    * concurrent write.
    */
   async setManySecrets(entries: Record<string, Record<string, string>>): Promise<void> {
-    await this.commit((blob) => {
-      for (const [id, secrets] of Object.entries(entries)) {
-        if (Object.keys(secrets).length === 0) delete blob[id];
-        else blob[id] = { ...secrets };
-      }
-    });
+    await this.commit((blob) => Object.entries(entries).flatMap(([id, secrets]) => putSlot(blob, id, secrets)));
   }
 
   /** Same contract as setSecret: a slot is gone from memory only once it is gone
    *  from the file. */
   async clearSecrets(integrationId: string): Promise<void> {
-    await this.commit((blob) => {
-      delete blob[integrationId];
-    });
+    await this.commit((blob) => putSlot(blob, integrationId, {}));
   }
 }
 
