@@ -14,13 +14,11 @@
 import assert from "node:assert/strict";
 import { describe, it, afterEach } from "node:test";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { captureConsole } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-restore-id-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-restore-id-", { home: true });
 
 const { configSnapshot, takesConfigId } = await import("./config-snapshot.js");
 const { livePoller } = await import("./live-poller.js");

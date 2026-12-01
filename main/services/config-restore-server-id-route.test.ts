@@ -11,16 +11,12 @@
 // restarts.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
 
 import { serveOnSocket, type SocketServer } from "./fixtures/socket-server.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-restore-id-route-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-restore-id-route-", { home: true });
 
 const { RemoteServer } = await import("./remote-server.js");
 const { configSnapshot } = await import("./config-snapshot.js");
@@ -52,7 +48,6 @@ after(async () => {
   (configSnapshot as unknown as Record<string, unknown>).recall = realRecall;
   await server.close();
   console.warn = realWarn;
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 const BUNDLE = { kind: "stage-utility-config", version: 1, files: {} };

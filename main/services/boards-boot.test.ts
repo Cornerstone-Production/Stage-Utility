@@ -7,14 +7,12 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-boards-boot-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-boards-boot-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
 const { slotsStore } = await import("./slots-store.js");
@@ -80,7 +78,6 @@ before(async () => {
 
 after(async () => {
   ctl.stopSlotsPruning();
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 describe("a boot whose slots write fails", () => {

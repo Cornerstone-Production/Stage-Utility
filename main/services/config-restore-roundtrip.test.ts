@@ -10,14 +10,12 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, test } from "node:test";
+import { test } from "node:test";
 import { deflateSync } from "node:zlib";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-restore-roundtrip-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-restore-roundtrip-", { home: true });
 
 const { configSnapshot, configFiles } = await import("./config-snapshot.js");
 const { stageController } = await import("./stage-controller.js");
@@ -67,10 +65,6 @@ const ctl = stageController as unknown as { broadcast: () => void; recomputeReso
 ctl.broadcast = () => {};
 ctl.recomputeResolved = () => {};
 ctl.startUpdateChecks = () => {};
-
-after(async () => {
-  await fs.rm(TMP, { recursive: true, force: true });
-});
 
 test("the backup of a fresh install, plus saves through the real setters, restores unchanged", async () => {
   await stageController.init();
