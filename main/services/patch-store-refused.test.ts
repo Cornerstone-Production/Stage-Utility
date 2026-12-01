@@ -4,12 +4,11 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { after, test } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "patch-store-refused-"));
-process.env.STAGE_UTILITY_DATA = TMP;
+const TMP = tempDataDir("patch-store-refused-");
 // A directory where the file should be: every read fails, so saves are refused until a restart.
 await fs.mkdir(path.join(TMP, "patch.json"));
 const quiet = console.error;
@@ -20,7 +19,6 @@ const { patchStore } = await import("./patch-store.js");
 
 after(async () => {
   console.error = quiet;
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 test("a refused patch save broadcasts nothing", async () => {

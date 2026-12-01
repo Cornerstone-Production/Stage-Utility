@@ -7,31 +7,25 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
+import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-restore-ceiling-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-restore-ceiling-", { home: true });
 
 const { configSnapshot } = await import("./config-snapshot.js");
 const { MAX_CONFIG_BODY_BYTES } = await import("./routes/context.js");
 const { BRANDING_IMAGE_DIR } = await import("./branding-image-store.js");
 
-after(() => fs.rm(TMP, { recursive: true, force: true }));
-
 async function warningsOfBuild(): Promise<{ warned: string[]; fileBytes: number }> {
-  const warned: string[] = [];
-  const real = console.warn;
-  console.warn = (...a: unknown[]) => void warned.push(a.join(" "));
-  try {
+  let fileBytes = 0;
+  const warned = await captureConsoleDuringAsync(["warn"], async () => {
     const snapshot = await configSnapshot.build();
     // What GET /api/config/export writes, byte for byte.
-    return { warned, fileBytes: Buffer.byteLength(JSON.stringify(snapshot, null, 2), "utf8") };
-  } finally {
-    console.warn = real;
-  }
+    fileBytes = Buffer.byteLength(JSON.stringify(snapshot, null, 2), "utf8");
+  });
+  return { warned, fileBytes };
 }
 
 describe("the restore-ceiling note", () => {

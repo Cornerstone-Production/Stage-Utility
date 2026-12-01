@@ -22,6 +22,7 @@ import { startSelfSignedServer, type SelfSignedServer } from "../../services/fix
 import { SennheiserSpectera } from "./sennheiser-spectera.js";
 import { until as waitUntil } from "../../services/fixtures/within.js";
 
+const IDLE_MS = 120;
 const SESSION = "0f0e0d0c-test";
 
 /** How the stand-in base station behaves once the stream is open. */
@@ -72,17 +73,30 @@ after(async () => {
 
 type Watch = { p: SennheiserSpectera; states: ConnectionState[]; statuses: DeviceStatus[] };
 
-async function watch(m: Mode, probeTimeoutMs = 120): Promise<Watch> {
+/**
+ * `opens` is whether the stand-in base station answers the stream request. When it does, the
+ * short idle window is applied only once the stream is up: the provider arms its watchdog
+ * before the request is answered, so a 120 ms window set from the start also times the TLS
+ * handshake and the first reply, and a loaded runner that is slower than that closes the
+ * stream before it ever opens (the case then reads "never read online"). When it does not
+ * (mute, 404) the short window from the start is the very thing under test.
+ */
+async function watch(m: Mode, probeTimeoutMs = 120, opens = true): Promise<Watch> {
   mode = m;
   const p = new SennheiserSpectera();
-  const knobs = p as unknown as { idleMs: number; probeTimeoutMs: number };
-  knobs.idleMs = 120;
+  const knobs = p as unknown as { idleMs: number; probeTimeoutMs: number; armStreamWatchdog(): void };
+  knobs.idleMs = opens ? 60_000 : IDLE_MS;
   knobs.probeTimeoutMs = probeTimeoutMs;
   const states: ConnectionState[] = [];
   const statuses: DeviceStatus[] = [];
   p.onConnectionStateChange((s) => states.push(s));
   p.onStatus((s) => statuses.push(s));
   await p.connect({ host: "localhost", port: server.port, password: "pw" });
+  if (opens) {
+    await waitUntil(() => states.includes("connected"), "the stream to open", 10_000);
+    knobs.idleMs = IDLE_MS;
+    knobs.armStreamWatchdog(); // the window is read when armed; re-arm so the short one applies from now
+  }
   return { p, states, statuses };
 }
 
@@ -127,7 +141,7 @@ describe("a Spectera stream that goes silent", () => {
   });
 
   it("gives up on a stream request that is never answered", async () => {
-    const { p, states } = await watch("mute");
+    const { p, states } = await watch("mute", 120, false);
     try {
       assert.ok(
         await until(() => states.includes("error"), 2_500),
@@ -153,7 +167,7 @@ describe("a Spectera stream that goes silent", () => {
   });
 
   it("reads error, not connecting, when the base station answers the stream with a 404", async () => {
-    const { p, states } = await watch("notfound");
+    const { p, states } = await watch("notfound", 120, false);
     try {
       assert.ok(
         await until(() => states.includes("error"), 2_500),

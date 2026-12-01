@@ -15,7 +15,31 @@ import type { QueryClient } from "@tanstack/react-query";
 
 import { errorMessage } from "@main/services/errors";
 import { toast } from "../components/ui";
+import { applyReplyUnlessPushed, livePushCount } from "./api";
 import { logToServer } from "./client-log";
+
+/**
+ * The channel that pushes what a query holds, by the query's first key element:
+ * the queries a live frame also writes (app/live-wiring.ts). A write's reply
+ * given to one of these yields to a push that arrived while it was out.
+ */
+const PUSHED_ON = new Map<string, string>([["stage:getState", "stage:state-changed"]]);
+
+/**
+ * Send a write and install what the server answers under `key`, unless the
+ * query's own push (see PUSHED_ON) delivered something newer while it was out.
+ * Resolves to the reply either way.
+ */
+export async function installReply<T>(queryClient: QueryClient, key: readonly string[], send: () => Promise<T>): Promise<T> {
+  const install = (reply: T) => queryClient.setQueryData(key, reply);
+  const channel = PUSHED_ON.get(key[0]);
+  if (!channel) {
+    const reply = await send();
+    install(reply);
+    return reply;
+  }
+  return applyReplyUnlessPushed(channel, send, install);
+}
 
 /** The refused write, told to the operator and written to /log in the same words. */
 function reportWrite(tag: string, fail: string | undefined, key: readonly string[], err: unknown): void {
@@ -48,13 +72,15 @@ export async function writeOptimistic<T>(
   opts: { tag: string; fail?: string },
 ): Promise<T | null> {
   const prev = queryClient.getQueryData<T>(key);
+  const channel = PUSHED_ON.get(key[0]);
+  const pushes = channel ? livePushCount(channel) : 0;
   if (prev) queryClient.setQueryData(key, optimistic(prev));
   try {
-    const next = await send();
-    queryClient.setQueryData(key, next);
-    return next;
+    return await installReply(queryClient, key, send);
   } catch (err) {
-    if (prev) queryClient.setQueryData(key, prev);
+    // A push that arrived while the write was out replaced the optimistic value with the server's
+    // truth: putting the old value back would undo it.
+    if (prev && (!channel || livePushCount(channel) === pushes)) queryClient.setQueryData(key, prev);
     reportWrite(opts.tag, opts.fail, key, err);
     return null;
   }
@@ -77,8 +103,7 @@ export async function writeTo<T>(
   opts: { tag: string; fail?: string; ok?: string },
 ): Promise<T | null> {
   try {
-    const next = await send();
-    queryClient.setQueryData(key, next);
+    const next = await installReply(queryClient, key, send);
     if (opts.ok) toast.success(opts.ok);
     return next;
   } catch (err) {

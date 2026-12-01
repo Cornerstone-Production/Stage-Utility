@@ -21,15 +21,11 @@
 // few real milliseconds and counting one call cannot: a 4 s retry gives one too.
 
 import assert from "node:assert/strict";
-import { describe, it, beforeEach, afterEach, after } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { describe, it, beforeEach, afterEach } from "node:test";
 import { advance, fakeTime, settle } from "./fixtures/live-poller-clock.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-poller-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-poller-", { home: true });
 
 const { livePoller } = await import("./live-poller.js");
 const { stageController } = await import("./stage-controller.js");
@@ -57,8 +53,6 @@ function fetchLiveSucceeds(): void {
     return Promise.resolve(null);
   };
 }
-
-after(() => fs.rm(TMP, { recursive: true, force: true }));
 
 describe("live-poller auth backoff", () => {
   beforeEach(() => {

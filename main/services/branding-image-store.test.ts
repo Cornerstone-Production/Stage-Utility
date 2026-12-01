@@ -1,11 +1,8 @@
 import { strict as assert } from "node:assert";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 import { test } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "branding-"));
-process.env.STAGE_UTILITY_DATA = dataDir;
+tempDataDir("branding-");
 
 const { BRANDING_IMAGE_DIR, externalizeBrandingImages, migrateInlineBrandingImages } = await import(
   "./branding-image-store.js"

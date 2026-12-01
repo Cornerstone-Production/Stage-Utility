@@ -10,15 +10,13 @@ import assert from "node:assert/strict";
 import { describe, test, before, beforeEach, after } from "node:test";
 import * as dgram from "node:dgram";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 
 import { addBroadcastListener } from "./broadcaster.js";
 import { captureConsole } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-osc-manager-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-osc-manager-", { home: true });
 
 const { oscManager, oscDeps } = await import("./osc-manager.js");
 const { decodePacket, encodeMessage } = await import("./osc-codec.js");

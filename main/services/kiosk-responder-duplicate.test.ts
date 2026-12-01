@@ -16,16 +16,12 @@
 
 import assert from "node:assert/strict";
 import * as dgram from "node:dgram";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { udpPort } from "./fixtures/free-port.js";
 import { until } from "./fixtures/within.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-responder-dup-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-responder-dup-", { home: true });
 
 const { startKioskResponder, stopKioskResponder, recheckServerId } = await import("./kiosk-responder.js");
 const { encodeProbe, encodeReply, decodeProbe, decodeReply } = await import("./kiosk-discovery.js");
@@ -94,7 +90,6 @@ after(async () => {
   await new Promise<void>((resolve) => peer.close(() => resolve()));
   console.log = realLog;
   console.warn = realWarn;
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 describe("the check this server sends", () => {

@@ -117,6 +117,32 @@ describe("importing a bundle", () => {
     assert.deepEqual(await viewsStore.load(), []);
   });
 
+  // The targets section is checked with the rules the OSC and RossTalk routes
+  // apply to a PATCH, before anything is written. A string threw mid-import
+  // (after the views landed); [null] saved an entry with no id.
+  const OSC = { id: "osc-ok", name: "Lights", enabled: false, config: { host: "10.0.0.5", port: 8000 } };
+  const RT = { id: "rt-ok", name: "Switcher", enabled: false, config: { host: "10.0.0.6", port: 7788, family: "carbonite" } };
+  const badTargets: [string, Record<string, unknown>, RegExp][] = [
+    ["targets that is not an object", { targets: "abc" }, /targets is not an object/],
+    ["osc that is a string", { targets: { osc: "abc", rosstalk: [] } }, /osc is not a list/],
+    ["rosstalk that is not a list", { targets: { osc: [], rosstalk: {} } }, /rosstalk is not a list/],
+    ["an osc entry that is null", { targets: { osc: [null], rosstalk: [] } }, /OSC target 1 is not an object/],
+    ["an osc entry with no id", { targets: { osc: [OSC, { ...OSC, id: undefined }], rosstalk: [] } }, /OSC target 2 has no id/],
+    ["an osc entry with no name", { targets: { osc: [{ ...OSC, name: " " }], rosstalk: [] } }, /OSC target 1: .*name/],
+    ["an osc entry with no config", { targets: { osc: [{ ...OSC, config: undefined }], rosstalk: [] } }, /OSC target 1 has no config/],
+    ["an osc port out of range", { targets: { osc: [{ ...OSC, config: { port: 70000 } }], rosstalk: [] } }, /OSC target 1: .*config\.port/],
+    ["a rosstalk entry with a bad config", { targets: { osc: [], rosstalk: [{ ...RT, config: { family: "nope" } }] } }, /RossTalk target 1: .*config\.family/],
+    ["a rosstalk config that is a string", { targets: { osc: [], rosstalk: [{ ...RT, config: "x" }] } }, /RossTalk target 1: .*config must be an object/],
+  ];
+  for (const [what, over, message] of badTargets) {
+    test(`${what} is refused by name, and nothing is written`, async () => {
+      await assert.rejects(() => applyViewBundle(bundle(over)), message);
+      assert.deepEqual(await viewsStore.load(), [], "a view landed from a file that was refused");
+      assert.deepEqual(await oscStore.load(), [], "an OSC target was written");
+      assert.deepEqual(await rosstalkStore.loadTargets(), [], "a RossTalk target was written");
+    });
+  }
+
   test("adds the view without touching what is already there", async () => {
     await seedViews([
       { id: "view-9", name: "Mine", kind: "custom", createdAt: 0, layout: null },

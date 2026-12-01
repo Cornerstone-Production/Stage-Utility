@@ -13,18 +13,14 @@
 
 import assert from "node:assert/strict";
 import * as dgram from "node:dgram";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 import { after, before, test } from "node:test";
 
 import { serveOnSocket, type SocketServer } from "./fixtures/socket-server.js";
 import { udpPort } from "./fixtures/free-port.js";
 import { until } from "./fixtures/within.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-discovery-wiring-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-discovery-wiring-", { home: true });
 
 const { RemoteServer } = await import("./remote-server.js");
 const { stageController } = await import("./stage-controller.js");
@@ -89,7 +85,6 @@ after(async () => {
   await server.close();
   console.log = realLog;
   console.warn = realWarn;
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 test("STARTING DISCOVERY MINTS THE ID AND PUTS IT IN THE STAGE STATE", async () => {

@@ -6,16 +6,12 @@
 // 400 now, saying what the route takes, and nothing is restored.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 import { after, before, test } from "node:test";
 
 import { serveOnSocket, type SocketServer } from "./fixtures/socket-server.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-import-body-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-import-body-", { home: true });
 
 const { RemoteServer } = await import("./remote-server.js");
 const { configSnapshot } = await import("./config-snapshot.js");
@@ -38,7 +34,6 @@ after(async () => {
   (configSnapshot as unknown as Record<string, unknown>).apply = realApply;
   await server.close();
   console.warn = realWarn;
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 for (const body of ["null", '"a string"', "42", "true"]) {

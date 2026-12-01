@@ -9,13 +9,9 @@
 
 import assert from "node:assert/strict";
 import { describe, it, beforeEach } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-forget-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-forget-", { home: true });
 
 const { attendanceRecorder } = await import("./attendance-recorder.js");
 const { splRecorder } = await import("./spl-recorder.js");

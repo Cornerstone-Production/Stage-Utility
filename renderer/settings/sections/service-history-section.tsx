@@ -11,7 +11,7 @@ import { useResyncOn } from "@renderer/lib/use-resync-on";
 import { useStageState } from "../../main/use-stage-state";
 import { ClockIcon, ChevronRightIcon, DownloadIcon, DropletIcon } from "lucide-react";
 
-import { invoke, onNotification, type ApiError } from "../../lib/api";
+import { applyReplyUnlessPushed, invoke, onNotification, type ApiError } from "../../lib/api";
 import { logToServer } from "../../lib/client-log";
 import { useFailedReads } from "../../lib/use-failed-reads";
 import { useHistoryLists } from "../../lib/use-history-lists";
@@ -1407,6 +1407,23 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     }
 
     /**
+     * One run's correction. The server broadcasts the record it then answers with,
+     * overlay applied, so the push is as good as the answer and a newer one is
+     * better. The answer is shown only when no push reached this tab while the
+     * request was out: a client whose stream had dropped, or a round trip longer
+     * than the push, still sees its row change.
+     */
+    function setItemTimes(run: { itemId: string; sequence: number; startedAt: string | null; endedAt: string | null }) {
+      return applyReplyUnlessPushed(
+        "service-timeline:history",
+        () => invoke<ServiceTimeline>("history:setItemTimes", { serviceKey: det.serviceKey, ...run }),
+        (saved) => {
+          if (saved && typeof saved === "object" && Array.isArray(saved.items)) setDetail(saved);
+        },
+      );
+    }
+
+    /**
      * Save ONE row.
      *
      * Per row rather than one Save for the whole table, unlike the service
@@ -1450,26 +1467,13 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
       const endedAt = field(d.end, wasEnd);
       setItemTimeSaving((s) => new Set(s).add(key));
       try {
-        const saved = await invoke<ServiceTimeline>("history:setItemTimes", {
-          serviceKey: det.serviceKey,
-          itemId: it.itemId,
-          sequence: it.sequence,
-          startedAt,
-          endedAt,
-        });
+        await setItemTimes({ itemId: it.itemId, sequence: it.sequence, startedAt, endedAt });
         // Drop the draft so the row re-renders from the record.
         setItemTimeDraft((prev) => {
           const next = { ...prev };
           delete next[key];
           return next;
         });
-        // Render what the ROUTE answered rather than waiting for the broadcast.
-        // The answer is the authority — it is the record the server actually
-        // stored, overlay applied — and relying on the SSE push meant the row
-        // sat on its old value for as long as the round trip took, and did not
-        // update at all on a client whose stream had dropped. The push still
-        // arrives and still agrees; this just does not need it.
-        if (saved && typeof saved === "object" && Array.isArray(saved.items)) setDetail(saved);
         toast.success("Item times updated");
       } catch (e) {
         toast.error(`Couldn't update this item: ${errorMessage(e)}`);
@@ -1486,13 +1490,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     async function resetItemTimes(it: ServiceTimelineItem) {
       const key = rowKey(it);
       try {
-        const saved = await invoke<ServiceTimeline>("history:setItemTimes", {
-          serviceKey: det.serviceKey,
-          itemId: it.itemId,
-          sequence: it.sequence,
-          startedAt: null,
-          endedAt: null,
-        });
+        await setItemTimes({ itemId: it.itemId, sequence: it.sequence, startedAt: null, endedAt: null });
         // Reset discards what was typed as well as what was stored — that is what
         // makes it reachable on a dirty row: "put it back" has to work while the
         // fields are mid-edit, which is exactly when an operator wants it.
@@ -1501,7 +1499,6 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
           delete next[key];
           return next;
         });
-        if (saved && typeof saved === "object" && Array.isArray(saved.items)) setDetail(saved);
         toast.success("Item times reset to the recording");
       } catch (e) {
         toast.error(`Couldn't reset this item: ${errorMessage(e)}`);

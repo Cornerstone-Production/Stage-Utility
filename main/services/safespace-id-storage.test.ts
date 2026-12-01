@@ -35,12 +35,10 @@
 import assert from "node:assert/strict";
 import { describe, test, before } from "node:test";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-safespace-id-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-safespace-id-", { home: true });
 
 const { foldConfigEntries, secretKeysFor, planSecretMigration, applySecretMigration } = await import(
   "./integration-manager.js"
