@@ -26,12 +26,10 @@ import assert from "node:assert/strict";
 import { describe, test, before, beforeEach, afterEach } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-secret-migration-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-secret-migration-", { home: true });
 
 const {
   planSecretMigration,

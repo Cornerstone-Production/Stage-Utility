@@ -5,12 +5,10 @@
 // machine that then restarts.
 
 import { strict as assert } from "node:assert";
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
 import { describe, test } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-process.env.STAGE_UTILITY_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "saved-colors-"));
+tempDataDir("saved-colors-");
 
 const { savedColorsStore, MAX_SAVED_COLORS } = await import("./saved-colors-store.js");
 

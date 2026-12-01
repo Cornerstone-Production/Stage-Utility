@@ -26,13 +26,9 @@
 
 import assert from "node:assert/strict";
 import { describe, it, beforeEach, afterEach } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-sensource-day-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-sensource-day-", { home: true });
 
 const { setAppTimeZone, zonedDateKey } = await import("./app-timezone.js");
 // Fixed for the whole file: the production box runs UTC and the app time zone is

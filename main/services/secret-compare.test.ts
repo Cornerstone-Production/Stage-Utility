@@ -21,14 +21,13 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { readdirSync } from "node:fs";
-import * as fsp from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { describe, test } from "node:test";
 import ts from "typescript";
 import { REPO, scanSource } from "./fixtures/ast-scan.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-process.env.STAGE_UTILITY_DATA = await fsp.mkdtemp(path.join(os.tmpdir(), "secret-compare-"));
+tempDataDir("secret-compare-");
 
 const { secretsMatch } = await import("./secret-compare.js");
 const { cueTokens } = await import("./cue-tokens.js");

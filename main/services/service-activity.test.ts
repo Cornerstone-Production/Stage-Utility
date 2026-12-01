@@ -13,14 +13,10 @@
 // while the update lock (which never did) said nothing was live.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
-import { after, afterEach, beforeEach, describe, it, type TestContext } from "node:test";
+import { afterEach, beforeEach, describe, it, type TestContext } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-service-activity-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-service-activity-", { home: true });
 
 const { serviceActivity, serviceActivityOf } = await import("./service-activity.js");
 const { stageController } = await import("./stage-controller.js");
@@ -83,10 +79,6 @@ afterEach(() => {
   ctl.pcoSecret = saved.pcoSecret;
   recorders.forEach((r, i) => (r.current = saved.current[i]));
   serviceWindow.setWindows([]);
-});
-
-after(async () => {
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 /** The machine updates log each decision; that line is theirs to test, not this file's. */

@@ -9,17 +9,13 @@
 // real publisher with the app's source.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 
 import { captureConsole } from "./fixtures/capture-console.js";
 import { FakeReceiver } from "./fixtures/publish-receiver.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-publish-pco-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-publish-pco-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
 const { pcoService } = await import("./pco-service.js");
@@ -111,7 +107,6 @@ after(async () => {
   pub?.stop();
   globalThis.fetch = realFetch;
   await page.close();
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 describe("the publisher and the Planning Center gate", () => {

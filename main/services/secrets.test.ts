@@ -8,12 +8,11 @@
 import assert from "node:assert/strict";
 import { describe, it, before } from "node:test";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
+import { captureConsole, captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-secrets-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-secrets-", { home: true });
 
 const { secretsStore } = await import("./secrets.js");
 const { getEncryptionBackend } = await import("./encryption.js");
@@ -168,8 +167,7 @@ describe("secrets store", () => {
 
     it("names each key once, never a value", async (t) => {
       await reload(WRONG);
-      const lines: string[] = [];
-      t.mock.method(console, "error", (...args: unknown[]) => void lines.push(args.map(String).join(" ")));
+      const lines = captureConsole(t, "error");
       await secretsStore.getSecrets("good");
       await secretsStore.getSecrets("good");
       const text = lines.join("\n");
@@ -186,8 +184,7 @@ describe("secrets store", () => {
     });
 
     it("treats a file that is not an object at all as damaged, not as empty, and says so", async (t) => {
-      const lines: string[] = [];
-      t.mock.method(console, "error", (...args: unknown[]) => void lines.push(args.map(String).join(" ")));
+      const lines = captureConsole(t, "error");
       await reload(5);
       assert.deepEqual(await secretsStore.getSecrets("good"), {});
       assert.equal(await secretsStore.isUnreadable(), true);
@@ -199,7 +196,7 @@ describe("secrets store", () => {
     // The rule lives in the store, where slots are written: a save replaces the
     // slot, and a non-text entry it held goes with it, named once on a line
     // logged after the write lands, never its value.
-    it("a save replaces its slot through every writer, and names what it dropped", async (t) => {
+    it("a save replaces its slot through every writer, and names what it dropped", async () => {
       const cases: [string, () => Promise<void>, string | undefined][] = [
         ["setSecrets", () => secretsStore.setSecrets("good", { token: "new" }), "new"],
         ["setManySecrets", () => secretsStore.setManySecrets({ good: { token: "new" } }), "new"],
@@ -208,10 +205,7 @@ describe("secrets store", () => {
       ];
       for (const [name, save, token] of cases) {
         await reload(WRONG);
-        const lines: string[] = [];
-        const log = t.mock.method(console, "error", (...args: unknown[]) => void lines.push(args.map(String).join(" ")));
-        await save();
-        log.mock.restore();
+        const lines = await captureConsoleDuringAsync(["error"], save);
         assert.equal((await onDisk()).good?.token, token, name);
         assert.deepEqual((await onDisk()).good?.pin, undefined, name);
         const text = lines.filter((l) => /dropped/.test(l)).join("\n");
@@ -230,16 +224,14 @@ describe("secrets store", () => {
 
     it("names a slot that is not an object when a save replaces it", async (t) => {
       await reload(WRONG);
-      const lines: string[] = [];
-      t.mock.method(console, "error", (...args: unknown[]) => void lines.push(args.map(String).join(" ")));
+      const lines = captureConsole(t, "error");
       await secretsStore.setSecrets("text-slot", { k: "v" });
       assert.match(lines.filter((l) => /dropped/.test(l)).join("\n"), /text-slot/);
     });
 
     it("says nothing about a replacement when the save fails", async (t) => {
       await reload(WRONG);
-      const lines: string[] = [];
-      t.mock.method(console, "error", (...args: unknown[]) => void lines.push(args.map(String).join(" ")));
+      const lines = captureConsole(t, "error");
       await fs.chmod(TMP, 0o500);
       try {
         await assert.rejects(secretsStore.setSecrets("good", { pin: "x" }));
