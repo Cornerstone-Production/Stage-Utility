@@ -33,6 +33,7 @@ import { serviceWindow } from "./service-window.js";
 import { stageController } from "./stage-controller.js";
 import { Ticker } from "./ticker.js";
 import { scrubError } from "./scrub.js";
+import { clearedInterval } from "./timers.js";
 
 /** Fire-and-forget a per-tick side effect, naming it if it fails. */
 function fireAndLog(who: string, p: Promise<unknown>): void {
@@ -173,10 +174,7 @@ class LivePoller {
     this.running = false;
     this.generation++;
     this.ticker.cancel();
-    if (this.keepaliveTimer) {
-      clearInterval(this.keepaliveTimer);
-      this.keepaliveTimer = null;
-    }
+    this.keepaliveTimer = clearedInterval(this.keepaliveTimer);
   }
 
   /**

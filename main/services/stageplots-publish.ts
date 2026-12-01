@@ -64,7 +64,7 @@ import { plural } from "./plural.js";
 import { replyText } from "./reply-error.js";
 import { scrub } from "./scrub.js";
 import { createPushClient, mayHaveLanded, type PushClient, type PushFailure, type PushResult } from "./servicecue-publish-client.js";
-import { backoffMs } from "./timers.js";
+import { backoffMs, cleared } from "./timers.js";
 import { docHash } from "./servicecue-publish-docs.js";
 import type { PublishOrigin } from "./servicecue-publish-rules.js";
 import { resolvePlot } from "./stageplots-doc.js";
@@ -392,12 +392,9 @@ export class StagePlotsPublisher {
   async stop(): Promise<void> {
     this.stopped = true;
     this.cancelWait();
-    if (this.republishRetryTimer) clearTimeout(this.republishRetryTimer);
-    this.republishRetryTimer = null;
-    if (this.landingRetryTimer) clearTimeout(this.landingRetryTimer);
-    this.landingRetryTimer = null;
-    if (this.patchRetryTimer) clearTimeout(this.patchRetryTimer);
-    this.patchRetryTimer = null;
+    this.republishRetryTimer = cleared(this.republishRetryTimer);
+    this.landingRetryTimer = cleared(this.landingRetryTimer);
+    this.patchRetryTimer = cleared(this.patchRetryTimer);
     await this.chains.idle();
   }
 
@@ -508,8 +505,7 @@ export class StagePlotsPublisher {
   /** The patch reads again: said once, and every venue that links it is sent what that changes. */
   private patchHealed(): void {
     this.patchDown = false;
-    if (this.patchRetryTimer) clearTimeout(this.patchRetryTimer);
-    this.patchRetryTimer = null;
+    this.patchRetryTimer = cleared(this.patchRetryTimer);
     say("log", [], "the patch sheet can be read again; linked connection points are published with their devices");
     void this.republishLinked();
   }
@@ -577,8 +573,7 @@ export class StagePlotsPublisher {
    * resolved leaves settle() waiting for ever (and every test or drive that settles, with it).
    */
   private cancelWait(): void {
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = null;
+    this.timer = cleared(this.timer);
     this.fireTimer?.();
     this.fireTimer = null;
   }
@@ -904,8 +899,7 @@ export class StagePlotsPublisher {
       this.failing.delete(venueId);
       if (this.failing.size > 0) return;
       this.republishFailures = 0;
-      if (this.republishRetryTimer) clearTimeout(this.republishRetryTimer);
-      this.republishRetryTimer = null;
+      this.republishRetryTimer = cleared(this.republishRetryTimer);
       return;
     }
     this.failing.add(venueId);

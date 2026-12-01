@@ -11,6 +11,7 @@
 // the Screens page can light a per-display Connected/Offline dot.
 
 import { broadcast } from "./broadcaster.js";
+import { clearedInterval } from "./timers.js";
 
 // Longest tolerated gap before an output is considered gone. Must exceed the
 // slow client heartbeat (60s) plus jitter/grace, or a quiet display would flap.
@@ -115,8 +116,7 @@ export function sweepPresence(): void {
   }
   maybeBroadcast();
   if (lastSeen.size === 0) {
-    if (sweepTimer) clearInterval(sweepTimer);
-    sweepTimer = null;
+    sweepTimer = clearedInterval(sweepTimer);
   }
 }
 

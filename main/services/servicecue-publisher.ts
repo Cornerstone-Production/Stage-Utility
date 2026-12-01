@@ -80,7 +80,7 @@ import type {
 import type { CategoryRole } from "../types/servicecue-roles.js";
 import type { PublishProblem, PublisherStatus, SourceProblem } from "../types/servicecue-publish-status.js";
 import { WriteQueue } from "./write-queue.js";
-import { backoffMs } from "./timers.js";
+import { backoffMs, cleared, clearedInterval } from "./timers.js";
 import { FIXED_DOC_KEYS, FRAME_DOCS, PUBLISH_UPCOMING_DAYS, assetContentType, isFrameChannel, rundownKey, type FrameChannel, type PublicState } from "../types/servicecue-publish.js";
 
 // ── Cadence ──────────────────────────────────────────────────────────────────
@@ -405,10 +405,9 @@ export class ServiceCuePublisher {
   private teardown(run: Run): void {
     run.abort.abort();
     run.ticker?.cancel();
-    if (run.retryTimer) clearTimeout(run.retryTimer);
-    if (run.flushTimer) clearTimeout(run.flushTimer);
-    if (run.heartbeatTimer) clearInterval(run.heartbeatTimer);
-    run.retryTimer = run.flushTimer = run.heartbeatTimer = null;
+    run.retryTimer = cleared(run.retryTimer);
+    run.flushTimer = cleared(run.flushTimer);
+    run.heartbeatTimer = clearedInterval(run.heartbeatTimer);
     run.pending.clear();
   }
 
@@ -556,8 +555,7 @@ export class ServiceCuePublisher {
     run.failures.clear();
     run.problem = null;
     run.retryAt = 0;
-    if (run.retryTimer) clearTimeout(run.retryTimer);
-    run.retryTimer = null;
+    run.retryTimer = cleared(run.retryTimer);
   }
 
   /** A failure waiting can fix: back off, say so once, and probe with a heartbeat when the wait is over. */

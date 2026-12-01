@@ -27,6 +27,7 @@ import { runLengthSec } from "./history-item-times.js";
 import { inLiveItem, serviceDateKey, serviceRunning, shouldRecordLive } from "./live-service-gate.js";
 import { scrub, scrubError } from "./scrub.js";
 import { stageController } from "./stage-controller.js";
+import { cleared } from "./timers.js";
 
 /**
  * A gap between live-item ticks shorter than this = still the SAME service.
@@ -650,8 +651,7 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
   }
 
   private cancelPersist(): void {
-    if (this.persistTimer) clearTimeout(this.persistTimer);
-    this.persistTimer = null;
+    this.persistTimer = cleared(this.persistTimer);
     this.dirty = false;
   }
 
