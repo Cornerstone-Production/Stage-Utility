@@ -18,5 +18,170 @@
     "commit": "7d42707e",
     "as": "add",
     "reason": "The maintainer's call: the publishing-token generator (#994) is such a minor feature that it should not be a larger numbered release. Making the first token from setup is the same control at first run."
+  },
+  {
+    "commit": "23a38bc9",
+    "betaOnly": true,
+    "reason": "Fixes the error cause of the target checks a124fa7d added to the view bundle import; the checks are new this cycle."
+  },
+  {
+    "commit": "87a9916c",
+    "betaOnly": true,
+    "reason": "Fixes the drawn-colour record 723a7bb6 introduced (appIconDrawnBackground); v1.29.0 has no such field."
+  },
+  {
+    "commit": "36e2b8c1",
+    "betaOnly": true,
+    "reason": "The redraw Branding makes on opening is 723a7bb6's, so no stable release toasted for it."
+  },
+  {
+    "commit": "c3391c48",
+    "betaOnly": true,
+    "reason": "Fixes the draft 7f21d0e9 added to the wireless panel in this cycle."
+  },
+  {
+    "commit": "898b3772",
+    "betaOnly": true,
+    "reason": "Fixes the owned-press route fd4b2c55 added (the merge from beta brought it); v1.29.0 has no such route."
+  },
+  {
+    "commit": "ae5284d4",
+    "betaOnly": true,
+    "reason": "Fixes the lists hook ee6ee2ff added in this cycle."
+  },
+  {
+    "commit": "b8446e2d",
+    "betaOnly": true,
+    "reason": "Reads the build past a version a secret made, which only the publishing-token generator (4a73f247) makes; no stable release has it."
+  },
+  {
+    "commit": "fa5221fe",
+    "betaOnly": true,
+    "reason": "Follow-up to the archive import's attendance alignment that 800ad933 added in this cycle; v1.29.0 never aligned an import."
+  },
+  {
+    "commit": "5a8ac452",
+    "betaOnly": true,
+    "reason": "Follow-up to the archive import's attendance alignment that 800ad933 added in this cycle."
+  },
+  {
+    "commit": "00699651",
+    "betaOnly": true,
+    "reason": "Follow-up to the archive import's attendance alignment that 800ad933 added in this cycle."
+  },
+  {
+    "commit": "46508a8a",
+    "betaOnly": true,
+    "reason": "Follow-up to the archive import's attendance alignment that 800ad933 added in this cycle."
+  },
+  {
+    "commit": "37bd564d",
+    "betaOnly": true,
+    "reason": "Follow-up to the archive import's attendance alignment that 800ad933 added in this cycle."
+  },
+  {
+    "commit": "ad862250",
+    "betaOnly": true,
+    "reason": "Follow-up to the archive import's attendance alignment that 800ad933 added in this cycle."
+  },
+  {
+    "commit": "66d9ee06",
+    "betaOnly": true,
+    "reason": "Follow-up to the archive import's attendance alignment that 800ad933 added in this cycle."
+  },
+  {
+    "commit": "e889eccd",
+    "betaOnly": true,
+    "reason": "From the pre-PR review of the alignment 800ad933 added in this cycle; its body says so."
+  },
+  {
+    "commit": "b1036a37",
+    "betaOnly": true,
+    "reason": "Fixes attendance-aggregate code that e889eccd added in this cycle."
+  },
+  {
+    "commit": "be98b6bd",
+    "betaOnly": true,
+    "reason": "Fixes the hold 8ecace62 added in this cycle for a service that stopped inside the next one's arrival window."
+  },
+  {
+    "commit": "ee0554a4",
+    "betaOnly": true,
+    "reason": "Fixes the log line 284d0a70 added in this cycle for a cleared Spectera password."
+  },
+  {
+    "commit": "4db5fc4d",
+    "betaOnly": true,
+    "reason": "Fixes a regression 4c7ac301 introduced in this cycle (its non-200 branch hung up and stopped the watchdog that set the error state)."
+  },
+  {
+    "commit": "1d38ab3b",
+    "betaOnly": true,
+    "reason": "Review findings on code from this cycle's utilities work (155902ad, 55a0398e); its body names the branch."
+  },
+  {
+    "commit": "506740e9",
+    "betaOnly": true,
+    "reason": "Fixes the error state and shared row-list shell f643b9f8 added in this cycle."
+  },
+  {
+    "commit": "e9ade57f",
+    "betaOnly": true,
+    "reason": "Fixes the apply-at-once withdrawal 687bc623 added in this cycle; before it a failed save left nothing applied."
+  },
+  {
+    "commit": "2e1632c6",
+    "betaOnly": true,
+    "reason": "Fixes the boot-close repair that 59487e81 and 8685e363 added in this cycle."
+  },
+  {
+    "commit": "5cc4d0f5",
+    "betaOnly": false,
+    "reason": "The sidebar's name field shipped in v1.29.0 (rail-editor.tsx) and took a late refusal the same way; the trailer holds a real fix out."
+  },
+  {
+    "commit": "dbf739b4",
+    "betaOnly": false,
+    "reason": "v1.29.0's ServiceCue layout card copied window.location.origin, so the bug shipped."
+  },
+  {
+    "commit": "0d849476",
+    "betaOnly": false,
+    "reason": "v1.29.0's plot editor has the Change the background dialog and useUndoKeys with no dialog check."
+  },
+  {
+    "commit": "3a489a66",
+    "betaOnly": false,
+    "reason": "v1.29.0's StagePlots Publish card reads under [stageplots, publish-target] with a 60 s staleTime, so the stale Public link answer shipped."
+  },
+  {
+    "commit": "ad4acd49",
+    "betaOnly": false,
+    "reason": "v1.29.0's renderer/main/preview-messages.ts reads the slug with slice(1)."
+  },
+  {
+    "commit": "1887945c",
+    "betaOnly": false,
+    "reason": "The patch store's newest() tie on updatedAt came with f045a005, which v1.29.0 contains."
+  },
+  {
+    "commit": "db467603",
+    "betaOnly": false,
+    "reason": "v1.29.0's StagePlots publish folded every failure into Set up the public link first."
+  },
+  {
+    "commit": "71b49a87",
+    "betaOnly": false,
+    "reason": "v1.29.0's publish/servicecue/scripts/deploy.ts compares process.argv[1] to its own path, so a symlinked run did nothing."
+  },
+  {
+    "commit": "7ebcc6e4",
+    "betaOnly": false,
+    "reason": "v1.29.0's service-activity.ts already ends serviceRunning at SERVICE END, while the Advanced page re-read only on mode."
+  },
+  {
+    "commit": "635ddd37",
+    "betaOnly": false,
+    "reason": "v1.29.0's autoUpdateWindowOf bounds the week as nowMs + 7 * 86_400_000, so the DST miss shipped."
   }
 ]

@@ -62,7 +62,9 @@ string containing CR/LF cannot smuggle a second command onto the wire.
 ## Simulate mode
 
 A global switch, **on by default**. With it on, commands are validated, formatted,
-logged and reported back — but nothing is written to the socket.
+logged and reported back — but nothing is written to the socket. Turning it on
+takes effect at once and stays on if its save fails (`[rosstalk] simulate was turned
+on but not saved …`); turning it off waits for the save, so a failed save leaves it on.
 
 Leave it on while you build. The failure it protects against is not a wrong command so
 much as an untested one: because the device never replies, the only way to know what
@@ -107,7 +109,7 @@ Do this off-air.
 ## API
 
 `POST /api/rosstalk/send` is the entry point for the layout button, Bitfocus Companion
-and (in future) automation rules alike:
+and automation rules alike:
 
 ```json
 { "targetId": "…", "commandId": "cc", "params": { "bank": 1, "cc": 5 } }

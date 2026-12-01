@@ -146,7 +146,7 @@ The card ends in its **Address**, `/servicecue/<service type>/<layout>`, with a 
 button, and **Used by:** the ServiceCue views set to it, in the order Screens lists them
 (the Delete confirm names the same ones), or "no views yet". The address uses the
 service type in **Preview with**, and **Copy** puts the full address on the clipboard,
-falling back to a hidden text field on plain HTTP. Like every screen link, it starts
+falling back to a hidden text field on plain HTTP. A copy that fails shows an error and writes a `[servicecue]` line. Like every screen link, it starts
 with the Public address when one is set, and otherwise with the address this browser
 is using. Without Planning Center
 the address shows `<service type>` and **Copy** is off.
@@ -526,7 +526,7 @@ saved for. It is never sent back to the browser, never logged, and not in a
 page's address and the switch only. It has to be at least 32 characters of printable
 ASCII with no space: the page treats a shorter secret as not set and answers 503 to
 every request, so a shorter one is refused where it is entered. Changing the address
-needs the token typed again, and a saved token is never sent to an address it was
+needs a token for the new one, typed or made with **Generate token**, and a saved token is never sent to an address it was
 not saved for.
 
 The address has to start with `https://`. For development, `http://localhost` and
@@ -547,7 +547,7 @@ address moves them too, each under a new link, and removes them from the old pag
 its token. Stage plots keep using the saved address and token whether or not the switch
 is on.
 
-Each of these is on [`/log`](../ops/updates-and-logs.md) as a `[publish]` line.
+Each of these is on [`/log`](../ops/updates-and-logs.md) as a `[publish]` line; making a new publishing token logs each step on `[servicecue]`.
 
 ## On different screens
 

@@ -201,7 +201,7 @@ plot is a draft until **Save** (see [Editing a plot](#editing-a-plot)).
   field; Home or Offsite saves at once. Right-click
   a venue (or press and hold on a touch screen) for **Rename** (selects it and puts
   the cursor in its name), **Home** or **Offsite**, **Open in Stage plots** (its
-  page at `/stageplots/manage/<address>`), **Copy its address** (the crew's
+  page at `/stageplots/manage/<address>`), **Copy its address** (a copy that fails shows an error, keeps the address shown under the header to copy by hand and writes a `[stageplots]` line; the crew's
   `/stageplots/<address>`) and **Delete venue…**.
 - **Backgrounds**: **Upload**, the list, and the selected background's detail with
   its **Clean-up** switch and **Delete background…**.

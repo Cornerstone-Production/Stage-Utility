@@ -464,6 +464,7 @@ name it. A pair shows whenever either half matches.
 | **Command name** | `lower_snake_case`, unique across rules — and across every command's former names. This is the URL |
 | **Former names** | names this command still answers to, kept when its Companion button was relabelled and the command renamed to match. Up to five, oldest dropped first. Remove one and that URL stops resolving |
 | **Spoken as** | what you say to the assistant. Becomes the name the Home Assistant integration shows and the friendly name in the generated Home Assistant config. A trailing "on" is taken off, because Home Assistant supplies the verb. Left blank, the integration calls the command by its command name with capitals (`foyer_tvs` is *Foyer Tvs*). The generated config keeps the naming it has always had, so a regenerated file renames nothing already in Home Assistant: blank falls back to the rule's name, then the command name as typed, and the trailing "on" comes off a switch's name only, never a script's |
+| **Name** | a rule's name cannot be blank or only spaces; the server refuses one with a `400` |
 | **Room** | where the thing is. Recorded in the log; nothing routes on it |
 | **Home Assistant** | on by default for a command imported from Companion, and off for one made with [New command](#creating-a-command). Off keeps the command out of Home Assistant and Apple Home entirely, leaving it callable by voice and by HTTP. A pair's two halves share one setting, stored on the `_on` half |
 | **State variable** | in **This pair**, for an ON/OFF pair only, and required for a [toggle](integrations/companion.md#toggle-buttons) pair whose halves press one button. Saved on the `_on` rule. Either a Companion **custom variable** your own buttons set — `projectors_state`, or `custom:projectors_state` — or a **module variable** a connection publishes for itself, `<connection label>:<name>` as in `Booth-Overhead-Light:power_state`. The generated Home Assistant switch then reports what the device is doing rather than what it was asked to do, and a call asking for the state it is already in presses nothing. A button that drives a smart plug, television, projector or OBS has its module variable offered here already, marked `(inferred)`. Blank leaves the switch optimistic. See [Real state](integrations/companion.md#real-state) and [State from Stage Utility](#state-from-stage-utility) |
@@ -844,6 +845,8 @@ outcome is recorded, including skips and the reason for them.
 
 **Simulate mode** (on by default) — rules evaluate fully and the resolved action is
 logged, but nothing reaches a device. Leave it on while you build.
+
+**A failed save** — removing a rule or switching it off applies at once and stays in effect if its save fails; it is saved again when the disk takes a write ([When a target or rule will not save](ops/reliability.md#when-a-target-or-rule-will-not-save)).
 
 **Per-rule enable and Run by hand** — the enable switch is on the row, beside a
 **Run** button. See [Run by hand](#run-by-hand).

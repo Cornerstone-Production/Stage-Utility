@@ -27,11 +27,11 @@ displays, wireless mic slots, recording and integrations for a venue's productio
 
 | Asset | Where it lives |
 |---|---|
-| Integration credentials (Planning Center, ProdCom, OBS, Smaart, camera and wireless passwords, the ServiceCue publish token, cue tokens as hashes) | `secrets.bin`, AES-256-GCM, key in the data directory ([`secrets.ts`](../main/services/secrets.ts), [`encryption.ts`](../main/services/encryption.ts)) |
+| Integration credentials (Planning Center, ProdCom, OBS, Smaart, camera and wireless passwords, the ServiceCue publish token, the Cloudflare account ID and API token that keep the page up to date, cue tokens as hashes) | `secrets.bin`, AES-256-GCM, key in the data directory ([`secrets.ts`](../main/services/secrets.ts), [`encryption.ts`](../main/services/encryption.ts)) |
 | Operator configuration (layouts, automation rules, settings, slots) | config stores in the data directory, declared `"config"` in their constructor ([`data-store.ts`](../main/services/data-store.ts)) |
 | Recordings and service history | runtime stores in the data directory |
 | Live control of stage displays, mic gear and automation | the HTTP API and the shared SSE stream |
-| Public ServiceCue data | the Worker's storage: published plans, their notes, six state fields |
+| Public ServiceCue data | the Worker's storage: published plans, their notes, seven state fields |
 | Update integrity | the release signing key (a GitHub Actions secret) and the signatures it makes |
 
 ## Actors and trust boundaries

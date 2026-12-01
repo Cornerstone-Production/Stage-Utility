@@ -78,7 +78,7 @@ $env:STAGE_PORT = "8080"; irm https://raw.githubusercontent.com/Cornerstone-Prod
 
 ### Installing a beta
 
-Betas are cut from the `beta` branch on every merge and carry the same
+Betas are cut from the `beta` branch on the hour, one prerelease for everything merged since the last tag, and carry the same
 verification as a stable release — CI has to pass before the tag exists. They
 are the right choice for a spare machine you are testing on, and the wrong one
 for the machine running Sunday.

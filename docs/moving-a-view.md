@@ -14,7 +14,9 @@ layout** on its card or in its settings). One file downloads.
 
 **Import.** **Import layout…** beside *New view* on the Screens page, or drop the
 file on that button. You get a review of what is in the file before anything is
-written, then a report of what landed.
+written, then a report of what landed. If the running server cannot re-read the views
+afterwards, the report says so and asks for a restart before editing them; `/log` has a
+`[view-import]` line.
 
 Imported views are **added**, never merged into existing ones. A view whose name
 is taken arrives as `<name> (imported)`; the one you already had is untouched.

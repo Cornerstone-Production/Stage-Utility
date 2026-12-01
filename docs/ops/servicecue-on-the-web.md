@@ -107,7 +107,7 @@ the LAN.
 
    curl -H "Authorization: Bearer <the token>" \
      https://servicecue.<your-subdomain>.workers.dev/_publish/v1/status
-   # {"protocol":1,"docs":[],"assets":[],"lastHeartbeat":null,"viewers":0}
+   # {"protocol":1,"docs":[],"assets":[],"lastHeartbeat":null,"viewers":0,"build":"0123456789ab"}
    ```
 
    `"protocol":1` with your token, and a 401 without it, mean the Worker is running
@@ -512,6 +512,11 @@ can end:
 - Cloudflare refuses: nothing changed, and the old token still works.
 - The Worker does not take the new token in time: it is not saved, and publishing stops until
   **Generate again** succeeds.
+- Cloudflare gives no clear answer, or a 5xx: whether the page holds the new token is not
+  known. If it does, publishing stops until **Generate again** succeeds.
+- It is refused before Cloudflare is asked, changing nothing, with no page address, no
+  Cloudflare connection, a build with no copy of the page, a generate already under way, or a
+  config restore landing.
 - Saving it fails twice: publishing stops until **Generate again** succeeds.
 
 The new token is never shown, so a second server publishing to the same page stops at a generate
