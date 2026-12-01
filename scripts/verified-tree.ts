@@ -10,16 +10,12 @@
 // [skip ci], so it was never itself verified, and it differs from the verified commit
 // before it in the version field of package.json and package-lock.json, and nowhere else.
 //
-// So the answer is yes only when a release run whose every verify job passed marked a
-// commit this push contains with its `build` status, and the only difference between that
-// commit's tree and this one is the project's own version in those two files (compared as
-// parsed JSON, so a dependency's version changing in the lockfile is a difference). Anything
-// else, an API that does not answer, a branch that is not main: the answer is no, and the
-// gate runs as it always did. This script never fails the workflow; it only ever saves the
-// gate a run.
-//
-// Found through the commit's status, not the run's own commit: beta releases on a schedule,
-// and a scheduled run's head_sha is main's, whatever it tested.
+// So the answer is yes only when a release run on beta whose every verify job passed was
+// run on a commit this push contains, and the only difference between that commit's tree
+// and this one is the project's own version in those two files (compared as parsed JSON,
+// so a dependency's version changing in the lockfile is a difference). Anything else, an API
+// that does not answer, a ref that is not main: the answer is no, and the gate runs as it
+// always did. This script never fails the workflow; it only ever saves the gate a run.
 
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
@@ -36,17 +32,6 @@ export function trustedRun(run: { head_sha?: unknown; html_url?: unknown }): { s
   const url = typeof run.html_url === "string" && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+$/.test(run.html_url) ? run.html_url : null;
   return sha && url ? { sha, url } : null;
 }
-
-/**
- * Whether a run is release.yml on beta or main, as the Actions API describes it: the only
- * runs whose `build` status says the gate passed. An hourly beta run is a schedule, whose
- * branch is main; a dispatch on any other branch is refused before the gate.
- */
-export function releaseRun(run: { path?: unknown; head_branch?: unknown }): boolean {
-  return run.path === ".github/workflows/release.yml" && (run.head_branch === "beta" || run.head_branch === "main");
-}
-
-const RUN_URL = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/(\d+)$/;
 
 /** The release.yml jobs that make up the gate, as the Actions API names them. */
 export const GATE_JOBS = ["verify lint, type-check, build", "verify tests (1/4)", "verify tests (2/4)", "verify tests (3/4)", "verify tests (4/4)"];
@@ -95,32 +80,26 @@ async function getJson(url: string, token: string | undefined): Promise<any> {
   return res.json();
 }
 
-/** The newest commit in HEAD's history whose tree this one matches and that a release run marked as gated, or null. */
+/** The newest beta release run whose gate passed on a commit whose tree this one matches, or null. */
 export async function findVerified({
   api,
   repo,
   token,
   cwd,
-  commits = 20,
+  runs = 20,
 }: {
   api: string;
   repo: string | undefined;
   token: string | undefined;
   cwd: string;
-  commits?: number;
+  runs?: number;
 }): Promise<{ sha: string; url: string } | null> {
-  for (const sha of git(["rev-list", `--max-count=${commits}`, "HEAD"], cwd).split("\n").filter(Boolean)) {
-    if (!sameButVersion(sha, cwd)) continue;
-    // Newest first, so this is the commit's current word: a later failure stands over an
-    // earlier pass.
-    const statuses: { context?: unknown; state?: unknown; target_url?: unknown }[] = await getJson(`${api}/repos/${repo}/commits/${sha}/statuses?per_page=100`, token);
-    const status = statuses.find((st) => st.context === "build");
-    if (status?.state !== "success") continue;
-    const id = RUN_URL.exec(String(status.target_url ?? ""))?.[1];
-    if (!id) continue;
-    const run = await getJson(`${api}/repos/${repo}/actions/runs/${id}`, token);
-    const trusted = releaseRun(run) ? trustedRun({ head_sha: sha, html_url: run.html_url }) : null;
-    if (!trusted) continue;
+  // Any event: beta releases by dispatch (the hourly job starts one), and a run on beta
+  // checks out and gates its own head_sha. A schedule run is on main and gates nothing.
+  const list = await getJson(`${api}/repos/${repo}/actions/workflows/release.yml/runs?branch=beta&per_page=${runs}`, token);
+  for (const run of list.workflow_runs ?? []) {
+    const trusted = trustedRun(run);
+    if (!trusted || !sameButVersion(trusted.sha, cwd)) continue;
     const { jobs } = await getJson(`${run.jobs_url}?per_page=100`, token);
     if (gatePassed(jobs ?? [])) return trusted;
   }
@@ -131,9 +110,8 @@ async function main() {
   const out = (k: string, v: string) => {
     if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `${k}=${v}\n`);
   };
-  // The branch the release run's target job resolved: under a schedule GITHUB_REF is main's.
-  if (process.env.TARGET_BRANCH !== "main") {
-    console.log(`${process.env.TARGET_BRANCH ?? "no branch"} is not main: the gate runs.`);
+  if (process.env.GITHUB_REF !== "refs/heads/main") {
+    console.log(`${process.env.GITHUB_REF ?? "no ref"} is not main: the gate runs.`);
     out("verified", "false");
     return;
   }

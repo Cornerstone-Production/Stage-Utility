@@ -121,9 +121,8 @@ jobs:
       actions: read # the beta release runs and their jobs
       statuses: read # the `build` status a commit already carries
     outputs:
-      branch: ${{ steps.target.outputs.branch }}
       # Main keeps its own "anything new?" in the release job.
-      release: ${{ steps.target.outputs.branch == 'main' || steps.pending.outputs.release == 'true' }}
+      release: ${{ github.ref_name == 'main' || steps.pending.outputs.release == 'true' }}
       verified: ${{ steps.check.outputs.verified }}
       verified-sha: ${{ steps.check.outputs.sha }}
       verified-url: ${{ steps.check.outputs.url }}
@@ -136,31 +135,27 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-      - name: Which branch
+      - name: Beta or main
         id: target
-        env:
-          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          case "$REF_NAME" in
+          case "$GITHUB_REF_NAME" in
             beta | main) ;;
-            *) echo "::error::Release runs on beta or main, not $REF_NAME"; exit 1 ;;
+            *) echo "::error::Release runs on beta or main, not $GITHUB_REF_NAME"; exit 1 ;;
           esac
-          echo "branch=$REF_NAME" >> "$GITHUB_OUTPUT"
-          echo "releasing from $REF_NAME at $(git rev-parse HEAD)"
+          echo "releasing from $GITHUB_REF_NAME at $GITHUB_SHA"
       - name: Anything new on beta
         id: pending
-        if: steps.target.outputs.branch == 'beta'
+        if: github.ref_name == 'beta'
         env:
           GH_TOKEN: ${{ github.token }}
           DISPATCH: ${{ github.event_name == 'workflow_dispatch' }}
         run: scripts/release-pending.sh HEAD
       - name: Did beta verify this tree
         id: check
-        if: steps.target.outputs.branch == 'main'
+        if: github.ref_name == 'main'
         env:
           GH_TOKEN: ${{ github.token }}
-          TARGET_BRANCH: ${{ steps.target.outputs.branch }}
         run: node --no-warnings scripts/verified-tree.ts
 
   # Every new head, releasable or not: each push to main, and beta's head once
@@ -261,9 +256,6 @@ jobs:
     # beta and main may deploy to. As a repository secret, a workflow pushed to
     # any branch could read it and push to beta or main with it.
     environment: release
-    # The branch the target job checked, for every step below.
-    env:
-      TARGET_BRANCH: ${{ needs.target.outputs.branch }}
     permissions:
       # Read only: the version-bump commit and the tag are pushed with the
       # release app's token (the step before the push), never this one: the
@@ -337,7 +329,7 @@ jobs:
         id: version
         run: |
           set -euo pipefail
-          BRANCH="${TARGET_BRANCH}"
+          BRANCH="${GITHUB_REF_NAME}"
           CURRENT=$(node -p "require('./package.json').version")
 
           # Two anchors, because "should we release?" and "at what level?" are
@@ -540,26 +532,26 @@ jobs:
           # Only that rejection stands down. A push that fails for any other
           # reason (a bad token, a protected branch, the network) is an error: it
           # must not read as "someone else will release this".
-          if out=$(git push "$REMOTE" "HEAD:${TARGET_BRANCH}" 2>&1); then
+          if out=$(git push "$REMOTE" "HEAD:${GITHUB_REF_NAME}" 2>&1); then
             git push "$REMOTE" "v$V"
             echo "pushed=true" >> "$GITHUB_OUTPUT"
             echo "bump=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           else
             echo "$out"
             if ! grep -qE '! \[rejected\].*(fetch first|non-fast-forward)' <<<"$out"; then
-              echo "::error::pushing the v$V bump to ${TARGET_BRANCH} failed, and not because the branch moved"
+              echo "::error::pushing the v$V bump to ${GITHUB_REF_NAME} failed, and not because the branch moved"
               exit 1
             fi
             echo "pushed=false" >> "$GITHUB_OUTPUT"
             next="the run for the newer commit releases it"
-            if [ "$TARGET_BRANCH" = beta ]; then next="the next hourly run releases it"; fi
-            line="[release] ${TARGET_BRANCH} advanced during this run, skipping v$V; $next"
+            if [ "$GITHUB_REF_NAME" = beta ]; then next="the next hourly run releases it"; fi
+            line="[release] ${GITHUB_REF_NAME} advanced during this run, skipping v$V; $next"
             echo "$line"
             echo "::notice::$line"
             # Overwrites the "Releasing v$NEXT" summary written a step ago, which
             # would otherwise be the last word on the page and simply untrue.
             {
-              echo "## No release — \`${TARGET_BRANCH}\` moved first"
+              echo "## No release — \`${GITHUB_REF_NAME}\` moved first"
               echo
               echo "$line"
               echo
@@ -669,9 +661,8 @@ jobs:
       # The helper is Swift 6, so it is built with the Xcode helper-macos.yml tests
       # with, not the runner image's default.
       #
-      # From the tagged tree checked out above, not `$/`: `$/` is the commit whose
-      # workflow is running, and an hourly beta run runs main's, so it would build
-      # beta's helper with main's choice of Xcode.
+      # From the tagged tree checked out above. actionlint (1.7.12) does not know the
+      # `$/` self-repository syntax and fails the workflow on it, so `./` it is.
       - uses: ./.github/actions/select-xcode # zizmor: ignore[self-repository]
 
       # The Xcode that was just selected, for the cache key below: ninja reruns a
