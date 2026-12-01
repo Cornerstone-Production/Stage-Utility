@@ -10,15 +10,11 @@
 // by the messaging store and read back. Every name below is invented.
 
 import { strict as assert } from "node:assert";
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const DATA = fs.mkdtempSync(path.join(os.tmpdir(), "messages-actions-"));
-process.env.STAGE_UTILITY_DATA = DATA;
-process.env.HOME = path.join(DATA, "home");
+tempDataDir("messages-actions-", { home: true });
 
 const { AUTOMATION_ACTIONS } = await import("./automation-actions.js");
 const { ruleIssues, validateParams } = await import("./automation-param-validation.js");

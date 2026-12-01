@@ -7,12 +7,11 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { before, describe, it, mock } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-home-snoozes-"));
-process.env.STAGE_UTILITY_DATA = TMP;
+const TMP = tempDataDir("stage-home-snoozes-");
 
 const { HomeSnoozes, homeSnoozes, SnoozeRefused, SAVE_RETRY_MS } = await import("./home-snoozes.js");
 const { addBroadcastListener, broadcast } = await import("./broadcaster.js");
