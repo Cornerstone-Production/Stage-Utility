@@ -680,7 +680,8 @@ describe("the overrides in docs/release-notes/overrides", () => {
   it("1.29.1 counts exactly the publishing-token generator's commits as add", () => {
     // Too small a feature to make 1.29.1 a minor: listed under New, released as a
     // patch. Matched by the SUBJECT git reports for each SHA, sorted, one per line.
-    const list = JSON.parse(fs.readFileSync(path.join(SHIPPED_OVERRIDE_DIR, "1.29.1.json"), "utf8")) as Override[];
+    // The file also carries this release's Beta-only decisions; only its re-typings are pinned here.
+    const list = (JSON.parse(fs.readFileSync(path.join(SHIPPED_OVERRIDE_DIR, "1.29.1.json"), "utf8")) as Override[]).filter((e) => e.as);
     assert.ok(list.every((e) => e.as === "add"), "1.29.1 re-types only to add");
     assert.deepEqual(list.map((e) => subjectOf(e.commit)).sort(), [
       "feat(servicecue): Generate new token on the Public link card",
