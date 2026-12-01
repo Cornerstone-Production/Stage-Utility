@@ -14,6 +14,7 @@ import { remapBundle } from "./view-remap.js";
 import { collectRefsFrom } from "./view-refs.js";
 import { runActionButtonMigration } from "./action-button-migration.js";
 import { viewsStore } from "./views-store.js";
+import { stageController } from "./stage-controller.js";
 import { settingsStore } from "./settings-store.js";
 import { slotsStore, type NewBoard } from "./slots-store.js";
 import { stripResolvedFields } from "./slot-resolver.js";
@@ -388,7 +389,7 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
     skipped.push("Run an action buttons were imported unconverted: their commands could not be made, so they show Needs converting and do nothing (see the log)");
   }
   try {
-    await viewsStore.save([...existing, ...actions.views]);
+    await stageController.addViews(actions.views);
   } catch (err) {
     // The boards and rules are already on disk and the views will not land: the
     // import is refused (rethrown, the save's reason intact) and the operator is

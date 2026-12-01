@@ -5870,12 +5870,23 @@ export class StageController {
   // ── Refresh ───────────────────────────────────────────────────────────
 
   /**
+   * Add views an importer built to the stored list. The list is read here, in a view-writes
+   * turn, and not by the importer before its own awaits: a rename or a delete that landed
+   * in between would be written back over.
+   */
+  async addViews(added: View[]): Promise<void> {
+    return this.viewWrites.enqueue(() => this.commitViews([...this.state.views, ...added]));
+  }
+
+  /**
    * Re-read views from disk into the in-memory state, and broadcast.
    *
    * For a writer that legitimately bypasses this controller — the view importer
    * merges a bundle into several stores at once, which is not a shape any
-   * controller method has. Without this the file on disk is right and every open
-   * page still shows the old list, because `broadcast()` sends `this.state`.
+   * controller method has. The importer's views go through addViews; what it
+   * writes straight to disk (slot boards, notes) reaches memory here. Without
+   * this every open page still shows the old list, because `broadcast()` sends
+   * `this.state`.
    */
   async reloadViews(): Promise<StageState> {
     const views = await viewsStore.load();
