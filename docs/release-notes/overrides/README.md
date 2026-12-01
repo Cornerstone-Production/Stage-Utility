@@ -41,7 +41,9 @@ A commit too small for its type is counted as another with `"as"` in place of
 `betaOnly`, in the notes and in the release level alike. It can only lower the
 level, so a `feat` too small to name a release after becomes an `add`, listed
 under **New** in a release that stays a patch; an `as` that would raise one is
-refused:
+refused, as is an `as` on a breaking change. `as` names a `feat`, `add`, `fix`,
+`perf`, `polish` or an invisible type, and the release level logs each one it applies
+(`[release-level] <sha> counted as <type>: — <reason>`):
 
 ```json
 { "commit": "7d42707e", "as": "add", "reason": "Too small a feature to make this release a minor." }

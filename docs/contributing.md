@@ -69,7 +69,7 @@ Any saved slots.json from before this release will not load; the migration in
 slots-store.ts rewrites them on first read.
 ```
 
-A `!` bumps the **major** version. Nothing in this repo has used one yet, which is
+A `!` bumps the **major** version, and so does the text `BREAKING CHANGE` anywhere in a commit body, so do not write that phrase in a body unless you mean it. Nothing in this repo has used one yet, which is
 worth keeping true — most "breaking" changes here can be handled with a migration
 in the store instead, the way the data-dir rename was.
 
@@ -134,7 +134,7 @@ hit the bug, mark it.
 
 CI runs a heuristic check (`scripts/check-beta-only.ts`) that warns, but never
 fails the build, on a `fix:`, `perf:` or `polish:` commit that touches a file also
-touched by a `feat:` commit from this release cycle. It is a reminder, not a
+touched by a `feat:` or `add:` commit from this release cycle. It is a reminder, not a
 judge: sharing a file does not mean sharing a bug, and a fix to a new feature in a
 file no `feat:` commit happened to touch is invisible to it — the trailer remains
 the author's call.
@@ -170,9 +170,11 @@ run says what it changed and why.
 
 Everything here is a hard failure rather than a fallback: unreadable or
 unparseable JSON, a missing field, a commit that does not resolve, one commit
-listed twice, and an override naming a commit that is not a non-breaking
-`fix:`/`perf:`/`polish:` in the release's range — that last one is a correction
-that would never be applied, which reads as handled and is not.
+listed twice, a `betaOnly` entry naming a commit that is not a non-breaking
+`fix:`/`perf:`/`polish:` in the release's range, an `omit` or `as` naming a commit
+not in it, and an `as` that would raise the level or names a breaking commit —
+an override that matches nothing is a correction that would never be applied, which
+reads as handled and is not.
 
 A prerelease reads no override file. It keeps every fix regardless, because
 somebody on the beta track has been running the broken version.
