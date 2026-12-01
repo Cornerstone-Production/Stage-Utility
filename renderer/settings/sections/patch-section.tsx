@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLatestRef } from "@renderer/lib/use-latest-ref";
 import { UploadIcon, PlusIcon, Trash2Icon, PrinterIcon } from "lucide-react";
 
@@ -72,21 +72,21 @@ export function PatchSection() {
   /** The newest file the server has announced on patch:updated. */
   const announced = useRef<PatchFile | null>(null);
   /**
-   * Show what a save or a re-read answered, unless the server announced a newer
+   * Show what a read or a save answered, unless the server announced a newer
    * file while it was out. A save is announced before it is answered, so another
    * window's save can land between the two; every save is stamped after the one
    * it replaces (patch-store.ts), so the stamp says which is newer.
    */
-  function adopt(answer: PatchFile) {
+  const adopt = useCallback((answer: PatchFile) => {
     const newer = announced.current;
     const shown = newer && Date.parse(newer.updatedAt) > Date.parse(answer.updatedAt) ? newer : answer;
     setSaved(shown);
     setDraft(shown);
-  }
+  }, []);
 
   useEffect(() => {
     invoke<PatchFile>("patch:get")
-      .then((f) => { setSaved(f); setDraft(f); setActiveSheetId(f.sheets[0]?.id ?? ""); })
+      .then((f) => { adopt(f); setActiveSheetId(f.sheets[0]?.id ?? ""); })
       .catch((err: unknown) => {
         // NOT an empty patch. This used to draw a blank default sheet, which
         // looked like a new install and which Save would have written over the
@@ -106,7 +106,7 @@ export function PatchSection() {
       setSaved(f);
       if (!dirtyRef.current) setDraft(f);
     });
-  }, [dirtyRef, fail]);
+  }, [adopt, dirtyRef, fail]);
 
   async function save() {
     if (!draft) return;

@@ -237,6 +237,66 @@ test("a save answered after another window's newer save was announced leaves the
   }
 });
 
+test("the page's first read, answered after a newer save was announced, leaves the newer one on screen", async () => {
+  const theirs = { ...FILE, sheets: [{ ...FILE.sheets[0]!, name: "Their sheet" }], updatedAt: "2026-09-20T12:02:00.000Z" };
+  let answer!: () => void;
+  const held = new Promise<void>((r) => (answer = r));
+  const f = stubFetchWithLog(async (url) => {
+    if (url.endsWith("/api/patch")) {
+      await held;
+      return ok(FILE);
+    }
+    if (url.includes("/api/state")) return ok({ ...PLAN, allowedServiceTypeIds: [], pcoConfigured: true });
+    if (url.includes("/api/service-types")) return ok([{ id: "st1", name: "Weekend" }]);
+    return ok({});
+  });
+  try {
+    render(React.createElement(TooltipProvider, null, React.createElement(PatchSection)));
+    await settle();
+    await act(async () => FakeEventSource.last!.push("patch:updated", theirs));
+    await act(async () => answer());
+    await settle();
+    assert.equal(!!screen.queryByRole("tab", { name: "Their sheet" }), true, "the first read painted over the newer save announced while it was out");
+  } finally {
+    answer();
+    f.restore();
+  }
+});
+
+test("the re-read after a save whose plot points could not follow yields to a newer save announced while it was out", async () => {
+  const ours = { ...FILE, updatedAt: "2026-09-20T12:01:00.000Z" };
+  const theirs = { ...FILE, sheets: [{ ...FILE.sheets[0]!, name: "Their sheet" }], updatedAt: "2026-09-20T12:02:00.000Z" };
+  let saved = false;
+  let answer!: () => void;
+  const held = new Promise<void>((r) => (answer = r));
+  const f = stubFetchWithLog(async (url, init) => {
+    if (url.endsWith("/api/patch")) {
+      if (init?.method === "POST") {
+        saved = true;
+        return reply(500, { error: "The patch was saved, but the stage plot points could not follow it.", code: "plot-links-not-updated" });
+      }
+      if (!saved) return ok(FILE);
+      await held;
+      return ok(ours);
+    }
+    if (url.includes("/api/state")) return ok({ ...PLAN, allowedServiceTypeIds: [], pcoConfigured: true });
+    if (url.includes("/api/service-types")) return ok([{ id: "st1", name: "Weekend" }]);
+    return ok({});
+  });
+  try {
+    await mountEditable();
+    await press(screen.getByRole("button", { name: /New variant/ }));
+    await press(screen.getByRole("button", { name: "Save" }));
+    await act(async () => FakeEventSource.last!.push("patch:updated", theirs));
+    await act(async () => answer());
+    await settle();
+    assert.equal(!!screen.queryByRole("tab", { name: "Their sheet" }), true, "the re-read painted over the newer save announced while it was out");
+  } finally {
+    answer();
+    f.restore();
+  }
+});
+
 // ---- leaving with unsaved edits ---------------------------------------------
 //
 // The editor is its own route (/patch/edit), so a sidebar link unmounts it and its
