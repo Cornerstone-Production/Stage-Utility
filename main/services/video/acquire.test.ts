@@ -2,18 +2,17 @@ import { strict as assert } from "node:assert";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { test, type TestContext } from "node:test";
 import { promisify } from "node:util";
 
 import type { MediaMtxAsset } from "./mediamtx-pin.js";
 import { captureConsole } from "../fixtures/capture-console.js";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 const execFileAsync = promisify(execFile);
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-video-relay-"));
-process.env.STAGE_UTILITY_DATA = TMP;
+const TMP = tempDataDir("stage-video-relay-");
 const { ensureBinary, relayArchivePresent, relayDir, VERSION_DIR_SHAPE } = await import("./acquire.js");
 const { assetFor, MEDIAMTX_VERSION } = await import("./mediamtx-pin.js");
 
@@ -44,7 +43,7 @@ async function sha256File(p: string): Promise<string> {
  *  small shell script) with the SYSTEM tar, exactly as a real MediaMTX
  *  release archive is laid out. Returns its path and real SHA-256. */
 async function buildArchive(destDir: string, archiveName: string): Promise<{ archivePath: string; sha256: string }> {
-  const srcDir = await fs.mkdtemp(path.join(os.tmpdir(), "stage-video-relay-src-"));
+  const srcDir = await fs.mkdtemp(path.join(TMP, "src-"));
   await fs.writeFile(path.join(srcDir, EXE), "#!/bin/sh\necho fake-mediamtx\n");
   await fs.chmod(path.join(srcDir, EXE), 0o755);
   await fs.mkdir(destDir, { recursive: true });

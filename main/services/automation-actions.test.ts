@@ -4,16 +4,14 @@
 
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 // baptism.* mutates the real baptismTimerService singleton, which debounces a
 // persist through baptismStore 800ms after every commit(). Unset, that write
 // lands in the real ~/.stage-utility — the default data dir a dev/prod
 // instance on this machine actually uses. Set before anything below can reach
 // getUserDataPath()'s lazy, memoized resolution (see app-paths.ts).
-process.env.STAGE_UTILITY_DATA ??= await fs.mkdtemp(path.join(os.tmpdir(), "stage-automation-actions-"));
+tempDataDir("stage-automation-actions-");
 
 import type { BaptismState } from "../types/stage.js";
 import { AUTOMATION_ACTIONS, liveDeps } from "./automation-actions.js";

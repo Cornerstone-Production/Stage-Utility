@@ -1,12 +1,10 @@
 import { strict as assert } from "node:assert";
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
 import { test } from "node:test";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 // A scratch data directory, set before the module graph loads, so the managers
 // this route file imports read an empty tree instead of the real config.
-process.env.STAGE_UTILITY_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "routes-"));
+tempDataDir("routes-");
 
 const { integrationRoutes } = await import("./integration-routes.js");
 const { callRoute } = await import("./route-harness.js");

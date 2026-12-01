@@ -5,12 +5,10 @@
 // id that was not there answered success.
 
 import { strict as assert } from "node:assert";
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
 import { after, test } from "node:test";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-process.env.STAGE_UTILITY_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "lan-targets-"));
+tempDataDir("lan-targets-");
 
 const { rosstalkRoutes } = await import("./rosstalk-routes.js");
 const { integrationRoutes } = await import("./integration-routes.js");
