@@ -167,9 +167,10 @@ describe("findVerified", () => {
   });
 
   /** The API as a map of URL to body; anything else answers 404. */
-  const serve = (run: Record<string, unknown>, conclusion = "success") => {
+  const PASSED = { context: "build", state: "success", target_url: RUN };
+  const serve = (run: Record<string, unknown>, conclusion = "success", statuses: unknown[] = [PASSED]) => {
     const routes = new Map<string, unknown>([
-      [`${API}/repos/o/r/commits/${verified}/statuses?per_page=100`, [{ context: "build", state: "success", target_url: RUN }]],
+      [`${API}/repos/o/r/commits/${verified}/statuses?per_page=100`, statuses],
       [`${API}/repos/o/r/actions/runs/42`, { html_url: RUN, jobs_url: `${API}/runs/42/jobs`, ...run }],
       [`${API}/runs/42/jobs?per_page=100`, { jobs: GATE_JOBS.map((name) => ({ name, conclusion })) }],
       // What the old lookup asked for, and what a scheduled beta release leaves it: nothing.
@@ -191,6 +192,13 @@ describe("findVerified", () => {
   it("refuses a run whose gate did not pass", async () => {
     serve(SCHEDULE, "failure");
     assert.equal(await find(), null);
+  });
+
+  it("takes the commit's newest build status, so a later failure stands over an earlier pass", async () => {
+    serve(SCHEDULE, "success", [{ context: "build", state: "failure", target_url: RUN }, PASSED]);
+    assert.equal(await find(), null);
+    serve(SCHEDULE, "success", [{ context: "other", state: "failure" }, PASSED]);
+    assert.deepEqual(await find(), { sha: verified, url: RUN }, "another context's status is not the gate's");
   });
 
   it("refuses a run that is not release.yml on beta or main", async () => {

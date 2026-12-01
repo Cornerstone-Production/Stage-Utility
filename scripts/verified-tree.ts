@@ -111,16 +111,18 @@ export async function findVerified({
 }): Promise<{ sha: string; url: string } | null> {
   for (const sha of git(["rev-list", `--max-count=${commits}`, "HEAD"], cwd).split("\n").filter(Boolean)) {
     if (!sameButVersion(sha, cwd)) continue;
-    for (const status of await getJson(`${api}/repos/${repo}/commits/${sha}/statuses?per_page=100`, token)) {
-      if (status.context !== "build" || status.state !== "success") continue;
-      const id = RUN_URL.exec(String(status.target_url ?? ""))?.[1];
-      if (!id) continue;
-      const run = await getJson(`${api}/repos/${repo}/actions/runs/${id}`, token);
-      const trusted = releaseRun(run) ? trustedRun({ head_sha: sha, html_url: run.html_url }) : null;
-      if (!trusted) continue;
-      const { jobs } = await getJson(`${run.jobs_url}?per_page=100`, token);
-      if (gatePassed(jobs ?? [])) return trusted;
-    }
+    // Newest first, so this is the commit's current word: a later failure stands over an
+    // earlier pass.
+    const statuses: { context?: unknown; state?: unknown; target_url?: unknown }[] = await getJson(`${api}/repos/${repo}/commits/${sha}/statuses?per_page=100`, token);
+    const status = statuses.find((st) => st.context === "build");
+    if (status?.state !== "success") continue;
+    const id = RUN_URL.exec(String(status.target_url ?? ""))?.[1];
+    if (!id) continue;
+    const run = await getJson(`${api}/repos/${repo}/actions/runs/${id}`, token);
+    const trusted = releaseRun(run) ? trustedRun({ head_sha: sha, html_url: run.html_url }) : null;
+    if (!trusted) continue;
+    const { jobs } = await getJson(`${run.jobs_url}?per_page=100`, token);
+    if (gatePassed(jobs ?? [])) return trusted;
   }
   return null;
 }
