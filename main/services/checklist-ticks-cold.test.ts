@@ -9,21 +9,16 @@
 // would pass no matter what this store did.
 
 import assert from "node:assert/strict";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-ticks-cold-"));
-process.env.STAGE_UTILITY_DATA = TMP;
+const TMP = tempDataDir("stage-ticks-cold-");
 
 const { checklistTicksStore } = await import("./checklist-ticks-store.js");
 
 const FILE = path.join(TMP, "checklist-ticks.json");
-
-after(async () => {
-  await fs.rm(TMP, { recursive: true, force: true });
-});
 
 describe("a cold store does not lose a tick", () => {
   // MUST be the first test in this file: it is the only one that runs against a

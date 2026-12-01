@@ -1,12 +1,9 @@
 import { strict as assert } from "node:assert";
 import * as fs from "node:fs";
-import * as fsp from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 import { test } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const dataDir = await fsp.mkdtemp(path.join(os.tmpdir(), "log-persist-"));
-process.env.STAGE_UTILITY_DATA = dataDir;
+tempDataDir("log-persist-");
 
 const { flushLogQueue, persistLogLine, readServerLogTail, serverLogPath } = await import(
   "./log-persist.js"
@@ -85,9 +82,8 @@ test("the tail is bounded by the requested line count", () => {
 });
 
 test("reading before anything is persisted returns nothing rather than throwing", async () => {
-  const empty = await fsp.mkdtemp(path.join(os.tmpdir(), "log-persist-empty-"));
   const prev = process.env.STAGE_UTILITY_DATA;
-  process.env.STAGE_UTILITY_DATA = empty;
+  tempDataDir("log-persist-empty-");
   // app-paths memoises, so this still points at the original dir — the real
   // guarantee under test is that a missing file yields [] rather than an throw.
   process.env.STAGE_UTILITY_DATA = prev;

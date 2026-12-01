@@ -22,14 +22,10 @@
 
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 import { until, sleep } from "./fixtures/within.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-utility-obs-clock-"));
-process.env.STAGE_UTILITY_DATA = path.join(TMP, "data");
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-utility-obs-clock-", { home: true });
 
 const { obsService } = await import("./obs-service.js");
 const { addBroadcastListener } = await import("./broadcaster.js");
@@ -99,7 +95,6 @@ before(async () => {
 after(async () => {
   obsService.stop();
   await fake.close();
-  await fs.rm(TMP, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
 });
 
 beforeEach(() => {

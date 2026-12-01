@@ -9,13 +9,12 @@
 
 import { strict as assert } from "node:assert";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { describe, test } from "node:test";
 import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const DATA = fs.mkdtempSync(path.join(os.tmpdir(), "messages-store-"));
-process.env.STAGE_UTILITY_DATA = DATA;
+const DATA = tempDataDir("messages-store-");
 
 const hex = (n: number) => n.toString(16).padStart(16, "0");
 const GROUP = "g-0a0a0a0a";

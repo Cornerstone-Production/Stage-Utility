@@ -16,24 +16,18 @@
 // is a flat 1 s and "one fetch a second" is exact.
 
 import assert from "node:assert/strict";
-import { describe, it, beforeEach, afterEach, after, type TestContext } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { describe, it, beforeEach, afterEach, type TestContext } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
 import { advance, fakeTime, settle } from "./fixtures/live-poller-clock.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-poller-chain-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-poller-chain-", { home: true });
 
 const { livePoller } = await import("./live-poller.js");
 const { stageController } = await import("./stage-controller.js");
 const { addBroadcastListener } = await import("./broadcaster.js");
 const { PcoAuthError } = await import("./pco-service.js");
 const { serviceWindow } = await import("./service-window.js");
-
-after(() => fs.rm(TMP, { recursive: true, force: true }));
 
 type Controller = { fetchLive: () => Promise<unknown>; maybeAutoAdvance: () => Promise<void> };
 const real = {

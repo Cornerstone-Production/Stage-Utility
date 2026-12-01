@@ -8,17 +8,13 @@
 // HTTP API: a test that presses a button presses one in a building.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
-import { after, before, describe, test } from "node:test";
+import { before, describe, test } from "node:test";
 
 import type { Output, View } from "../types/stage.js";
 import type { Rule } from "../types/automation.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "one-button-server-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("one-button-server-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
 const { viewsStore } = await import("./views-store.js");
@@ -39,10 +35,6 @@ type Pass = (views: View[], outputs: Output[]) => Promise<{ views: View[]; outpu
 const runLoadPass = (stageController as unknown as { applySurfaceMigration: Pass }).applySurfaceMigration.bind(
   stageController,
 ) as Pass;
-
-after(async () => {
-  await fs.rm(TMP, { recursive: true, force: true });
-});
 
 // ── The fixture ───────────────────────────────────────────────────────────────
 

@@ -8,7 +8,7 @@
 // another.
 
 import assert from "node:assert/strict";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 
 import { nextId } from "./id-allocator.js";
 
@@ -68,6 +68,7 @@ describe("an id is never reissued", () => {
 // the only honest evidence of persistence.
 
 import { spawn } from "node:child_process";
+import { rmSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -84,9 +85,10 @@ async function tempDataDir(): Promise<string> {
   return dir;
 }
 
-// A CI box should not accumulate one of these per run.
-after(async () => {
-  for (const dir of tempDirs) await fs.rm(dir, { recursive: true, force: true });
+// A CI box should not accumulate one of these per run. On exit, not in after():
+// a top-level after() ran before the describes below created most of them.
+process.once("exit", () => {
+  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
 });
 
 const TMP = await tempDataDir();

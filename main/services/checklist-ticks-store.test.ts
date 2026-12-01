@@ -10,11 +10,10 @@
 import assert from "node:assert/strict";
 import { describe, it, beforeEach } from "node:test";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-ticks-"));
-process.env.STAGE_UTILITY_DATA = TMP;
+const TMP = tempDataDir("stage-ticks-");
 
 const { checklistTicksStore } = await import("./checklist-ticks-store.js");
 const { configFiles, runtimeFiles } = await import("./config-snapshot.js");

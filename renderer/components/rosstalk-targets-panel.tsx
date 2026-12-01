@@ -4,7 +4,7 @@ import { Loader2Icon, PlusIcon, TrashIcon } from "lucide-react";
 
 import { invoke, onNotification } from "../lib/api";
 import { Button, InfoHint, Input, NumberInput, Separator, Switch, toast } from "./ui";
-import { useResyncOn } from "@renderer/lib/use-resync-on";
+import { useSavedState } from "@renderer/lib/use-resync-on";
 import { useNameDraft } from "@renderer/lib/use-name-draft";
 import { reportFailure } from "../lib/report-failure";
 import { WIDE_PANEL_ATTR } from "./integration-dialog-size";
@@ -34,15 +34,10 @@ function TargetCard({ target, onChanged }: { target: RossTalkTarget; onChanged: 
   // Each field follows its own saved value and nothing else, so another field's save
   // answering does not put back what is being typed in this one.
   const savedHost = String(target.config.host ?? "");
-  const savedPort = Number(target.config.port ?? DEFAULT_PORT);
-  const savedFamily: RossTalkFamily = target.config.family ?? "carbonite";
-  const [host, setHost] = useState(savedHost);
-  const [port, setPort] = useState(savedPort);
-  const [family, setFamily] = useState(savedFamily);
+  const [host, setHost] = useSavedState(savedHost);
+  const [port, setPort] = useSavedState(Number(target.config.port ?? DEFAULT_PORT));
+  const [family, setFamily] = useSavedState<RossTalkFamily>(target.config.family ?? "carbonite");
   const [testing, setTesting] = useState(false);
-  useResyncOn([savedHost], () => setHost(savedHost));
-  useResyncOn([savedPort], () => setPort(savedPort));
-  useResyncOn([savedFamily], () => setFamily(savedFamily));
 
   /** Resolves false when the save was refused, after saying so. The name field puts
    *  the saved name back then; host, port and family keep what was typed. */

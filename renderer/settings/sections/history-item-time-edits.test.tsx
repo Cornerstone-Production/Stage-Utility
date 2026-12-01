@@ -110,7 +110,7 @@ function installFetch(state: { items: Item[]; posts: Posted[] }) {
   };
 }
 
-const { render, cleanup, fireEvent } = await import("@testing-library/react");
+const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
 const React = (await import("react")).default;
 const { TooltipProvider, ConfirmHost } = await import("../../components/ui/index.js");
 
@@ -349,6 +349,40 @@ describe("History: correcting one item's recorded times", () => {
     assert.ok(txt.includes("edited"), `the row did not re-render from the answer: ${txt}`);
     assert.ok(txt.includes("2:00"), `the row still shows the old duration: ${txt}`);
     assert.ok(!txt.includes("11:22"), `the recorded duration is still on the page: ${txt}`);
+  });
+
+  test("a push that reached the page while the save was out is not painted over by the answer", async (t) => {
+    // The server broadcasts the record and then answers with it, so on a fast LAN the
+    // push can be read first; the answer's older record then replaced it.
+    const state = { items: recorded(), posts: [] as Posted[] };
+    installFetch(state);
+    const at = (end: string, sec: number) => [{ ...recorded()[0], endedAt: iso(end), actualDurationSec: sec }, recorded()[1]];
+    let release = () => {};
+    const held = new Promise<void>((r) => (release = r));
+    const previous = (globalThis as unknown as { fetch: (i: unknown, x?: unknown) => Promise<unknown> }).fetch;
+    (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: { method?: string; body?: string }) => {
+      if ((init?.method ?? "GET") !== "POST") return previous(input, init);
+      await held;
+      const body = timeline(at("20:21:43", 403));
+      return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
+    };
+    const view = await openInEditMode(ServiceHistorySection);
+    t.after(() => {
+      release();
+      cleanup();
+    });
+
+    fireEvent.change(view.container.querySelector<HTMLInputElement>('input[aria-label="Ended — VIDEO: Pre-roll"]')!, { target: { value: "20:17:00" } });
+    await settle();
+    fireEvent.click(rowButton(view, "Save times — VIDEO: Pre-roll")!);
+    await settle();
+    await act(async () => FakeEventSource.last!.push("service-timeline:history", timeline(at("20:19:17", 257))));
+    await act(async () => release());
+    await settle({ turns: 3 });
+
+    const txt = text(view.container);
+    assert.ok(txt.includes("4:17"), `the pushed record is not on the page: ${txt}`);
+    assert.ok(!txt.includes("6:43"), `the answer's older record replaced the push: ${txt}`);
   });
 
   test("Reset stays reachable while the row is being retyped", async (t) => {

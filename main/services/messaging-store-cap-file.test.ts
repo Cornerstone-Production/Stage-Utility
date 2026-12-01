@@ -5,13 +5,12 @@
 
 import { strict as assert } from "node:assert";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const DATA = fs.mkdtempSync(path.join(os.tmpdir(), "messaging-cap-"));
-process.env.STAGE_UTILITY_DATA = DATA;
+const DATA = tempDataDir("messaging-cap-");
 
 const hex8 = (n: number) => n.toString(16).padStart(8, "0");
 fs.writeFileSync(

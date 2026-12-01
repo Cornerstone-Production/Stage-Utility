@@ -4,12 +4,11 @@
 
 import { strict as assert } from "node:assert";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const DATA = fs.mkdtempSync(path.join(os.tmpdir(), "messaging-version-"));
-process.env.STAGE_UTILITY_DATA = DATA;
+const DATA = tempDataDir("messaging-version-");
 
 fs.writeFileSync(
   path.join(DATA, "messaging.json"),

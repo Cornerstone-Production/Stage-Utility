@@ -1,6 +1,5 @@
-import { useState } from "react";
 import { useLatestRef } from "./use-latest-ref";
-import { useResyncOn } from "./use-resync-on";
+import { useSavedState } from "./use-resync-on";
 
 /**
  * What a rename answers. `false` means the save was refused (the caller has said
@@ -27,8 +26,7 @@ export function useNameDraft(
   stored: string,
   onRename: (name: string) => RenameResult,
 ): { draft: string; setDraft: (draft: string) => void; commit: () => void } {
-  const [draft, setDraft] = useState(stored);
-  useResyncOn([stored], () => setDraft(stored));
+  const [draft, setDraft] = useSavedState(stored);
   // Read when the answer lands, which is renders after the commit.
   const storedNow = useLatestRef(stored);
 

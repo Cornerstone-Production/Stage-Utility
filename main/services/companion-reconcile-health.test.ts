@@ -20,11 +20,10 @@
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
+import { captureConsole } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-process.env.STAGE_UTILITY_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "companion-reconcile-health-"));
+tempDataDir("companion-reconcile-health-");
 
 const { companionApi, companionDeps } = await import("./companion-api.js");
 const { runCompanionReconcile, resetConnectionHealthLog } = await import("./companion-reconcile.js");
@@ -150,37 +149,20 @@ describe("runCompanionReconcile and the connection health", () => {
  * two things at once and pass if either wrote.
  */
 describe("the hourly health line", () => {
-  const warnings: string[] = [];
-  const realWarn = console.warn;
+  const health = (warnings: string[]) => warnings.filter((w) => w.includes("connection(s)"));
 
-  const capture = (): void => {
-    warnings.length = 0;
-    console.warn = (...args: unknown[]) => {
-      warnings.push(args.map(String).join(" "));
-    };
-  };
-  const release = (): void => {
-    console.warn = realWarn;
-  };
-
-  const health = () => warnings.filter((w) => w.includes("connection(s)"));
-
-  test("an unchanged fault is written ONCE, not once an hour", async () => {
+  test("an unchanged fault is written ONCE, not once an hour", async (t) => {
     serve(() => Response.json(CONNECTIONS));
-    capture();
-    try {
-      await runCompanionReconcile();
-      await runCompanionReconcile();
-      await runCompanionReconcile();
-    } finally {
-      release();
-    }
-    assert.deepEqual(health(), [
+    const warnings = captureConsole(t, "warn");
+    await runCompanionReconcile();
+    await runCompanionReconcile();
+    await runCompanionReconcile();
+    assert.deepEqual(health(warnings), [
       "[companion] 2 of 5 connection(s) in error: Bulb-1, Bulb-2 (Connecting)",
     ]);
   });
 
-  test("a fault that MOVES is written again — that is the pass worth reading", async () => {
+  test("a fault that MOVES is written again — that is the pass worth reading", async (t) => {
     let worse = false;
     companionDeps.getTarget = async () => ({ host: "10.0.0.5", port: 8000 });
     companionDeps.fetch = async (input) => {
@@ -194,22 +176,18 @@ describe("the hourly health line", () => {
           : CONNECTIONS,
       );
     };
-    capture();
-    try {
-      await runCompanionReconcile();
-      worse = true;
-      companionApi.invalidate();
-      await runCompanionReconcile();
-    } finally {
-      release();
-    }
-    assert.equal(health().length, 2, `expected two lines, got ${JSON.stringify(health())}`);
-    assert.match(health()[1]!, /3 of 5 connection\(s\) in error/);
+    const warnings = captureConsole(t, "warn");
+    await runCompanionReconcile();
+    worse = true;
+    companionApi.invalidate();
+    await runCompanionReconcile();
+    assert.equal(health(warnings).length, 2, `expected two lines, got ${JSON.stringify(health(warnings))}`);
+    assert.match(health(warnings)[1]!, /3 of 5 connection\(s\) in error/);
   });
 
   // Otherwise a fault that is fixed and then returns is silent forever, matched
   // against a line from hours ago.
-  test("a fault that clears and returns is written again", async () => {
+  test("a fault that clears and returns is written again", async (t) => {
     const clean = CONNECTIONS.map((c) => ({
       ...c,
       status: c.enabled ? { category: "good", level: "ok", message: null } : c.status,
@@ -221,35 +199,27 @@ describe("the hourly health line", () => {
       if (!url.includes("/api/connections")) return Response.json(companionExportFixture());
       return Response.json(broken ? CONNECTIONS : clean);
     };
-    capture();
-    try {
-      await runCompanionReconcile();
-      broken = false;
-      companionApi.invalidate();
-      await runCompanionReconcile();
-      broken = true;
-      companionApi.invalidate();
-      await runCompanionReconcile();
-    } finally {
-      release();
-    }
-    assert.equal(health().length, 2, `expected two lines, got ${JSON.stringify(health())}`);
+    const warnings = captureConsole(t, "warn");
+    await runCompanionReconcile();
+    broken = false;
+    companionApi.invalidate();
+    await runCompanionReconcile();
+    broken = true;
+    companionApi.invalidate();
+    await runCompanionReconcile();
+    assert.equal(health(warnings).length, 2, `expected two lines, got ${JSON.stringify(health(warnings))}`);
   });
 
-  test("a clean read writes nothing at all, however many passes", async () => {
+  test("a clean read writes nothing at all, however many passes", async (t) => {
     const clean = CONNECTIONS.map((c) => ({
       ...c,
       status: c.enabled ? { category: "good", level: "ok", message: null } : c.status,
     }));
     serve(() => Response.json(clean));
-    capture();
-    try {
-      await runCompanionReconcile();
-      await runCompanionReconcile();
-    } finally {
-      release();
-    }
-    assert.deepEqual(health(), []);
+    const warnings = captureConsole(t, "warn");
+    await runCompanionReconcile();
+    await runCompanionReconcile();
+    assert.deepEqual(health(warnings), []);
   });
 });
 

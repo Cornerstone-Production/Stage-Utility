@@ -1,11 +1,10 @@
 import { strict as assert } from "node:assert";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "keyed-store-"));
-process.env.STAGE_UTILITY_DATA = dataDir;
+const dataDir = tempDataDir("keyed-store-");
 
 const { KeyedRecordStore } = await import("./keyed-record-store.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
