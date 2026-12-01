@@ -262,9 +262,9 @@ changing exist on `main`? If the bug (or the unrefined state) could not have bee
 hit by someone upgrading from the last stable tag, carry the trailer
 `Beta-only: true` in the commit body, per
 [docs/contributing.md](docs/contributing.md#beta-only-true). CI warns when a
-fix, perf or polish touches a file also touched by a `feat:` commit from this
+fix, perf or polish touches a file also touched by a `feat:` or `add:` commit from this
 release cycle, but that check cannot tell a shared file from a shared bug, and
-misses a change to a new feature in a file no `feat:` commit touched — the
+misses a change to a new feature in a file no `feat:` or `add:` commit touched — the
 trailer is the author's job, not the check's. In the 1.14.0 cycle, twelve fixes
 to a feature built in the same cycle shipped without it and were the entire
 generated Fixed list.
