@@ -17,9 +17,12 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../test-dom.js";
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { ok, reply, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
 
 const teardown = installRenderDom();
+// A push a test can deliver: the wireless panel listens on wireless:connections-changed.
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 const { render, screen, cleanup, fireEvent } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -28,6 +31,8 @@ const { TooltipProvider, Toaster } = await import("./ui/index.js");
 const { OscTargetsPanel } = await import("./osc-targets-panel.js");
 const { RossTalkTargetsPanel } = await import("./rosstalk-targets-panel.js");
 const { WirelessConnectionsPanel } = await import("./wireless-connections-panel.js");
+const { toggleIntegration } = await import("./integrations-panel.js");
+const { onNotification } = await import("../lib/api.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
 const clients: InstanceType<typeof QueryClient>[] = [];
@@ -266,6 +271,114 @@ describe("the wireless panel's add, Test and remove", () => {
       net.restore();
     }
   });
+});
+
+describe("a save's reply read after a newer push", () => {
+  // The server pushes every save's list on the panel's channel and then replies
+  // with it. On a fast LAN a device answers before the browser has read that
+  // reply, so the push carrying the device's answer lands first, and the reply's
+  // older state was set over it: a wireless card sat at Connecting… until the
+  // dialog was reopened.
+  const panels = [
+    {
+      what: "the wireless panel",
+      panel: WirelessConnectionsPanel,
+      nameField: "Connection name",
+      reads: WL_READS([WL_CONN({ connection: "connected" })]),
+      save: "PATCH /api/wireless/connections/w1",
+      channel: "wireless:connections-changed",
+      replied: [WL_CONN({ name: "Renamed", connection: "connecting" })],
+      pushed: [WL_CONN({ name: "Renamed", connection: "connected" })],
+      older: "Connecting",
+    },
+    {
+      what: "the OSC panel",
+      panel: OscTargetsPanel,
+      nameField: "Target name",
+      reads: OSC_READS([OSC_TARGET({ connection: "connected" })]),
+      save: "PATCH /api/osc/targets/t1",
+      channel: "osc:targets-changed",
+      replied: [OSC_TARGET({ name: "Renamed", connection: "connected" })],
+      pushed: [OSC_TARGET({ name: "Renamed", connection: "error", message: "feedback port unavailable" })],
+      older: "Active",
+    },
+  ];
+  for (const p of panels) {
+    test(`in ${p.what} does not paint over it`, async () => {
+      let release = () => {};
+      const held = new Promise<void>((r) => (release = r));
+      const net = stub(p.reads, {
+        [p.save]: async () => {
+          await held;
+          return ok(p.replied);
+        },
+      });
+      try {
+        await mount(React.createElement(p.panel));
+        const name = await eventually(() => screen.getByRole("textbox", { name: p.nameField }));
+        fireEvent.change(name, { target: { value: "Renamed" } });
+        fireEvent.blur(name);
+        await settle();
+        await eventually(() => assert.ok(FakeEventSource.last, "the panel opened no stream"));
+        FakeEventSource.last!.push(p.channel, p.pushed);
+        await settle();
+        release();
+        await settle({ turns: 3 });
+        assert.deepEqual(net.calls, [p.save]);
+        const body = text(document.body);
+        assert.ok(!body.includes(p.older), `the reply's older state replaced the push's: ${body}`);
+      } finally {
+        release();
+        net.restore();
+      }
+    });
+  }
+});
+
+describe("an integration switched on", () => {
+  // The same rule for the integration states, which share their channel with
+  // every integration's connection pushes: the toggle's reply is set only if no
+  // push arrived while it was out.
+  const STATE = (connection: string) => ({ id: "obs", enabled: true, configured: true, connection, message: null, config: {} });
+  for (const [what, pushed, applied] of [
+    ["takes its reply when no push arrived while it was out", false, [STATE("connecting")]],
+    ["leaves its reply when a push arrived while it was out", true, []],
+  ] as const) {
+    test(what, async () => {
+      const channel = "integrations:state-changed";
+      let release = () => {};
+      const held = new Promise<void>((r) => (release = r));
+      const net = stub({}, {
+        "POST /api/integrations/obs/enabled": async () => {
+          await held;
+          return ok(STATE("connecting"));
+        },
+      });
+      let heard = 0;
+      const off = onNotification(channel, () => heard++);
+      try {
+        // Until the stream is listening, a push reaches nobody.
+        await eventually(() => {
+          FakeEventSource.last!.push(channel, [STATE("disconnected")]);
+          assert.ok(heard > 0, "the stream is not listening yet");
+        });
+        const got: unknown[] = [];
+        const toggled = toggleIntegration("obs", true, { label: "OBS", setBusy: () => {}, onStateChange: (s) => got.push(s) });
+        await settle();
+        if (pushed) FakeEventSource.last!.push(channel, [STATE("connected")]);
+        release();
+        await toggled;
+        assert.deepEqual(net.calls, ["POST /api/integrations/obs/enabled"]);
+        assert.deepEqual(got, applied);
+      } finally {
+        release();
+        off();
+        // The stream reports the channel it dropped; let that land on the stub.
+        await settle();
+        net.restore();
+      }
+    });
+  }
 });
 
 describe("the RossTalk panel's Test", () => {
