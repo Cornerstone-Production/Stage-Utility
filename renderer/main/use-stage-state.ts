@@ -64,6 +64,8 @@ let started = false;
 let hydrating: Promise<boolean> | null = null;
 /** The read in flight was asked for by reloadStageState. */
 let rereading = false;
+/** The read reloadStageState starts once the one in flight is done. */
+let rereadQueued: Promise<boolean> | null = null;
 /** Set once a broadcast has landed, so a slow hydrate cannot overwrite it. */
 let broadcastSinceHydrateStarted = false;
 let unsubscribers: (() => void)[] = [];
@@ -151,20 +153,30 @@ function adoptState(next: StageState): void {
 
 /**
  * Read the whole state again. Resolves true when it is in (or a newer push kept
- * it out), false when the read failed; a read already in flight is the one
- * waited on. Never rejects. A failure
+ * it out), false when the read failed. Never rejects. A read already out began
+ * before whatever write asked for this one and may answer with the state before
+ * it, so this waits for that read and then reads again; reloads asked for while
+ * it waits share the one read after it. A failure
  * with a state already in hand leaves it on screen and says so on /log: a write
  * asking for a fresh copy is no reason to blank a console that has one. With
  * none, it is handed to the consumers as `error`.
  */
 export function reloadStageState(): Promise<boolean> {
-  rereading = true;
-  if (!started) start();
-  return hydrating ?? hydrate();
+  // Not started: the read start() sends goes out now, after the write.
+  if (!started) {
+    start();
+    return hydrating!;
+  }
+  if (!hydrating) return hydrate(true);
+  return (rereadQueued ??= hydrating!.then(() => {
+    rereadQueued = null;
+    return hydrate(true);
+  }));
 }
 
-function hydrate(): Promise<boolean> {
+function hydrate(reread = false): Promise<boolean> {
   if (hydrating) return hydrating;
+  rereading = reread;
   broadcastSinceHydrateStarted = false;
   hydrating = invoke<StageState>("stage:getState")
     .then((s: StageState) => {
@@ -284,6 +296,7 @@ export function __resetForTests(): void {
   started = false;
   hydrating = null;
   rereading = false;
+  rereadQueued = null;
   broadcastSinceHydrateStarted = false;
   // The page's client stays the one the state is kept in, as it would for the
   // life of a page; only what it held is dropped.

@@ -465,6 +465,76 @@ describe("a failed hydrate", () => {
   });
 });
 
+describe("a re-read a write asks for", () => {
+  test("reads after the write, not by joining a read that started before it", async () => {
+    // A write that changed what the page should hold asks for a fresh copy. A read
+    // already out started before the write, so its answer can be the state from
+    // before it: the re-read waits for it and then reads again.
+    const realFetch = (globalThis as unknown as { fetch: unknown }).fetch;
+    const answers: ((body: unknown) => void)[] = [];
+    (globalThis as unknown as { fetch: unknown }).fetch = (input: unknown) => {
+      if (!String(input).includes("/api/state")) return Promise.resolve({ ok: true, status: 200, json: async () => ({}), text: async () => "{}" });
+      return new Promise((resolve) => answers.push((body) => resolve({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) })));
+    };
+    try {
+      render(React.createElement(OneConsumer));
+      await settle();
+      assert.equal(answers.length, 1, "the first read is out");
+      let done = false;
+      const reread = reloadStageState().then(() => (done = true));
+      // The write lands now; the read that went out before it answers with the state before it.
+      await act(async () => {
+        answers[0]!({ ...BASE, appName: "Before the write" });
+        await settle();
+      });
+      assert.equal(done, false, "the re-read resolved on a read that started before the write");
+      await eventually(() => assert.equal(answers.length, 2, "no read went out after the write"));
+      await act(async () => {
+        answers[1]!({ ...BASE, appName: "After the write" });
+        await reread;
+      });
+      assert.equal(screen.getByTestId("app-name").textContent, "After the write");
+    } finally {
+      (globalThis as unknown as { fetch: unknown }).fetch = realFetch;
+    }
+  });
+});
+
+describe("a telemetry push", () => {
+  test("moves the slots without re-applying the page's settings", async () => {
+    // slots:devices arrives several times a second while mics are live; the accent,
+    // the clock and the tab icon are read off the rest of the state and are not
+    // re-applied for it.
+    const SLOT = { id: "slot-1", name: "Lead vocal", device: null };
+    const realFetch = (globalThis as unknown as { fetch: unknown }).fetch;
+    const withSlot = { ...BASE, accentColor: "#336699", slotsByView: { v1: [SLOT] } };
+    (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
+      const body = String(input).includes("/api/state") ? withSlot : {};
+      return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
+    };
+    function SlotWatcher(): React.ReactElement {
+      const { state } = useStageState();
+      const device = (state?.slotsByView?.v1?.[0] as { device?: { battery?: number } | null } | undefined)?.device;
+      return React.createElement("div", { "data-testid": "battery" }, String(device?.battery ?? "none"));
+    }
+    try {
+      render(React.createElement(SlotWatcher));
+      await eventually(() => assert.equal(document.documentElement.style.getPropertyValue("--brand-accent"), "#336699"));
+      // Something else set the accent since (the picker's live preview does): a re-apply would undo it.
+      document.documentElement.style.setProperty("--brand-accent", "#aa0000");
+      act(() => {
+        const frame = { data: JSON.stringify({ "slot-1": { battery: 42 } }) };
+        for (const handler of [...(listeners.get("slots:devices") ?? [])]) handler(frame);
+      });
+      assert.equal(screen.getByTestId("battery").textContent, "42", "the telemetry did not reach the slot");
+      assert.equal(document.documentElement.style.getPropertyValue("--brand-accent"), "#aa0000", "a telemetry push re-applied the page's settings");
+    } finally {
+      (globalThis as unknown as { fetch: unknown }).fetch = realFetch;
+      document.documentElement.style.removeProperty("--brand-accent");
+    }
+  });
+});
+
 describe("the state is kept in a query cache", () => {
   test("a write to the page's cache reaches every consumer at once, and the store's pushes land in it", async () => {
     // The operator app hands its client over (router.tsx), so an optimistic
