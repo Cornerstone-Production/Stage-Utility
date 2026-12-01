@@ -80,7 +80,9 @@ is new.
 
 GitHub runs a scheduled workflow from the default branch, `main`. So a change to the
 schedule, or to anything the hourly run does, takes effect when it reaches `main`, not
-when it merges to `beta`. Scheduled runs can start some minutes after the hour when
+when it merges to `beta`. Until the stable release that carries the hourly schedule
+(1.29.1) reaches `main`, nothing releases `beta` on its own: release it by hand with
+`gh workflow run release.yml --ref beta`. Scheduled runs can start some minutes after the hour when
 GitHub is busy, and GitHub turns a public repository's schedules off after 60 days with
 no activity.
 
