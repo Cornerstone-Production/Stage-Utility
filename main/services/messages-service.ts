@@ -66,6 +66,7 @@ import { screenIsControlSurface } from "../types/views.js";
 import { walkLayoutObjects } from "./view-refs.js";
 import { WriteQueue } from "./write-queue.js";
 import { toError } from "./errors.js";
+import { cleared } from "./timers.js";
 
 /** How often the date is compared against the day the thread was last cleared. */
 const CLEAR_CHECK_MS = 60_000;
@@ -321,8 +322,7 @@ export class MessagesService {
   stop(): void {
     this.running = false;
     this.clock.cancel();
-    if (this.alertTimer) clearTimeout(this.alertTimer);
-    this.alertTimer = null;
+    this.alertTimer = cleared(this.alertTimer);
     this.alertTimerFor = null;
   }
 
@@ -562,8 +562,7 @@ export class MessagesService {
    * without it, and publishing re-aims the timer at the next one.
    */
   private armAlertTimer(): void {
-    if (this.alertTimer) clearTimeout(this.alertTimer);
-    this.alertTimer = null;
+    this.alertTimer = cleared(this.alertTimer);
     this.alertTimerFor = null;
     if (!this.running) return;
     const ends = this.runningAlerts(Date.now()).map((m) => m.alertUntil).filter((t): t is number => t !== null);

@@ -28,6 +28,7 @@ import { scrub } from "./scrub.js";
 import { stageController } from "./stage-controller.js";
 import type { CalendarGrid } from "../types/calendar.js";
 import { CALENDAR_REFRESH_MS } from "../types/calendar.js";
+import { clearedInterval } from "./timers.js";
 
 /** The SSE channel. Also listed in renderer/lib/sse-channels.ts (hydrated, because
  *  a calendar is state) and in automation-coverage.test.ts's BROADCAST_CHANNELS. */
@@ -105,8 +106,7 @@ class CalendarBroadcaster {
   }
 
   stop(): void {
-    if (this.timer) clearInterval(this.timer);
-    this.timer = null;
+    this.timer = clearedInterval(this.timer);
   }
 
   /**

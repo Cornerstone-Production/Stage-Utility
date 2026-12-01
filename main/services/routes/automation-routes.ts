@@ -210,14 +210,15 @@ function refusedForSetup(req: OwnedPressRequest, issues: RuleIssue[]): OwnedPres
  * Point the Button's stored layout at its command, in the same request: the reply of a request
  * sent as the page closes is read by nobody, so a bind left to the browser never happened. The
  * command is made either way, so a failure is a warning in the reply and a line, not a refusal.
+ * `layoutRev` is the layout's revision after the bind, when there was one.
  */
-async function bindStored(req: OwnedPressRequest, cue: string): Promise<string | undefined> {
+async function bindStored(req: OwnedPressRequest, cue: string): Promise<{ layoutRev?: number; warning?: string }> {
   try {
-    await stageController.bindButtonCue(req.owner, cue);
-    return undefined;
+    const layoutRev = await stageController.bindButtonCue(req.owner, cue);
+    return layoutRev === null ? {} : { layoutRev };
   } catch (err) {
     console.warn(`[automation] ${scrub(cue)} was written, but button ${scrub(req.owner.objectId)} on view ${scrub(req.owner.viewId)} could not be pointed at it in its saved layout: ${scrub(replyMessage(err))}`);
-    return `This Button's command is saved, but its saved layout could not be pointed at it: ${replyMessage(err)}`;
+    return { warning: `This Button's command is saved, but its saved layout could not be pointed at it: ${replyMessage(err)}` };
   }
 }
 
@@ -234,8 +235,7 @@ async function writeOwnedPress(req: OwnedPressRequest): Promise<OwnedPressOutcom
     if (issues.length > 0) return refusedForSetup(req, issues);
     await automationEngine.updateRule(plan.id, plan.patch as never);
     const rule = automationEngine.listRules().find((r) => r.id === plan.id)!;
-    const warning = await bindStored(req, plan.cue);
-    return { status: 200, body: { cue: plan.cue, rule: { ...rule, issues: issuesFor(rule) }, ...(warning ? { warning } : {}) } };
+    return { status: 200, body: { cue: plan.cue, rule: { ...rule, issues: issuesFor(rule) }, ...(await bindStored(req, plan.cue)) } };
   }
   const issues = issuesFor(plan.rule as unknown as RuleStepsLike);
   if (issues.length > 0) return refusedForSetup(req, issues);
@@ -251,8 +251,9 @@ async function writeOwnedPress(req: OwnedPressRequest): Promise<OwnedPressOutcom
       handOverFailed = `This Button has its own command now, but the Button that shared the old one could not be given it: ${replyMessage(err)}`;
     }
   }
-  const warning = [handOverFailed, await bindStored(req, plan.cue)].filter(Boolean).join(" ");
-  return { status: 201, body: { cue: plan.cue, rule: { ...made, issues }, ...(warning ? { warning } : {}) } };
+  const bound = await bindStored(req, plan.cue);
+  const warning = [handOverFailed, bound.warning].filter(Boolean).join(" ");
+  return { status: 201, body: { cue: plan.cue, rule: { ...made, issues }, ...bound, ...(warning ? { warning } : {}) } };
 }
 
 export async function automationRoutes(c: RouteCtx): Promise<void> {

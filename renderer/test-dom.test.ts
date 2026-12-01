@@ -75,11 +75,24 @@ describe("eventually", () => {
     assert.equal(got, 3);
   });
 
-  test("takes one more look after the last gap, as the wait always did", { timeout: 3000 }, async () => {
+  // The deadline is read from a clock the test owns, so these do not race a real 5 ms budget: under
+  // load the first look alone outlasted it and the wait gave up after one look.
+  test("looks again after a gap that ends inside the budget, and returns what that look finds", { timeout: 3000 }, async () => {
     let looks = 0;
-    // A 5 ms budget is spent inside the first 10 ms gap: the look that follows it is the one that passes.
-    await eventually(() => assert.ok(++looks >= 2, `looked ${looks} time(s)`), 5);
+    // Reads: the deadline (0 + 5), then once after the first failed look (still inside the budget).
+    const reads = [0, 4];
+    await eventually(() => assert.ok(++looks >= 2, `looked ${looks} time(s)`), 5, () => reads.shift() ?? 99);
     assert.equal(looks, 2);
+  });
+
+  test("gives up on the failed look that finds the deadline spent, with no gap after it", { timeout: 3000 }, async () => {
+    let looks = 0;
+    const reads = [0, 6];
+    await assert.rejects(
+      eventually(() => assert.ok(++looks >= 2, `looked ${looks} time(s)`), 5, () => reads.shift() ?? 99),
+      /looked 1 time\(s\)/,
+    );
+    assert.equal(looks, 1);
   });
 
   test("reports the last failure, not a bare timeout, when the thing never arrives", { timeout: 3000 }, async () => {

@@ -89,6 +89,7 @@ describe("replyStatus", () => {
 
   it("keeps a status an error declares (409, 413) and answers the fallback for one it does not", () => {
     assert.equal(replyStatus(Object.assign(new Error("recording"), { status: 409 }), 400), 409);
+    assert.equal(replyStatus(Object.assign(new Error("gone"), { status: 404 }), 400), 404);
     assert.equal(replyStatus(Object.assign(new Error("odd"), { status: 418 }), 400), 400);
     assert.equal(replyStatus(new Error("no status")), 500);
   });

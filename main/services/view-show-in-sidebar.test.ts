@@ -135,6 +135,7 @@ describe("keeping a console out of the sidebar", () => {
 
     // Import into an empty install: the bundle is the only place it can come from.
     await viewsStore.save([] as never);
+    await stageController.reloadViews();
     await applyViewBundle(JSON.parse(JSON.stringify(bundle)));
     const landed = await viewsStore.load();
     assert.equal(landed.length, 1);

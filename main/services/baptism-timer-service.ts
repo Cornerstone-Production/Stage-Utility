@@ -27,6 +27,7 @@ import { stageController } from "./stage-controller.js";
 import { serviceTimelineRecorder } from "./service-timeline-recorder.js";
 import { sampleArchive } from "./archive/sample-archive.js";
 import { scrub, scrubError } from "./scrub.js";
+import { cleared } from "./timers.js";
 
 function idleState(mode: BaptismMode): BaptismState {
   return {
@@ -291,8 +292,7 @@ class BaptismTimerService {
    * decides what to say.
    */
   async flush(): Promise<void> {
-    if (this.persistTimer) clearTimeout(this.persistTimer);
-    this.persistTimer = null;
+    this.persistTimer = cleared(this.persistTimer);
     await baptismStore.saveCurrent(this.state);
   }
 

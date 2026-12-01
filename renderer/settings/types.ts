@@ -51,7 +51,7 @@ export interface SectionHandlers {
   handleSetHourCycle: (cycle: "12h" | "24h") => Promise<void>;
   handleSetAllowedServiceTypes: (ids: string[]) => Promise<void>;
   handleSetPlanSwitcherMode: (mode: PlanSwitcherMode) => Promise<void>;
-  handleSetBranding: (partial: BrandingPatch) => Promise<boolean>;
+  handleSetBranding: (partial: BrandingPatch, quiet?: boolean) => Promise<boolean>;
   // Views (content)
   handleAddView: (name: string, kind: ViewKind, surface?: "display" | "console") => Promise<string | null>;
   handleRenameView: (id: string, name: string) => Promise<boolean>;

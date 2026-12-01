@@ -48,7 +48,7 @@
 // resets between tests in one file.
 
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
 
 import type { BaptismPerson } from "../../types/stage.js";
 import type { BaptismSpan } from "./baptism-lane.js";
@@ -62,7 +62,22 @@ const { baptismStore } = await import("../baptism-store.js");
 const { sampleArchive } = await import("./sample-archive.js");
 const { readBaptismRows } = await import("./rebuild-baptism.js");
 const { baptismLaneSpans } = await import("./baptism-lane.js");
-const { freshCtx, openService, sleep, storedSessions } = await import("./baptism-roundtrip-harness.js");
+const { freshCtx, openService, storedSessions } = await import("./baptism-roundtrip-harness.js");
+
+// TIME IS MOCKED. Every stretch below used to be a real sleep, which made this file ~10 s of
+// wall clock and put the machine's own stalls between a press and its row. Only Date is
+// mocked (the archive and the store do real file I/O), and every read of it in the timer and
+// the archive is a synchronous `new Date()`, so a press and the row stamped for it now read
+// the same instant. That is why the allowance below can no longer be hit by a GC pause. It
+// stays as it is (see THE TOLERANCE: it is permanent) and costs nothing. What the mock does
+// not cover is a real stall between the two reads, which is the case it was written for.
+beforeEach(() => mock.timers.enable({ apis: ["Date"], now: Date.now() }));
+afterEach(() => mock.timers.reset());
+
+/** Let `ms` of the timer's clock pass. */
+function advance(ms: number): void {
+  mock.timers.tick(ms);
+}
 
 type Ctx = { serviceKey: string; serviceDate: string };
 
@@ -180,15 +195,15 @@ describe("a real grouped session's lane is the time the store recorded", () => {
   it("run to its natural end, the last person auto-finishing", async () => {
     const ctx = begin("grouped");
     timer.start();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next(); // person 1's testimony ends, person 2's begins
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.startBaptisms(); // person 2 folds in, the section arms
-    await sleep(STRETCH_MS); // the band's intro: nobody's clock
+    advance(STRETCH_MS); // the band's intro: nobody's clock
     timer.advance(); // first person in
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next(); // person 1 out, person 2 in
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next(); // person 2 out — auto-finishes
 
     const spans = await assertLaneMatchesStore(ctx, "grouped, natural end");
@@ -200,18 +215,18 @@ describe("a real grouped session's lane is the time the store recorded", () => {
   it("with a pause mid-testimony, closed by Last person out", async () => {
     const ctx = begin("grouped");
     timer.start();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.pause();
-    await sleep(STRETCH_MS); // a prayer: not person 1's testimony
+    advance(STRETCH_MS); // a prayer: not person 1's testimony
     timer.resume();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.startBaptisms();
     timer.advance();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.finish(); // the panel's "Last person out" is finish(), not next()
 
     const spans = await assertLaneMatchesStore(ctx, "grouped, pause mid-testimony");
@@ -221,12 +236,12 @@ describe("a real grouped session's lane is the time the store recorded", () => {
   it("finished mid-baptism, the second person never baptized", async () => {
     const ctx = begin("grouped");
     timer.start();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.startBaptisms();
     timer.advance();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.finish();
     await assertLaneMatchesStore(ctx, "grouped, finished mid-baptism");
   });
@@ -234,9 +249,9 @@ describe("a real grouped session's lane is the time the store recorded", () => {
   it("finished during the testimonies", async () => {
     const ctx = begin("grouped");
     timer.start();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.finish();
     await assertLaneMatchesStore(ctx, "grouped, finished in the testimonies");
   });
@@ -244,11 +259,11 @@ describe("a real grouped session's lane is the time the store recorded", () => {
   it("finished while armed, before anyone stepped in", async () => {
     const ctx = begin("grouped");
     timer.start();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.startBaptisms();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.finish();
     const spans = await assertLaneMatchesStore(ctx, "grouped, finished while armed");
     assert.deepEqual(shape(spans), ["testimony 1", "testimony 2"]);
@@ -257,16 +272,16 @@ describe("a real grouped session's lane is the time the store recorded", () => {
   it("paused during a baptism, and a Pause pressed while armed does nothing", async () => {
     const ctx = begin("grouped");
     timer.start();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.startBaptisms();
     timer.pause(); // armed: nothing to bank, no row
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.advance();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.pause();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.resume();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.finish();
     const spans = await assertLaneMatchesStore(ctx, "grouped, paused baptism");
     assert.deepEqual(shape(spans), ["testimony 1", "baptism 1", "baptism 1"]);
@@ -277,13 +292,13 @@ describe("a real per-person session's lane is the time the store recorded", () =
   it("two people, closed by finish(), its only terminator", async () => {
     const ctx = begin("per-person");
     timer.start();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.baptized();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next(); // person 1 done, person 2's testimony begins
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.baptized();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.finish();
     const spans = await assertLaneMatchesStore(ctx, "per-person, two people");
     assert.deepEqual(shape(spans), ["testimony 1", "baptism 1", "testimony 2", "baptism 2"]);
@@ -292,17 +307,17 @@ describe("a real per-person session's lane is the time the store recorded", () =
   it("paused in a testimony and again in a baptism", async () => {
     const ctx = begin("per-person");
     timer.start();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.pause();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.resume();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.baptized();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.pause();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.resume();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.finish();
     await assertLaneMatchesStore(ctx, "per-person, two pauses");
   });
@@ -310,7 +325,7 @@ describe("a real per-person session's lane is the time the store recorded", () =
   it("finished in the testimony, before any baptism", async () => {
     const ctx = begin("per-person");
     timer.start();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.finish();
     const spans = await assertLaneMatchesStore(ctx, "per-person, finished in the testimony");
     assert.deepEqual(shape(spans), ["testimony 1"]);
@@ -321,19 +336,19 @@ describe("a real session containing an undo: the lane is still the time the stor
   it("an undo that re-baptizes the same person keeps only the second attempt", async () => {
     const ctx = begin("grouped");
     timer.start();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.startBaptisms();
     timer.advance();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next(); // person 1 out — a beat early
-    await sleep(STRETCH_MS); // person 2's clock runs, and is thrown away
+    advance(STRETCH_MS); // person 2's clock runs, and is thrown away
     const undoneAt = Date.now();
     timer.undo(); // back to person 1, timed afresh
-    await sleep(LONG_MS);
+    advance(LONG_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next(); // auto-finishes
 
     const spans = await assertLaneMatchesStore(ctx, "grouped, undo and re-baptize");
@@ -350,15 +365,15 @@ describe("a real session containing an undo: the lane is still the time the stor
   it("arm, undo, re-arm: one person, the armed stretch a gap", async () => {
     const ctx = begin("grouped");
     timer.start(); // the only person
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.startBaptisms(); // wrong song
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.undo(); // back into the testimony, resumed from what it banked
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.startBaptisms(); // right song
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.advance();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.finish();
 
     const spans = await assertLaneMatchesStore(ctx, "grouped, arm/undo/re-arm");
@@ -368,16 +383,16 @@ describe("a real session containing an undo: the lane is still the time the stor
   it("a testimony next() closed a beat early, taken back", async () => {
     const ctx = begin("grouped");
     timer.start();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next(); // early
-    await sleep(STRETCH_MS); // person 2's testimony, thrown away
+    advance(STRETCH_MS); // person 2's testimony, thrown away
     timer.undo();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.startBaptisms();
     timer.advance();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.finish();
     await assertLaneMatchesStore(ctx, "grouped, testimony undo");
   });
@@ -385,22 +400,22 @@ describe("a real session containing an undo: the lane is still the time the stor
   it("correcting the second of three people leaves the first one's baptism alone", async () => {
     const ctx = begin("grouped");
     timer.start();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.startBaptisms();
     timer.advance();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next(); // index 0 baptized
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next(); // index 1 baptized — early
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.undo(); // back to index 1, NOT index 0
-    await sleep(LONG_MS);
+    advance(LONG_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next(); // index 2, auto-finishes
     await assertLaneMatchesStore(ctx, "grouped, undo at index 1 of three");
   });
@@ -411,19 +426,19 @@ describe("a real session containing an undo: the lane is still the time the stor
   it("First person in taken back: person 1's clock is thrown away, and the re-armed wait is a gap", async () => {
     const ctx = begin("grouped");
     timer.start();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.startBaptisms();
     timer.advance();
-    await sleep(STRETCH_MS); // person 1's clock, thrown away by the undo
+    advance(STRETCH_MS); // person 1's clock, thrown away by the undo
     const undoneAt = Date.now();
     timer.undo(); // armed again: nobody's clock runs, person 2 still waiting
-    await sleep(STRETCH_MS); // still waiting for person 1
+    advance(STRETCH_MS); // still waiting for person 1
     timer.advance(); // "First person in", this time for real
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.finish();
 
     const spans = await assertLaneMatchesStore(ctx, "grouped, First person in taken back");
@@ -437,20 +452,20 @@ describe("a real session containing an undo: the lane is still the time the stor
     // — whose clock it was has to be read off the last span, not the open one.
     const ctx = begin("grouped");
     timer.start();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.startBaptisms();
     timer.advance();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.pause(); // person 1's clock banked
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.undo(); // armed again, the bank thrown away with the press
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.advance();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.finish();
 
     const spans = await assertLaneMatchesStore(ctx, "grouped, First person in taken back while paused");
@@ -460,13 +475,13 @@ describe("a real session containing an undo: the lane is still the time the stor
   it("grouped finish, undo, finish again: the baptism Finish closed, re-timed", async () => {
     const ctx = begin("grouped");
     timer.start();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.startBaptisms();
     timer.advance();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.finish();
     timer.undo(); // un-finish
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.finish();
     await assertLaneMatchesStore(ctx, "grouped, finish/undo/finish");
   });
@@ -474,13 +489,13 @@ describe("a real session containing an undo: the lane is still the time the stor
   it("per-person Baptized pressed early, undone, then pressed again", async () => {
     const ctx = begin("per-person");
     timer.start();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.baptized(); // early
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.undo(); // the testimony resumes
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.baptized();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.finish();
     const spans = await assertLaneMatchesStore(ctx, "per-person, Baptized undone");
     assert.deepEqual(shape(spans), ["testimony 1", "testimony 1", "baptism 1"]);
@@ -489,17 +504,17 @@ describe("a real session containing an undo: the lane is still the time the stor
   it("per-person Next pressed early, undone back into the baptism", async () => {
     const ctx = begin("per-person");
     timer.start();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.baptized();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next(); // early
-    await sleep(STRETCH_MS); // person 2's testimony, thrown away
+    advance(STRETCH_MS); // person 2's testimony, thrown away
     timer.undo(); // person 1's baptism, timed afresh
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.baptized();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.finish();
     await assertLaneMatchesStore(ctx, "per-person, Next undone");
   });
@@ -507,12 +522,12 @@ describe("a real session containing an undo: the lane is still the time the stor
   it("per-person finish, undo, finish again", async () => {
     const ctx = begin("per-person");
     timer.start();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.baptized();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.finish();
     timer.undo();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.finish();
     await assertLaneMatchesStore(ctx, "per-person, finish/undo/finish");
   });
@@ -524,18 +539,18 @@ describe("a real session reopened by an Undo after Finish: the lane is still the
   it("Finish while baptizing person 1 of 3, undone: person 1 re-timed, nobody skipped", async () => {
     const ctx = begin("grouped");
     timer.start();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.startBaptisms(); // three people, armed
     timer.advance();
-    await sleep(STRETCH_MS); // person 1's first attempt, thrown away with the Finish
+    advance(STRETCH_MS); // person 1's first attempt, thrown away with the Finish
     timer.finish();
     const undoneAt = Date.now();
     timer.undo();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     // Read live, while person 1's re-timed clock runs. The undo row is baptism,
     // baptismIndex 0 with person 1's closed span last — what "First person in"
     // taken back looks like too. Only the finish straight before it says this
@@ -551,9 +566,9 @@ describe("a real session reopened by an Undo after Finish: the lane is still the
     );
     assert.ok(Date.parse(running.startedAt) >= undoneAt, "opened at the undo");
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next(); // person 3 out — auto-finishes
 
     const spans = await assertLaneMatchesStore(ctx, "grouped, early Finish undone");
@@ -568,21 +583,21 @@ describe("a real session reopened by an Undo after Finish: the lane is still the
     // back instead — drawing the re-armed wait as person 1's baptism.
     const ctx = begin("grouped");
     timer.start();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.startBaptisms();
     timer.advance();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.finish();
     timer.undo(); // reopens person 1, re-timed
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     assert.equal(timer.undo().armed, true, "sanity: First person in taken back re-arms");
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.advance();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next(); // auto-finishes
 
     const spans = await assertLaneMatchesStore(ctx, "grouped, early Finish undone, then First person in taken back");
@@ -592,18 +607,18 @@ describe("a real session reopened by an Undo after Finish: the lane is still the
   it("Finish while armed, undone: armed again, and the wait before the first press is a gap", async () => {
     const ctx = begin("grouped");
     timer.start();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.startBaptisms(); // two people, armed
     timer.finish(); // before anyone stepped in
     const undoneAt = Date.now();
     timer.undo(); // armed again
-    await sleep(STRETCH_MS); // still waiting for person 1: nobody's time
+    advance(STRETCH_MS); // still waiting for person 1: nobody's time
     timer.advance();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next(); // auto-finishes
 
     const spans = await assertLaneMatchesStore(ctx, "grouped, armed Finish undone");
@@ -619,21 +634,21 @@ describe("a real session reopened by an Undo after Finish: the lane is still the
     // person 2 each keep the attempt the step back threw away.
     const ctx = begin("grouped");
     timer.start();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.startBaptisms(); // two people, armed
     timer.finish(); // before anyone stepped in
     timer.undo(); // armed again
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.advance(); // person 1 in
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next(); // person 1 out a beat early, person 2 in
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     assert.equal(timer.undo().baptismIndex, 0, "sanity: the step back lands on person 1");
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next(); // auto-finishes
 
     const spans = await assertLaneMatchesStore(ctx, "grouped, armed Finish undone, then a step back");
@@ -643,17 +658,17 @@ describe("a real session reopened by an Undo after Finish: the lane is still the
   it("Finish during the testimonies, undone: the testimony resumes", async () => {
     const ctx = begin("grouped");
     timer.start();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.finish(); // closes person 2's testimony
     timer.undo(); // person 2 resumes
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.startBaptisms();
     timer.advance();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.finish();
 
     const spans = await assertLaneMatchesStore(ctx, "grouped, testimony Finish undone");
@@ -663,16 +678,16 @@ describe("a real session reopened by an Undo after Finish: the lane is still the
   it("per-person Finish during a testimony, undone: the testimony resumes, then its baptism", async () => {
     const ctx = begin("per-person");
     timer.start();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.baptized();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next(); // person 2's testimony
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.finish(); // closes person 2's testimony
     timer.undo(); // person 2 resumes
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.baptized();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.finish();
 
     const spans = await assertLaneMatchesStore(ctx, "per-person, testimony Finish undone");
@@ -684,15 +699,15 @@ describe("session boundaries on a real lane", () => {
   it("a session reset part-way leaves nothing; the session after it is drawn", async () => {
     const ctx = begin("grouped");
     timer.start();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.reset(); // nothing logged: that time is in no session
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.start();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.finish();
     await assertLaneMatchesStore(ctx, "reset, then a second session");
   });
@@ -700,16 +715,16 @@ describe("session boundaries on a real lane", () => {
   it("two sessions in one service each match their own stored session", async () => {
     const ctx = begin("grouped");
     timer.start();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.finish();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.setMode("per-person");
     timer.start();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.baptized();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.finish();
     await assertLaneMatchesStore(ctx, "two sessions", 2);
   });
@@ -739,15 +754,15 @@ describe("the clock 'First person in' starts, whichever route presses it", () =>
   it("opens on its own baptisms-start, and without it is placed from the person-complete that ends it", async () => {
     const ctx = begin("grouped");
     timer.start();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.startBaptisms();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next(); // POST /api/baptism/next while armed takes the same
                   // "First person in" branch advance() does — starts person 1's
                   // clock rather than skipping them.
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.finish(); // person 1 baptized; person 2 never stepped up
     const spans = await assertLaneMatchesStore(ctx, "direct next() while armed");
     assert.deepEqual(shape(spans), ["testimony 1", "testimony 2", "baptism 1"]);
@@ -758,16 +773,16 @@ describe("the clock 'First person in' starts, whichever route presses it", () =>
   it("opens on its own baptisms-start, and without it is placed from the pause that banks it", async () => {
     const ctx = begin("grouped");
     timer.start();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.startBaptisms();
     timer.next(); // direct, while armed — "First person in"
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.pause();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.resume();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.finish();
     await assertLaneMatchesStore(ctx, "direct next() while armed, then a pause");
     await assertLaneMatchesStore(ctx, "direct next() while armed, then a pause, its row stripped", 1, withoutDirectNextStart);
@@ -794,22 +809,22 @@ describe("the clock undo()'s fallback starts for a record saved before finishedF
   it("undone, then undone again: the second Undo re-arms on the silent clock", async () => {
     const ctx = begin("grouped");
     timer.start();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.startBaptisms();
     timer.finish(); // while armed
     await restoreAsSavedBeforeFinishedFrom();
     const reopened = timer.undo();
     assert.equal(reopened.armed ?? false, false, "sanity: the fallback reopens a running baptism");
     assert.equal(reopened.baptismIndex, 0);
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     assert.equal(timer.undo().armed, true, "sanity: the second Undo re-arms");
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.advance();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next(); // auto-finishes
 
     const spans = await assertLaneMatchesStore(ctx, "restored armed Finish, undone twice");
@@ -819,16 +834,16 @@ describe("the clock undo()'s fallback starts for a record saved before finishedF
   it("undone, then run: the silent clock is placed from the person-complete that ends it", async () => {
     const ctx = begin("grouped");
     timer.start();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.startBaptisms();
     timer.finish(); // while armed
     await restoreAsSavedBeforeFinishedFrom();
     timer.undo(); // person 1's clock runs, and no row says so
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next(); // auto-finishes
 
     const spans = await assertLaneMatchesStore(ctx, "restored armed Finish, undone, then run");
@@ -840,9 +855,9 @@ describe("a real session still running", () => {
   it("ends with the running clock as the last span, open, starting where the timer's segment does", async () => {
     const ctx = begin("grouped");
     timer.start();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
     timer.next();
-    await sleep(STRETCH_MS);
+    advance(STRETCH_MS);
 
     const running = await laneOf(ctx);
     const state = timer.getState();

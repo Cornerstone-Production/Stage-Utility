@@ -667,6 +667,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/service-recorder.ts` | Opening and closing a service record | `ServiceRecorder`, `ItemRecorder`, `closeTimelineItems` |
 | `main/services/slug.ts` | Text to a slug | `slugText` |
 | `main/services/ticker.ts` | A repeating timer that never overlaps itself | `Ticker` |
+| `main/services/timers.ts` | Clearing a timer held in a nullable field; the next delay of a backing-off retry | `cleared` (a timeout handle), `clearedInterval` (an interval handle), `backoffMs` |
 | `main/services/write-queue.ts` | Serialised, atomic writes to one file outside a store | `WriteQueue`, `atomicWrite` |
 | `main/types/is-record.ts` | Is this value a plain object? | `isRecord` |
 | `renderer/components/ui/number-input.tsx` | A numeric field | `NumberInput` |

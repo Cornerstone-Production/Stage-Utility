@@ -317,9 +317,9 @@ export function useStageSettings(pinnedViewId?: string) {
     await writeState("stage:setPlanSwitcherMode", { mode }, { fail: "Failed to change how the plan switcher steps" });
   }
 
-  async function handleSetBranding(partial: BrandingPatch): Promise<boolean> {
+  async function handleSetBranding(partial: BrandingPatch, quiet?: boolean): Promise<boolean> {
     // Shared with the sidebar's name field and logo menu: one handler, one setting.
-    return setBranding(queryClient, partial);
+    return setBranding(queryClient, partial, quiet);
   }
 
   // ── Views (content) ──────────────────────────────────────────────────

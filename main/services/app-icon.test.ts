@@ -134,9 +134,14 @@ describe("parseAppIcon", () => {
   });
 
   test("settings from before the tab had its own background: the old one is the home screen's, the tab is transparent", () => {
-    assert.deepEqual(iconBackgrounds({ appIconBackground: "#2e6691" }), { home: "#2e6691", tab: "none" });
-    assert.deepEqual(iconBackgrounds({}), { home: "#000000", tab: "none" });
-    assert.deepEqual(iconBackgrounds({ appIconBackground: "#ffffff", appIconTabBackground: "#000000" }), { home: "#ffffff", tab: "#000000" });
+    assert.deepEqual(iconBackgrounds({ appIconBackground: "#2e6691" }), { home: "#2e6691", tab: "none", drawn: "#2e6691" });
+    assert.deepEqual(iconBackgrounds({}), { home: "#000000", tab: "none", drawn: "#000000" });
+    assert.deepEqual(iconBackgrounds({ appIconBackground: "#ffffff", appIconTabBackground: "#000000" }), { home: "#ffffff", tab: "#000000", drawn: "#ffffff" });
+  });
+
+  test("the colour the images were drawn in is its own fact, and an install that never stored it reads as drawn in the home colour", () => {
+    assert.equal(iconToSettings(iconInput({ background: "#ffffff" })).appIconDrawnBackground, "#ffffff");
+    assert.deepEqual(iconBackgrounds({ appIconBackground: "#123456", appIconDrawnBackground: "#ffffff" }), { home: "#123456", tab: "none", drawn: "#ffffff" });
   });
 
   test("the original must be an image data URL when given", () => {

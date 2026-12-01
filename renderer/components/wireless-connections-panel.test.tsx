@@ -48,7 +48,9 @@ after(async () => {
 const clients: InstanceType<typeof QueryClient>[] = [];
 afterEach(() => {
   cleanup();
-  // A client left holding its cache keeps a timer, and the file never exits.
+  // A client left holding its cache keeps a timer, and the file never exits. clear() is
+  // not enough on its own: a save answering after the unmount still sets a query, and
+  // that query would schedule its five-minute garbage collection (see gcTime in mount).
   for (const c of clients.splice(0)) c.clear();
   bridge.holdWritesTo = null;
 });
@@ -116,6 +118,68 @@ describe("a Spectera connection edited in the panel", () => {
         `the server was sent: ${saves.map((w) => w.body).join(" then ")}`,
       );
     });
+  });
+
+  test("keeps a field being typed in when another save answers", async () => {
+    // The card rebuilt every field from the server's copy whenever a save
+    // answered, so a value typed but not yet left was put back to the saved one,
+    // and leaving the field then saved the old value to the device.
+    const list = await wirelessManager.addConnection({ name: "Base station 2", providerId: "sennheiser-spectera" });
+    const id = list[list.length - 1]!.id;
+    await wirelessManager.updateConnection({ id, patch: { config: { host: "spectera-a.example", port: 443 } } });
+
+    await mount();
+    const expand = await eventually(() => screen.getAllByRole("button", { name: "Expand" }));
+    fireEvent.click(expand[expand.length - 1]!);
+    const host = await eventually(() => screen.getAllByPlaceholderText("192.168.1.130").at(-1)!);
+    const port = screen.getAllByRole("textbox", { name: "HTTPS Port" }).at(-1)!;
+
+    let release = () => {};
+    bridge.holdWritesTo = { prefix: "/api/wireless/connections/", until: new Promise<void>((r) => (release = r)) };
+    commit(host, "spectera-b.example");
+    await settle();
+    fireEvent.focus(port);
+    fireEvent.change(port, { target: { value: "8443" } });
+    // The host's save answers while the port is still being typed.
+    release();
+    await settle({ turns: 3 });
+    bridge.holdWritesTo = null;
+    fireEvent.blur(port);
+    await settle({ turns: 3 });
+
+    // The answer to a save is read on a later turn, on a loaded machine: wait for the wanted state, which a wrong one never reaches.
+    const saves = bridge.writes.filter((w) => w.method === "PATCH").slice(-2);
+    await eventually(() => {
+      const config = wirelessManager.listConnections().find((c) => c.id === id)!.config;
+      assert.deepEqual(
+        { host: config.host, port: config.port },
+        { host: "spectera-b.example", port: 8443 },
+        `the server was sent: ${saves.map((w) => w.body).join(" then ")}`,
+      );
+    });
+  });
+
+  test("keeps a value typed again while the field's earlier save is out", async () => {
+    const list = await wirelessManager.addConnection({ name: "Base station 3", providerId: "sennheiser-spectera" });
+    const id = list[list.length - 1]!.id;
+    await wirelessManager.updateConnection({ id, patch: { config: { host: "spectera-a.example", port: 443 } } });
+
+    await mount();
+    const expand = await eventually(() => screen.getAllByRole("button", { name: "Expand" }));
+    fireEvent.click(expand[expand.length - 1]!);
+    const host = (await eventually(() => screen.getAllByPlaceholderText("192.168.1.130"))).at(-1) as HTMLInputElement;
+    let release = () => {};
+    bridge.holdWritesTo = { prefix: "/api/wireless/connections/", until: new Promise<void>((r) => (release = r)) };
+    commit(host, "spectera-b.example");
+    await settle();
+    // Typed again while the first save is out: its answer must not take this away.
+    fireEvent.focus(host);
+    fireEvent.change(host, { target: { value: "spectera-c.example" } });
+    release();
+    await settle({ turns: 3 });
+    bridge.holdWritesTo = null;
+    assert.equal(host.value, "spectera-c.example", "a save answering put back what was typed after it");
+
   });
 
   test("keeps an address left just before a model is picked, before the address's save has answered", async (t) => {

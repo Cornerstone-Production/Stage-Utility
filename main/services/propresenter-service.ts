@@ -31,7 +31,7 @@ import type { ProPresenterStatusDTO, ProSection, ProTimer, PropInstancesDTO, Pro
 import { broadcast } from "./broadcaster.js";
 import { StatusIntegration } from "./integration-base.js";
 import { createSseReader, keepSocketAlive } from "./sse-reader.js";
-import { backoffMs } from "./timers.js";
+import { backoffMs, cleared } from "./timers.js";
 import { scrub } from "./scrub.js";
 
 /** Fallback poll only — see streamFallback. Exported so the case that pins the
@@ -746,10 +746,7 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
 
   /** Hang up on the held stream and disarm everything it armed. */
   private closeStream(): void {
-    if (this.publishTimer) {
-      clearTimeout(this.publishTimer);
-      this.publishTimer = null;
-    }
+    this.publishTimer = cleared(this.publishTimer);
     this.clearIdleWatchdog();
     this.clearSustainTimer();
     this.unreadable.clear();
@@ -990,8 +987,7 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
       // safe, and that is not a thing to depend on.
       let headerTimer: ReturnType<typeof setTimeout> | null = null;
       const clearHeaderTimer = (): void => {
-        if (headerTimer) clearTimeout(headerTimer);
-        headerTimer = null;
+        headerTimer = cleared(headerTimer);
       };
 
       const req = http.request(
@@ -1211,10 +1207,7 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
   }
 
   private clearSustainTimer(): void {
-    if (this.sustainTimer) {
-      clearTimeout(this.sustainTimer);
-      this.sustainTimer = null;
-    }
+    this.sustainTimer = cleared(this.sustainTimer);
   }
 
   /** Restart the silence watchdog — the primary liveness check. See STREAM_IDLE_MS. */
@@ -1227,10 +1220,7 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
   }
 
   private clearIdleWatchdog(): void {
-    if (this.idleTimer) {
-      clearTimeout(this.idleTimer);
-      this.idleTimer = null;
-    }
+    this.idleTimer = cleared(this.idleTimer);
   }
 
   /**

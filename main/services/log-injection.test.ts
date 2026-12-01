@@ -141,6 +141,8 @@ const REQUEST_FACING = [
   // Its one warning names the stored groups and quick messages that break a
   // limit, text the operator typed into PUT /api/messaging.
   "messaging-store.ts",
+  // Names the OSC targets a view import switched on, from the body of POST /api/views/import.
+  "osc-store.ts",
   // Every line names a file it serves (an allowlisted name) and what the release
   // host or the disk said back, which is text from outside.
   "output-helper-download.ts",
@@ -577,6 +579,9 @@ function requestFacingFiles(): string[] {
     // Its one warning names the stored groups and quick messages that break a
     // limit, text the operator typed into PUT /api/messaging.
     path.join(HERE, "messaging-store.ts"),
+    // Names the OSC targets a view import switched on, and those names arrive
+    // in the body of POST /api/views/import.
+    path.join(HERE, "osc-store.ts"),
     // Every line names a file it serves (an allowlisted name) and what the release
     // host or the disk said back, which is text from outside.
     path.join(HERE, "output-helper-download.ts"),
