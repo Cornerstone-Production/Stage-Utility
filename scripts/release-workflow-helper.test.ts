@@ -136,9 +136,9 @@ describe("the helper job is gated on the build script being in the tree", () => 
   });
 
   it("caches only the compiled CEF wrapper and the build tools, per architecture, keyed on what builds them", () => {
-    const cache = helper.steps?.find((s) => s.uses?.startsWith("actions/cache@"));
-    assert.ok(cache, "no cache step");
-    assert.match(cache.uses!, /^actions\/cache@[0-9a-f]{40}$/, "pinned to a commit");
+    const cache = helper.steps?.find((s) => s.uses?.startsWith("actions/cache/restore@"));
+    assert.ok(cache, "no cache restore step");
+    assert.match(cache.uses!, /^actions\/cache\/restore@[0-9a-f]{40}$/, "pinned to a commit");
     const paths = String(cache.with?.["path"]).trim().split("\n").map((l) => l.trim()).sort();
     // Not helper/macos/.cef: CEF itself is downloaded and checksum-checked every run.
     assert.deepEqual(paths, ["helper/macos/.cef-build/${{ matrix.arch }}", "helper/macos/.tools"]);
@@ -156,7 +156,28 @@ describe("the helper job is gated on the build script being in the tree", () => 
     assert.ok(key.includes(xcode), "the key does not depend on the Xcode version");
     assert.ok(String(cache.with?.["restore-keys"]).includes(xcode), "restore-keys can restore objects built by another Xcode");
     assert.ok(steps.indexOf(cache) < steps.findIndex((s) => s.run?.includes("build-app.sh")), "restored before the build");
-    assert.ok(steps.indexOf(cache) < steps.findIndex((s) => s.run?.includes("build-app.sh")), "restored before the build");
+  });
+
+  it("saves the CEF wrapper only outside the hourly schedule, whose cache scope is main's", () => {
+    // A scheduled run has the default branch's cache scope while it builds beta's tag, so a
+    // cache it saved would be one main's own release restores (CodeQL cache-poisoning).
+    const steps = helper.steps ?? [];
+    const restore = steps.find((s) => s.uses?.startsWith("actions/cache/restore@"));
+    const save = steps.find((s) => s.uses?.startsWith("actions/cache/save@"));
+    assert.ok(restore && save, "the cache is not split into a restore and a save");
+    assert.equal(steps.filter((s) => s.uses?.startsWith("actions/cache@")).length, 0, "a combined actions/cache step saves under every event");
+    assert.match(save.uses!, /^actions\/cache\/save@[0-9a-f]{40}$/, "pinned to a commit");
+    assert.match(String(save.if), /github\.event_name != 'schedule'/, "the save runs under the schedule");
+    assert.equal(String(save.with?.["key"]), `\${{ steps.${restore.id}.outputs.cache-primary-key }}`, "the save does not use the restore's key");
+    assert.deepEqual(String(save.with?.["path"]).trim(), String(restore.with?.["path"]).trim(), "the save and the restore name different paths");
+    assert.ok(steps.indexOf(save) > steps.findIndex((s) => s.run?.includes("build-app.sh")), "saved before the build");
+  });
+
+  it("no job in release.yml uses setup-node's npm cache, since its jobs run beta's code under the schedule", () => {
+    const cached = Object.entries(jobs).flatMap(([name, job]) =>
+      (job.steps ?? []).filter((s) => s.uses?.startsWith("actions/setup-node@") && s.with?.["cache"] !== undefined).map(() => name),
+    );
+    assert.deepEqual(cached, []);
   });
 });
 
