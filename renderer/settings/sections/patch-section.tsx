@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLatestRef } from "@renderer/lib/use-latest-ref";
 import { UploadIcon, PlusIcon, Trash2Icon, PrinterIcon } from "lucide-react";
 
@@ -69,6 +69,20 @@ export function PatchSection() {
 
   const dirty = useMemo(() => (draft && saved ? JSON.stringify(draft) !== JSON.stringify(saved) : false), [draft, saved]);
   const dirtyRef = useLatestRef(dirty);
+  /** The newest file the server has announced on patch:updated. */
+  const announced = useRef<PatchFile | null>(null);
+  /**
+   * Show what a save or a re-read answered, unless the server announced a newer
+   * file while it was out. A save is announced before it is answered, so another
+   * window's save can land between the two; every save is stamped after the one
+   * it replaces (patch-store.ts), so the stamp says which is newer.
+   */
+  function adopt(answer: PatchFile) {
+    const newer = announced.current;
+    const shown = newer && Date.parse(newer.updatedAt) > Date.parse(answer.updatedAt) ? newer : answer;
+    setSaved(shown);
+    setDraft(shown);
+  }
 
   useEffect(() => {
     invoke<PatchFile>("patch:get")
@@ -88,6 +102,7 @@ export function PatchSection() {
       });
     return onNotification("patch:updated", (p) => {
       const f = p as PatchFile;
+      announced.current = f;
       setSaved(f);
       if (!dirtyRef.current) setDraft(f);
     });
@@ -97,9 +112,7 @@ export function PatchSection() {
     if (!draft) return;
     setSaving(true);
     try {
-      const result = await invoke<PatchFile>("patch:save", { file: draft });
-      setSaved(result);
-      setDraft(result);
+      adopt(await invoke<PatchFile>("patch:save", { file: draft }));
       toast.success("Patch saved");
     } catch (e) {
       if ((e as ApiError).code === "plot-links-not-updated") {
@@ -108,9 +121,7 @@ export function PatchSection() {
         toast.error(errorMessage(e));
         logFailure("patch", "update the stage plot points after the patch saved", e);
         try {
-          const stored = await invoke<PatchFile>("patch:get");
-          setSaved(stored);
-          setDraft(stored);
+          adopt(await invoke<PatchFile>("patch:get"));
         } catch (readErr) {
           fail("patch", "the patch after a save", readErr);
         }

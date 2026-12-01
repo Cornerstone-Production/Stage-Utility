@@ -15,8 +15,10 @@ import { after, afterEach, test } from "node:test";
 
 import { eventually, installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../../test-dom.js";
 import { alerts, ok, reply, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
+import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 const teardown = installRenderDom();
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
 const React = await import("react");
@@ -195,6 +197,42 @@ test("a patch saved while the stage plot points could not follow it says so, and
     assert.ok(!(document.body.textContent ?? "").includes("Couldn't save the patch: The patch was saved"), "a stored patch was reported as not saved");
     await eventually(() => assert.equal(screen.queryByRole("button", { name: "Save" }), null, "the saved patch is still shown as unsaved"));
   } finally {
+    f.restore();
+  }
+});
+
+test("a save answered after another window's newer save was announced leaves the newer one on screen", async () => {
+  // patch:save announces the file on patch:updated before it answers, so another
+  // window's save can be announced between this one's and its answer. The answer
+  // is older than that announcement and must not paint over it.
+  const ours = { ...FILE, updatedAt: "2026-09-20T12:01:00.000Z" };
+  const theirs = { ...FILE, sheets: [{ ...FILE.sheets[0]!, name: "Their sheet" }], updatedAt: "2026-09-20T12:02:00.000Z" };
+  let answer!: () => void;
+  const held = new Promise<void>((r) => (answer = r));
+  const f = stubFetchWithLog(async (url, init) => {
+    if (url.endsWith("/api/patch")) {
+      if (init?.method !== "POST") return ok(FILE);
+      await held;
+      return ok(ours);
+    }
+    if (url.includes("/api/state")) return ok({ ...PLAN, allowedServiceTypeIds: [], pcoConfigured: true });
+    if (url.includes("/api/service-types")) return ok([{ id: "st1", name: "Weekend" }]);
+    return ok({});
+  });
+  try {
+    await mountEditable();
+    await press(screen.getByRole("button", { name: /New variant/ }));
+    await press(screen.getByRole("button", { name: "Save" }));
+    await act(async () => {
+      FakeEventSource.last!.push("patch:updated", ours);
+      FakeEventSource.last!.push("patch:updated", theirs);
+    });
+    await act(async () => answer());
+    await settle();
+    assert.equal(!!screen.queryByRole("tab", { name: "Their sheet" }), true, "the save's answer painted over the newer save announced before it");
+    assert.equal(screen.queryByRole("button", { name: "Save" }), null, "the page shows the newer file as unsaved");
+  } finally {
+    answer();
     f.restore();
   }
 });
