@@ -4585,15 +4585,16 @@ export class StageController {
   /**
    * Point a stored Button at the command just written for it (POST
    * /api/automation/owned-press), in the same request, so the bind lands when the page
-   * that asked has closed and never reads the reply. Not a layout save, so `layoutRev`
-   * stays: the editor open on the layout binds its draft to the same command and saves
-   * at the revision it opened. Nothing is written when the stored view has no such Button
-   * (one only in an unsaved draft, which its editor binds) or it names the command already.
+   * that asked has closed and never reads the reply. It changes the layout, so `layoutRev`
+   * moves and an editor that opened it before is told it changed elsewhere; the new
+   * revision is returned so the editor that picked can move past its own bind. Nothing is
+   * written, and null returned, when the stored view has no such Button (one only in an
+   * unsaved draft, which its editor binds) or it names the command already.
    */
-  async bindButtonCue(owner: OwnedBy, cue: string): Promise<void> {
+  async bindButtonCue(owner: OwnedBy, cue: string): Promise<number | null> {
     return this.viewWrites.enqueue(async () => {
       const view = this.state.views.find((v) => v.id === owner.viewId);
-      if (!view?.layout) return;
+      if (!view?.layout) return null;
       let bound = false;
       const bind = (o: LayoutObject): LayoutObject => {
         if (o.id === owner.objectId && o.config.type === "cue-button" && o.config.cue !== cue) {
@@ -4603,12 +4604,14 @@ export class StageController {
         return o.children ? { ...o, children: o.children.map(bind) } : o;
       };
       const objects = view.layout.objects.map(bind);
-      if (!bound) return;
+      if (!bound) return null;
+      const layoutRev = (view.layoutRev ?? 0) + 1;
       await this.commitViewPatch(
         view.id,
-        { layout: { ...view.layout, objects } },
-        `[automation] button ${scrub(owner.objectId)} on view ${scrub(owner.viewId)} now presses ${scrub(cue)}`,
+        { layout: { ...view.layout, objects }, layoutRev },
+        `[automation] button ${scrub(owner.objectId)} on view ${scrub(owner.viewId)} now presses ${scrub(cue)} rev=${scrub(layoutRev)}`,
       );
+      return layoutRev;
     });
   }
 

@@ -1250,6 +1250,7 @@ export function LayoutEditor({
   onDeleteTemplate,
   startEditing = false,
   onExit,
+  onServerBound,
 }: {
   view: View;
   templates: LayoutTemplate[];
@@ -1271,6 +1272,8 @@ export function LayoutEditor({
    */
   onExit?: () => void;
   onDeleteTemplate: (id: string) => Promise<void>;
+  /** The server moved the layout's revision by binding a Button this editor picked for. */
+  onServerBound?: (layoutRev: number) => void;
 }) {
   const data = useLayoutData();
   // background: null → inherits the shared kiosk surface (matches every other view).
@@ -1682,6 +1685,19 @@ export function LayoutEditor({
    */
   function resetLook(id: string) {
     setObjects((prev) => mapById(prev, id, (o) => ({ ...o, style: defaultStyleFor(displayType(o.config), { hostDrawsFrame: view.id === HOME_VIEW_ID }) })));
+  }
+  /**
+   * A pick's command, which the server has also bound in the stored layout. Not an edit of
+   * this draft (nothing to mark unsaved, no Undo step): every snapshot takes it, so an Undo
+   * cannot put the old command back and have the next Save unbind the Button.
+   */
+  function bindButton(id: string, cue: string | null, layoutRev: number | undefined) {
+    if (cue !== null) {
+      const bind = (list: LayoutObject[]) => mapById(list, id, (o) => ({ ...o, config: { ...o.config, cue } as LayoutObjectConfig }));
+      setObjects(bind);
+      setHistory((h) => h.map(bind));
+    }
+    if (layoutRev !== undefined) onServerBound?.(layoutRev);
   }
   function updateConfig(id: string, config: LayoutObjectConfig) {
     // A retired timer is written as a Timer, with the Home slot it held pinned.
@@ -2605,6 +2621,7 @@ export function LayoutEditor({
                 viewName={view.name}
                 draftObjects={objects}
                 pressSettleRef={pressSettle}
+                onBound={(cue, rev) => bindButton(selected.id, cue, rev)}
                 canvas={canvas}
                 parentW={selParentAbs.w * canvas.width}
                 parentH={selParentAbs.h * canvas.height}
