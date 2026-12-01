@@ -12,27 +12,13 @@
 // half passes.
 
 import assert from "node:assert/strict";
-import { after, beforeEach, describe, test } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { beforeEach, describe, test } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-utility-resi-"));
-process.env.STAGE_UTILITY_DATA = path.join(TMP, "data");
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-utility-resi-", { home: true });
 
 const { resiService } = await import("./resi-service.js");
 const { streamStartStore } = await import("./stream-start-store.js");
-
-after(async () => {
-  // The store's save is fire-and-forget by design — a poll tick must not block
-  // on disk — so a write can still be in flight here. Let the queue drain
-  // before removing the directory under it: without this, rmdir raced the
-  // write and each side reported the other's mess (ENOTEMPTY here, ENOENT from
-  // the store's own error handler).
-  await new Promise((r) => setTimeout(r, 100));
-  await fs.rm(TMP, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
-});
 
 /** The private method under test, and the private flag that gates it. */
 type Inner = {

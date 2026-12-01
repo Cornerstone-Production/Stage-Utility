@@ -16,17 +16,14 @@
 // unconfigured and switched off.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs";
 import * as http from "node:http";
-import * as os from "node:os";
-import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { sleep, until } from "./fixtures/within.js";
 
 // Before the module graph loads, so every store reads an empty tree instead of
 // the operator's real config.
-process.env.STAGE_UTILITY_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "prop-row-"));
-process.env.HOME = path.join(process.env.STAGE_UTILITY_DATA, "home");
+tempDataDir("prop-row-", { home: true });
 
 // ProPresenter is dialled with http.request, at the stub below. Everything else
 // in the graph reaches for fetch, and an integration nobody configured should

@@ -14,12 +14,10 @@
 // waiting on a stub the code never reaches would otherwise wait for ever.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
 import { after, test } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-process.env.STAGE_UTILITY_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "pco-reenable-"));
+tempDataDir("pco-reenable-");
 
 const { integrationManager } = await import("./integration-manager.js");
 const { stageController } = await import("./stage-controller.js");

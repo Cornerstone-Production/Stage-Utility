@@ -27,26 +27,15 @@
 import assert from "node:assert/strict";
 import { after, beforeEach, describe, test } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-utility-resi-names-"));
-process.env.STAGE_UTILITY_DATA = path.join(TMP, "data");
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-utility-resi-names-", { home: true });
 
 const { resiService, encoderNamesFrom, currentEventFor, startedAtFrom } = await import("./resi-service.js");
 const { streamStartStore } = await import("./stream-start-store.js");
 
 import type { StreamStatusDTO } from "../types/stage.js";
 import type { ResiEvent } from "./resi-service.js";
-
-after(async () => {
-  // The start store's save is fire-and-forget by design; let it drain before
-  // pulling the directory out from under it.
-  await new Promise((r) => setTimeout(r, 100));
-  await fs.rm(TMP, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
-});
 
 // ── The account, as captured ────────────────────────────────────────────────
 

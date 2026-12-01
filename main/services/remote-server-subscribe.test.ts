@@ -8,18 +8,14 @@
 // whose new stream opens before the old one closes keeps its report.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
 import * as http from "node:http";
-import * as os from "node:os";
-import * as path from "node:path";
 import { after, before, mock, test } from "node:test";
 
 import { serveOnSocket, type SocketServer } from "./fixtures/socket-server.js";
 import { until } from "./fixtures/within.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-subscribe-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-subscribe-", { home: true });
 
 const { RemoteServer, channelReports } = await import("./remote-server.js");
 const { channelNamedByClient } = await import("./broadcaster.js");
@@ -54,7 +50,6 @@ before(async () => {
 
 after(async () => {
   await server.close();
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 test("reports with made-up cids land in the bounded store, so they cannot pile up", async () => {
