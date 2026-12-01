@@ -165,11 +165,12 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ needs.target.outputs.sha }}
+      # No npm cache in a job that runs beta's code: under the hourly schedule a run
+      # has main's cache scope, so a cache this wrote would be one main restores.
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-          cache: npm
       - name: Lint, type-check, build
         run: |
           set -euo pipefail
@@ -195,7 +196,6 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-          cache: npm
       - name: Test
         run: |
           set -euo pipefail
@@ -681,8 +681,13 @@ jobs:
       # pull request run writes a cache these runs can read. The Swift app is
       # always built fresh, since the release version is stamped into it and the
       # helper's updater compares that, so a reused app would update forever.
+      #
+      # Restored always, saved only outside the hourly schedule: a scheduled run has
+      # main's cache scope while it builds beta's tag, so a cache it saved would be
+      # one main's own release restores. Reading main's cache poisons nothing.
       - name: Restore the CEF wrapper build
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cef-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             helper/macos/.cef-build/${{ matrix.arch }}
@@ -732,6 +737,15 @@ jobs:
           # installer verify the zips against. Their signatures are made in the
           # sign job, which holds the signing key; this job does not.
           ( cd helper-dist && shasum -a 256 StageUtilityOutput-*.zip )
+
+      - name: Save the CEF wrapper build
+        if: ${{ github.event_name != 'schedule' && steps.cef-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            helper/macos/.cef-build/${{ matrix.arch }}
+            helper/macos/.tools
+          key: ${{ steps.cef-cache.outputs.cache-primary-key }}
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -820,10 +834,11 @@ jobs:
           persist-credentials: false
           ref: v${{ needs.release.outputs.version }} # the tagged tree, not the branch
 
+      # No npm cache: under the hourly schedule this builds beta's tag in main's
+      # cache scope (see verify-checks).
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-          cache: npm
 
       - name: Build
         run: |
