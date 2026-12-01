@@ -133,7 +133,10 @@ class WirelessManager {
     this.meterRateMs = next;
     deviceManager.setMeterRate(next);
     // Reconnect all gear so the new metering interval takes effect immediately.
-    await this.reconcile({ restart: true });
+    await this.saved.run(async () => {
+      await deviceManager.stop();
+      await deviceManager.applyConnections(this.connections);
+    });
     this.broadcast();
     return { ms: next };
   }
@@ -309,18 +312,13 @@ class WirelessManager {
   }
 
   /**
-   * Bring the running drivers in line with the list in memory, in turn with the
-   * list's edits. A reconcile awaits each driver's connect between finding no
-   * driver for a connection and recording the one it started, so two at once
-   * would both start one and leave the first running unrecorded; and an edit
-   * landing during one would be reconciled before the driver it changes was
-   * recorded. `restart` stops every driver first, in the same turn.
+   * Bring the running drivers in line with the list, in turn with its edits: a
+   * reconcile awaits each connect before recording the driver, so two at once
+   * would both start one. Every edit waits behind it too, so a driver's connect
+   * must return without waiting on the device.
    */
-  private reconcile(opts: { restart?: boolean } = {}): Promise<void> {
-    return this.saved.run(async () => {
-      if (opts.restart) await deviceManager.stop();
-      await deviceManager.applyConnections(this.connections);
-    });
+  private reconcile(): Promise<void> {
+    return this.saved.run(() => deviceManager.applyConnections(this.connections));
   }
 
   /**
