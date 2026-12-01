@@ -11,12 +11,11 @@
 
 import { strict as assert } from "node:assert";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, describe, test } from "node:test";
+import { describe, test } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const DIR = fs.mkdtempSync(path.join(os.tmpdir(), "bar-migration-"));
-process.env.STAGE_UTILITY_DATA = DIR;
+const DIR = tempDataDir("bar-migration-");
 
 const FILE = path.join(DIR, "bar-config.json");
 
@@ -31,10 +30,6 @@ fs.writeFileSync(
 );
 
 const { barConfigStore, splitServiceType } = await import("./bar-config-store.js");
-
-after(() => {
-  fs.rmSync(DIR, { recursive: true, force: true });
-});
 
 const onDisk = () => JSON.parse(fs.readFileSync(FILE, "utf8"));
 

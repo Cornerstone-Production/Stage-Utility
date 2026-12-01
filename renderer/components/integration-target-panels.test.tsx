@@ -32,7 +32,7 @@ const { OscTargetsPanel } = await import("./osc-targets-panel.js");
 const { RossTalkTargetsPanel } = await import("./rosstalk-targets-panel.js");
 const { WirelessConnectionsPanel } = await import("./wireless-connections-panel.js");
 const { toggleIntegration } = await import("./integrations-panel.js");
-const { onNotification } = await import("../lib/api.js");
+const { onNotification, __sseFallback } = await import("../lib/api.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
 const clients: InstanceType<typeof QueryClient>[] = [];
@@ -565,9 +565,13 @@ describe("an integration switched on", () => {
   // every integration's connection pushes: the toggle's reply is set only if no
   // push arrived while it was out.
   const STATE = (connection: string) => ({ id: "obs", enabled: true, configured: true, connection, message: null, config: {} });
-  for (const [what, pushed, applied] of [
-    ["takes its reply when no push arrived while it was out", false, [STATE("connecting")]],
-    ["leaves its reply when a push arrived while it was out", true, []],
+  // A push that arrived while the write was out and then a stream that dropped: the write's
+  // own push may have been in what the drop lost, and a reconnect's hello carries only some
+  // channels' state, so the reply is the only copy of the change this tab will see.
+  for (const [what, pushed, dropped, applied] of [
+    ["takes its reply when no push arrived while it was out", false, false, [STATE("connecting")]],
+    ["leaves its reply when a push arrived while it was out", true, false, []],
+    ["takes its reply when a push arrived and the stream then dropped while it was out", true, true, [STATE("connecting")]],
   ] as const) {
     test(what, async () => {
       const channel = "integrations:state-changed";
@@ -591,6 +595,10 @@ describe("an integration switched on", () => {
         const toggled = toggleIntegration("obs", true, { label: "OBS", setBusy: () => {}, onStateChange: (s) => got.push(s) });
         await settle();
         if (pushed) FakeEventSource.last!.push(channel, [STATE("connected")]);
+        if (dropped) {
+          __sseFallback.noteStream(true);
+          __sseFallback.noteStream(false);
+        }
         release();
         await toggled;
         assert.deepEqual(net.calls, ["POST /api/integrations/obs/enabled"]);
@@ -617,6 +625,47 @@ describe("the RossTalk panel's Test", () => {
       answer = { ok: false, message: "No answer from 192.0.2.3" };
       fireEvent.click(screen.getByRole("button", { name: "Test" }));
       await eventually(() => assert.match(lastToast(), /No answer from 192\.0\.2\.3/));
+    } finally {
+      net.restore();
+    }
+  });
+});
+
+describe("an open OSC card follows a change made in another window", () => {
+  // The card seeded host, port and the subscribe fields from the first list it saw and
+  // never looked again, so another window's edit never reached it and a blur saved the
+  // stale value over that edit. Each field follows its own saved value.
+  const moved = { host: "192.0.2.77", port: 9001, subscribeAddress: "/xremote", subscribeIntervalSec: 5 };
+
+  test("each field shows what another window saved", async () => {
+    const net = stub(OSC_READS([OSC_TARGET()]));
+    try {
+      await mount(React.createElement(OscTargetsPanel));
+      await eventually(() => screen.getByRole("textbox", { name: "Host" }));
+      await eventually(() => assert.ok(FakeEventSource.last, "the panel opened no stream"));
+      FakeEventSource.last!.push("osc:targets-changed", [OSC_TARGET({ config: moved })]);
+      await settle({ turns: 3 });
+      const shown = (name: string) => (screen.getByRole("textbox", { name }) as HTMLInputElement).value;
+      assert.deepEqual(
+        [shown("Host"), shown("Port"), shown("Subscribe address"), shown("Subscribe interval seconds")],
+        ["192.0.2.77", "9001", "/xremote", "5"],
+      );
+    } finally {
+      net.restore();
+    }
+  });
+
+  test("a field being typed in keeps its draft when another field changes elsewhere", async () => {
+    const net = stub(OSC_READS([OSC_TARGET()]));
+    try {
+      await mount(React.createElement(OscTargetsPanel));
+      const host = await eventually(() => screen.getByRole("textbox", { name: "Host" }) as HTMLInputElement);
+      await eventually(() => assert.ok(FakeEventSource.last, "the panel opened no stream"));
+      fireEvent.change(host, { target: { value: "192.0.2.99" } });
+      FakeEventSource.last!.push("osc:targets-changed", [OSC_TARGET({ config: { host: "192.0.2.2", port: 9001 } })]);
+      await settle({ turns: 3 });
+      assert.equal(host.value, "192.0.2.99", "another field's change put the saved host back");
+      assert.equal((screen.getByRole("textbox", { name: "Port" }) as HTMLInputElement).value, "9001");
     } finally {
       net.restore();
     }

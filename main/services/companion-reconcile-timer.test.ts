@@ -22,13 +22,11 @@
 
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
-import * as os from "node:os";
-import * as path from "node:path";
-import * as fsp from "node:fs/promises";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 // companion-api's getTarget seam reaches the integration manager, which resolves
 // the data directory at import. Point it somewhere disposable first.
-process.env.STAGE_UTILITY_DATA = await fsp.mkdtemp(path.join(os.tmpdir(), "companion-timer-"));
+tempDataDir("companion-timer-");
 
 const { companionDeps } = await import("./companion-api.js");
 const { RECONCILE_EVERY_MS, startCompanionReconcile, stopCompanionReconcile } = await import(

@@ -10,12 +10,11 @@ import { strict as assert } from "node:assert";
 import * as fs from "node:fs/promises";
 import fsp from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import * as os from "node:os";
 import * as path from "node:path";
 import { after, describe, mock, test } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "attach-cache-"));
-process.env.STAGE_UTILITY_DATA = dataDir;
+const dataDir = tempDataDir("attach-cache-");
 
 // Imported only after the data dir is set — getUserDataPath() memoises on first call.
 const { attachmentEtag, attachmentVersion, etagMatches, getAttachmentFile } = await import("./pco-attachment-cache.js");
@@ -25,7 +24,6 @@ const realFetch = globalThis.fetch;
 
 after(async () => {
   globalThis.fetch = realFetch;
-  await fs.rm(dataDir, { recursive: true, force: true });
 });
 
 /** A real Response: the cache reads the body as a stream, so a stand-in with only

@@ -4,14 +4,12 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-host-names-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-host-names-", { home: true });
 
 const { HostNames, hostNamesConfigStore, hostNamesSeenStore, MAX_SEEN } = await import("./host-names.js");
 const { alwaysAnswered, listableName, HOST_NAMES_CHANNEL } = await import("./host-name-rules.js");
@@ -23,6 +21,7 @@ const DAY = 24 * HOUR;
 let clock = Date.parse("2026-10-20T12:00:00Z");
 let names: InstanceType<typeof HostNames>;
 let warned: string[] = [];
+let logged: string[] = [];
 let broadcasts: unknown[] = [];
 
 addBroadcastListener((channel, payload) => {
@@ -48,7 +47,7 @@ function make() {
 beforeEach(async (t) => {
   warned = captureConsole(t, "warn");
   broadcasts = [];
-  captureConsole(t, "log");
+  logged = captureConsole(t, "log");
   await hostNamesConfigStore.save({ accepted: [], dismissed: [] });
   await hostNamesSeenStore.save({ names: [] });
   names = make();
@@ -244,8 +243,7 @@ describe("turning refusal on", () => {
     await names.add("drop.example.org", "added");
     names.check("a.example.org", req());
     names.check("b.example.org", req());
-    const logged: string[] = [];
-    console.log = (...a: unknown[]) => void logged.push(a.join(" "));
+    logged.length = 0;
     await names.turnRefusalOn(["a.example.org"]);
     assert.ok(
       logged.includes("[security] host names: refusing names not on the list; kept 1 name(s), left out 2"),
@@ -290,8 +288,7 @@ describe("turning refusal on", () => {
     await names.stop();
     names = make();
     await names.init();
-    const logged: string[] = [];
-    console.log = (...a: unknown[]) => void logged.push(a.join(" "));
+    logged.length = 0;
     assert.deepEqual(await names.turnRefusalOn([]), { ok: true });
     assert.deepEqual(names.view().accepted.map((a) => a.name), ["stageutility.prod.example.org"]);
     assert.ok(!logged.some((l) => l.includes("taken off the list")), logged.join("\n"));

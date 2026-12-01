@@ -13,15 +13,11 @@
 // (the network) and the plan reads the tests do not exercise are stubbed.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
-import { after, afterEach, beforeEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it } from "node:test";
 import { restorePcoRequest, stubPcoRequest } from "./fixtures/pco-request.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-pco-failed-reads-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-pco-failed-reads-", { home: true });
 
 const { historyRoutes } = await import("./routes/history-routes.js");
 const { stageController } = await import("./stage-controller.js");
@@ -90,7 +86,6 @@ afterEach(() => {
   restorePcoRequest(pcoService);
   ctl.state = keptState;
 });
-after(() => fs.rm(TMP, { recursive: true, force: true }));
 
 describe("team names", () => {
   it("a failed read is 502 on the checklist picker's route, never a picker with no teams", async (t) => {

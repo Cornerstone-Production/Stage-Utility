@@ -32,6 +32,7 @@ import { SennheiserSpectera } from "./sennheiser-spectera.js";
 import { certificateFromPem } from "./tls-certificate.js";
 import { until as waitUntil } from "../../services/fixtures/within.js";
 
+const IDLE_MS = 120;
 const SESSION = "0f0e0d0c-test";
 
 /** How the stand-in base station behaves once the stream is open. */
@@ -87,12 +88,23 @@ after(async () => {
 
 type Watch = { p: SennheiserSpectera; states: ConnectionState[]; statuses: DeviceStatus[]; certs: CertificateEvent[] };
 
-/** `timeoutMs` bounds the connect and handshake (the agent's) and the wait for the check's answer. */
-async function watch(m: Mode, timeoutMs = 500, cfg: Record<string, unknown> = {}): Promise<Watch> {
+/**
+ * `timeoutMs` bounds the connect and handshake (the agent's and the reader's)
+ * and the wait for the check's answer. `opens` is whether the stand-in base
+ * station answers the stream request and the case expects it up. When it does,
+ * the short idle window is applied only once the stream is up: the provider
+ * arms its watchdog before the request is answered, so a 120 ms window set from
+ * the start also times the TLS handshake and the first reply, and a loaded
+ * runner that is slower than that closes the stream before it ever opens (the
+ * case then reads "never read online"). When it does not (mute, 404, and the
+ * certificate cases that are refused) the short window from the start is what
+ * applies. The rest of the options go to connect().
+ */
+async function watch(m: Mode, timeoutMs = 500, { opens = true, ...cfg }: { opens?: boolean } & Record<string, unknown> = {}): Promise<Watch> {
   mode = m;
   const p = new SennheiserSpectera();
-  const knobs = p as unknown as { idleMs: number; timeoutMs: number; reconnectMs: number };
-  knobs.idleMs = 120;
+  const knobs = p as unknown as { idleMs: number; timeoutMs: number; reconnectMs: number; armStreamWatchdog(): void };
+  knobs.idleMs = opens ? 60_000 : IDLE_MS;
   knobs.timeoutMs = timeoutMs;
   // Retries as soon as the service window allows, so a case can watch several.
   knobs.reconnectMs = 1;
@@ -103,6 +115,11 @@ async function watch(m: Mode, timeoutMs = 500, cfg: Record<string, unknown> = {}
   p.onStatus((s) => statuses.push(s));
   p.onCertificate((e) => certs.push(e));
   await p.connect({ host: "localhost", port: server.port, password: "pw", ...cfg });
+  if (opens) {
+    await waitUntil(() => states.includes("connected"), "the stream to open", 10_000);
+    knobs.idleMs = IDLE_MS;
+    knobs.armStreamWatchdog(); // the window is read when armed; re-arm so the short one applies from now
+  }
   return { p, states, statuses, certs };
 }
 
@@ -147,7 +164,7 @@ describe("a Spectera stream that goes silent", () => {
   });
 
   it("gives up on a stream request that is never answered", async () => {
-    const { p, states } = await watch("mute");
+    const { p, states } = await watch("mute", 5_000, { opens: false });
     try {
       assert.ok(
         await until(() => states.includes("error"), 2_500),
@@ -173,7 +190,7 @@ describe("a Spectera stream that goes silent", () => {
   });
 
   it("reads error, not connecting, when the base station answers the stream with a 404", async () => {
-    const { p, states } = await watch("notfound");
+    const { p, states } = await watch("notfound", 5_000, { opens: false });
     try {
       assert.ok(
         await until(() => states.includes("error"), 2_500),
@@ -241,7 +258,7 @@ describe("a Spectera base station's certificate", () => {
     const from = server.requests.length;
     let w: Watch | undefined;
     const lines = await captureConsoleDuringAsync(["log", "warn"], async () => {
-      w = await watch("quiet", 1_000, { tlsPin: pinOf(original) });
+      w = await watch("quiet", 1_000, { opens: false, tlsPin: pinOf(original) });
       // Either way: a request arriving is the failure this case is for, and must say so.
       await waitUntil(() => w!.states.includes("error") || since(from).length > 0, "the refused connection to read error");
       assert.deepEqual(since(from), [], "a request reached a base station presenting a certificate for another key");
@@ -285,7 +302,7 @@ describe("a Spectera base station's certificate", () => {
 
   it("connects again, and clears the change, when the remembered base station answers again", async () => {
     server.present(other);
-    const { p, states, certs } = await watch("quiet", 1_000, { tlsPin: pinOf(original) });
+    const { p, states, certs } = await watch("quiet", 1_000, { opens: false, tlsPin: pinOf(original) });
     try {
       await waitUntil(() => changes(certs).some((c) => c !== null), "the change to be reported");
       server.present(original);
@@ -354,7 +371,7 @@ describe("a Spectera connection whose remembered certificate cannot be read", ()
     // Treated as a remembered certificate changed, never as a first connection:
     // that would trust whatever answers.
     const from = server.requests.length;
-    const { p, states, certs } = await watch("quiet", 1_000, { tlsPin: { certPem: "-----BEGIN CERTIFICATE-----\ndamaged\n-----END CERTIFICATE-----", trustedAt: TRUSTED_AT } });
+    const { p, states, certs } = await watch("quiet", 1_000, { opens: false, tlsPin: { certPem: "-----BEGIN CERTIFICATE-----\ndamaged\n-----END CERTIFICATE-----", trustedAt: TRUSTED_AT } });
     try {
       await waitUntil(() => states.includes("error") || server.requests.length > from, "the connection to be refused");
       assert.deepEqual(server.requests.slice(from), [], "the password went to a base station while the remembered certificate could not be read");
@@ -396,7 +413,7 @@ describe("a Spectera connection with no API password", () => {
     const from = server.requests.length;
     let w: Watch | undefined;
     const lines = await captureConsoleDuringAsync(["log", "warn"], async () => {
-      w = await watch("quiet", 1_000, { password: "" });
+      w = await watch("quiet", 1_000, { opens: false, password: "" });
       // Either way: a request arriving is the failure this case is for, and must say so.
       await waitUntil(() => w!.states.includes("error") || server.requests.length > from, "the connection to stop");
       await new Promise((r) => setTimeout(r, 1_500)); // past the shortest retry

@@ -21,6 +21,7 @@ import { makeCertificate } from "../../services/fixtures/self-signed-page.js";
 import { SennheiserSpectera } from "./sennheiser-spectera.js";
 import { SennheiserEwDx } from "./sennheiser-ewdx.js";
 import { ShureUlxd } from "./shure-ulxd.js";
+import { providerRegistry } from "../registry.js";
 
 /** A port nothing listens on. The provider must still BUILD its request. */
 const DEAD_PORT = 9;
@@ -162,4 +163,36 @@ describe("a wireless teardown detaches its own listeners and only its own", () =
     assert.equal(req.listenerCount("error"), 1, "the absorber went missing");
     await new Promise((r) => setTimeout(r, 60)); // let the hang-up land
   });
+});
+
+describe("connect() never waits on the device", () => {
+  // The wireless reconciles run on the connection list's save queue, so a connect
+  // that awaited its handshake would hold every wireless edit behind it, a
+  // switch-off of that unreachable device included. Each driver starts its link
+  // and returns; failures and retries happen on the link's own events. Every
+  // registered driver is covered, so a new one is checked without being listed.
+  // 192.0.2.1 is TEST-NET-1: nothing answers, nothing is transmitted to gear.
+  const BOUND_MS = 100;
+  const drivers = providerRegistry.getDescriptors().map((d) => d.id).filter((id) => providerRegistry.hasDriver(id));
+
+  it("covers every registered driver", () => {
+    assert.ok(drivers.length > 1, "no drivers enumerated");
+  });
+
+  for (const id of drivers) {
+    it(`${id} returns from connect() within ${BOUND_MS} ms of an address that never answers`, async () => {
+      const provider = providerRegistry.createProvider(id);
+      assert.ok(provider, `${id} is registered with a driver but createProvider builds none`);
+      const started = performance.now();
+      try {
+        await Promise.race([
+          provider.connect({ host: "192.0.2.1", port: DEAD_PORT, channels: 2, password: "x" }),
+          new Promise((_, reject) => setTimeout(() => reject(new Error(`${id}: connect() still waiting after ${BOUND_MS} ms`)), BOUND_MS).unref()),
+        ]);
+        assert.ok(performance.now() - started < BOUND_MS);
+      } finally {
+        await provider.disconnect();
+      }
+    });
+  }
 });

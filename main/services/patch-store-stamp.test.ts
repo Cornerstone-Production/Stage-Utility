@@ -6,22 +6,17 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, mock, test } from "node:test";
+import { mock, test } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "patch-store-stamp-"));
-process.env.STAGE_UTILITY_DATA = TMP;
+const TMP = tempDataDir("patch-store-stamp-");
 // Written before a restart by a clock that has since been set back an hour.
 const AHEAD = new Date(Date.now() + 3_600_000).toISOString();
 await fs.writeFile(path.join(TMP, "patch.json"), JSON.stringify({ sheets: [], updatedAt: AHEAD }));
 
 const { patchStore } = await import("./patch-store.js");
 type PatchFile = import("../types/patch.js").PatchFile;
-
-after(async () => {
-  await fs.rm(TMP, { recursive: true, force: true });
-});
 
 const sheet = (name: string): PatchFile => ({
   updatedAt: "",

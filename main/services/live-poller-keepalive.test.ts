@@ -16,21 +16,16 @@
 // broadcasts nothing until its fetch resolves.
 
 import assert from "node:assert/strict";
-import { describe, it, beforeEach, afterEach, after } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { describe, it, beforeEach, afterEach } from "node:test";
 import { fakeTime as fakeClock, settle } from "./fixtures/live-poller-clock.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-keepalive-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-keepalive-", { home: true });
 
 const { livePoller } = await import("./live-poller.js");
 const { stageController } = await import("./stage-controller.js");
 const { addBroadcastListener, setSubscriberCheck } = await import("./broadcaster.js");
 
-after(() => fs.rm(TMP, { recursive: true, force: true }));
 type Controller = {
   fetchLive: () => Promise<unknown>;
   getLastLive: () => unknown;

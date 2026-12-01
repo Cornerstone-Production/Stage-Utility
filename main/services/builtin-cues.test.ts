@@ -23,13 +23,11 @@
 
 import assert from "node:assert/strict";
 import { beforeEach, describe, test } from "node:test";
-import * as os from "node:os";
-import * as path from "node:path";
-import * as fsp from "node:fs/promises";
 import { captureConsole } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 // integration-manager and pvp-service resolve the data directory at import.
-process.env.STAGE_UTILITY_DATA = await fsp.mkdtemp(path.join(os.tmpdir(), "builtin-cues-"));
+tempDataDir("builtin-cues-");
 
 const {
   BUILTIN_FIXED_BUTTONS,

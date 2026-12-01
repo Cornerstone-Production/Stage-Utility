@@ -15,11 +15,9 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
-import * as os from "node:os";
-import * as path from "node:path";
-import * as fsp from "node:fs/promises";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-process.env.STAGE_UTILITY_DATA = await fsp.mkdtemp(path.join(os.tmpdir(), "companion-page-text-"));
+tempDataDir("companion-page-text-");
 
 const { companionApi, companionDeps, pageVariableDeps } = await import("./companion-api.js");
 const { parsePages, variableRefsIn, substituteVariables } = await import("./companion-export.js");
@@ -285,11 +283,11 @@ describe("withLiveText", () => {
     assert.equal(out.keys[1]!.text, "y".repeat(200));
   });
 
-  test("a getTarget that rejects leaves the text as written and does not throw", async () => {
+  test("a getTarget that rejects leaves the text as written and does not throw", async (t) => {
     companionDeps.getTarget = async () => {
       throw new Error("config store gone");
     };
-    console.warn = () => {};
+    captureConsole(t, "warn");
     const out = await companionApi.withLiveText(view(key(0, 0, "$(A:x)")));
     assert.deepEqual(textsOf(out), ["$(A:x)"]);
   });

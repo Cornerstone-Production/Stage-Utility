@@ -7,21 +7,16 @@
 
 import { strict as assert } from "node:assert";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, describe, test } from "node:test";
+import { describe, test } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 // Set before the module graph loads, so the stores this route file reaches read
 // an empty tree instead of the operator's real config.
-const DIR = fs.mkdtempSync(path.join(os.tmpdir(), "checklist-sources-"));
-process.env.STAGE_UTILITY_DATA = DIR;
+const DIR = tempDataDir("checklist-sources-");
 
 const { systemRoutes } = await import("./routes/system-routes.js");
 const { callRoute } = await import("./routes/route-harness.js");
-
-after(() => {
-  fs.rmSync(DIR, { recursive: true, force: true });
-});
 
 const save = (body: unknown) =>
   callRoute(systemRoutes, "/api/checklist-sources", { method: "POST", body: body as never });

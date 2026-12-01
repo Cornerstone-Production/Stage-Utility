@@ -1565,6 +1565,33 @@ describe("boards:changed", () => {
     assert.ok(!unsaved(), "saved");
     assert.equal(!!within(section("b-left")).queryByRole("alert"), false);
   });
+
+  // Save all's answer is the whole stage state, and the server pushes that state before it answers. This page
+  // renders from the shared stream's copy, so the answer's write to the query cache is the
+  // evidence: it happens when nothing newer arrived while the save was out, and not otherwise.
+  for (const [what, pushed] of [
+    ["is installed when nothing newer arrived while it was out", false],
+    ["is not installed over a state push that arrived while it was out", true],
+  ] as const) {
+    test(what, async () => {
+      await mount();
+      // Watched as it happens: this client keeps nothing nobody observes (gcTime 0).
+      let installed = 0;
+      const off = client!.getQueryCache().subscribe((e) => {
+        if (e.type === "updated" && e.action.type === "success" && e.query.queryKey[0] === "stage:getState") installed++;
+      });
+      await frame(changed(1, "b-right"));
+      await click(leftSlot());
+      let release!: () => void;
+      holdAfterWrite = new Promise<void>((r) => (release = r));
+      await click(screen.getByRole("button", { name: "Save all" }));
+      if (pushed) await act(async () => emit("stage:state-changed", STATE()));
+      release();
+      await settle();
+      off();
+      assert.equal(installed, pushed ? 0 : 1);
+    });
+  }
 });
 
 describe("live readings on the previews", () => {

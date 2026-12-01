@@ -21,7 +21,7 @@ import type { Rotation } from "@main/types/output-format";
 import { useQueryClient } from "@tanstack/react-query";
 import { invoke as ipc, type ApiError, type IpcChannel } from "../lib/api";
 import { errorMessage } from "@main/services/errors";
-import { writeOptimistic, writeTo as writeToKey } from "../lib/optimistic";
+import { installReply, writeOptimistic, writeTo as writeToKey } from "../lib/optimistic";
 import { toast, confirm } from "../components/ui";
 import { logFailure } from "../lib/report-failure";
 import { useResyncOn } from "@renderer/lib/use-resync-on";
@@ -136,6 +136,16 @@ export function useStageSettings(pinnedViewId?: string) {
    *  server holds when the write lands. handleSetViewSurface sends the screens it
    *  asked about with its write, so the server can refuse when they are stale. */
   const stateNow = () => queryClient.getQueryData<StageState>(QUERY_KEYS.stageState);
+
+  /**
+   * A write that made a view or a screen hands its id on to be selected or opened at once. When a
+   * push that skipped the reply predates the write, the cache does not hold the new thing yet (its own
+   * push is on the way), and a selection the cache cannot resolve is reset to the first view. So the
+   * reply is installed after all; the write's own push follows and replaces it.
+   */
+  function holdMade(state: StageState, list: "views" | "outputs", id: string | undefined): void {
+    if (id && !stateNow()?.[list]?.some((x) => x.id === id)) queryClient.setQueryData(QUERY_KEYS.stageState, state);
+  }
 
   /** The same, for the writes that return a fresh StageState. */
   async function writeState(
@@ -322,6 +332,7 @@ export function useStageSettings(pinnedViewId?: string) {
     if (!next) return null;
     // Select the newly-created view (last in the list).
     const created = next.views?.[next.views.length - 1];
+    holdMade(next, "views", created?.id);
     if (created) setSelectedViewId(created.id);
     return created?.id ?? null;
   }
@@ -341,8 +352,13 @@ export function useStageSettings(pinnedViewId?: string) {
     if (!how) return null;
     try {
       // The answer is the state and the id of the copy this call made.
-      const { viewId, ...next } = await ipc<StageState & { viewId?: string }>("views:duplicate", { id, ...how });
-      queryClient.setQueryData(QUERY_KEYS.stageState, next);
+      let viewId: string | undefined;
+      const state = await installReply(queryClient, QUERY_KEYS.stageState, async () => {
+        const { viewId: made, ...next } = await ipc<StageState & { viewId?: string }>("views:duplicate", { id, ...how });
+        viewId = made;
+        return next as StageState;
+      });
+      holdMade(state, "views", viewId);
       if (viewId) setSelectedViewId(viewId);
       toast.success("View duplicated.");
       return viewId ?? null;
@@ -359,8 +375,7 @@ export function useStageSettings(pinnedViewId?: string) {
    *  the screens come back in `shownOn` for the caller to say. */
   async function handleRemoveView(id: string, opts: { ifUnshown?: boolean } = {}): Promise<RemoveViewOutcome> {
     try {
-      const next = await ipc<StageState>("views:remove", { id, ...(opts.ifUnshown ? { ifUnshown: true } : {}) });
-      queryClient.setQueryData(QUERY_KEYS.stageState, next);
+      await installReply(queryClient, QUERY_KEYS.stageState, () => ipc<StageState>("views:remove", { id, ...(opts.ifUnshown ? { ifUnshown: true } : {}) }));
       return { removed: true };
     } catch (err) {
       const e = err as ApiError;
@@ -386,8 +401,7 @@ export function useStageSettings(pinnedViewId?: string) {
     layoutRev?: number,
   ): Promise<{ rev: number; discarded: boolean }> {
     try {
-      const next = await ipc<StageState>("views:setLayout", { id, layout, layoutRev });
-      queryClient.setQueryData(QUERY_KEYS.stageState, next);
+      const next = await installReply(queryClient, QUERY_KEYS.stageState, () => ipc<StageState>("views:setLayout", { id, layout, layoutRev }));
       return { rev: revOf(next, id), discarded: false };
     } catch (err) {
       // 409: someone else saved this view since this editor opened it. Neither
@@ -466,8 +480,13 @@ export function useStageSettings(pinnedViewId?: string) {
   async function handleCreateScreen(input: CreateScreenInput): Promise<CreateScreenOutcome> {
     try {
       // The answer is the state and the id of the screen this call made.
-      const { outputId, ...next } = await ipc<StageState & { outputId?: string }>("outputs:add", { ...input });
-      queryClient.setQueryData(QUERY_KEYS.stageState, next);
+      let outputId: string | undefined;
+      const state = await installReply(queryClient, QUERY_KEYS.stageState, async () => {
+        const { outputId: made, ...next } = await ipc<StageState & { outputId?: string }>("outputs:add", { ...input });
+        outputId = made;
+        return next as StageState;
+      });
+      holdMade(state, "outputs", outputId);
       return { refused: null, outputId: outputId ?? null };
     } catch (err) {
       return createRefusal(err);
@@ -588,7 +607,7 @@ export function useStageSettings(pinnedViewId?: string) {
         surface,
         ask: confirm,
         send: async (screens) => {
-          queryClient.setQueryData(QUERY_KEYS.stageState, await ipc<StageState>("views:setRole", { id, surface, screens }));
+          await installReply(queryClient, QUERY_KEYS.stageState, () => ipc<StageState>("views:setRole", { id, surface, screens }));
         },
       });
     } catch (err) {

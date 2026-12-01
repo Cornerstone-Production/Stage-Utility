@@ -12,14 +12,15 @@
 // directory, which is pointed at a temp install holding the real two documents.
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import * as os from "node:os";
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
 
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
+
 import type * as http from "node:http";
 
-const root = mkdtempSync(path.join(os.tmpdir(), "branded-html-root-"));
+const root = tempDataDir("branded-html-");
 mkdirSync(path.join(root, "build", "renderer"), { recursive: true });
 writeFileSync(path.join(root, "package.json"), "{}");
 for (const doc of ["index.html", "app.html"]) {
@@ -27,7 +28,6 @@ for (const doc of ["index.html", "app.html"]) {
 }
 writeFileSync(path.join(root, "build", "renderer", "control.html"), "<html><head><title>Stage Utility — Remote</title></head></html>");
 process.env.STAGE_UTILITY_ROOT = root;
-process.env.STAGE_UTILITY_DATA = mkdtempSync(path.join(os.tmpdir(), "branded-html-data-"));
 
 const { remoteServer } = await import("./remote-server.js");
 const { stageController } = await import("./stage-controller.js");

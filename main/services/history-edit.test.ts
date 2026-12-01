@@ -9,15 +9,12 @@
 
 import assert from "node:assert/strict";
 import { describe, it, beforeEach } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 
 import type { ServiceAttendance, ServiceTimeline } from "../types/stage.js";
+import { captureConsole } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-history-edit-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-history-edit-", { home: true });
 
 const { attendanceStore } = await import("./attendance-store.js");
 const { splHistoryStore } = await import("./spl-history-store.js");
@@ -409,7 +406,7 @@ describe("editServiceWindow and recalcAttendance", () => {
     );
   });
 
-  it("drops a correction whose run the window edit trimmed away, and says so", async () => {
+  it("drops a correction whose run the window edit trimmed away, and says so", async (t) => {
     await serviceTimelineStore.upsert({
       ...identity,
       serviceKey: LIVE_KEY,
@@ -420,14 +417,8 @@ describe("editServiceWindow and recalcAttendance", () => {
       itemTimeEdits: [{ itemId: "b", sequence: 1, endedAt: "2026-07-26T11:42:00.000Z", editedAt: "2026-07-26T13:00:00.000Z" }],
     } as never);
 
-    const warnings: string[] = [];
-    const warn = console.warn;
-    console.warn = (...a: unknown[]) => void warnings.push(a.map(String).join(" "));
-    try {
-      await editServiceWindow(LIVE_KEY, { endedAt: "2026-07-26T11:15:00.000Z", trim: true });
-    } finally {
-      console.warn = warn;
-    }
+    const warnings = captureConsole(t, "warn");
+    await editServiceWindow(LIVE_KEY, { endedAt: "2026-07-26T11:15:00.000Z", trim: true });
 
     const tl = (await serviceTimelineStore.get(LIVE_KEY))!;
     assert.equal(tl.items.length, 1, "precondition: the window edit dropped the Message item");
@@ -712,25 +703,19 @@ describe("a window edit that would delete recorded data", () => {
     await seed();
   });
 
-  it("refuses the window a UTC browser sent back a day early, and changes nothing", async () => {
+  it("refuses the window a UTC browser sent back a day early, and changes nothing", async (t) => {
     const before = await held();
-    const warnings: string[] = [];
-    const warn = console.warn;
-    console.warn = (...a: unknown[]) => void warnings.push(a.map(String).join(" "));
-    try {
-      await assert.rejects(
-        () => editServiceWindow(KEY, { startedAt: shift(START, -DAY_MS), endedAt: shift(END, -DAY_MS) }),
-        (err: Error & { code?: string; status?: number }) => {
-          assert.ok(err instanceof WindowTrimsDataError, `not the trim refusal: ${err.message}`);
-          assert.equal(err.status, 409);
-          assert.equal(err.code, "trims-data");
-          assert.match(err.message, /3 timeline items, 4 attendance samples and 3 SPL items/);
-          return true;
-        },
-      );
-    } finally {
-      console.warn = warn;
-    }
+    const warnings = captureConsole(t, "warn");
+    await assert.rejects(
+      () => editServiceWindow(KEY, { startedAt: shift(START, -DAY_MS), endedAt: shift(END, -DAY_MS) }),
+      (err: Error & { code?: string; status?: number }) => {
+        assert.ok(err instanceof WindowTrimsDataError, `not the trim refusal: ${err.message}`);
+        assert.equal(err.status, 409);
+        assert.equal(err.code, "trims-data");
+        assert.match(err.message, /3 timeline items, 4 attendance samples and 3 SPL items/);
+        return true;
+      },
+    );
     assert.deepEqual(await held(), before, "a refused window edit changed a record");
     assert.equal(
       warnings.filter((l) => l.includes("[history]") && l.includes("refused")).length,
@@ -739,16 +724,9 @@ describe("a window edit that would delete recorded data", () => {
     );
   });
 
-  it("applies the same edit when it is sent as a trim, and logs what it dropped", async () => {
-    const warnings: string[] = [];
-    const warn = console.warn;
-    console.warn = (...a: unknown[]) => void warnings.push(a.map(String).join(" "));
-    let trimmed;
-    try {
-      trimmed = await editServiceWindow(KEY, { endedAt: shift(START, 30 * 60_000), trim: true });
-    } finally {
-      console.warn = warn;
-    }
+  it("applies the same edit when it is sent as a trim, and logs what it dropped", async (t) => {
+    const warnings = captureConsole(t, "warn");
+    const trimmed = await editServiceWindow(KEY, { endedAt: shift(START, 30 * 60_000), trim: true });
     // The end moved to 18:30: the message (18:40) goes, and with the 60-minute
     // taper every sample stays, re-tagged.
     assert.deepEqual(trimmed, { items: 1, itemTimeEdits: 0, samples: 0, splItems: 1 });
@@ -1228,17 +1206,11 @@ describe("merging attendance the frames cannot align", () => {
     }
   });
 
-  it("says so on a [history-edit] line", async () => {
+  it("says so on a [history-edit] line", async (t) => {
     await attendanceStore.upsert(rec("nf-tgt", 500, [0, 1, 2]) as never);
     await attendanceStore.upsert(rec("nf-src", null, [3, 4]) as never);
-    const warned: string[] = [];
-    const orig = console.warn;
-    console.warn = (...a: unknown[]) => { warned.push(a.join(" ")); };
-    try {
-      await mergeServiceRecords("nf-src", "nf-tgt");
-    } finally {
-      console.warn = orig;
-    }
+    const warned = captureConsole(t, "warn");
+    await mergeServiceRecords("nf-src", "nf-tgt");
     assert.ok(warned.some((w) => w.startsWith("[history-edit]") && w.includes("without aligning")), warned.join("\n"));
   });
 
@@ -1249,16 +1221,11 @@ describe("merging attendance the frames cannot align", () => {
     assert.equal((await attendanceStore.get("nf-tgt"))!.attendanceUnaligned, true);
   });
 
-  it("marks a merge it could not align, so a later archive import does not align on it", async () => {
+  it("marks a merge it could not align, so a later archive import does not align on it", async (t) => {
     await attendanceStore.upsert(rec("nf-tgt", 500, [0, 1, 2]) as never);
     await attendanceStore.upsert(rec("nf-src", null, [3, 4]) as never);
-    const orig = console.warn;
-    console.warn = () => {};
-    try {
-      await mergeServiceRecords("nf-src", "nf-tgt");
-    } finally {
-      console.warn = orig;
-    }
+    captureConsole(t, "warn");
+    await mergeServiceRecords("nf-src", "nf-tgt");
     assert.equal((await attendanceStore.get("nf-tgt"))!.attendanceUnaligned, true);
   });
 

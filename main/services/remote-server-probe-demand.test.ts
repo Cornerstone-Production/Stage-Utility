@@ -12,14 +12,10 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import * as http from "node:http";
 import * as net from "node:net";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 import { test } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-probe-demand-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-probe-demand-", { home: true });
 
 const { RemoteServer } = await import("./remote-server.js");
 const { channelHasSubscribers, channelNamedByClient, addSubscriptionListener } = await import("./broadcaster.js");

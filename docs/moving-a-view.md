@@ -142,6 +142,12 @@ Plain JSON, `kind: "stage-utility-view"`. Importing a config snapshot by mistake
 is refused by name rather than with a generic error, and the reverse is true
 too.
 
+A file is checked whole before anything is written, and one with a section of
+the wrong shape is refused with the field named. An OSC or RossTalk target must
+carry an id, a name and a config, and the config is held to the rules the target's
+own edit form applies (a port is a whole number from 1 to 65535, a RossTalk family
+is `carbonite` or `ultrix`).
+
 It contains no credentials. Passwords live in the encrypted secrets store, which
 nothing in an export reads.
 

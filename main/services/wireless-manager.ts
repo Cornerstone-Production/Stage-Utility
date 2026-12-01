@@ -57,9 +57,9 @@ class WirelessManager {
     tag: "wireless",
     noun: "wireless connection",
     read: () => this.connections,
-    // The runtime fields are the driver's, not the edit's: one reported while the
-    // save was out (a state, a certificate change) is on the row being replaced,
-    // and is carried over. applyConnections(), run after an edit, then sets them.
+    // The runtime fields are the driver's, not the edit's. reconcile(), run after an
+    // operator's edit, sets every row's; a certificate save runs no reconcile, so a
+    // state or certificate change reported while its save was out is carried over.
     write: (list) => {
       const live = new Map(this.connections.map((c) => [c.id, c]));
       this.connections = list.map((c) => {
@@ -128,7 +128,7 @@ class WirelessManager {
     }
 
     // Apply all connections (connects enabled real-driver ones, sets stub messages).
-    await deviceManager.applyConnections(this.connections);
+    await this.reconcile();
 
     // Wire async state-change notifications from the device layer.
     deviceManager.setConnectionStateListener((connId, state) => {
@@ -158,8 +158,10 @@ class WirelessManager {
     this.meterRateMs = next;
     deviceManager.setMeterRate(next);
     // Reconnect all gear so the new metering interval takes effect immediately.
-    await deviceManager.stop();
-    await deviceManager.applyConnections(this.connections);
+    await this.saved.run(async () => {
+      await deviceManager.stop();
+      await deviceManager.applyConnections(this.connections);
+    });
     this.broadcast();
     return { ms: next };
   }
@@ -167,7 +169,7 @@ class WirelessManager {
   /** Re-apply connections without reloading from disk (use after master toggle). */
   async reapply(): Promise<void> {
     console.log("[wireless] reapply");
-    await deviceManager.applyConnections(this.connections);
+    await this.reconcile();
   }
 
   // ── Public API ─────────────────────────────────────────────────────────
@@ -208,7 +210,7 @@ class WirelessManager {
       console.log(`[wireless] addConnection — ${scrub(conn.id)} (${scrub(conn.name)}, provider=${scrub(conn.providerId)})`);
       return [...list, conn];
     });
-    await deviceManager.applyConnections(this.connections);
+    await this.reconcile();
     this.broadcast();
     return this.listConnections();
   }
@@ -295,7 +297,7 @@ class WirelessManager {
       return list.map((c) => (c.id === conn.id ? conn : c));
     });
     for (const { level, line } of clearedLines) console[level](line);
-    await deviceManager.applyConnections(this.connections);
+    await this.reconcile();
     this.broadcast();
     return this.listConnections();
   }
@@ -306,8 +308,8 @@ class WirelessManager {
       console.log(`[wireless] removeConnection — ${scrub(params.id)}`);
       return list.filter((c) => c.id !== params.id);
     });
-    // applyConnections reconciles — the removed entry will be disconnected.
-    await deviceManager.applyConnections(this.connections);
+    // The reconcile disconnects the removed entry.
+    await this.reconcile();
     this.broadcast();
     return this.listConnections();
   }
@@ -424,6 +426,16 @@ class WirelessManager {
     conn.connection = state;
     // Clear transient error message once the connection recovers.
     if (state === "connected" || state === "disconnected") conn.message = null;
+  }
+
+  /**
+   * Bring the running drivers in line with the list, in turn with its edits: a
+   * reconcile awaits each connect before recording the driver, so two at once
+   * would both start one. Every edit waits behind it too, so a driver's connect
+   * must return without waiting on the device.
+   */
+  private reconcile(): Promise<void> {
+    return this.saved.run(() => deviceManager.applyConnections(this.connections));
   }
 
   /**

@@ -13,12 +13,11 @@
 import assert from "node:assert/strict";
 import { after, describe, it } from "node:test";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
+import { captureConsole } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-restore-bindings-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-restore-bindings-", { home: true });
 
 const { configSnapshot } = await import("./config-snapshot.js");
 const { kioskDevicesStore, recordDisplayScreen, updateDevices, touch, BindingsRestoring } = await import("./kiosk-devices-store.js");
@@ -39,7 +38,6 @@ after(async () => {
   oscManager.stop();
   const c = stageController as unknown as Record<string, ReturnType<typeof setInterval> | null>;
   for (const k of ["autoRefreshTimer", "updateCheckTimer"]) if (c[k]) clearInterval(c[k]!);
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 const onDisk = async () => (JSON.parse(await fs.readFile(DEVICES, "utf8")) as { id: string }[]).map((d) => d.id);
@@ -80,8 +78,7 @@ describe("a restore landing while a bound screen checks in", () => {
 // the restored file.
 describe("a restore landing while a removal's save is still owed", () => {
   it("keeps the restored targets on disk through a write that lands after it", async (t) => {
-    t.mock.method(console, "warn", () => {});
-    t.mock.method(console, "log", () => {});
+    captureConsole(t, "warn", "log");
     const TARGETS = path.join(TMP, "osc-targets.json");
     const id = (await oscManager.addTarget({ name: "Removed while full" })).at(-1)!.id;
     // The removal's save fails: a non-empty directory sits where the file was.

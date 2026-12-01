@@ -25,11 +25,9 @@
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-process.env.STAGE_UTILITY_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "companion-row-"));
+tempDataDir("companion-row-");
 
 const { integrationManager } = await import("./integration-manager.js");
 const { companionDeps } = await import("./companion-api.js");

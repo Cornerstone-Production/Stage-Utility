@@ -13,14 +13,13 @@
 
 import { strict as assert } from "node:assert";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
+import { captureConsole } from "./fixtures/capture-console.js";
 import { until } from "./fixtures/within.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const DATA = fs.mkdtempSync(path.join(os.tmpdir(), "messages-service-"));
-process.env.STAGE_UTILITY_DATA = DATA;
-process.env.HOME = path.join(DATA, "home");
+const DATA = tempDataDir("messages-service-", { home: true });
 
 // Captured BEFORE any case enables mock timers: the waits below are real.
 const realSetTimeout = globalThis.setTimeout;
@@ -45,17 +44,7 @@ addBroadcastListener((channel, payload) => {
   if (channel === MESSAGES_CHANNEL) frames.push(structuredClone(payload as MessagesState));
 });
 
-const lines: string[] = [];
-const real = { log: console.log, warn: console.warn, error: console.error };
-function captureConsole(): void {
-  const grab = (...args: unknown[]) => void lines.push(args.map(String).join(" "));
-  console.log = grab;
-  console.warn = grab;
-  console.error = grab;
-}
-function restoreConsole(): void {
-  Object.assign(console, real);
-}
+let lines: string[] = [];
 const logged = (prefix: string) => lines.filter((l) => l.startsWith(prefix));
 
 /** Real time, for fs to finish. The mock clock does not move. */
@@ -98,7 +87,7 @@ function stored(over: Partial<StageMessage> & { id: string }): StageMessage {
 }
 const hex = (n: number) => n.toString(16).padStart(16, "0");
 
-beforeEach(async () => {
+beforeEach(async (t) => {
   setAppTimeZone("America/Chicago");
   mock.timers.enable({ apis: ["Date", "setTimeout"], now: TEN_AM });
   const { config } = await messagingStore.replace({
@@ -109,13 +98,11 @@ beforeEach(async () => {
   });
   [green, stage, booth] = config.groups.map((g) => g.id);
   frames.length = 0;
-  lines.length = 0;
-  captureConsole();
+  lines = captureConsole(t, "log", "warn", "error");
 });
 
 afterEach(() => {
   for (const s of services.splice(0)) s.stop();
-  restoreConsole();
   mock.timers.reset();
   setAppTimeZone(null);
 });
