@@ -59,17 +59,33 @@ export function toStoredPin(pin: StoredTlsPin): StoredTlsPin {
   return { certPem: pin.certPem, trustedAt: pin.trustedAt };
 }
 
+/** Whether `stored` has the shape of a stored pin: certificate text and a date. It may still not be a certificate. */
+export function isStoredPinShape(stored: unknown): stored is StoredTlsPin {
+  if (!stored || typeof stored !== "object") return false;
+  const { certPem, trustedAt } = stored as Record<string, unknown>;
+  return typeof certPem === "string" && typeof trustedAt === "string";
+}
+
+/**
+ * Which key a stored pin requires, for deciding where a password may go: its
+ * SHA-256; "unreadable" for one stored that cannot be read, which requires no
+ * key at all (nothing is sent until one is trusted) and so is a key of its own,
+ * unlike none and unlike every real one; null for no pin.
+ */
+export function storedPinKey(stored: unknown): string | null {
+  if (stored === undefined || stored === null) return null;
+  return pinFromStored(stored)?.spkiSha256 ?? "unreadable";
+}
+
 /**
  * A remembered certificate with its fingerprints, from what a store or a caller
  * holds (`{ certPem, trustedAt }`), or null when that is not a certificate. The
  * fingerprints are always worked out again here: see certificateFromPem.
  */
 export function pinFromStored(stored: unknown): TlsPin | null {
-  if (!stored || typeof stored !== "object") return null;
-  const { certPem, trustedAt } = stored as Record<string, unknown>;
-  if (typeof certPem !== "string" || typeof trustedAt !== "string") return null;
+  if (!isStoredPinShape(stored)) return null;
   try {
-    return pinOf(certificateFromPem(certPem), trustedAt);
+    return pinOf(certificateFromPem(stored.certPem), stored.trustedAt);
   } catch {
     return null; // not a certificate: the caller decides what that means
   }

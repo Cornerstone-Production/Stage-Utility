@@ -132,12 +132,15 @@ nothing, the row reads *Remembered certificate unreadable*, and the notice offer
 Changing the connection's host, port or provider forgets the remembered
 certificate along with the password (`[spectera] <connection>: address or
 provider changed; remembered certificate forgotten`), and the next connection
-remembers the new address's. The certificate is saved with the connection, so a config snapshot
-carries it and a restore brings it back. A restore that keeps the address but
-brings a certificate for a different key clears the stored password; an earlier
-certificate for the same key does not. One that brings none, as a backup taken
+remembers the new address's. The certificate is saved with the connection, so a
+config snapshot carries it and a restore brings it back, an unreadable one
+included (still sending nothing until one is trusted). A restore that keeps the
+address but brings a certificate for a different key clears the stored password;
+an earlier certificate for the same key does not. An unreadable certificate
+counts as a key of its own: restored over a readable one it clears the password,
+over an unreadable one it keeps it. A restore that brings none, as a backup taken
 before Stage Utility remembered certificates does, keeps the certificate this
-server remembers and the password with it.
+server remembers, readable or not, and the password with it.
 
 ### What a charger bay reports
 

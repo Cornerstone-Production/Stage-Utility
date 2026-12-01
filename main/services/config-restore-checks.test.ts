@@ -224,11 +224,18 @@ describe("config restore checks", () => {
     assert.deepEqual(await snapshotDir(), before, "a refused restore changed a file");
   });
 
-  test("refuses a wireless connection whose remembered certificate is not a certificate", async () => {
-    // Every credentialed request to the base station is built with it, so one
-    // that cannot be read must not reach the file.
-    const notOne = [{ id: "w1", name: "Rack", providerId: "sennheiser-spectera", enabled: false, config: {}, tlsPin: { certPem: "not a certificate", trustedAt: "2026-09-14T10:00:00.000Z" } }];
-    const err = await configSnapshot.apply(bundleOf({ "wireless-connections.json": notOne })).then(() => null, (e: unknown) => e);
+  test("restores a wireless connection whose remembered certificate cannot be read, as it is", async () => {
+    // Unreadable means nothing is sent until the operator trusts one, so it is
+    // safe to restore, and a backup of a box holding one must not be refused.
+    const pin = { certPem: "not a certificate", trustedAt: "2026-09-14T10:00:00.000Z" };
+    const unreadable = [{ id: "w1", name: "Rack", providerId: "sennheiser-spectera", enabled: false, config: {}, tlsPin: pin }];
+    await configSnapshot.apply(bundleOf({ "wireless-connections.json": unreadable }));
+    assert.deepEqual(((await readOnDisk("wireless-connections.json")) as { tlsPin?: unknown }[])[0]?.tlsPin, pin);
+  });
+
+  test("refuses a wireless connection whose remembered certificate is not a certificate and a date", async () => {
+    const wrong = [{ id: "w1", name: "Rack", providerId: "sennheiser-spectera", enabled: false, config: {}, tlsPin: { certPem: 42 } }];
+    const err = await configSnapshot.apply(bundleOf({ "wireless-connections.json": wrong })).then(() => null, (e: unknown) => e);
     assert.ok(err instanceof RestoreRefusedError, `expected a refusal, got ${String(err)}`);
     assert.match(err.message, /wireless connection 1's remembered certificate is not a certificate/);
     assert.deepEqual(await readOnDisk("wireless-connections.json"), GOOD["wireless-connections.json"]);

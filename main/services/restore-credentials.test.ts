@@ -13,7 +13,8 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { beforeEach, mock, test } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
-import { makeCertificate } from "./fixtures/self-signed-page.js";
+import { makeCertificate, startSelfSignedServer } from "./fixtures/self-signed-page.js";
+import { until } from "./fixtures/within.js";
 import { certificateFromPem } from "../providers/wireless/tls-certificate.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -191,4 +192,57 @@ test("a restore with no certificate for a base station it moves does not carry t
   const written = JSON.parse(await fs.readFile(path.join(getUserDataPath(), "wireless-connections.json"), "utf8")) as { id: string; tlsPin?: unknown }[];
   assert.equal(written.find((c) => c.id === "moves")?.tlsPin, undefined, "the old address's certificate was written for the new one");
   assert.equal(await has(wirelessSecretSlot("moves")), false);
+});
+
+// A remembered certificate that cannot be read (a damaged file) means nothing is
+// sent until the operator trusts one. A restore carries it through as it is, and
+// counts it as a key of its own: not "none", and not any real key.
+const DAMAGED = { certPem: "-----BEGIN CERTIFICATE-----\ndamaged\n-----END CERTIFICATE-----", trustedAt: "2026-09-14T10:00:00.000Z" };
+const writtenPin = async (id: string) =>
+  (JSON.parse(await fs.readFile(path.join(getUserDataPath(), "wireless-connections.json"), "utf8")) as { id: string; tlsPin?: unknown }[]).find((c) => c.id === id)?.tlsPin;
+
+test("an unreadable remembered certificate outlives a restore of a backup with none, with its password", async () => {
+  await wirelessStore.save([{ ...spectera("stays", "base-a.example"), tlsPin: DAMAGED }]);
+  await configSnapshot.apply(snapshotOf({ "wireless-connections.json": [spectera("stays", "base-a.example")] }));
+  assert.deepEqual(await writtenPin("stays"), DAMAGED, "the unreadable certificate was dropped, so the next start would trust whatever answers");
+  assert.equal(await has(wirelessSecretSlot("stays")), true);
+});
+
+test("a backup holding an unreadable certificate restores: over a readable one it clears the password, over an unreadable one it keeps it", async () => {
+  await wirelessStore.save([
+    { ...spectera("stays", "base-a.example"), tlsPin: { certPem: makeCertificate().cert, trustedAt: DAMAGED.trustedAt } },
+    { ...spectera("moves", "base-b.example"), tlsPin: DAMAGED },
+  ]);
+  const applied = await configSnapshot
+    .apply(snapshotOf({ "wireless-connections.json": [{ ...spectera("stays", "base-a.example"), tlsPin: DAMAGED }, { ...spectera("moves", "base-b.example"), tlsPin: DAMAGED }] }))
+    .then(() => "applied", (e: unknown) => `refused: ${String(e)}`);
+  assert.equal(applied, "applied", "a backup holding an unreadable certificate could not be restored");
+  assert.deepEqual(await writtenPin("stays"), DAMAGED);
+  assert.equal(await has(wirelessSecretSlot("stays")), false, "the password stayed although the restore replaced its certificate's key");
+  assert.equal(await has(wirelessSecretSlot("moves")), true, "an unreadable certificate restored over the same unreadable one cleared the password");
+});
+
+test("a backup taken while a certificate is unreadable restores, and the driver it lands in sends nothing", async () => {
+  const station = await startSelfSignedServer((_req, res) => res.writeHead(401).end());
+  try {
+    await wirelessStore.save([{ ...spectera("stays", "localhost"), config: { host: "localhost", port: station.port }, tlsPin: DAMAGED }]);
+    const bundle = JSON.parse(JSON.stringify(await configSnapshot.build()));
+    const applied = await configSnapshot.apply(bundle).then(() => "applied", (e: unknown) => `refused: ${String(e)}`);
+    assert.equal(applied, "applied", "a backup of this box could not be restored onto it");
+    const pin = await writtenPin("stays");
+    assert.deepEqual(pin, DAMAGED);
+    const { SennheiserSpectera } = await import("../providers/wireless/sennheiser-spectera.js");
+    const p = new SennheiserSpectera();
+    let failed = false;
+    p.onConnectionStateChange((s) => (failed ||= s === "error"));
+    try {
+      await p.connect({ host: "localhost", port: station.port, password: "pw", tlsPin: pin });
+      await until(() => failed, "the restored connection to be refused");
+      assert.deepEqual(station.requests, [], "the restored connection sent the password while its certificate could not be read");
+    } finally {
+      await p.disconnect();
+    }
+  } finally {
+    await station.close();
+  }
 });

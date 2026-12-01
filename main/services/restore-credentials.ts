@@ -31,7 +31,7 @@ import { scrub } from "./scrub.js";
 import { secretsStore } from "./secrets.js";
 import { feedSecretSlot } from "./video/feed-id.js";
 import { pullCredentialTarget } from "./video/feed-input.js";
-import { pinFromStored, toStoredPin } from "../providers/wireless/tls-certificate.js";
+import { pinFromStored, storedPinKey, toStoredPin } from "../providers/wireless/tls-certificate.js";
 import { wirelessCredentialTarget, wirelessSecretSlot } from "./wireless-credentials.js";
 import { isRecord } from "../types/is-record.js";
 
@@ -119,10 +119,11 @@ export async function keepRememberedCertificates(restored: unknown): Promise<unk
   return restored.map((e: unknown) => {
     if (!isRecord(e) || e.tlsPin !== undefined || typeof e.id !== "string") return e;
     const was = live.get(e.id);
-    const pin = pinFromStored(was?.tlsPin);
-    if (!was || !pin || credentialTargetMoved(target(was), target(e as Entry))) return e;
+    if (!was || was.tlsPin === undefined || credentialTargetMoved(target(was), target(e as Entry))) return e;
     console.log(`[config-snapshot] ${scrub(was.name)}: the backup remembers no certificate for it, so the one this box remembers is kept`);
-    return { ...e, tlsPin: toStoredPin(pin) };
+    // As persist writes it: a readable one as its certificate and date, an unreadable one as found.
+    const pin = pinFromStored(was.tlsPin);
+    return { ...e, tlsPin: pin ? toStoredPin(pin) : was.tlsPin };
   });
 }
 
@@ -162,7 +163,7 @@ export async function clearCredentialsARestoreMoves(files: ReadonlyMap<string, u
     const target = (e: Entry) => ({
       ...wirelessCredentialTarget(providerOf(e), configOf(e)),
       // The key, not the certificate: a backup from before a same-key re-issue is the same base station.
-      key: pinFromStored(e.tlsPin)?.spkiSha256 ?? null,
+      key: storedPinKey(e.tlsPin),
     });
     await clearReplaced(entriesOf(await readLive("wireless-connections.json")), entriesOf(wireless), wirelessSecretSlot, target, (was, now) =>
       was !== undefined && !credentialTargetMoved(target(was), target(now)),
