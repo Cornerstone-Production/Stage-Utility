@@ -24,8 +24,10 @@ import { after, afterEach, beforeEach, test } from "node:test";
 
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
 import { DEFAULT_VIDEO_PORTS } from "@main/types/video";
+import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 const teardown = installRenderDom();
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 const { render, screen, cleanup, fireEvent, within, act } = await import("@testing-library/react");
 const React = await import("react");
@@ -127,8 +129,9 @@ interface FetchStubOptions {
   /** Answers a video:addFeed POST. Default: a bare 201 with an empty feed —
    *  fine for tests that only check ORDERING, not the response shape. */
   onAddFeed?: (body: unknown) => FeedResponse;
-  /** Answers a video:updateFeed PATCH. Same default reasoning. */
-  onUpdateFeed?: (id: string, body: unknown) => FeedResponse;
+  /** Answers a video:updateFeed PATCH. Same default reasoning. May return a
+   *  Promise, to hold a save open while a push lands. */
+  onUpdateFeed?: (id: string, body: unknown) => FeedResponse | Promise<FeedResponse>;
   /** Answers a video:removeFeed DELETE. Default: 200. */
   onRemoveFeed?: () => FeedResponse;
   /** What video:feedUsage reports. Default: two layouts. "fail" rejects. */
@@ -238,7 +241,7 @@ function stubFetch(state: VideoState, opts: FetchStubOptions = {}) {
     }
     const one = url.match(/\/api\/video\/feeds\/([^/]+)$/);
     if (method === "PATCH" && one) {
-      const r = opts.onUpdateFeed?.(decodeURIComponent(one[1]!), body) ?? { status: 200, body: { feed: {} } };
+      const r = (await opts.onUpdateFeed?.(decodeURIComponent(one[1]!), body)) ?? { status: 200, body: { feed: {} } };
       return { ok: r.status < 400, status: r.status, json: async () => r.body, text: async () => "" } as unknown as Response;
     }
     if (method === "DELETE" && one) {
@@ -729,6 +732,38 @@ test("after a rename the editor's heading shows the new name before any push arr
     // the list still carries the old name: the heading must not.
     assert.equal(!!screen.queryByRole("heading", { name: "Main program" }), true, "the heading still shows the name from before the save");
   } finally {
+    g.restore();
+  }
+});
+
+test("a save answered after another window's newer change was pushed leaves the newer one on screen", async () => {
+  // video:addFeed and video:updateFeed push video:state before they answer, so
+  // another window's rename can be pushed between this save's push and its
+  // answer. The answer is older than that push and must not paint over it.
+  let answer!: () => void;
+  const held = new Promise<void>((r) => (answer = r));
+  const g = stubGlobals(makeState([embedFeed({ id: "feed-1", name: "Program (IMAG)" })]), {
+    onUpdateFeed: async (id) => {
+      await held;
+      return { status: 200, body: { feed: embedFeed({ id, name: "Main program" }) } };
+    },
+  });
+  try {
+    const { container } = mount();
+    await pageReady();
+    const nameInput = container.querySelector('input[aria-label="Name"]') as HTMLInputElement;
+    fireEvent.change(nameInput, { target: { value: "Main program" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await settle();
+    await act(async () => {
+      FakeEventSource.last!.push("video:state", { ...makeState([embedFeed({ id: "feed-1", name: "Main program" })]), rev: 2 });
+      FakeEventSource.last!.push("video:state", { ...makeState([embedFeed({ id: "feed-1", name: "Their name" })]), rev: 3 });
+    });
+    await act(async () => answer());
+    await settle();
+    assert.equal(!!screen.queryByRole("heading", { name: "Their name" }), true, "the save's answer painted over the newer push");
+  } finally {
+    answer();
     g.restore();
   }
 });
