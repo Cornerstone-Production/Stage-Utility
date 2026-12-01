@@ -124,6 +124,13 @@ export class SavedList<T extends { id: string; name: string }> {
     });
   }
 
+  /** Run `fn` in turn with the edits: after every edit asked for before it, and
+   *  before any asked for after. For work that acts on the list in memory and
+   *  must not interleave with a change to it. */
+  run<R>(fn: () => Promise<R>): Promise<R> {
+    return this.queue.enqueue(fn);
+  }
+
   /**
    * Edit entry `id`, switching it off when `off`. A switch-off takes it out of
    * service whatever the row reads now (a switch-on still saving would otherwise

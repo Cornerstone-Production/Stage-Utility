@@ -9,17 +9,17 @@
 // and importFeeds, the bodies of their routes. Connections stay disabled and no
 // relay is attached, so nothing is dialled, apart from the one enabled Spectera
 // case, which dials two loopback HTTPS servers made for the run, and the
-// provider switch, which runs fake drivers. The import's
+// provider switch and the overlapping reconciles, which run fake drivers. The import's
 // ordinary cases are driven through its route in video-transfer-routes.test.ts.
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { beforeEach, describe, test } from "node:test";
+import { beforeEach, describe, test, type TestContext } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
 import { startSelfSignedServer } from "./fixtures/self-signed-page.js";
-import { until } from "./fixtures/within.js";
+import { sleep, until, within } from "./fixtures/within.js";
 
 const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-device-credential-moves-"));
 process.env.STAGE_UTILITY_DATA = TMP;
@@ -145,38 +145,99 @@ describe("a Spectera connection", () => {
   });
 });
 
+/** Fake drivers in place of the real ones: nothing is dialled. Each connect waits
+ *  for `gate`, as a driver that dials before it returns would. */
+function fakeDrivers(t: TestContext, gate: Promise<void> = Promise.resolve()) {
+  const made: { providerId: string; stopped: boolean }[] = [];
+  t.mock.method(providerRegistry, "createProvider", (providerId: string) => {
+    const driver = { providerId, stopped: false };
+    made.push(driver);
+    return {
+      id: providerId,
+      label: providerId,
+      connect: () => gate,
+      disconnect: async () => {
+        driver.stopped = true;
+      },
+      listChannels: async () => [],
+      onStatus: () => {},
+      onConnectionStateChange: () => {},
+      getConnectionState: () => "connected" as const,
+    };
+  });
+  return { started: () => made.length, running: () => made.filter((d) => !d.stopped).map((d) => d.providerId) };
+}
+
+/** A promise and the function that resolves it. */
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((r) => (resolve = r));
+  return { promise, resolve };
+}
+
 describe("a running connection switched to another provider at the same address", () => {
   test("is reconnected with the new provider's driver", async (t) => {
     // Same address and no password, so the settings compare equal and only the
-    // provider says the running driver is the wrong one. Fake drivers: nothing is dialled.
-    const made: { providerId: string; stopped: boolean }[] = [];
-    t.mock.method(providerRegistry, "createProvider", (providerId: string) => {
-      const driver = { providerId, stopped: false };
-      made.push(driver);
-      return {
-        id: providerId,
-        label: providerId,
-        connect: async () => {},
-        disconnect: async () => {
-          driver.stopped = true;
-        },
-        listChannels: async () => [],
-        onStatus: () => {},
-        onConnectionStateChange: () => {},
-        getConnectionState: () => "connected" as const,
-      };
-    });
+    // provider says the running driver is the wrong one.
+    const drivers = fakeDrivers(t);
     const list = await wirelessManager.addConnection({ name: "Receivers", providerId: "shure-ulxd" });
     const id = list[list.length - 1]!.id;
     try {
       await wirelessManager.updateConnection({ id, patch: { enabled: true, config: { host: "receivers.example", port: 2202 } } });
       await wirelessManager.updateConnection({ id, patch: { providerId: "shure-axient" } });
-      assert.deepEqual(
-        made.filter((d) => !d.stopped).map((d) => d.providerId),
-        ["shure-axient"],
-        "the drivers still running, by provider",
-      );
+      assert.deepEqual(drivers.running(), ["shure-axient"], "the drivers still running, by provider");
     } finally {
+      await wirelessManager.updateConnection({ id, patch: { enabled: false } });
+    }
+  });
+});
+
+describe("overlapping reconciles, with a driver whose connect waits on the network", () => {
+  // Each reconcile checks for a running driver, awaits a connect, then records
+  // the driver: two at once both found none, and both started one. Each test
+  // holds the first connect open, starts the second change, and lets it run for
+  // a moment before the connect returns: a fixed wait, because once fixed the
+  // second change waits, so there is nothing of it to wait for.
+  async function receivers(): Promise<string> {
+    const list = await wirelessManager.addConnection({ name: "Receivers", providerId: "shure-ulxd" });
+    return list[list.length - 1]!.id;
+  }
+
+  test("leave one driver running for the connection, and none orphaned", async (t) => {
+    const gate = deferred();
+    const drivers = fakeDrivers(t, gate.promise);
+    const id = await receivers();
+    try {
+      const enabling = wirelessManager.updateConnection({ id, patch: { enabled: true, config: { host: "receivers.example" } } });
+      await until(() => drivers.started() === 1, "the first connect");
+      const reapplying = wirelessManager.reapply();
+      await sleep(50);
+      gate.resolve();
+      await within(Promise.all([enabling, reapplying]), "both reconciles");
+      assert.deepEqual(drivers.running(), ["shure-ulxd"], "the drivers still running");
+    } finally {
+      gate.resolve();
+      await wirelessManager.updateConnection({ id, patch: { enabled: false } });
+    }
+  });
+
+  test("a save made while one is out is applied after it, and the drivers end on that save", async (t) => {
+    const gate = deferred();
+    const drivers = fakeDrivers(t, gate.promise);
+    const id = await receivers();
+    try {
+      const enabling = wirelessManager.updateConnection({ id, patch: { enabled: true, config: { host: "receivers.example" } } });
+      await until(() => drivers.started() === 1, "the first connect");
+      const disabling = wirelessManager.updateConnection({ id, patch: { enabled: false } });
+      await sleep(50);
+      gate.resolve();
+      const [, list] = await within(Promise.all([enabling, disabling]), "both saves");
+      assert.deepEqual(drivers.running(), [], "a driver is still running for a connection switched off");
+      const row = list.find((c) => c.id === id);
+      assert.equal(row?.enabled, false);
+      assert.equal(row?.connection, "disconnected");
+    } finally {
+      gate.resolve();
       await wirelessManager.updateConnection({ id, patch: { enabled: false } });
     }
   });
