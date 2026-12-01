@@ -1,15 +1,16 @@
 #!/usr/bin/env node
 // release-pending.ts — has beta anything for the hourly release run to test and release?
 //
-//   node --no-warnings scripts/release-pending.ts      (in release.yml; reads the env below,
-//                                                       writes `release` to $GITHUB_OUTPUT)
+//   scripts/release-pending.sh <rev>      (in release.yml; asks git and the statuses API,
+//                                          then runs this with the env below, which writes
+//                                          `release` to $GITHUB_OUTPUT)
 //
 // Beta releases on a schedule, so most runs find nothing new, and a run that finds nothing
-// must end in seconds rather than spend the gate on a tree it has already judged. The
-// workflow step asks git and the statuses API; this file only decides, so a test can drive
-// every case without either.
+// must end in seconds rather than spend the gate on a tree it has already judged.
+// scripts/release-pending.sh asks git and the statuses API; this file only decides, so a
+// test can drive every case without either.
 //
-//   HEAD_SHA     beta's head, resolved once in the first job
+//   HEAD_SHA     beta's head
 //   HEAD_IS_BUMP "true" when the head is a `chore(release): v…` commit
 //   TAG          the nearest tag behind the head, of any kind, as Decide the version
 //                measures from; empty when there is none

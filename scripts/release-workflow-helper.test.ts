@@ -437,30 +437,52 @@ describe("the gate is not run twice for one tree", () => {
   });
 });
 
-describe("a scheduled run releases beta, not the main it runs from", () => {
+describe("a scheduled run runs main's code only, and a release run releases its own ref", () => {
   const target = jobs["target"];
-  const SHA = "${{ needs.target.outputs.sha }}";
+  const hourly = jobs["hourly"];
   const TAG = "v${{ needs.release.outputs.version }}";
 
-  it("resolves the branch from the event, and refuses any branch but beta and main", () => {
+  it("runs only the hourly job under the schedule, and every other job behind the target job", () => {
+    assert.equal(hourly.if, "${{ github.event_name == 'schedule' }}");
+    assert.equal(target.if, "${{ github.event_name != 'schedule' }}");
+    // Each other job needs the target job, directly or through another, so a
+    // schedule that skips it skips them all.
+    const reaches = (name: string, seen = new Set<string>()): boolean =>
+      needsOf(jobs[name]).some((n) => n === "target" || (!seen.has(n) && (seen.add(n), reaches(n, seen))));
+    const loose = Object.keys(jobs).filter((n) => n !== "hourly" && n !== "target" && !reaches(n));
+    assert.deepEqual(loose, []);
+    assert.equal(
+      (doc as { concurrency?: { group?: string } }).concurrency?.group,
+      "release-${{ github.event_name == 'schedule' && 'hourly' || github.ref }}",
+      "the hourly job would wait behind the beta release it dispatched",
+    );
+  });
+
+  it("reads beta as refs in the hourly job, and dispatches the release rather than running it", () => {
+    const runs = (hourly.steps ?? []).map((st) => st.run ?? "").join("\n");
+    assert.match(runs, /git fetch --quiet --no-tags origin \+refs\/heads\/beta:refs\/remotes\/origin\/beta/);
+    assert.match(runs, /scripts\/release-pending\.sh refs\/remotes\/origin\/beta/);
+    assert.match(runs, /gh workflow run release\.yml --ref beta/);
+    assert.doesNotMatch(runs, /\bnpm\b|git (checkout|switch|worktree)/, "the hourly job runs beta's code");
+    assert.deepEqual(hourly.permissions, { contents: "read", statuses: "read", actions: "write" });
+  });
+
+  it("refuses any branch but beta and main", () => {
     const step = target.steps?.find((st) => st.id === "target");
     assert.ok(step?.run);
     const repo = fs.mkdtempSync(path.join(os.tmpdir(), "su-release-target-"));
     try {
-      const git = (...args: string[]) => spawnSync("git", args, { cwd: repo, encoding: "utf8" });
-      git("init", "-q");
-      git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "x");
-      const head = git("rev-parse", "HEAD").stdout.trim();
-      const run = (EVENT: string, REF_NAME: string) => {
+      spawnSync("git", ["init", "-q"], { cwd: repo });
+      spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "x"], { cwd: repo });
+      const run = (REF_NAME: string) => {
         const out = path.join(repo, ".out");
         fs.writeFileSync(out, "");
-        const r = spawnSync("bash", ["-c", step.run!], { cwd: repo, encoding: "utf8", env: { ...process.env, EVENT, REF_NAME, GITHUB_OUTPUT: out } });
+        const r = spawnSync("bash", ["-c", step.run!], { cwd: repo, encoding: "utf8", env: { ...process.env, REF_NAME, GITHUB_OUTPUT: out } });
         return { status: r.status, out: fs.readFileSync(out, "utf8"), err: r.stdout + r.stderr };
       };
-      assert.deepEqual(run("schedule", "main"), { status: 0, out: `branch=beta\nsha=${head}\n`, err: `releasing from beta at ${head}\n` }, "a schedule's ref is main, and it releases beta");
-      assert.equal(run("workflow_dispatch", "beta").out, `branch=beta\nsha=${head}\n`);
-      assert.equal(run("push", "main").out, `branch=main\nsha=${head}\n`);
-      const stray = run("workflow_dispatch", "feature");
+      assert.equal(run("beta").out, "branch=beta\n");
+      assert.equal(run("main").out, "branch=main\n");
+      const stray = run("feature");
       assert.equal(stray.status, 1);
       assert.match(stray.err, /::error::Release runs on beta or main, not feature/);
     } finally {
@@ -468,41 +490,24 @@ describe("a scheduled run releases beta, not the main it runs from", () => {
     }
   });
 
-  it("checks out beta's resolved head, or the tag it became, in every job", () => {
+  // CodeQL actions/cache-poisoning/poisonable-step: a checkout of a computed ref is
+  // untrusted code in a privileged run. Only the tag a run has just released may be one.
+  it("checks out the run's own commit, or the tag it released, and no computed ref", () => {
     const refs = Object.entries(jobs).flatMap(([name, j]) =>
-      (j.steps ?? []).filter((st) => st.uses?.startsWith("actions/checkout@")).map((st) => `${name}: ${String(st.with?.["ref"])}`),
+      (j.steps ?? []).filter((st) => st.uses?.startsWith("actions/checkout@")).map((st) => `${name}: ${String(st.with?.["ref"] ?? "(default)")}`),
     );
     assert.deepEqual(refs.sort(), [
       `archives: ${TAG}`,
       `artifacts: ${TAG}`,
       `helper-gate: ${TAG}`,
       `helper: ${TAG}`,
-      `release: ${SHA}`,
+      "hourly: (default)",
+      "release: (default)",
       `sign: ${TAG}`,
-      "target: ${{ github.event_name == 'schedule' && 'refs/heads/beta' || github.sha }}",
-      `verify-checks: ${SHA}`,
-      `verify-tests: ${SHA}`,
+      "target: (default)",
+      "verify-checks: (default)",
+      "verify-tests: (default)",
     ]);
-  });
-
-  it("reads the run's own ref and commit only in the target job, which resolves them", () => {
-    const RUN_REF = /github\.(ref|ref_name|head_ref|sha)\b|GITHUB_(REF|REF_NAME|HEAD_REF|SHA)\b/;
-    const readers = Object.entries(jobs).filter(([, j]) => RUN_REF.test(JSON.stringify(j))).map(([name]) => name);
-    assert.deepEqual(readers, ["target"]);
-    // And in the target job, only where it resolves them: the checkout and the branch step.
-    const sites = (target.steps ?? []).flatMap((st) =>
-      [...Object.entries(st.with ?? {}), ...Object.entries(st.env ?? {})].filter(([, v]) => RUN_REF.test(String(v))).map(([k, v]) => `${st.id ?? st.uses}: ${k}=${String(v)}`),
-    );
-    assert.deepEqual(sites.sort(), [
-      "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1: ref=${{ github.event_name == 'schedule' && 'refs/heads/beta' || github.sha }}",
-      "target: REF_NAME=${{ github.ref_name }}",
-    ]);
-    assert.equal(target.steps?.find((st) => st.id === "pending")?.env?.["HEAD_SHA"], "${{ steps.target.outputs.sha }}");
-    assert.equal(
-      (doc as { concurrency?: { group?: string } }).concurrency?.group,
-      "release-${{ github.event_name == 'schedule' && 'refs/heads/beta' || github.ref }}",
-      "the hourly beta run would queue in main's group",
-    );
   });
 });
 

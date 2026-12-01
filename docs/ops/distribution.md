@@ -44,11 +44,13 @@ their updater.
 
 ### Beta on the hour
 
-Merges to `beta` queue. At the top of each hour the release workflow checks out
-`beta`'s head and asks `scripts/release-pending.ts` whether there is anything to
-release, then either stops within seconds or runs the gate once and releases every
-merge since the last tag together. The run's first job says which, on a tagged line
-in its log and on the run page:
+Merges to `beta` queue. At the top of each hour a scheduled run of the release
+workflow reads `beta`'s head as data, without checking it out or running any of its
+code, and asks `scripts/release-pending.sh` whether there is anything to release. If
+there is, it dispatches the release workflow on `beta`, so each batch appears in the
+Actions list as a `workflow_dispatch` run; that run runs the gate once and releases
+every merge since the last tag together. If not, the scheduled run ends within
+seconds. Both say which on a tagged line in the log and on the run page:
 
 ```
 [release] releasing <sha>: 3 commit(s) since v1.29.1-beta.5
@@ -75,8 +77,10 @@ that failed on a flaky test:
 gh workflow run release.yml --ref beta
 ```
 
-A dispatch releases `beta`'s head as it stands, and stops, the same way, when nothing
-is new.
+This is the same dispatch the hourly run makes. It releases `beta`'s head as it
+stands, and stops, the same way, when nothing is new. Beta's code only ever runs in a
+run on `beta`: a scheduled run has `main`'s token and cache, so it reads `beta`'s
+commits and tags and nothing more.
 
 GitHub runs a scheduled workflow from the default branch, `main`. So a change to the
 schedule, or to anything the hourly run does, takes effect when it reaches `main`, not

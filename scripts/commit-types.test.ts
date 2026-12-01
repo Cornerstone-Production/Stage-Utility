@@ -376,6 +376,7 @@ describe("the release workflow's Decide-the-version step", () => {
     it("a fix since the last tag is news to both", () => {
       const repo = toolingRepo("1.0.1-beta.1");
       repo.git("tag", "v1.0.1-beta.1");
+      repo.git("checkout", "-q", "-b", "beta");
       repo.commit("fix: the clock keeps its zone");
       assert.equal(decide(repo, "beta").outputs["version"], "1.0.1-beta.2");
       assert.equal(pending(repo, "").release, "release=true");
@@ -383,22 +384,39 @@ describe("the release workflow's Decide-the-version step", () => {
   });
 });
 
-/** release.yml's "Anything new on beta" step, run as written, with `gh` answering `build`. */
+/**
+ * Whether beta's head is news, asked both ways release.yml asks it, each step run as written
+ * with `gh` answering `build`: the hourly job's (main checked out, beta fetched as a ref) and
+ * a release run's on beta (beta checked out). They must agree; the answer is returned.
+ */
 function pending(repo: ReturnType<typeof toolingRepo>, build: string) {
   const wf = parse(fs.readFileSync(WORKFLOW, "utf8")) as { jobs: Record<string, { steps?: Array<{ id?: string; run?: string }> }> };
-  const script = wf.jobs["target"]?.steps?.find((s) => s.id === "pending")?.run;
-  assert.ok(script, "release.yml has no step with id: pending");
+  const step = (job: string) => {
+    const run = wf.jobs[job]?.steps?.find((s) => s.id === "pending")?.run;
+    assert.ok(run, `release.yml's ${job} job has no step with id: pending`);
+    return run;
+  };
   const bin = path.join(repo.dir, ".bin");
   fs.mkdirSync(bin, { recursive: true });
   fs.writeFileSync(path.join(bin, "gh"), `#!/bin/sh\necho '${build}'\n`, { mode: 0o755 });
-  const out = path.join(repo.dir, ".pending-output");
-  fs.writeFileSync(out, "");
-  const r = spawnSync("bash", ["-c", script], {
-    cwd: repo.dir,
-    encoding: "utf8",
-    env: { ...GIT_ENV, PATH: `${bin}:${process.env.PATH}`, HEAD_SHA: repo.git("rev-parse", "HEAD"), DISPATCH: "false", GITHUB_REPOSITORY: "o/r", GITHUB_OUTPUT: out },
-  });
-  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
-  return { release: fs.readFileSync(out, "utf8").trim(), line: r.stdout.split("\n")[0] };
+  // The fixture is its own origin, so the hourly job's fetch of beta works as written.
+  if (!repo.git("remote").includes("origin")) repo.git("remote", "add", "origin", repo.dir);
+  fs.copyFileSync(path.join(HERE, "release-pending.sh"), path.join(repo.dir, "scripts", "release-pending.sh"));
+  fs.chmodSync(path.join(repo.dir, "scripts", "release-pending.sh"), 0o755);
+  const ask = (job: string, branch: string) => {
+    repo.git("checkout", "-q", branch);
+    const out = path.join(repo.dir, ".pending-output");
+    fs.writeFileSync(out, "");
+    const r = spawnSync("bash", ["-c", step(job)], {
+      cwd: repo.dir,
+      encoding: "utf8",
+      env: { ...GIT_ENV, PATH: `${bin}:${process.env.PATH}`, DISPATCH: "false", GITHUB_REPOSITORY: "o/r", GITHUB_OUTPUT: out },
+    });
+    assert.equal(r.status, 0, `${job}: ${r.stdout}\n${r.stderr}`);
+    return { release: fs.readFileSync(out, "utf8").trim(), line: r.stdout.split("\n")[0] };
+  };
+  const hourly = ask("hourly", "main");
+  const run = ask("target", "beta");
+  assert.deepEqual(hourly, run, "the hourly job and the release run disagree");
+  return run;
 }
-
