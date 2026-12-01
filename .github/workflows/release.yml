@@ -648,7 +648,11 @@ jobs:
 
       # The helper is Swift 6, so it is built with the Xcode helper-macos.yml tests
       # with, not the runner image's default.
-      - uses: $/.github/actions/select-xcode
+      #
+      # From the tagged tree checked out above, not `$/`: `$/` is the commit whose
+      # workflow is running, and an hourly beta run runs main's, so it would build
+      # beta's helper with main's choice of Xcode.
+      - uses: ./.github/actions/select-xcode # zizmor: ignore[self-repository]
 
       # The Xcode that was just selected, for the cache key below: ninja reruns a
       # command when its text changes, not when the compiler behind it does.
