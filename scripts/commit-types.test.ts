@@ -281,7 +281,7 @@ describe("the release workflow's Decide-the-version step", () => {
     const r = spawnSync("bash", ["-e", "-c", script], {
       cwd: repo.dir,
       encoding: "utf8",
-      env: { ...GIT_ENV, TARGET_BRANCH: branch, GITHUB_OUTPUT: out, GITHUB_STEP_SUMMARY: summary },
+      env: { ...GIT_ENV, GITHUB_REF_NAME: branch, GITHUB_OUTPUT: out, GITHUB_STEP_SUMMARY: summary },
     });
     assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
     const outputs = Object.fromEntries(

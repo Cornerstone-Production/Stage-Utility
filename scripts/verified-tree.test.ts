@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { parse } from "yaml";
 
-import { findVerified, GATE_JOBS, gatePassed, releaseRun, sameButVersion, trustedRun } from "./verified-tree.ts";
+import { findVerified, GATE_JOBS, gatePassed, sameButVersion, trustedRun } from "./verified-tree.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -143,7 +143,7 @@ describe("findVerified", () => {
   const API = "https://api.example.invalid";
   const RUN = "https://github.com/owner/repo/actions/runs/42";
   let repo = "";
-  let verified = "";
+  let gated = "";
   const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
   const commit = (msg: string, version: string) => {
     fs.writeFileSync(path.join(repo, "package.json"), JSON.stringify({ name: "app", version }) + "\n");
@@ -157,64 +157,33 @@ describe("findVerified", () => {
     repo = fs.mkdtempSync(path.join(os.tmpdir(), "su-verified-find-"));
     git("init", "-q", "-b", "main");
     fs.writeFileSync(path.join(repo, "app.ts"), "export const a = 1;\n");
-    verified = commit("feat: the commit the hourly beta run gated", "1.2.0-beta.2");
+    gated = commit("feat: the head a dispatched beta release gated", "1.2.0-beta.2");
     commit("chore(release): v1.2.0-beta.3 [skip ci]", "1.2.0-beta.3");
-    commit("chore(release): v1.2.0 [skip ci]", "1.2.0");
   });
   after(() => {
     globalThis.fetch = realFetch;
     fs.rmSync(repo, { recursive: true, force: true });
   });
 
-  /** The API as a map of URL to body; anything else answers 404. */
-  const PASSED = { context: "build", state: "success", target_url: RUN };
-  const serve = (run: Record<string, unknown>, conclusion = "success", statuses: unknown[] = [PASSED]) => {
-    const routes = new Map<string, unknown>([
-      [`${API}/repos/o/r/commits/${verified}/statuses?per_page=100`, statuses],
-      [`${API}/repos/o/r/actions/runs/42`, { html_url: RUN, jobs_url: `${API}/runs/42/jobs`, ...run }],
-      [`${API}/runs/42/jobs?per_page=100`, { jobs: GATE_JOBS.map((name) => ({ name, conclusion })) }],
-      // What the old lookup asked for, and what a scheduled beta release leaves it: nothing.
-      [`${API}/repos/o/r/actions/workflows/release.yml/runs?branch=beta&event=push&per_page=20`, { workflow_runs: [] }],
-    ]);
+  /** The Actions API answering with release.yml's runs on beta, whichever event started them. */
+  const serve = (event: string, conclusion = "success") => {
+    const runs = { workflow_runs: [{ event, head_branch: "beta", head_sha: gated, html_url: RUN, jobs_url: `${API}/runs/42/jobs` }] };
     globalThis.fetch = (async (url: string) => {
-      const body = routes.has(url) ? routes.get(url) : url.includes("/statuses") ? [] : undefined;
+      const body = url.startsWith(`${API}/repos/o/r/actions/workflows/release.yml/runs?branch=beta&`)
+        ? event === "push" || !url.includes("event=push") ? runs : { workflow_runs: [] }
+        : url === `${API}/runs/42/jobs?per_page=100` ? { jobs: GATE_JOBS.map((name) => ({ name, conclusion })) } : undefined;
       return { ok: body !== undefined, status: body === undefined ? 404 : 200, json: async () => body };
     }) as typeof fetch;
   };
   const find = () => findVerified({ api: API, repo: "o/r", token: "t", cwd: repo });
-  const SCHEDULE = { path: ".github/workflows/release.yml", event: "schedule", head_branch: "main", head_sha: "f".repeat(40) };
 
-  it("finds the commit an hourly beta run gated, though the run's own commit is main's", async () => {
-    serve(SCHEDULE);
-    assert.deepEqual(await find(), { sha: verified, url: RUN });
+  it("finds the head a dispatched beta release gated, which is how the hourly job releases beta", async () => {
+    serve("workflow_dispatch");
+    assert.deepEqual(await find(), { sha: gated, url: RUN });
   });
 
   it("refuses a run whose gate did not pass", async () => {
-    serve(SCHEDULE, "failure");
+    serve("workflow_dispatch", "failure");
     assert.equal(await find(), null);
-  });
-
-  it("takes the commit's newest build status, so a later failure stands over an earlier pass", async () => {
-    serve(SCHEDULE, "success", [{ context: "build", state: "failure", target_url: RUN }, PASSED]);
-    assert.equal(await find(), null);
-    serve(SCHEDULE, "success", [{ context: "other", state: "failure" }, PASSED]);
-    assert.deepEqual(await find(), { sha: verified, url: RUN }, "another context's status is not the gate's");
-  });
-
-  it("refuses a run that is not release.yml on beta or main", async () => {
-    serve({ ...SCHEDULE, event: "workflow_dispatch", head_branch: "feature" });
-    assert.equal(await find(), null);
-    serve({ ...SCHEDULE, path: ".github/workflows/ci.yml" });
-    assert.equal(await find(), null);
-  });
-});
-
-describe("releaseRun", () => {
-  it("is release.yml on beta or main, and nothing else", () => {
-    assert.equal(releaseRun({ path: ".github/workflows/release.yml", head_branch: "main" }), true);
-    assert.equal(releaseRun({ path: ".github/workflows/release.yml", head_branch: "beta" }), true);
-    assert.equal(releaseRun({ path: ".github/workflows/release.yml", head_branch: "feature" }), false);
-    assert.equal(releaseRun({ path: ".github/workflows/ci.yml", head_branch: "main" }), false);
-    assert.equal(releaseRun({}), false);
   });
 });

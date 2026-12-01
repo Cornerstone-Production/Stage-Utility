@@ -200,8 +200,7 @@ describe("the release itself is unchanged by the helper", () => {
     const release = jobs["release"];
     assert.deepEqual(needsOf(release).sort(), ["target", "verify-checks", "verify-tests"]);
     const push = release.steps?.find((s) => s.id === "push");
-    // To the branch the target job resolved: under the hourly schedule GITHUB_REF_NAME is main.
-    assert.ok(push?.run?.includes('git push "$REMOTE" "HEAD:${TARGET_BRANCH}"'), "the bump is still pushed fast-forward only");
+    assert.ok(push?.run?.includes('git push "$REMOTE" "HEAD:${GITHUB_REF_NAME}"'), "the bump is still pushed fast-forward only");
     assert.ok(!push?.run?.includes("--force"));
   });
 
@@ -415,10 +414,9 @@ describe("the gate is not run twice for one tree", () => {
   it("asks only on main, with read access to the runs and statuses and nothing else", () => {
     assert.deepEqual(target.permissions, { contents: "read", actions: "read", statuses: "read" });
     const check = target.steps?.find((st) => st.id === "check");
-    assert.equal(check?.if, "steps.target.outputs.branch == 'main'");
+    assert.equal(check?.if, "github.ref_name == 'main'");
     assert.equal(check?.run, "node --no-warnings scripts/verified-tree.ts");
     assert.equal(check?.env?.["GH_TOKEN"], "${{ github.token }}");
-    assert.equal(check?.env?.["TARGET_BRANCH"], "${{ steps.target.outputs.branch }}");
     assert.equal(target.steps?.find((st) => st.uses?.startsWith("actions/checkout@"))?.with?.["fetch-depth"], 0, "the beta commit must be in the clone to compare with");
   });
 
@@ -474,14 +472,14 @@ describe("a scheduled run runs main's code only, and a release run releases its 
     try {
       spawnSync("git", ["init", "-q"], { cwd: repo });
       spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "x"], { cwd: repo });
-      const run = (REF_NAME: string) => {
+      const run = (GITHUB_REF_NAME: string) => {
         const out = path.join(repo, ".out");
         fs.writeFileSync(out, "");
-        const r = spawnSync("bash", ["-c", step.run!], { cwd: repo, encoding: "utf8", env: { ...process.env, REF_NAME, GITHUB_OUTPUT: out } });
+        const r = spawnSync("bash", ["-c", step.run!], { cwd: repo, encoding: "utf8", env: { ...process.env, GITHUB_REF_NAME, GITHUB_SHA: "abc", GITHUB_OUTPUT: out } });
         return { status: r.status, out: fs.readFileSync(out, "utf8"), err: r.stdout + r.stderr };
       };
-      assert.equal(run("beta").out, "branch=beta\n");
-      assert.equal(run("main").out, "branch=main\n");
+      assert.equal(run("beta").status, 0);
+      assert.equal(run("main").status, 0);
       const stray = run("feature");
       assert.equal(stray.status, 1);
       assert.match(stray.err, /::error::Release runs on beta or main, not feature/);
