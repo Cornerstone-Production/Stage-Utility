@@ -184,7 +184,7 @@ function assertTargetList(list: unknown, field: string, label: string, configRul
     try {
       parseTargetPatch(entry, { configRules });
     } catch (err) {
-      throw new Error(`${at}: ${errorMessage(err)}`);
+      throw new Error(`${at}: ${errorMessage(err)}`, { cause: err });
     }
   });
 }
