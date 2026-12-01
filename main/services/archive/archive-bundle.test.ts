@@ -1,14 +1,14 @@
 import { strict as assert } from "node:assert";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { test } from "node:test";
 
 import { strToU8, unzipSync, zipSync } from "fflate";
+import { captureConsoleDuringAsync } from "../fixtures/capture-console.js";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "archive-bundle-"));
-process.env.STAGE_UTILITY_DATA = dataDir;
+const dataDir = tempDataDir("archive-bundle-");
 
 const { ARCHIVE_KIND, buildArchive, importArchive, inspectArchive } = await import("./archive-bundle.js");
 const { splHistoryStore } = await import("../spl-history-store.js");
@@ -331,14 +331,7 @@ test("an attendance merge it could not align, or that left samples out, says so 
   const zip = await buildArchive();
   await attendanceStore.upsert({ ...base, attendanceBaseline: 500, samples: [sample(3), sample(4)] } as never);
 
-  const warned: string[] = [];
-  const orig = console.warn;
-  console.warn = (...a: unknown[]) => { warned.push(a.join(" ")); };
-  try {
-    await importArchive(zip, { merge: [key] });
-  } finally {
-    console.warn = orig;
-  }
+  const warned = await captureConsoleDuringAsync(["warn"], () => importArchive(zip, { merge: [key] }));
   assert.ok(warned.some((w) => w.startsWith("[archive]") && w.includes("without aligning")), warned.join("\n"));
   assert.ok(warned.some((w) => w.startsWith("[archive]") && w.includes("left out 1 attendance sample")), warned.join("\n"));
 });
@@ -364,14 +357,7 @@ test("an import over a record whose baseline disagrees with the other box's is j
   const zip = await buildArchive();
   await attendanceStore.upsert(box(0, 10, 0, 0) as never); // this box, baseline rewritten to 0
 
-  const warned: string[] = [];
-  const orig = console.warn;
-  console.warn = (...a: unknown[]) => { warned.push(a.join(" ")); };
-  try {
-    await importArchive(zip, { merge: [key] });
-  } finally {
-    console.warn = orig;
-  }
+  const warned = await captureConsoleDuringAsync(["warn"], () => importArchive(zip, { merge: [key] }));
   const after = (await attendanceStore.get(key))!;
   assert.ok(Math.max(...after.samples.map((x) => x.attendance)) < 100, "the archive's samples were shifted by the whole morning");
   assert.ok(warned.some((w) => w.startsWith("[archive]") && w.includes("disagree by about")), warned.join("\n"));
