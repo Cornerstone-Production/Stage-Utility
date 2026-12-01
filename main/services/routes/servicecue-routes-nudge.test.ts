@@ -5,21 +5,16 @@
 // is needed; what is held is the route's own line, which is the whole of the connection.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
-import { after, afterEach, describe, it, mock } from "node:test";
+import { afterEach, describe, it, mock } from "node:test";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-servicecue-nudge-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-servicecue-nudge-", { home: true });
 
 const { serviceCueRoutes } = await import("./servicecue-routes.js");
 const { servicecuePublisher } = await import("../servicecue-publisher-instance.js");
 const { stageController } = await import("../stage-controller.js");
 const { callRoute } = await import("./route-harness.js");
 
-after(() => fs.rm(TMP, { recursive: true, force: true }));
 afterEach(() => mock.restoreAll());
 
 /** [path, a body that saves, a body the route refuses, the controller save it calls] */

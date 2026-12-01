@@ -1,12 +1,10 @@
 import { strict as assert } from "node:assert";
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
 import { test, after } from "node:test";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 // A scratch data directory, set before the module graph loads, so the managers
 // this route file imports read an empty tree instead of the real config.
-process.env.STAGE_UTILITY_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "streaming-"));
+tempDataDir("streaming-");
 
 // Nothing here may reach Resi or Google. Both services poll the moment they are
 // configured, so the stub goes in before the import that starts them.

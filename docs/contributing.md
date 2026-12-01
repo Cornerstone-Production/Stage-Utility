@@ -368,7 +368,10 @@ What the scanner flags, and what is dismissed, is in
 which a required check would refuse, so a merge is gated by review of a green PR.
 The build and tests skip a PR that touches only `docs/` and Markdown; dependency
 review runs only when `package.json` or the lockfile changes; the updater
-survival matrix runs only for the updater, the installers and its own scripts;
+survival matrix runs only for the updater, the installers and its own scripts,
+and its macOS job only on a push to `beta`, the release pull request and a manual
+run, since macOS runners are scarce (a survival job cancelled before any runner
+took it is named by a `runner-check` job, so the answer is a rerun);
 and the Mac output helper's Swift build and tests (`helper-macos.yml`, on a
 macOS runner) run only when `helper/`, the macOS kiosk installer script its tests
 read, or the Xcode selection (`.github/actions/select-xcode`) that the release

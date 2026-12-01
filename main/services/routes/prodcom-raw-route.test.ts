@@ -23,14 +23,12 @@
 
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import * as os from "node:os";
-import * as path from "node:path";
-import * as fsp from "node:fs/promises";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 // proxy-routes pulls in the stage controller and the integration manager, which
 // resolve the data directory at import. Point it somewhere disposable BEFORE
 // that happens — never at the operator's real ~/.stage-utility.
-process.env.STAGE_UTILITY_DATA = await fsp.mkdtemp(path.join(os.tmpdir(), "prodcom-raw-route-"));
+tempDataDir("prodcom-raw-route-");
 
 const { proxyRoutes } = await import("./proxy-routes.js");
 const { callRoute } = await import("./route-harness.js");

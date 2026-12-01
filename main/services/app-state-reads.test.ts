@@ -14,13 +14,9 @@
 
 import assert from "node:assert/strict";
 import { beforeEach, describe, test } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-app-state-reads-"));
-process.env.STAGE_UTILITY_DATA = path.join(TMP, "data");
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-app-state-reads-", { home: true });
 
 const { APP_STATE_FAMILY_IDS, APP_STATE_SOURCE_IDS, parseAppStateRef } =
   await import("./app-state-sources.js");
