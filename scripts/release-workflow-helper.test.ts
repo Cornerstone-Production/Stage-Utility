@@ -468,11 +468,28 @@ describe("a scheduled run releases beta, not the main it runs from", () => {
     const RUN_REF = /github\.(ref|ref_name|head_ref|sha)\b|GITHUB_(REF|REF_NAME|HEAD_REF|SHA)\b/;
     const readers = Object.entries(jobs).filter(([, j]) => RUN_REF.test(JSON.stringify(j))).map(([name]) => name);
     assert.deepEqual(readers, ["target"]);
+    // And in the target job, only where it resolves them: the checkout and the branch step.
+    const sites = (target.steps ?? []).flatMap((st) =>
+      [...Object.entries(st.with ?? {}), ...Object.entries(st.env ?? {})].filter(([, v]) => RUN_REF.test(String(v))).map(([k, v]) => `${st.id ?? st.uses}: ${k}=${String(v)}`),
+    );
+    assert.deepEqual(sites.sort(), [
+      "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1: ref=${{ github.event_name == 'schedule' && 'refs/heads/beta' || github.sha }}",
+      "target: REF_NAME=${{ github.ref_name }}",
+    ]);
+    assert.equal(target.steps?.find((st) => st.id === "pending")?.env?.["HEAD_SHA"], "${{ steps.target.outputs.sha }}");
     assert.equal(
       (doc as { concurrency?: { group?: string } }).concurrency?.group,
       "release-${{ github.event_name == 'schedule' && 'refs/heads/beta' || github.ref }}",
       "the hourly beta run would queue in main's group",
     );
+  });
+});
+
+describe("the failure status", () => {
+  it("is written only when a verify job failed, not whenever an ancestor job (target, say) errored", () => {
+    const job = jobs["verify-failed"];
+    assert.deepEqual(needsOf(job).sort(), ["target", "verify-checks", "verify-tests"]);
+    assert.equal(job.if, "${{ failure() && (needs.verify-checks.result == 'failure' || needs.verify-tests.result == 'failure') }}");
   });
 });
 

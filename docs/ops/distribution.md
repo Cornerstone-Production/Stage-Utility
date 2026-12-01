@@ -55,8 +55,9 @@ in its log and on the run page:
 [release] nothing new since v1.29.1-beta.5
 ```
 
-Nothing new means `beta`'s head is the last release's bump commit, or already inside
-the newest `v*-beta.*` tag. A head the gate has already judged is not judged again
+Nothing new means `beta`'s head is the last release's bump commit, is already inside
+a release tag (a stable release can ship it before an hourly run tags it), or has no
+commits since the nearest tag (`main` merged back with nothing else). A head the gate has already judged is not judged again
 every hour: one that passed and holds nothing releasable (a `chore`-only merge, or
 `main` merged back after a stable release) stops, and so does one whose gate failed,
 until the next merge. A releasable head that passed but was not tagged, a failed

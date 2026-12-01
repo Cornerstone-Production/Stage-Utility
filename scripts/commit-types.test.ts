@@ -358,6 +358,21 @@ describe("the release workflow's Decide-the-version step", () => {
       assert.deepEqual(pending(repo, "success"), { release: "release=false", line: `[release] nothing new since v1.0.1` });
     });
 
+    it("beta's head is not released again as a beta once a stable release has shipped it", () => {
+      // The release PR merges while beta's head is still untagged, and the hourly run
+      // fires before main is merged back: a beta now would be 1.0.1-beta.2 after 1.0.1.
+      const repo = toolingRepo("1.0.1-beta.1");
+      repo.git("tag", "v1.0.1-beta.1");
+      repo.git("checkout", "-q", "-b", "beta");
+      repo.commit("fix: the clock keeps its zone");
+      repo.git("checkout", "-q", "main");
+      repo.git("merge", "-q", "--no-ff", "-m", "Merge beta", "beta");
+      repo.setVersion("1.0.1");
+      repo.git("tag", "v1.0.1");
+      repo.git("checkout", "-q", "beta");
+      assert.deepEqual(pending(repo, ""), { release: "release=false", line: "[release] nothing new since v1.0.1-beta.1" });
+    });
+
     it("a fix since the last tag is news to both", () => {
       const repo = toolingRepo("1.0.1-beta.1");
       repo.git("tag", "v1.0.1-beta.1");

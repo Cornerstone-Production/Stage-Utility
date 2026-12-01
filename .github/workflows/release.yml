@@ -124,10 +124,12 @@ jobs:
           # still count the fixes the stable one shipped, and this run would
           # gate a head that Decide then stands down, every hour.
           TAG=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)
-          BETA_TAG=$(git tag -l 'v*-beta.*' --sort=-v:refname | sed -n 1p)
           HEAD_IS_BUMP=false HEAD_IN_TAG=false COMMITS=0
           if [[ "$(git log -1 --format=%s HEAD)" == "chore(release): v"* ]]; then HEAD_IS_BUMP=true; fi
-          if [ -n "$BETA_TAG" ] && git merge-base --is-ancestor HEAD "$BETA_TAG"; then HEAD_IN_TAG=true; fi
+          # Any release tag, stable included: a release PR can ship beta's head
+          # before an hourly run tags it, and a beta after that stable would be
+          # a lower version carrying the same work.
+          if [ -n "$(git tag --list 'v[0-9]*' --contains HEAD)" ]; then HEAD_IN_TAG=true; fi
           if [ -n "$TAG" ]; then COMMITS=$(git rev-list --count --no-merges "$TAG..HEAD"); fi
           LEVEL=$(scripts/release-level.sh ${TAG:+"$TAG..HEAD"})
           # Only this workflow writes it: success once the gate passed, failure
@@ -144,8 +146,8 @@ jobs:
           TARGET_BRANCH: ${{ steps.target.outputs.branch }}
         run: node --no-warnings scripts/verified-tree.ts
 
-  # Every push, releasable or not. This is the only gate a push to beta or main
-  # gets (ci.yml runs on pull requests only), and it is the merged tree that
+  # Every new head, releasable or not: each push to main, and beta's head once
+  # an hour. This is the only gate either gets (ci.yml runs on pull requests only), and it is the merged tree that
   # matters: two PRs each green on their own branch have never been tested
   # together until they meet here. A chore-only push that skipped this would
   # leave the merge unverified until the next releasable one.

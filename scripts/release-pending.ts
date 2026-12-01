@@ -13,7 +13,7 @@
 //   HEAD_IS_BUMP "true" when the head is a `chore(release): v…` commit
 //   TAG          the nearest tag behind the head, of any kind, as Decide the version
 //                measures from; empty when there is none
-//   HEAD_IN_TAG  "true" when the head is the newest v*-beta.* tag's commit or an ancestor of it
+//   HEAD_IN_TAG  "true" when any v* tag, beta or stable, already contains the head
 //   COMMITS      non-merge commits in TAG..HEAD
 //   LEVEL        scripts/release-level.sh over TAG..HEAD: major, minor, patch or none
 //   BUILD        the head's `build` commit status (success, failure, or empty for none)

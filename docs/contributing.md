@@ -236,8 +236,8 @@ The workflow runs lint, type-check, tests and build over the merged tree, on eve
 push to `main` and on each new `beta` head at the top of the hour, releasable or
 not, and only then tags, so a red build cannot become a release. It is the one gate a push gets: the CI workflow runs on
 pull requests only, and the release PR from `beta` to `main` is skipped there
-because its head is a `beta` commit the release run has already verified and
-marked with a `build` status. On `main` the gate is not run again when beta's release
+because its head is a `beta` commit the release run verifies and marks with a
+`build` status at the next hourly run. On `main` the gate is not run again when beta's release
 run passed it on the same tree, apart from the version its release bump changed in
 `package.json` and `package-lock.json` (`scripts/verified-tree.ts`); any other
 difference, or any doubt, and it runs.
