@@ -17,12 +17,10 @@
 import assert from "node:assert/strict";
 import { after, describe, it } from "node:test";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-ticks-boot-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-ticks-boot-", { home: true });
 
 // Written BEFORE either module is imported, so this is the state a restarted
 // server finds on disk and nothing in this process ever put it in memory.
@@ -50,7 +48,6 @@ ctl.startUpdateChecks = () => {};
 
 after(async () => {
   stageController.pauseBackgroundWork();
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 describe("the checklist store is loaded at boot", () => {

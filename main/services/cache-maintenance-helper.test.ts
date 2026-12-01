@@ -3,14 +3,13 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 
 import { captureConsole } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "su-maint-"));
-process.env.STAGE_UTILITY_DATA = dataDir;
+const dataDir = tempDataDir("su-maint-");
 // After the data directory is set: the modules read it.
 const { cacheMaintenance } = await import("./cache-maintenance.js");
 const { pkgVersion } = await import("./updater.js");
@@ -34,7 +33,6 @@ describe("cache maintenance", () => {
       assert.deepEqual(await fs.readdir(path.join(root, pkgVersion())), ["keep"]);
     } finally {
       cacheMaintenance.stop();
-      await fs.rm(dataDir, { recursive: true, force: true });
     }
   });
 });
