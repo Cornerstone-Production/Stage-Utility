@@ -577,14 +577,25 @@ describe("records that arrive after the boot repair ran, when their repair canno
     assert.equal((await historyRepairsStore.load())["old-boot-close-gaps"], undefined, "the next start will not try again");
   });
 
-  it("reports the repair's own failure when handing it on fails too", async (t) => {
+  it("reports both failures when handing the repair on fails too, so the caller knows nothing will retry it", async (t) => {
+    // The marker is still set, so the next boot skips the repair: logging the marker's
+    // failure and throwing only the repair's would leave the caller saying "tried again
+    // at the next start" when nothing will.
     t.mock.method(attendanceStore, "list", async () => {
       throw new Error("EIO listing");
     });
     t.mock.method(historyRepairsStore, "update", async () => {
       throw new Error("marker disk full");
     });
-    await assert.rejects(repairArrivedRecords(new Set(["any"])), /EIO listing/);
+    const err = await repairArrivedRecords(new Set(["any"])).then(
+      () => assert.fail("the repair did not throw"),
+      (e: unknown) => e,
+    );
+    assert.ok(err instanceof AggregateError, "only one of the two failures was thrown");
+    assert.deepEqual(err.errors.map((e: Error) => e.message), ["EIO listing", "marker disk full"]);
+    assert.match(err.message, /EIO listing/);
+    assert.match(err.message, /not tried again at the next start/);
+    assert.match(err.message, /marker disk full/);
   });
 
   it("leaves the marker when it finished", async () => {
