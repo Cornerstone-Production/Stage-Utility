@@ -18,14 +18,12 @@
 import assert from "node:assert/strict";
 import { describe, it, beforeEach, type TestContext } from "node:test";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 
 import type { ServiceAttendance, ServiceSplHistory, ServiceTimeline } from "../types/stage.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-reconcile-repair-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-reconcile-repair-", { home: true });
 
 const { settingsStore } = await import("./settings-store.js");
 await settingsStore.patch({ timezone: "America/Chicago" });
