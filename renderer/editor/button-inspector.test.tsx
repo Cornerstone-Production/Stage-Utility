@@ -29,11 +29,12 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import type { LayoutObjectConfig } from "@main/types/views.js";
-import { eventually, installDom } from "../test-dom.js";
+import { eventually, installRenderDom } from "../test-dom.js";
 import { reply } from "../test-fixtures/fetch-log.js";
 import { OWNER, PRESS_17_2_0, owned, manifest, serve as serveButtons } from "../test-fixtures/button-server.js";
 
-const teardown = installDom();
+// A render dom: the commands' option sources read the page's stage state, which opens the stream.
+const teardown = installRenderDom();
 
 const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
 const React = await import("react");
