@@ -326,8 +326,8 @@ describe("the helper's download reaches the release", () => {
       assert.equal(evaluate(say.if as string, { published: "true", present: "true", helperResult: result }), want, `helper ${result}`);
     }
     assert.match(say.run as string, /::error title=Mac output helper::.*failed or was cancelled.*released without StageUtilityOutput/);
-    // The release is still created, and not behind that condition.
-    assert.equal(create?.if, undefined, "the create step must not be conditional on the helper");
+    // The release is still created, and not behind that condition: only an existing release skips it.
+    assert.equal(create?.if, "steps.existing.outputs.exists == 'false'", "the create step must not be conditional on the helper");
     assert.ok((artifacts.steps ?? []).indexOf(say) < (artifacts.steps ?? []).indexOf(create as Step), "the annotation comes before the release is created");
     assert.ok((artifacts.if as string).includes("always()"));
   });

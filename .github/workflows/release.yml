@@ -892,7 +892,7 @@ jobs:
     # delay it: the archives wait for the helper job to finish, up to its 60
     # minute timeout plus any wait for a macOS runner. A failed or cancelled
     # helper is announced by the error step below.
-    needs: [release, archives, helper, sign]
+    needs: [release, archives, helper-gate, helper, sign]
     # `always()`, not the default success(): once the tag is pushed the
     # archives must follow whatever happens to the release job afterwards — a
     # failed status write, or a hand on the cancel button — because a tag with
@@ -934,7 +934,7 @@ jobs:
         # A missing architecture leaves the release without it, and the installer
         # does NOT recover from that: a Mac on that architecture whose server runs
         # this version cannot install the helper until the server updates to a
-        # release that has it.
+        # release that has it. The last step names what is missing.
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: output-helper-*
@@ -949,7 +949,7 @@ jobs:
         env:
           V: ${{ needs.release.outputs.version }}
         run: |
-          echo "::error title=Mac output helper::a helper build failed or was cancelled, so v$V is released without StageUtilityOutput for that architecture. Those Macs cannot install the helper until their server updates to a release that has it."
+          echo "::error title=Mac output helper::a helper build failed or was cancelled, so v$V is released without StageUtilityOutput for that architecture (the last step names each missing file). Those Macs cannot install the helper until their server updates to a release that has it."
 
       - name: Fetch the release signatures
         # Only from a sign job that succeeded. Without them the release is still
@@ -967,7 +967,31 @@ jobs:
       # release cannot be added to, so v1.9.2 shipped with no downloads and every
       # install command that resolves releases/latest broke. Prereleases were
       # unaffected, which is why this survived the whole beta line.
+      # A rerun of this job (after a helper that never got a runner, say) finds
+      # the release already published. Releases here are immutable once
+      # published, so there is nothing to add to and nothing to create: the run
+      # skips the create rather than failing on it, and the last step names what
+      # the release is missing.
+      - name: Is the release published already
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ needs.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          if out=$(gh release view "v$V" --json name 2>&1); then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "[release] v$V is published already and cannot be added to; not creating it again"
+          elif grep -q "release not found" <<<"$out"; then
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "$out"
+            echo "::error::could not tell whether v$V is published"
+            exit 1
+          fi
+
       - name: Create the release with its archives
+        if: steps.existing.outputs.exists == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
           V: ${{ needs.release.outputs.version }}
@@ -1032,6 +1056,21 @@ jobs:
             "$kind" \
             "${assets[@]}"
           echo "published v$V with ${#assets[@]} assets"
+
+      # Every asset a release of this tree should carry, against what it has, on a
+      # [release] line and the run page (scripts/release-assets.ts).
+      - name: Name what the release is missing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ needs.release.outputs.version }}
+          HELPER: ${{ needs.helper-gate.outputs.present }}
+          ARCHES: arm64 x86_64
+        run: |
+          set -euo pipefail
+          ARCHIVES=$(find dist -maxdepth 1 -name '*.tar.gz' -exec basename {} \;)
+          PRESENT=$(gh release view "v$V" --json assets --jq '.assets[].name')
+          export ARCHIVES PRESENT
+          node --no-warnings scripts/release-assets.ts
 
       - name: Update the Homebrew tap
         # Skipped until STAGE_TAP_TOKEN exists, so this cannot fail a release

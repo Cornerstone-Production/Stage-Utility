@@ -113,6 +113,7 @@ describe("how the scripts are started", () => {
       ".github/workflows/commit-lint.yml: node scripts/check-commit-subjects.ts",
       ".github/workflows/coverage.yml: node --no-warnings scripts/run-tests.ts",
       ".github/workflows/public-hygiene.yml: node scripts/check-public-hygiene.ts",
+      ".github/workflows/release.yml: node --no-warnings scripts/release-assets.ts",
       ".github/workflows/release.yml: node --no-warnings scripts/release-notes.ts",
       ".github/workflows/release.yml: node --no-warnings scripts/release-pending.ts",
       ".github/workflows/release.yml: node --no-warnings scripts/update-homebrew-formula.ts",

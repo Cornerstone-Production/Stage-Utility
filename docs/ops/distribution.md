@@ -135,8 +135,19 @@ as usual (the archives are built beside them, but publishing waits for both, up 
 their 60-minute timeout). Macs on the missing architecture whose server runs that
 version cannot install the helper until the server updates.
 
-The assets are made before
-the release is created, because a published release cannot be added to.
+The assets are made before the release is created, because releases in this
+repository are immutable: a published release cannot be added to, so a missing asset
+cannot be uploaded afterwards, by a rerun or by hand. The next release carries it. The
+artifacts job's last step compares what the release has with what it should and names
+each missing file, on the run page and in the log:
+
+```
+[release] v1.29.1-beta.5 published without: StageUtilityOutput-x86_64.zip, StageUtilityOutput-x86_64.zip.sig; a published release cannot be added to, so the next release carries them
+```
+
+Re-running the failed jobs of such a run builds what failed but cannot attach it: the
+artifacts job finds the release published, skips creating it, and names the gap again.
+It never bumps or tags a second time; the release job that did is not re-run.
 
 The app is compiled fresh for every release, since the version is stamped into it and
 the helper's updater compares that. What is cached between release runs is the
