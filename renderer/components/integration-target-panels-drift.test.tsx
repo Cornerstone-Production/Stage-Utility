@@ -262,9 +262,33 @@ describe("a Test answer", () => {
     }
   });
 
-  // A provider change also takes the answer down (wireless handleProviderChange). It
-  // is not unit-tested: it goes through a Radix Select, which jsdom cannot open.
-  // Driven in a browser instead.
+  // A provider change also takes the answer down (wireless handleProviderChange). Radix's
+  // Select cannot be opened in jsdom, but it keeps a native <select> beside the trigger that
+  // reports the same value, so the test changes that one and the real handler runs.
+  test("goes when the operator changes the provider it ran against, on the wireless panel", async () => {
+    const providers = [
+      { id: "p", kind: "wireless", label: "Receiver", configSchema: [{ key: "host", label: "Host", type: "text", placeholder: "Receiver address" }] },
+      { id: "q", kind: "wireless", label: "Other", configSchema: [] },
+    ];
+    const net = stub(
+      { ...WL_READS([WL_CONN({ providerId: "p", config: { host: "192.0.2.5" } })]), "/api/wireless/providers": providers },
+      { "/api/wireless/connections/w1/test": () => ok({ ok: true, message: "Reached it" }) },
+    );
+    try {
+      await mount(React.createElement(WirelessConnectionsPanel));
+      fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Expand" })));
+      fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Test" })));
+      await eventually(() => assert.match(text(document.body), /Reached it/));
+      const native = document.querySelector("select");
+      assert.ok(native, "Radix no longer renders its native select: drive the provider change another way");
+      fireEvent.change(native, { target: { value: "q" } });
+      await eventually(() => assert.ok(net.calls.includes("PATCH /api/wireless/connections/w1"), `no provider write: ${JSON.stringify(net.calls)}`));
+      await settle();
+      assert.doesNotMatch(text(document.body), /Reached it/, "an answer about the old device stayed on screen");
+    } finally {
+      net.restore();
+    }
+  });
 
   test("that the server refuses is logged under [osc], as the wireless panel's is", async () => {
     const net = stub(OSC_READS([OSC_TARGET()]), { "/api/osc/targets/t1/test": () => reply(500, { error: "socket closed" }) });

@@ -25,6 +25,7 @@ import { configSnapshot } from "./config-snapshot.js";
 import { settingsStore } from "./settings-store.js";
 import { atomicWrite } from "./write-queue.js";
 import { scrub } from "./scrub.js";
+import { clearedInterval } from "./timers.js";
 
 export interface BackupSchedule {
   enabled: boolean;
@@ -94,8 +95,7 @@ class BackupScheduler {
   }
 
   stop(): void {
-    if (this.timer) clearInterval(this.timer);
-    this.timer = null;
+    this.timer = clearedInterval(this.timer);
   }
 
   private async tick(): Promise<void> {

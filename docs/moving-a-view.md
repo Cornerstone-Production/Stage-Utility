@@ -86,7 +86,7 @@ one of yours is never silent.
 | ServiceCue layouts | The layouts a ServiceCue view in the file uses. A layout whose id is already here is kept as yours; one whose name is taken arrives as `<name> 2` (the first free number), and the import report says so |
 | Notes and checklists | Keyed to their objects, so they follow them |
 | Images | Stored by content hash, so a logo you already have is shared, not duplicated |
-| OSC and RossTalk targets | Definition only. A target you already have with the same id is kept as yours |
+| OSC and RossTalk targets | Definition only. A target you already have with the same id is kept as yours. An OSC target exported switched off by a release that still sent to it arrives on ([OSC](integrations/osc.md#how-it-works)) |
 
 ## What does not, and why
 

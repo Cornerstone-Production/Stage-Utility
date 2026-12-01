@@ -74,6 +74,8 @@ export function ButtonPressSheet({
             c={draft}
             cues={cues}
             onConfig={(next) => setDraft(next as CueButtonConfig)}
+            // Home saves the whole tile without a revision, so the draft takes the command too.
+            onBound={(cue) => cue !== null && setDraft({ ...draftNow.current, cue })}
             settleRef={settle}
             draftObjects={cards}
           />

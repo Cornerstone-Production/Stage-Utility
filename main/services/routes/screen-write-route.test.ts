@@ -404,7 +404,7 @@ describe("POST /api/views/:id/surface", () => {
     assert.deepEqual(controlSurfaces("ctl-a"), [false, false]);
   });
 
-  it("refuses a view that cannot be a control surface, and a missing one, with the reason as a 400", async () => {
+  it("refuses a view that cannot be a control surface with the reason as a 400, and a missing one as a 404", async () => {
     ctl.state = { ...ctl.state, views: [...views(), { id: "mics", name: "Mic board", kind: "slots", createdAt: NOW }] as unknown as View[] };
     const refused = await post("/api/views/mics/surface", { surface: "console" });
     assert.equal(refused.status, 400);
@@ -413,7 +413,7 @@ describe("POST /api/views/:id/surface", () => {
     assert.equal(patched.status, 400, "PATCH took the view the POST refused");
     assert.equal(views().find((v) => v.id === "mics")!.surface, undefined);
     const missing = await post("/api/views/ghost/surface", { surface: "display" });
-    assert.equal(missing.status, 400);
+    assert.equal(missing.status, 404);
     assert.match((missing.json as { error: string }).error, /not found/);
   });
 
@@ -535,10 +535,10 @@ describe("POST /api/devices/claim — a new screen", () => {
     assert.equal((await kioskDevicesStore.load()).some((d) => d.id === device.id), false, "the device was bound by a refused claim");
   });
 
-  it("refuses a bad body with nothing created and the device still unclaimed", async () => {
+  it("refuses a view that is not there with nothing created and the device still unclaimed", async () => {
     recordSeen(device);
     const r = await claim({ name: "Nope", viewId: "ghost" });
-    assert.equal(r.status, 400);
+    assert.equal(r.status, 404);
     assert.equal(outputs().length, 4);
     assert.equal(views().length, 2);
     assert.equal((await kioskDevicesStore.load()).length, 0);
@@ -813,7 +813,7 @@ describe("DELETE /api/views/:id?ifUnshown=1 — delete a view only if no screen 
     }
     assert.equal((await deleting).status, 200);
     const made = await making!;
-    assert.equal(made.status, 400, JSON.stringify(made.json));
+    assert.equal(made.status, 404, JSON.stringify(made.json));
     assert.equal(outputs().find((o) => o.id === "display-1")?.viewId, "wall-a", "a screen was pointed at a view that is gone");
     assert.equal(outputs().some((o) => o.name === "Wing"), false);
   });
@@ -1000,14 +1000,94 @@ describe("DELETE /api/views/:id?ifUnshown=1 — delete a view only if no screen 
   });
 
   it("every view write that finds no view answers 404 with the one sentence, not 500", async () => {
+    // The route throws and the dispatcher answers, so the status, code and sentence are the dispatcher's rules.
+    const { handlerErrorStatus, handlerErrorCode } = await import("../remote-server.js");
+    const { replyMessage } = await import("../reply-error.js");
+    const answered = async (opts: Parameters<typeof callRoute>[2]) => {
+      const err = await callRoute(viewRoutes, "/api/views/ghost", opts).then(() => null, (e: unknown) => e);
+      assert.ok(err, `${JSON.stringify(opts)}: the route answered itself instead of throwing`);
+      const status = handlerErrorStatus(err);
+      return { status, code: handlerErrorCode(err, status), message: replyMessage(err) };
+    };
     const asked = [{ layout }, { name: "x" }, { hideChrome: true }, { showInSidebar: false }, { ndiSource: "a" }, { kind: "custom" }, { surface: "display" }, { slotsLayout: null }, { serviceCueLayoutId: null }];
     for (const patch of asked) {
-      const r = await callRoute(viewRoutes, "/api/views/ghost", { method: "PATCH", body: patch });
-      assert.equal(r.status, 404, `${Object.keys(patch)[0]}: ${JSON.stringify(r.json)}`);
-      assert.match((r.json as { error: string }).error, /not found/);
+      const r = await answered({ method: "PATCH", body: patch });
+      assert.deepEqual([r.status, r.code], [404, "view-not-found"], Object.keys(patch)[0]);
+      assert.match(r.message, /not found/);
     }
-    const gone = await callRoute(viewRoutes, "/api/views/ghost", { method: "DELETE" });
-    assert.equal(gone.status, 404, JSON.stringify(gone.json));
+    const gone = await answered({ method: "DELETE" });
+    assert.deepEqual([gone.status, gone.code], [404, "view-not-found"]);
+  });
+});
+
+// reloadViews reads views.json back into the state after an import. A write whose save is still
+// waiting in the store's queue has put its change in the state and not yet in the file, so a read
+// then is older than the state, and assigning it puts the change back for good: the file goes on
+// to hold it, and every page shows the old list until the next write.
+describe("reloadViews while a view write's save is still waiting", () => {
+  const ROWS: [string, () => Promise<unknown>, (list: View[]) => boolean][] = [
+    ["setViewLayout (in a viewWrites turn)", () => stageController.setViewLayout("wall-a", { ...layout, objects: [] } as never), (l) => l.find((v) => v.id === "wall-a")?.layoutRev === 1],
+    ["renameView", () => stageController.renameView("wall-a", "Renamed"), (l) => l.find((v) => v.id === "wall-a")?.name === "Renamed"],
+    ["reorderViews", () => stageController.reorderViews(["ctl-a", "wall-a"]), (l) => l[0]?.id === "ctl-a"],
+    ["setViewHideChrome", () => stageController.setViewHideChrome("wall-a", true), (l) => l.find((v) => v.id === "wall-a")?.hideChrome === true],
+    ["setViewSurface", () => stageController.setViewSurface("wall-a", "console", { screensConfirmed: true }), (l) => l.find((v) => v.id === "wall-a")?.surface === "console"],
+    ["setViewBoard", () => stageController.setViewBoard("slots-a", "b-two"), (l) => l.find((v) => v.id === "slots-a")?.boardId === "b-two"],
+  ];
+  for (const [name, write, landed] of ROWS) {
+    it(`${name}: the change is still there once the reload has run`, async () => {
+      const internals = ctl as unknown as { boards: Map<string, unknown> };
+      internals.boards.set("b-one", { id: "b-one", name: "One", columnWidthIn: 5 });
+      internals.boards.set("b-two", { id: "b-two", name: "Two", columnWidthIn: 5 });
+      ctl.state = { ...ctl.state, views: [...views(), { id: "slots-a", name: "Mics", kind: "slots", surface: "display", boardId: "b-one", createdAt: NOW }] as unknown as View[] };
+      await viewsStore.save(views());
+      let release!: () => void;
+      const gate = new Promise<void>((r) => { release = r; });
+      let saving!: () => void;
+      const saveStarted = new Promise<void>((r) => { saving = r; });
+      // An earlier write to the file still going: the save below waits behind it in the store's queue.
+      const queue = viewsStore as unknown as { enqueue(fn: () => Promise<void>): Promise<void> };
+      const earlier = queue.enqueue(() => gate);
+      const realSave = viewsStore.save.bind(viewsStore);
+      viewsStore.save = (list: View[]) => { saving(); return realSave(list); };
+      try {
+        const writing = write();
+        await saveStarted;
+        const reloading = stageController.reloadViews();
+        // Not released until the reload has had every turn it can take while the save waits.
+        await new Promise((r) => setTimeout(r, 20));
+        release();
+        await Promise.all([earlier, writing, reloading]);
+      } finally {
+        release();
+        viewsStore.save = realSave;
+        internals.boards.delete("b-one");
+        internals.boards.delete("b-two");
+      }
+      assert.equal(landed(views()), true, "the reload put the old list back over the write");
+      assert.equal(landed((await viewsStore.load()) as View[]), true, "views.json lost the write");
+    });
+  }
+});
+
+describe("reloadViews while a write begins after it has started waiting", () => {
+  it("keeps a rename made while the reload waits on an earlier save", async () => {
+    await viewsStore.save(views());
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const queue = viewsStore as unknown as { enqueue(fn: () => Promise<void>): Promise<void> };
+    const earlier = queue.enqueue(() => gate);
+    let reloading: Promise<unknown>;
+    let renaming: Promise<unknown>;
+    try {
+      reloading = stageController.reloadViews();
+      await new Promise((r) => setTimeout(r, 20));
+      renaming = stageController.renameView("wall-a", "Renamed");
+      await new Promise((r) => setTimeout(r, 20));
+    } finally {
+      release();
+    }
+    await Promise.all([earlier, reloading, renaming]);
+    assert.equal(views().find((v) => v.id === "wall-a")?.name, "Renamed", "the reload put the old list back over a write that began while it waited");
   });
 });
 

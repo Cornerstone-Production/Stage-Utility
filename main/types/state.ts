@@ -141,6 +141,9 @@ export interface StageState {
   appIconBackground: string;
   /** The browser tab's background: `#rrggbb`, or "none" for the logo alone on the tab strip. */
   appIconTabBackground: string;
+  /** The colour the stored icon PNGs were drawn in. Not `appIconBackground` only after that colour was
+   *  saved alone as a page closed: Branding redraws the images when it sees the two differ. */
+  appIconDrawnBackground: string;
   /** The icon's square art, transparent where the upload was: the stored image the
    *  tab icon is drawn from (in the browser, in the ink the tab needs). Null with no custom icon. */
   appIconArt: string | null;

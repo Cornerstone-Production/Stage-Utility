@@ -18,7 +18,7 @@ import * as path from "node:path";
 
 import type { DeviceStatus } from "../types/devices.js";
 import type { ChargerBayDTO } from "../types/state.js";
-import { sleep } from "./fixtures/within.js";
+import { sleep, until } from "./fixtures/within.js";
 
 const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-charger-live-"));
 process.env.STAGE_UTILITY_DATA = TMP;
@@ -41,18 +41,20 @@ const bay = (battery: number): DeviceStatus => ({
   cycles: 12, health: 98, tempC: 30, updatedAt: new Date().toISOString(),
 });
 
+/** A browser has been sent this battery level for the bay, on whichever channel carried it. */
+const reading = (battery: number): boolean => heard.some((h) => h.bays.some((b) => b.id === "charger-1::2" && b.battery === battery));
+
 describe("a charger bay's reading", () => {
   it("reaches a watching browser when it changes, with nothing structural changing", async () => {
     setSubscriberCheck(() => true);
     try {
       stageController.applyDeviceStatus("charger-1::2", bay(50));
-      await sleep(250);
+      await until(() => reading(50), () => `the first reading to reach a browser; heard: ${JSON.stringify(heard)}`);
       heard.length = 0;
       stageController.applyDeviceStatus("charger-1::2", { ...bay(60), updatedAt: new Date().toISOString() });
-      await sleep(250);
-      const latest = heard.flatMap((h) => h.bays.filter((b) => b.id === "charger-1::2").map((b) => `${h.channel} ${b.battery}`));
-      assert.ok(latest.some((l) => l.endsWith(" 60")), `the new reading reached no browser; heard: ${JSON.stringify(latest)}`);
-      // Change-driven: the same reading again sends nothing.
+      await until(() => reading(60), () => `the new reading to reach a browser; heard: ${JSON.stringify(heard)}`);
+      // Change-driven: the same reading again sends nothing. Absence cannot be waited into
+      // being true, so this one is a sleep, long enough for the coalescing flush to have run.
       heard.length = 0;
       stageController.applyDeviceStatus("charger-1::2", { ...bay(60), updatedAt: new Date(Date.now() + 1000).toISOString() });
       await sleep(250);

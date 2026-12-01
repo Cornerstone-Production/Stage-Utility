@@ -55,6 +55,9 @@ export interface AppIconSettings {
   appIconBackground: string;
   /** The tab icon's background; absent in settings written before it existed, which read as "none". */
   appIconTabBackground: string;
+  /** The colour the stored PNGs were drawn in. It differs from `appIconBackground` only after a colour was
+   *  saved alone as a page closed; Branding redraws the images then. Absent reads as "matches". */
+  appIconDrawnBackground: string;
   appIconApple: string | null;
   appIcon192: string | null;
   appIcon512: string | null;
@@ -68,6 +71,7 @@ export const NO_APP_ICON: AppIconSettings = {
   appIconCrop: null,
   appIconBackground: DEFAULT_ICON_BACKGROUND,
   appIconTabBackground: NO_TAB_BACKGROUND,
+  appIconDrawnBackground: DEFAULT_ICON_BACKGROUND,
   appIconApple: null,
   appIcon192: null,
   appIcon512: null,
@@ -102,13 +106,16 @@ export function isTabBackground(v: unknown): v is string {
  * background (phones still need a colour); the tab, which has no stored value,
  * starts transparent.
  */
-export function iconBackgrounds(settings: { appIconBackground?: string; appIconTabBackground?: string }): {
+export function iconBackgrounds(settings: { appIconBackground?: string; appIconTabBackground?: string; appIconDrawnBackground?: string }): {
   home: string;
   tab: string;
+  drawn: string;
 } {
+  const home = settings.appIconBackground ?? DEFAULT_ICON_BACKGROUND;
   return {
-    home: settings.appIconBackground ?? DEFAULT_ICON_BACKGROUND,
+    home,
     tab: settings.appIconTabBackground ?? NO_TAB_BACKGROUND,
+    drawn: settings.appIconDrawnBackground ?? home,
   };
 }
 
@@ -218,6 +225,7 @@ export function iconToSettings(icon: AppIconInput | null): AppIconSettings {
     appIconCrop: icon.crop,
     appIconBackground: icon.background,
     appIconTabBackground: icon.tabBackground ?? NO_TAB_BACKGROUND,
+    appIconDrawnBackground: icon.background,
     appIconApple: icon.apple,
     appIcon192: icon.any192,
     appIcon512: icon.any512,

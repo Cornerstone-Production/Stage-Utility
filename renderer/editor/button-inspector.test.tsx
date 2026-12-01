@@ -78,12 +78,21 @@ function mount(initial: ButtonConfig, owner = OWNER, opts: { throwOnce?: boolean
       objectId: owner.objectId,
       draftObjects: opts.draft ?? [],
       onConfig: (next: LayoutObjectConfig) => {
+        configs.push(next);
+        setC(next as ButtonConfig);
+      },
+      // The pick's command, as the layout editor takes it: into the Button, not as an edit.
+      onBound: (cue: string | null) => {
         if (!threw) {
           threw = true;
           throw new Error("boom");
         }
-        configs.push(next);
-        setC(next as ButtonConfig);
+        if (cue === null) return;
+        setC((prev) => {
+          const next = { ...prev, cue };
+          configs.push(next);
+          return next;
+        });
       },
     });
   }

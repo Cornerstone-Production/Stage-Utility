@@ -1051,7 +1051,13 @@ class ConfigSnapshotService {
       if (isNotFound(err)) throw new Error(`There is no saved snapshot "${id}".`, { cause: err });
       throw err;
     }
-    return JSON.parse(raw) as ConfigSnapshot;
+    try {
+      return JSON.parse(raw) as ConfigSnapshot;
+    } catch (err) {
+      // A damaged file is the store's fault, not a bad request: 503 (StoreReadError).
+      console.warn(`[config-snapshot] snapshot ${id}.json is not valid JSON: ${scrub(errorMessage(err))}`);
+      throw new StoreReadError(`snapshot ${id}.json`, err, "is damaged and cannot be recalled");
+    }
   }
 
   async delete(id: string): Promise<void> {

@@ -6,6 +6,9 @@
 //    after a typing delay (500 ms), and the write binds the Button on its own: a Save inside
 //    that window stored the layout with the Button unbound, and the bind then landed on an
 //    editor that had left edit mode. Home's sheet already waited; the inspector did not.
+//  - THE PICKER'S OWN SAVE IS NOT A CONFLICT. The server's bind moves the layout's
+//    revision, so an editor opened before it is told it changed elsewhere; the editor that
+//    picked moves its own revision past that bind, and only when the bind is all that changed.
 //  - A REFUSED WRITE STORES NOTHING. The operator was told the Button is not bound, and a
 //    Save that stored it anyway would read as saved.
 //
@@ -27,6 +30,7 @@ const React = await import("react");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { TooltipProvider, Toaster } = await import("../components/ui/index.js");
 const { LayoutEditor } = await import("./layout-editor.js");
+const { ViewLayoutEditor } = await import("./view-layout-editor.js");
 const { timing } = await import("./action-pane.js");
 const { RouterContextProvider, createRouter, createRootRoute, createMemoryHistory } = await import("@tanstack/react-router");
 const testRouter = createRouter({
@@ -57,12 +61,14 @@ const VIEW = {
   },
 } as unknown as View;
 
-async function mount(serveOpts: Parameters<typeof serve>[0] = {}) {
+/** `opened`: mount the saved view's editor at this revision, recording the revision each Save sends. */
+async function mount(serveOpts: Parameters<typeof serve>[0] = {}, opened?: number) {
   const server = serve({
     ...serveOpts,
     extra: (url) => (url.includes("/api/layout-groups") ? reply(200, []) : undefined),
   });
   const saved: LayoutObject[][] = [];
+  const sentRevs: (number | undefined)[] = [];
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   await mountInAct(render, 
     React.createElement(
@@ -75,22 +81,38 @@ async function mount(serveOpts: Parameters<typeof serve>[0] = {}) {
           TooltipProvider,
           null,
           React.createElement(Toaster),
-          React.createElement(LayoutEditor, {
-            view: VIEW,
-            templates: [],
-            startEditing: true,
-            onSave: async (layout: { objects: LayoutObject[] }) => {
-              saved.push(layout.objects);
-            },
-            onSaveTemplate: async () => {},
-            onUpdateTemplate: async () => {},
-            onDeleteTemplate: async () => {},
-          }),
+          opened === undefined
+            ? React.createElement(LayoutEditor, {
+                view: VIEW,
+                templates: [],
+                startEditing: true,
+                onSave: async (layout: { objects: LayoutObject[] }) => {
+                  saved.push(layout.objects);
+                },
+                onSaveTemplate: async () => {},
+                onUpdateTemplate: async () => {},
+                onDeleteTemplate: async () => {},
+              })
+            : React.createElement(ViewLayoutEditor, {
+                view: { ...VIEW, layoutRev: opened },
+                templates: [],
+                startEditing: true,
+                handlers: {
+                  handleSetViewLayout: async (_id: string, layout: { objects: LayoutObject[] }, rev?: number) => {
+                    saved.push(layout.objects);
+                    sentRevs.push(rev);
+                    return { rev: (rev ?? 0) + 1, discarded: false };
+                  },
+                  handleSaveLayoutTemplate: async () => {},
+                  handleUpdateLayoutTemplate: async () => {},
+                  handleDeleteLayoutTemplate: async () => {},
+                } as never,
+              }),
         ),
       ),
     ),
   );
-  return { server, saved };
+  return { server, saved, sentRevs };
 }
 
 /** Select the Button, change its label (so the editor is dirty), choose App action, type a message. */
@@ -134,4 +156,22 @@ test("Save stores nothing when the command could not be written", async () => {
   // The press write's own refusal, told once: the reason, not the reason twice.
   const toasts = [...document.querySelectorAll("li[data-state]")].filter((t) => /already used by/.test(t.textContent ?? ""));
   assert.equal(toasts.length, 1, "the refusal was not toasted exactly once");
+});
+
+test("the picking editor's Save carries the revision past its own bind, so it does not warn about itself", async () => {
+  const { saved, sentRevs } = await mount({ layoutRev: 4 }, 3);
+  await typeAMessage();
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await eventually(() => assert.equal(saved.length, 1));
+  assert.deepEqual(sentRevs, [4], "the Save was sent at the revision from before its own bind");
+  assert.match(cueOf(saved[0]!), /^btn_go/);
+});
+
+test("a bind that is not the only change since this editor opened leaves its revision, so the Save is warned", async () => {
+  // Someone else saved (4) before this pick's bind (5).
+  const { saved, sentRevs } = await mount({ layoutRev: 5 }, 3);
+  await typeAMessage();
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await eventually(() => assert.equal(saved.length, 1));
+  assert.deepEqual(sentRevs, [3]);
 });

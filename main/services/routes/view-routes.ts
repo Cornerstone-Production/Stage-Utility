@@ -26,7 +26,7 @@ import { type RouteCtx, json, error, BodyTooLargeError, isDisplayKind, MAX_CONFI
 import { isLayoutShape, isSlotsLayoutValue, type ViewSurface } from "../../types/views.js";
 import type { ViewKind, LayoutDTO, LayoutObject, Slot, ViewSlotsLayout, SlotsPreviewTarget, SlotsScope } from "../../types/stage.js";
 import { readSlotsTarget, INVALID_TARGET, TARGET_ERROR } from "../slots-target-body.js";
-import { LayoutConflictError, SlotsNotFoundError, stageController, ViewNotFoundError, ViewScreensChangedError, ViewShownError } from "../stage-controller.js";
+import { LayoutConflictError, SlotsNotFoundError, stageController, ViewScreensChangedError, ViewShownError } from "../stage-controller.js";
 import { isSelectionList } from "../../types/calendar.js";
 import { calendarBroadcaster } from "../calendar-broadcaster.js";
 import { attachmentDisposition, datedExportFilename } from "../export-filename.js";
@@ -59,17 +59,7 @@ function reloadFailureNotice(err: unknown): string {
   return `The running server did not pick the views up: ${replyMessage(err)} — restart it before editing them.`;
 }
 
-/** Every write to a view that is not there is a 404 with the one sentence, whichever route asked. */
 export async function viewRoutes(c: RouteCtx): Promise<void> {
-  try {
-    await viewRoutesNow(c);
-  } catch (err) {
-    if (!(err instanceof ViewNotFoundError)) throw err;
-    error(c.res, err.message, 404, err.code);
-  }
-}
-
-async function viewRoutesNow(c: RouteCtx): Promise<void> {
   const { req, res, pathname, method, url } = c;
     if (method === "GET" && pathname === "/api/displays") {
       json(res, stageController.getDisplays());
@@ -294,10 +284,11 @@ async function viewRoutesNow(c: RouteCtx): Promise<void> {
           : {};
         const report = await applyViewBundle(wrapped ? body.bundle : body, opts);
 
-        // BEFORE the reply, not in a finally after it. The importer writes to
-        // several stores directly, so the controller's in-memory views are stale
-        // either way — and a stale list is not merely wrong on screen, it is what
-        // the next rename or delete writes back, erasing whatever did land.
+        // BEFORE the reply, not in a finally after it. The import writes to stores
+        // the controller also holds in memory (views, slot boards, notes), so the
+        // controller is behind the files — and a stale list is not merely wrong on
+        // screen, it is what the next rename or delete writes back, erasing whatever
+        // did land.
         //
         // It used to be `finally { await reloadViews() }`, which ran after the
         // response was already written. A rejection there escaped to the catch

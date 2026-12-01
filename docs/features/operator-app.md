@@ -732,9 +732,11 @@ fill transparency with black, so the home screen always has a color. Changing th
 home-screen background redraws the icon at once. The tab icon is drawn by the browser from
 the stored art and its own background, so changing the tab background saves just that
 color and redraws nothing. A custom color is saved a moment after you stop dragging, and at
-once if you close the dialog, the tab or reload the page, except that a home-screen color
-picked in the last moment before a tab close or reload is not saved (the images are redrawn
-in the browser, which cannot finish as the page goes) and `/log` says so. Installs from before the two were separate keep their one
+once if you close the dialog, the tab or reload the page. A home-screen color picked in the
+last moment before a tab close or reload is saved as the color alone, because the images are
+drawn in the browser, which cannot finish as the page goes; the next time Branding opens it
+sees they do not match and redraws them in that color. Until then phones keep the old images.
+Installs from before the two were separate keep their one
 background on the home screen and get a transparent tab.
 
 With Recolor on, the home-screen art is drawn in whichever ink reads against its

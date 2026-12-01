@@ -857,9 +857,30 @@ describe("POST /api/automation/owned-press", () => {
     const made = (r.json as { cue: string }).cue;
     assert.equal(cueOf(await viewsStore.load(), "v-booth", "b-cue"), made, "the stored Button still names its old command");
     assert.equal(cueOf(stageController.getState().views, "v-booth", "b-cue"), made, "the running state was not told");
-    // Not a layout save: an editor open on this layout saves at the revision it opened.
-    assert.equal(stageController.getState().views.find((v) => v.id === "v-booth")!.layoutRev, revBefore);
+    // A change to the layout like any save: the revision moves, and the reply says to what, so
+    // the editor that picked can move its own past it.
+    const revAfter = stageController.getState().views.find((v) => v.id === "v-booth")!.layoutRev;
+    assert.equal(revAfter, (revBefore ?? 0) + 1, "the bind did not move the layout's revision");
+    assert.equal((r.json as { layoutRev?: number }).layoutRev, revAfter);
     assert.equal(cueOf(await viewsStore.load(), "home", "h-cue"), "projectors", "another Button that named the same command was moved off it");
+  });
+
+  test("an editor that opened the layout before a bind is refused as changed elsewhere", async () => {
+    const booth = stageController.getState().views.find((v) => v.id === "v-booth")!;
+    const opened = booth.layoutRev ?? 0;
+    const stale = JSON.parse(JSON.stringify(booth.layout)) as NonNullable<View["layout"]>;
+    const r = await write({ viewId: "v-booth", objectId: "b-cue" }, { cue: cueOf([booth], "v-booth", "b-cue"), draftButtons: [{ viewId: "v-booth", objectId: "b-copy", cue: cueOf([booth], "v-booth", "b-cue") }] });
+    assert.equal(r.status, 201);
+    await assert.rejects(stageController.setViewLayout("v-booth", stale as never, opened), (e: unknown) => (e as { code?: string }).code === "layout-conflict");
+    assert.equal(cueOf(await viewsStore.load(), "v-booth", "b-cue"), (r.json as { cue: string }).cue, "the stale save put the old command back");
+  });
+
+  test("a rewrite that leaves the stored Button as it was does not move the revision", async () => {
+    const before = stageController.getState().views.find((v) => v.id === "v-booth")!;
+    const r = await write({ viewId: "v-booth", objectId: "b-cue" }, { cue: cueOf([before], "v-booth", "b-cue"), label: "Same cue, nested" });
+    assert.equal(r.status, 200);
+    assert.equal(stageController.getState().views.find((v) => v.id === "v-booth")!.layoutRev, before.layoutRev);
+    assert.equal((r.json as { layoutRev?: number }).layoutRev, undefined);
   });
 
   test("a re-pick binds a saved Button again that was stored on another command, as a rewrite", async () => {
@@ -870,9 +891,12 @@ describe("POST /api/automation/owned-press", () => {
     (back.objects.find((o) => o.id === "b-box")!.children!.find((o) => o.id === "b-cue")!.config as { cue: string }).cue = "projectors";
     await stageController.setViewLayout("v-booth", back as never);
     assert.equal(cueOf(await viewsStore.load(), "v-booth", "b-cue"), "projectors");
+    const revBefore = stageController.getState().views.find((v) => v.id === "v-booth")!.layoutRev ?? 0;
     const r = await write({ viewId: "v-booth", objectId: "b-cue" }, { cue: "projectors", label: "Same cue, nested" });
     assert.equal(r.status, 200);
     assert.equal((r.json as { cue: string }).cue, own.trigger.params.name);
+    // The picker moves its own revision past this, or its next Save is refused as its own conflict.
+    assert.equal((r.json as { layoutRev?: number }).layoutRev, revBefore + 1, "the rewrite's reply did not say the revision it moved to");
     assert.equal(cueOf(await viewsStore.load(), "v-booth", "b-cue"), own.trigger.params.name, "the rewrite left the stored Button on the other command");
   });
 

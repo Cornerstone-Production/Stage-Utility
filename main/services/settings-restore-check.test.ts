@@ -33,6 +33,7 @@ const CASES: Record<string, Case> = {
   appIconApple: { bad: "data:text/html,x", says: "PNG data URL" },
   appIconBackground: { bad: "black", says: "#rrggbb" },
   appIconCrop: { in: { scale: "big", x: 0, y: 0 }, out: null },
+  appIconDrawnBackground: { bad: "black", says: "#rrggbb" },
   appIconMaskable: { bad: {}, says: "PNG data URL" },
   appIconOriginal: { bad: "/etc/passwd", says: "image" },
   appIconTabBackground: { bad: "transparent", says: "#rrggbb hex or \"none\"" },

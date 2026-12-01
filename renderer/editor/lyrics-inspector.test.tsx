@@ -51,7 +51,7 @@ async function mount(config: Record<string, unknown>, instances = [{ id: "defaul
           draftObjects: [], canvas: { width: 1920, height: 1080 }, parentW: 1920, parentH: 1080, nested: false, locked: false,
           onGeom: noop, onStyle: noop, onResetLook: noop,
           onConfig: (c: LayoutObjectConfig) => writes.push(c),
-          onReorder: noop, onDuplicate: noop, onRemove: noop, onReparentOut: noop, onToggleLock: noop, onSaveGroup: noop, onSnapToGrid: noop,
+          onReorder: noop, onDuplicate: noop, onRemove: noop, onReparentOut: noop, onToggleLock: noop, onSaveGroup: noop, onSnapToGrid: noop, onBound: noop,
         }),
       ),
     ),
