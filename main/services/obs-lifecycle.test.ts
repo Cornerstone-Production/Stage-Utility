@@ -9,16 +9,12 @@
 // path too — a second line and a second retry for one failure.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
 import * as net from "node:net";
-import * as os from "node:os";
-import * as path from "node:path";
 import { after, before, beforeEach, test, type TestContext } from "node:test";
 import { until } from "./fixtures/within.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-utility-obs-lifecycle-"));
-process.env.STAGE_UTILITY_DATA = path.join(TMP, "data");
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-utility-obs-lifecycle-", { home: true });
 
 const { obsService } = await import("./obs-service.js");
 const { FakeObs } = await import("./obs-server-harness.js");
@@ -31,7 +27,6 @@ before(async () => {
 after(async () => {
   obsService.stop();
   await fake.close();
-  await fs.rm(TMP, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
 });
 beforeEach(() => {
   obsService.stop();

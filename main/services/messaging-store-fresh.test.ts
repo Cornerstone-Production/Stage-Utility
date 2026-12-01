@@ -4,12 +4,11 @@
 
 import { strict as assert } from "node:assert";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const DATA = fs.mkdtempSync(path.join(os.tmpdir(), "messaging-fresh-"));
-process.env.STAGE_UTILITY_DATA = DATA;
+const DATA = tempDataDir("messaging-fresh-");
 
 const { messagingStore } = await import("./messaging-store.js");
 const { DEFAULT_QUICK_MESSAGES, DEFAULT_QUICK_REPLIES } = await import("../types/messages.js");

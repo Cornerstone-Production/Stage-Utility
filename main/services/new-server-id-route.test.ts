@@ -10,15 +10,13 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
 
 import { serveOnSocket, type SocketServer } from "./fixtures/socket-server.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-new-server-id-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-new-server-id-", { home: true });
 
 const { RemoteServer } = await import("./remote-server.js");
 const { stageController } = await import("./stage-controller.js");
@@ -37,7 +35,6 @@ before(async () => {
 after(async () => {
   await server.close();
   console.log = realLog;
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 async function onDisk(): Promise<unknown> {
