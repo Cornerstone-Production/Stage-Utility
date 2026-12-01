@@ -129,8 +129,9 @@ async function main() {
   const out = (k: string, v: string) => {
     if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `${k}=${v}\n`);
   };
-  if (process.env.GITHUB_REF !== "refs/heads/main") {
-    console.log(`${process.env.GITHUB_REF ?? "no ref"} is not main: the gate runs.`);
+  // The branch the release run's target job resolved: under a schedule GITHUB_REF is main's.
+  if (process.env.TARGET_BRANCH !== "main") {
+    console.log(`${process.env.TARGET_BRANCH ?? "no branch"} is not main: the gate runs.`);
     out("verified", "false");
     return;
   }

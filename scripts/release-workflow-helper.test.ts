@@ -42,7 +42,7 @@ interface Job {
   environment?: string;
   steps?: Step[];
 }
-const doc = parse(fs.readFileSync(WORKFLOW, "utf8")) as { on?: { push?: { branches?: string[] } }; jobs: Record<string, Job> };
+const doc = parse(fs.readFileSync(WORKFLOW, "utf8")) as { on?: { push?: { branches?: string[] }; schedule?: { cron: string }[] }; jobs: Record<string, Job> };
 const jobs = doc.jobs;
 const needsOf = (j: Job): string[] => (j.needs === undefined ? [] : Array.isArray(j.needs) ? j.needs : [j.needs]);
 
@@ -177,9 +177,10 @@ describe("the release itself is unchanged by the helper", () => {
 
   it("the release job does not wait on the macOS build, and keeps its own gates", () => {
     const release = jobs["release"];
-    assert.deepEqual(needsOf(release).sort(), ["already-verified", "verify-checks", "verify-tests"]);
+    assert.deepEqual(needsOf(release).sort(), ["target", "verify-checks", "verify-tests"]);
     const push = release.steps?.find((s) => s.id === "push");
-    assert.ok(push?.run?.includes('git push "$REMOTE" "HEAD:${GITHUB_REF_NAME}"'), "the bump is still pushed fast-forward only");
+    // To the branch the target job resolved: under the hourly schedule GITHUB_REF_NAME is main.
+    assert.ok(push?.run?.includes('git push "$REMOTE" "HEAD:${TARGET_BRANCH}"'), "the bump is still pushed fast-forward only");
     assert.ok(!push?.run?.includes("--force"));
   });
 
@@ -388,37 +389,90 @@ describe("the archives are built beside the helper, not after it", () => {
 });
 
 describe("the gate is not run twice for one tree", () => {
-  const already = jobs["already-verified"];
+  const target = jobs["target"];
 
-  it("asks only on main, with read access to the runs and nothing else", () => {
-    assert.equal(already.if, "${{ github.ref == 'refs/heads/main' }}");
-    assert.deepEqual(already.permissions, { contents: "read", actions: "read" });
-    const check = already.steps?.find((st) => st.id === "check");
+  it("asks only on main, with read access to the runs and statuses and nothing else", () => {
+    assert.deepEqual(target.permissions, { contents: "read", actions: "read", statuses: "read" });
+    const check = target.steps?.find((st) => st.id === "check");
+    assert.equal(check?.if, "steps.target.outputs.branch == 'main'");
     assert.equal(check?.run, "node --no-warnings scripts/verified-tree.ts");
     assert.equal(check?.env?.["GH_TOKEN"], "${{ github.token }}");
-    assert.equal(already.steps?.find((st) => st.uses?.startsWith("actions/checkout@"))?.with?.["fetch-depth"], 0, "the beta commit must be in the clone to compare with");
+    assert.equal(check?.env?.["TARGET_BRANCH"], "${{ steps.target.outputs.branch }}");
+    assert.equal(target.steps?.find((st) => st.uses?.startsWith("actions/checkout@"))?.with?.["fetch-depth"], 0, "the beta commit must be in the clone to compare with");
   });
 
-  it("skips the gate only on a yes, and still runs it when the question was skipped or failed", () => {
+  it("runs the gate when there is something to release and beta did not verify it", () => {
     for (const name of ["verify-checks", "verify-tests"]) {
-      assert.deepEqual(needsOf(jobs[name]), ["already-verified"]);
-      assert.equal(jobs[name].if, "${{ !cancelled() && needs.already-verified.outputs.verified != 'true' }}", `${name} would be skipped with a skipped need`);
+      assert.deepEqual(needsOf(jobs[name]), ["target"]);
+      assert.equal(jobs[name].if, "${{ needs.target.outputs.release == 'true' && needs.target.outputs.verified != 'true' }}");
     }
   });
 
   it("releases on a passed gate or a yes, and on nothing else", () => {
     assert.equal(
       jobs["release"].if,
-      "${{ !cancelled() && (needs.already-verified.outputs.verified == 'true' || (needs.verify-checks.result == 'success' && needs.verify-tests.result == 'success')) }}",
+      "${{ !cancelled() && needs.target.result == 'success' && needs.target.outputs.release == 'true' && (needs.target.outputs.verified == 'true' || (needs.verify-checks.result == 'success' && needs.verify-tests.result == 'success')) }}",
     );
   });
 });
 
-describe("the failure status", () => {
-  it("is written only when a verify job failed, not whenever an ancestor job (already-verified, say) errored", () => {
-    const job = jobs["verify-failed"];
-    assert.deepEqual(needsOf(job).sort(), ["verify-checks", "verify-tests"]);
-    assert.equal(job.if, "${{ failure() && (needs.verify-checks.result == 'failure' || needs.verify-tests.result == 'failure') }}");
+describe("a scheduled run releases beta, not the main it runs from", () => {
+  const target = jobs["target"];
+  const SHA = "${{ needs.target.outputs.sha }}";
+  const TAG = "v${{ needs.release.outputs.version }}";
+
+  it("resolves the branch from the event, and refuses any branch but beta and main", () => {
+    const step = target.steps?.find((st) => st.id === "target");
+    assert.ok(step?.run);
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "su-release-target-"));
+    try {
+      const git = (...args: string[]) => spawnSync("git", args, { cwd: repo, encoding: "utf8" });
+      git("init", "-q");
+      git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "x");
+      const head = git("rev-parse", "HEAD").stdout.trim();
+      const run = (EVENT: string, REF_NAME: string) => {
+        const out = path.join(repo, ".out");
+        fs.writeFileSync(out, "");
+        const r = spawnSync("bash", ["-c", step.run!], { cwd: repo, encoding: "utf8", env: { ...process.env, EVENT, REF_NAME, GITHUB_OUTPUT: out } });
+        return { status: r.status, out: fs.readFileSync(out, "utf8"), err: r.stdout + r.stderr };
+      };
+      assert.deepEqual(run("schedule", "main"), { status: 0, out: `branch=beta\nsha=${head}\n`, err: `releasing from beta at ${head}\n` }, "a schedule's ref is main, and it releases beta");
+      assert.equal(run("workflow_dispatch", "beta").out, `branch=beta\nsha=${head}\n`);
+      assert.equal(run("push", "main").out, `branch=main\nsha=${head}\n`);
+      const stray = run("workflow_dispatch", "feature");
+      assert.equal(stray.status, 1);
+      assert.match(stray.err, /::error::Release runs on beta or main, not feature/);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it("checks out beta's resolved head, or the tag it became, in every job", () => {
+    const refs = Object.entries(jobs).flatMap(([name, j]) =>
+      (j.steps ?? []).filter((st) => st.uses?.startsWith("actions/checkout@")).map((st) => `${name}: ${String(st.with?.["ref"])}`),
+    );
+    assert.deepEqual(refs.sort(), [
+      `archives: ${TAG}`,
+      `artifacts: ${TAG}`,
+      `helper-gate: ${TAG}`,
+      `helper: ${TAG}`,
+      `release: ${SHA}`,
+      `sign: ${TAG}`,
+      "target: ${{ github.event_name == 'schedule' && 'refs/heads/beta' || github.sha }}",
+      `verify-checks: ${SHA}`,
+      `verify-tests: ${SHA}`,
+    ]);
+  });
+
+  it("reads the run's own ref and commit only in the target job, which resolves them", () => {
+    const RUN_REF = /github\.(ref|ref_name|head_ref|sha)\b|GITHUB_(REF|REF_NAME|HEAD_REF|SHA)\b/;
+    const readers = Object.entries(jobs).filter(([, j]) => RUN_REF.test(JSON.stringify(j))).map(([name]) => name);
+    assert.deepEqual(readers, ["target"]);
+    assert.equal(
+      (doc as { concurrency?: { group?: string } }).concurrency?.group,
+      "release-${{ github.event_name == 'schedule' && 'refs/heads/beta' || github.ref }}",
+      "the hourly beta run would queue in main's group",
+    );
   });
 });
 
@@ -433,9 +487,11 @@ describe("the release secrets live in the release environment", () => {
   });
 
   // The environment's branch policy is beta and main. A run elsewhere (workflow_dispatch from
-  // another branch) is refused at the release job, and `published` stays false.
+  // another branch) is refused at the target job, and `published` stays false. The hourly beta
+  // run is a schedule, whose ref is main, so the policy admits it too.
   it("sign and artifacts run only after the release job, which published a tag, so the branch policy cannot refuse a legitimate run", () => {
-    assert.deepEqual(doc.on?.push?.branches, ["beta", "main"]);
+    assert.deepEqual(doc.on?.push?.branches, ["main"]);
+    assert.deepEqual(doc.on?.schedule, [{ cron: "0 * * * *" }]);
     for (const name of ["sign", "artifacts"]) {
       assert.ok(needsOf(jobs[name]).includes("release"), `${name} does not wait for release`);
       assert.ok((jobs[name].if ?? "").includes("needs.release.outputs.published == 'true'"), `${name} can run without a published tag`);

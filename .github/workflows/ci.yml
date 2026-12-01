@@ -1,9 +1,9 @@
 name: CI
 
 on:
-  # Pull requests only. A push to beta or main is gated by release.yml, which
-  # runs the same four steps over the merged tree before it tags, and marks the
-  # commit it pushes with a `build` status. Running this workflow on the push as
+  # Pull requests only. A push to main, and beta's head each hour, is gated by
+  # release.yml, which runs the same four steps over the merged tree before it
+  # tags, and marks the commit it tested with a `build` status. Running this workflow on the push as
   # well was the same suite over the same tree a second time (and, via the
   # dispatch release.yml used to make, a third).
   #

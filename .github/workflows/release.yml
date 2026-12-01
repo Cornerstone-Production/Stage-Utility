@@ -15,21 +15,38 @@
 # TAG-DRIVEN ON PURPOSE. This never rewrites branch history — it commits the
 # version bump forward and tags it. Deployments track `beta` and a force-push
 # would break their in-app updater.
+#
+# BETA RELEASES ON THE HOUR, main on every push. Merges to beta queue up, and the
+# next hourly run tests and releases beta's head with all of them, so a run never
+# tests a commit that a later merge leaves behind. An hour with nothing new ends
+# in seconds (scripts/release-pending.ts).
+#
+# A schedule runs the DEFAULT branch's copy of this file, which is main's: a
+# change to the schedule or to what a scheduled run does takes effect when it
+# reaches main, not when it merges to beta. Under a schedule github.ref and
+# github.sha are main's, so nothing below reads them to learn what is released;
+# the `target` job resolves the branch and commit once and every job uses those.
 
 name: Release
 
 on:
   push:
-    branches: [beta, main]
-  # Re-run a release by hand — after fixing a credential, say, or a step that
+    branches: [main]
+  schedule:
+    - cron: "0 * * * *" # beta, on the hour
+  # Release beta's head now, an urgent fix, without waiting for the hour:
+  #   gh workflow run release.yml --ref beta
+  # Or re-run a release by hand, after fixing a credential, say, or a step that
   # failed downstream of the tag. Safe to press: with nothing new since the last
   # tag the run stands down rather than minting a version, and a tag that
   # already exists is never rewritten.
   workflow_dispatch:
 
-# Two pushes in quick succession must not both try to tag.
+# Two runs for one branch must not both try to tag. Keyed by the branch released,
+# not github.ref, which is main's for a schedule: the hourly beta run shares beta's
+# group with a dispatch on beta, and never queues behind or ahead of main.
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event_name == 'schedule' && 'refs/heads/beta' || github.ref }}
   cancel-in-progress: false
 
 # Read by default; the two jobs that write say so themselves (`release` and
@@ -38,37 +55,90 @@ permissions:
   contents: read
 
 jobs:
-  # A stable release is beta merged into main, and beta's release run already put
-  # that tree through the gate below. When it did, and the tree main is handed
-  # differs from the verified one only in the version the beta release bumped,
-  # the gate is not run again (scripts/verified-tree.ts says when, and why not).
-  # Main only: a push to beta is a merge nothing has tested together yet. This
-  # job never fails the run; any doubt is a "no", and the gate runs.
-  already-verified:
-    name: already verified on beta
-    if: ${{ github.ref == 'refs/heads/main' }}
+  # What this run releases: the branch, and the commit on it, resolved once here.
+  # Every later job checks out `sha`, never github.sha, and decides beta or main
+  # from `branch`, never github.ref.
+  #
+  # On beta, whether there is anything to release at all: an hourly run with
+  # nothing new stops here, before the gate (scripts/release-pending.ts).
+  #
+  # On main, whether the gate has run already. A stable release is beta merged
+  # into main, and beta's release run already put that tree through the gate
+  # below. When it did, and the tree main is handed differs from the verified one
+  # only in the version the beta release bumped, the gate is not run again
+  # (scripts/verified-tree.ts says when, and why not). That check never fails the
+  # run; any doubt is a "no", and the gate runs.
+  target:
+    name: what to release
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
       actions: read # the beta release runs and their jobs
+      statuses: read # the `build` status a commit already carries
     outputs:
+      branch: ${{ steps.target.outputs.branch }}
+      sha: ${{ steps.target.outputs.sha }}
+      # Main keeps its own "anything new?" in the release job.
+      release: ${{ steps.target.outputs.branch == 'main' || steps.pending.outputs.release == 'true' }}
       verified: ${{ steps.check.outputs.verified }}
-      sha: ${{ steps.check.outputs.sha }}
-      url: ${{ steps.check.outputs.url }}
+      verified-sha: ${{ steps.check.outputs.sha }}
+      verified-url: ${{ steps.check.outputs.url }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
+          ref: ${{ github.event_name == 'schedule' && 'refs/heads/beta' || github.sha }}
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-      - name: Did beta verify this tree
-        id: check
+      - name: Which branch and commit
+        id: target
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = schedule ]; then branch=beta; else branch="$REF_NAME"; fi
+          case "$branch" in
+            beta | main) ;;
+            *) echo "::error::Release runs on beta or main, not $branch"; exit 1 ;;
+          esac
+          sha=$(git rev-parse HEAD)
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "releasing from $branch at $sha"
+      - name: Anything new on beta
+        id: pending
+        if: steps.target.outputs.branch == 'beta'
         env:
           GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ steps.target.outputs.sha }}
+          DISPATCH: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          set -euo pipefail
+          TAG=$(git tag -l 'v*-beta.*' --sort=-v:refname | sed -n 1p)
+          HEAD_IS_BUMP=false HEAD_IN_TAG=false COMMITS=0
+          if [[ "$(git log -1 --format=%s HEAD)" == "chore(release): v"* ]]; then HEAD_IS_BUMP=true; fi
+          if [ -n "$TAG" ]; then
+            if git merge-base --is-ancestor HEAD "$TAG"; then HEAD_IN_TAG=true; fi
+            COMMITS=$(git rev-list --count --no-merges "$TAG..HEAD")
+          fi
+          LEVEL=$(scripts/release-level.sh ${TAG:+"$TAG..HEAD"})
+          # Only this workflow writes it: success once the gate passed, failure
+          # once it failed. So an hourly run does not judge the same head twice.
+          BUILD=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/status" \
+            --jq '[.statuses[] | select(.context == "build")][0].state // ""')
+          export TAG HEAD_IS_BUMP HEAD_IN_TAG COMMITS LEVEL BUILD
+          node --no-warnings scripts/release-pending.ts
+      - name: Did beta verify this tree
+        id: check
+        if: steps.target.outputs.branch == 'main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_BRANCH: ${{ steps.target.outputs.branch }}
         run: node --no-warnings scripts/verified-tree.ts
 
   # Every push, releasable or not. This is the only gate a push to beta or main
@@ -82,15 +152,14 @@ jobs:
   # than the sum. The release job below waits for all of them.
   verify-checks:
     name: verify lint, type-check, build
-    needs: already-verified
-    # !cancelled(), not the default success(): on beta the job above is skipped,
-    # and a skipped need would otherwise skip the gate with it.
-    if: ${{ !cancelled() && needs.already-verified.outputs.verified != 'true' }}
+    needs: target
+    if: ${{ needs.target.outputs.release == 'true' && needs.target.outputs.verified != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ needs.target.outputs.sha }}
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -103,8 +172,8 @@ jobs:
 
   verify-tests:
     name: verify tests (${{ matrix.shard }}/4)
-    needs: already-verified
-    if: ${{ !cancelled() && needs.already-verified.outputs.verified != 'true' }}
+    needs: target
+    if: ${{ needs.target.outputs.release == 'true' && needs.target.outputs.verified != 'true' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -114,6 +183,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ needs.target.outputs.sha }}
           # The suite asks git questions about history; see ci.yml.
           fetch-depth: 0
       - name: Set up Node
@@ -132,11 +202,11 @@ jobs:
   # read as green. It runs only when a verify job failed; the release job, which
   # needs them, does not run at all then.
   verify-failed:
-    needs: [verify-checks, verify-tests]
+    needs: [target, verify-checks, verify-tests]
     # failure() alone is true when any job this one depends on, directly or not,
-    # failed. already-verified is such an ancestor, and an error there is not a
-    # failed gate: it must not mark the commit failed. Only a verify job's own
-    # result counts.
+    # failed. target is such an ancestor, and an error there is not a failed
+    # gate: it must not mark the commit failed. Only a verify job's own result
+    # counts.
     if: ${{ failure() && (needs.verify-checks.result == 'failure' || needs.verify-tests.result == 'failure') }}
     runs-on: ubuntu-latest
     permissions:
@@ -145,10 +215,11 @@ jobs:
       - name: Mark the verified commit as failed
         env:
           GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.target.outputs.sha }}
         run: |
           set -uo pipefail
           for attempt in 1 2 3; do
-            if gh api "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \
+            if gh api "repos/${GITHUB_REPOSITORY}/statuses/${SHA}" \
               -f state=failure -f context=build \
               -f description="lint, type-check, tests or build failed in the release run" \
               -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >/dev/null; then
@@ -156,18 +227,24 @@ jobs:
             fi
             if [ "$attempt" -lt 3 ]; then sleep 10; fi
           done
-          echo "::error::the gate failed AND its failure status could not be written to ${GITHUB_SHA:0:7}"
+          echo "::error::the gate failed AND its failure status could not be written to ${SHA:0:7}"
           exit 1
 
   release:
-    needs: [already-verified, verify-checks, verify-tests]
+    needs: [target, verify-checks, verify-tests]
     # The gate passed here, or it passed on beta for this tree and was not run.
-    if: ${{ !cancelled() && (needs.already-verified.outputs.verified == 'true' || (needs.verify-checks.result == 'success' && needs.verify-tests.result == 'success')) }}
+    # !cancelled(), not the default success(): when beta verified the tree the
+    # verify jobs are skipped, and a skipped need would skip this job with them.
+    if: ${{ !cancelled() && needs.target.result == 'success' && needs.target.outputs.release == 'true' && (needs.target.outputs.verified == 'true' || (needs.verify-checks.result == 'success' && needs.verify-tests.result == 'success')) }}
     runs-on: ubuntu-latest
     # The release app's private key is a secret of this environment, which only
     # beta and main may deploy to. As a repository secret, a workflow pushed to
     # any branch could read it and push to beta or main with it.
     environment: release
+    # The branch and commit the target job resolved, for every step below.
+    env:
+      TARGET_BRANCH: ${{ needs.target.outputs.branch }}
+      TARGET_SHA: ${{ needs.target.outputs.sha }}
     permissions:
       # Read only: the version-bump commit and the tag are pushed with the
       # release app's token (the step before the push), never this one: the
@@ -190,6 +267,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+          ref: ${{ needs.target.outputs.sha }}
 
       # Node for `node -p` and `npm version` only; this job installs nothing, so
       # no npm cache.
@@ -199,7 +277,7 @@ jobs:
           node-version: 24
 
       # The verify jobs above passed, or this job would not be running, and the
-      # commit they checked out is this run's own, so that is the SHA marked. When
+      # commit they checked out is the target job's, so that is the SHA marked. When
       # they were not run because beta's release run verified this tree, the mark
       # says so and links that run.
       #
@@ -214,9 +292,8 @@ jobs:
       - name: Mark the verified commit
         env:
           GH_TOKEN: ${{ github.token }}
-          SHA: ${{ github.sha }}
-          VERIFIED_SHA: ${{ needs.already-verified.outputs.sha }}
-          VERIFIED_URL: ${{ needs.already-verified.outputs.url }}
+          VERIFIED_SHA: ${{ needs.target.outputs.verified-sha }}
+          VERIFIED_URL: ${{ needs.target.outputs.verified-url }}
         run: |
           set -euo pipefail
           desc="lint, type-check, tests and build passed in the release run"
@@ -226,7 +303,7 @@ jobs:
             url="$VERIFIED_URL"
           fi
           for attempt in 1 2 3; do
-            if gh api "repos/${GITHUB_REPOSITORY}/statuses/${SHA}" \
+            if gh api "repos/${GITHUB_REPOSITORY}/statuses/${TARGET_SHA}" \
               -f state=success -f context=build \
               -f description="$desc" \
               -f target_url="$url" >/dev/null; then
@@ -235,14 +312,14 @@ jobs:
             echo "status write failed (attempt $attempt of 3)"
             if [ "$attempt" -lt 3 ]; then sleep 10; fi
           done
-          echo "::error::could not write the build status to ${SHA}; stopping before the bump so nothing is half-released"
+          echo "::error::could not write the build status to ${TARGET_SHA}; stopping before the bump so nothing is half-released"
           exit 1
 
       - name: Decide the version
         id: version
         run: |
           set -euo pipefail
-          BRANCH="${GITHUB_REF_NAME}"
+          BRANCH="${TARGET_BRANCH}"
           CURRENT=$(node -p "require('./package.json').version")
 
           # Two anchors, because "should we release?" and "at what level?" are
@@ -429,40 +506,45 @@ jobs:
 
           # Push the branch fast-forward only, then the tag. Never a force.
           #
-          # A rejection here means the branch moved while we were verifying —
-          # someone merged another PR during the several minutes of ci + build.
-          # That is not a failure: this run's version was computed against a HEAD
-          # that is now stale, and the queued run for the newer commit will
-          # release everything since the last tag, at the correct level for the
-          # combined set. So stand down rather than erroring (or force-pushing:
-          # deployments track beta and a rewrite breaks their in-app updater).
+          # A rejection here means the branch moved while we were verifying:
+          # something merged during the gate, which on beta, where merges queue
+          # for the hourly run, is a normal hour. That is not a failure: this
+          # run's version was computed against a HEAD that is now stale, and the
+          # next run for the branch (the next hourly run on beta, the run for the
+          # newer push on main) releases everything since the last tag, at the
+          # correct level for the combined set. So stand down green, and do not
+          # re-check and release again in this run, which would be a second pass
+          # of the gate. Never force: deployments track beta and a rewrite breaks
+          # their in-app updater.
           #
           # Only that rejection stands down. A push that fails for any other
           # reason (a bad token, a protected branch, the network) is an error: it
           # must not read as "someone else will release this".
-          if out=$(git push "$REMOTE" "HEAD:${GITHUB_REF_NAME}" 2>&1); then
+          if out=$(git push "$REMOTE" "HEAD:${TARGET_BRANCH}" 2>&1); then
             git push "$REMOTE" "v$V"
             echo "pushed=true" >> "$GITHUB_OUTPUT"
             echo "bump=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           else
             echo "$out"
             if ! grep -qE '! \[rejected\].*(fetch first|non-fast-forward)' <<<"$out"; then
-              echo "::error::pushing the v$V bump to ${GITHUB_REF_NAME} failed, and not because the branch moved"
+              echo "::error::pushing the v$V bump to ${TARGET_BRANCH} failed, and not because the branch moved"
               exit 1
             fi
             echo "pushed=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::${GITHUB_REF_NAME} advanced during this run — skipping v$V. The run for the newer commit will release it."
+            next="the run for the newer commit releases it"
+            if [ "$TARGET_BRANCH" = beta ]; then next="the next hourly run releases it"; fi
+            line="[release] ${TARGET_BRANCH} advanced during this run, skipping v$V; $next"
+            echo "$line"
+            echo "::notice::$line"
             # Overwrites the "Releasing v$NEXT" summary written a step ago, which
             # would otherwise be the last word on the page and simply untrue.
             {
-              echo "## No release — \`${GITHUB_REF_NAME}\` moved first"
+              echo "## No release — \`${TARGET_BRANCH}\` moved first"
+              echo
+              echo "$line"
               echo
               echo "v$V was computed against a HEAD that is now stale: something merged"
-              echo "during the several minutes of verification. Nothing was tagged and no"
-              echo "artifacts were built."
-              echo
-              echo "The run for the newer commit releases this work at the correct level"
-              echo "for the combined set. Nothing to do."
+              echo "during verification. Nothing was tagged and no artifacts were built."
             } > "$GITHUB_STEP_SUMMARY"
           fi
 
@@ -484,13 +566,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           V: ${{ steps.version.outputs.version }}
           BUMP: ${{ steps.push.outputs.bump }}
-          VERIFIED: ${{ github.sha }}
         run: |
           set -euo pipefail
           for attempt in 1 2 3; do
             if gh api "repos/${GITHUB_REPOSITORY}/statuses/${BUMP}" \
               -f state=success -f context=build \
-              -f description="verified as ${VERIFIED:0:7} in the release run; this commit adds the version bump" \
+              -f description="verified as ${TARGET_SHA:0:7} in the release run; this commit adds the version bump" \
               -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >/dev/null; then
               exit 0
             fi
