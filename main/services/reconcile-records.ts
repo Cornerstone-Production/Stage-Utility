@@ -289,11 +289,18 @@ export async function repairArrivedRecords(keys: ReadonlySet<string>): Promise<G
   try {
     result = await repairBootCloseGaps(keys);
   } catch (err) {
-    // The repair's own failure is the one to report; a marker that also cannot
-    // be written is said here, not thrown over it.
-    await retryAtNextStart().catch((markerErr: unknown) =>
-      console.log(`[reconcile] could not hand the repair to the next start either: ${scrub(errorMessage(markerErr))}`),
-    );
+    // A marker that cannot be taken back stays set, so the next start skips the
+    // repair: both failures go to the caller, which would otherwise report a retry
+    // that will not happen.
+    try {
+      await retryAtNextStart();
+    } catch (markerErr) {
+      throw new AggregateError(
+        [err, markerErr],
+        `${errorMessage(err)}; not tried again at the next start either: ${errorMessage(markerErr)}`,
+        { cause: markerErr },
+      );
+    }
     throw err;
   }
   if (result.waiting || result.failed.length) await retryAtNextStart();
