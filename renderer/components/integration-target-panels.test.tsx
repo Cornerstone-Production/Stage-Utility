@@ -14,7 +14,7 @@
 // operand on failure, and inspecting a live jsdom element does not terminate.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, describe, test } from "node:test";
+import { after, afterEach, describe, mock, test } from "node:test";
 
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../test-dom.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
@@ -342,6 +342,64 @@ describe("the wireless panel's Spectera certificate", () => {
       const dialog = await eventually(() => screen.getByRole("alertdialog"));
       assert.match(text(dialog), /Trusted until now\s*Unreadable/);
     } finally {
+      net.restore();
+    }
+  });
+
+  test("a host change that forgets the certificate says so with the password", async () => {
+    const net = stub(READS([SPECTERA()]), {
+      "PATCH /api/wireless/connections/w1": () => ok([SPECTERA({ config: { host: "192.0.2.41", port: 443, password: "" }, certificate: null })]),
+    });
+    try {
+      await mount(React.createElement(WirelessConnectionsPanel));
+      await expand();
+      const host = document.querySelector('input[value="192.0.2.40"]') as HTMLInputElement;
+      fireEvent.change(host, { target: { value: "192.0.2.41" } });
+      fireEvent.blur(host);
+      await eventually(() => assert.match(lastToast(), /cleared because it was entered for a different address or device.*The remembered certificate was forgotten too\./));
+    } finally {
+      net.restore();
+    }
+  });
+
+  /** Trust what the dialog shows, the server agreeing. */
+  async function trustOk() {
+    const net = stub(READS([changed()]), { "/api/wireless/connections/w1/trust-certificate": () => ok({ ok: true }) });
+    await mount(React.createElement(WirelessConnectionsPanel));
+    fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Trust the new certificate…" })));
+    fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Trust and reconnect" })));
+    await eventually(() => assert.deepEqual(net.calls, ["POST /api/wireless/connections/w1/trust-certificate"]));
+    await eventually(() => assert.ok(FakeEventSource.last, "the panel opened no stream"));
+    return net;
+  }
+  const pushConnection = async (over: Record<string, unknown>) => {
+    FakeEventSource.last!.push("wireless:connections-changed", [SPECTERA({ certificate: { sha256: PRESENTED, trustedAt: "2026-12-01T12:00:00.000Z" }, ...over })]);
+    await settle();
+  };
+
+  test("a trust toasts once the connection it reconnects is up", async () => {
+    const net = await trustOk();
+    try {
+      await pushConnection({ connection: "connecting" });
+      assert.ok(!text(document.body).includes("Reconnected."), "the toast came before the connection was up");
+      await pushConnection({ connection: "connected" });
+      await eventually(() => assert.match(lastToast(), /Spectera: new certificate trusted\. Reconnected\./));
+    } finally {
+      net.restore();
+    }
+  });
+
+  test("a trust whose reconnect fails does not toast when the connection comes up much later", async () => {
+    const net = await trustOk();
+    mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    try {
+      await pushConnection({ connection: "error", message: "refused the API password (HTTP 401)" });
+      mock.timers.tick(10 * 60_000); // the operator fixes the password ten minutes on
+      await pushConnection({ connection: "connected" });
+      await settle({ turns: 3 });
+      assert.ok(!text(document.body).includes("new certificate trusted. Reconnected."), "a reconnect long after a failed one claimed the trust");
+    } finally {
+      mock.timers.reset();
       net.restore();
     }
   });

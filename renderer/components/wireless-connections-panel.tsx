@@ -82,13 +82,15 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
   const [isRemoving, setIsRemoving] = useState(false);
   const [trustOpen, setTrustOpen] = useState(false);
   // A trust the server took toasts once the connection it reconnects is up,
-  // which can be before or after the trust's own reply arrives.
-  const awaitingReconnect = useRef(false);
+  // which can be before or after the trust's own reply arrives. Only within a
+  // minute of it: a reconnect that failed (a refused password) and came up much
+  // later is not the trust's to claim.
+  const toastReconnectUntil = useRef(0);
   const connection = useRef(conn.connection);
   useEffect(() => {
     connection.current = conn.connection;
-    if (!awaitingReconnect.current || conn.connection !== "connected") return;
-    awaitingReconnect.current = false;
+    if (conn.connection !== "connected" || Date.now() > toastReconnectUntil.current) return;
+    toastReconnectUntil.current = 0;
     toast.success(`${conn.name}: new certificate trusted. Reconnected.`);
   }, [conn.connection, conn.name]);
   const host = typeof conn.config.host === "string" ? conn.config.host : "";
@@ -203,7 +205,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
     try {
       await ipc("wireless:trustCertificate", { id: conn.id, sha256: change.presentedSha256 });
       if (connection.current === "connected") toast.success(`${conn.name}: new certificate trusted. Reconnected.`);
-      else awaitingReconnect.current = true;
+      else toastReconnectUntil.current = Date.now() + 60_000;
     } catch (err) {
       toast.error(`${conn.name}: ${errorMessage(err)}`);
       logFailure("wireless", "trust the certificate", err, conn.id);
