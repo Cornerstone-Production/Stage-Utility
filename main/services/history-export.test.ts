@@ -8,19 +8,15 @@
 
 import assert from "node:assert/strict";
 import { test, describe, before, afterEach } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 
 import readXlsxFile from "read-excel-file/node";
 import writeXlsxFile from "write-excel-file/node";
 import { unzipSync } from "fflate";
 import { setAppTimeZone } from "./app-timezone.js";
 import type { BaptismSession } from "../types/stage.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-history-export-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-history-export-", { home: true });
 
 const { buildHistoryWorkbook, historyFileName, HistoryExportRangeRefused } = await import("./history-export.js");
 const { parseXlsx } = await import("./patch-xlsx.js");

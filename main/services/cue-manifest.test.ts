@@ -14,12 +14,10 @@
 
 import assert from "node:assert/strict";
 import { beforeEach, describe, test } from "node:test";
-import * as os from "node:os";
-import * as path from "node:path";
-import * as fsp from "node:fs/promises";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 // stage-controller resolves the data directory at import.
-process.env.STAGE_UTILITY_DATA = await fsp.mkdtemp(path.join(os.tmpdir(), "cue-manifest-"));
+tempDataDir("cue-manifest-");
 
 const { cueManifest, cueManifestDeps, manifestVersion, bumpManifestVersion } = await import(
   "./cue-manifest.js"

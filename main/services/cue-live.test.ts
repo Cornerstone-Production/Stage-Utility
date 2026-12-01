@@ -21,13 +21,12 @@
 
 import assert from "node:assert/strict";
 import { beforeEach, describe, test } from "node:test";
-import * as os from "node:os";
-import * as path from "node:path";
-import * as fsp from "node:fs/promises";
+import { captureConsole } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 // cue-live reaches cue-manifest, which reaches stage-controller, which resolves
 // the data directory at import.
-process.env.STAGE_UTILITY_DATA = await fsp.mkdtemp(path.join(os.tmpdir(), "cue-live-"));
+tempDataDir("cue-live-");
 
 const { cueLive, cueLiveDeps, CUES_POLL_MS, CUES_CHANNEL, CUES_ALL_CHANNEL } = await import(
   "./cue-live.js"
@@ -73,9 +72,7 @@ let tick: (() => void) | null = null;
 let everyMs = 0;
 let cleared = 0;
 
-const realLog = console.log;
-
-beforeEach(() => {
+beforeEach((t) => {
   STATES = {};
   reads = 0;
   subscribed = false;
@@ -107,9 +104,7 @@ beforeEach(() => {
   };
   cueLiveDeps.emit = (e) => events.push(e);
   cueLiveDeps.emitAll = (e) => allEvents.push(e);
-  console.log = (...args: unknown[]) => {
-    lines.push(args.map(String).join(" "));
-  };
+  lines = captureConsole(t, "log");
 });
 
 /** Let the producer's async tick settle. */
@@ -127,7 +122,6 @@ const stopEverything = async () => {
   subscribed = false;
   cueLive.subscriptionsChanged();
   await settle();
-  console.log = realLog;
 };
 
 describe("nobody is subscribed", () => {
@@ -137,7 +131,6 @@ describe("nobody is subscribed", () => {
     assert.equal(String(reads), "0");
     assert.equal(String(tick === null), "true");
     assert.deepEqual(events, []);
-    console.log = realLog;
   });
 });
 
@@ -222,7 +215,6 @@ describe("somebody subscribes", () => {
     cueLive.subscriptionsChanged();
     await settle();
     assert.equal(lines.filter((l) => l.includes("polling stopped")).length, 1);
-    console.log = realLog;
   });
 });
 
@@ -237,7 +229,6 @@ describe("the rules change", () => {
     const second = events.at(-1);
     const v2 = second && "version" in second ? second.version : 0;
     assert.equal(String(v2 > v1), "true");
-    console.log = realLog;
   });
 
   test("the state comparison is forgotten, so the next poll re-states everything", async () => {
@@ -359,7 +350,6 @@ describe("the all-cues channel", () => {
     assert.equal(events.at(-1)?.type, "manifest");
     assert.equal(allEvents.at(-1)?.type, "manifest");
     assert.deepEqual(events.at(-1), allEvents.at(-1));
-    console.log = realLog;
   });
 
   test("a panel alone starts the poll", async () => {
@@ -379,7 +369,6 @@ describe("the all-cues channel", () => {
     } finally {
       setSubscriberCheck(() => false);
       setSubscriberCount(() => 0);
-      console.log = realLog;
     }
   });
 });
@@ -513,15 +502,11 @@ describe("one read at a time", () => {
 });
 
 describe("a read that fails", () => {
-  test("is logged and the poll carries on", async () => {
+  test("is logged and the poll carries on", async (t) => {
     // cueStates.read is documented as never throwing; this is the case where
     // that contract broke. Rethrowing out of a timer callback would take the
     // process down for one unreadable variable.
-    const errors: string[] = [];
-    const realError = console.error;
-    console.error = (...args: unknown[]) => {
-      errors.push(args.map(String).join(" "));
-    };
+    const errors = captureConsole(t, "error");
     try {
       subscribed = true;
       cueLiveDeps.read = async () => {
@@ -536,7 +521,6 @@ describe("a read that fails", () => {
       await poll();
       assert.equal(String(reads), "2");
     } finally {
-      console.error = realError;
       await stopEverything();
     }
   });
@@ -596,6 +580,5 @@ describe("a pair settling from a press", () => {
     await settle();
     assert.equal(String(reads), "0", "a settled value read Companion for nobody");
     assert.deepEqual(events, []);
-    console.log = realLog;
   });
 });

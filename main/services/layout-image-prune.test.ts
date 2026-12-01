@@ -3,14 +3,12 @@
 // nothing, so the prune must not run on it: every image in use would go.
 
 import assert from "node:assert/strict";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-image-prune-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-image-prune-", { home: true });
 
 const { pruneLayoutImages } = await import("./layout-image-store.js");
 const { viewsStore } = await import("./views-store.js");
@@ -26,10 +24,6 @@ async function oldImage(name: string): Promise<string> {
   await fs.utimes(file, OLD, OLD);
   return file;
 }
-
-after(async () => {
-  await fs.rm(TMP, { recursive: true, force: true });
-});
 
 describe("pruneLayoutImages", () => {
   it("removes nothing while views.json cannot be read", async () => {

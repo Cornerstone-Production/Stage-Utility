@@ -6,14 +6,13 @@
 import assert from "node:assert/strict";
 import * as dgram from "node:dgram";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { after, afterEach, before, beforeEach, describe, mock, test } from "node:test";
+import { captureConsole } from "./fixtures/capture-console.js";
 import { udpPort } from "./fixtures/free-port.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-responder-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-responder-", { home: true });
 
 const { startKioskResponder, stopKioskResponder } = await import("./kiosk-responder.js");
 const { encodeProbe, decodeReply } = await import("./kiosk-discovery.js");
@@ -52,7 +51,6 @@ before(async () => {
 
 after(async () => {
   stopKioskResponder();
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 beforeEach(async () => {
@@ -191,16 +189,11 @@ describe("a helper output bound to this server", () => {
     assert.ok(replies.length > before, "the probe was never answered");
   }
 
-  const lines: string[] = [];
-  const realLog = console.log;
-  beforeEach(() => {
-    lines.length = 0;
-    console.log = (...a: unknown[]) => {
-      lines.push(a.map(String).join(" "));
-    };
+  let lines: string[] = [];
+  beforeEach((t) => {
+    lines = captureConsole(t, "log");
   });
   afterEach(() => {
-    console.log = realLog;
     mock.timers.reset();
   });
   const seenLines = () => lines.filter((l) => l.includes("[output-helper] output seen"));
@@ -316,16 +309,11 @@ describe("an output released on one server is set up on another", () => {
     return (await answered(ms)) ? replies[0] : null;
   }
 
-  const lines: string[] = [];
-  const realLog = console.log;
-  beforeEach(() => {
-    lines.length = 0;
-    console.log = (...a: unknown[]) => {
-      lines.push(a.map(String).join(" "));
-    };
+  let lines: string[] = [];
+  beforeEach((t) => {
+    lines = captureConsole(t, "log");
   });
   afterEach(async () => {
-    console.log = realLog;
     await serveAs(TEST_SERVER);
   });
 
