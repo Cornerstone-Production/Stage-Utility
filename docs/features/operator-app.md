@@ -365,7 +365,7 @@ layout. Its menu (the vertical dots) is actions only:
 |---|---|
 | **Open display** | opens the screen's address in its own tab |
 | **Rename view** | renames the view the screen shows, everywhere it is used. Only while a view is assigned |
-| **Copy URL** | copies the screen's permanent address |
+| **Copy URL** | copies the screen's permanent address, on the Public address when one is set. A copy that fails shows an error and the address stays shown to copy by hand, with a `[screens]` line on `/log` |
 | **Refresh display** | reloads that screen |
 | **Screen settings…** | opens the panel below on this screen |
 | **Remove display…** | asks, then removes the screen: see [Removing a screen](#removing-a-screen). Refused for the last one |
