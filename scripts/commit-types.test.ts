@@ -83,7 +83,7 @@ function toolingRepo(version = "1.0.0") {
   fs.copyFileSync(path.join(HERE, "release-level.sh"), path.join(dir, "scripts", "release-level.sh"));
   fs.chmodSync(path.join(dir, "scripts", "release-level.sh"), 0o755);
   // The override reader it runs, and what that imports.
-  for (const f of ["release-overrides.ts", "is-main.ts"]) {
+  for (const f of ["release-overrides.ts", "is-main.ts", "release-pending.ts"]) {
     fs.copyFileSync(path.join(HERE, f), path.join(dir, "scripts", f));
   }
   for (const f of ["commit-types.json", "internal-scopes.json", "commit-subject.ts"]) {
@@ -339,4 +339,51 @@ describe("the release workflow's Decide-the-version step", () => {
     assert.ok(r.summary.includes(`neither does a ${releasing.map(tk).join("/")} scoped to the release tooling itself`), r.summary);
     assert.ok(r.stdout.includes(`none of them ${releasing.join("/")}.`), r.stdout);
   });
+
+  describe("the hourly beta run and Decide the version agree on what is new", () => {
+    it("a fix the stable release shipped before beta tagged it is not news once main is merged back", () => {
+      const repo = toolingRepo("1.0.1-beta.1");
+      repo.git("tag", "v1.0.1-beta.1");
+      repo.git("checkout", "-q", "-b", "beta");
+      repo.commit("fix: the clock keeps its zone");
+      // The release PR ships it as stable before an hourly run tags it.
+      repo.git("checkout", "-q", "main");
+      repo.git("merge", "-q", "--no-ff", "-m", "Merge beta", "beta");
+      repo.setVersion("1.0.1");
+      repo.git("tag", "v1.0.1");
+      repo.git("checkout", "-q", "beta");
+      repo.git("merge", "-q", "--no-ff", "-m", "Merge main into beta", "main");
+
+      assert.equal(decide(repo, "beta").outputs["skip"], "true", "Decide stands down");
+      assert.deepEqual(pending(repo, "success"), { release: "release=false", line: `[release] nothing new since v1.0.1` });
+    });
+
+    it("a fix since the last tag is news to both", () => {
+      const repo = toolingRepo("1.0.1-beta.1");
+      repo.git("tag", "v1.0.1-beta.1");
+      repo.commit("fix: the clock keeps its zone");
+      assert.equal(decide(repo, "beta").outputs["version"], "1.0.1-beta.2");
+      assert.equal(pending(repo, "").release, "release=true");
+    });
+  });
 });
+
+/** release.yml's "Anything new on beta" step, run as written, with `gh` answering `build`. */
+function pending(repo: ReturnType<typeof toolingRepo>, build: string) {
+  const wf = parse(fs.readFileSync(WORKFLOW, "utf8")) as { jobs: Record<string, { steps?: Array<{ id?: string; run?: string }> }> };
+  const script = wf.jobs["target"]?.steps?.find((s) => s.id === "pending")?.run;
+  assert.ok(script, "release.yml has no step with id: pending");
+  const bin = path.join(repo.dir, ".bin");
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, "gh"), `#!/bin/sh\necho '${build}'\n`, { mode: 0o755 });
+  const out = path.join(repo.dir, ".pending-output");
+  fs.writeFileSync(out, "");
+  const r = spawnSync("bash", ["-c", script], {
+    cwd: repo.dir,
+    encoding: "utf8",
+    env: { ...GIT_ENV, PATH: `${bin}:${process.env.PATH}`, HEAD_SHA: repo.git("rev-parse", "HEAD"), DISPATCH: "false", GITHUB_REPOSITORY: "o/r", GITHUB_OUTPUT: out },
+  });
+  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+  return { release: fs.readFileSync(out, "utf8").trim(), line: r.stdout.split("\n")[0] };
+}
+
