@@ -424,7 +424,13 @@ export function useStageSettings(pinnedViewId?: string) {
           toast.success("Layout saved, replacing the other version.");
           return saved;
         }
-        await reloadStageState();
+        if (!(await reloadStageState())) {
+          // Their version did not arrive, so the editor keeps yours rather than
+          // restarting on the layout it already had. The read is on /log.
+          const unread = new Error("Couldn't load their version. Your changes are still here; try again.");
+          toast.error(unread.message);
+          throw unread;
+        }
         toast.success("Loaded their version. Your changes were discarded.");
         // Not an error to the caller — a chosen outcome. `discarded` tells the
         // editor to restart on the layout it just pulled.

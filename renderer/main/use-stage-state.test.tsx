@@ -452,9 +452,11 @@ describe("a failed hydrate", () => {
       return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
     };
     try {
+      let landed: boolean | undefined;
       await act(async () => {
-        await reloadStageState();
+        landed = await reloadStageState();
       });
+      assert.equal(landed, false, "a failed re-read told its caller it landed");
       assert.equal(screen.getByTestId("reread").textContent, "Stage", "a failed re-read blanked the state the page had");
       await eventually(() => assert.ok(logged.some((l) => l.includes("could not read the stage state again")), `not on /log: ${logged.join(" | ")}`));
     } finally {

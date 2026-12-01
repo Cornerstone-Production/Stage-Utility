@@ -59,8 +59,9 @@ let snapshot: UseStageStateResult = { state: null, isLoading: true, error: null 
 const subscribers = new Set<() => void>();
 
 let started = false;
-/** The read in flight, shared by everything that asks for one while it is out. */
-let hydrating: Promise<void> | null = null;
+/** The read in flight, shared by everything that asks for one while it is out:
+ *  whether the state is current once it settles. */
+let hydrating: Promise<boolean> | null = null;
 /** The read in flight was asked for by reloadStageState. */
 let rereading = false;
 /** Set once a broadcast has landed, so a slow hydrate cannot overwrite it. */
@@ -149,19 +150,20 @@ function adoptState(next: StageState): void {
 }
 
 /**
- * Read the whole state again. Resolves when it is in (or a newer push kept it
- * out); a read already in flight is the one waited on. Never rejects. A failure
+ * Read the whole state again. Resolves true when it is in (or a newer push kept
+ * it out), false when the read failed; a read already in flight is the one
+ * waited on. Never rejects. A failure
  * with a state already in hand leaves it on screen and says so on /log: a write
  * asking for a fresh copy is no reason to blank a console that has one. With
  * none, it is handed to the consumers as `error`.
  */
-export function reloadStageState(): Promise<void> {
+export function reloadStageState(): Promise<boolean> {
   rereading = true;
   if (!started) start();
   return hydrating ?? hydrate();
 }
 
-function hydrate(): Promise<void> {
+function hydrate(): Promise<boolean> {
   if (hydrating) return hydrating;
   broadcastSinceHydrateStarted = false;
   hydrating = invoke<StageState>("stage:getState")
@@ -172,9 +174,10 @@ function hydrate(): Promise<void> {
       // fetch is carrying. Keep it, and just retire the loading flag.
       if (broadcastSinceHydrateStarted) {
         if (snapshot.isLoading) publish({ ...snapshot, isLoading: false });
-        return;
+        return true;
       }
       keep(s);
+      return true;
     })
     .catch((err: unknown) => {
       hydrating = null;
@@ -198,17 +201,18 @@ function hydrate(): Promise<void> {
       if (broadcastSinceHydrateStarted) {
         console.warn("[useStageState] hydrate failed; keeping the newer broadcast", err);
         if (snapshot.isLoading) publish({ ...snapshot, isLoading: false });
-        return;
+        return true;
       }
       // Handed to every consumer as `error`, and a consumer mounting later
       // retries (see `subscribe`), so a server that was down at page load does
       // not blank the wall for ever.
       if (reread && snapshot.state) {
         logReadFailure("stage", "the stage state again", err);
-        return;
+        return false;
       }
       console.error("[useStageState] hydrate error", err);
       publish({ state: snapshot.state, isLoading: false, error: errorMessage(err) });
+      return false;
     });
   return hydrating;
 }

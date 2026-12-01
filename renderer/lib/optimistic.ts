@@ -20,7 +20,7 @@ import { logToServer } from "./client-log";
 
 /**
  * The channel that pushes what a query holds, by the query's first key element:
- * the queries a live frame also writes (app/live-wiring.ts). A write's reply
+ * the queries a live frame also writes (the stage state: main/use-stage-state.ts). A write's reply
  * given to one of these yields to a push that arrived while it was out.
  */
 const PUSHED_ON = new Map<string, string>([["stage:getState", "stage:state-changed"]]);
