@@ -27,6 +27,7 @@ import { serviceCueLayoutsStore } from "./servicecue-layouts-store.js";
 import { oscManager } from "./osc-manager.js";
 import { logSwitchedOn, readAsSwitchedOn } from "./osc-store.js";
 import { rosstalkManager } from "./rosstalk-manager.js";
+import { OSC_CONFIG_RULES, ROSSTALK_CONFIG_RULES, parseTargetPatch, type ConfigFieldRule } from "./target-list.js";
 import { saveLayoutImageBytes } from "./layout-image-store.js";
 import { isSafeKey } from "./safe-key.js";
 import { isRecord } from "../types/is-record.js";
@@ -111,6 +112,12 @@ function assertBundle(b: unknown): asserts b is ViewBundle {
     }
   }
 
+  if (o.targets != null) {
+    if (!isRecord(o.targets)) throw new Error("import — targets is not an object");
+    assertTargetList(o.targets.osc, "osc", "OSC", OSC_CONFIG_RULES);
+    assertTargetList(o.targets.rosstalk, "rosstalk", "RossTalk", ROSSTALK_CONFIG_RULES);
+  }
+
   if (o.roots != null) {
     if (!Array.isArray(o.roots) || o.roots.some((r) => typeof r !== "string" || !r)) {
       throw new Error("import — roots is not a list of view ids");
@@ -158,6 +165,28 @@ function assertBundle(b: unknown): asserts b is ViewBundle {
       if (!Array.isArray(p.slots)) throw new Error(`import — preset "${p.name}" has no slot list`);
     }
   }
+}
+
+/**
+ * One list of a bundle's targets, held to what the target's own route holds a
+ * PATCH to (parseTargetPatch), plus the id, name and config a stored target
+ * cannot be without. An id-less entry would be saved and never found again.
+ */
+function assertTargetList(list: unknown, field: string, label: string, configRules: Record<string, ConfigFieldRule>): void {
+  if (list == null) return;
+  if (!Array.isArray(list)) throw new Error(`import — targets.${field} is not a list`);
+  list.forEach((entry: unknown, i) => {
+    const at = `import — ${label} target ${i + 1}`;
+    if (!isRecord(entry)) throw new Error(`${at} is not an object`);
+    if (typeof entry.id !== "string" || !entry.id) throw new Error(`${at} has no id`);
+    if (entry.name === undefined) throw new Error(`${at} has no name`);
+    if (entry.config === undefined) throw new Error(`${at} has no config`);
+    try {
+      parseTargetPatch(entry, { configRules });
+    } catch (err) {
+      throw new Error(`${at}: ${errorMessage(err)}`);
+    }
+  });
 }
 
 /** `Left Display` -> `Left Display (imported)` when taken. */
