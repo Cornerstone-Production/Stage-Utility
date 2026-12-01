@@ -387,3 +387,27 @@ describe("trusting a Spectera certificate", () => {
     }
   });
 });
+
+describe("a Spectera connection with no API password", () => {
+  it("remembers the certificate but sends nothing, says so once, and does not retry", async () => {
+    // The base station keeps its API off until a password is set, so a request
+    // without one can only be refused: a moved address, which clears the
+    // password, sent one with nothing in it before the operator's save landed.
+    const from = server.requests.length;
+    let w: Watch | undefined;
+    const lines = await captureConsoleDuringAsync(["log", "warn"], async () => {
+      w = await watch("quiet", 1_000, { password: "" });
+      // Either way: a request arriving is the failure this case is for, and must say so.
+      await waitUntil(() => w!.states.includes("error") || server.requests.length > from, "the connection to stop");
+      await new Promise((r) => setTimeout(r, 1_500)); // past the shortest retry
+    });
+    try {
+      assert.deepEqual(server.requests.slice(from), [], "a request went out with no password");
+      assert.deepEqual(pinned(w!.certs).map((p) => p.certSha256), [sha(original)], "the certificate was not remembered");
+      assert.equal(w!.states.filter((s) => s === "connecting").length, 1, `it retried: ${w!.states.join(" → ")}`);
+      assert.equal(said(lines, "has no API password; not connecting until one is set").length, 1, JSON.stringify(lines));
+    } finally {
+      await w!.p.disconnect();
+    }
+  });
+});

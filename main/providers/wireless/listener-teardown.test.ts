@@ -43,7 +43,7 @@ describe("aborting the Spectera stream does not take the server down", () => {
     // this FILE does without one: the run ends with "generated asynchronous
     // activity after the test ended ... Error: socket hang up", and fails.
     const p = new SennheiserSpectera();
-    await p.connect({ host: LOCAL, port: DEAD_PORT, password: "", ...PINNED });
+    await p.connect({ host: LOCAL, port: DEAD_PORT, password: "pw", ...PINNED });
     const req = (p as unknown as { req: http.ClientRequest | null }).req;
     assert.ok(req, "connect() built no request, so this case proves nothing");
 
@@ -140,7 +140,7 @@ describe("a wireless teardown detaches its own listeners and only its own", () =
 
   it("Spectera drops its handlers on the request", async () => {
     const p = new SennheiserSpectera();
-    await p.connect({ host: LOCAL, port: DEAD_PORT, password: "", ...PINNED });
+    await p.connect({ host: LOCAL, port: DEAD_PORT, password: "pw", ...PINNED });
     const req = (p as unknown as { req: http.ClientRequest | null }).req;
     assert.ok(req, "connect() built no request, so this case proves nothing");
     assert.ok(req.listenerCount("error") > 0, "openStream() never attached 'error'");

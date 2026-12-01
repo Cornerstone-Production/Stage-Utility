@@ -210,7 +210,16 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
     this.setState("connecting");
     const agent = this.agent;
     if (!agent) {
+      // The read sends nothing, so the certificate is remembered even without a password.
       void this.rememberPresented();
+      return;
+    }
+    if (!this.password) {
+      // The base station keeps its API off until a password is set there, so a
+      // request without one can only be refused. Nothing is sent and nothing is
+      // retried: the save that sets the password reconnects.
+      this.reportFailure("no password", `${this.where()} has no API password; not connecting until one is set`);
+      this.setState("error");
       return;
     }
     this.sse = newSseReader();

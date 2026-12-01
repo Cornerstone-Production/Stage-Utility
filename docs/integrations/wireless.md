@@ -33,7 +33,10 @@ Most ask for a host, a port and a channel count, prefilled with the values above
 *EM2* (2 channels) or *CHG 70N* (2 charging bays) — which is what decides how its
 telemetry is read. **Spectera** needs an **API password**: set one on the base
 station in its WebUI or LinkDesk first, because its API stays disabled until one
-exists. The username is fixed and not asked for.
+exists. The username is fixed and not asked for. With no password saved, the
+connection remembers the base station's certificate but sends nothing and does
+not retry (`[spectera] <address> has no API password; not connecting until one is
+set`); saving a password connects it.
 
 A saved change to a running connection's provider, address, password or other
 setting reconnects it with the new settings, so its readings drop for a moment;
