@@ -114,6 +114,71 @@ handlers, persisted keys, responsive branches), each marked carried, replaced
 once lost nine controls nobody listed because they were shell behaviour, not
 settings.
 
+## Reuse before you write
+
+Before writing code that answers a question the app already answers (is a
+service live, what day is it, read this request body, name this new thing, format
+this duration), find the helper, hook, gate or formatter that answers it and call
+it. [Canonical modules](docs/contributing.md#canonical-modules) lists the homes.
+For anything not listed, search for the job (its regex, its constant, its noun),
+not only a function name: most of the copies below were named differently from
+what they copied.
+
+If the shared one is nearly right, extend it. A deliberate difference is a named
+parameter of the shared function with its reason beside it, as `slugText` takes
+`fold` because a stored slug must keep the rule it was made with. Never a second
+copy with one line changed.
+
+Each of these was a second answer to a question the app already had one for,
+and the two disagreed:
+
+- Two "is a service live" detectors. One counted Planning Center's preservice
+  countdown, reported days ahead, as live, and held the scheduled auto-update,
+  the helpers' updates and the page deploy all week.
+- Request bodies read seven ways: bad JSON was a 500 on about 85 routes and a
+  400 or an empty body elsewhere, and an over-cap cue call fired the cue and
+  answered 200.
+- A cue name derived two ways: "Café lights" became `caf_lights` from New cue and
+  `btn_cafe_lights` from a Button.
+- The live poller hand-rolled its timer instead of `Ticker`, and a credential
+  check landing mid-tick left two Planning Center poll chains running.
+- Default `<Kind> N` names counted the list in nine places, so the next name
+  after a delete repeated one already there. ServiceCue layout names had already
+  solved it.
+
+A helper that replaces a copy goes in that table in the same commit.
+
+## Fix the code, not around it
+
+A fix rewrites the code that is wrong. It does not wrap it. A guard, retry, flag,
+special case or second path laid over broken code is a bandaid: it makes the
+symptom stop while the broken code stays, and the next reader now has to
+understand both. Find where the behaviour is decided, change it there, and delete
+what the change makes unnecessary in the same commit.
+
+A bug fix, chore, refactor or polish aims to leave **less production code** than
+it found. New behaviour costs lines; a fix usually should not. When a fix has to
+grow the code, the PR says why on its `Net:` line (see
+[Before you open a PR](docs/contributing.md#before-you-open-a-pr)). Only features
+are expected to add code.
+
+This is a rule because the opposite became the norm. v1.29.1 was the
+consolidation release, yet production code on beta had grown by about 4,700 lines
+since v1.29.0, and of the twenty fix and chore PRs before this rule, two removed
+more than they added.
+
+- Before adding a branch, ask whether the code it guards should exist. A failed
+  save that leaves memory wrong is fixed by saving before assigning, not by an
+  undo bolted on after.
+- When the fix is local but the fault is structural, fix the structure: one
+  shared path instead of a patch in each copy (see
+  [Fixing a repeated pattern](#fixing-a-repeated-pattern)).
+- Tests prove the bug, and they count too. Extend an existing table, fixture or
+  file before starting a new one; one test that fails on the bug beats five that
+  restate it.
+- The simplification review pass reads every added branch and asks whether a
+  rewrite would have removed it.
+
 ## Fixing a repeated pattern
 
 Before committing a fix to something that appears more than once, grep for every
@@ -197,9 +262,9 @@ changing exist on `main`? If the bug (or the unrefined state) could not have bee
 hit by someone upgrading from the last stable tag, carry the trailer
 `Beta-only: true` in the commit body, per
 [docs/contributing.md](docs/contributing.md#beta-only-true). CI warns when a
-fix, perf or polish touches a file also touched by a `feat:` commit from this
+fix, perf or polish touches a file also touched by a `feat:` or `add:` commit from this
 release cycle, but that check cannot tell a shared file from a shared bug, and
-misses a change to a new feature in a file no `feat:` commit touched — the
+misses a change to a new feature in a file no `feat:` or `add:` commit touched — the
 trailer is the author's job, not the check's. In the 1.14.0 cycle, twelve fixes
 to a feature built in the same cycle shipped without it and were the entire
 generated Fixed list.

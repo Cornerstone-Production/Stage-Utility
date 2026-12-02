@@ -117,6 +117,22 @@ export function zonedDateKey(ms: number, tz: TimeZone = appTimeZone()): string {
   return `${p.year}-${pad(p.month)}-${pad(p.day)}`;
 }
 
+/**
+ * The civil date `n` days after `dateKey` ("YYYY-MM-DD"), or before it for a
+ * negative `n`. No zone is involved: "the day after the 14th" is the 15th
+ * everywhere, whatever the clocks did in between. This is what "seven days back"
+ * means for a day boundary; `instant - 7 * 24h` is an hour out across a clock
+ * change, and the hour is the one a midnight plan sits in.
+ *
+ * @throws if `dateKey` is not a bare YYYY-MM-DD.
+ */
+export function addDays(dateKey: string, n: number): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
+  if (!m) throw new Error(`addDays expects a YYYY-MM-DD date, got "${dateKey}"`);
+  const t = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + n));
+  return `${t.getUTCFullYear()}-${pad(t.getUTCMonth() + 1)}-${pad(t.getUTCDate())}`;
+}
+
 /** Minutes since midnight at `ms` in `tz`. */
 export function zonedMinuteOfDay(ms: number, tz: TimeZone = appTimeZone()): number {
   const p = zonedParts(ms, tz);
@@ -182,6 +198,20 @@ export function zonedWallTime(
 }
 
 /**
+ * The instant a clock in `tz` reads the same time `n` civil days after `ms`.
+ *
+ * "A week from now" across a clock change is 167 or 169 hours, not 168: a span of
+ * civil days ends where the clock says it does. A time that falls in a fall-back
+ * hour on the day it lands is its first reading, as zonedWallTime says.
+ */
+export function addZonedDays(ms: number, n: number, tz: TimeZone = appTimeZone()): number {
+  const p = zonedParts(ms, tz);
+  // zonedParts reads to the minute. Every zone's offset is whole minutes, so the
+  // rest of the minute carries over as it is.
+  return zonedWallTime(addDays(zonedDateKey(ms, tz), n), p.hour, p.minute, 0, tz) + (ms % 60_000);
+}
+
+/**
  * The instant nearest `anchorMs` at which a clock in `tz` reads
  * `hour:minute:second`.
  *
@@ -200,12 +230,10 @@ export function zonedTimeNear(
   second = 0,
   tz: TimeZone = appTimeZone(),
 ): number {
-  const day = zonedParts(anchorMs, tz);
   let best = Number.NaN;
+  const key = zonedDateKey(anchorMs, tz);
   for (const shift of [-1, 0, 1]) {
-    const d = new Date(Date.UTC(day.year, day.month - 1, day.day + shift));
-    const key = `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
-    const at = zonedWallTime(key, hour, minute, second, tz);
+    const at = zonedWallTime(addDays(key, shift), hour, minute, second, tz);
     if (Number.isNaN(best) || Math.abs(at - anchorMs) < Math.abs(best - anchorMs)) best = at;
   }
   return best;

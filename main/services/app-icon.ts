@@ -10,6 +10,7 @@
 // Either every image is present or none is. Five optional keys would let a request
 // set a 180 icon and leave a stale 512 one behind, which a phone then shows.
 
+import { LOGO_LIMIT_LABEL } from "../types/limits.js";
 import { MAX_BRANDING_DATA_URL_CHARS, looksLikeStoredRef } from "./branding-image-store.js";
 import { isDataUrl } from "./image-files.js";
 import { isHex6 } from "./settings-rules.js";
@@ -54,6 +55,9 @@ export interface AppIconSettings {
   appIconBackground: string;
   /** The tab icon's background; absent in settings written before it existed, which read as "none". */
   appIconTabBackground: string;
+  /** The colour the stored PNGs were drawn in. It differs from `appIconBackground` only after a colour was
+   *  saved alone as a page closed; Branding redraws the images then. Absent reads as "matches". */
+  appIconDrawnBackground: string;
   appIconApple: string | null;
   appIcon192: string | null;
   appIcon512: string | null;
@@ -67,6 +71,7 @@ export const NO_APP_ICON: AppIconSettings = {
   appIconCrop: null,
   appIconBackground: DEFAULT_ICON_BACKGROUND,
   appIconTabBackground: NO_TAB_BACKGROUND,
+  appIconDrawnBackground: DEFAULT_ICON_BACKGROUND,
   appIconApple: null,
   appIcon192: null,
   appIcon512: null,
@@ -101,13 +106,16 @@ export function isTabBackground(v: unknown): v is string {
  * background (phones still need a colour); the tab, which has no stored value,
  * starts transparent.
  */
-export function iconBackgrounds(settings: { appIconBackground?: string; appIconTabBackground?: string }): {
+export function iconBackgrounds(settings: { appIconBackground?: string; appIconTabBackground?: string; appIconDrawnBackground?: string }): {
   home: string;
   tab: string;
+  drawn: string;
 } {
+  const home = settings.appIconBackground ?? DEFAULT_ICON_BACKGROUND;
   return {
-    home: settings.appIconBackground ?? DEFAULT_ICON_BACKGROUND,
+    home,
     tab: settings.appIconTabBackground ?? NO_TAB_BACKGROUND,
+    drawn: settings.appIconDrawnBackground ?? home,
   };
 }
 
@@ -128,7 +136,7 @@ const IMAGE_SIZES: Record<"art" | IconField, number | null> = { art: null, ...IC
  *  `label` names it in the reason: the request field, or the settings key. */
 export function iconPngProblem(key: IconImageField, value: unknown, label = `body.icon.${key}`): string | null {
   if (typeof value !== "string" || !value.startsWith(PNG_PREFIX)) return `${label} must be a PNG data URL`;
-  if (value.length > MAX_BRANDING_DATA_URL_CHARS) return `${label} too large (max ~1.5 MB)`;
+  if (value.length > MAX_BRANDING_DATA_URL_CHARS) return `${label} too large (max ~${LOGO_LIMIT_LABEL})`;
   const dims = pngSize(value);
   if (!dims) return `${label} is not a valid PNG`;
   const size = IMAGE_SIZES[key];
@@ -185,7 +193,7 @@ export function parseAppIcon(v: unknown): IconParse {
       return { ok: false, error: "body.icon.original must be an image data URL, a stored image or null" };
     }
     if (body.original.length > MAX_BRANDING_DATA_URL_CHARS) {
-      return { ok: false, error: "body.icon.original too large (max ~1.5 MB)" };
+      return { ok: false, error: `body.icon.original too large (max ~${LOGO_LIMIT_LABEL})` };
     }
     original = body.original;
   }
@@ -217,6 +225,7 @@ export function iconToSettings(icon: AppIconInput | null): AppIconSettings {
     appIconCrop: icon.crop,
     appIconBackground: icon.background,
     appIconTabBackground: icon.tabBackground ?? NO_TAB_BACKGROUND,
+    appIconDrawnBackground: icon.background,
     appIconApple: icon.apple,
     appIcon192: icon.any192,
     appIcon512: icon.any512,

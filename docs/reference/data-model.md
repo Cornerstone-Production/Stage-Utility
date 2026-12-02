@@ -22,9 +22,9 @@ View kinds:
 | **Custom** | a layout you design in the visual editor |
 
 Every kind also renders inside a custom layout, through the **Embedded view**
-widget — **Calendar** among them. Dashboard, Stage and SPL Rundown are configured
-per display rather than per view, so those three are reached with **Embedded
-screen** instead.
+widget — **Calendar** among them. None needs a screen behind the tile; the SPL
+Rundown names the screen in its header only when there is no plan title and the
+tile follows a screen (**Embedded screen**).
 
 ## Surfaces: displays and consoles
 
@@ -195,7 +195,7 @@ A routed view isn't the only thing a display can render. In order of precedence:
 The strip across the top of a kiosk carries the brand, the plan context and the
 QR link back. Not every view kind draws one: a full-bleed kind gives its content
 the whole panel instead. `KIND_DRAWS_TOP_BAR` in `main/types/views.ts` is the
-single declaration of which do — today slots, custom and dashboard — and both
+single declaration of which do — today slots, custom, dashboard, stage and transcription — and both
 the kiosk and the Screens card read it, so the two cannot disagree. The
 placeholder screens (loading, unrouted, empty, not configured, view missing)
 draw a bar whatever the routing says, because there is no content yet to fill
@@ -261,7 +261,8 @@ trigger, an operator reaches it on a press.
 **Notes** and **checklists** hold what an operator types. That content is stored
 separately from the layout (in `notes.json`, keyed by object) so it survives
 renaming or rearranging a view, and it is treated as configuration — it rides
-along in every backup.
+along in every backup. A note is saved a moment after you stop typing, and at
+once if you switch view, close the tab or reload the page.
 
 ## Slots
 
@@ -457,18 +458,20 @@ Uploaded logos, layout images and stage-plot backgrounds are files in
 and carried by a config snapshot. Uploaded stage-plot PDFs are in
 `stageplot-originals/`, carried by a snapshot and never served.
 
-The custom tab and home-screen icon is nine `settings.json` fields: `appIcon`
+The custom tab and home-screen icon is ten `settings.json` fields: `appIcon`
 (the square art the sizes are drawn from), `appIconOriginal` and `appIconCrop`
 (the upload and its crop, which the crop editor reopens on), `appIconBackground`
 (the home-screen background, `#rrggbb`, `#000000` by default), `appIconTabBackground`
 (the tab's background: `#rrggbb`, or `none` for the logo alone, which is the default and
-what a file without the field reads as) and the four sizes served to browsers and phones, `appIconApple`
+what a file without the field reads as), `appIconDrawnBackground` (the colour the four sizes were drawn in: it
+differs from `appIconBackground` only after a colour was saved alone as a page closed, and a file without the
+field reads as matching) and the four sizes served to browsers and phones, `appIconApple`
 (180 px), `appIcon192`, `appIcon512` and `appIconMaskable` (512 px, art inside the
 safe zone). The image fields are references into `branding-images/`. The icon is
-set or removed as a whole, so the seven image and crop fields are null until one is set; only
+set or removed as a whole (a background colour alone can be changed; the images are redrawn by the browser, never the server), so the seven image and crop fields are null until one is set; only
 `appIconOriginal` and `appIconCrop` may stay null in a set icon (one made through
 the API has no upload to adjust). The state carries `appIcon192`, `appIconMaskable`,
-`appIconBackground`, `appIconTabBackground` and `appIconArt` (the stored art, which the
+`appIconBackground`, `appIconTabBackground`, `appIconDrawnBackground` and `appIconArt` (the stored art, which the
 browser tab is drawn from), and nothing else of it.
 
 ## How state reaches a screen

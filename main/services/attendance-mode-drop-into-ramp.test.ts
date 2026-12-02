@@ -10,33 +10,27 @@
 // not anything was live: the 11am's arrivals went into the 9am record as "pre"
 // samples, and its end was stamped at the ten-minute split, half an hour late.
 //
-// A record that covered a service now holds only while an item is live. A record
-// that has only held an arrival ramp still holds while it is open.
-//
-// The drop cannot tell a service ending from its mode blinking. SPL and the
-// timeline record nothing with no item live and decide when an item comes back;
-// attendance has to put the ramp's arrivals somewhere, so it splits at the drop and
-// returns to the dropped service if an item comes back while the next one is still
-// more than ten minutes off, so all three agree.
+// The finished record is held for ten minutes in case the service comes back (the
+// "ramp" verdict), then closed at the drop, and what it took meanwhile moves to the
+// 11am (takeAfterStop). The same holds for a 9am record opened before Planning
+// Center knew its occurrence, which otherwise held on "no-occurrence" for good. An
+// item back inside those ten minutes is the 9am resuming, for all three recorders.
 //
 // Driven through the real recorders' onLiveTick, with SenSource stubbed online and
 // the clock mocked.
 //
-// Proven red: with the hold rule as it was, "the 9am record's end is not the drop";
-// with the return to the dropped service removed, "the recorders disagree on which
-// service the item that came back belongs to".
+// Proven red: with the "ramp" verdict removed, "the 9am record's end is not the
+// drop"; with it removed for a record with no occurrence, "the 9am record's end is
+// not the drop" in the third test; with endedLongEnough not waiting out the gap,
+// "the recorders disagree on which service the item that came back belongs to".
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, mock, type TestContext } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 
 import type { PcoLiveDTO, ServiceAttendance } from "../types/stage.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-mode-drop-ramp-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-mode-drop-ramp-", { home: true });
 
 const { settingsStore } = await import("./settings-store.js");
 await settingsStore.patch({ timezone: "America/Chicago" });
@@ -51,7 +45,14 @@ const { captureConsole } = await import("./fixtures/capture-console.js");
 
 type Held = { current: ServiceAttendance | null; currentKey: string | null; lastLiveAt: number; forget(key: string): boolean };
 const rec = attendanceRecorder as unknown as Held;
-type Keyed = { current: { serviceKey: string; endedAt: string | null } | null; currentKey: string | null; lastLiveAt: number; forget(key: string): boolean };
+type Keyed = {
+  current: { serviceKey: string; endedAt: string | null } | null;
+  currentKey: string | null;
+  lastLiveAt: number;
+  stoppedAt: number;
+  splitOnRamp: unknown;
+  forget(key: string): boolean;
+};
 const ALL: [string, Keyed][] = [
   ["spl", splRecorder as unknown as Keyed],
   ["attendance", attendanceRecorder as unknown as Keyed],
@@ -117,12 +118,14 @@ describe("a mode drop straight into the next occurrence's arrival ramp", () => {
       r.current = null;
       r.currentKey = null;
       r.lastLiveAt = 0;
+      r.stoppedAt = 0;
+      r.splitOnRamp = null;
     }
   });
 
   afterEach(() => {
     for (const [, r] of ALL) {
-      for (const occ of ["9am", "11am"]) r.forget(keyFor(occ));
+      for (const occ of ["9am", "11am", "2026-11-22"]) r.forget(keyFor(occ));
       r.current = null;
       r.currentKey = null;
     }
@@ -166,5 +169,22 @@ describe("a mode drop straight into the next occurrence's arrival ramp", () => {
     assert.equal(rec.current!.endedAt, null, "the 9am attendance record was not reopened");
     const after = rec.current!.samples.filter((s) => Date.parse(s.t) > DROP + 30_000);
     assert.ok(after.length >= 1 && after.every((s) => s.phase === undefined), `the rest of the 9am was not sampled into it: ${JSON.stringify(after)}`);
+  });
+  it("closes a record opened before Planning Center knew its occurrence at the drop too", async () => {
+    // The 9am's ticks carry no occurrence (a cache miss), so its record is keyed by the date.
+    const noOcc = (atMs: number, itemId: string) => ({ ...live(atMs, "9am", NINE, itemId), serviceTimeId: null, serviceTimeStartsAt: null }) as PcoLiveDTO;
+    mock.timers.setTime(NINE);
+    await attendanceRecorder.onLiveTick(noOcc(NINE, "welcome"));
+    mock.timers.setTime(NINE + 59 * MIN);
+    await attendanceRecorder.onLiveTick(noOcc(NINE + 59 * MIN, "message"));
+    assert.equal(rec.currentKey, keyFor("2026-11-22"));
+
+    for (const m of [0, 4, 8, 12, 20]) await tick(DROP + m * MIN, "11am", ELEVEN, null);
+
+    const nine = rec.currentKey === keyFor("2026-11-22") ? rec.current! : (await attendanceStore.get(keyFor("2026-11-22")))!;
+    assert.equal(nine.endedAt, iso(DROP), "the 9am record's end is not the drop");
+    const late = nine.samples.filter((s) => Date.parse(s.t) > DROP).map((s) => `${s.t} ${s.phase ?? "service"}`);
+    assert.deepEqual(late, [], "the 11am's arrivals were sampled into the 9am record");
+    assert.equal(rec.currentKey, keyFor("11am"), "the arrivals did not open the 11am record");
   });
 });

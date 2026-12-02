@@ -11,14 +11,10 @@
 // through.
 
 import assert from "node:assert/strict";
-import { describe, it, before, beforeEach, after } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { describe, it, before, beforeEach } from "node:test";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-plans-upcoming-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-plans-upcoming-", { home: true });
 
 const { stateRoutes } = await import("./state-routes.js");
 const { viewRoutes } = await import("./view-routes.js");
@@ -70,10 +66,6 @@ before(() => {
     if (answer instanceof Error) throw answer;
     return { plans: answer, recentFailed: false };
   };
-});
-
-after(() => {
-  fs.rm(TMP, { recursive: true, force: true }).catch(() => {});
 });
 
 beforeEach(() => {
@@ -152,9 +144,11 @@ describe("GET /api/plans/upcoming", () => {
     assert.deepEqual((r.json as UpcomingPlansDTO).plans.map((p) => p.planId), ["sun-now"]);
   });
 
-  it("ignores a nonsense ?days rather than answering an empty list", async () => {
-    const r = await callRoute(stateRoutes, "/api/plans/upcoming?days=banana");
-    assert.equal((r.json as UpcomingPlansDTO).plans.length, 3);
+  it("ignores a nonsense or empty ?days rather than answering an empty list", async () => {
+    for (const q of ["?days=banana", "?days=", "?days=%20"]) {
+      const r = await callRoute(stateRoutes, `/api/plans/upcoming${q}`);
+      assert.equal((r.json as UpcomingPlansDTO).plans.length, 3, q);
+    }
   });
 
   // `?days=0.5` cleared the `> 0` test and floored to zero afterwards, so the

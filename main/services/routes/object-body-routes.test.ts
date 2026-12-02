@@ -12,13 +12,10 @@
 // refuses anything else.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
-import { after, describe, test } from "node:test";
+import { describe, test } from "node:test";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "object-body-routes-"));
-process.env.STAGE_UTILITY_DATA = TMP;
+tempDataDir("object-body-routes-");
 
 const { callRoute } = await import("./route-harness.js");
 const { handlerErrorStatus } = await import("../remote-server.js");
@@ -31,10 +28,6 @@ const { historyRoutes } = await import("./history-routes.js");
 const { clientLogRoutes } = await import("./client-log-routes.js");
 const { homeRoutes } = await import("./home-routes.js");
 type RouteCtx = import("./context.js").RouteCtx;
-
-after(async () => {
-  await fs.rm(TMP, { recursive: true, force: true });
-});
 
 type Route = (c: RouteCtx) => Promise<void>;
 const ROUTES: [string, string, Route][] = [

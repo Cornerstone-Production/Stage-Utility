@@ -1,6 +1,6 @@
 import { errorMessage } from "@main/services/errors";
 import { isSecretStored } from "@main/services/mask";
-import { invoke } from "../lib/api";
+import { applyReplyUnlessPushed, invoke } from "../lib/api";
 import { useState, useEffect, useCallback } from "react";
 import {
   Button,
@@ -15,6 +15,7 @@ import {
 import { Loader2Icon, CheckCircle2Icon, RefreshCwIcon, AlertTriangleIcon } from "lucide-react";
 import { cn } from "../lib/cn";
 import { plural } from "@main/services/plural";
+import { reportFailure } from "../lib/report-failure";
 
 /**
  * SafeSpace is switched on and has no space id — say so where the fix is.
@@ -60,17 +61,16 @@ function SafeSpaceIdMissingNotice({
       // `safeSpaceEnabled: false` is a COMMAND to the server, not a value it
       // stores — see the marker block in integration-manager.setConfig. It is
       // the only thing a body may say about this key, and it can only remove.
-      onStateChange(
-        await invoke<IntegrationState>("integrations:setConfig", {
-          id: "sensource",
-          config: { safeSpaceEnabled: false },
-        }),
+      await applyReplyUnlessPushed(
+        "integrations:state-changed",
+        () => invoke<IntegrationState>("integrations:setConfig", { id: "sensource", config: { safeSpaceEnabled: false } }),
+        onStateChange,
       );
       toast.success("SafeSpace turned off. The occupancy comes from Vea.");
     } catch (err) {
       // Surfaced, not swallowed: the notice stays up either way, and without
       // this the button would read as a control that does nothing.
-      toast.error(`Could not turn SafeSpace off: ${errorMessage(err)}`);
+      reportFailure("sensource", "turn SafeSpace off", err);
     } finally {
       setTurningOff(false);
     }
@@ -195,10 +195,9 @@ export function SenSourceScopePicker({
 
   async function save(patch: Record<string, unknown>) {
     try {
-      const next = await invoke<IntegrationState>("integrations:setConfig", { id: "sensource", config: patch });
-      onStateChange(next);
+      await applyReplyUnlessPushed("integrations:state-changed", () => invoke<IntegrationState>("integrations:setConfig", { id: "sensource", config: patch }), onStateChange);
     } catch (err) {
-      toast.error(`Could not save: ${errorMessage(err)}`);
+      reportFailure("sensource", "save", err);
     }
   }
 

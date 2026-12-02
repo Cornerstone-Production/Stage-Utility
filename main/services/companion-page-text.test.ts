@@ -14,11 +14,10 @@
 
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
-import * as os from "node:os";
-import * as path from "node:path";
-import * as fsp from "node:fs/promises";
+import { captureConsole } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-process.env.STAGE_UTILITY_DATA = await fsp.mkdtemp(path.join(os.tmpdir(), "companion-page-text-"));
+tempDataDir("companion-page-text-");
 
 const { companionApi, companionDeps, pageVariableDeps } = await import("./companion-api.js");
 const { parsePages, variableRefsIn, substituteVariables } = await import("./companion-export.js");
@@ -28,8 +27,6 @@ type CompanionPageView = import("./companion-export.js").CompanionPageView;
 const realFetch = companionDeps.fetch;
 const realTarget = companionDeps.getTarget;
 const realDeadline = pageVariableDeps.deadlineMs;
-const realWarn = console.warn;
-const realLog = console.log;
 
 // A stuck read holds one of the shared slots until it ends, so a test that sticks one lets it go.
 const stuck: Array<() => void> = [];
@@ -41,8 +38,6 @@ afterEach(async () => {
   companionDeps.fetch = realFetch;
   companionDeps.getTarget = realTarget;
   pageVariableDeps.deadlineMs = realDeadline;
-  console.warn = realWarn;
-  console.log = realLog;
   companionApi.invalidate();
 });
 
@@ -160,10 +155,9 @@ describe("withLiveText", () => {
     assert.deepEqual(textsOf(out), ["In 12/40", "10:30:00"]);
   });
 
-  test("a variable Companion does not have stays as written, and says so once on a tagged line", async () => {
+  test("a variable Companion does not have stays as written, and says so once on a tagged line", async (t) => {
     serve({});
-    const warned: string[] = [];
-    console.warn = (...a: unknown[]) => void warned.push(a.join(" "));
+    const warned = captureConsole(t, "warn");
     const v = view(key(0, 0, "Gone $(Nope:missing)"));
     assert.deepEqual(textsOf(await companionApi.withLiveText(v)), ["Gone $(Nope:missing)"]);
     // A second view of the same page, past the cache: still failing, still one line.
@@ -289,11 +283,11 @@ describe("withLiveText", () => {
     assert.equal(out.keys[1]!.text, "y".repeat(200));
   });
 
-  test("a getTarget that rejects leaves the text as written and does not throw", async () => {
+  test("a getTarget that rejects leaves the text as written and does not throw", async (t) => {
     companionDeps.getTarget = async () => {
       throw new Error("config store gone");
     };
-    console.warn = () => {};
+    captureConsole(t, "warn");
     const out = await companionApi.withLiveText(view(key(0, 0, "$(A:x)")));
     assert.deepEqual(textsOf(out), ["$(A:x)"]);
   });

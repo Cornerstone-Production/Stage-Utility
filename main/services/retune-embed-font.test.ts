@@ -85,4 +85,22 @@ describe("retuneEmbedFontSize", () => {
     const { changed } = retuneEmbedFontSize([view([embed(undefined)])]);
     assert.equal(changed, 0);
   });
+
+  it("hands back the very same view when a container has nothing to retune", () => {
+    // Idempotent means "saves nothing": a changed view is a rewrite of the file on
+    // every start. A container, empty or not, must not read as a change.
+    const container = {
+      id: "c1", x: 0, y: 0, w: 1, h: 1, z: 1,
+      config: { type: "container" },
+      style: {},
+      children: [embed(0.05, "inner")],
+    } as unknown as LayoutObject;
+    const empty = { ...container, id: "c2", children: [] } as unknown as LayoutObject;
+    for (const c of [container, empty]) {
+      const input = [view([c])];
+      const { views, changed } = retuneEmbedFontSize(input);
+      assert.equal(changed, 0);
+      assert.equal(views[0], input[0]);
+    }
+  });
 });

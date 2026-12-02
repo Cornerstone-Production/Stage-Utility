@@ -92,12 +92,21 @@ A read that fails does not move the plan:
   fails with the reason rather than reporting a refresh.
 - A type that fails while the followed plan's type answers is passed over, and
   the plan follows the types that answered.
+- A plan whose service end cannot be read is not treated as over, so it is
+  kept; said once per outage of its type, `[plans] could not read when a plan's
+  service ends …`, and `[plans] plan service ends can be read again` when it
+  recovers.
 - None of this keeps a plan whose service ended more than an hour ago: that one
   moves on as if every type had answered (`[plans] the followed plan … is over`).
   A rollover that cannot move anywhere is tried again after a minute, then after
   waits that double up to 15 minutes (`[stage-controller] auto rollover — still on
   plan …`), and on the next tick once Planning Center's live state answers again
   (`[pco] live state known again`).
+
+In **Manual** plan mode the Plan page's picker lists the selected service type's
+plans from the last 30 days, marked *past*, then every upcoming one, and any of
+them can be chosen. Auto mode never chooses a past plan, so switching to Auto
+moves off one.
 
 The **Pre-service countdown** option picks what the countdown counts to: *Plan
 start* (matches PCO's green timer, service time minus pre-service items above a
@@ -173,7 +182,10 @@ Planning Center at most every three minutes (45 seconds around a service). A
 replacement is noticed only if the version changes: when Planning Center reports
 neither `updated_at` nor a size, the id alone names the file and a replacement under
 the same id is not noticed, and when only the size is known, a replacement of the
-same size is not. A link that expires early is re-opened once. A
+same size is not. A link that expires early is re-opened once. A download is
+refused past 100 MB, counted from the bytes that arrive, and abandoned when the link
+goes quiet for 30 seconds or takes longer than 10 minutes in all, so a stalled link
+cannot hold a file's requests until a restart. A
 file that will not download is logged once per outage with its name and the
 reason, and one line says when it downloads again
 ([Plan file](../reference/widgets.md#pco--service)).

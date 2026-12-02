@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  addDays,
+  addZonedDays,
   appTimeZone,
   hostTimeZone,
   isFollowingHostTimeZone,
@@ -209,5 +211,42 @@ describe("zonedTimeNear", () => {
     // nearest the anchor; 19:00 in UTC is the previous evening's.
     assert.equal(iso(zonedTimeNear(LATE, 19, 0, 0, "America/Chicago")), "2026-11-22T01:00:00.000Z");
     assert.equal(iso(zonedTimeNear(LATE, 19, 0, 0, "UTC")), "2026-11-21T19:00:00.000Z");
+  });
+});
+
+describe("addDays: civil date arithmetic", () => {
+  it("steps across month, year and leap-day boundaries", () => {
+    assert.equal(addDays("2026-03-01", -1), "2026-02-28");
+    assert.equal(addDays("2028-03-01", -1), "2028-02-29");
+    assert.equal(addDays("2026-12-31", 1), "2027-01-01");
+    assert.equal(addDays("2026-09-08", 0), "2026-09-08");
+    assert.equal(addDays("2026-09-08", 7 * 52), "2027-09-07");
+  });
+
+  it("is not moved by a clock change: the day after the 7th is the 8th", () => {
+    // Chicago springs forward on 8 Mar 2026, so the 8th is 23 hours long.
+    assert.equal(addDays("2026-03-07", 1), "2026-03-08");
+    assert.equal(addDays("2026-03-08", 1), "2026-03-09");
+    assert.equal(addDays("2026-11-01", -1), "2026-10-31");
+  });
+
+  it("refuses anything but a bare YYYY-MM-DD", () => {
+    assert.throws(() => addDays("2026-03-07T00:00:00Z", 1), /YYYY-MM-DD/);
+    assert.throws(() => addDays("", 1), /YYYY-MM-DD/);
+  });
+});
+
+describe("addZonedDays", () => {
+  it("is the same clock time n civil days on, across a clock change", () => {
+    // 03:30:12.5 CDT on 25 Oct; a week on is 03:30:12.5 CST, 169 hours later.
+    const now = Date.parse("2026-10-25T08:30:12.500Z");
+    assert.equal(addZonedDays(now, 7, "America/Chicago"), Date.parse("2026-11-01T09:30:12.500Z"));
+    // And 167 hours across spring-forward.
+    assert.equal(addZonedDays(Date.parse("2026-03-01T09:00:00Z"), 7, "America/Chicago"), Date.parse("2026-03-08T08:00:00Z"));
+  });
+
+  it("is n times 24 hours in a week with no change", () => {
+    assert.equal(addZonedDays(EVENING, 7, "America/Chicago"), EVENING + 7 * 86_400_000);
+    assert.equal(addZonedDays(EVENING, -1, "America/Chicago"), EVENING - 86_400_000);
   });
 });

@@ -24,12 +24,12 @@ type(scope): subject
   `recorders`, `layout`, `layout-editor`, `advanced`, `server`, `pco`, `updater`,
   `types`, `rosstalk`.
 - **scope, when it names the machinery** — `release`, `ci`, `dx` and `test` name
-  this project's own tooling. A `feat`, `fix`, `perf` or `polish` under one of them
+  this project's own tooling. A `feat`, `add`, `fix`, `perf` or `polish` under one of them
   is typed honestly and still invisible to every operator, so it appears in no
   release notes and mints no release. The list is
   `main/services/internal-scopes.json`, read by the notes generator, the update
   dialog and the workflow alike. A breaking `!` is shown and counted whatever its
-  scope.
+  scope or type.
 - **subject** — imperative mood, no trailing period. Say what the change does, not
   what you did: "add rack color to the header", not "added rack color".
 
@@ -40,7 +40,8 @@ explaining *why* in the body is worth keeping.
 
 | Type | Meaning | Version bump |
 |---|---|---|
-| `feat` | A new capability a user can see | **minor** |
+| `feat` | A new capability a user can see, of the kind a release is named for | **minor** |
+| `add` | A small new capability that does not change what the release is about | **patch** |
 | `fix` | A bug fix | **patch** |
 | `perf` | Faster or lighter with no behavior change | **patch** |
 | `polish` | A visible refinement with no new capability: spacing, layout, wording | **patch** |
@@ -68,7 +69,7 @@ Any saved slots.json from before this release will not load; the migration in
 slots-store.ts rewrites them on first read.
 ```
 
-A `!` bumps the **major** version. Nothing in this repo has used one yet, which is
+A `!` bumps the **major** version, and so does the text `BREAKING CHANGE` anywhere in a commit body, so do not write that phrase in a body unless you mean it. Nothing in this repo has used one yet, which is
 worth keeping true — most "breaking" changes here can be handled with a migration
 in the store instead, the way the data-dir rename was.
 
@@ -76,7 +77,7 @@ in the store instead, the way the data-dir rename was.
 
 The release flow reads these to decide the version, so the type is not cosmetic. A
 `feat` shipped as `fix` produces a version number that lies about what changed. When
-in doubt: could a user tell? Then it is `feat`, `fix`, `perf` or `polish`. Could only
+in doubt: could a user tell? Then it is `feat`, `add`, `fix`, `perf` or `polish`. Could only
 a developer tell? Then it is `refactor`, `docs`, `test`, `build`, `ci` or `chore`.
 
 The minor number is for capabilities. A change that makes something that already
@@ -85,6 +86,11 @@ exists look or behave better, and lets nobody do anything they could not before,
 like `fix` and `perf`, and it is listed under **Improved** in the release notes,
 beside `perf`. A release whose only releasable commits are `polish`, `fix` and `perf`
 is X.Y.Z+1; any `feat` among them makes it a minor.
+
+A new capability is `feat` when it is something the release is about, the line a
+reader would put in its title, and `add` when it is a small one beside the release's
+real work: a button that generates a token the operator used to paste. `add` is
+listed under **New** like `feat`, releases as a patch, and is never Beta-only.
 
 ### Merge commits
 
@@ -128,7 +134,7 @@ hit the bug, mark it.
 
 CI runs a heuristic check (`scripts/check-beta-only.ts`) that warns, but never
 fails the build, on a `fix:`, `perf:` or `polish:` commit that touches a file also
-touched by a `feat:` commit from this release cycle. It is a reminder, not a
+touched by a `feat:` or `add:` commit from this release cycle. It is a reminder, not a
 judge: sharing a file does not mean sharing a bug, and a fix to a new feature in a
 file no `feat:` commit happened to touch is invisible to it — the trailer remains
 the author's call.
@@ -164,9 +170,11 @@ run says what it changed and why.
 
 Everything here is a hard failure rather than a fallback: unreadable or
 unparseable JSON, a missing field, a commit that does not resolve, one commit
-listed twice, and an override naming a commit that is not a non-breaking
-`fix:`/`perf:`/`polish:` in the release's range — that last one is a correction
-that would never be applied, which reads as handled and is not.
+listed twice, a `betaOnly` entry naming a commit that is not a non-breaking
+`fix:`/`perf:`/`polish:` in the release's range, an `omit` or `as` naming a commit
+not in it, and an `as` that would raise the level or names a breaking commit —
+an override that matches nothing is a correction that would never be applied, which
+reads as handled and is not.
 
 A prerelease reads no override file. It keeps every fix regardless, because
 somebody on the beta track has been running the broken version.
@@ -188,18 +196,33 @@ It takes any visible commit, `feat` included, and it is a hard failure when the
 commit is not one in the release's range, as above. An entry has `betaOnly` or
 `omit`, never both. A prerelease reads no file, so a beta still lists the commit.
 
+#### Counting a commit as another type
+
+A commit whose type claims more than it is, most often a `feat` too small to name
+a release after, takes `"as"` in place of `"betaOnly"`, and is counted as that type
+by the notes and the release level both:
+
+```json
+{ "commit": "7d42707e", "as": "add", "reason": "Too small a feature to make this release a minor." }
+```
+
+`as` can only lower the level a commit releases at; one that would raise it fails
+the release. The level is computed before the version exists, so the release level
+reads the `as` entries of every override file and applies those whose commit is in
+its range. An entry has one of `betaOnly`, `omit` and `as`.
+
 ## Releases
 
 Automated from the commit types above, by `.github/workflows/release.yml`. Your
 commit type is what picks the version, so it is worth getting right.
 
-| Push to | Produces |
-|---|---|
-| `beta` | a prerelease `X.Y.Z-beta.N`, tagged, published as a GitHub prerelease |
-| `main` | the release `X.Y.Z`, tagged, published as the latest GitHub release |
+| Branch | Released | Produces |
+|---|---|---|
+| `beta` | on the hour, when anything merged since the last tag | a prerelease `X.Y.Z-beta.N`, tagged, published as a GitHub prerelease |
+| `main` | on every push | the release `X.Y.Z`, tagged, published as the latest GitHub release |
 
-A push containing only `docs`/`chore`/`refactor`/`test`/`ci`/`build`/`revert`, or only
-`feat`/`fix`/`perf`/`polish` commits scoped to the tooling (`release`, `ci`, `dx`,
+A release containing only `docs`/`chore`/`refactor`/`test`/`ci`/`build`/`revert`, or only
+`feat`/`add`/`fix`/`perf`/`polish` commits scoped to the tooling (`release`, `ci`, `dx`,
 `test`), produces **no release at all**, so documentation churn and
 release-machinery fixes do not mint versions. The rule is
 `scripts/release-level.sh`. Otherwise the level is the highest severity among
@@ -211,12 +234,12 @@ How that turns into a number, and how a running server gets the result, is in
 
 `package.json` is bumped and committed forward, then tagged. **Nothing is ever
 force-pushed** — deployments track `beta` and a rewrite breaks their in-app updater.
-The workflow runs lint, type-check, tests and build over the merged tree on every
-push to `beta` or `main`, releasable or not, and only then tags, so a red build
-cannot become a release. It is the one gate a push gets: the CI workflow runs on
+The workflow runs lint, type-check, tests and build over the merged tree, on every
+push to `main` and on each new `beta` head at the top of the hour, releasable or
+not, and only then tags, so a red build cannot become a release. It is the one gate a push gets: the CI workflow runs on
 pull requests only, and the release PR from `beta` to `main` is skipped there
-because its head is a `beta` commit the release run has already verified and
-marked with a `build` status. On `main` the gate is not run again when beta's release
+because its head is a `beta` commit the release run verifies and marks with a
+`build` status at the next hourly run. On `main` the gate is not run again when beta's release
 run passed it on the same tree, apart from the version its release bump changed in
 `package.json` and `package-lock.json` (`scripts/verified-tree.ts`); any other
 difference, or any doubt, and it runs.
@@ -226,8 +249,10 @@ the body.
 
 ### Release rhythm
 
-Beta prereleases ship continuously: every push to `beta` that carries a releasable
-commit mints one. Stable releases are promoted on a cadence instead: the release PR
+Beta prereleases ship on the hour: merges to `beta` queue, and the next hourly run
+releases all of them as one prerelease when any is releasable
+([Beta on the hour](ops/distribution.md#beta-on-the-hour); `gh workflow run
+release.yml --ref beta` releases it now). Stable releases are promoted on a cadence instead: the release PR
 from `beta` to `main` stays open and accumulates, and is merged about every two
 weeks, or sooner for a fix that cannot wait. The release it produces is the level of
 everything since the last stable tag.
@@ -284,6 +309,16 @@ addresses and credentials, and the test server will connect to all of them.
 npm run lint && npm run type-check && npm test && npm run build
 ```
 
+Every PR body carries a `Net:` line: production lines added and removed, then test
+lines. A fix, chore, refactor or polish aims for a negative production number, and
+says in a few words why when it cannot (see "Fix the code, not around it" in
+CLAUDE.md):
+
+```bash
+git diff --numstat origin/beta...HEAD -- main renderer publish scripts ':(exclude)*.test.*' ':(exclude)**/test/**' | awk '{a+=$1; d+=$2} END {printf "production +%d -%d\n", a, d}'
+git diff --numstat origin/beta...HEAD -- '*.test.*' '**/test/**' | awk '{a+=$1; d+=$2} END {printf "tests +%d -%d\n", a, d}'
+```
+
 CI runs the same four, plus `npm audit --audit-level=high`. Lint is clean; a new
 warning is yours to fix. Two cheap checks run on every pull request and are worth
 running first: `node scripts/check-public-hygiene.ts` (see
@@ -337,15 +372,19 @@ What the scanner flags, and what is dismissed, is in
 which a required check would refuse, so a merge is gated by review of a green PR.
 The build and tests skip a PR that touches only `docs/` and Markdown; dependency
 review runs only when `package.json` or the lockfile changes; the updater
-survival matrix runs only for the updater, the installers and its own scripts;
+survival matrix runs only for the updater, the installers and its own scripts,
+and its macOS job only on a push to `beta`, the release pull request and a manual
+run, since macOS runners are scarce (a survival job cancelled before any runner
+took it is named by a `runner-check` job, so the answer is a rerun);
 and the Mac output helper's Swift build and tests (`helper-macos.yml`, on a
 macOS runner) run only when `helper/`, the macOS kiosk installer script its tests
 read, or the Xcode selection (`.github/actions/select-xcode`) that the release
 workflow's helper build shares, changes. A gate job on Ubuntu decides that, and the
 build shows as skipped when it says no. On the release pull request the gate looks
 at the files of the latest push, as CodeQL does (above).
-A push to `beta` or `main` runs the gate once, in the release workflow, before it
-tags, and writes the result to the commit as a `build` status, red or green. The
+A push to `main`, and each new `beta` head at the next hourly run, runs the gate
+once, in the release workflow, before it tags, and writes the result to the commit
+as a `build` status, red or green. The
 release PR from `beta` to `main` therefore shows no CI job of its own: its
 `build` is that status on the `beta` head.
 
@@ -571,6 +610,95 @@ codeql test run .github/codeql/tests --additional-packs=$PWD/.github/codeql/exte
 Drop `--learn` to run the tests. CI runs them whenever `.github/codeql/` changes, with
 the CLI version the `models` job prints at the start. Record with that version: a
 newer CLI can change how the expected output is written.
+
+## Reuse before you write
+
+Most questions a new feature asks, the app already answers somewhere: whether a
+service is running, what day it is, how to read a request body, what to name a new
+item, how to show a duration. Before writing that code, find the existing helper,
+hook, gate or formatter and call it. The table below lists the shared homes. For
+anything it does not list, search for the job (its regex, its constant, the noun
+it is about) as well as a function name, since a copy rarely shares a name with
+its original.
+
+- **Extend, do not fork.** If the shared function is nearly right, change it and
+  run its callers' tests. Do not write a near copy beside it.
+- **A deliberate difference is a parameter.** Where one caller genuinely needs
+  different behaviour, give the shared function a named option for it, with the
+  reason beside it: `slugText` takes `fold` because a slug that is stored must
+  keep the accent rule it was made with. Never a second copy with one line
+  changed.
+- **A copy you find is a repeated pattern.** Fix every instance, or remove the
+  duplication, as [CLAUDE.md](../CLAUDE.md#fixing-a-repeated-pattern) describes.
+- **A helper that replaces a copy goes in the table** in the same commit.
+
+Copies cost correctness, not lines: two implementations of one job give different
+answers once a fix lands in one of them. Two "is a service live" readings
+disagreed about Planning Center's preservice countdown, and the scheduled
+auto-update and the page deploy were held all week.
+
+### Canonical modules
+
+Sorted by module path, one row per module, so two changes that each add a row
+merge without a conflict. `scripts/canonical-modules.test.ts` holds each row to the
+code: the module exists and exports every name in its Call column.
+
+| Module | Answers | Call |
+|---|---|---|
+| `main/services/app-timezone.ts` | What day or hour is it? | `zonedDateKey`, `zonedParts`, `startOfZonedDay`, `addDays` (civil days; never `instant ± n * 24h`), `addZonedDays` (the same clock time n civil days on) |
+| `main/services/broadcaster.ts` | Is anyone watching this SSE channel? | `channelHasSubscribers` |
+| `main/services/bytes-format.ts` | A byte count | `formatBytes` |
+| `main/services/canonical-json.ts` | Do two records say the same thing? | `canonicalJson`, `sameJson` |
+| `main/services/capped-download.ts` | Downloading under a size cap and a stall timeout | `readCapped`, `streamToPart`, `downloadWatchdog` |
+| `main/services/commit-subject.ts` | Reading a commit subject | `parseSubject`, `isShownInNotes` |
+| `main/services/cue-name.ts` | A cue name from typed words | `deriveCueName` |
+| `main/services/data-store.ts` | Persisting a store | `DataStore` |
+| `main/services/duration-format.ts` | Seconds as `h:mm:ss` | `formatHms`, `formatSignedHms` |
+| `main/services/errors.ts` | An error as text | `errorMessage` |
+| `main/services/export-filename.ts` | A download's file name header | `attachmentDisposition` |
+| `main/services/file-exists.ts` | Is there a file at this path? | `fileExists` |
+| `main/services/first-free.ts` | A name or id not already taken | `firstFree`, `firstFreeNumbered` |
+| `main/services/fixtures/ast-scan.ts` | What does this source do, parsed rather than grepped? (for a test that lists calls or comparisons) | `scanSource` |
+| `main/services/http-origin.ts` | Host and Origin rules | `isCrossOrigin`, `hostnameOf`, `originFromHost` |
+| `main/services/integration-base.ts` | An integration's connect, reconnect and outage log | `ConnectionLifecycle`, `StatusIntegration` |
+| `main/services/live-service-gate.ts` | Is a service running, or is Live on an item? Did one start or stop? Is a start near? Should a recorder record? | `serviceRunning`, `inLiveItem`, `serviceStarted`, `serviceStopped`, `nearStart` with `countdownStartMs`, `shouldRecordLive`; `asPcoLive` for a pco:live channel payload |
+| `main/services/publish-target.ts` | Where a publisher sends, and hiding its token in what it says | `resolvePublishTarget`, `hideSecrets` |
+| `main/services/repeat-log.ts` | Logging a failure once per outage, not once per retry | `OutageLog`, `RepeatLog` |
+| `main/services/reply-error.ts` | What a failure says to the caller: no path, no stack | `replyMessage` for a thrown value, `replyText` for a message in hand; a route's `error()` already runs its message through it |
+| `main/services/retry-after.ts` | A `Retry-After` header | `retryAfterMs` |
+| `main/services/routes/context.ts` | Reading a request body; a numeric query parameter | `readJsonObject` for an object, `readBody` for any JSON value, `queryNumber`; `readBodyOrEmpty`, `readBodyTolerant` and `readObjectBody` for the cases their comments name |
+| `main/services/saved-list.ts` | Editing a list a manager holds in memory and saves whole: one edit at a time, applied once saved | `SavedList` |
+| `main/services/scrub.ts` | Outside text in a log line | `scrub`, `scrubError` |
+| `main/services/secret-compare.ts` | Comparing a presented secret | `secretsMatch` |
+| `main/services/service-activity.ts` | May the server restart, update or deploy now? | `serviceActivity` |
+| `main/services/service-key.ts` | Which service occurrence is this? | `currentServiceKey` |
+| `main/services/service-recorder.ts` | Opening and closing a service record | `ServiceRecorder`, `ItemRecorder`, `closeTimelineItems` |
+| `main/services/slug.ts` | Text to a slug | `slugText` |
+| `main/services/ticker.ts` | A repeating timer that never overlaps itself | `Ticker` |
+| `main/services/timers.ts` | Clearing a timer held in a nullable field; the next delay of a backing-off retry | `cleared` (a timeout handle), `clearedInterval` (an interval handle), `backoffMs` |
+| `main/services/write-queue.ts` | Serialised, atomic writes to one file outside a store | `WriteQueue`, `atomicWrite` |
+| `main/types/is-record.ts` | Is this value a plain object? | `isRecord` |
+| `renderer/components/ui/number-input.tsx` | A numeric field | `NumberInput` |
+| `renderer/lib/age-label.ts` | How long ago, in words | `ageLabel`, `formatAge` |
+| `renderer/lib/api.ts` | Showing a write's reply that the server also pushes, without painting over a newer push | `applyReplyUnlessPushed` |
+| `renderer/lib/app-zone.ts` | Which zone a page answers "what day is it" in | `appZoneOf` |
+| `renderer/lib/clipboard.ts` | Copying to the clipboard | `copyText` (returns whether it worked), `copyWithToast` |
+| `renderer/lib/clock-format.ts` | A time or date of an instant shown in the browser, in the app's zone and hour cycle | `formatClock`, `formatDate`, `formatDateTime` (`viewerZone()` to choose the page's own machine) |
+| `renderer/lib/keyboard-target.ts` | Should a key press run a shortcut? | `isTypingTarget`, `modalOpen`, `isMod` |
+| `renderer/lib/list-move.ts` | Moving an item within a list | `moveTo` |
+| `renderer/lib/pointer-gesture.ts` | A drag or long press | `bindGesture` |
+| `renderer/lib/report-failure.ts` | A failure the operator is told about | `reportFailure` (toast and `/log`), `logFailure` |
+| `renderer/lib/retry-delay.ts` | The next delay of a backing-off retry | `nextRetryDelay` |
+| `renderer/lib/safe-storage.ts` | Reading and writing `localStorage` | `readStored`, `writeStored` |
+| `renderer/lib/uid.ts` | A new id in the browser | `uid` |
+| `renderer/lib/use-copy-feedback.ts` | A Copy button's copied or failed state (a failed copy is a toast and a `/log` line) | `useCopyFeedback` |
+| `renderer/lib/use-element-size.ts` | An element's measured size | `useElementSize` |
+| `renderer/lib/use-latest-ref.ts` | A value a once-subscribed callback reads | `useLatestRef` |
+| `renderer/lib/use-name-draft.ts` | A name field that saves when it is left | `useNameDraft` |
+| `renderer/lib/use-now.ts` | Re-rendering on a clock | `useNow` |
+| `renderer/lib/use-trailing-commit.ts` | A debounced save that is not lost on unmount | `useTrailingCommit` |
+| `renderer/lib/zoned-time-input.ts` | A time typed into a field, in the app zone | `toZonedTimeInput`, `fromZonedTimeInput` |
+| `renderer/test-dom.ts` | A renderer test waiting for React | `settle`, and `settleChain` for six turns; a test does not declare its own wrapper |
 
 ## Live data and storage
 

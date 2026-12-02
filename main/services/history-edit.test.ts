@@ -9,15 +9,12 @@
 
 import assert from "node:assert/strict";
 import { describe, it, beforeEach } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 
 import type { ServiceAttendance, ServiceTimeline } from "../types/stage.js";
+import { captureConsole } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-history-edit-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-history-edit-", { home: true });
 
 const { attendanceStore } = await import("./attendance-store.js");
 const { splHistoryStore } = await import("./spl-history-store.js");
@@ -43,6 +40,15 @@ const broadcasts: { channel: string; payload: unknown }[] = [];
 addBroadcastListener((channel, payload) => broadcasts.push({ channel, payload }));
 
 const T0 = Date.parse("2026-08-09T14:00:00.000Z");
+
+/** The removal frames broadcast since `from`, as channel → serviceKey, sorted. */
+function removalsSince(from: number): string[] {
+  return broadcasts
+    .slice(from)
+    .filter((b) => b.channel.endsWith(":removed"))
+    .map((b) => `${b.channel} ${(b.payload as { serviceKey: string }).serviceKey}`)
+    .sort();
+}
 
 /** A record whose samples are already baselined against `baseline`. */
 function record(key: string, baseline: number, raws: number[], startMin: number): ServiceAttendance {
@@ -287,6 +293,27 @@ describe("deleteServiceRecords", () => {
     assert.equal(r.deleted, true, "the 9am must still be deletable while the 11am runs");
   });
 
+  it("tells an open History page which of its records are gone, and nothing when none were", async () => {
+    // A History page on another screen holds this row until it is told; the
+    // page that deleted it drops it itself.
+    const from = broadcasts.length;
+    await deleteServiceRecords(LIVE_KEY);
+    assert.deepEqual(removalsSince(from), [`attendance:removed ${LIVE_KEY}`, `service-timeline:removed ${LIVE_KEY}`]);
+    const again = broadcasts.length;
+    await deleteServiceRecords(LIVE_KEY);
+    assert.deepEqual(removalsSince(again), [], "a removal was announced for a record that was not there");
+  });
+
+  it("announces the records it did delete when another store's delete fails, and still fails", async (t) => {
+    t.mock.method(splHistoryStore, "delete", async () => {
+      throw new Error("disk full");
+    });
+    const from = broadcasts.length;
+    await assert.rejects(() => deleteServiceRecords(LIVE_KEY), /disk full/);
+    assert.equal(await attendanceStore.get(LIVE_KEY), null, "precondition: the attendance record was deleted");
+    assert.deepEqual(removalsSince(from), [`attendance:removed ${LIVE_KEY}`, `service-timeline:removed ${LIVE_KEY}`]);
+  });
+
   it("deletes an attendance-only record — the pre-service arrival ramp, before any timeline record exists", async () => {
     // The attendance recorder opens its record up to an hour before the first
     // PCO item goes live (main/services/attendance-recorder.ts) — History's
@@ -379,7 +406,7 @@ describe("editServiceWindow and recalcAttendance", () => {
     );
   });
 
-  it("drops a correction whose run the window edit trimmed away, and says so", async () => {
+  it("drops a correction whose run the window edit trimmed away, and says so", async (t) => {
     await serviceTimelineStore.upsert({
       ...identity,
       serviceKey: LIVE_KEY,
@@ -390,14 +417,8 @@ describe("editServiceWindow and recalcAttendance", () => {
       itemTimeEdits: [{ itemId: "b", sequence: 1, endedAt: "2026-07-26T11:42:00.000Z", editedAt: "2026-07-26T13:00:00.000Z" }],
     } as never);
 
-    const warnings: string[] = [];
-    const warn = console.warn;
-    console.warn = (...a: unknown[]) => void warnings.push(a.map(String).join(" "));
-    try {
-      await editServiceWindow(LIVE_KEY, { endedAt: "2026-07-26T11:15:00.000Z", trim: true });
-    } finally {
-      console.warn = warn;
-    }
+    const warnings = captureConsole(t, "warn");
+    await editServiceWindow(LIVE_KEY, { endedAt: "2026-07-26T11:15:00.000Z", trim: true });
 
     const tl = (await serviceTimelineStore.get(LIVE_KEY))!;
     assert.equal(tl.items.length, 1, "precondition: the window edit dropped the Message item");
@@ -495,6 +516,32 @@ describe("merging when only one side has a record in a store", () => {
     const spl = await splHistoryStore.get("tgt");
     assert.ok(spl, "the source's SPL data must survive under the target key");
     assert.equal(spl.serviceKey, "tgt", "and must be re-keyed, not just copied");
+  });
+
+  it("tells an open History page the source's rows are gone, merged or moved", async () => {
+    await attendanceStore.upsert(record("tgt", 100, [100, 110], 0));
+    await attendanceStore.upsert(record("src", 200, [200, 210], 30));
+    await serviceTimelineStore.upsert({ ...record("src", 0, [0], 30), items: [] } as never);
+    const from = broadcasts.length;
+
+    const outcome = await mergeServiceRecords("src", "tgt");
+
+    assert.deepEqual(outcome.merged, ["attendance"]);
+    assert.deepEqual(outcome.moved, ["timeline"]);
+    assert.deepEqual(removalsSince(from), ["attendance:removed src", "service-timeline:removed src"]);
+  });
+
+  it("tells it the same for the other two paths: a timeline merged, an attendance moved", async () => {
+    await serviceTimelineStore.upsert({ ...record("tgt", 0, [0], 0), items: [] } as never);
+    await serviceTimelineStore.upsert({ ...record("src", 0, [0], 30), items: [] } as never);
+    await attendanceStore.upsert(record("src", 200, [200, 210], 30));
+    const from = broadcasts.length;
+
+    const outcome = await mergeServiceRecords("src", "tgt");
+
+    assert.deepEqual(outcome.merged, ["timeline"]);
+    assert.deepEqual(outcome.moved, ["attendance"]);
+    assert.deepEqual(removalsSince(from), ["attendance:removed src", "service-timeline:removed src"]);
   });
 
   it("reports which stores it touched rather than a bare ok", async () => {
@@ -656,25 +703,19 @@ describe("a window edit that would delete recorded data", () => {
     await seed();
   });
 
-  it("refuses the window a UTC browser sent back a day early, and changes nothing", async () => {
+  it("refuses the window a UTC browser sent back a day early, and changes nothing", async (t) => {
     const before = await held();
-    const warnings: string[] = [];
-    const warn = console.warn;
-    console.warn = (...a: unknown[]) => void warnings.push(a.map(String).join(" "));
-    try {
-      await assert.rejects(
-        () => editServiceWindow(KEY, { startedAt: shift(START, -DAY_MS), endedAt: shift(END, -DAY_MS) }),
-        (err: Error & { code?: string; status?: number }) => {
-          assert.ok(err instanceof WindowTrimsDataError, `not the trim refusal: ${err.message}`);
-          assert.equal(err.status, 409);
-          assert.equal(err.code, "trims-data");
-          assert.match(err.message, /3 timeline items, 4 attendance samples and 3 SPL items/);
-          return true;
-        },
-      );
-    } finally {
-      console.warn = warn;
-    }
+    const warnings = captureConsole(t, "warn");
+    await assert.rejects(
+      () => editServiceWindow(KEY, { startedAt: shift(START, -DAY_MS), endedAt: shift(END, -DAY_MS) }),
+      (err: Error & { code?: string; status?: number }) => {
+        assert.ok(err instanceof WindowTrimsDataError, `not the trim refusal: ${err.message}`);
+        assert.equal(err.status, 409);
+        assert.equal(err.code, "trims-data");
+        assert.match(err.message, /3 timeline items, 4 attendance samples and 3 SPL items/);
+        return true;
+      },
+    );
     assert.deepEqual(await held(), before, "a refused window edit changed a record");
     assert.equal(
       warnings.filter((l) => l.includes("[history]") && l.includes("refused")).length,
@@ -683,16 +724,9 @@ describe("a window edit that would delete recorded data", () => {
     );
   });
 
-  it("applies the same edit when it is sent as a trim, and logs what it dropped", async () => {
-    const warnings: string[] = [];
-    const warn = console.warn;
-    console.warn = (...a: unknown[]) => void warnings.push(a.map(String).join(" "));
-    let trimmed;
-    try {
-      trimmed = await editServiceWindow(KEY, { endedAt: shift(START, 30 * 60_000), trim: true });
-    } finally {
-      console.warn = warn;
-    }
+  it("applies the same edit when it is sent as a trim, and logs what it dropped", async (t) => {
+    const warnings = captureConsole(t, "warn");
+    const trimmed = await editServiceWindow(KEY, { endedAt: shift(START, 30 * 60_000), trim: true });
     // The end moved to 18:30: the message (18:40) goes, and with the 60-minute
     // taper every sample stays, re-tagged.
     assert.deepEqual(trimmed, { items: 1, itemTimeEdits: 0, samples: 0, splItems: 1 });
@@ -1053,5 +1087,153 @@ describe("mergeServiceRecords with an item that ran twice on the source", () => 
     const effective = applyItemTimeEdits(tl).record;
     assert.equal(effective.items[1].actualDurationSec, 120, "the correction still applies after a merge");
     assert.equal(effective.items[0].editedFrom, undefined, "and did not land on the wrong row");
+  });
+});
+
+// ── One way to end a record, whatever its kind ─────────────────────────────
+//
+// A window edit clamped a timeline item that ran past the new end, and only
+// DROPPED the SPL items that started after it: the SPL twin of the same item
+// kept its old end, so the sound section drew an item running ten minutes past
+// the service. And the merges derived the merged end three ways: the timeline
+// from its latest ITEM end, attendance and SPL from the later record end. A
+// target whose window outlasted its last item had its timeline end pulled back
+// to that item, while its attendance and SPL kept theirs.
+describe("window edits and merges end every kind of record alike", () => {
+  const T = Date.parse("2026-10-04T15:00:00.000Z");
+  const iso = (min: number) => new Date(T + min * 60_000).toISOString();
+  const ident = (key: string, startMin: number, endMin: number) => ({
+    serviceKey: key,
+    serviceTypeId: "st1", serviceTypeName: null, planId: "p1", planTitle: "Sunday",
+    seriesTitle: null, serviceDate: "2026-10-04", serviceTimeId: key,
+    serviceTimeStartsAt: iso(0), startedAt: iso(startMin), endedAt: iso(endMin),
+  });
+  const tlItem = (id: string, seq: number, from: number, to: number) => ({
+    itemId: id, title: id, sequence: seq, plannedLengthSec: 300,
+    startedAt: iso(from), endedAt: iso(to), actualDurationSec: (to - from) * 60,
+  });
+  const splItem = (id: string, seq: number, from: number, to: number) => ({
+    itemId: id, title: id, itemType: "item", sequence: seq,
+    metrics: { "SPL A Slow": { max: 95, avg: null, leq: 92, count: 10 } },
+    maxSpl: 95, leqSpl: 92, sampleCount: 10, startedAt: iso(from), endedAt: iso(to),
+  });
+
+  beforeEach(async () => {
+    idle();
+    for (const k of ["end-win", "end-src", "end-tgt"]) {
+      await serviceTimelineStore.delete(k);
+      await splHistoryStore.delete(k);
+      await attendanceStore.delete(k);
+    }
+  });
+
+  it("a window trim clamps an SPL item that runs past the new end, as it does the timeline's", async () => {
+    await serviceTimelineStore.upsert({ ...ident("end-win", 0, 75), items: [tlItem("song", 0, 0, 40), tlItem("sermon", 1, 40, 70)] } as never);
+    await splHistoryStore.upsert({ ...ident("end-win", 0, 75), meterId: "m1", metricKey: "SPL A Slow", items: [splItem("song", 0, 0, 40), splItem("sermon", 1, 40, 70)] } as never);
+
+    const trim = await editServiceWindow("end-win", { endedAt: iso(60) });
+
+    assert.deepEqual(trim, { items: 0, itemTimeEdits: 0, samples: 0, splItems: 0 }, "a clamp deletes nothing, so it is not a trim");
+    const tl = (await serviceTimelineStore.get("end-win"))!;
+    const spl = (await splHistoryStore.get("end-win"))!;
+    assert.equal(tl.items[1].endedAt, iso(60));
+    assert.equal(spl.items[1].endedAt, iso(60), "the SPL twin of the clamped timeline item kept its old end");
+    assert.equal(spl.items[0].endedAt, iso(40), "an item inside the window is left alone");
+  });
+
+  it("a merge keeps the target's own end when its window outlasts its last item", async () => {
+    // The target's window was extended past its last item (an Edit times), and
+    // a leading fragment is merged into it.
+    await serviceTimelineStore.upsert({ ...ident("end-tgt", 10, 90), items: [tlItem("sermon", 0, 10, 60)] } as never);
+    await serviceTimelineStore.upsert({ ...ident("end-src", 0, 10), items: [tlItem("doors", 0, 0, 10)] } as never);
+    await splHistoryStore.upsert({ ...ident("end-tgt", 10, 90), meterId: "m1", metricKey: "SPL A Slow", items: [splItem("sermon", 0, 10, 60)] } as never);
+    await splHistoryStore.upsert({ ...ident("end-src", 0, 10), meterId: "m1", metricKey: "SPL A Slow", items: [splItem("doors", 0, 0, 10)] } as never);
+
+    await mergeServiceRecords("end-src", "end-tgt");
+
+    assert.equal((await splHistoryStore.get("end-tgt"))!.endedAt, iso(90));
+    assert.equal((await serviceTimelineStore.get("end-tgt"))!.endedAt, iso(90), "the timeline's end was pulled back to its last item");
+  });
+
+  it("a merge takes the later end, from either side, for all three kinds", async () => {
+    const att = (key: string, startMin: number, endMin: number) => ({
+      ...ident(key, startMin, endMin), samples: [{ t: iso(startMin + 1), attendance: 0, occupancy: 10 }],
+      attendanceBaseline: 0, totalAttendance: 0, peakAttendance: 0, peakOccupancy: 10, minOccupancy: 10, lastAttendance: 0, lastOccupancy: 10,
+    });
+    await serviceTimelineStore.upsert({ ...ident("end-tgt", 0, 60), items: [tlItem("song", 0, 0, 60)] } as never);
+    await serviceTimelineStore.upsert({ ...ident("end-src", 60, 95), items: [tlItem("sermon", 0, 60, 90)] } as never);
+    await attendanceStore.upsert(att("end-tgt", 0, 60) as never);
+    await attendanceStore.upsert(att("end-src", 60, 95) as never);
+    await splHistoryStore.upsert({ ...ident("end-tgt", 0, 60), meterId: "m1", metricKey: "SPL A Slow", items: [splItem("song", 0, 0, 60)] } as never);
+    await splHistoryStore.upsert({ ...ident("end-src", 60, 95), meterId: "m1", metricKey: "SPL A Slow", items: [splItem("sermon", 0, 60, 90)] } as never);
+
+    await mergeServiceRecords("end-src", "end-tgt");
+
+    assert.equal((await serviceTimelineStore.get("end-tgt"))!.endedAt, iso(95), "timeline");
+    assert.equal((await attendanceStore.get("end-tgt"))!.endedAt, iso(95), "attendance");
+    assert.equal((await splHistoryStore.get("end-tgt"))!.endedAt, iso(95), "spl");
+  });
+
+  it("a leading fragment's runs are numbered first, in the order they ran", async () => {
+    await splHistoryStore.upsert({ ...ident("end-tgt", 10, 60), meterId: "m1", metricKey: "SPL A Slow", items: [splItem("sermon", 0, 10, 60)] } as never);
+    await splHistoryStore.upsert({ ...ident("end-src", 0, 10), meterId: "m1", metricKey: "SPL A Slow", items: [splItem("doors", 0, 0, 10)] } as never);
+    await serviceTimelineStore.upsert({ ...ident("end-tgt", 10, 60), items: [tlItem("sermon", 0, 10, 60)] } as never);
+
+    await mergeServiceRecords("end-src", "end-tgt");
+
+    const items = (await splHistoryStore.get("end-tgt"))!.items;
+    assert.deepEqual(items.map((i) => [i.itemId, i.sequence]), [["doors", 0], ["sermon", 1]]);
+  });
+});
+
+describe("merging attendance the frames cannot align", () => {
+  const T = Date.parse("2026-10-11T15:00:00.000Z");
+  const at = (min: number) => new Date(T + min * 60_000).toISOString();
+  const rec = (key: string, baseline: number | null, mins: number[]) => ({
+    serviceKey: key, serviceTypeId: "st1", serviceTypeName: null, planId: "p1", planTitle: "Sunday",
+    seriesTitle: null, serviceDate: "2026-10-11", serviceTimeId: key, serviceTimeStartsAt: at(0),
+    startedAt: at(mins[0]!), endedAt: at(mins[mins.length - 1]!),
+    samples: mins.map((m) => ({ t: at(m), attendance: m, occupancy: 100 })),
+    attendanceBaseline: baseline, totalAttendance: 0, peakAttendance: 0, peakOccupancy: 100,
+    minOccupancy: 100, lastAttendance: 0, lastOccupancy: 100,
+  });
+
+  beforeEach(async () => {
+    idle();
+    for (const k of ["nf-src", "nf-tgt"]) {
+      await serviceTimelineStore.delete(k);
+      await attendanceStore.delete(k);
+    }
+  });
+
+  it("says so on a [history-edit] line", async (t) => {
+    await attendanceStore.upsert(rec("nf-tgt", 500, [0, 1, 2]) as never);
+    await attendanceStore.upsert(rec("nf-src", null, [3, 4]) as never);
+    const warned = captureConsole(t, "warn");
+    await mergeServiceRecords("nf-src", "nf-tgt");
+    assert.ok(warned.some((w) => w.startsWith("[history-edit]") && w.includes("without aligning")), warned.join("\n"));
+  });
+
+  it("carries a source's unaligned mark onto the target its samples join", async () => {
+    await attendanceStore.upsert(rec("nf-tgt", 500, [0, 1, 2]) as never);
+    await attendanceStore.upsert({ ...rec("nf-src", 500, [3, 4]), attendanceUnaligned: true } as never);
+    await mergeServiceRecords("nf-src", "nf-tgt");
+    assert.equal((await attendanceStore.get("nf-tgt"))!.attendanceUnaligned, true);
+  });
+
+  it("marks a merge it could not align, so a later archive import does not align on it", async (t) => {
+    await attendanceStore.upsert(rec("nf-tgt", 500, [0, 1, 2]) as never);
+    await attendanceStore.upsert(rec("nf-src", null, [3, 4]) as never);
+    captureConsole(t, "warn");
+    await mergeServiceRecords("nf-src", "nf-tgt");
+    assert.equal((await attendanceStore.get("nf-tgt"))!.attendanceUnaligned, true);
+  });
+
+  it("keeps one copy of a sample both records hold at the same instant", async () => {
+    await attendanceStore.upsert(rec("nf-tgt", 500, [0, 1, 2]) as never);
+    await attendanceStore.upsert(rec("nf-src", 500, [2, 3]) as never);
+    await mergeServiceRecords("nf-src", "nf-tgt");
+    const ts = (await attendanceStore.get("nf-tgt"))!.samples.map((s) => s.t);
+    assert.deepEqual(ts, [at(0), at(1), at(2), at(3)]);
   });
 });

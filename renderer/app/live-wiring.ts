@@ -7,14 +7,14 @@
 // mounts it once, above the Outlet.
 //
 // Everything here writes into the React Query cache under the keys in
-// queries.ts. Those keys are the originals for exactly this reason.
+// queries.ts. Those keys are the originals for exactly this reason. The stage
+// state is not here: its store (main/use-stage-state.ts) keeps it in this same
+// cache and is the one reader of its pushes.
 
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { onNotification } from "../lib/api";
-import { applyDeviceTelemetry } from "../lib/apply-device-telemetry";
-import { applyAccentVar } from "../lib/apply-accent";
-import { setDisplayHourCycle } from "../lib/clock-format";
+import { reloadStageState } from "../main/use-stage-state";
 import { QUERY_KEYS } from "./queries";
 import {
   clearUpdatePending,
@@ -23,45 +23,9 @@ import {
   pendingUpdate,
 } from "./update-lifecycle";
 
-/**
- * Mount once, in the Shell.
- *
- * @param accentColor The branding accent to apply to the document root.
- */
-export function useStageLiveWiring(accentColor: string | null | undefined): void {
+/** Mount once, in the Shell. */
+export function useStageLiveWiring(): void {
   const queryClient = useQueryClient();
-
-  // The themeable brand accent, injected as a CSS variable. Without this a
-  // church's chosen colour silently stops applying — the app still works, so
-  // nothing reports it.
-  useEffect(() => {
-    applyAccentVar(accentColor);
-  }, [accentColor]);
-
-  // Live state changes from the backend, plus device telemetry.
-  useEffect(() => {
-    const unsub = onNotification("stage:state-changed", (payload: unknown) => {
-      const next = payload as StageState;
-      // Also set in use-stage-state, which the context bar keeps mounted. Set
-      // here TOO because the settings surfaces render from this cache: if the
-      // cache updated first, one render would format with the old cycle. Both
-      // listeners fire on the same broadcast, so whichever runs first is right.
-      setDisplayHourCycle(next.hourCycle);
-      queryClient.setQueryData(QUERY_KEYS.stageState, next);
-    });
-    // Telemetry rides its own channel so a meter twitch does not re-send the
-    // whole state document; merge it back so the slots editor's RF bars stay
-    // live.
-    const unsubDevices = onNotification("slots:devices", (payload: unknown) => {
-      queryClient.setQueryData(QUERY_KEYS.stageState, (prev: StageState | undefined) =>
-        prev ? applyDeviceTelemetry(prev, payload as Record<string, SlotDevice>) : prev,
-      );
-    });
-    return () => {
-      unsub();
-      unsubDevices();
-    };
-  }, [queryClient]);
 
   // Update completion, the durable path. This channel re-hydrates on every SSE
   // (re)connect, so the post-restart reconnect delivers the finished state even
@@ -116,7 +80,7 @@ export function useStageLiveWiring(accentColor: string | null | undefined): void
       // up, and its reads are current.
       if (before === undefined && (queryClient.getQueryData<unknown[]>(QUERY_KEYS.serviceTypes)?.length ?? 0) > 0) return;
       queryClient.invalidateQueries({ queryKey: QUERY_KEYS.serviceTypes });
-      queryClient.invalidateQueries({ queryKey: QUERY_KEYS.stageState });
+      void reloadStageState();
       // No service type in the key: prefix matching clears every variant.
       queryClient.invalidateQueries({ queryKey: ["stage:listPlans"] });
     });

@@ -48,7 +48,7 @@ import { useSplState } from "../main/use-spl-state";
 import { useWirelessChannels } from "../app/queries";
 import { usePeopleCountState } from "../main/use-people-count-state";
 import { useObsStatus } from "../main/use-obs-state";
-import { hasContent, type PvpStatusDTO } from "@main/types/pvp";
+import { findPvpLayer, hasContent, uniquePvpLayerNames, type PvpLayerDTO, type PvpStatusDTO } from "@main/types/pvp";
 import { DEFAULT_PVP_NOW_LABEL, PVP_NOW_LABEL_OPTIONS, pvpLayerStateWord, type PvpNowLabel } from "../main/pvp-now";
 import { WARN_MAX_SEC, pvpNowLayout, pvpNowRowStates, pvpWarnThresholds, withPvpNowLayout } from "../main/pvp-now-config";
 import { PvpLayoutRow } from "./pvp-layout-row";
@@ -70,7 +70,7 @@ import { screensListViews } from "@main/services/home-view";
 import { useVideoState } from "../main/video/use-video-state";
 import { gameOptions } from "../main/scores-object";
 import { STREAMER_FOR, sourceOptions } from "../app/recording-status";
-import { formatClock } from "../lib/clock-format";
+import { formatClock, formatDate } from "../lib/clock-format";
 import {
   isKnownObjectType,
   objectRetired,
@@ -122,13 +122,25 @@ function pvpSummary(pvp: PvpStatusDTO | null): string {
   return `${pvp.layers.length} layers, ${withContent} with content`;
 }
 
-/** Matched the way `chooseNowLayer` in pvp-now.tsx matches: trimmed,
- *  case-insensitive. Both the picker and the widget it configures have to
- *  agree on what "in the list" means, or a name the picker calls found could
- *  render `not found` on the wall. */
-function pvpLayerNamed(layers: readonly { name: string }[], name: string): { name: string } | undefined {
-  const want = name.trim().toLowerCase();
-  return layers.find((l) => l.name.trim().toLowerCase() === want);
+/** Through findPvpLayer, as `chooseNowLayer` in pvp-now.tsx is. Both the
+ *  picker and the widget it configures have to agree on what "in the list"
+ *  means, or a name the picker calls found could render `not found` on the
+ *  wall. A name two layers share IS in the list, as one option: the widget
+ *  then says `duplicate`, and the option says so too. */
+function pvpLayerNamed(layers: readonly PvpLayerDTO[], name: string): PvpLayerDTO | undefined {
+  const got = findPvpLayer(layers, name);
+  if (got.kind === "missing") return undefined;
+  return got.kind === "found" ? got.layer : got.layers[0];
+}
+
+/** One picker option per name: PVP's layers with each shared name listed once,
+ *  where it first appears, as `<name> · duplicate` rather than as two options
+ *  with one value. */
+export function pvpLayerOptions(layers: readonly PvpLayerDTO[]): { name: string; word: string }[] {
+  return uniquePvpLayerNames(layers).map((name) => {
+    const got = findPvpLayer(layers, name);
+    return { name, word: got.kind === "found" ? pvpLayerStateWord(got.layer) : "duplicate" };
+  });
 }
 
 const PVP_CUSTOM_LAYER = "__pvp-custom__";
@@ -199,8 +211,8 @@ function PvpLayerPicker({
           <SelectTrigger aria-label={label} className="w-full"><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value="">{emptyLabel}</SelectItem>
-            {layers.map((l) => (
-              <SelectItem key={l.name} value={l.name}>{`${l.name} · ${pvpLayerStateWord(l)}`}</SelectItem>
+            {pvpLayerOptions(layers).map((o) => (
+              <SelectItem key={o.name} value={o.name}>{`${o.name} · ${o.word}`}</SelectItem>
             ))}
             {notFound && <SelectItem value={stored}>{`${stored} · not found`}</SelectItem>}
             <SelectItem value={PVP_CUSTOM_LAYER}>Type a layer name…</SelectItem>
@@ -399,6 +411,13 @@ export function VideoConfig({
   );
 }
 
+/** "Sep 20 10:30 — Sunday AM": a recorded service in the picker, its date and
+ *  time from the app's zone like every other service time. */
+export function recordedServiceLabel(s: Pick<ServiceAttendanceSummary, "startedAt" | "serviceTypeName">): string {
+  const when = `${formatDate(s.startedAt, { month: "short", day: "numeric" })} ${formatClock(s.startedAt)}`;
+  return s.serviceTypeName ? `${when} — ${s.serviceTypeName}` : when;
+}
+
 /** Inspector controls for the people-graph object: live vs. a recorded service,
  *  PCO markers, hover tooltip, and a kiosk-visible live/recorded toggle.
  *  Exported for inspector-reads.test.tsx. */
@@ -420,11 +439,7 @@ export function PeopleGraphInspector({ c, onConfig }: { c: Extract<LayoutObjectC
           (list ?? [])
             .filter((s) => s.endedAt)
             .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt))
-            .map((s) => {
-              const d = new Date(s.startedAt);
-              const when = `${d.toLocaleDateString([], { month: "short", day: "numeric" })} ${formatClock(d)}`;
-              return { value: s.serviceKey, label: s.serviceTypeName ? `${when} — ${s.serviceTypeName}` : when };
-            }),
+            .map((s) => ({ value: s.serviceKey, label: recordedServiceLabel(s) })),
         );
         clear("services");
       })
@@ -511,6 +526,9 @@ export function TranscriptLinesRow({
   );
 }
 
+/** The same bound api.ts puts on an ordinary read. */
+const ATTACHMENTS_TIMEOUT_MS = 15_000;
+
 export function PlanAttachmentConfig({
   c,
   onConfig,
@@ -542,7 +560,9 @@ export function PlanAttachmentConfig({
   useEffect(() => {
     if (!pcoConfigured) return;
     let cancelled = false;
-    fetch("/api/pco/attachments")
+    // Bounded: Planning Center may never answer, and "reading…" would stay for ever.
+    // api.ts has no channel for this route yet, so it is not on invoke()'s timeout.
+    fetch("/api/pco/attachments", { signal: AbortSignal.timeout(ATTACHMENTS_TIMEOUT_MS) })
       .then(async (r) => {
         if (r.ok) return r.json();
         // The route's own reason (a 502 carries Planning Center's), for the log.
@@ -594,7 +614,7 @@ export function PlanAttachmentConfig({
       if (r && typeof r === "object" && r.height > 0) {
         const aspect = r.width / r.height; // w:h of the image in px
         const newH = (o.w * canvas.width) / aspect / canvas.height;
-        onGeom({ h: clamp(newH, 0.03, 1 - o.y) });
+        onGeom({ h: clamp(newH, MIN, 1 - o.y) });
       } else {
         // Nothing to size the box to. Doing nothing read as a button that does not work.
         toast.error(r === "empty" ? `No file matching "${match}" is on the current plan, so the box was left as it is.` : couldNotLoad);
@@ -818,7 +838,7 @@ export function ReaperLiveLabel() {
 }
 
 export function Inspector({
-  o, viewId, viewName, draftObjects, pressSettleRef, canvas, parentW, parentH, nested, locked, onGeom, onStyle, onResetLook, onConfig, onReorder, onDuplicate, onRemove, onReparentOut, onToggleLock, onSaveGroup, onSnapToGrid,
+  o, viewId, viewName, draftObjects, pressSettleRef, onBound, canvas, parentW, parentH, nested, locked, onGeom, onStyle, onResetLook, onConfig, onReorder, onDuplicate, onRemove, onReparentOut, onToggleLock, onSaveGroup, onSnapToGrid,
 }: {
   o: LayoutObject;
   /** The view being edited (`"home"` for Home) and its name: which Buttons' own commands are this one's. */
@@ -828,6 +848,8 @@ export function Inspector({
   draftObjects: readonly LayoutObject[];
   /** Filled by a Button's Presses control with the wait the editor's Save does first. */
   pressSettleRef?: MutableRefObject<PressSettle | null>;
+  /** A Button's pick, bound by the server: see ButtonPresses. */
+  onBound: (cue: string | null, layoutRev: number | undefined) => void;
   canvas: LayoutCanvas;
   /** Design-px size of this object's parent box (the canvas for top-level). */
   parentW: number;
@@ -1542,7 +1564,7 @@ export function Inspector({
         );
       })()}
       {c.type === "cue-button" && (
-        <ButtonInspector c={c} cues={cues} viewId={viewId} viewName={viewName} objectId={o.id} draftObjects={draftObjects} settleRef={pressSettleRef} onConfig={onConfig} />
+        <ButtonInspector c={c} cues={cues} viewId={viewId} viewName={viewName} objectId={o.id} draftObjects={draftObjects} settleRef={pressSettleRef} onConfig={onConfig} onBound={onBound} />
       )}
       {c.type === "people-counter" && (() => {
         const zones = peopleCount?.zones ?? [];

@@ -4,6 +4,9 @@
 // the ten-minute x domain, where a gap in sampling breaks the line — are tested
 // as arithmetic rather than through a render that jsdom cannot lay out.
 
+import { addDays, startOfZonedDay, zonedDateKey, type TimeZone } from "@main/services/app-timezone";
+import { displayTimeZone } from "../../../lib/clock-format";
+
 /** One sampled point. `t` is epoch ms so nothing re-parses an ISO string per frame. */
 export interface ChartPoint {
   t: number;
@@ -268,11 +271,12 @@ export function timeTicks(startMs: number, endMs: number): number[] {
  * Sunday-to-Saturday boundary an operator can place a service against.
  *
  * The step widens with the domain so the count stays readable: weekly up to
- * ~14 weeks, fortnightly to ~30, then monthly-ish (4 weeks). Local midnight,
- * because a week boundary is a calendar thing and a UTC one lands on Saturday
- * evening in Chicago.
+ * ~14 weeks, fortnightly to ~30, then monthly-ish (4 weeks). Midnight in the
+ * APP's zone, because a week boundary is a calendar thing where the church is: a
+ * UTC one lands on Saturday evening in Chicago, and the browser's lands wherever
+ * the laptop happens to sit.
  */
-export function dateTicks(startMs: number, endMs: number): number[] {
+export function dateTicks(startMs: number, endMs: number, tz: TimeZone = displayTimeZone()): number[] {
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return [];
   const WEEK = 7 * 24 * 60 * 60_000;
   const weeks = (endMs - startMs) / WEEK;
@@ -287,14 +291,14 @@ export function dateTicks(startMs: number, endMs: number): number[] {
         : weeks <= 200 ? 13
           : 26;
   const out: number[] = [];
-  // Start on the first local midnight at or after the domain start, then step
-  // in whole days so a daylight-saving shift cannot drift the ticks by an hour.
-  const cursor = new Date(startMs);
-  cursor.setHours(0, 0, 0, 0);
-  if (cursor.getTime() < startMs) cursor.setDate(cursor.getDate() + 1);
-  while (cursor.getTime() <= endMs) {
-    out.push(cursor.getTime());
-    cursor.setDate(cursor.getDate() + stepWeeks * 7);
+  // Start on the first midnight at or after the domain start, then step in
+  // whole CIVIL days: adding 7 * 24h to a midnight lands an hour off it across a
+  // clock change, and the tick would drift an hour for the rest of the axis.
+  let key = zonedDateKey(startMs, tz);
+  if (startOfZonedDay(key, tz) < startMs) key = addDays(key, 1);
+  for (let at = startOfZonedDay(key, tz); at <= endMs; at = startOfZonedDay(key, tz)) {
+    out.push(at);
+    key = addDays(key, stepWeeks * 7);
   }
   return out;
 }

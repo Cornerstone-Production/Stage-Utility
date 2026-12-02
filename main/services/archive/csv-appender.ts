@@ -22,6 +22,7 @@
 // in the raw layer is recoverable where a crashed live service is not.
 
 import { errnoCode, errorMessage, isNotFound } from "../errors.js";
+import { scrub } from "../scrub.js";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
@@ -46,7 +47,7 @@ export class CsvAppender {
   /** Queue a row. Resolves when it has landed; never rejects. */
   append(headers: string[], row: (string | number | null)[]): Promise<void> {
     this.chain = this.chain.then(() => this.write(headers, row)).catch((err: unknown) => {
-      console.error(`[archive] ${this.base}: ${errorMessage(err)}`);
+      console.error(`[archive] ${this.base}: ${scrub(errorMessage(err))}`);
     });
     return this.chain;
   }
@@ -79,7 +80,7 @@ export class CsvAppender {
     this.activeHeaders = null;
     this.activeFile = null;
     console.error(
-      `[archive] ${path.basename(this.dir)}/${name} ${what} (${errnoCode(err) ?? errorMessage(err)}). ` +
+      `[archive] ${path.basename(this.dir)}/${name} ${what} (${scrub(errnoCode(err) ?? errorMessage(err))}). ` +
         `Recording ${this.base} into the next file beside it, and leaving this one as it is.`,
     );
   }

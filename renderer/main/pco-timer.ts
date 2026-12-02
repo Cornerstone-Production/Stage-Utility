@@ -3,6 +3,9 @@
 // then each item's length while live ("item"). Goes negative (counts past 0) when
 // an item runs over, exactly like PCO. Nothing ever counts up.
 
+import { formatHms } from "../../main/services/duration-format.js";
+import { inLiveItem, serviceRunning } from "../../main/services/live-service-gate.js";
+
 export interface PcoTimer {
   mode: "item" | "preservice";
   /** Item title, or "Service starts". */
@@ -15,12 +18,17 @@ export interface PcoTimer {
   countUp: boolean;
 }
 
-/** Compute the live countdown. Returns null when there's nothing to count down. */
+/** Compute the live countdown. Returns null when there's nothing to count down.
+ *
+ *  An item parked past the plan's SERVICE END header is nothing to count down:
+ *  the service is over (live-service-gate.ts serviceRunning, the reading the
+ *  recorders close on), though Live stays in that trailing item until somebody
+ *  moves it. Counting it kept every surface that draws this timer on "Over". */
 export function computePcoTimer(pcoLive: PcoLiveDTO | null, serverNow: number): PcoTimer | null {
   if (!pcoLive || pcoLive.mode === "none") return null;
 
   if (pcoLive.mode === "item") {
-    if (!pcoLive.liveStartAt) return null;
+    if (!serviceRunning(pcoLive) || !pcoLive.liveStartAt) return null;
     const elapsed = (serverNow - Date.parse(pcoLive.liveStartAt)) / 1000;
     if (pcoLive.lengthSec == null || pcoLive.lengthSec <= 0) {
       // Live item with no set length (e.g. a pre-service item) — count UP elapsed so
@@ -44,6 +52,16 @@ export function computePcoTimer(pcoLive: PcoLiveDTO | null, serverNow: number): 
 }
 
 /**
+ * Seconds until the service starts while Planning Center counts down to it; null
+ * otherwise, and once the start has passed. What "Next service · in 1:30:00"
+ * reads: a live item's remaining time is not a start.
+ */
+export function secondsToStart(pcoLive: PcoLiveDTO | null, serverNow: number): number | null {
+  const t = computePcoTimer(pcoLive, serverNow);
+  return t?.mode === "preservice" && !t.over ? t.seconds : null;
+}
+
+/**
  * The countdown to a plan's own start, for a plan the live feed does not cover.
  *
  * The same shape as the pre-service timer, so the header draws it the same way
@@ -59,21 +77,7 @@ export function startsInTimer(serviceTimes: readonly string[] | undefined, serve
 // Format a duration. Days for long pre-service waits ("6d 2h"), h:mm:ss past an
 // hour, else mm:ss. Negative → leading "−" (e.g. an item run over).
 export function fmtDuration(totalSec: number): string {
-  const neg = totalSec < 0;
-  const s = Math.abs(Math.round(totalSec));
-  const days = Math.floor(s / 86400);
-  if (days >= 1) {
-    const h = Math.floor((s % 86400) / 3600);
-    return `${neg ? "−" : ""}${days}d ${h}h`;
-  }
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const sec = s % 60;
-  const body =
-    h > 0
-      ? `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`
-      : `${m}:${String(sec).padStart(2, "0")}`;
-  return neg ? `−${body}` : body;
+  return formatHms(totalSec, { negative: "minus", days: true });
 }
 
 /**
@@ -116,8 +120,7 @@ export function projectedServiceEndMs(
   planItems: PlanItemsDTO | null,
   serverNow: number,
 ): number | null {
-  if (!pcoLive || pcoLive.mode !== "item" || !pcoLive.currentItemId || !pcoLive.liveStartAt) return null;
-  if (pcoLive.serviceEnded === true) return null;
+  if (!pcoLive || !inLiveItem(pcoLive) || !serviceRunning(pcoLive) || !pcoLive.liveStartAt) return null;
 
   const items = planItems?.items;
   if (!items || items.length === 0) return null;

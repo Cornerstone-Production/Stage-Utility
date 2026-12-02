@@ -9,9 +9,7 @@
 // evening's own plan out of the switcher during a service.
 
 import type { PlanDTO, ServiceTypeDTO, UpcomingPlan } from "../types/pco.js";
-import { appTimeZone, startOfZonedDay, zonedDateKey, type TimeZone } from "./app-timezone.js";
-
-const DAY_MS = 24 * 60 * 60 * 1000;
+import { addDays, appTimeZone, startOfZonedDay, zonedDateKey, type TimeZone } from "./app-timezone.js";
 
 /** How far back the switcher reaches. Last Sunday is still worth editing — a
  *  correction made after the fact is how the next export gets it right. */
@@ -52,8 +50,14 @@ export interface PlanWindow {
  * not find the plan they are fixing has fallen off the list.
  */
 export function planWindow(nowMs: number, days: number, tz: TimeZone = appTimeZone()): PlanWindow {
-  const today = startOfZonedDay(zonedDateKey(nowMs, tz), tz);
-  return { from: today - UPCOMING_LOOKBACK_DAYS * DAY_MS, to: today + (days + 1) * DAY_MS };
+  // Civil days, then each boundary read back through the zone: a clock change
+  // inside the window makes a day 23 or 25 hours long, so `today ± n * 24h` lands
+  // an hour off midnight and drops (or admits) a plan dated 00:00-01:00.
+  const today = zonedDateKey(nowMs, tz);
+  return {
+    from: startOfZonedDay(addDays(today, -UPCOMING_LOOKBACK_DAYS), tz),
+    to: startOfZonedDay(addDays(today, days + 1), tz),
+  };
 }
 
 /**

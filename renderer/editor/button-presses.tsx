@@ -24,7 +24,7 @@ import type { Rule } from "@main/types/automation";
 import type { LayoutObject, LayoutObjectConfig } from "@main/types/views";
 
 import { ErrorNote, Switch } from "../components/ui";
-import { invoke } from "../lib/api";
+import { invoke, pageIsLeaving } from "../lib/api";
 import { useLatestRef } from "../lib/use-latest-ref";
 import type { CuesLive } from "../main/use-cue-live";
 import { ActionPane, type PendingWrite } from "./action-pane";
@@ -34,7 +34,7 @@ import { CUE_USAGE_KEY } from "../settings/sections/cue-usage";
 import { RowToggle } from "./inspector-rows";
 import {
   COMPANION_PRESS,
-  draftUsers,
+  draftButtons,
   listWithCommands,
   ownedRuleFor,
   pressKindOf,
@@ -71,6 +71,7 @@ export function ButtonPresses({
   c,
   cues,
   onConfig,
+  onBound,
   settleRef,
   draftObjects,
 }: {
@@ -81,6 +82,13 @@ export function ButtonPresses({
   /** The command manifest, for the A command list. null until it loads. */
   cues: CuesLive | null;
   onConfig: (c: LayoutObjectConfig) => void;
+  /**
+   * A pick's command has been written, and the server has pointed the stored Button at it
+   * (`layoutRev`, the layout's revision after, when the stored view held the Button). `cue` is
+   * what the draft's Button takes, or null when the operator chose something else meanwhile.
+   * Not an edit of the draft: the host stores nothing of its own for it.
+   */
+  onBound: (cue: string | null, layoutRev: number | undefined) => void;
   /**
    * Filled with a function that resolves once every write this control has started, or is
    * about to start for a typed field, has landed and bound the Button, to why the last one
@@ -134,7 +142,9 @@ export function ButtonPresses({
   function enqueue(job: () => Promise<void>): Promise<void> {
     inflight.current += 1;
     setBusy(true);
-    const run = queue.current
+    // A page that is closing does not wait for the write ahead of it: it would never leave.
+    // The order a Button's writes land in is the server's then (one at a time), not this chain's.
+    const run = (pageIsLeaving() ? Promise.resolve() : queue.current)
       .then(job)
       .catch((e: unknown) => setError(errorMessage(e)))
       .finally(() => {
@@ -163,17 +173,16 @@ export function ButtonPresses({
     };
   });
 
-  /** Write the Button's own command, then bind the Button to it. */
+  /** Write the Button's own command; the server binds the stored Button, and the host its draft. */
   function commit(target: PressTarget): Promise<void> {
     const started = epoch.current;
     return enqueue(async () => {
       const made = await writeOwnedRule({
-        qc,
         owner,
         cue: latest.current.cue,
         label: latest.current.label,
         target,
-        draftUsersOf: (cue) => draftUsers(drafted.current, owner.viewId, cue),
+        draftButtons: draftButtons(drafted.current, owner.viewId),
       });
       if (!made.ok) {
         // The Button is left exactly as it was, and the reason stays on screen.
@@ -185,7 +194,7 @@ export function ButtonPresses({
       setError(null);
       if (made.warning) setErrorState(made.warning);
       refreshRules();
-      if (epoch.current === started && latest.current.cue !== made.cue) onConfig({ ...latest.current, cue: made.cue });
+      onBound(epoch.current === started && latest.current.cue !== made.cue ? made.cue : null, made.layoutRev);
     });
   }
 

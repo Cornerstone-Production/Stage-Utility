@@ -14,7 +14,9 @@ layout** on its card or in its settings). One file downloads.
 
 **Import.** **Import layout…** beside *New view* on the Screens page, or drop the
 file on that button. You get a review of what is in the file before anything is
-written, then a report of what landed.
+written, then a report of what landed. If the running server cannot re-read the views
+afterwards, the report says so and asks for a restart before editing them; `/log` has a
+`[view-import]` line.
 
 Imported views are **added**, never merged into existing ones. A view whose name
 is taken arrives as `<name> (imported)`; the one you already had is untouched.
@@ -86,7 +88,7 @@ one of yours is never silent.
 | ServiceCue layouts | The layouts a ServiceCue view in the file uses. A layout whose id is already here is kept as yours; one whose name is taken arrives as `<name> 2` (the first free number), and the import report says so |
 | Notes and checklists | Keyed to their objects, so they follow them |
 | Images | Stored by content hash, so a logo you already have is shared, not duplicated |
-| OSC and RossTalk targets | Definition only. A target you already have with the same id is kept as yours |
+| OSC and RossTalk targets | Definition only. A target you already have with the same id is kept as yours. An OSC target exported switched off by a release that still sent to it arrives on ([OSC](integrations/osc.md#how-it-works)) |
 
 ## What does not, and why
 
@@ -141,6 +143,12 @@ rather than named.
 Plain JSON, `kind: "stage-utility-view"`. Importing a config snapshot by mistake
 is refused by name rather than with a generic error, and the reverse is true
 too.
+
+A file is checked whole before anything is written, and one with a section of
+the wrong shape is refused with the field named. An OSC or RossTalk target must
+carry an id, a name and a config, and the config is held to the rules the target's
+own edit form applies (a port is a whole number from 1 to 65535, a RossTalk family
+is `carbonite` or `ultrix`).
 
 It contains no credentials. Passwords live in the encrypted secrets store, which
 nothing in an export reads.

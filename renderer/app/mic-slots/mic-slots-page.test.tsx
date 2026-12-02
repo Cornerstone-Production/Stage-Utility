@@ -22,7 +22,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { installRenderDom, isPlumbing, mountInAct } from "../../test-dom.js";
+import { installRenderDom, isPlumbing, mountInAct, settle as sharedSettle, resetClientCaches } from "../../test-dom.js";
 
 const teardown = installRenderDom();
 
@@ -119,6 +119,8 @@ let holdSave: Promise<void> | null = null;
 /** While set, Save all WRITES (the revisions move) and then answers only once it resolves:
  *  the server's boards:changed frame can reach the page before the answer does. */
 let holdAfterWrite: Promise<void> | null = null;
+/** While set, a board PATCH answers (with the list as it was when the write arrived) only once it resolves. */
+let holdBoardWrite: Promise<void> | null = null;
 /** A custom view with two slots widgets on Left wall, and its layout revision. */
 let withWidgets = false;
 let padRev = 0;
@@ -146,7 +148,8 @@ const STATE = () =>
     views: [
       { id: "v-left", name: "Left Display", kind: "slots", boardId: "b-left", createdAt: "", ...(leftDisplayWidth ? { slotsLayout: { displayWidthIn: leftDisplayWidth } } : {}) },
       { id: "v-right", name: "Right Display", kind: "slots", boardId: "b-right", createdAt: "" },
-      ...(withWidgets ? [{ id: "v-pad", name: "Stage Pad", kind: "custom", createdAt: "", layoutRev: padRev, layout: padLayout ?? PAD_LAYOUT() }] : []),
+      // No `layoutRev` until its first save, as the server sends a view never saved.
+      ...(withWidgets ? [{ id: "v-pad", name: "Stage Pad", kind: "custom", createdAt: "", ...(padRev ? { layoutRev: padRev } : {}), layout: padLayout ?? PAD_LAYOUT() }] : []),
     ],
   }) as unknown as StageState;
 
@@ -219,7 +222,15 @@ const STATE = () =>
     }
   } else if (/^\/api\/boards\/[^/]+$/.test(path) && method === "DELETE") out = STATE();
   else if (/\/copy-from$|\/promote$|\/override\/[^/]+$/.test(path)) out = STATE();
-  else if (/^\/api\/boards\/[^/]+$/.test(path) && method === "PATCH") out = boards;
+  else if (/^\/api\/boards\/[^/]+\/duplicate$/.test(path) && method === "POST") {
+    boards = [...boards, { id: "b-copy", name: "Left wall copy", columnWidthIn: null, createdAt: "", shownOn: [] } as unknown as SlotBoardDTO];
+    out = { id: "b-copy", boards };
+  } else if (/^\/api\/boards\/[^/]+$/.test(path) && method === "PATCH") {
+    const id = path.split("/")[3];
+    const answer = boards.map((b) => (b.id === id ? { ...b, ...JSON.parse(body ?? "{}") } : { ...b }));
+    if (holdBoardWrite) await holdBoardWrite;
+    out = answer;
+  }
   else if (path === "/api/views/v-pad" && method === "PATCH") {
     const sent = JSON.parse(body ?? "{}") as { layout: unknown; layoutRev?: number };
     if (sent.layoutRev !== undefined && sent.layoutRev !== padRev) {
@@ -245,20 +256,12 @@ const React = (await import("react")).default;
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { MicSlotsPage } = await import("./mic-slots-page.js");
 const { registerTargetGuard, __setEditingTargetForTests } = await import("../../settings/sections/editing-target.js");
-const { __resetForTests } = await import("../../main/use-stage-state.js");
-const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
 const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
 const { Toaster } = await import("../../components/ui/toast.js");
 const { PageActionsProvider, PageActionsSlot } = await import("../page-actions.js");
 
-const settle = async () => {
-  for (let i = 0; i < 8; i++) {
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 0));
-    });
-  }
-};
+const settle = () => sharedSettle({ turns: 8 });
 
 let client: InstanceType<typeof QueryClient> | null = null;
 async function mount() {
@@ -267,10 +270,9 @@ async function mount() {
   await settle();
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   cleanup();
-  __resetForTests();
-  __resetReplayCacheForTests();
+  await resetClientCaches();
   __setEditingTargetForTests(null);
   registerTargetGuard("mic-slots", null);
   boards = BOARDS();
@@ -284,6 +286,7 @@ beforeEach(() => {
   revs = {};
   holdSave = null;
   holdAfterWrite = null;
+  holdBoardWrite = null;
   wirelessStatuses = [];
   chargerBays = [];
   withWidgets = false;
@@ -1573,6 +1576,33 @@ describe("boards:changed", () => {
     assert.ok(!unsaved(), "saved");
     assert.equal(!!within(section("b-left")).queryByRole("alert"), false);
   });
+
+  // Save all's answer is the whole stage state, and the server pushes that state before it answers. This page
+  // renders from the shared stream's copy, so the answer's write to the query cache is the
+  // evidence: it happens when nothing newer arrived while the save was out, and not otherwise.
+  for (const [what, pushed] of [
+    ["is installed when nothing newer arrived while it was out", false],
+    ["is not installed over a state push that arrived while it was out", true],
+  ] as const) {
+    test(what, async () => {
+      await mount();
+      // Watched as it happens: this client keeps nothing nobody observes (gcTime 0).
+      let installed = 0;
+      const off = client!.getQueryCache().subscribe((e) => {
+        if (e.type === "updated" && e.action.type === "success" && e.query.queryKey[0] === "stage:getState") installed++;
+      });
+      await frame(changed(1, "b-right"));
+      await click(leftSlot());
+      let release!: () => void;
+      holdAfterWrite = new Promise<void>((r) => (release = r));
+      await click(screen.getByRole("button", { name: "Save all" }));
+      if (pushed) await act(async () => emit("stage:state-changed", STATE()));
+      release();
+      await settle();
+      off();
+      assert.equal(installed, pushed ? 0 : 1);
+    });
+  }
 });
 
 describe("live readings on the previews", () => {
@@ -1739,6 +1769,77 @@ describe("a dialog whose write failed", () => {
     await click(screen.getByRole("switch", { name: "Align to chargers" }));
     await click(within(screen.getByRole("dialog")).getByRole("button", { name: "Apply" }));
     assert.ok(dialogOpen(), "the dialog closed on a width that was never set");
+  });
+});
+
+// A board write answers the whole list as the write left it. The server announces the change on
+// boards:changed before it answers, and the frame only triggers a re-read, so a re-read that lands
+// first used to be overwritten by the older list. Each case holds the write, has another window
+// rename the board, lets the page re-read, and then lets the old answer through.
+describe("a board write answered after a newer boards:changed frame", () => {
+  const elsewhere = () => {
+    boards = boards.map((b) => (b.id === "b-left" ? { ...b, name: "Renamed elsewhere" } : b));
+  };
+  /** `named`: what the board is called once the write's own answer is installed. */
+  const sites: [string, string, () => Promise<void>][] = [
+    [
+      "rename",
+      "Sanctuary",
+      async () => {
+        await openMenu(screen.getByRole("button", { name: "Board actions for Left wall" }));
+        await choose(screen.getByRole("menuitem", { name: "Rename" }));
+        const field = screen.getByLabelText("Rename Left wall") as HTMLInputElement;
+        await act(async () => {
+          fireEvent.change(field, { target: { value: "Sanctuary" } });
+          fireEvent.blur(field);
+        });
+        await settle();
+      },
+    ],
+    [
+      "charger layout",
+      "Left wall",
+      async () => {
+        await openMenu(screen.getByRole("button", { name: "Board actions for Left wall" }));
+        await choose(screen.getByRole("menuitem", { name: "Charger layout…" }));
+        await click(screen.getByRole("switch", { name: "Align to chargers" }));
+        await click(within(screen.getByRole("dialog")).getByRole("button", { name: "Apply" }));
+      },
+    ],
+  ];
+  for (const [what, named, write] of sites) {
+    for (const [when, pushed] of [
+      ["does not paint over the list that frame re-read", true],
+      ["control: is installed when no frame arrived while it was out", false],
+    ] as const) {
+      test(`${what} ${when}`, async () => {
+        await mount();
+        let release!: () => void;
+        holdBoardWrite = new Promise<void>((r) => (release = r));
+        await write();
+        if (pushed) {
+          elsewhere();
+          await act(async () => emit("boards:changed", { epoch: "e1", seq: 1, boards: [{ id: "b-left", meta: true, targets: [] }] }));
+          await settle();
+          assert.ok(screen.queryByLabelText("Renamed elsewhere"), "the re-read never landed");
+        }
+        release();
+        await settle();
+        assert.equal(!!screen.queryByLabelText("Renamed elsewhere"), pushed, "the write's older list replaced the re-read");
+        if (!pushed) assert.ok(screen.queryByLabelText(named), `the answer was not installed (no board called ${named})`);
+      });
+    }
+  }
+});
+
+describe("duplicating a board", () => {
+  // The copy is in the list because the page re-reads it after the answer, not because the answer is installed.
+  test("the copy appears", async () => {
+    await mount();
+    await openMenu(screen.getByRole("button", { name: "Board actions for Left wall" }));
+    await choose(screen.getByRole("menuitem", { name: "Duplicate board" }));
+    await settle();
+    assert.ok(screen.queryByLabelText("Left wall copy"), "the copy never showed");
   });
 });
 

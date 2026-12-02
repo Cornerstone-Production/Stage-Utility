@@ -31,7 +31,8 @@ import type { ProPresenterStatusDTO, ProSection, ProTimer, PropInstancesDTO, Pro
 import { broadcast } from "./broadcaster.js";
 import { StatusIntegration } from "./integration-base.js";
 import { createSseReader, keepSocketAlive } from "./sse-reader.js";
-import { backoffMs } from "./timers.js";
+import { backoffMs, cleared } from "./timers.js";
+import { scrub } from "./scrub.js";
 
 /** Fallback poll only — see streamFallback. Exported so the case that pins the
  *  fallback's demand gate can assert the two cadences rather than "one is
@@ -745,10 +746,7 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
 
   /** Hang up on the held stream and disarm everything it armed. */
   private closeStream(): void {
-    if (this.publishTimer) {
-      clearTimeout(this.publishTimer);
-      this.publishTimer = null;
-    }
+    this.publishTimer = cleared(this.publishTimer);
     this.clearIdleWatchdog();
     this.clearSustainTimer();
     this.unreadable.clear();
@@ -900,7 +898,7 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
       // NOT errorMessage: a destroyed request says only "timeout", and the
       // operator needs to know which machine did not answer.
       const detail = fetchFailureMessage(err, `${host}:${port}`);
-      console.warn(`[propresenter] macro "${name}" failed: ${detail}`);
+      console.warn(`[propresenter] macro "${name}" failed: ${scrub(detail)}`);
       return { ok: false, detail };
     }
   }
@@ -989,8 +987,7 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
       // safe, and that is not a thing to depend on.
       let headerTimer: ReturnType<typeof setTimeout> | null = null;
       const clearHeaderTimer = (): void => {
-        if (headerTimer) clearTimeout(headerTimer);
-        headerTimer = null;
+        headerTimer = cleared(headerTimer);
       };
 
       const req = http.request(
@@ -1210,10 +1207,7 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
   }
 
   private clearSustainTimer(): void {
-    if (this.sustainTimer) {
-      clearTimeout(this.sustainTimer);
-      this.sustainTimer = null;
-    }
+    this.sustainTimer = cleared(this.sustainTimer);
   }
 
   /** Restart the silence watchdog — the primary liveness check. See STREAM_IDLE_MS. */
@@ -1226,10 +1220,7 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
   }
 
   private clearIdleWatchdog(): void {
-    if (this.idleTimer) {
-      clearTimeout(this.idleTimer);
-      this.idleTimer = null;
-    }
+    this.idleTimer = cleared(this.idleTimer);
   }
 
   /**
@@ -1283,7 +1274,7 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
         this.unreadable.add(endpoint);
         console.warn(
           `[propresenter] unreadable ${endpoint} frame from ${this.host}:${this.port} ` +
-            `(${errorMessage(err)}) — that field goes blank, staying quiet about the rest`,
+            `(${scrub(errorMessage(err))}) — that field goes blank, staying quiet about the rest`,
         );
       }
       // DROPPED, not kept. Keeping the last good value is only "that field stops
@@ -1486,7 +1477,7 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
         if (this.playlistFailures === 1) {
           // Once per playlist, not once per frame. The retry is quiet after this.
           console.warn(
-            `[propresenter] playlist unreadable on ${host}:${port} (${errorMessage(err)}) — ` +
+            `[propresenter] playlist unreadable on ${host}:${port} (${scrub(errorMessage(err))}) — ` +
               `no next-item name, retrying in ${Math.round(wait / 1000)}s`,
           );
         }

@@ -20,6 +20,7 @@
 // response headers — see pcoService.rateLimitTight() and pco-rate-limit.ts.
 
 import type { PcoLiveDTO } from "../types/stage.js";
+import { inLiveItem } from "./live-service-gate.js";
 import { errorMessage } from "./errors.js";
 import { baptismTimerService } from "./baptism-timer-service.js";
 import { broadcast, channelHasSubscribers } from "./broadcaster.js";
@@ -31,10 +32,12 @@ import { RepeatLog } from "./repeat-log.js";
 import { serviceWindow } from "./service-window.js";
 import { stageController } from "./stage-controller.js";
 import { Ticker } from "./ticker.js";
+import { scrubError } from "./scrub.js";
+import { clearedInterval } from "./timers.js";
 
 /** Fire-and-forget a per-tick side effect, naming it if it fails. */
 function fireAndLog(who: string, p: Promise<unknown>): void {
-  void p.catch((err) => console.error(`[live-poller] ${who} tick failed:`, err));
+  void p.catch((err) => console.error(`[live-poller] ${who} tick failed:`, scrubError(err)));
 }
 
 const LIVE_INTERVAL_MS = 1000;
@@ -69,6 +72,11 @@ function liveSignature(l: PcoLiveDTO): string {
   return JSON.stringify([
     l.mode, l.currentItemId, l.label, l.lengthSec, l.liveStartAt, l.targetAt,
     l.serviceTimeId, l.serviceTimeStartsAt, l.currentItemTitle, l.nextItemTitle,
+    // Whether Live sits past the plan's SERVICE END header. Moving the header under
+    // a parked Live changes nothing else here, and every reader of
+    // live-service-gate.ts serviceRunning ends the service on it. Not
+    // beforeServiceStart: only the recorders read it, from the tick itself.
+    l.serviceEnded,
     // The derived item clock changes only when the plan is edited or the service
     // time moves — rare, but automation rules read it, so a stale one would arm
     // them against yesterday's rundown.
@@ -166,10 +174,7 @@ class LivePoller {
     this.running = false;
     this.generation++;
     this.ticker.cancel();
-    if (this.keepaliveTimer) {
-      clearInterval(this.keepaliveTimer);
-      this.keepaliveTimer = null;
-    }
+    this.keepaliveTimer = clearedInterval(this.keepaliveTimer);
   }
 
   /**
@@ -290,7 +295,9 @@ class LivePoller {
       if (failed.line) console.error(failed.line);
     }
 
-    return live?.mode === "item" ? "item" : "idle";
+    // On an item, running or not: parked past SERVICE END the operator may step
+    // back, and a step should show as quickly as it does mid-service.
+    return live && inLiveItem(live) ? "item" : "idle";
   }
 
   /** Everything one successful read feeds: the broadcast, the recorders and

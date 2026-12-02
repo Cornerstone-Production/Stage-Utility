@@ -1,17 +1,26 @@
 import assert from "node:assert/strict";
-import { describe, test, beforeEach } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { after, describe, test, beforeEach } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import { captureConsole } from "./fixtures/capture-console.js";
 
 // A real data directory, never the operator's.
-const dir = await fs.mkdtemp(path.join(os.tmpdir(), "su-import-"));
-process.env.STAGE_UTILITY_DATA = dir;
+tempDataDir("su-import-");
 
 const { viewsStore } = await import("./views-store.js");
 const { oscStore } = await import("./osc-store.js");
 const { applyViewBundle } = await import("./view-import.js");
+const { buildViewBundle } = await import("./view-export.js");
 const { addBroadcastListener } = await import("./broadcaster.js");
+const { oscManager } = await import("./osc-manager.js");
+const { rosstalkManager } = await import("./rosstalk-manager.js");
+const { rosstalkStore } = await import("./rosstalk-store.js");
+
+const { stageController } = await import("./stage-controller.js");
+// The controller holds the views the import adds to, so a test that seeds the file loads them too.
+const seedViews = async (views: never) => {
+  await viewsStore.save(views);
+  await stageController.reloadViews();
+};
 
 const bundle = (over: Record<string, unknown> = {}) => ({
   kind: "stage-utility-view", version: 1, appVersion: "1.0.0",
@@ -27,8 +36,13 @@ const bundle = (over: Record<string, unknown> = {}) => ({
 });
 
 beforeEach(async () => {
-  await viewsStore.save([] as never);
-  await oscStore.save([] as never);
+  await seedViews([] as never);
+  for (const t of oscManager.listTargets()) await oscManager.removeTarget({ id: t.id });
+});
+// An imported target is live: a manager keeps its timers and sockets until stopped.
+after(() => {
+  oscManager.stop();
+  rosstalkManager.stopAll();
 });
 
 describe("importing a bundle", () => {
@@ -103,8 +117,34 @@ describe("importing a bundle", () => {
     assert.deepEqual(await viewsStore.load(), []);
   });
 
+  // The targets section is checked with the rules the OSC and RossTalk routes
+  // apply to a PATCH, before anything is written. A string threw mid-import
+  // (after the views landed); [null] saved an entry with no id.
+  const OSC = { id: "osc-ok", name: "Lights", enabled: false, config: { host: "10.0.0.5", port: 8000 } };
+  const RT = { id: "rt-ok", name: "Switcher", enabled: false, config: { host: "10.0.0.6", port: 7788, family: "carbonite" } };
+  const badTargets: [string, Record<string, unknown>, RegExp][] = [
+    ["targets that is not an object", { targets: "abc" }, /targets is not an object/],
+    ["osc that is a string", { targets: { osc: "abc", rosstalk: [] } }, /osc is not a list/],
+    ["rosstalk that is not a list", { targets: { osc: [], rosstalk: {} } }, /rosstalk is not a list/],
+    ["an osc entry that is null", { targets: { osc: [null], rosstalk: [] } }, /OSC target 1 is not an object/],
+    ["an osc entry with no id", { targets: { osc: [OSC, { ...OSC, id: undefined }], rosstalk: [] } }, /OSC target 2 has no id/],
+    ["an osc entry with no name", { targets: { osc: [{ ...OSC, name: " " }], rosstalk: [] } }, /OSC target 1: .*name/],
+    ["an osc entry with no config", { targets: { osc: [{ ...OSC, config: undefined }], rosstalk: [] } }, /OSC target 1 has no config/],
+    ["an osc port out of range", { targets: { osc: [{ ...OSC, config: { port: 70000 } }], rosstalk: [] } }, /OSC target 1: .*config\.port/],
+    ["a rosstalk entry with a bad config", { targets: { osc: [], rosstalk: [{ ...RT, config: { family: "nope" } }] } }, /RossTalk target 1: .*config\.family/],
+    ["a rosstalk config that is a string", { targets: { osc: [], rosstalk: [{ ...RT, config: "x" }] } }, /RossTalk target 1: .*config must be an object/],
+  ];
+  for (const [what, over, message] of badTargets) {
+    test(`${what} is refused by name, and nothing is written`, async () => {
+      await assert.rejects(() => applyViewBundle(bundle(over)), message);
+      assert.deepEqual(await viewsStore.load(), [], "a view landed from a file that was refused");
+      assert.deepEqual(await oscStore.load(), [], "an OSC target was written");
+      assert.deepEqual(await rosstalkStore.loadTargets(), [], "a RossTalk target was written");
+    });
+  }
+
   test("adds the view without touching what is already there", async () => {
-    await viewsStore.save([
+    await seedViews([
       { id: "view-9", name: "Mine", kind: "custom", createdAt: 0, layout: null },
     ] as never);
     await applyViewBundle(bundle());
@@ -114,7 +154,7 @@ describe("importing a bundle", () => {
   });
 
   test("the imported view never reuses an existing id", async () => {
-    await viewsStore.save([
+    await seedViews([
       { id: "view-1", name: "Mine", kind: "custom", createdAt: 0, layout: null },
     ] as never);
     const report = await applyViewBundle(bundle());
@@ -124,7 +164,7 @@ describe("importing a bundle", () => {
   });
 
   test("a name collision is suffixed, and the existing view is untouched", async () => {
-    await viewsStore.save([
+    await seedViews([
       { id: "view-9", name: "Left Display", kind: "custom", createdAt: 0, layout: null },
     ] as never);
     const report = await applyViewBundle(bundle());
@@ -141,7 +181,7 @@ describe("importing a bundle", () => {
   });
 
   test("a local target of the same id is never overwritten", async () => {
-    await oscStore.save([{ id: "osc-a", name: "MINE", enabled: true, config: { host: "10.0.0.1", port: 8000 } }] as never);
+    await oscManager.importTargets([{ id: "osc-a", name: "MINE", enabled: true, config: { host: "10.0.0.1", port: 8000 } }]);
     const report = await applyViewBundle(bundle({
       targets: { osc: [{ id: "osc-a", name: "THEIRS", enabled: true, config: { host: "192.168.1.1", port: 9000 } }], rosstalk: [] },
     }));
@@ -158,6 +198,53 @@ describe("importing a bundle", () => {
     }));
     assert.equal((await oscStore.load()).length, 1, "a duplicate id landed in the store");
     assert.equal(report.targetsAdded.length, 1);
+  });
+
+  test("a RossTalk target that is not here is added, and one that is, kept", async () => {
+    // Switched off, so the manager dials nothing.
+    const t = { id: "rt-1", name: "Switcher", enabled: false, config: { host: "192.168.1.60", port: 7788, family: "carbonite" as const } };
+    const first = await applyViewBundle(bundle({ targets: { osc: [], rosstalk: [t] } }));
+    assert.deepEqual(first.targetsAdded, [{ kind: "rosstalk", id: "rt-1", name: "Switcher" }]);
+    assert.ok((await rosstalkStore.loadTargets()).some((x) => x.id === "rt-1"), "the imported target is not in the file");
+    assert.ok(rosstalkManager.listTargets().some((x) => x.id === "rt-1"), "the imported target is not in the server");
+    const again = await applyViewBundle(bundle({ targets: { osc: [], rosstalk: [{ ...t, name: "Theirs" }] } }));
+    assert.deepEqual(again.targetsKept, [{ kind: "rosstalk", id: "rt-1", name: "Theirs" }]);
+    assert.equal(rosstalkManager.listTargets().find((x) => x.id === "rt-1")?.name, "Switcher");
+  });
+
+  test("a target exported switched off by a release that still sent to it arrives on, and one exported since stays off", async (t) => {
+    const logged = captureConsole(t, "log");
+    const target = { name: "Earlier", enabled: false, config: { host: "192.168.1.50", port: 8000 } };
+    // One already here is kept as it is, so the line must not name it.
+    await oscManager.importTargets([{ ...target, id: "osc-here", name: "Here", offMeansOff: true }]);
+    await applyViewBundle(bundle({
+      targets: { osc: [
+        { ...target, id: "osc-earlier" },
+        { ...target, id: "osc-since", name: "Since", offMeansOff: true },
+        { ...target, id: "osc-here", name: "Here" },
+      ], rosstalk: [] },
+    }));
+    const enabled = (id: string) => oscManager.listTargets().find((x) => x.id === id)?.enabled;
+    assert.equal(enabled("osc-earlier"), true, "a target exported before off meant off arrived switched off, and goes silent");
+    assert.equal(enabled("osc-since"), false, "a target switched off since the upgrade arrived on");
+    assert.equal(enabled("osc-here"), false, "an import switched on a target that was already here");
+    const lines = logged.filter((l) => l.startsWith("[osc]"));
+    assert.ok(lines.length === 1 && lines[0].includes("Earlier") && !/Since|Here/.test(lines[0]), `no [osc] line names only it: ${lines.join("|")}`);
+  });
+
+  test("a target switched off here travels off: an export made since keeps its switch", async () => {
+    const [made] = await oscManager.addTarget({ name: "Off here" });
+    await oscManager.updateTarget({ id: made.id, patch: { enabled: false } });
+    await viewsStore.save([{
+      id: "view-osc", name: "Desk", kind: "custom", createdAt: 0,
+      layout: { version: 1, canvas: { width: 1920, height: 1080 }, objects: [{
+        id: "b1", x: 0, y: 0, w: 1, h: 1, z: 0, style: {}, config: { type: "osc-button", targetId: made.id },
+      }] },
+    }] as never);
+    const exported = await buildViewBundle("view-osc");
+    await oscManager.removeTarget({ id: made.id });
+    await applyViewBundle(exported);
+    assert.equal(oscManager.listTargets().find((x) => x.id === made.id)?.enabled, false, "a target exported switched off arrived on");
   });
 
   test("a target that is not here is added", async () => {
@@ -217,13 +304,13 @@ describe("importing a bundle", () => {
 });
 
 describe("a bundle carrying two ServiceCue presets with one id", () => {
-  // mergeTargets, twenty lines below the code this covers, grows its `have` set
-  // inside the loop and says why in a comment: "two incoming targets sharing an
-  // id would otherwise both be appended, leaving a duplicate id in the store."
+  // The target import (SavedList.addMissing) grows its `have` set inside the
+  // loop, because two incoming targets sharing an id would otherwise both be
+  // appended, leaving a duplicate id in the store.
   //
   // The ServiceCue merge is the same shape re-implemented, and it computed the
   // add-list with a filter BEFORE the loop grew the seen-set — so it dropped the
-  // guard the sibling ten lines away was written to keep. An export cannot
+  // guard the target import was written to keep. An export cannot
   // normally produce this, but an import is the one place a hand-edited or
   // concatenated file arrives, which is exactly when a store must not be
   // corrupted.
@@ -315,7 +402,7 @@ async function boardOf(viewId: string): Promise<string | null | undefined> {
 
 describe("landing a plan under a different service type", () => {
   beforeEach(async () => {
-    await viewsStore.save([] as never);
+    await seedViews([] as never);
     await presetsStore.save([] as never);
     await blankPatch();
   });
@@ -383,7 +470,7 @@ describe("landing a plan under a different service type", () => {
 
 describe("a bundle's slot boards", () => {
   beforeEach(async () => {
-    await viewsStore.save([] as never);
+    await seedViews([] as never);
   });
 
   test("views from before boards are migrated even when the file carries an empty boards record", async () => {
@@ -413,7 +500,7 @@ describe("a bundle's slot boards", () => {
 
 describe("the order an import writes in", () => {
   beforeEach(async () => {
-    await viewsStore.save([] as never);
+    await seedViews([] as never);
   });
   const twoScreens = () => bundle({
     views: [slotsView("view-1", "Mic Board"), slotsView("view-2", "Second Board")],
@@ -474,7 +561,7 @@ describe("the order an import writes in", () => {
 
 describe("a board pointer only a slots screen uses", () => {
   beforeEach(async () => {
-    await viewsStore.save([] as never);
+    await seedViews([] as never);
   });
 
   test("a custom view's leftover pointer at a board not in the file is dropped without a warning", async () => {
@@ -509,7 +596,7 @@ describe("a board pointer only a slots screen uses", () => {
 });
 
 describe("the rebind list walks every root", () => {
-  beforeEach(async () => { await viewsStore.save([] as never); });
+  beforeEach(async () => { await seedViews([] as never); });
 
   test("a root naming a view the file does not contain refuses the whole file", async () => {
     // Filtered out instead, the walk started from nothing: the report promised
@@ -573,7 +660,7 @@ describe("patch variants", () => {
     }],
   });
 
-  beforeEach(async () => { await viewsStore.save([] as never); });
+  beforeEach(async () => { await seedViews([] as never); });
 
   // Guard: /patch, the patch editor and the stage plots publisher follow the patch on
   // patch:updated. An import that saved variants without it left all three on the old patch.
@@ -694,6 +781,22 @@ describe("patch variants", () => {
     assert.equal(report.patchVariants[0]!.outcome, "added");
   });
 
+  test("a patch save that fails on a file names no file on the server in the report the browser reads", async () => {
+    await blankPatch();
+    const store = patchStore as unknown as { save: unknown };
+    const real = store.save;
+    store.save = async () => { throw new Error("EACCES: permission denied, open '/srv/stage-utility/patch.json'"); };
+    try {
+      const report = await applyViewBundle(withVariant());
+      const line = report.skipped.find((k) => k.startsWith("patch variants — could not be saved"));
+      assert.ok(line, `the failure was swallowed: ${JSON.stringify(report.skipped)}`);
+      assert.ok(!line.includes("/srv/stage-utility"), `the report names a path: ${line}`);
+      assert.match(line, /EACCES/, "the code is lost");
+    } finally {
+      store.save = real;
+    }
+  });
+
   test("a save that fails late is reported, and claims nothing landed", async () => {
     // patchStore.save runs after the views, boards, notes, images and targets
     // are already committed. A throw there used to fail the whole import, and
@@ -755,7 +858,7 @@ describe("presets", () => {
   const p = (id: string, name: string) => ({ id, name, slots: [slotRow("s")], createdAt: "" });
   const withPresets = () => planBundle({}, { slots: {}, presets: [p("p1", "From the file")] });
 
-  beforeEach(async () => { await viewsStore.save([] as never); });
+  beforeEach(async () => { await seedViews([] as never); });
 
   test("one that is not here is added", async () => {
     await presetsStore.save([] as never);
@@ -806,6 +909,22 @@ describe("presets", () => {
     const saved = await presetsStore.load();
     assert.equal(saved.length, 1);
     assert.equal(saved[0]!.name, "From the file");
+  });
+
+  test("a preset save that fails on a file names no file on the server in the report the browser reads", async () => {
+    await presetsStore.save([p("p1", "Mine")] as never);
+    const store = presetsStore as unknown as { save: unknown };
+    const real = store.save;
+    store.save = async () => { throw new Error("EACCES: permission denied, open '/srv/stage-utility/presets.json'"); };
+    try {
+      const report = await applyViewBundle(planBundle({}, { slots: {}, presets: [p("p2", "New")] }));
+      const line = report.skipped.find((k) => k.startsWith("presets — could not be saved"));
+      assert.ok(line, `the failure was swallowed: ${JSON.stringify(report.skipped)}`);
+      assert.ok(!line.includes("/srv/stage-utility"), `the report names a path: ${line}`);
+      assert.match(line, /EACCES/, "the code is lost");
+    } finally {
+      store.save = real;
+    }
   });
 
   test("a save that fails late is reported, and the tally claims no write", async () => {
@@ -936,3 +1055,59 @@ describe("a Run an action Button in an imported view", () => {
 // every branch that mutates a sheet also saves, and every branch that does not
 // save never mutates. The clone stays as insurance against the next branch;
 // the test that could not go red does not.
+
+describe("an import beside an edit to the same target list", () => {
+  // The importer read the OSC targets file and wrote it back with the imported
+  // targets added, outside the manager's save queue. An edit whose save was out
+  // at that moment landed after it with the list it was built from, so the file
+  // lost the imported target; a restart then lost it from the server too.
+  test("neither the edit nor the imported target is lost", async (t) => {
+    const real = oscStore.save.bind(oscStore);
+    let release = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    let calls = 0;
+    t.mock.method(oscStore, "save", async (next: Parameters<typeof real>[0]) => {
+      if (++calls === 1) await gate;
+      return real(next);
+    });
+    const edit = oscManager.addTarget({ name: "Added here" });
+    while (calls < 1) await new Promise((r) => setImmediate(r));
+    const imported = applyViewBundle(bundle({
+      targets: { osc: [{ id: "osc-in", name: "Imported", enabled: false, config: { host: "192.168.1.50", port: 8000 } }], rosstalk: [] },
+    }));
+    // Give an importer that writes behind the queue the time to do it. One that
+    // waits in the queue is correct however long this is.
+    const deadline = Date.now() + 2000;
+    while (calls < 2 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+    release();
+    await edit;
+    await imported;
+    const onDisk = (await oscStore.reload()).map((x) => x.name).sort();
+    assert.deepEqual(onDisk, ["Added here", "Imported"], "an edit and an import in flight together lost one of them");
+    assert.deepEqual(oscManager.listTargets().map((x) => x.name).sort(), onDisk, "memory is not what the file has");
+  });
+});
+
+describe("an import beside an edit and a delete of other views", () => {
+  // The importer read the stored views, awaited (ids, boards, the Button
+  // conversion), then saved that list with the imported views added, outside the
+  // view-write queue. A rename or a delete that landed in the wait was written
+  // back over: the rename undone, the deleted view alive again.
+  test("the rename and the delete both survive", async (t) => {
+    const { slotsStore } = await import("./slots-store.js");
+    const mine = (id: string, name: string) => ({ id, name, kind: "custom", createdAt: 0, layout: null });
+    await seedViews([mine("view-a", "Alpha"), mine("view-b", "Bravo"), mine("view-c", "Charlie")] as never);
+
+    // The boards are written between the importer's read and its save.
+    const real = slotsStore.createBoards.bind(slotsStore);
+    t.mock.method(slotsStore, "createBoards", async (...args: Parameters<typeof real>) => {
+      await Promise.all([stageController.renameView("view-a", "Alpha renamed"), stageController.deleteView("view-c")]);
+      return real(...args);
+    });
+    await applyViewBundle(bundle());
+
+    const names = (await viewsStore.load()).map((v) => v.name).sort();
+    assert.deepEqual(names, ["Alpha renamed", "Bravo", "Left Display"], "the import wrote back a list it read before the edit and the delete");
+    assert.deepEqual(stageController.getState().views.map((v) => v.name).sort(), names, "memory is not what the file has");
+  });
+});

@@ -12,7 +12,9 @@
 // leaving half a year behind.
 
 import { errorMessage, isNotFound } from "../errors.js";
-import { scrub } from "../scrub.js";
+import { replyText } from "../reply-error.js";
+import { canonicalJson } from "../canonical-json.js";
+import { scrub, scrubError } from "../scrub.js";
 import { readFileSync } from "node:fs";
 import type { Dirent } from "node:fs";
 import * as fs from "node:fs/promises";
@@ -32,6 +34,7 @@ import { archiveRoot, isInside, serviceDirName } from "./archive-paths.js";
 import { unreadableArchiveFile } from "./archive-rows.js";
 import { atomicWrite } from "../write-queue.js";
 import { assertSaved } from "../history-edit.js";
+import { repairArrivedRecords } from "../reconcile-records.js";
 import { encodeRow, parseRows } from "../csv.js";
 import {
   mergeAttendanceRecord,
@@ -110,6 +113,14 @@ export interface ImportResult {
    * but invisible without this. Empty on a clean import and on every replace.
    */
   itemTimeEditsDropped: { serviceKey: string; runs: string[] }[];
+  /**
+   * Imported services whose records a boot-time close had left half-closed,
+   * repaired by the boot repair's rule (see repairBootCloseGaps), which ran at
+   * boot before these records were here. `gapRepairFailed` holds the reason
+   * when the repair could not run, or the services it could not save.
+   */
+  gapsRepaired: string[];
+  gapRepairFailed: string | null;
 }
 
 function pkgVersion(): string {
@@ -273,18 +284,6 @@ function requireStore<T>(files: Record<string, Uint8Array>, name: string): T | n
   }
 }
 
-/** Stable JSON: keys sorted at every depth, so two records that differ only in the
- *  order their producer happened to emit fields compare as equal. */
-function canonical(v: unknown): string {
-  if (v === null || typeof v !== "object") return JSON.stringify(v) ?? "null";
-  if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`;
-  const o = v as Record<string, unknown>;
-  return `{${Object.keys(o)
-    .sort()
-    .map((k) => `${JSON.stringify(k)}:${canonical(o[k])}`)
-    .join(",")}}`;
-}
-
 /** Every record this box holds for a serviceKey, across the three keyed stores. */
 async function localRecordsByKey(): Promise<Map<string, Record<string, unknown>>> {
   const out = new Map<string, Record<string, unknown>>();
@@ -325,7 +324,7 @@ export async function inspectArchive(zip: Uint8Array): Promise<ImportPlan> {
   // "41 already here" into the one number worth acting on.
   const mine = await localRecordsByKey();
   const theirs = archiveRecordsByKey(files);
-  const differs = (key: string) => canonical(mine.get(key) ?? {}) !== canonical(theirs.get(key) ?? {});
+  const differs = (key: string) => canonicalJson(mine.get(key) ?? {}) !== canonicalJson(theirs.get(key) ?? {});
 
   const present = services.filter((s) => local.has(s.serviceKey));
   const localIds = new Set((await baptismStore.listSessions()).map((s) => s.id));
@@ -368,7 +367,7 @@ export async function importArchive(
   const mineByKey = await localRecordsByKey();
   const theirsByKey = archiveRecordsByKey(files);
   const contentDiffers = (key: string) =>
-    canonical(mineByKey.get(key) ?? {}) !== canonical(theirsByKey.get(key) ?? {});
+    canonicalJson(mineByKey.get(key) ?? {}) !== canonicalJson(theirsByKey.get(key) ?? {});
   const dispositionOf = (key: string): ServiceDisposition => {
     if (explicitReplace.has(key)) return "replace"; // replace wins over merge
     if (explicitMerge.has(key)) return "merge";
@@ -435,7 +434,29 @@ export async function importArchive(
     attendance,
     (k) => attendanceStore.get(k) as never,
     (r) => attendanceStore.upsert(r as never),
-    (a, b) => mergeAttendanceRecord(a as never, b as never) as never,
+    (a, b) => {
+      const { record, frames, implausible, skippedSamples } = mergeAttendanceRecord(a as never, b as never);
+      const key = scrub((a as { serviceKey: string }).serviceKey);
+      // Either way the two series were joined as they stood, unshifted: the
+      // curve may step where they meet. "implausible": a baseline is wrong.
+      if (frames === "implausible") {
+        console.warn(
+          `[archive] import into ${key}: merged the attendance without aligning it, because ` +
+            `${scrub(implausible ?? "the two baselines cannot both be right")}.`,
+        );
+      }
+      // "unknown": one side has no baseline at all.
+      if (frames === "unknown") {
+        console.warn(
+          `[archive] import into ${key}: one side's attendance has no baseline, ` +
+            "so the two recordings were merged without aligning them.",
+        );
+      }
+      if (skippedSamples > 0) {
+        console.warn(`[archive] import into ${key}: left out ${scrub(skippedSamples)} attendance sample(s) that were not readings.`);
+      }
+      return record as never;
+    },
   );
   // A timeline merge can fail to keep a correction: the run it names loses the
   // clash with this box's own, and "fill, never overwrite" takes the correction
@@ -522,11 +543,11 @@ export async function importArchive(
         // happen. On a full card every write here throws, and the operator was
         // told the import succeeded while the raw sample layer was absent. Record
         // it and let the caller decide what to say.
-        const reason = errorMessage(err);
-        // `dest` carries a name out of the uploaded bundle. Out of the format
-        // string: a `%s` in it would consume `err` and leave the operator with
-        // "could not write" and no reason.
-        console.error("[archive] could not write from the bundle:", dest, err);
+        const reason = replyText(errorMessage(err));
+        // `dest` carries a name out of the uploaded bundle, so it is scrubbed, and kept out of
+        // the format string: a `%s` in it would consume the reason and leave the operator
+        // with "could not write" and no reason.
+        console.error(`[archive] could not write from the bundle: ${scrub(dest)} (${scrubError(err)})`);
         rawFilesFailed.push({ file: path.relative(archiveRoot(), dest), reason });
       }
     }
@@ -541,5 +562,29 @@ export async function importArchive(
   // reported only what had been added.
   const baptismSessionsAdded = await baptismStore.addSessions(freshSessions as never);
 
-  return { added, skipped, merged, replaced, baptismSessionsAdded, rawFilesFailed, itemTimeEditsDropped };
+  // The boot repair ran before these records were here. Its failure is
+  // returned, not thrown: the import itself has landed.
+  let gapsRepaired: string[] = [];
+  let gapRepairFailed: string | null = null;
+  try {
+    const repair = await repairArrivedRecords(touchedKeys);
+    gapsRepaired = repair.repaired;
+    if (repair.waiting) gapRepairFailed = repair.waiting;
+    else if (repair.failed.length) gapRepairFailed = `could not save ${repair.failed.length} repaired record(s)`;
+  } catch (err) {
+    gapRepairFailed = scrub(errorMessage(err));
+    console.warn(`[archive] import: could not repair the boot-close gaps of the imported records: ${gapRepairFailed}`);
+  }
+
+  return {
+    added,
+    skipped,
+    merged,
+    replaced,
+    baptismSessionsAdded,
+    rawFilesFailed,
+    itemTimeEditsDropped,
+    gapsRepaired,
+    gapRepairFailed,
+  };
 }

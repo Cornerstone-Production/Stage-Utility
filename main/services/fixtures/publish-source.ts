@@ -63,6 +63,7 @@ export const LIVE: PcoLiveDTO = {
   nextItemTitle: "Canary Next Title",
   serviceTimeId: "canary-time",
   serviceTimeStartsAt: "2099-11-01T15:00:00.000Z",
+  serviceEnded: false,
   itemSchedule: [{ title: "Canary Schedule Item", dueAt: "2099-11-01T15:10:00.000Z", exact: true }],
   planTimes: [{ id: "canary-plan-time", name: "Canary Rehearsal", timeType: "rehearsal", startsAt: "2099-10-31T19:00:00.000Z" }],
 };
@@ -104,6 +105,7 @@ export function fixtureState(over: Partial<Record<string, unknown>> = {}): Stage
     accentColor: "#2e6691",
     appLogo: "/branding-images/0123456789abcdef.png",
     appLogoMonochrome: true,
+    emptySlotLogo: null,
     hourCycle: "12h",
     timezone: "America/Chicago",
     // None of these may leave the building. The custom tab icon is one: its image is served by

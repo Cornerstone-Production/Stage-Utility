@@ -116,6 +116,91 @@ test("a live push carries no replay flag; a late subscriber's replay does", asyn
   assert.deepEqual(tab2.posted[0], { channel: "pco:live", data: { mode: "item" }, replay: true, at: 1_700_000_000_000 });
 });
 
+// A History record removed (deleted, merged, or an emptied arrival ramp) is
+// announced on attendance:removed / service-timeline:removed, which are events
+// and never replayed. The last attendance:history or service-timeline:history
+// frame IS replayed, so left cached a page opened later was handed the removed
+// record as current and listed it again. A removal for the cached frame's key
+// drops that frame, and only that one: another key's removal, or the other
+// list's, leaves it.
+test("a removal drops the cached history frame for its key, and nothing else", async () => {
+  await import("./sse-shared-worker.js");
+  const onconnect = (globalThis as unknown as { self: { onconnect: (e: { ports: unknown[] }) => void } }).self
+    .onconnect;
+  const open = fakePort();
+  onconnect({ ports: [open.port] });
+  // A History page: both lists and both removal channels, as api.ts reports them.
+  open.port.onmessage!({
+    data: { type: "subscribe", channels: ["attendance:history", "attendance:removed", "service-timeline:history", "service-timeline:removed"] },
+  });
+  const upstream = FakeUpstreamEventSource.instances.at(-1)!;
+  upstream.push("attendance:history", { serviceKey: "st:a" });
+  upstream.push("service-timeline:history", { serviceKey: "st:a" });
+
+  const ports = [open.port];
+  const lateReplay = (channels: string[]) => {
+    const late = fakePort();
+    onconnect({ ports: [late.port] });
+    ports.push(late.port);
+    late.port.onmessage!({ data: { type: "subscribe", channels } });
+    return late.posted.map((m) => `${String(m.channel)} ${(m.data as { serviceKey: string }).serviceKey}`).sort();
+  };
+
+  upstream.push("attendance:removed", { serviceKey: "st:other" });
+  assert.deepEqual(lateReplay(["attendance:history"]), ["attendance:history st:a"], "another key's removal dropped the cached frame");
+
+  upstream.push("attendance:removed", { serviceKey: "st:a" });
+  assert.deepEqual(
+    lateReplay(["attendance:history", "service-timeline:history"]),
+    ["service-timeline:history st:a"],
+    "a page opened after the removal was handed the removed record, or the attendance removal took the timeline frame",
+  );
+
+  upstream.push("service-timeline:removed", { serviceKey: "st:a" });
+  assert.deepEqual(lateReplay(["service-timeline:history"]), [], "the timeline removal left its cached frame");
+  for (const port of ports) port.onmessage!({ data: { type: "bye" } });
+});
+
+// With no tab holding attendance:history, no tab asks for attendance:removed,
+// and the server sends a client only what it reported. The worker still holds
+// the last frame and replays it, so it keeps asking for the removal channel
+// for as long as that frame is cached.
+test("the worker asks for a removal channel while it holds that list's frame, whoever is listening", async () => {
+  const held = heldFetch();
+  const realFetch = globalThis.fetch;
+  (globalThis as unknown as { fetch: unknown }).fetch = held.fetch;
+  /** Answer every report in order; the channels of the last one sent. */
+  const lastReport = async (): Promise<string[]> => {
+    while (held.outstanding.length > 0) {
+      held.outstanding[0]!.respond();
+      await held.settle();
+    }
+    return (JSON.parse(held.sent.at(-1)!.body) as { channels: string[] }).channels;
+  };
+  try {
+    const onconnect = (globalThis as unknown as { self: { onconnect: (e: { ports: unknown[] }) => void } }).self
+      .onconnect;
+    const home = fakePort();
+    onconnect({ ports: [home.port] });
+    home.port.onmessage!({ data: { type: "subscribe", channels: ["attendance:history", "attendance:removed"] } });
+    FakeUpstreamEventSource.instances.at(-1)!.push("attendance:history", { serviceKey: "st:z" });
+    home.port.onmessage!({ data: { type: "subscribe", channels: [] } }); // Home unmounts
+    assert.ok((await lastReport()).includes("attendance:removed"), "the removal channel was dropped while its list's frame is still replayed");
+
+    FakeUpstreamEventSource.instances.at(-1)!.push("attendance:removed", { serviceKey: "st:z" });
+    const history = fakePort();
+    onconnect({ ports: [history.port] });
+    history.port.onmessage!({ data: { type: "subscribe", channels: ["attendance:history"] } });
+    assert.deepEqual(history.posted, [], "a page opened after the removal was handed the removed record");
+    history.port.onmessage!({ data: { type: "subscribe", channels: [] } });
+    assert.ok(!(await lastReport()).includes("attendance:removed"), "the removal channel outlived the frame it clears");
+    for (const port of [home.port, history.port]) port.onmessage!({ data: { type: "bye" } });
+    await lastReport();
+  } finally {
+    (globalThis as unknown as { fetch: unknown }).fetch = realFetch;
+  }
+});
+
 // The subscribe report. The server overwrites a client's filter with whichever
 // report it handles LAST, and parallel POSTs are handled in no fixed order, so a
 // stale report landing last used to drop a channel added after it. The held-fetch
@@ -260,4 +345,53 @@ test("every tab hears the shared stream open, go quiet, come back and drop, a ne
   fresh.listeners.get(SSE_HEARTBEAT_EVENT)?.({ data: "{}" });
   t.mock.timers.tick(SSE_SILENCE_MS);
   assert.equal(FakeUpstreamEventSource.instances.length, before + 2, "a second stall was not reopened");
+});
+
+// The server re-sends every hydrated channel when a stream connects (the hello
+// burst), but the worker listens only for the channels some port asked for. A
+// frame it still held for replay with no reader (the History page closed) was
+// neither refreshed by a new stream's burst nor cleared, so a page opened after
+// the gap was handed the frame from before it: a record replaced or removed
+// while the stream was down, the removal that said so never heard. Every
+// reconnect passes through a new EventSource (the silence reopen, the backoff,
+// a wake) or the browser's own retry of the same one. Only a new EventSource
+// can miss the frame: listeners stay on one, so the retry half below pins the
+// burst refreshing it (null included) but cannot fail on the bug itself.
+test("a stream that comes back refreshes a cached frame nobody is reading", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await import("./sse-shared-worker.js");
+  const onconnect = (globalThis as unknown as { self: { onconnect: (e: { ports: unknown[] }) => void } }).self
+    .onconnect;
+  const ch = "service-timeline:history";
+  const page = fakePort();
+  onconnect({ ports: [page.port] });
+  page.port.onmessage!({ data: { type: "subscribe", channels: [ch] } });
+  FakeUpstreamEventSource.instances.at(-1)!.push(ch, { serviceKey: "st:before" });
+  page.port.onmessage!({ data: { type: "subscribe", channels: [] } }); // the page closes; the frame stays cached
+  /** What a page opened now is replayed on the channel. */
+  const late = (): unknown[] => {
+    const p = fakePort();
+    onconnect({ ports: [p.port] });
+    p.port.onmessage!({ data: { type: "subscribe", channels: [ch] } });
+    p.port.onmessage!({ data: { type: "bye" } });
+    return p.posted.map((m) => (m.data as { serviceKey: string } | null)?.serviceKey ?? null);
+  };
+  type Upstream = FakeUpstreamEventSource & { onopen: () => void; onerror: () => void };
+
+  // The stream is gone for good, and a tab coming back to the foreground reopens it.
+  const first = FakeUpstreamEventSource.instances.at(-1)! as Upstream;
+  first.close();
+  page.port.onmessage!({ data: { type: "wake" } });
+  const second = FakeUpstreamEventSource.instances.at(-1)! as Upstream;
+  assert.notEqual(second, first, "precondition: the wake did not open a new stream");
+  second.onopen();
+  second.push(ch, { serviceKey: "st:after" }); // its hello burst
+  assert.deepEqual(late(), ["st:after"], "a page opened after a new stream was handed the frame from before it");
+
+  // The browser retries the same stream: an error, open again, a new burst.
+  second.onerror();
+  second.onopen();
+  second.push(ch, null); // nothing recording now
+  assert.deepEqual(late(), [null], "a page opened after the stream's own retry was handed the frame from before it");
+  page.port.onmessage!({ data: { type: "bye" } });
 });

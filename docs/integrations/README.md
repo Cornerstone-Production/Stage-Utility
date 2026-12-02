@@ -9,6 +9,11 @@ you can place on a screen.
 **Planning Center is the exception** — it supplies the plan, the people and the
 countdown, so the app needs it.
 
+An OSC, RossTalk or wireless target takes effect once it is saved, and a refused save leaves it
+as it was. Removing an OSC or RossTalk target, or switching one off, applies at once and stays
+that way if the save fails; the `[osc]` or `[rosstalk]` line says so ([When a target or rule will
+not save](../ops/reliability.md#when-a-target-or-rule-will-not-save)).
+
 | Integration | What it surfaces |
 |---|---|
 | [Planning Center](planning-center.md) | Service plans, live rundown, pre-service countdown, room and event calendar |
@@ -41,6 +46,14 @@ That question covers the form and the repeater lists a dialog can hold — the
 Ross TSL **multiviewer feeds** and the ProPresenter **additional instances**,
 which each have their own Save button. Saving from the confirm writes those
 lists as well as the form.
+
+## Test
+
+**Test** answers for the settings it ran against. Changing one of them takes the
+answer down, and an answer that arrives after a change is dropped rather than
+drawn against settings it was not about. OSC targets, RossTalk targets and
+wireless connections say "Couldn’t load …" with **Retry** when their list cannot
+be read, never an empty list.
 
 ## Credentials
 
@@ -140,6 +153,14 @@ inbound half (the connected-client count) rather than replacing it.
 A panel holding a repeater row that cannot wrap marks its root with
 `WIDE_PANEL_ATTR` (`integration-dialog-size.ts`), which puts its dialog in the
 wide variant. A new one that forgets fails `integration-dialog-size.test.tsx`.
+
+The panels that hold a list share their scaffold. The Ross TSL feeds and the
+ProPresenter instances, which buffer their rows behind a Save button, use
+`useRepeaterRows` (`integration-panel-helpers.ts`). The OSC targets, RossTalk
+targets and wireless connections, which save each edit as it is made, draw their
+list through `integration-row-list.tsx`, their badge through `TargetBadge` or
+`ConnectionBadge`, and their Test through `useConnectionTest` and `TestResult`
+(`test-result.tsx`). What a row holds stays in its panel.
 
 A `type: "number"` field prefills when nothing is saved: its `default` if it
 declares one, otherwise its `placeholder` when that parses as a number. A field

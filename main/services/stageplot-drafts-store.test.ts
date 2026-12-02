@@ -3,18 +3,13 @@
 // and the rule every write keeps; a load reads what parses, and is never held to it.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
-import { after, describe, test } from "node:test";
+import { describe, test } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stageplot-drafts-store-"));
-process.env.STAGE_UTILITY_DATA = TMP;
+tempDataDir("stageplot-drafts-store-");
 
 const { MAX_DRAFTS, checkDraftsDoc, plotDraftsStore } = await import("./stageplot-drafts-store.js");
 const { restoreCheckFor } = await import("./store-registry.js");
-
-after(() => fs.rm(TMP, { recursive: true, force: true }));
 
 const draft = (plotId: string, over: Record<string, unknown> = {}) => ({ plotId, baseVersion: 0, items: [], savedAt: "2026-11-14T14:32:00.000Z", ...over });
 

@@ -34,13 +34,48 @@ function repeatsWord(message: string, word: string): boolean {
   return !/\w/.test(message.charAt(word.length));
 }
 
+/** The words a row says in place of "Connected" and "Disconnected". Only the two
+ *  states whose word is a matter of what the row IS; an error says its message
+ *  and connecting says it is connecting, whatever the row. */
+export interface ConnectionLabels {
+  connected?: string;
+  disconnected?: string;
+}
+
+/**
+ * The badge on a target card whose thing is switched on or off rather than dialled:
+ * an OSC target is "Active" when it is sending, a RossTalk one is "Connected", and
+ * either is "Disabled" when it is off. Only an error carries its message here: the
+ * card's own fields already say where it points, so a message beside "Connected"
+ * would repeat them.
+ */
+export function TargetBadge({
+  connection,
+  message,
+  connectedWord,
+}: {
+  connection: ConnectionState;
+  message: string | null;
+  connectedWord: string;
+}) {
+  return (
+    <ConnectionBadge
+      connection={connection}
+      message={connection === "error" ? message : null}
+      labels={{ connected: connectedWord, disconnected: "Disabled" }}
+    />
+  );
+}
+
 export function ConnectionBadge({
   connection,
   message,
   inbound,
+  labels,
 }: {
   connection: ConnectionState;
   message?: string | null;
+  labels?: ConnectionLabels;
   /** Nothing dials out, so "disconnected" would name a fault where there is
    *  only an empty room. A listener with no client yet is waiting, not down. */
   inbound?: boolean;
@@ -55,7 +90,7 @@ export function ConnectionBadge({
     connection === "connected"
       ? {
           icon: <CheckCircle2Icon className="size-3.5 text-green-10 shrink-0" />,
-          word: "Connected",
+          word: labels?.connected ?? "Connected",
           tone: "text-green-10",
         }
       : connection === "connecting"
@@ -72,7 +107,7 @@ export function ConnectionBadge({
             }
           : {
               icon: <Status variant={inbound ? "neutral" : "warning"} />,
-              word: inbound ? "No clients yet" : "Disconnected",
+              word: inbound ? "No clients yet" : (labels?.disconnected ?? "Disconnected"),
               tone: "text-fg-muted",
             };
 

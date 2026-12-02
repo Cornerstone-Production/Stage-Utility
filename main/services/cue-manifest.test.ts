@@ -14,12 +14,10 @@
 
 import assert from "node:assert/strict";
 import { beforeEach, describe, test } from "node:test";
-import * as os from "node:os";
-import * as path from "node:path";
-import * as fsp from "node:fs/promises";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 // stage-controller resolves the data directory at import.
-process.env.STAGE_UTILITY_DATA = await fsp.mkdtemp(path.join(os.tmpdir(), "cue-manifest-"));
+tempDataDir("cue-manifest-");
 
 const { cueManifest, cueManifestDeps, manifestVersion, bumpManifestVersion } = await import(
   "./cue-manifest.js"
@@ -250,6 +248,25 @@ describe("the name a switch is called", () => {
       cue("room_a_screens_projectors_off", { at: { page: 1, row: 0, col: 2 } }),
     ];
     assert.equal((await cueManifest()).switches[0]?.name, "Room A Screens Projectors");
+  });
+
+  test("a Button's own command with no `says` is called by its rule's name, not its btn_ cue", async () => {
+    // A migrated Button with a blank label drew "Btn write a log message 6". The rule is
+    // named for the label or the action, which is what the Button should read.
+    const owned: Rule = { ...cue("btn_write_a_log_message_6"), name: "Write a log message", ownedBy: { viewId: "home", objectId: "o1" } };
+    RULES = [owned];
+    assert.equal((await cueManifest()).buttons[0]?.name, "Write a log message");
+    RULES = [{ ...owned, trigger: { ...owned.trigger, params: { ...owned.trigger.params, says: "Log it" } } }];
+    assert.equal((await cueManifest()).buttons[0]?.name, "Log it");
+    // Two Buttons of one action read alike; a blank rule name falls back to the cue; a plain cue is untouched.
+    const twin: Rule = { ...owned, id: "t2", trigger: { ...owned.trigger, params: { name: "btn_write_a_log_message_7" } } };
+    const blank: Rule = { ...owned, id: "t3", name: "  ", trigger: { ...owned.trigger, params: { name: "btn_b" } } };
+    RULES = [owned, twin, blank, cue("plain_cue")];
+    const names = new Map((await cueManifest()).buttons.map((b) => [b.id, b.name]));
+    assert.deepEqual(
+      [...names],
+      [["btn_write_a_log_message_6", "Write a log message"], ["btn_write_a_log_message_7", "Write a log message"], ["btn_b", "Btn B"], ["plain_cue", "Plain Cue"]],
+    );
   });
 });
 

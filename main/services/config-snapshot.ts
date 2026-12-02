@@ -12,6 +12,7 @@
 // route) so every integration cleanly re-initializes from the restored config.
 
 import { randomUUID } from "node:crypto";
+import { formatBytes } from "./bytes-format.js";
 import { readFileSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -38,6 +39,7 @@ import { plural } from "./plural.js";
 import { mergeRestoredStagePlots, type LiveStagePlots, type RestoreMode } from "./stageplots-doc.js";
 import { isStagePlotsSecret } from "../types/servicecue-publish.js";
 import type { StagePlotsDoc } from "../types/stageplots.js";
+import { isRecord } from "../types/is-record.js";
 import { atomicWrite } from "./write-queue.js";
 import { StoreReadError } from "./data-store.js";
 import { MAX_CONFIG_BODY_BYTES } from "./routes/context.js";
@@ -231,8 +233,7 @@ const ORIGINALS: FileKind = {
  */
 export function restoreCeilingNote(fileBytes: number): string | null {
   if (fileBytes <= MAX_CONFIG_BODY_BYTES) return null;
-  const mb = (n: number) => `${(n / (1024 * 1024)).toFixed(1)} MB`;
-  return `this backup carries ${mb(fileBytes)} of uploaded images and originals with its settings as it travels, past the ${mb(MAX_CONFIG_BODY_BYTES)} a downloaded backup can restore: restoring it from the file will be refused (a saved snapshot recalled on this server is not limited)`;
+  return `this backup carries ${formatBytes(fileBytes)} of uploaded images and originals with its settings as it travels, past the ${formatBytes(MAX_CONFIG_BODY_BYTES)} a downloaded backup can restore: restoring it from the file will be refused (a saved snapshot recalled on this server is not limited)`;
 }
 
 /**
@@ -411,7 +412,7 @@ async function liveStagePlots(file: string): Promise<LiveStagePlots> {
  * dropped, and counted on the log.
  */
 function linksOnly(json: unknown, httpOrigin: (v: unknown) => string | null): StagePlotsDoc {
-  const o = (v: unknown): Record<string, unknown> | null => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
+  const o = (v: unknown): Record<string, unknown> | null => (isRecord(v) ? v : null);
   const d = o(json);
   let dropped = 0;
   const link = (x: Record<string, unknown> | null) => {
@@ -635,6 +636,8 @@ async function pauseBackgroundWriters(): Promise<() => void> {
     // Holds every write to the screen bindings: a probe or heartbeat would write the
     // store's cached, pre-restore bindings back over the restored kiosk-devices.json.
     ["the screen bindings", () => import("./kiosk-devices-store.js").then((m) => m.pauseBindingWrites())],
+    // A target or rule list saving a removal whose own save failed, set off by any write landing.
+    ["the target and rule lists", () => import("./saved-list.js").then((m) => m.pauseOwedSaves())],
   ] as const;
   const settled = await Promise.allSettled(writers.map(([, pause]) => pause()));
   const undos = settled.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
@@ -1040,8 +1043,21 @@ class ConfigSnapshotService {
 
   async get(id: string): Promise<ConfigSnapshot> {
     if (!/^[A-Za-z0-9-]+$/.test(id)) throw new Error("Invalid snapshot id.");
-    const raw = await fs.readFile(path.join(this.snapshotsDir(), `${id}.json`), "utf8");
-    return JSON.parse(raw) as ConfigSnapshot;
+    let raw: string;
+    try {
+      raw = await fs.readFile(path.join(this.snapshotsDir(), `${id}.json`), "utf8");
+    } catch (err) {
+      // An id nothing was saved under is the caller's mistake (a 400), not a disk failure (a 500).
+      if (isNotFound(err)) throw new Error(`There is no saved snapshot "${id}".`, { cause: err });
+      throw err;
+    }
+    try {
+      return JSON.parse(raw) as ConfigSnapshot;
+    } catch (err) {
+      // A damaged file is the store's fault, not a bad request: 503 (StoreReadError).
+      console.warn(`[config-snapshot] snapshot ${id}.json is not valid JSON: ${scrub(errorMessage(err))}`);
+      throw new StoreReadError(`snapshot ${id}.json`, err, "is damaged and cannot be recalled");
+    }
   }
 
   async delete(id: string): Promise<void> {

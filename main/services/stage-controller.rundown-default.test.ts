@@ -13,13 +13,9 @@
 
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-rundown-default-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-rundown-default-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
 const { pcoService } = await import("./pco-service.js");
@@ -55,7 +51,6 @@ before(() => {
 
 after(async () => {
   Object.assign(svc, real);
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 const flag = async (typeId: string, planId?: string) => (await stageController.getServiceCueRundown(typeId, planId)).isDefaultPlan;

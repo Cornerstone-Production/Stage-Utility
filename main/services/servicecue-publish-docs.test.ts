@@ -47,16 +47,43 @@ const keys = (k: KnownPlan[]) => k.map((x) => `${x.plan.serviceTypeId}/${x.plan.
 describe("what the public may see of the state", () => {
   it("is exactly these fields, with the zone the app's clocks run in", () => {
     const out = publicState(fixtureState({ timezone: null }), "Pacific/Auckland");
-    assert.deepEqual(Object.keys(out).sort(), ["accentColor", "appLogo", "appLogoMonochrome", "hourCycle", "pcoConfigured", "timezone"]);
+    assert.deepEqual(Object.keys(out).sort(), [
+      "accentColor",
+      "appLogo",
+      "appLogoMonochrome",
+      "emptySlotLogo",
+      "hourCycle",
+      "pcoConfigured",
+      "timezone",
+    ]);
     assert.equal(out.timezone, "Pacific/Auckland", "the state's own null, or a zone it names, was published");
     assert.equal(publicState(fixtureState({ timezone: "Canary/Host" }), "America/Denver").timezone, "America/Denver");
+  });
+
+  it("sends an image only as a stored file's address, and anything else as null, so the page does not refuse the whole state", () => {
+    const out = publicState(fixtureState({ appLogo: "data:image/png;base64,AAAA", emptySlotLogo: "/etc/passwd" }), "UTC");
+    assert.equal(out.appLogo, null);
+    assert.equal(out.emptySlotLogo, null);
+    const kept = publicState(fixtureState({ emptySlotLogo: "/branding-images/fedcba9876543210.webp" }), "UTC");
+    assert.equal(kept.appLogo, "/branding-images/0123456789abcdef.png");
+    assert.equal(kept.emptySlotLogo, "/branding-images/fedcba9876543210.webp");
+    assert.equal(publicState(fixtureState({ emptySlotLogo: undefined }), "UTC").emptySlotLogo, null);
   });
 });
 
 describe("what the public may see of the live position", () => {
   it("is exactly the fields the public pages read, whatever else the position carries", () => {
     // One field to a line, sorted. Adding one to the projection is a change to what leaves the building, and goes red here.
-    assert.deepEqual([...PUBLIC_LIVE_FIELDS], ["currentItemId", "label", "lengthSec", "liveStartAt", "mode", "serverNow", "targetAt"]);
+    assert.deepEqual([...PUBLIC_LIVE_FIELDS], [
+      "currentItemId",
+      "label",
+      "lengthSec",
+      "liveStartAt",
+      "mode",
+      "serverNow",
+      "serviceEnded",
+      "targetAt",
+    ]);
     const out = publicLive(LIVE);
     assert.deepEqual(Object.keys(out).sort(), [...PUBLIC_LIVE_FIELDS]);
     assert.equal(/canary/i.test(JSON.stringify(out)), false, "a field the public pages do not read was projected");
@@ -67,6 +94,7 @@ describe("what the public may see of the live position", () => {
       liveStartAt: LIVE.liveStartAt,
       mode: LIVE.mode,
       serverNow: LIVE.serverNow,
+      serviceEnded: LIVE.serviceEnded,
       targetAt: LIVE.targetAt,
     });
   });
@@ -76,6 +104,8 @@ describe("what the public may see of the live position", () => {
     assert.equal(liveFingerprint(later), liveFingerprint(publicLive(LIVE)));
     assert.notEqual(liveFingerprint(publicLive({ ...LIVE, currentItemId: "item-2" })), liveFingerprint(publicLive(LIVE)));
     assert.notEqual(liveFingerprint(publicLive({ ...LIVE, mode: "none" })), liveFingerprint(publicLive(LIVE)));
+    // Passing SERVICE END changes nothing else the page reads, and must still push.
+    assert.notEqual(liveFingerprint(publicLive({ ...LIVE, serviceEnded: true })), liveFingerprint(publicLive(LIVE)));
   });
 });
 

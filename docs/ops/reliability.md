@@ -168,6 +168,16 @@ writes a new file and sets the old one aside as `secrets.bin.unreadable-*` — s
 recoverable with the right key, but only from that copy. Check `/log` first: the
 reason is logged at startup.
 
+A file that decrypts but holds something other than text where a credential
+belongs (a hand edit, a damaged write) reads that one credential as not set, and
+`/log` names it once under `[secrets]`, for example `[secrets] planning-center.secret
+(number) in secrets.bin is not text`. The value is never logged and the file is left
+as it is until a save replaces the slot it sits in. That save drops the entry and
+logs it, once the write lands, naming the key (`[secrets] dropped
+planning-center.secret (number) from secrets.bin: the save replaced its slot`);
+saving a different integration's credential keeps it. A file that is not a JSON object at all is damaged whatever the
+key, is logged as that, and is treated like an unreadable one.
+
 ### When a credential will not save
 
 A credential is held in memory only once it is on disk. If the write fails — a
@@ -320,6 +330,59 @@ before it lands loses that service.
 
 The "still could not save" line repeats every ten minutes while it fails.
 
+### When a setting, view or screen will not save
+
+A change to a setting, a view or a screen stays in memory only once it is on disk.
+If the write fails (a read-only data directory, a full disk, a store refusing saves
+after a failed read), the request fails, and the change is taken back out of
+memory and sent to every page again, so one that loaded while the save was in
+flight does not keep it. When saves of one field overlap (a second click before
+the first save finished), the latest one decides: if it lands, the field keeps
+its value, and if it fails too, the field goes back to whatever last landed on
+disk.
+
+The reason is on `/log`, naming the fields and the errno:
+
+```
+[stage-controller] a save failed, so views went back to what is saved: ENOSPC: no
+space left on device, rename '…/.views.json.….tmp' -> '…/views.json'
+```
+
+A plan change is the exception: the screens follow the new plan even when
+`settings.json` could not record it, and auto mode chooses again on its next refresh.
+
+### When a target or rule will not save
+
+An OSC, RossTalk or wireless target, or an automation rule, is added, changed or
+removed in memory only once its save lands. If the write fails, the request fails
+and the list stays as the file has it. Edits to one list are saved one at a time,
+in the order they were made, so a second edit made before the first was saved
+cannot write over it.
+
+Taking something out of service is the exception: removing or switching off a
+RossTalk target, an OSC target or a rule applies at once and stays applied if its
+save fails. A full disk cannot keep a rule firing,
+or a switcher reachable, after the operator stopped it. The change is saved with
+the next edit to that list, or on its own as soon as any other store's save
+lands, since that is the disk taking writes again. Until one lands, a
+restart brings the target or rule back. RossTalk's simulate switch works the same
+way: turning it on applies at once, turning it off waits for its save. Each says
+so under its own tag:
+
+```
+[rosstalk] RossTalk target "Switcher" is removed but that was not saved, so it stays
+removed until a restart, unless it is saved once the disk takes a write: ENOSPC: no space left on device
+[rosstalk] RossTalk target(s) taken out of service earlier are saved now
+```
+
+If that later save fails as well, `… are still not saved: <reason>` is said once,
+not again until a save lands.
+
+A wireless connection's password is saved to `secrets.bin` along with the
+connection. If the connection does not save, the password is put back as it was,
+so the two never disagree about which address it belongs to. If that fails too,
+`[wireless]` says so.
+
 ### When a credential could not be moved out of `settings.json`
 
 A box upgrading from a build that stored a credential as ordinary config moves it
@@ -365,8 +428,10 @@ a layout upload checks, which has never included its contents. If any file or
 image breaks a rule, the whole restore is refused with each one and the reason,
 and nothing on the machine changes: nothing is written, no stored credential is
 cleared, and nothing that runs in the background is paused. Once the files pass, the
-live poller, the stage controller's timers and the stage plots publisher are paused
-before anything is written; if any of them cannot be, the restore is refused, the
+live poller, the stage controller's timers, the stage plots publisher, writes to the
+screen bindings and the late save of a removed or switched-off target or rule
+([When a target or rule will not save](#when-a-target-or-rule-will-not-save)) are
+paused before anything is written; if any of them cannot be, the restore is refused, the
 others are resumed, nothing is written, and `[config-snapshot]` names which.
 
 - A restore never writes `secrets.bin` or `encryption.key`. A credential found
@@ -439,7 +504,9 @@ others are resumed, nothing is written, and `[config-snapshot]` names which.
   this build does not keep, and an image outside the two image folders, is
   skipped and logged.
 - A public URL that is not an http or https address, which builds before 1.27.0
-  saved without checking, is restored as none and logged rather than refused.
+  saved without checking, or that has an `@` in it (a user name or password), is
+  restored as none and logged rather than refused. The line does not show an
+  address with an `@` in it.
 - A snapshot listing more than 500 files, or more than 2000 images, is refused
   outright. No backup the app writes comes near either.
 

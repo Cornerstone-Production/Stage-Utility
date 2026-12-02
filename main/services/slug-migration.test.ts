@@ -8,16 +8,14 @@
 // its Screens card goes on advertising that URL.
 
 import assert from "node:assert/strict";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 
 import type { Output } from "../types/stage.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-slugmig-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-slugmig-", { home: true });
 
 const { migrateReservedSlugs, slugMigrationLog } = await import("./slug-migration.js");
 const { RESERVED_SLUGS } = await import("./reserved-slugs.js");
@@ -83,10 +81,6 @@ describe("a slug the app has since claimed", () => {
 // Through the real boot, because the write path is not where this has to happen
 // — the LOAD path is, and a pure function nothing calls repairs nothing.
 describe("the load path repairs it", () => {
-  after(async () => {
-    await fs.rm(TMP, { recursive: true, force: true });
-  });
-
   it("rewrites settings.json on the first boot after the update", async () => {
     await fs.writeFile(
       path.join(TMP, "settings.json"),

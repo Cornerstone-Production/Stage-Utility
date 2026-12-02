@@ -299,16 +299,23 @@ const backupSchedule: KeyCheck = (v, k) => {
 };
 
 /**
- * setPublicUrl: normalizeBaseUrl, and only an http or https address. One that
- * does not parse is restored as null and logged rather than refused: builds
- * before 1.27.0 saved whatever normalizeBaseUrl returned, so a real backup can
- * hold "http://stage box", and refusing it refused the whole restore.
+ * setPublicUrl: normalizeBaseUrl, and only an http or https address with no `@`
+ * (see isHttpBaseUrl). One that fails is restored as null and logged rather than
+ * refused: builds before 1.27.0 saved whatever normalizeBaseUrl returned, so a
+ * real backup can hold "http://stage box", and refusing it refused the whole
+ * restore.
  */
 const publicUrl: KeyCheck = (v, k) => {
   textOrNull(v, k);
   const normalized = normalizeBaseUrl((v ?? null) as string | null);
   if (normalized !== null && !isHttpBaseUrl(normalized)) {
-    console.warn(`[config-snapshot] settings.json: ${scrub(k)} "${scrub(normalized)}" is not an http or https address; restored as none`);
+    // An address holding an `@` may hold a password, and where it ends cannot
+    // be told from an address that does not parse, so it is not shown at all.
+    const shown = normalized.includes("@") ? "(an address with a user name or password, not shown)" : `"${normalized}"`;
+    console.warn(
+      `[config-snapshot] settings.json: ${scrub(k)} ${scrub(shown)} is not an http or https address ` +
+        "without a user name or password; restored as none",
+    );
     return null;
   }
   return normalized;
@@ -376,6 +383,7 @@ const KEYS: { [K in keyof Required<SettingsData>]: KeyCheck } = {
   appIcon512: iconImage("any512"),
   appIconMaskable: iconImage("maskable"),
   appIconBackground: hex6,
+  appIconDrawnBackground: hex6,
   appIconTabBackground: (v, k) => {
     if (!isTabBackground(v)) refuse(`${k} must be a #rrggbb hex or "none"`);
     return v;
@@ -427,6 +435,9 @@ const KEYS: { [K in keyof Required<SettingsData>]: KeyCheck } = {
   layoutDefaultsCleaned: bool,
   cardHairlineRaised: bool,
   screenRolesFromView: bool,
+  // Restored as a 1.29.1-beta.4 backup has it: it says that backup's switched-off
+  // OSC targets were switched off on purpose (osc-manager.ts bridgeBeta4).
+  oscTargetsSwitchedOn: bool,
 };
 
 /** The keys the table checks, sorted: for the test that pins it. */

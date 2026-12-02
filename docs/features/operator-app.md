@@ -231,7 +231,10 @@ fix something it has not heard about, and a half-loaded Home draws no severity
 until it knows whether a service is live.
 
 **Snooze** hides one problem until the next service starts, for everyone: the
-booth and the iPad agree on what is handled. Outside Planning Center it lasts
+booth and the iPad agree on what is handled. A service starts when Planning
+Center Live moves into the plan from the countdown or from nothing live, so
+going straight from one service parked past its **SERVICE END** header to the
+next on the same plan keeps the snoozes: stop Live between the two to clear them. Outside Planning Center it lasts
 12 hours, and with it a snooze still lapses after 7 days if no service starts
 in that time. At most 500 can be held at once. A problem that clears and comes back stays snoozed, but one that gets
 worse (a warn that becomes critical) shows again. **Show N snoozed**, at the
@@ -318,7 +321,7 @@ exactly, and a Large leaves a gap two stacked Smalls complete.
 | | |
 |---|---|
 | **Always** | every day |
-| **During a service** | only while a plan is running |
+| **During a service** | while a plan is running, and from two hours before its start until half an hour after it while nothing has begun. Not once Planning Center Live is parked on an item past the plan's **SERVICE END** header |
 | **Rest of the week** | only while one is not |
 
 ### Placement and gaps
@@ -362,7 +365,7 @@ layout. Its menu (the vertical dots) is actions only:
 |---|---|
 | **Open display** | opens the screen's address in its own tab |
 | **Rename view** | renames the view the screen shows, everywhere it is used. Only while a view is assigned |
-| **Copy URL** | copies the screen's permanent address |
+| **Copy URL** | copies the screen's permanent address, on the Public address when one is set. A copy that fails shows an error and the address stays shown to copy by hand, with a `[screens]` line on `/log` |
 | **Refresh display** | reloads that screen |
 | **Screen settings…** | opens the panel below on this screen |
 | **Remove display…** | asks, then removes the screen: see [Removing a screen](#removing-a-screen). Refused for the last one |
@@ -699,7 +702,7 @@ image.
 | **Recolor to match theme** | shown once a logo is set; the tab and home-screen icon dialog has the same switch, because the icon follows it. For a single-color logo: recolors it to light, dark and the kiosk's own gray. Off shows the logo's colors exactly as uploaded |
 | **Logo** | click it in the identity canvas. PNG, JPG, SVG or WebP, up to 1.5 MB, with **Upload** (**Replace** once set) and **Remove**, and the square crop edited in the dialog. Shown next to the app name and, unless a tab icon is set, used as the browser tab icon on every page. With **Recolor to match theme** on, the tab icon is the logo recolored to contrast with the browser's light or dark setting (a custom browser theme can differ from it); with it off, it is the logo as uploaded |
 | **Tab and home-screen icon** | the image behind the browser tab, bookmarks, and the icon on a phone or tablet home screen. Until one is set the tab shows your logo and phones show the built-in Stage Utility icon. The tab and the home screen have their own background |
-| **Empty slot image** | centered in an empty mic slot on a kiosk, recolored to the display's gray. Same **Upload**, **Remove** and crop editor |
+| **Empty slot image** | centered in an empty mic slot on a kiosk, recolored to the display's gray, and above the list on the [ServiceCue landing page](servicecue-and-baptisms.md), recolored to the theme (in place of the logo there). Same **Upload**, **Remove** and crop editor |
 | **Default avatar** | shown for a scheduled person with no photo in Planning Center, in place of their initials, recolored to match the theme. A built-in silhouette is the fallback when unset |
 
 The connect QR toggle is the last card on this page — see
@@ -725,8 +728,15 @@ art is drawn as uploaded. Changing it redraws the icon.
 white, the accent and a custom color; the tab also offers **Transparent**, which is its
 default. **Accent** is stored as the color the accent is when you pick it, not as a
 promise to follow it, because the home-screen images are PNGs the server keeps. Phones
-fill transparency with black, so the home screen always has a color. Changing either
-redraws the icon at once. Installs from before the two were separate keep their one
+fill transparency with black, so the home screen always has a color. Changing the
+home-screen background redraws the icon at once. The tab icon is drawn by the browser from
+the stored art and its own background, so changing the tab background saves just that
+color and redraws nothing. A custom color is saved a moment after you stop dragging, and at
+once if you close the dialog, the tab or reload the page. A home-screen color picked in the
+last moment before a tab close or reload is saved as the color alone, because the images are
+drawn in the browser, which cannot finish as the page goes; the next time Branding opens it
+sees they do not match and redraws them in that color. Until then phones keep the old images.
+Installs from before the two were separate keep their one
 background on the home screen and get a transparent tab.
 
 With Recolor on, the home-screen art is drawn in whichever ink reads against its

@@ -6,8 +6,7 @@
 // Extracted verbatim from remote-server.ts's route chain; a bare `return` still
 // means "handled, stop" (see RouteCtx). Ordering within this module is preserved.
 
-import { type RouteCtx, json, error, pcoReadFailed, readJsonObject } from "./context.js";
-import { errorMessage } from "../errors.js";
+import { type RouteCtx, json, error, pcoReadFailed, readJsonObject, replyFailure } from "./context.js";
 import { baptismTriggersStore } from "../baptism-triggers-store.js";
 import { stageController } from "../stage-controller.js";
 import { attendanceStore } from "../attendance-store.js";
@@ -286,7 +285,7 @@ export async function historyRoutes(c: RouteCtx): Promise<void> {
         // day, a blank or over-long label, a service type nothing has recorded
         // — rather than storing one the operator would never see a mark for.
         // Returned, not swallowed: the form says why.
-        error(res, errorMessage(err));
+        replyFailure(res, err);
       }
       return;
     }
@@ -542,7 +541,7 @@ export async function historyRoutes(c: RouteCtx): Promise<void> {
       try {
         json(res, await stageController.setChecklistTick(body.key, body.done));
       } catch (err) {
-        error(res, errorMessage(err));
+        replyFailure(res, err);
       }
       return;
     }
@@ -552,7 +551,7 @@ export async function historyRoutes(c: RouteCtx): Promise<void> {
       try {
         json(res, await stageController.clearChecklistTicks());
       } catch (err) {
-        error(res, errorMessage(err));
+        replyFailure(res, err);
       }
       return;
     }

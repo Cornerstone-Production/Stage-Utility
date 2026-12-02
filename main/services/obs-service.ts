@@ -30,6 +30,8 @@ import {
   type ObsClose,
   type ObsEvent,
 } from "./obs-protocol.js";
+import { scrub } from "./scrub.js";
+import { clearedInterval } from "./timers.js";
 
 /**
  * How often the record anchor is re-read while recording.
@@ -424,7 +426,7 @@ class ObsService extends StatusIntegration<ObsStatusDTO> {
       const out = this.anchorOutages.fail("anchor", msg, Date.now());
       if (out.log) {
         console.warn(
-          `[obs] record anchor (${why}) failed: ${msg} — the timecode keeps running from the last anchor and may drift from OBS${out.note}`,
+          `[obs] record anchor (${why}) failed: ${scrub(msg)} — the timecode keeps running from the last anchor and may drift from OBS${out.note}`,
         );
       }
       return msg;
@@ -435,10 +437,7 @@ class ObsService extends StatusIntegration<ObsStatusDTO> {
     // A run is about one connection to one OBS. Carried across a disconnect it
     // would suppress the first line of the next one.
     this.anchorOutages.forget();
-    if (this.pollTimer) {
-      clearInterval(this.pollTimer);
-      this.pollTimer = null;
-    }
+    this.pollTimer = clearedInterval(this.pollTimer);
   }
 }
 
@@ -557,7 +556,7 @@ export async function obsOutput(
     return { ok: true, detail: `sent ${requestType}` };
   } catch (err) {
     const detail = errorMessage(err);
-    console.warn(`[obs] ${kind} ${command} failed: ${detail}`);
+    console.warn(`[obs] ${kind} ${command} failed: ${scrub(detail)}`);
     return { ok: false, detail };
   }
 }

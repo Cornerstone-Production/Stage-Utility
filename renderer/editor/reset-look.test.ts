@@ -91,3 +91,19 @@ describe("it is wired the way it is tested", () => {
     );
   });
 });
+
+describe("mapById", () => {
+  const box = (id: string, children?: LayoutObject[]): LayoutObject =>
+    ({ ...tuned(), id, ...(children ? { children } : {}) }) as LayoutObject;
+
+  test("rebuilds only the path to the object, and an absent id changes nothing", () => {
+    const inner = box("inner");
+    const sibling = box("sibling", [box("kept")]);
+    const tree = [box("group", [inner]), sibling];
+    const after = mapById(tree, "inner", (o) => ({ ...o, x: 0.9 }));
+    assert.equal(after[0].children![0].x, 0.9);
+    assert.notEqual(after[0], tree[0]);
+    assert.equal(after[1], sibling, "a container off the path is the same object");
+    assert.equal(mapById(tree, "nope", (o) => o), tree, "no match, no new array");
+  });
+});

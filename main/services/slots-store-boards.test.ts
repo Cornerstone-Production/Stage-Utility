@@ -4,22 +4,14 @@
 // invented.
 
 import assert from "node:assert/strict";
-import { describe, it, after } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { describe, it } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-slots-boards-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-slots-boards-", { home: true });
 
 const { slotsStore, normaliseSlotsFile, serialiseSlotsFile } = await import("./slots-store.js");
 const { restoreCheckFor } = await import("./stores.js");
 const { stripResolvedFields } = await import("./slot-resolver.js");
-
-after(() => {
-  fs.rm(TMP, { recursive: true, force: true }).catch(() => {});
-});
 
 const slot = (id: string) => ({ id, channel: "01", order: 0, link: { kind: "empty" } }) as unknown as Slot;
 const meta = (name: string) => ({ name, columnWidthIn: null, createdAt: "2026-10-29T00:00:00.000Z" });

@@ -15,12 +15,10 @@
 import assert from "node:assert/strict";
 import { describe, it, beforeEach } from "node:test";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-output-groups-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-output-groups-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
 const { settingsStore } = await import("./settings-store.js");
@@ -33,8 +31,11 @@ type Mutable = {
 
 const ctl = stageController as unknown as Mutable;
 let broadcasts = 0;
+/** The wall screen's groups in each broadcast, as the screens were told them. */
+let announced: (string[] | undefined)[] = [];
 ctl.broadcast = () => {
   broadcasts++;
+  announced.push(ctl.state.outputs.find((o) => o.id === "wall")?.groups);
 };
 
 const recompute = () =>
@@ -227,9 +228,12 @@ describe("taking deleted groups off every screen", () => {
     }) as typeof settingsStore.patch;
     try {
       const known = new Set([booth]);
+      announced = [];
       await assert.rejects(() => stageController.stripUnknownOutputGroups(known), /ENOSPC/);
       assert.deepEqual(ctl.state.outputs.find((o) => o.id === "wall")?.groups, [green, stage], "memory says the job is done; the file says it is not");
-      assert.equal(broadcasts, 0, "a failed strip was announced");
+      // The rollback resends the state, as every failed save does; what it says is
+      // the groups the file still holds.
+      for (const groups of announced) assert.deepEqual(groups, [green, stage], "a failed strip was announced");
       fail = false;
       const stripped = await stageController.stripUnknownOutputGroups(known);
       assert.equal(stripped.size, 2, "the retry found nothing to do");

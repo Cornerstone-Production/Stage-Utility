@@ -390,7 +390,7 @@ export class RelaySupervisor extends EventEmitter {
    *  more when it works again (pidfileWorks). */
   private reportPidfileTrouble(op: PidfileOp, err: unknown): void {
     const result = this.bookkeepingOutage.fail(`relay-pidfile-${op}`, errorMessage(err), Date.now());
-    if (result.log) console.warn(`[video] could not ${op} relay.pid: ${errorMessage(err)}${result.note}`);
+    if (result.log) console.warn(`[video] could not ${op} relay.pid: ${scrub(errorMessage(err))}${result.note}`);
   }
 
   private pidfileWorks(op: PidfileOp): void {

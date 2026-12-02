@@ -125,7 +125,8 @@ One page, at two addresses, the split [ServiceCue](servicecue-and-baptisms.md) a
 
 A venue opened from one stays on it: its back link, and the address bar, keep to the
 page it was opened on. Copy its address, in the editor, always gives the crew's
-`/stageplots/<address>`. Everything below holds on both, except where it says
+`/stageplots/<address>`, on the Public address when one is set (as every screen link
+is), and otherwise on the address this browser is using. Everything below holds on both, except where it says
 otherwise.
 
 Read-only, and as wide as the page. The venues as cards in a grid, home then offsite, each with a thumbnail of the
@@ -200,7 +201,7 @@ plot is a draft until **Save** (see [Editing a plot](#editing-a-plot)).
   field; Home or Offsite saves at once. Right-click
   a venue (or press and hold on a touch screen) for **Rename** (selects it and puts
   the cursor in its name), **Home** or **Offsite**, **Open in Stage plots** (its
-  page at `/stageplots/manage/<address>`), **Copy its address** (the crew's
+  page at `/stageplots/manage/<address>`), **Copy its address** (a copy that fails shows an error, keeps the address shown under the header to copy by hand and writes a `[stageplots]` line; the crew's
   `/stageplots/<address>`) and **Delete venue…**.
 - **Backgrounds**: **Upload**, the list, and the selected background's detail with
   its **Clean-up** switch and **Delete background…**.
@@ -489,7 +490,7 @@ The **Publish** card, at the foot of the editor's left column, is per venue:
 | | |
 |---|---|
 | **Off** | **Publish *venue***. Nothing is sent until it is pressed |
-| **Published** | When it was last published, the link with **Copy link**, **Show on the landing page**, **Regenerate…**, **Unpublish…**, the backgrounds not yet published with **Publish now**, and the last error |
+| **Published** | When it was last published, the link with **Copy link**, **Show on the landing page**, **Regenerate…**, **Unpublish…**, the backgrounds not yet published with **Publish now**, and the last error (it never names a file on the server; the log has the full text) |
 | **Old links still live** | Under either state, and on its own when no venue is selected: "*n* old links still live on *host*", with **Remove now** when that page is the one set up, and "Set that page up again to remove it" when not. See [Old links](#old-links) |
 
 - **The link** is given only to a page opened at an address the server always answers or
@@ -526,7 +527,8 @@ The **Publish** card, at the foot of the editor's left column, is per venue:
 - **Deleting** a published venue unpublishes it first. A link the page does not take
   down waits as an old link, and the delete says so.
 - **Copy link** copies the link. Over plain HTTP, where the browser has no clipboard API, it
-  selects the link for copying by hand if the older copy command does not work.
+  selects the link for copying by hand if the older copy command does not work. A copy
+  that fails shows an error and writes a `[stageplots]` line to the log.
 
 The page shows the plot each venue had for the followed plan when it was last published,
 and republishes when the plan moves, so it follows the week as `/stageplots` does. Dates

@@ -10,18 +10,14 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const dir = await fs.mkdtemp(path.join(os.tmpdir(), "su-servicecue-boot-"));
-process.env.STAGE_UTILITY_DATA = dir;
-process.env.HOME = path.join(dir, "home");
+const dir = tempDataDir("su-servicecue-boot-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
 const { configSnapshot } = await import("./config-snapshot.js");
-
-after(() => fs.rm(dir, { recursive: true, force: true }));
 
 const LAYOUTS = [{ id: "svl-1", name: "Audio", order: 0, columnRoles: ["role-audio"] }];
 const ROLES = [{ id: "role-audio", name: "Audio", members: ["Audio"] }];

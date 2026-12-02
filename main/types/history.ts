@@ -180,6 +180,37 @@ export interface ServiceAttendance {
   /** Most recent sampled values (for the summary row). */
   lastAttendance: number;
   lastOccupancy: number;
+  /**
+   * Set when two recordings were joined into this record WITHOUT putting the
+   * two on one start: by an archive import of another machine's recording (one
+   * side had no baseline, or the two baselines could not both be right), or by
+   * a History merge (one side had no baseline, or the record merged from
+   * carried this mark). Its samples are then in more than one frame, and
+   * attendanceBaseline describes only some of them. A later import never
+   * aligns on such a record; it joins as it stands again, so importing twice
+   * changes nothing. Arrival counts are never moved out of it (see
+   * attendance-recorder.ts takeAfterStop). Absent on every record no such join
+   * touched, including all records written before this existed.
+   */
+  attendanceUnaligned?: true;
+}
+
+/**
+ * The channels that say a history record is gone from its store, so a page
+ * listing it drops the row: a delete or merge in History (on another screen),
+ * or the arrival-ramp record a go-back emptied. Events, not state, so they are
+ * not hydrated: a page that opens later reads a list without the record. Their
+ * own channels, not a frame on `attendance:history` or
+ * `service-timeline:history`: those are hydrated, replayed to every late
+ * subscriber as the current record, and every reader of them takes a payload
+ * as a record.
+ */
+export const ATTENDANCE_REMOVED_CHANNEL = "attendance:removed";
+export const TIMELINE_REMOVED_CHANNEL = "service-timeline:removed";
+
+/** What a removal channel carries. */
+export interface HistoryRecordRemoved {
+  serviceKey: string;
 }
 
 /** A ServiceAttendance as a list page reads it

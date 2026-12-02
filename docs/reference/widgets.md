@@ -173,9 +173,8 @@ closes one level per press.
 existing screens do not break.
 
 **Embedded view** offers every view kind and draws every one of them, **Calendar**
-included. Dashboard, Stage and SPL Rundown are configured per display rather than
-per view, so an Embedded view pointed at one says so and Embedded screen is the
-way to bring it into a tile — see
+included. Dashboard, Stage and SPL Rundown draw in an Embedded view like any
+other kind, with no screen behind them — see
 [Multiviews](layout-editor.md#multiviews).
 
 A **Calendar** view draws the current month as six weeks, marks today, and
@@ -342,7 +341,9 @@ PVP's own live layers, each with its current state word beside it, or **Type a
 layer name…** to type one instead — kept visible whenever the typed name is not
 (yet) one PVP is reporting, so a layout can be built on a laptop away from the
 machine. Until a layer is chosen the widget shows nothing and says so. A name that does not match a live layer shows its own selected option,
-labelled **not found**, rather than snapping back to a default. **Progress bar**
+labelled **not found**, rather than snapping back to a default. A name two PVP
+layers share is one option, labelled **duplicate**, and the widget shows neither
+layer and says so. **Progress bar**
 adds a hairline rule under each rolling clip; it is off by default, because the
 time remaining is always shown and four rules stacked in one tile is a lot of
 chrome for a glance.
@@ -358,8 +359,8 @@ while a clip is rolling, the countdown IS the value, with the file it belongs to
 and the file's total length underneath. A layer with nothing left to count —
 still, ended, or nothing on it at all — falls back to the current command's name (or
 the file name, without its extension, when there is no command to read), with a state
-word — **playing**, **paused**, **still**, **ended**, **empty** or **not
-found** — beside the caption.
+word — **playing**, **paused**, **still**, **ended**, **empty**, **not
+found** or **duplicate** — beside the caption.
 
 **Layer** picks which layer it reads, from the same dropdown of live layers the
 layer list's Show uses (see above), or Any layer with content to follow whichever
@@ -370,6 +371,7 @@ caption is the fixed word "ProVideoPlayer" (Compact: bare "PVP"; Countdown only
 draws no caption at all). A named layer
 PVP is not currently reporting reads **not found**, with its own sentence — never
 "empty", which is a different problem (the layer exists and has nothing on it).
+A named layer two PVP layers share reads **duplicate** and shows neither of them.
 
 **Progress bar** draws a hairline rule under the countdown. It advances smoothly
 rather than a step a second, and snaps instead of sliding whenever the change is
@@ -636,7 +638,11 @@ advancing or stepping back through the
 [baptism timer](../features/servicecue-and-baptisms.md). Choosing one that takes
 parameters shows the same fields the rule editor shows for it. A required field
 left blank is marked, as in the rule editor ([Needs setup](../automation.md#needs-setup)),
-and the Button keeps what it pressed before until every required field is filled in. An action
+and the Button keeps what it pressed before until every required field is filled in. A typed
+field is saved a moment after you stop typing, at once if you switch pane, and at once if you
+close the tab or reload the page. The command is made or rewritten in one request, so it can
+leave with the closing page; a command made for a Button as the page closes is not bound to it (the reply
+dies with the page, and the layout is saved separately), so it can be left unbound; the next pick on that Button reuses it. An action
 that has since been removed or renamed still shows its stored id, marked as not
 found, so the Button stays editable. **Press a Companion button** is not listed
 here: it is the Companion choice.
@@ -661,11 +667,14 @@ during a service, with no conditions and no cooldown, and it belongs to that
 Button. Its spoken name is the picked button's or action's name, and it follows a re-pick:
 it is what a Button with no label draws, so clearing the label later draws that name. The panel says *Saved as this Button's own command* with the name.
 Picking again on the same Button rewrites that command's action in place: its name
-does not change when the label or the pick does. Pointing the Button at the command
-is an edit like any other, so the layout still needs saving. The command itself
-is written at once and is not part of that edit: **Discard**, **Undo** and a Home
-sheet's **Cancel** put the Button back to the command it named, but not the command's
-action, so a re-pick that is then discarded leaves the Button pressing the new thing. A Button duplicated with its command shares it until
+does not change when the label or the pick does. The pick also points the Button at
+the command in its saved layout, at once, so a pick made as the page closes or
+reloads is kept whole. A pick is therefore not part of the layout's unsaved edits:
+**Discard** and a Home sheet's **Cancel** leave the Button pressing what was picked.
+**Undo** does not take a pick back either. A Button that is not saved yet is pointed
+at its command in the editor, and is stored with the layout's **Save**. The bind changes
+the saved layout, so a second editor already open on it is told *Someone else changed
+this view* when it saves; the editor that made the pick is not. A Button duplicated with its command shares it until
 one of the two is picked again: that pick leaves the shared command as it is for the
 other and gives this Button a new one, which is made first. If the server refuses
 the rule, the Button is left as it was and the reason is shown under the choice.

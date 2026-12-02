@@ -29,11 +29,12 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import type { LayoutObjectConfig } from "@main/types/views.js";
-import { eventually, installDom } from "../test-dom.js";
+import { eventually, installRenderDom } from "../test-dom.js";
 import { reply } from "../test-fixtures/fetch-log.js";
 import { OWNER, PRESS_17_2_0, owned, manifest, serve as serveButtons } from "../test-fixtures/button-server.js";
 
-const teardown = installDom();
+// A render dom: the commands' option sources read the page's stage state, which opens the stream.
+const teardown = installRenderDom();
 
 const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
 const React = await import("react");
@@ -78,12 +79,21 @@ function mount(initial: ButtonConfig, owner = OWNER, opts: { throwOnce?: boolean
       objectId: owner.objectId,
       draftObjects: opts.draft ?? [],
       onConfig: (next: LayoutObjectConfig) => {
+        configs.push(next);
+        setC(next as ButtonConfig);
+      },
+      // The pick's command, as the layout editor takes it: into the Button, not as an edit.
+      onBound: (cue: string | null) => {
         if (!threw) {
           threw = true;
           throw new Error("boom");
         }
-        configs.push(next);
-        setC(next as ButtonConfig);
+        if (cue === null) return;
+        setC((prev) => {
+          const next = { ...prev, cue };
+          configs.push(next);
+          return next;
+        });
       },
     });
   }
@@ -644,7 +654,7 @@ describe("a shared command, when the new one cannot be made", () => {
 describe("a handover that fails after this Button's own command is made", () => {
   test("binds the Button to its new command and says the copy was not given the old one", async () => {
     const shared = owned("btn_shutter", PRESS_17_2_0);
-    const s = serve({
+    serve({
       rules: [shared],
       usage: {
         btn_shutter: [
@@ -652,15 +662,22 @@ describe("a handover that fails after this Button's own command is made", () => 
           { viewId: "foh", viewName: "FOH iPad", objectId: "copy", label: "", home: false },
         ],
       },
+      // The handover is the server's step now: it answers made, with the warning it carries.
       extra: (url, init) =>
-        init?.method === "PATCH" && url.includes("/api/automation/rules/own-1") ? reply(500, { error: "disk full" }) : undefined,
+        init?.method === "POST" && url.endsWith("/api/automation/owned-press")
+          ? reply(201, {
+              cue: "btn_shutter_2",
+              rule: { ...owned("btn_shutter_2", PRESS_17_2_0), id: "made-1", issues: [] },
+              warning: "This Button has its own command now, but the Button that shared the old one could not be given it: disk full",
+            })
+          : undefined,
     });
     const { container, configs } = mount({ type: "cue-button", cue: "btn_shutter", showDevice: true });
     await gridReady(container);
     await eventually(() => assert.equal(keyAt(container, 2, 0)!.getAttribute("aria-pressed"), "true"));
     fireEvent.click(keyAt(container, 0, 0)!);
     await eventually(() => assert.equal(configs.length, 1)); // bound to its new command
-    assert.equal(s.posts.length, 1);
+    assert.equal((configs[0] as { cue: string }).cue, "btn_shutter_2");
     await eventually(() => assert.ok(container.querySelector('[role="alert"]')?.textContent?.includes("disk full")));
   });
 });

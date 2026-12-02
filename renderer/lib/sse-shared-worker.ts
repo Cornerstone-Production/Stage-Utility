@@ -19,7 +19,8 @@
 // optional here — they are the price of sharing, and this file went out opt-in
 // until it had them.
 
-import { HYDRATED_SET } from "./sse-channels";
+import { HYDRATED_SET, staleByRemoval, withRemovalChannels } from "./sse-channels";
+import { uid } from "./uid";
 import { SSE_HEARTBEAT_EVENT, SSE_SILENCE_MS } from "../../main/types/sse";
 import { SUBSCRIBE_REPORT_TIMEOUT_MS, createSubscribeReporter } from "./subscribe-reporter";
 
@@ -88,18 +89,33 @@ function lost(): void {
   silenceTimer = null;
   tellStream(false);
 }
-// One stable id for the shared connection (insecure-context safe — no crypto.randomUUID).
-const cid = `sw-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+// One stable id for the shared connection (insecure-context safe — uid() has the fallback).
+const cid = uid("sw");
 
 const RECONNECT_MIN_MS = 1000;
 const RECONNECT_MAX_MS = 30_000;
 let reconnectDelayMs = RECONNECT_MIN_MS;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
+/** Every channel a port asked for, and the removal channel of each frame the
+ *  cache still holds for replay (see REMOVAL_CHANNELS). */
 function union(): string[] {
   const u = new Set<string>();
   for (const set of portChannels.values()) for (const c of set) u.add(c);
-  return [...u];
+  return withRemovalChannels(u, lastPayload.keys());
+}
+
+/**
+ * Attach a listener for every channel reported, and for every frame the cache
+ * holds whether or not a port still reads it. The server re-sends each
+ * hydrated channel when a stream connects, unfiltered, so a new stream's burst
+ * refreshes a frame kept for the next reader; without the listener it was
+ * dropped, and a page opened after the gap was replayed the frame from before
+ * it. Listening asks the server for nothing: union() is what is reported.
+ */
+function attachAll(): void {
+  for (const c of union()) attach(c);
+  for (const c of lastPayload.keys()) attach(c);
 }
 
 function fanout(channel: string, data: unknown): void {
@@ -115,6 +131,9 @@ function attach(channel: string): void {
     try {
       const data = JSON.parse((e as MessageEvent).data);
       if (HYDRATED_SET.has(channel)) lastPayload.set(channel, { data, at: Date.now() });
+      // A record removed: its frame is no longer anybody's current state.
+      const stale = staleByRemoval(channel, data, (h) => lastPayload.get(h)?.data);
+      if (stale) lastPayload.delete(stale);
       fanout(channel, data);
     } catch {
       /* malformed frame — ignore */
@@ -163,7 +182,7 @@ const reporter = createSubscribeReporter(
 
 function report(): void {
   ensureEs();
-  for (const c of union()) attach(c);
+  attachAll();
   reporter.report();
 }
 
@@ -202,7 +221,7 @@ function ensureEs(): void {
     if (es?.readyState === EventSource.CLOSED) scheduleReconnect();
   };
   es.addEventListener(SSE_HEARTBEAT_EVENT, heard);
-  for (const c of union()) attach(c);
+  attachAll();
 }
 
 ctx.onconnect = (e: MessageEvent) => {

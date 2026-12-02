@@ -3,17 +3,16 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, describe, test } from "node:test";
 
 import sharp from "sharp";
 
 import { serveOnSocket, type SocketServer } from "./fixtures/socket-server.js";
+import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stageplots-files-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stageplots-files-", { home: true });
 
 const files = await import("./stageplots-files.js");
 const { stageplotsStore } = await import("./stageplots-store.js");
@@ -104,7 +103,6 @@ before(async () => {
 });
 after(async () => {
   await server.close();
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 describe("stage-plot files", () => {
@@ -339,25 +337,16 @@ describe("stage-plot files", () => {
     await fs.mkdir(dir, { recursive: true });
     const big = Array.from({ length: 5 }, (_, i) => path.join(dir, `${"b".repeat(15)}${i}.jpg`));
     for (const f of big) await fs.writeFile(f, Buffer.alloc(10 * 1024 * 1024, 7));
-    const warned: string[] = [];
-    const real = console.warn;
-    console.warn = (...a: unknown[]) => void warned.push(a.join(" "));
+    let warned: string[];
     try {
-      await configSnapshot.build();
+      warned = await captureConsoleDuringAsync(["warn"], () => configSnapshot.build());
     } finally {
-      console.warn = real;
       for (const f of big) await fs.rm(f);
     }
     assert.equal(warned.filter((w) => w.startsWith("[config-snapshot] this backup carries")).length, 1, warned.join("\n"));
     assert.match(warned.find((w) => w.includes("this backup carries"))!, /6\d\.\d MB of uploaded images and originals/);
     // A small backup says nothing.
-    const quiet: string[] = [];
-    console.warn = (...a: unknown[]) => void quiet.push(a.join(" "));
-    try {
-      await configSnapshot.build();
-    } finally {
-      console.warn = real;
-    }
+    const quiet = await captureConsoleDuringAsync(["warn"], () => configSnapshot.build());
     assert.deepEqual(quiet.filter((w) => w.includes("this backup carries")), []);
   });
 

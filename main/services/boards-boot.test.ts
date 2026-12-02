@@ -7,13 +7,12 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
+import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-boards-boot-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-boards-boot-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
 const { slotsStore } = await import("./slots-store.js");
@@ -51,21 +50,12 @@ const SLOTS = {
 };
 
 const lines: string[] = [];
-const realLog = console.log;
-const realError = console.error;
 const readJson = async (file: string): Promise<Record<string, unknown> | unknown[]> => JSON.parse(await fs.readFile(path.join(TMP, file), "utf8"));
 const labels = (rows: Slot[] | undefined) => (rows ?? []).map((r) => (r.link as { label: string }).label);
 
 async function boot(): Promise<void> {
   lines.length = 0;
-  console.log = (...a: unknown[]) => { lines.push(a.map(String).join(" ")); };
-  console.error = (...a: unknown[]) => { lines.push(a.map(String).join(" ")); };
-  try {
-    await stageController.init();
-  } finally {
-    console.log = realLog;
-    console.error = realError;
-  }
+  lines.push(...(await captureConsoleDuringAsync(["log", "error"], () => stageController.init())));
 }
 
 before(async () => {
@@ -88,7 +78,6 @@ before(async () => {
 
 after(async () => {
   ctl.stopSlotsPruning();
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 describe("a boot whose slots write fails", () => {

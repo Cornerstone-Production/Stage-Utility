@@ -28,7 +28,7 @@ desktop page, and the one a phone shows.
 | **Clock** | The current time, with seconds. |
 | **Service type** | Which service this is — the same name most weeks. |
 | **Service plan** | The title of the plan that is loaded. |
-| **Live state and timer** | Whether a service is running, and the countdown. |
+| **Live state and timer** | Whether a service is running, and the countdown. Once Planning Center Live is parked on an item past the plan's **SERVICE END** header the service has ended: the state goes back to resting and there is no countdown, the same reading the recorders close on. |
 | **Current plan item** | What Planning Center says is happening now. |
 | **Integration health** | How many set-up integrations are disconnected. |
 | **Recording** | Whether OBS or REAPER is rolling. |

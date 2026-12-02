@@ -8,7 +8,6 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, beforeEach, describe, it, mock } from "node:test";
 
@@ -16,16 +15,16 @@ import { captureConsole } from "../fixtures/capture-console.js";
 import { FakeReceiver, PAGE_STATUS, waitFor } from "../fixtures/publish-receiver.js";
 import { MASK } from "../mask.js";
 import { callRoute } from "./route-harness.js";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-publish-routes-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-publish-routes-", { home: true });
 
 // Dynamic, after the data directory is chosen: these read it when they load.
 const { serviceCuePublishRoutes } = await import("./servicecue-publish-routes.js");
 const { servicecuePublisher } = await import("../servicecue-publisher-instance.js");
 const { PUBLISH_SECRET_SLOT, readPublishToken, savePublishToken, servicecuePublishStore } = await import("../servicecue-publish-store.js");
 const { secretsStore } = await import("../secrets.js");
+const { parsePublishUrl } = await import("../servicecue-publish-rules.js");
 const { configSnapshot } = await import("../config-snapshot.js");
 
 /** Both are longer than the 32 characters the page needs of a token. */
@@ -58,7 +57,6 @@ after(async () => {
   servicecuePublisher.stop();
   await page.close();
   await other.close();
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 describe("GET /api/servicecue/publish", () => {
@@ -241,7 +239,7 @@ describe("POST /api/servicecue/publish", () => {
     const [first, second] = await Promise.all([post({ url: page.origin, token: TOKEN }), post({ enabled: true })]);
     assert.equal(first.status, 200);
     assert.equal(second.status, 200, JSON.stringify(second.json));
-    assert.deepEqual({ ...(await get()).json as object, status: undefined, deploy: undefined }, { enabled: true, url: page.origin, token: MASK, status: undefined, deploy: undefined });
+    assert.deepEqual({ ...(await get()).json as object, status: undefined, deploy: undefined }, { enabled: true, url: page.origin, token: MASK, status: undefined, deploy: undefined, generating: null });
   });
 
   it("puts the token back when the settings could not be written, and the save fails out loud", async (t) => {
@@ -357,6 +355,27 @@ describe("POST /api/servicecue/publish/test", () => {
     const r = await testIt({});
     assert.equal((r.json as { ok: boolean }).ok, true);
     assert.equal(page.requests.at(-1)!.headers.authorization, `Bearer ${TOKEN}`);
+  });
+
+  it("holds a saved token to the rules a typed one meets, as the publisher does, and sends nothing", async () => {
+    // Saved before the rules, or by hand: POST /api/servicecue/publish would refuse each of these.
+    const parsed = parsePublishUrl(page.origin);
+    assert.ok(parsed.ok);
+    await servicecuePublishStore.save({ enabled: false, url: page.origin });
+    for (const [saved, message] of [
+      ["x".repeat(31), /at least 32 characters/],
+      [`${"x".repeat(20)} ${"y".repeat(20)}`, /no spaces/],
+      [`${"x".repeat(20)}—${"y".repeat(20)}`, /letters, digits and punctuation/],
+    ] as const) {
+      await savePublishToken(parsed.origin, saved);
+      page.requests.length = 0;
+      const r = await testIt({});
+      const body = r.json as { ok: boolean; kind: string; message: string };
+      assert.deepEqual({ ok: body.ok, kind: body.kind }, { ok: false, kind: "config" }, saved);
+      assert.match(body.message, message, saved);
+      assert.equal(page.requests.length, 0, `a saved token the rules refuse was sent to the page: ${saved}`);
+      assert.equal(r.body.includes(saved), false);
+    }
   });
 
   it("never sends the saved token to an address it was not saved for", async () => {

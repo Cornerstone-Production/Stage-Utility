@@ -1,4 +1,5 @@
 import type { UpdateStatus } from "@main/types/stage.js";
+import { formatDate, NUMERIC_DATE } from "./clock-format.js";
 
 /**
  * The whole build identity, for the sidebar's truncated version label: version,
@@ -17,9 +18,8 @@ export function buildLabel(s: UpdateStatus | null | undefined): string {
   const parts = [`v${s.version}`];
   if (s.branch) parts.push(s.branch);
   if (s.currentSha) parts.push(s.currentSha);
-  if (s.currentDate) {
-    const d = new Date(s.currentDate);
-    if (!Number.isNaN(d.getTime())) parts.push(d.toLocaleDateString());
-  }
+  // The build's date on the app's calendar, like the date Advanced shows for it.
+  const built = s.currentDate ? formatDate(s.currentDate, NUMERIC_DATE) : "";
+  if (built) parts.push(built);
   return parts.join(" · ");
 }

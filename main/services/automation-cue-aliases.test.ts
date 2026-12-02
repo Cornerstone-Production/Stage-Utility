@@ -16,14 +16,10 @@
 // called by its own name could be shadowed by a rule that used to be called that.
 
 import assert from "node:assert/strict";
-import { after, before, beforeEach, describe, test } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { before, beforeEach, describe, test } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "cue-aliases-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("cue-aliases-", { home: true });
 
 const { errorMessage } = await import("./errors.js");
 const { automationEngine } = await import("./automation-engine.js");
@@ -31,10 +27,6 @@ const { automationLog } = await import("./automation-log.js");
 const { CALL_TRIGGER_ID } = await import("./automation-triggers.js");
 const { MAX_ALIASES, encodeAliases, nextAliases, parseAliases, takenCueNames } = await import("./cue-aliases.js");
 type Rule = import("../types/automation.js").Rule;
-
-after(async () => {
-  await fs.rm(TMP, { recursive: true, force: true });
-});
 
 before(async () => {
   await automationEngine.init();

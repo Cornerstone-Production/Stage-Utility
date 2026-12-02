@@ -23,7 +23,7 @@ import { CALL_TRIGGER_ID, calledCueName, cueKey, parseAliases } from "./cue-alia
 import { scrub } from "./scrub.js";
 import { HOME_VIEW_ID } from "./home-view.js";
 import { viewsStore } from "./views-store.js";
-import { walkLayoutObjects } from "./view-refs.js";
+import { walkLayoutObjects } from "./layout-walk.js";
 
 /** One Button that names a cue. */
 export interface CueButtonUse {

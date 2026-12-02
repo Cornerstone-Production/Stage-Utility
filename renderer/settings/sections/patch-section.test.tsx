@@ -13,26 +13,25 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
-import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../../test-dom.js";
 import { alerts, ok, reply, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
+import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 const teardown = installRenderDom();
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
 const React = await import("react");
 const { PatchSection } = await import("./patch-section.js");
 const { ConfirmHost, Toaster, TooltipProvider } = await import("../../components/ui/index.js");
-const { __resetForTests: resetStageState } = await import("../../main/use-stage-state.js");
-const { __resetReplayCacheForTests: resetReplayCache } = await import("../../lib/api.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
 // The weekly panel reads the page's one stage state, which is cached for the
 // whole page; without the resets, a case that failed that read hands the
 // failure to the next.
-afterEach(() => {
+afterEach(async () => {
   cleanup();
-  resetStageState();
-  resetReplayCache();
+  await resetClientCaches();
 });
 
 const FILE: PatchFile = {
@@ -197,6 +196,219 @@ test("a patch saved while the stage plot points could not follow it says so, and
     await eventually(() => assert.ok((document.body.textContent ?? "").includes(message)));
     assert.ok(!(document.body.textContent ?? "").includes("Couldn't save the patch: The patch was saved"), "a stored patch was reported as not saved");
     await eventually(() => assert.equal(screen.queryByRole("button", { name: "Save" }), null, "the saved patch is still shown as unsaved"));
+  } finally {
+    f.restore();
+  }
+});
+
+test("a save answered after another window's newer save was announced leaves the newer one on screen", async () => {
+  // patch:save announces the file on patch:updated before it answers, so another
+  // window's save can be announced between this one's and its answer. The answer
+  // is older than that announcement and must not paint over it.
+  const ours = { ...FILE, updatedAt: "2026-09-20T12:01:00.000Z" };
+  const theirs = { ...FILE, sheets: [{ ...FILE.sheets[0]!, name: "Their sheet" }], updatedAt: "2026-09-20T12:02:00.000Z" };
+  let answer!: () => void;
+  const held = new Promise<void>((r) => (answer = r));
+  const f = stubFetchWithLog(async (url, init) => {
+    if (url.endsWith("/api/patch")) {
+      if (init?.method !== "POST") return ok(FILE);
+      await held;
+      return ok(ours);
+    }
+    if (url.includes("/api/state")) return ok({ ...PLAN, allowedServiceTypeIds: [], pcoConfigured: true });
+    if (url.includes("/api/service-types")) return ok([{ id: "st1", name: "Weekend" }]);
+    return ok({});
+  });
+  try {
+    await mountEditable();
+    await press(screen.getByRole("button", { name: /New variant/ }));
+    await press(screen.getByRole("button", { name: "Save" }));
+    await act(async () => {
+      FakeEventSource.last!.push("patch:updated", ours);
+      FakeEventSource.last!.push("patch:updated", theirs);
+    });
+    await act(async () => answer());
+    await settle();
+    assert.equal(!!screen.queryByRole("tab", { name: "Their sheet" }), true, "the save's answer painted over the newer save announced before it");
+    assert.equal(screen.queryByRole("button", { name: "Save" }), null, "the page shows the newer file as unsaved");
+  } finally {
+    answer();
+    f.restore();
+  }
+});
+
+test("the page's first read, answered after a newer save was announced, leaves the newer one on screen", async () => {
+  const theirs = { ...FILE, sheets: [{ ...FILE.sheets[0]!, name: "Their sheet" }], updatedAt: "2026-09-20T12:02:00.000Z" };
+  let answer!: () => void;
+  const held = new Promise<void>((r) => (answer = r));
+  const f = stubFetchWithLog(async (url) => {
+    if (url.endsWith("/api/patch")) {
+      await held;
+      return ok(FILE);
+    }
+    if (url.includes("/api/state")) return ok({ ...PLAN, allowedServiceTypeIds: [], pcoConfigured: true });
+    if (url.includes("/api/service-types")) return ok([{ id: "st1", name: "Weekend" }]);
+    return ok({});
+  });
+  try {
+    render(React.createElement(TooltipProvider, null, React.createElement(PatchSection)));
+    await settle();
+    await act(async () => FakeEventSource.last!.push("patch:updated", theirs));
+    await act(async () => answer());
+    await settle();
+    assert.equal(!!screen.queryByRole("tab", { name: "Their sheet" }), true, "the first read painted over the newer save announced while it was out");
+  } finally {
+    answer();
+    f.restore();
+  }
+});
+
+test("the re-read after a save whose plot points could not follow yields to a newer save announced while it was out", async () => {
+  const ours = { ...FILE, updatedAt: "2026-09-20T12:01:00.000Z" };
+  const theirs = { ...FILE, sheets: [{ ...FILE.sheets[0]!, name: "Their sheet" }], updatedAt: "2026-09-20T12:02:00.000Z" };
+  let saved = false;
+  let answer!: () => void;
+  const held = new Promise<void>((r) => (answer = r));
+  const f = stubFetchWithLog(async (url, init) => {
+    if (url.endsWith("/api/patch")) {
+      if (init?.method === "POST") {
+        saved = true;
+        return reply(500, { error: "The patch was saved, but the stage plot points could not follow it.", code: "plot-links-not-updated" });
+      }
+      if (!saved) return ok(FILE);
+      await held;
+      return ok(ours);
+    }
+    if (url.includes("/api/state")) return ok({ ...PLAN, allowedServiceTypeIds: [], pcoConfigured: true });
+    if (url.includes("/api/service-types")) return ok([{ id: "st1", name: "Weekend" }]);
+    return ok({});
+  });
+  try {
+    await mountEditable();
+    await press(screen.getByRole("button", { name: /New variant/ }));
+    await press(screen.getByRole("button", { name: "Save" }));
+    await act(async () => FakeEventSource.last!.push("patch:updated", theirs));
+    await act(async () => answer());
+    await settle();
+    assert.equal(!!screen.queryByRole("tab", { name: "Their sheet" }), true, "the re-read painted over the newer save announced while it was out");
+  } finally {
+    answer();
+    f.restore();
+  }
+});
+
+// ---- leaving with unsaved edits ---------------------------------------------
+//
+// The editor is its own route (/patch/edit), so a sidebar link unmounts it and its
+// draft with it. Mounted here under a real router over a memory history, with a
+// link to another route standing in for the sidebar. A closing tab is the browser's
+// own beforeunload dialog, which jsdom does not draw; that was checked in Chrome.
+
+const { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter, Link, Outlet } = await import("@tanstack/react-router");
+const { within } = await import("@testing-library/react");
+
+async function mountRouted() {
+  const root = createRootRoute({
+    component: () =>
+      React.createElement(
+        TooltipProvider,
+        null,
+        React.createElement(Link, { to: "/elsewhere" as never }, "go elsewhere"),
+        React.createElement(Outlet),
+        React.createElement(ConfirmHost),
+        React.createElement(Toaster),
+      ),
+  });
+  const edit = createRoute({ getParentRoute: () => root, path: "/patch/edit", component: PatchSection });
+  const there = createRoute({ getParentRoute: () => root, path: "/elsewhere", component: () => React.createElement("span", null, "elsewhere") });
+  const router = createRouter({ routeTree: root.addChildren([edit, there]), history: createMemoryHistory({ initialEntries: ["/patch/edit"] }) });
+  render(React.createElement(RouterProvider, { router } as never));
+  await settle();
+  await settle();
+  await eventually(() => assert.equal(!!screen.queryByRole("tab", { name: "Stage left" }), true));
+  return router;
+}
+
+/** Click the link and let the guard decide; never awaits the navigation, which a question holds. */
+const leave = async () => {
+  await press(screen.getByRole("link", { name: "go elsewhere" }));
+  await settle();
+};
+
+/** Answer an open question, so a held navigation does not outlive the test. */
+async function answer(label: "Cancel" | "Leave") {
+  const dialog = screen.queryByRole("alertdialog");
+  if (!dialog) return;
+  await press(within(dialog).getByRole("button", { name: label }));
+  await settle();
+}
+
+test("leaving with unsaved edits asks, and Cancel keeps the draft", async () => {
+  const f = stubEditable(FILE, { status: 200, json: FILE });
+  try {
+    const router = await mountRouted();
+    await press(screen.getByRole("button", { name: /New variant/ }));
+    await leave();
+    const dialog = screen.queryByRole("alertdialog");
+    assert.equal(dialog === null, false, "left the patch editor with unsaved edits without asking");
+    assert.match(dialog?.textContent ?? "", /patch/i);
+    await answer("Cancel");
+    assert.equal(router.state.location.pathname, "/patch/edit");
+    assert.equal(!!screen.queryByRole("button", { name: "Save" }), true, "Cancel must keep the unsaved draft");
+  } finally {
+    await answer("Cancel");
+    f.restore();
+  }
+});
+
+test("Add sheet names the new sheet past one that is still there, not after the list's length", async () => {
+  // What is left of "Sheet 1, 2, 3" once the second is deleted: counting the list
+  // would call the next one "Sheet 3" again.
+  const sheet = (id: string, name: string): PatchFile["sheets"][number] => ({ ...FILE.sheets[0], id, name });
+  const f = stubEditable({ ...FILE, sheets: [sheet("a", "Sheet 1"), sheet("c", "Sheet 3")] }, { status: 200, json: { ok: true } });
+  try {
+    render(
+      React.createElement(TooltipProvider, null, React.createElement(PatchSection), React.createElement(ConfirmHost), React.createElement(Toaster)),
+    );
+    await settle();
+    await settle();
+    await eventually(() => assert.equal(!!screen.queryByRole("tab", { name: "Sheet 1" }), true));
+    await press(screen.getByRole("button", { name: "Add sheet" }));
+    const tabs = screen.getAllByRole("tab").map((t) => t.textContent);
+    assert.deepEqual(tabs.filter((t) => t === "Sheet 3"), ["Sheet 3"], `tabs: ${JSON.stringify(tabs)}`);
+    assert.equal(tabs.length, 3);
+  } finally {
+    f.restore();
+  }
+});
+
+test("leaving with nothing unsaved, or after Save, does not ask", async () => {
+  const f = stubEditable(FILE, { status: 200, json: { ...FILE, updatedAt: "2026-09-21T12:00:00.000Z" } });
+  try {
+    const router = await mountRouted();
+    await press(screen.getByRole("button", { name: /New variant/ }));
+    await press(screen.getByRole("button", { name: "Save" }));
+    await eventually(() => assert.equal(!!screen.queryByRole("button", { name: "Save" }), false, "the save never landed"));
+    await leave();
+    assert.equal(screen.queryByRole("alertdialog") === null, true, "asked although everything was saved");
+    await eventually(() => assert.equal(router.state.location.pathname, "/elsewhere"));
+  } finally {
+    await answer("Cancel");
+    f.restore();
+  }
+});
+
+test("New variant is named past one that is still there, not after the list's length", async () => {
+  const variant = (id: string, name: string) => ({ id, name, overrides: {} });
+  const file: PatchFile = { ...FILE, sheets: [{ ...FILE.sheets[0], variants: [variant("v1", "Variant 1"), variant("v3", "Variant 3")] }] };
+  const f = stubEditable(file, { status: 200, json: file });
+  try {
+    await mountEditable();
+    await press(screen.getByRole("button", { name: /New variant/ }));
+    await press(screen.getByRole("button", { name: "Save" }));
+    await eventually(() => assert.equal(f.posts.length, 1));
+    const names = f.posts[0].file.sheets[0].variants.map((v) => v.name);
+    assert.deepEqual(names, ["Variant 1", "Variant 3", "Variant 4"]);
   } finally {
     f.restore();
   }

@@ -8,14 +8,10 @@
 // the refusal must carry, or a value the setter normalises, with what it saves.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 import { describe, test, type TestContext } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-settings-restore-check-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-settings-restore-check-", { home: true });
 
 const { CHECKED_SETTINGS_KEYS, settingsRestoreCheck } = await import("./settings-restore-check.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
@@ -33,6 +29,7 @@ const CASES: Record<string, Case> = {
   appIconApple: { bad: "data:text/html,x", says: "PNG data URL" },
   appIconBackground: { bad: "black", says: "#rrggbb" },
   appIconCrop: { in: { scale: "big", x: 0, y: 0 }, out: null },
+  appIconDrawnBackground: { bad: "black", says: "#rrggbb" },
   appIconMaskable: { bad: {}, says: "PNG data URL" },
   appIconOriginal: { bad: "/etc/passwd", says: "image" },
   appIconTabBackground: { bad: "transparent", says: "#rrggbb hex or \"none\"" },
@@ -73,6 +70,7 @@ const CASES: Record<string, Case> = {
   ndiEnabled: { bad: null, says: "true or false" },
   onboardingDismissed: { bad: "y", says: "true or false" },
   oscFeedbackPort: { in: 70000.7, out: 65535 },
+  oscTargetsSwitchedOn: { bad: "y", says: "true or false" },
   outputs: { bad: [SCREEN, { ...SCREEN, name: "Copy" }], says: 'lists the id "1" more than once' },
   planDates: { bad: 5, says: "text or null" },
   planId: { bad: {}, says: "text or null" },
@@ -185,6 +183,29 @@ describe("settings.json restore check", () => {
       assert.equal((result.value as { publicUrl: unknown }).publicUrl, null, bad);
     }
     assert.equal(warnings.filter((w) => w.includes("[config-snapshot]") && w.includes("publicUrl")).length, 2, warnings.join("\n"));
+  });
+
+  test("a public URL carrying a user name or password is restored as none, and the log never repeats them", async (t) => {
+    const warnings = captureConsole(t as TestContext, "warn");
+    // Only the first parses. A space in the host, or a `/`, `?` or `#` inside
+    // the password, makes the rest fail to parse, and that password must not
+    // reach the log either.
+    const bad = [
+      "http://admin:hunter22@stage.example.org",
+      "http://admin:hunter22@stage box",
+      "http://admin:hun/ter22@stage.example.org",
+      "http://admin:hun?ter22@stage.example.org",
+      "http://admin:hun#ter22@stage.example.org",
+      "https:/admin:hunter22@stage.example.org",
+    ];
+    for (const url of bad) {
+      const result = await settingsRestoreCheck({ publicUrl: url });
+      assert.ok(result.ok, !result.ok ? result.reason : "");
+      assert.equal((result.value as { publicUrl: unknown }).publicUrl, null, url);
+    }
+    const lines = warnings.filter((w) => w.includes("[config-snapshot]") && w.includes("publicUrl"));
+    assert.equal(lines.length, bad.length, warnings.join("\n"));
+    for (const line of lines) assert.doesNotMatch(line, /hunter22|ter22|admin/, line);
   });
 
   test("a key no code reads is dropped", async () => {

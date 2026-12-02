@@ -38,6 +38,7 @@ export function ButtonInspector({
   draftObjects,
   settleRef,
   onConfig,
+  onBound,
 }: {
   c: ButtonConfig;
   /** The command manifest, for the A command list. null until it loads. */
@@ -52,6 +53,8 @@ export function ButtonInspector({
   /** Filled with the wait a host's Save does first: see ButtonPresses. */
   settleRef?: MutableRefObject<PressSettle | null>;
   onConfig: (c: LayoutObjectConfig) => void;
+  /** See ButtonPresses. */
+  onBound: (cue: string | null, layoutRev: number | undefined) => void;
 }) {
   const name = cueEntry(cues, c.cue)?.row.name;
   return (
@@ -63,7 +66,7 @@ export function ButtonInspector({
         placeholder={name ?? "What it presses"}
         onChange={(v) => onConfig({ ...c, label: v })}
       />
-      <ButtonPresses owner={{ viewId, objectId }} where={viewName} c={c} cues={cues} onConfig={onConfig} settleRef={settleRef} draftObjects={draftObjects} />
+      <ButtonPresses owner={{ viewId, objectId }} where={viewName} c={c} cues={cues} onConfig={onConfig} onBound={onBound} settleRef={settleRef} draftObjects={draftObjects} />
       {hasDeviceLine(cues, c.cue) && (
         <RowSwitch
           label="Show device"

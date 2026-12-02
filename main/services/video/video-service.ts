@@ -5,12 +5,12 @@
 
 import { createHmac, randomBytes, randomInt } from "node:crypto";
 import { EventEmitter } from "node:events";
-import * as fs from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 
 import { withoutDataDir } from "../app-paths.js";
 import { addSubscriptionListener, broadcast, channelInDemand, channelNamedByClient } from "../broadcaster.js";
 import { errorMessage } from "../errors.js";
+import { fileExists } from "../file-exists.js";
 import { plural } from "../plural.js";
 import { isRecord } from "../../types/is-record.js";
 import { getLanIp } from "../lan-ip.js";
@@ -21,7 +21,7 @@ import { secretsStore } from "../secrets.js";
 import { serverPort } from "../server-port.js";
 import { stageController } from "../stage-controller.js";
 import { cleared } from "../timers.js";
-import { walkLayoutObjects } from "../view-refs.js";
+import { walkLayoutObjects } from "../layout-walk.js";
 import { viewsStore } from "../views-store.js";
 import { audioFieldsOf, resolveAudioFields } from "./audio-input.js";
 import { classifyAudio, listenPathName, planAudio, resolveAudio, type ConverterWhy, type ListenCapability } from "./audio-listen.js";
@@ -109,10 +109,6 @@ interface SettledAudio {
   name: string;
   status: FeedAudioStatus;
   why?: ConverterWhy;
-}
-
-async function fileExists(p: string): Promise<boolean> {
-  return fs.access(p).then(() => true, () => false);
 }
 
 const CHANGED_SINCE_REVIEW = "Changed on this server since the review. Review the file again.";
@@ -1712,9 +1708,18 @@ class VideoService {
     // The answer is kept, so a file that has moved since (`brew upgrade` replaces
     // the Cellar folder the link resolved into) is found out here, not by a
     // converter that fails to launch.
-    if (ffmpeg.ok && !(await fileExists(ffmpeg.resolvedPath))) {
-      this.ffmpegFinder.reset();
-      ffmpeg = await this.ffmpegFinder.find();
+    if (ffmpeg.ok) {
+      let there: boolean;
+      try {
+        there = await fileExists(ffmpeg.resolvedPath);
+      } catch (err) {
+        // Not "moved": the file cannot be looked at, so finding it again would not help.
+        return { ok: false, reason: scrub(`ffmpeg at ${ffmpeg.resolvedPath} cannot be checked: ${errorMessage(err)}`) };
+      }
+      if (!there) {
+        this.ffmpegFinder.reset();
+        ffmpeg = await this.ffmpegFinder.find();
+      }
     }
     if (!ffmpeg.ok) return { ok: false, reason: ffmpeg.reason };
     if (!this.attachedRtsp.on) return { ok: false, reason: "the relay is restarting to turn on audio conversion" };
@@ -2318,8 +2323,7 @@ class VideoService {
   }
 
   private async restoreFeedSecrets(id: string, previous: Record<string, string>): Promise<void> {
-    if (Object.keys(previous).length) await secretsStore.setSecrets(feedSecretSlot(id), previous);
-    else await secretsStore.clearSecrets(feedSecretSlot(id));
+    await secretsStore.setSecrets(feedSecretSlot(id), previous);
     this.bumpSecretRevision(id);
   }
 
@@ -2501,10 +2505,8 @@ class VideoService {
         const newKind = parsed.source.kind;
         const oldKind = prior?.source.kind;
         if (parsed.password !== undefined) {
-          if (parsed.password !== stored.password) {
-            await this.setFeedPassword(id, parsed.password);
-            passwordsWritten++;
-          }
+          await this.setFeedPassword(id, parsed.password);
+          passwordsWritten++;
         } else if (oldKind === newKind) {
           // A replaced feed of the same kind keeps this server's password,
           // unless it now pulls from another camera, whose was cleared above.

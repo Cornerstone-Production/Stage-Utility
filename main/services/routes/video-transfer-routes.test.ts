@@ -5,13 +5,13 @@
 
 import { strict as assert } from "node:assert";
 import { test, beforeEach } from "node:test";
+import { captureConsole } from "../fixtures/capture-console.js";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { DEFAULT_VIDEO_PORTS } from "../../types/video.js";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-video-transfer-"));
-process.env.STAGE_UTILITY_DATA = TMP;
+const TMP = tempDataDir("stage-video-transfer-");
 const { callRoute } = await import("./route-harness.js");
 const { videoRoutes } = await import("./video-routes.js");
 const { secretsStore } = await import("../secrets.js");
@@ -212,10 +212,12 @@ test("preview names the local feeds the file does not have", async () => {
   assert.deepEqual(p.absent, ["BOX"]);
 });
 
-test("a password difference carries no values, and is compared only when the file has one", async () => {
+test("a file's password is never compared with this server's: the preview answers the same for a right and a wrong one, and the import writes it", async () => {
+  // An answer that differed by whether they matched would let a caller guess the
+  // stored password a file at a time.
   const box = await add(PULL);
-  const different = { id: box, name: "BOX", source: PULL.source, password: "file-pass-99" };
-  const p = (await preview(bundleOf([different]))).json as Json;
+  const wrong = { id: box, name: "BOX", source: PULL.source, password: "file-pass-99" };
+  const p = (await preview(bundleOf([wrong]))).json as Json;
   assert.equal(p.hasPasswords, true);
   assert.equal(p.feeds[0].status, "differs");
   assert.deepEqual(p.feeds[0].differences, [{ field: "password" }]);
@@ -223,8 +225,9 @@ test("a password difference carries no values, and is compared only when the fil
   assert.equal(wire.includes("file-pass-99"), false);
   assert.equal(wire.includes("cam-pass-1"), false);
 
-  const same = (await preview(bundleOf([{ ...different, password: "cam-pass-1" }]))).json as Json;
-  assert.equal(same.feeds[0].status, "same");
+  const right = bundleOf([{ ...wrong, password: "cam-pass-1" }]);
+  assert.equal(JSON.stringify((await preview(right)).json), wire);
+  assert.equal(((await apply({ bundle: right })).json as Json).passwordsWritten, 1);
   const none = (await preview(bundleOf([{ id: box, name: "BOX", source: PULL.source }]))).json as Json;
   assert.equal(none.feeds[0].status, "same", "a file with no password says nothing about this server's");
 });
@@ -631,28 +634,21 @@ const ROLLBACK_FILE = (box: string) => bundleOf([
 test("a failure on a later secret restores the earlier ones, empties slots that were empty, and restores the feeds", async () => {
   const box = await add(PULL);
   const restore = failNthSetSecret(3);
-  const cleared: string[] = [];
-  const realClear = secretsStore.clearSecrets.bind(secretsStore);
-  secretsStore.clearSecrets = async (slot: string) => { cleared.push(slot); return realClear(slot); };
   try {
     await assert.rejects(apply({ bundle: ROLLBACK_FILE(box) }), /disk full/);
   } finally {
     restore();
-    secretsStore.clearSecrets = realClear;
   }
   assert.equal(await pwOf(box), "cam-pass-1", "the replaced feed's previous password did not come back");
   assert.equal(await pwOf("gym"), undefined, "a slot that was empty before holds the file's password");
-  assert.ok(cleared.includes("video:gym"), "the empty slot was not emptied through clearSecrets");
   const feeds = (await state()).feeds as Json[];
   assert.deepEqual(feeds.map((f) => f.id), [box]);
   assert.equal(feeds[0].source.url, "rtsp://192.0.2.31:554/box");
 });
 
-test("a failed import logs the outcome of the rollback, scrubbed", async () => {
+test("a failed import logs the outcome of the rollback, scrubbed", async (t) => {
   const box = await add(PULL);
-  const errors: string[] = [];
-  const realErr = console.error;
-  console.error = (...a: unknown[]) => { errors.push(a.map(String).join(" ")); };
+  const errors = captureConsole(t, "error");
   const restore = failNthSetSecret(2);
   try {
     await assert.rejects(apply({ bundle: ROLLBACK_FILE(box) }));
@@ -671,7 +667,6 @@ test("a failed import logs the outcome of the rollback, scrubbed", async () => {
   } finally {
     restore2();
     secretsStore.setSecrets = realSet;
-    console.error = realErr;
   }
   const line = errors.find((l) => l.startsWith("[video-import]"))!;
   assert.match(line, /^\[video-import\] import failed and could not restore: disk full/);

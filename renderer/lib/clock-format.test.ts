@@ -7,7 +7,12 @@ import {
   clockParts,
   displayHourCycle,
   formatClock,
+  displayTimeZone,
+  formatDate,
+  formatDateTime,
   setDisplayHourCycle,
+  setDisplayTimeZone,
+  viewerZone,
 } from "./clock-format.js";
 
 // 20:45:30 — an evening instant, because that is where 12h and 24h diverge.
@@ -22,6 +27,7 @@ afterEach(() => {
   // The module holds one value for the whole app; a test that leaves it set
   // would decide the result of the next one.
   setDisplayHourCycle(DEFAULT_HOUR_CYCLE);
+  setDisplayTimeZone(null);
 });
 
 describe("the app's clock format", () => {
@@ -115,10 +121,10 @@ describe("the Intl options", () => {
     assert.equal(clockOptions({ hourCycle: "12h" }).hour12, true);
   });
 
-  test("no timeZone key at all when none was asked for", () => {
-    // Passing `timeZone: undefined` is not the same as omitting it for every
-    // Intl implementation; omit it properly.
-    assert.ok(!("timeZone" in clockOptions({})));
+  test("a clock that names no zone gets the app's; one that names a zone keeps it", () => {
+    setDisplayTimeZone({ timezone: "Pacific/Auckland" });
+    assert.equal(clockOptions({}).timeZone, "Pacific/Auckland");
+    assert.equal(clockOptions({ timeZone: null }).timeZone, "Pacific/Auckland");
     assert.equal(clockOptions({ timeZone: "UTC" }).timeZone, "UTC");
   });
 });
@@ -169,5 +175,81 @@ describe("splitting the seconds off, for the context bar's fit ladder", () => {
   test("nothing to format is three empty strings, not the word Invalid", () => {
     assert.deepEqual(clockParts(null), { head: "", seconds: "", tail: "" });
     assert.deepEqual(clockParts("not a time"), { head: "", seconds: "", tail: "" });
+  });
+});
+
+// Two app zones on opposite sides of UTC, so no machine's own zone can satisfy
+// both by luck: a test that passes only where the host happens to be in the zone
+// it asserts is green on one runner and red on the next.
+describe("the app's zone is where a clock is drawn when none is named", () => {
+  const AT = Date.parse("2026-08-14T20:45:30.000Z");
+  const west = { timezone: "America/Los_Angeles" } as const; // UTC-7 in August
+  const east = { timezone: "Pacific/Auckland" } as const; // UTC+12 in August
+
+  test("the set zone wins over the machine this runs on, in both directions", () => {
+    setDisplayHourCycle("24h");
+    setDisplayTimeZone(west);
+    assert.equal(formatClock(AT), "13:45");
+    setDisplayTimeZone(east);
+    assert.equal(formatClock(AT), "08:45");
+  });
+
+  test("an unset zone follows the SERVER's host zone, not this browser's", () => {
+    setDisplayHourCycle("24h");
+    setDisplayTimeZone({ timezone: null, hostTimezone: "Pacific/Auckland" });
+    assert.equal(formatClock(AT), "08:45");
+    setDisplayTimeZone({ timezone: null, hostTimezone: "America/Los_Angeles" });
+    assert.equal(formatClock(AT), "13:45");
+  });
+
+  test("before state arrives, or with neither zone known, it is the viewer's own", () => {
+    assert.equal(displayTimeZone(), viewerZone());
+    setDisplayTimeZone({ timezone: null });
+    assert.equal(displayTimeZone(), viewerZone());
+  });
+
+  test("a zone this browser cannot resolve is ignored rather than thrown from every clock", () => {
+    setDisplayTimeZone({ timezone: "Not/AZone" });
+    assert.equal(displayTimeZone(), viewerZone());
+    assert.notEqual(formatClock(AT), "");
+  });
+
+  test("a call that asks for the viewer's zone gets it", () => {
+    setDisplayHourCycle("24h");
+    setDisplayTimeZone(east);
+    const machine = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    assert.equal(viewerZone(), machine);
+    assert.equal(formatClock(AT, { timeZone: viewerZone() }), formatClock(AT, { timeZone: machine }));
+    assert.equal(clockOptions({ timeZone: viewerZone() }).timeZone, viewerZone());
+  });
+
+  test("an invalid zone on one clock falls back to the APP's zone", () => {
+    setDisplayHourCycle("24h");
+    setDisplayTimeZone(west);
+    assert.equal(formatClock(AT, { timeZone: "Not/AZone" }), "13:45");
+  });
+
+  test("the date beside a time comes from the same zone as the time", () => {
+    setDisplayHourCycle("24h");
+    // 08:45 on the 15th in Auckland, 13:45 on the 14th in Los Angeles.
+    setDisplayTimeZone(east);
+    assert.equal(formatDate(AT, { day: "numeric" }), "15");
+    setDisplayTimeZone(west);
+    assert.equal(formatDate(AT, { day: "numeric" }), "14");
+    assert.equal(formatDate(AT, { day: "numeric" }, { timeZone: "Pacific/Auckland" }), "15");
+  });
+
+  test("a full stamp follows the app's hour cycle, not the browser's", () => {
+    setDisplayTimeZone(west);
+    setDisplayHourCycle("24h");
+    assert.match(formatDateTime(AT), /13:45:30$/);
+    setDisplayHourCycle("12h");
+    assert.match(formatDateTime(AT), /1:45:30\s?PM$/i);
+  });
+
+  test("nothing to format is empty, not Invalid Date", () => {
+    assert.equal(formatDate(null, { day: "numeric" }), "");
+    assert.equal(formatDate("not a time", { day: "numeric" }), "");
+    assert.equal(formatDateTime(undefined), "");
   });
 });

@@ -10,20 +10,14 @@
 // `defaults` would silently blank every wall the first time the plan advanced.
 
 import assert from "node:assert/strict";
-import { describe, it, after } from "node:test";
+import { describe, it } from "node:test";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-slots-targets-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-slots-targets-", { home: true });
 
 const { slotsStore, normaliseSlotsFile, serialiseSlotsFile } = await import("./slots-store.js");
-
-after(() => {
-  fs.rm(TMP, { recursive: true, force: true }).catch(() => {});
-});
 
 /** A slot with a v3 link, so the link migration is not what a test observes. */
 function slot(id: string, channel: string): Slot {

@@ -206,6 +206,19 @@ describe("a deploy", () => {
     });
   });
 
+  it("leaves a value under 8 characters in what a failure says, so a short token handed back cannot cut words out of it", async () => {
+    // A session token far shorter than any real one, and an answer quoting it beside the API token.
+    fake.respond = (r) => {
+      if (r.method === "POST" && r.path.endsWith("/assets-upload-session")) return { status: 200, body: { success: true, errors: [], messages: [], result: { jwt: "abc12", buckets: [] } } };
+      if (r.method === "PUT") return failure(400, 10021, `saw ${API_TOKEN}, and the assets token abc12 is not known`);
+      return undefined;
+    };
+    await assert.rejects(client().deploy(readBundle(bundle.dir), "1.28.0"), (err: unknown) => {
+      assert.equal((err as Error).message, "saw [removed], and the assets token abc12 is not known");
+      return true;
+    });
+  });
+
   it("does not follow a redirect, which would carry the token where it pointed", async () => {
     fake.respond = () => ({ status: 302, body: {}, headers: { Location: `${fake.origin}/elsewhere` } });
     await assert.rejects(client().verifyToken(), CloudflareError);
@@ -313,6 +326,69 @@ describe("reading what is deployed", () => {
   it("says why when Cloudflare will not tell", async () => {
     fake.respond = () => failure(500, 10007, "down");
     await assert.rejects(client().deployedPage(), (err: unknown) => err instanceof CloudflareError && err.code === 10007 && err.step === "read the deployed version");
+  });
+
+  it("reads past a version a secret made, to the build it kept, and when that build went up", async () => {
+    // A secret write is a version of its own with none of the annotations: without this, a page whose
+    // token was just made here reads as deployed by hand, and a newer page is deployed over.
+    fake.history = [{ tag: BUILD_A, message: "Stage Utility 1.27.0", at: "2099-01-01T00:00:00.000Z", trigger: "upload" }];
+    fake.deployed = { tag: BUILD_B, message: "Stage Utility 1.28.0", at: "2099-02-01T00:00:00.000Z", trigger: "upload" };
+    await client().setSecret("PUBLISH_TOKEN", "x".repeat(43));
+    await client().setSecret("PUBLISH_TOKEN", "y".repeat(43));
+    assert.deepEqual(await client().deployedPage(), { build: BUILD_B, version: "1.28.0", at: Date.parse("2099-02-01T00:00:00.000Z") });
+  });
+
+  it("does not read past a version deployed by hand: its code is its own, whatever came before it", async () => {
+    // `wrangler deploy` with no --tag is an upload with no build on it, over one of ours: deployed by hand, deployed over.
+    fake.history = [{ tag: BUILD_A, message: "Stage Utility 1.30.0", at: "2099-01-01T00:00:00.000Z", trigger: "upload" }];
+    fake.deployed = { at: "2099-02-01T00:00:00.000Z", trigger: "upload" };
+    assert.deepEqual({ ...(await client().deployedPage()), at: null }, { build: null, version: null, at: null });
+    // A secret set over the hand deploy does not reach past it either.
+    await client().setSecret("PUBLISH_TOKEN", "x".repeat(43));
+    assert.deepEqual({ ...(await client().deployedPage()), at: null }, { build: null, version: null, at: null });
+  });
+
+  it("reads past no version that does not say what made it", async () => {
+    fake.history = [{ tag: BUILD_A, message: "Stage Utility 1.30.0", at: "2099-01-01T00:00:00.000Z", trigger: "upload" }];
+    fake.deployed = { at: "2099-02-01T00:00:00.000Z" };
+    assert.deepEqual({ ...(await client().deployedPage()), at: null }, { build: null, version: null, at: null });
+  });
+
+  it("knows nothing when no version before the one a secret made has a build", async () => {
+    fake.deployed = { at: new Date().toISOString() };
+    await client().setSecret("PUBLISH_TOKEN", "x".repeat(43));
+    assert.deepEqual({ ...(await client().deployedPage()), at: null }, { build: null, version: null, at: null });
+  });
+});
+
+describe("setting a secret", () => {
+  it("puts the name and text on the Worker as secret text, and Cloudflare serves a new version with it", async () => {
+    await client().setSecret("PUBLISH_TOKEN", "t".repeat(43));
+    const [put] = fake.to("PUT", `/accounts/${ACCOUNT_ID}/workers/scripts/servicecue/secrets`);
+    assert.deepEqual(put.json, { name: "PUBLISH_TOKEN", text: "t".repeat(43), type: "secret_text" });
+    assert.equal(put.authorization, `Bearer ${API_TOKEN}`);
+    assert.equal(fake.secrets.get("PUBLISH_TOKEN"), "t".repeat(43));
+  });
+
+  it("is refused with Cloudflare's code and words at its own step, and 401 and 403 are `refused`", async () => {
+    fake.token = "another-token-entirely-0000000000";
+    await assert.rejects(
+      client().setSecret("PUBLISH_TOKEN", "t".repeat(43)),
+      (err: unknown) => err instanceof CloudflareError && err.refused && err.code === 10000 && err.step === "set the secret",
+    );
+    assert.equal(fake.secrets.size, 0);
+  });
+
+  it("never puts the secret in what a failure says, even when Cloudflare echoes it", async () => {
+    const secret = "secret-canary-".padEnd(43, "s");
+    fake.respond = (r) => (r.path.endsWith("/secrets") ? failure(500, 10013, `could not store ${JSON.stringify(r.json)}`) : undefined);
+    await assert.rejects(client().setSecret("PUBLISH_TOKEN", secret), (err: unknown) => {
+      assert.ok(err instanceof CloudflareError);
+      assert.equal(err.message.includes(secret), false, "the secret is in the error");
+      assert.equal(err.describe().includes(secret), false, "the secret is in the error's description");
+      assert.match(err.message, /\[removed\]/);
+      return true;
+    });
   });
 });
 

@@ -10,7 +10,7 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, test } from "node:test";
 
-import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../../test-dom.js";
 import { DEFAULT_VIDEO_PORTS } from "@main/types/video";
 
 const teardown = installRenderDom();
@@ -19,8 +19,6 @@ const { render, screen, cleanup, fireEvent } = await import("@testing-library/re
 const React = await import("react");
 const { VideoFeedsRoute } = await import("./video-feeds-route.js");
 const { exportHref, groupLabel } = await import("./feed-transfer-panels.js");
-const { __resetReplayCacheForTests } = await import("../../lib/api.js");
-const { __resetForTests: resetStageState } = await import("../../main/use-stage-state.js");
 const { serverZoneApartFromBrowser } = await import("../../test-fixtures/zones.js");
 const { zonedDateKey } = await import("@main/services/app-timezone");
 const { createMemoryHistory, createRootRoute, createRouter, RouterProvider } = await import("@tanstack/react-router");
@@ -62,9 +60,9 @@ const STATE: VideoState = {
 };
 
 const PREVIEW = {
-  server: "Prod", createdAt: "2026-10-01T00:00:00.000Z", hasPasswords: false,
+  server: "Prod", createdAt: "2026-10-01T00:00:00.000Z", hasPasswords: true,
   feeds: [
-    { id: "box", name: "BOX", kind: "pull", status: "differs", here: "a".repeat(32), differences: [{ field: "url", here: "rtsp://192.0.2.31:554/box", file: "rtsp://192.0.2.99:554/box" }] },
+    { id: "box", name: "BOX", kind: "pull", status: "differs", here: "a".repeat(32), filePassword: true, differences: [{ field: "url", here: "rtsp://192.0.2.31:554/box", file: "rtsp://192.0.2.99:554/box" }, { field: "password" }] },
     { id: "gym", name: "GYM", kind: "pull", status: "new", here: "", differences: [] },
     { id: "resi", name: "Resi", kind: "embed", status: "same", here: "b".repeat(32), differences: [] },
     { id: "odd", name: "Odd", kind: "teleport", status: "invalid", here: "", differences: [], error: "This build does not offer teleport." },
@@ -144,10 +142,9 @@ async function pageReady(): Promise<void> {
   await eventually(() => assert.ok(screen.getByRole("heading", { name: "Video feeds" }), "the page never left its spinner"));
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   cleanup();
-  __resetReplayCacheForTests();
-  resetStageState();
+  await resetClientCaches();
   stageState = {};
 });
 afterEach(() => cleanup());
@@ -230,12 +227,13 @@ test("Import: pick a file, review it, choose, and the request carries exactly th
     assert.deepEqual(preview.body, FILE);
 
     // The review draws once the server has answered the preview.
-    await eventually(() => assert.ok(screen.getByText(/feeds\.json · from Prod · 4 feeds · no passwords/)));
+    await eventually(() => assert.ok(screen.getByText(/feeds\.json · from Prod · 4 feeds · with passwords/)));
     assert.ok(screen.getByText("Differs"));
     assert.ok(screen.getByText("New"));
     assert.ok(screen.getByText("Same as here"));
     assert.ok(screen.getByText("Can't import"));
     assert.ok(screen.getByText("This build does not offer teleport."));
+    assert.ok(screen.getByText("password set in the file · importing replaces this server's"), "a file password is never called same or different");
     assert.ok(screen.getByText("rtsp://192.0.2.50:554/gym"), "a new feed shows where it comes from");
     assert.ok(screen.getByText(/OBS Lobby is not in the file/));
     assert.ok(screen.getByRole("button", { name: "Import 2 feeds" }), "new plus replace");

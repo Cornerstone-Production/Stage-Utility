@@ -205,6 +205,21 @@ describe("with no token, or no copy of the page", () => {
     assert.ok(lines.some((l) => /nothing to deploy: this build has no copy of the page: its bundle failed/.test(l)));
     fs.rmSync(`${bundle.dir}.failed`);
   });
+
+  it("names no file on this server in the status the page shows when the bundle cannot be read", { skip: process.getuid?.() === 0 ? "root can read a file with no permissions" : false }, async (t) => {
+    captureConsole(t, "log");
+    const manifest = `${bundle.dir}/deploy.json`;
+    fs.chmodSync(manifest, 0o000);
+    t.after(() => { if (fs.existsSync(manifest)) fs.chmodSync(manifest, 0o600); }); // the afterEach may have removed the folder
+    const d = makeDeployer();
+    d.consider(BUILD_A);
+    await d.settled();
+    const s = d.status();
+    assert.equal(s.state, "no-bundle");
+    assert.ok(s.noBundle, "no reason was given");
+    assert.ok(!s.noBundle.includes(bundle.dir), `the status names the bundle's folder: ${s.noBundle}`);
+    assert.ok(!s.noBundle.includes("deploy.json'"), `the status quotes a path: ${s.noBundle}`);
+  });
 });
 
 describe("the no-downgrade rule", () => {
@@ -361,6 +376,31 @@ describe("a service being live", () => {
     await d.settled();
     assert.equal(puts(), 0);
     assert.equal(d.status().waitingFor, "window");
+  });
+
+  it("names the same reason for a hold seen just before the upload as for one seen at the start", async (t) => {
+    captureConsole(t, "log");
+    // One state of the world, read twice: at the start with nothing holding, and again
+    // after the checks with both the times unknown and a window open. The two ladders
+    // are one, so the reason is the one the first read names for that world: unknown.
+    fake.respond = (r) => {
+      if (/\/tokens\/verify$/.test(r.path)) {
+        world.known = false;
+        world.windowCloses = Date.now() + 3_600_000;
+      }
+      return undefined;
+    };
+    const d = makeDeployer();
+    d.consider(BUILD_A);
+    await d.settled();
+    assert.equal(puts(), 0);
+    const late = d.status().waitingFor;
+    fake.respond = () => undefined;
+    d.stop();
+    const early = makeDeployer();
+    early.consider(BUILD_A);
+    await early.settled();
+    assert.equal(late, early.status().waitingFor, "the late check and the early one name different reasons for one world");
   });
 
   it("stops waiting when the publisher stops", async (t) => {

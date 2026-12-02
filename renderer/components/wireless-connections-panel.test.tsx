@@ -1,0 +1,220 @@
+// The wireless panel saving fields faster than the server answers, driven against
+// the REAL wireless routes and manager on a throwaway data directory, so what is
+// checked is what the server ends up holding, not what a stub was told.
+//
+// The connection stays disabled: nothing is dialled. Whether a running driver
+// follows a saved change is device-credential-moves.test.ts's job.
+//
+// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND (see test-dom.ts).
+
+import { strict as assert } from "node:assert";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import { after, afterEach, describe, test } from "node:test";
+
+const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "su-wireless-panel-"));
+process.env.STAGE_UTILITY_DATA = TMP;
+process.env.HOME = path.join(TMP, "home");
+
+const { eventually, installRenderDom, settle, unmountAndTeardown } = await import("../test-dom.js");
+const teardown = installRenderDom();
+
+const { integrationRoutes } = await import("../../main/services/routes/integration-routes.js");
+const { clientLogRoutes } = await import("../../main/services/routes/client-log-routes.js");
+const { callRoute } = await import("../../main/services/routes/route-harness.js");
+const { wirelessManager } = await import("../../main/services/wireless-manager.js");
+const { wirelessSecretSlot } = await import("../../main/services/wireless-credentials.js");
+const { secretsStore } = await import("../../main/services/secrets.js");
+const { installRealRoutesFetch } = await import("../test-fixtures/real-routes-fetch.js");
+const bridge = installRealRoutesFetch(
+  [
+    { prefix: "/api/wireless/", handler: integrationRoutes },
+    { prefix: "/api/log/client", handler: clientLogRoutes },
+  ],
+  callRoute,
+);
+
+const { render, screen, cleanup, fireEvent } = await import("@testing-library/react");
+const React = (await import("react")).default;
+const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { TooltipProvider, Toaster } = await import("./ui/index.js");
+const { WirelessConnectionsPanel } = await import("./wireless-connections-panel.js");
+
+after(async () => {
+  await unmountAndTeardown(cleanup, teardown);
+  await fs.rm(TMP, { recursive: true, force: true });
+});
+const clients: InstanceType<typeof QueryClient>[] = [];
+afterEach(() => {
+  cleanup();
+  // A client left holding its cache keeps a timer, and the file never exits. clear() is
+  // not enough on its own: a save answering after the unmount still sets a query, and
+  // that query would schedule its five-minute garbage collection (see gcTime in mount).
+  for (const c of clients.splice(0)) c.clear();
+  bridge.holdWritesTo = null;
+});
+
+async function mount(): Promise<void> {
+  // gcTime Infinity: a query built after the test ends (a late save reply) schedules no collection timer to hold the process open.
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+  clients.push(client);
+  render(
+    React.createElement(
+      QueryClientProvider,
+      { client },
+      React.createElement(TooltipProvider, null, React.createElement(WirelessConnectionsPanel), React.createElement(Toaster)),
+    ),
+  );
+  await settle();
+}
+
+/** Type into a field and leave it, which is what saves it. */
+function commit(input: HTMLElement, value: string): void {
+  fireEvent.focus(input);
+  fireEvent.change(input, { target: { value } });
+  fireEvent.blur(input);
+}
+
+describe("a Spectera connection edited in the panel", () => {
+  test("keeps the address, port and password typed one after another, before the first save has answered", async () => {
+    // Each field saved the whole config as the panel last heard it from the
+    // server, with only the field being left changed. A field left while an
+    // earlier save was still out sent the earlier field's OLD value back, so the
+    // server put it back: the new password ended up stored for the old address,
+    // and the driver sent it there, where it was refused (HTTP 401).
+    const list = await wirelessManager.addConnection({ name: "Base station", providerId: "sennheiser-spectera" });
+    const id = list[list.length - 1]!.id;
+    await wirelessManager.updateConnection({ id, patch: { config: { host: "spectera-a.example", port: 443, password: "entered-for-a" } } });
+
+    await mount();
+    fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Expand" })));
+    const host = await eventually(() => screen.getByPlaceholderText("192.168.1.130"));
+    const port = screen.getByRole("textbox", { name: "HTTPS Port" });
+    const password = document.querySelector<HTMLInputElement>('input[type="password"]');
+    assert.ok(password !== null, "no password field");
+
+    // Every save lands on the server at once; its answer is held until all three are out.
+    let release = () => {};
+    bridge.holdWritesTo = { prefix: "/api/wireless/connections/", until: new Promise<void>((r) => (release = r)) };
+    commit(host, "spectera-b.example");
+    await settle();
+    commit(port, "8443");
+    await settle();
+    commit(password, "entered-for-b");
+    await settle();
+    release();
+
+    // The last save's password lands after a disk write, so wait for what the
+    // server holds rather than a count of turns.
+    const saves = bridge.writes.filter((w) => w.method === "PATCH");
+    await eventually(async () => {
+      assert.equal(saves.length, 3, JSON.stringify(saves));
+      const config = wirelessManager.listConnections().find((c) => c.id === id)!.config;
+      const stored = (await secretsStore.getSecrets(wirelessSecretSlot(id))).password;
+      assert.deepEqual(
+        { host: config.host, port: config.port, password: stored },
+        { host: "spectera-b.example", port: 8443, password: "entered-for-b" },
+        `the server was sent: ${saves.map((w) => w.body).join(" then ")}`,
+      );
+    });
+  });
+
+  test("keeps a field being typed in when another save answers", async () => {
+    // The card rebuilt every field from the server's copy whenever a save
+    // answered, so a value typed but not yet left was put back to the saved one,
+    // and leaving the field then saved the old value to the device.
+    const list = await wirelessManager.addConnection({ name: "Base station 2", providerId: "sennheiser-spectera" });
+    const id = list[list.length - 1]!.id;
+    await wirelessManager.updateConnection({ id, patch: { config: { host: "spectera-a.example", port: 443 } } });
+
+    await mount();
+    const expand = await eventually(() => screen.getAllByRole("button", { name: "Expand" }));
+    fireEvent.click(expand[expand.length - 1]!);
+    const host = await eventually(() => screen.getAllByPlaceholderText("192.168.1.130").at(-1)!);
+    const port = screen.getAllByRole("textbox", { name: "HTTPS Port" }).at(-1)!;
+
+    let release = () => {};
+    bridge.holdWritesTo = { prefix: "/api/wireless/connections/", until: new Promise<void>((r) => (release = r)) };
+    commit(host, "spectera-b.example");
+    await settle();
+    fireEvent.focus(port);
+    fireEvent.change(port, { target: { value: "8443" } });
+    // The host's save answers while the port is still being typed.
+    release();
+    await settle({ turns: 3 });
+    bridge.holdWritesTo = null;
+    fireEvent.blur(port);
+    await settle({ turns: 3 });
+
+    // The answer to a save is read on a later turn, on a loaded machine: wait for the wanted state, which a wrong one never reaches.
+    const saves = bridge.writes.filter((w) => w.method === "PATCH").slice(-2);
+    await eventually(() => {
+      const config = wirelessManager.listConnections().find((c) => c.id === id)!.config;
+      assert.deepEqual(
+        { host: config.host, port: config.port },
+        { host: "spectera-b.example", port: 8443 },
+        `the server was sent: ${saves.map((w) => w.body).join(" then ")}`,
+      );
+    });
+  });
+
+  test("keeps a value typed again while the field's earlier save is out", async () => {
+    const list = await wirelessManager.addConnection({ name: "Base station 3", providerId: "sennheiser-spectera" });
+    const id = list[list.length - 1]!.id;
+    await wirelessManager.updateConnection({ id, patch: { config: { host: "spectera-a.example", port: 443 } } });
+
+    await mount();
+    const expand = await eventually(() => screen.getAllByRole("button", { name: "Expand" }));
+    fireEvent.click(expand[expand.length - 1]!);
+    const host = (await eventually(() => screen.getAllByPlaceholderText("192.168.1.130"))).at(-1) as HTMLInputElement;
+    let release = () => {};
+    bridge.holdWritesTo = { prefix: "/api/wireless/connections/", until: new Promise<void>((r) => (release = r)) };
+    commit(host, "spectera-b.example");
+    await settle();
+    // Typed again while the first save is out: its answer must not take this away.
+    fireEvent.focus(host);
+    fireEvent.change(host, { target: { value: "spectera-c.example" } });
+    release();
+    await settle({ turns: 3 });
+    bridge.holdWritesTo = null;
+    assert.equal(host.value, "spectera-c.example", "a save answering put back what was typed after it");
+
+  });
+
+  test("keeps an address left just before a model is picked, before the address's save has answered", async (t) => {
+    // A picked option saves at once, through the same whole-config send.
+    const list = await wirelessManager.addConnection({ name: "Receiver", providerId: "sennheiser-ewdx" });
+    const id = list[list.length - 1]!.id;
+    await wirelessManager.updateConnection({ id, patch: { config: { host: "ewdx-a.example", model: "EM4" } } });
+
+    await mount();
+    const expand = await eventually(() => screen.getAllByRole("button", { name: "Expand" }));
+    fireEvent.click(expand[expand.length - 1]!);
+    const host = await eventually(() => screen.getByPlaceholderText("192.168.1.120"));
+
+    let release = () => {};
+    bridge.holdWritesTo = { prefix: "/api/wireless/connections/", until: new Promise<void>((r) => (release = r)) };
+    t.after(() => release());
+    commit(host, "ewdx-b.example");
+    await settle();
+    // The model field has no label of its own: it is the select offering the models.
+    const model = screen.getAllByRole("combobox").find((b) => (b.textContent ?? "").includes("EM2"));
+    assert.ok(model, "no model select");
+    fireEvent.change(model, { target: { value: "EM2" } });
+    await settle();
+    release();
+    await settle({ turns: 3 });
+
+    const saves = bridge.writes.filter((w) => w.method === "PATCH").slice(-2);
+    assert.equal(saves.length, 2, JSON.stringify(saves));
+    await eventually(() => {
+      const config = wirelessManager.listConnections().find((c) => c.id === id)!.config;
+      assert.deepEqual(
+        { host: config.host, model: config.model },
+        { host: "ewdx-b.example", model: "EM2" },
+        `the server was sent: ${saves.map((w) => w.body).join(" then ")}`,
+      );
+    });
+  });
+});

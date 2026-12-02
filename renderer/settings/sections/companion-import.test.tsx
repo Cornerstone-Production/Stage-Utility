@@ -36,7 +36,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { installRenderDom } from "../../test-dom.js";
+import { installRenderDom, settleChain as settle } from "../../test-dom.js";
 
 const teardown = installRenderDom();
 
@@ -157,13 +157,6 @@ const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query
 const { ImportPairsDialog, importFooterLabel, matchesButtonSearch } = await import("./companion-cues.js");
 
 /** Several macrotasks: the query, its re-render and the portal are separate turns. */
-const settle = async () => {
-  for (let i = 0; i < 6; i++) {
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 0));
-    });
-  }
-};
 
 /** Switch the dialog to a view by the name on its segmented control. */
 async function showView(name: "Pick by page" | "All buttons") {

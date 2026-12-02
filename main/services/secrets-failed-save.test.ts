@@ -23,12 +23,9 @@
 import assert from "node:assert/strict";
 import { describe, it, before, after } from "node:test";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-secrets-fail-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-secrets-fail-", { home: true });
 
 const { secretsStore } = await import("./secrets.js");
 
@@ -53,7 +50,6 @@ before(async () => {
 
 after(async () => {
   await fs.chmod(TMP, 0o700).catch(() => {});
-  await fs.rm(TMP, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
 });
 
 describe("a save that cannot reach disk", () => {

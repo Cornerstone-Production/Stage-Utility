@@ -11,7 +11,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { HOST_NAMES_CHANNEL } from "@main/services/host-name-rules";
 import type { HostNamesView } from "@main/services/host-names";
 
-import { invoke as ipc, onNotification } from "../lib/api";
+import { applyReplyUnlessPushed, invoke as ipc, onNotification } from "../lib/api";
 import { logReadFailure } from "../lib/client-log";
 
 const KEY = ["security:host-names"] as const;
@@ -72,12 +72,14 @@ export function useHostNamesWaiting(): number {
   return useHostNames().data?.waiting.length ?? 0;
 }
 
-/** One change on the card; answers the new view, which replaces the cached one. */
+/** One change on the card; answers the new view, which replaces the cached one
+ *  unless the server's push of the change (already refetching) got here first. */
 export function useHostNamesChange() {
   const queryClient = useQueryClient();
-  return async (change: Record<string, unknown>): Promise<HostNamesView> => {
-    const next = complete(await ipc<Partial<HostNamesView>>("security:setHostNames", change));
-    queryClient.setQueryData(KEY, next);
-    return next;
-  };
+  return (change: Record<string, unknown>): Promise<HostNamesView> =>
+    applyReplyUnlessPushed(
+      HOST_NAMES_CHANNEL,
+      async () => complete(await ipc<Partial<HostNamesView>>("security:setHostNames", change)),
+      (next) => queryClient.setQueryData(KEY, next),
+    );
 }

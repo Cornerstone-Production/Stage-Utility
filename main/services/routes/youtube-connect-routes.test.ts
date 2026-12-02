@@ -4,12 +4,10 @@
 // job is dispatch and the 409 precondition, not the state machine itself.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
 import { afterEach, before, describe, test } from "node:test";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-process.env.STAGE_UTILITY_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "youtube-connect-routes-"));
+tempDataDir("youtube-connect-routes-");
 
 const { integrationRoutes } = await import("./integration-routes.js");
 const { callRoute } = await import("./route-harness.js");

@@ -5,6 +5,9 @@
 import { randomUUID } from "crypto";
 
 import { scrub } from "./scrub.js";
+import { errorMessage } from "./errors.js";
+import { SavedList } from "./saved-list.js";
+import { newTargetName, requireTarget } from "./target-list.js";
 
 import type { WirelessConnection } from "../types/devices.js";
 import type { ConnectionState, IntegrationDescriptor } from "../types/integrations.js";
@@ -16,7 +19,7 @@ import { settingsStore } from "./settings-store.js";
 import { clampMeterRate } from "./settings-rules.js";
 import {
   allCredentialKeys,
-  mergeSecrets,
+  foldSecrets,
   publicConfig,
   splitConfig,
   wirelessCredentialTarget,
@@ -27,9 +30,36 @@ import { credentialTargetMoved, describeTarget } from "./credential-target.js";
 import { hasSecretValue, isTypedSecret } from "./mask.js";
 import { wirelessStore } from "./wireless-store.js";
 
+/**
+ * Each connection's credential slot as `list` has it, and an empty one, which
+ * clears the slot, for each connection in `dropped` that `list` no longer has.
+ */
+function secretSlots(
+  list: readonly WirelessConnection[],
+  dropped: readonly WirelessConnection[],
+): Record<string, Record<string, string>> {
+  const slots: Record<string, Record<string, string>> = {};
+  for (const c of dropped) slots[wirelessSecretSlot(c.id)] = {};
+  for (const c of list) slots[wirelessSecretSlot(c.id)] = splitConfig(c.config).secret;
+  return slots;
+}
+
 class WirelessManager {
   // In-memory list of connections including runtime fields.
   private connections: WirelessConnection[] = [];
+  /** Every change to `connections` after init goes through here: see saved-list.ts.
+   *  Nothing here is withdrawn ahead of its save: a wireless connection only reads
+   *  meters, so a removal that waits for its save keeps no device under command. */
+  private readonly saved = new SavedList<WirelessConnection>({
+    tag: "wireless",
+    noun: "wireless connection",
+    read: () => this.connections,
+    // No live state to carry over: reconcile(), run after every edit, sets every row's.
+    write: (list) => {
+      this.connections = list;
+    },
+    save: (next, current) => this.persist(next, current),
+  });
   // Global metering/polling interval (ms) applied to all wireless gear.
   private meterRateMs = 1000;
 
@@ -70,11 +100,11 @@ class WirelessManager {
     const legacy = configs.filter((cfg) => allCredentialKeys().some((k) => cfg.config[k]));
     if (legacy.length > 0) {
       console.log(`[wireless] migrating ${scrub(legacy.length)} stored credential(s) out of wireless-connections.json`);
-      await this.persist();
+      await this.persist(this.connections);
     }
 
     // Apply all connections (connects enabled real-driver ones, sets stub messages).
-    await deviceManager.applyConnections(this.connections);
+    await this.reconcile();
 
     // Wire async state-change notifications from the device layer.
     deviceManager.setConnectionStateListener((connId, state) => {
@@ -97,12 +127,16 @@ class WirelessManager {
     // that pegs a core on a Pi and floods the LAN with device polls.
     const next = clampMeterRate(ms);
     console.log(`[wireless] setMeterRate → ${scrub(next)}ms`);
-    this.meterRateMs = next;
     await settingsStore.patch({ wirelessMeterRateMs: next });
+    // After the save, so a failed one leaves the rate the disk has. Saves to the
+    // store settle in the order they were made, so overlapping calls end on the last.
+    this.meterRateMs = next;
     deviceManager.setMeterRate(next);
     // Reconnect all gear so the new metering interval takes effect immediately.
-    await deviceManager.stop();
-    await deviceManager.applyConnections(this.connections);
+    await this.saved.run(async () => {
+      await deviceManager.stop();
+      await deviceManager.applyConnections(this.connections);
+    });
     this.broadcast();
     return { ms: next };
   }
@@ -110,7 +144,7 @@ class WirelessManager {
   /** Re-apply connections without reloading from disk (use after master toggle). */
   async reapply(): Promise<void> {
     console.log("[wireless] reapply");
-    await deviceManager.applyConnections(this.connections);
+    await this.reconcile();
   }
 
   // ── Public API ─────────────────────────────────────────────────────────
@@ -132,21 +166,20 @@ class WirelessManager {
   }
 
   async addConnection(params: { name?: string; providerId?: string }): Promise<WirelessConnection[]> {
-    const index = this.connections.length + 1;
-    const conn: WirelessConnection = {
-      id: randomUUID(),
-      name: params.name?.trim() || `Connection ${index}`,
-      providerId: params.providerId ?? "none",
-      enabled: false,
-      connection: "disconnected",
-      message: null,
-      config: {},
-    };
-
-    console.log(`[wireless] addConnection — ${scrub(conn.id)} (${scrub(conn.name)}, provider=${scrub(conn.providerId)})`);
-    this.connections.push(conn);
-    await this.persist();
-    await deviceManager.applyConnections(this.connections);
+    await this.saved.edit((list) => {
+      const conn: WirelessConnection = {
+        id: randomUUID(),
+        name: newTargetName(params.name, "Connection", list),
+        providerId: params.providerId ?? "none",
+        enabled: false,
+        connection: "disconnected",
+        message: null,
+        config: {},
+      };
+      console.log(`[wireless] addConnection — ${scrub(conn.id)} (${scrub(conn.name)}, provider=${scrub(conn.providerId)})`);
+      return [...list, conn];
+    });
+    await this.reconcile();
     this.broadcast();
     return this.listConnections();
   }
@@ -155,85 +188,98 @@ class WirelessManager {
     id: string;
     patch: Partial<Pick<WirelessConnection, "name" | "providerId" | "enabled" | "config">>;
   }): Promise<WirelessConnection[]> {
-    const idx = this.connections.findIndex((c) => c.id === params.id);
-    if (idx === -1) throw new Error(`wireless:updateConnection — unknown id: ${params.id}`);
-
-    const conn = this.connections[idx];
     const patch = params.patch;
-    // Where its credential goes now, before the patch moves anything.
-    const targetBefore = wirelessCredentialTarget(conn.providerId, conn.config);
+    // Credential lines are written once the save has succeeded: until then
+    // nothing was cleared.
+    const clearedLines: { level: "log" | "warn"; line: string }[] = [];
+    await this.saved.edit(async (list) => {
+      const current = requireTarget(list, params.id, "Wireless");
+      // A copy, changed and saved, then put in memory: until the save lands the
+      // connection in memory is the one the disk has.
+      const conn: WirelessConnection = { ...current, config: { ...current.config } };
+      // Where its credential goes now, before the patch moves anything.
+      const targetBefore = wirelessCredentialTarget(conn.providerId, conn.config);
 
-    if (patch.name !== undefined) conn.name = patch.name.trim() || conn.name;
-    if (patch.providerId !== undefined) conn.providerId = patch.providerId;
-    if (patch.enabled !== undefined) conn.enabled = patch.enabled;
-    if (patch.config !== undefined) {
-      // The form posts back the mask it was shown, so a patch that only changes
-      // the IP still carries "••••" in the password field. Merging that verbatim
-      // would hand the driver the mask as its password. mergeSecrets resolves it
-      // against what is stored: mask keeps, "" clears, anything else replaces.
-      const stored = await secretsStore.getSecrets(wirelessSecretSlot(conn.id));
-      const merged = mergeSecrets(conn.providerId, patch.config, stored);
-      // Rebuild from the credential-free parts of BOTH, then add back only what
-      // mergeSecrets kept. Spreading the patch over conn.config cannot clear a
-      // credential — an object that merely lacks the key does not delete it — so
-      // clearing a password left the old one live in memory: the API kept
-      // reporting it as set and the driver kept authenticating with it.
-      conn.config = withSecrets(
-        {
-          ...splitConfig(conn.config).safe,
-          ...splitConfig(patch.config).safe,
-        },
-        merged,
-      );
-    }
-
-    // A credential goes only where it was entered for. The panel posts an
-    // unchanged password back as the mask, which keeps it, so a patch that
-    // moved the base station's address (or the provider) would otherwise hand
-    // the stored password to whatever answers at the new one. A password this
-    // patch supplies is the operator's, for the new address, and stays.
-    const targetAfter = wirelessCredentialTarget(conn.providerId, conn.config);
-    if (credentialTargetMoved(targetBefore, targetAfter)) {
-      const dropped = allCredentialKeys().filter((k) => hasSecretValue(conn.config[k]) && !isTypedSecret(patch.config?.[k]));
-      for (const key of dropped) delete conn.config[key];
-      if (dropped.length > 0) {
-        console.warn(
-          `[wireless] cleared the stored ${scrub(dropped.join(", "))} on ${scrub(conn.name)}: its address changed ` +
-            `from ${scrub(describeTarget(targetBefore))} to ${scrub(describeTarget(targetAfter))}, and it is never sent ` +
-            "to an address it was not entered for. Enter it again if the new one needs it.",
+      if (patch.name !== undefined) conn.name = patch.name.trim() || conn.name;
+      if (patch.providerId !== undefined) conn.providerId = patch.providerId;
+      if (patch.enabled !== undefined) conn.enabled = patch.enabled;
+      if (patch.config !== undefined) {
+        // The form posts back the mask it was shown, so a patch that only changes
+        // the IP still carries "••••" in the password field. Merging that verbatim
+        // would hand the driver the mask as its password. foldSecrets resolves it
+        // against what is stored: mask keeps, "" clears, anything else replaces.
+        const stored = await secretsStore.getSecrets(wirelessSecretSlot(conn.id));
+        const fold = foldSecrets(conn.providerId, patch.config, stored);
+        const merged = fold.next;
+        if (fold.cleared.length > 0) {
+          clearedLines.push({ level: "log", line: `[wireless] cleared the stored ${scrub(fold.cleared.join(", "))} on ${scrub(conn.name)}` });
+        }
+        // Key names and types, never values: these are credential slots.
+        for (const { key, type } of fold.ignored) {
+          console.warn(
+            `[wireless] ignoring a non-string credential on ${scrub(conn.name)}: ${scrub(key)} arrived as ${scrub(type)}. ` +
+              "The stored value is unchanged.",
+          );
+        }
+        // Rebuild from the credential-free parts of BOTH, then add back only what
+        // foldSecrets kept. Spreading the patch over conn.config cannot clear a
+        // credential — an object that merely lacks the key does not delete it — so
+        // clearing a password left the old one live in memory: the API kept
+        // reporting it as set and the driver kept authenticating with it.
+        conn.config = withSecrets(
+          {
+            ...splitConfig(conn.config).safe,
+            ...splitConfig(patch.config).safe,
+          },
+          merged,
         );
       }
-    }
 
-    // The keys come off the request body, so a key holding a newline would
-    // otherwise write a second, forged line to /log.
-    console.log(`[wireless] updateConnection — ${scrub(conn.id)} patch keys: ${scrub(Object.keys(patch).join(", "))}`);
-    await this.persist();
-    await deviceManager.applyConnections(this.connections);
+      // A credential goes only where it was entered for. The panel posts an
+      // unchanged password back as the mask, which keeps it, so a patch that
+      // moved the base station's address (or the provider) would otherwise hand
+      // the stored password to whatever answers at the new one. A password this
+      // patch supplies is the operator's, for the new address, and stays.
+      const targetAfter = wirelessCredentialTarget(conn.providerId, conn.config);
+      if (credentialTargetMoved(targetBefore, targetAfter)) {
+        const dropped = allCredentialKeys().filter((k) => hasSecretValue(conn.config[k]) && !isTypedSecret(patch.config?.[k]));
+        for (const key of dropped) delete conn.config[key];
+        if (dropped.length > 0) {
+          clearedLines.push({
+            level: "warn",
+            line:
+              `[wireless] cleared the stored ${scrub(dropped.join(", "))} on ${scrub(conn.name)}: its address changed ` +
+              `from ${scrub(describeTarget(targetBefore))} to ${scrub(describeTarget(targetAfter))}, and it is never sent ` +
+              "to an address it was not entered for. Enter it again if the new one needs it.",
+          });
+        }
+      }
+
+      // The keys come off the request body, so a key holding a newline would
+      // otherwise write a second, forged line to /log.
+      console.log(`[wireless] updateConnection — ${scrub(conn.id)} patch keys: ${scrub(Object.keys(patch).join(", "))}`);
+      return list.map((c) => (c.id === conn.id ? conn : c));
+    });
+    for (const { level, line } of clearedLines) console[level](line);
+    await this.reconcile();
     this.broadcast();
     return this.listConnections();
   }
 
   async removeConnection(params: { id: string }): Promise<WirelessConnection[]> {
-    const idx = this.connections.findIndex((c) => c.id === params.id);
-    if (idx === -1) throw new Error(`wireless:removeConnection — unknown id: ${params.id}`);
-
-    console.log(`[wireless] removeConnection — ${scrub(params.id)}`);
-    this.connections.splice(idx, 1);
-    // persist() only walks surviving connections, so without this the encrypted
-    // credential outlives the connection the operator just deleted — a password
-    // they believe is gone, accumulating in secrets.bin.
-    await secretsStore.clearSecrets(wirelessSecretSlot(params.id));
-    await this.persist();
-    // applyConnections reconciles — the removed entry will be disconnected.
-    await deviceManager.applyConnections(this.connections);
+    await this.saved.edit((list) => {
+      requireTarget(list, params.id, "Wireless");
+      console.log(`[wireless] removeConnection — ${scrub(params.id)}`);
+      return list.filter((c) => c.id !== params.id);
+    });
+    // The reconcile disconnects the removed entry.
+    await this.reconcile();
     this.broadcast();
     return this.listConnections();
   }
 
   async testConnection(params: { id: string }): Promise<{ ok: boolean; message?: string }> {
-    const conn = this.connections.find((c) => c.id === params.id);
-    if (!conn) throw new Error(`wireless:testConnection — unknown id: ${params.id}`);
+    const conn = requireTarget(this.connections, params.id, "Wireless");
 
     if (conn.providerId === "none") {
       return { ok: true, message: "No hardware driver — placeholder connection" };
@@ -265,7 +311,29 @@ class WirelessManager {
     if (state === "connected" || state === "disconnected") conn.message = null;
   }
 
-  private async persist(): Promise<void> {
+  /**
+   * Bring the running drivers in line with the list, in turn with its edits: a
+   * reconcile awaits each connect before recording the driver, so two at once
+   * would both start one. Every edit waits behind it too, so a driver's connect
+   * must return without waiting on the device.
+   */
+  private reconcile(): Promise<void> {
+    return this.saved.run(() => deviceManager.applyConnections(this.connections));
+  }
+
+  /**
+   * Write `next` whole: its credentials to the encrypted store, the rest to
+   * wireless-connections.json. `current` is the list in memory it replaces, so a
+   * connection it drops has its credential cleared in the same write: otherwise
+   * the password of a connection the operator deleted would outlive it in
+   * secrets.bin.
+   *
+   * Two files, so the second can fail after the first landed. Then the
+   * credentials are put back as `current` has them, so the file and secrets.bin
+   * still describe one list: a password saved for an address the file never took
+   * would be sent to the old one on the next start.
+   */
+  private async persist(next: readonly WirelessConnection[], current?: readonly WirelessConnection[]): Promise<void> {
     // Credentials never reach wireless-connections.json — that file is in
     // CONFIG_FILES, so anything left in it lands in every config snapshot the
     // operator downloads, which the snapshot promises does not happen.
@@ -277,15 +345,25 @@ class WirelessManager {
     // Collected and written ONCE. Calling setSecrets per connection re-encrypted
     // and rewrote the entire secrets blob — which also holds every integration
     // credential — once per connection, on the request path and on boot.
-    const rows = [];
-    const secrets: Record<string, Record<string, string>> = {};
-    for (const { id, name, providerId, enabled, config } of this.connections) {
-      const split = splitConfig(config);
-      secrets[wirelessSecretSlot(id)] = split.secret;
-      rows.push({ id, name, providerId, enabled, config: split.safe });
+    await secretsStore.setManySecrets(secretSlots(next, current ?? []));
+    try {
+      await wirelessStore.save(next.map(({ id, name, providerId, enabled, config }) => ({ id, name, providerId, enabled, config: splitConfig(config).safe })));
+    } catch (err) {
+      // Nothing to put back at init: the migration only moves what the file still holds.
+      if (!current) throw err;
+      const undo = await secretsStore.setManySecrets(secretSlots(current, next)).then(
+        () => null,
+        (undoErr: unknown) => undoErr,
+      );
+      if (undo === null) throw err;
+      console.error(
+        `[wireless] the connections were not saved, and the credentials saved with them could not be put back, ` +
+          `so secrets.bin may hold a password for a change the connections file does not have: ${scrub(errorMessage(undo))}`,
+      );
+      throw new Error(`${errorMessage(err)} (and the credentials saved with it could not be put back: ${errorMessage(undo)})`, {
+        cause: err,
+      });
     }
-    await secretsStore.setManySecrets(secrets);
-    await wirelessStore.save(rows);
   }
 
   private broadcast(): void {

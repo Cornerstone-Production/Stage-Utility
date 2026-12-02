@@ -12,14 +12,11 @@
 // the network.
 
 import assert from "node:assert/strict";
-import { describe, it, after, beforeEach, afterEach } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { describe, it, beforeEach, afterEach } from "node:test";
+import { captureConsole, captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-prep-tags-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-prep-tags-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
 const { pcoService } = await import("./pco-service.js");
@@ -64,16 +61,8 @@ let tags: { tagName: string; personIds: string[] }[] = [];
 let tagCalls = 0;
 let broadcasts = 0;
 
-async function logged(fn: () => Promise<void>): Promise<string[]> {
-  const out: string[] = [];
-  const saved = console.log;
-  console.log = (...a: unknown[]) => void out.push(a.map(String).join(" "));
-  try {
-    await fn();
-  } finally {
-    console.log = saved;
-  }
-  return out;
+function logged(fn: () => Promise<void>): Promise<string[]> {
+  return captureConsoleDuringAsync(["log"], fn);
 }
 
 beforeEach(() => {
@@ -103,10 +92,6 @@ afterEach(() => {
   ctl.broadcast = realBroadcast;
   serviceWindow.setWindows([]);
   serviceWindow.setSchedule({ ...DEFAULT_RECONNECT_SCHEDULE });
-});
-
-after(async () => {
-  await fs.rm(TMP, { recursive: true, force: true }).catch(() => {});
 });
 
 async function resolvedPrep(): Promise<unknown> {
@@ -144,17 +129,12 @@ describe("prep tags through fetchTeamMembers", () => {
     assert.deepEqual(await resolvedPrep(), { capsule: "KSM9", ownIems: true });
   });
 
-  it("never fail the roster: a tag read that throws leaves the roster and no prep", async () => {
+  it("never fail the roster: a tag read that throws leaves the roster and no prep", async (t) => {
     svc.listPersonPrepTags = async () => {
       throw new Error("tags down");
     };
-    const saved = console.error;
-    console.error = () => {};
-    try {
-      await ctl.fetchTeamMembers("1001", "2001");
-    } finally {
-      console.error = saved;
-    }
+    captureConsole(t, "error");
+    await ctl.fetchTeamMembers("1001", "2001");
     assert.equal(ctl.teamMembers.length, 1);
     assert.equal(await resolvedPrep(), undefined);
   });

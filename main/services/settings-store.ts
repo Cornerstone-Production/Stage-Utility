@@ -176,6 +176,12 @@ export interface SettingsData extends AppIconSettings {
    */
   screenRolesFromView?: boolean;
   /**
+   * Written by 1.29.1-beta.4 only, when its one pass switched every OSC target on.
+   * Read once at start (osc-manager.ts bridgeBeta4) and removed. Kept as a key so
+   * a beta.4 backup restores it with the targets it describes.
+   */
+  oscTargetsSwitchedOn?: boolean;
+  /**
    * Which of a plan's notes become the pre-service checklist.
    *
    * Names, not ids. A plan note carries `category_name` on its own attributes

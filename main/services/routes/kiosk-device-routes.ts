@@ -4,7 +4,7 @@
 // redirects to the display it is bound to, or shows the holding screen — so the
 // SD card holds no display number and the server decides what a screen shows.
 
-import { type RouteCtx, json, error, readBody, readJsonObject, readObjectBody } from "./context.js";
+import { type RouteCtx, json, error, readBody, readJsonObject, readObjectBody, replyFailure } from "./context.js";
 import { BindingsRestoring, bindingWritesHeld, kioskDevicesStore, authorise, claim, release, findById, findByOutput, matchByMac, withoutTokens, pinSecret, setEnabled, updateDevices } from "../kiosk-devices-store.js";
 import { seenDevices, startScan, stopScan, scanning, forgetSeen, rememberSecret, secretFor, rememberScreen, recordHealth, noteSwitchAnswer, takeChange, forgetChange, healthList, forgetHealth, firstSecretMismatch, forgetSecretMismatch, forgetSecret, announceDevices } from "../kiosk-presence.js";
 import { MachineUpdates, minutes, parseCheck, REPORT_TTL_MS } from "../machine-updates.js";
@@ -592,9 +592,7 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
       stageController.refreshDisplays("all");
       json(res, { ok: true });
     } catch (err) {
-      // Not the caller's mistake: the dispatcher answers these 503.
-      if (err instanceof StoreReadError || err instanceof BindingsRestoring) throw err;
-      error(res, errorMessage(err));
+      replyFailure(res, err);
     }
     return;
   }
@@ -632,9 +630,7 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
       }
       json(res, { ok: true, enabled });
     } catch (err) {
-      // Not the caller's mistake: the dispatcher answers these 503.
-      if (err instanceof StoreReadError || err instanceof BindingsRestoring) throw err;
-      error(res, errorMessage(err));
+      replyFailure(res, err);
     }
     return;
   }

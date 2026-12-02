@@ -8,19 +8,15 @@
 
 import assert from "node:assert/strict";
 import { test, describe, before, afterEach } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 
 import readXlsxFile from "read-excel-file/node";
 import writeXlsxFile from "write-excel-file/node";
 import { unzipSync } from "fflate";
 import { setAppTimeZone } from "./app-timezone.js";
 import type { BaptismSession } from "../types/stage.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-history-export-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-history-export-", { home: true });
 
 const { buildHistoryWorkbook, historyFileName, HistoryExportRangeRefused } = await import("./history-export.js");
 const { parseXlsx } = await import("./patch-xlsx.js");
@@ -521,7 +517,12 @@ describe("buildHistoryWorkbook: Baptisms sheet", () => {
       serviceKey: "st1:plan1:t1",
       people: [{ testimonyMs: 1000, baptizeMs: 1000 }],
     });
-    for (const host of ["evil.example/path", "a b", "host:port", "\"quoted\""]) {
+    // The last two are shapes a Host header can hold and no name can: a label
+    // longer than DNS allows (63), and a header longer than any name (255). The
+    // installer stamp refused both; this link used to write them in.
+    const longLabel = `${"a".repeat(64)}.example.org`;
+    const longHost = Array.from({ length: 5 }, () => "b".repeat(60)).join(".");
+    for (const host of ["evil.example/path", "a b", "host:port", "\"quoted\"", longLabel, longHost]) {
       const buf = await buildHistoryWorkbook({ include: ["baptisms"], host });
       const { rows } = await sheetOf(buf, "Baptisms");
       assert.equal(rows[0]!["History"], null, `a Host of ${JSON.stringify(host)} reached the link`);
