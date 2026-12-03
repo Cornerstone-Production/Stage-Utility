@@ -6,8 +6,9 @@
 // ever, and nothing in /log saying why. The same fault on a Shure wrote
 // `[shure:<id>] socket error: ...`.
 //
-// Real paths only. The Spectera case dials a loopback HTTPS server whose
-// certificate nothing trusts and which answers 403 — the auth branch. The SSC
+// Real paths only. The Spectera case dials a loopback HTTPS server on a
+// certificate made for the run, which the driver remembers on its first
+// connection, and which answers 403 — the auth branch. The SSC
 // case binds a real UDP socket aimed at a loopback port nothing listens on; no
 // datagram leaves the machine.
 
@@ -86,8 +87,13 @@ describe("a wireless failure reaches /log without a debug variable", () => {
       await new Promise((r) => setTimeout(r, 400)); // well past the idle window, short of the 3 s retry
       await p.disconnect();
     });
-    const said = lines.filter((l) => l.startsWith("[spectera]"));
-    assert.equal(said.length, 1, `expected only the refused-password line. Saw: ${JSON.stringify(said)}`);
+    // The first connection remembers the certificate, and says so; then the refusal, and nothing else.
+    const said = lines.filter((l) => l.startsWith("[spectera]")).map((l) => l.replace(/^\[spectera\] localhost:\d+ /, ""));
+    assert.deepEqual(
+      said.map((l) => l.replace(/\(SHA-256 [0-9A-F:]+…\)/, "(SHA-256 …)").replace(/ \(HTTP 403\).*/, "")),
+      ["certificate remembered (SHA-256 …)", "refused the API password"],
+      `expected only the remembered certificate and the refused password. Saw: ${JSON.stringify(said)}`,
+    );
   });
 
   it("a new configuration is news: the same refusal is said again after a reconnect", async () => {

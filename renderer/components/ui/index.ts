@@ -35,7 +35,7 @@ export {
   DialogFooter,
 } from "./dialog";
 export { toast, Toaster } from "./toast";
-export { confirm, confirmWith, ConfirmHost, type ConfirmOptions, type ConfirmResult } from "./confirm-dialog";
+export { confirm, confirmWith, ConfirmHost, CONFIRM_CONTENT, CONFIRM_OVERLAY, type ConfirmOptions, type ConfirmResult } from "./confirm-dialog";
 export { EmptyState } from "./empty-state";
 export { Callout } from "./callout";
 export { ErrorNote } from "./error-note";

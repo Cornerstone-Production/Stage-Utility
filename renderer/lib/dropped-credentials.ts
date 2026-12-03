@@ -43,14 +43,19 @@ export function droppedCredentialMessage(what: string, labels: readonly string[]
   );
 }
 
-/** The notice for a save, or null when it cleared nothing: `droppedCredentialFields` and `droppedCredentialMessage` in one. */
+/** The notice for a save, or null when it cleared nothing: `droppedCredentialFields` and `droppedCredentialMessage` in one.
+ *  `certificateForgotten`: the save also forgot a Spectera base station's
+ *  remembered certificate, which the server drops by the same rule. */
 export function droppedCredentialNotice(
   what: string,
   schema: readonly ConfigField[],
   before: Record<string, unknown>,
   sent: Record<string, unknown>,
   after: Record<string, unknown> | undefined,
+  certificateForgotten = false,
 ): string | null {
   const dropped = droppedCredentialFields(schema, before, sent, after);
-  return dropped.length > 0 ? droppedCredentialMessage(what, dropped.map((f) => f.label)) : null;
+  if (dropped.length === 0) return certificateForgotten ? `${what}: the remembered certificate was forgotten because the address or provider changed.` : null;
+  const message = droppedCredentialMessage(what, dropped.map((f) => f.label));
+  return certificateForgotten ? `${message} The remembered certificate was forgotten too.` : message;
 }

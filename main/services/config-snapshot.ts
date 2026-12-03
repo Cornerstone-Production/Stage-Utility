@@ -451,6 +451,8 @@ const BINDINGS_FILE = "kiosk-devices.json";
 
 /** The stage plots store, whose venues' publish links follow the server id (see writeSnapshot). */
 const STAGEPLOTS_FILE = "stageplots.json";
+/** Its Spectera connections keep this box's remembered certificate when the bundle has none: keepRememberedCertificates. */
+const WIRELESS_FILE = "wireless-connections.json";
 
 /**
  * Whether a restore takes the config's server id, and with it the config's screen
@@ -636,6 +638,9 @@ async function pauseBackgroundWriters(): Promise<() => void> {
     // Holds every write to the screen bindings: a probe or heartbeat would write the
     // store's cached, pre-restore bindings back over the restored kiosk-devices.json.
     ["the screen bindings", () => import("./kiosk-devices-store.js").then((m) => m.pauseBindingWrites())],
+    // Holds every save of a Spectera certificate: one writes the whole wireless list and
+    // its credentials, so it could put back a password the restore cleared.
+    ["the wireless certificate saves", () => import("./wireless-manager.js").then((m) => m.wirelessManager.holdPinSaves())],
     // A target or rule list saving a removal whose own save failed, set off by any write landing.
     ["the target and rule lists", () => import("./saved-list.js").then((m) => m.pauseOwedSaves())],
   ] as const;
@@ -973,7 +978,8 @@ class ConfigSnapshotService {
     // write that then fails costs the operator a password typed again, where
     // the other order could send one to an address it was never entered for.
     // Imported lazily for the reason pauseBackgroundWriters is.
-    const { clearCredentialsARestoreMoves } = await import("./restore-credentials.js");
+    const { clearCredentialsARestoreMoves, keepRememberedCertificates } = await import("./restore-credentials.js");
+    if (toRestore.has(WIRELESS_FILE)) toRestore.set(WIRELESS_FILE, (await keepRememberedCertificates(toRestore.get(WIRELESS_FILE))) as object);
     await clearCredentialsARestoreMoves(toRestore);
     for (const [name, contents] of toRestore) {
       const dest = path.join(getUserDataPath(), name);
