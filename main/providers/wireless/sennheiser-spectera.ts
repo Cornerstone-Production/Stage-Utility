@@ -206,7 +206,10 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
 
   private openStream(): void {
     if (!this.running || !this.host) {
-      if (!this.host) this.setState("error");
+      if (!this.host) {
+        this.reportFailure("no host", "no address is set; not connecting until one is", "No address is set · add it under Wireless Gear");
+        this.setState("error");
+      }
       return;
     }
     this.attempt++;

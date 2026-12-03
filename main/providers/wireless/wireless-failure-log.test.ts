@@ -241,3 +241,21 @@ describe("a wireless failure reaches /log without a debug variable", () => {
     }
   });
 });
+
+describe("a wireless connection with no address", () => {
+  it("says so on the card and in /log, for every driver", async () => {
+    for (const make of [() => new SennheiserSpectera(), () => new SennheiserEwDx(), () => new ShureUlxd()]) {
+      const p = make();
+      const seen: (string | null)[] = [];
+      p.onConnectionStateChange((s: ConnectionState, m: string | null) => {
+        if (s === "error") seen.push(m);
+      });
+      const lines = await captured(async () => {
+        await p.connect({ host: "", port: 1 });
+        await p.disconnect();
+      });
+      assert.deepEqual(seen, ["No address is set · add it under Wireless Gear"], `${p.constructor.name}: the card would say a bare Error`);
+      assert.ok(lines.some((l) => /no address is set/.test(l)), `${p.constructor.name}: /log says nothing. Saw: ${JSON.stringify(lines)}`);
+    }
+  });
+});

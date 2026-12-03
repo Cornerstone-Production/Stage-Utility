@@ -337,7 +337,7 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
 
   private async openSocket(): Promise<void> {
     if (!this.cfg.host) {
-      console.error(`[shure:${this.id}] no host configured`);
+      this.reportFailure("no host", "no address is set; not connecting until one is", "No address is set · add it under Wireless Gear");
       this.setState("error");
       return;
     }

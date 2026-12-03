@@ -138,7 +138,10 @@ export abstract class SennheiserSscBase extends DeviceProviderBase implements De
 
   private open(): void {
     if (!this.running || !this.host) {
-      if (!this.host) this.setState("error");
+      if (!this.host) {
+        this.reportFailure("no host", "no address is set; not connecting until one is", "No address is set · add it under Wireless Gear");
+        this.setState("error");
+      }
       return;
     }
     this.setState("connecting");
