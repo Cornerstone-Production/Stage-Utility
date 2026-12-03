@@ -8,14 +8,10 @@
 // NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND (see test-dom.ts).
 
 import { strict as assert } from "node:assert";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 import { after, afterEach, describe, test } from "node:test";
+import { tempDataDir } from "../../main/services/fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "su-wireless-panel-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("su-wireless-panel-", { home: true });
 
 const { eventually, installRenderDom, settle, unmountAndTeardown } = await import("../test-dom.js");
 const teardown = installRenderDom();
@@ -43,7 +39,6 @@ const { WirelessConnectionsPanel } = await import("./wireless-connections-panel.
 
 after(async () => {
   await unmountAndTeardown(cleanup, teardown);
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 const clients: InstanceType<typeof QueryClient>[] = [];
 afterEach(() => {
