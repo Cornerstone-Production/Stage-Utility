@@ -41,7 +41,7 @@ export class DeviceManager {
 
   // Optional listener notified whenever a provider's connection state changes.
   private connectionStateListener:
-    | ((connId: string, state: ConnectionState) => void)
+    | ((connId: string, state: ConnectionState, message: string | null) => void)
     | null = null;
 
   // Notified when a provider learns, or sees a change to, the certificate its device presents.
@@ -49,7 +49,7 @@ export class DeviceManager {
 
   /** Register a listener for async connection-state transitions. */
   setConnectionStateListener(
-    cb: (connId: string, state: ConnectionState) => void,
+    cb: (connId: string, state: ConnectionState, message: string | null) => void,
   ): void {
     this.connectionStateListener = cb;
   }
@@ -140,7 +140,7 @@ export class DeviceManager {
         // Already connected; update name in case it changed.
         existing.connectionName = conn.name;
         conn.connection = existing.provider.getConnectionState();
-        conn.message = null;
+        conn.message = existing.provider.getConnectionMessage();
         continue;
       }
 
@@ -162,11 +162,14 @@ export class DeviceManager {
       });
 
       // Forward async connection-state changes to WirelessManager.
-      provider.onConnectionStateChange((newState) => {
+      provider.onConnectionStateChange((newState, message) => {
         // Keep the in-memory WirelessConnection list consistent.
         const liveConn = connections.find((c) => c.id === connectionId);
-        if (liveConn) liveConn.connection = newState;
-        this.connectionStateListener?.(connectionId, newState);
+        if (liveConn) {
+          liveConn.connection = newState;
+          liveConn.message = message;
+        }
+        this.connectionStateListener?.(connectionId, newState, message);
       });
       const connectedWith: ConnectedWith = { providerId: conn.providerId, config: { ...conn.config } };
       provider.onCertificate?.((event) => this.certificateListener?.(connectionId, event, connectedWith));
@@ -180,7 +183,7 @@ export class DeviceManager {
         await provider.connect({ ...conn.config, meterRateMs: this.meterRateMs, tlsPin: conn.tlsPin ?? null });
         this.entries.set(connectionId, { provider, connectionId, connectionName, ...connectedWith });
         conn.connection = provider.getConnectionState();
-        conn.message = null;
+        conn.message = provider.getConnectionMessage();
         console.log(`[device-manager] connected: ${connectionId} (${conn.name})`);
       } catch (err) {
         const msg = errorMessage(err);

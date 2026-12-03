@@ -131,8 +131,8 @@ class WirelessManager {
     await this.reconcile();
 
     // Wire async state-change notifications from the device layer.
-    deviceManager.setConnectionStateListener((connId, state) => {
-      this.patchRuntimeState(connId, state);
+    deviceManager.setConnectionStateListener((connId, state, message) => {
+      this.patchRuntimeState(connId, state, message);
       this.broadcast();
     });
     deviceManager.setCertificateListener((connId, event, from) => void this.onCertificate(connId, event, from));
@@ -420,12 +420,11 @@ class WirelessManager {
   }
 
   /** Update a single connection's runtime state without reloading from disk. */
-  private patchRuntimeState(connId: string, state: ConnectionState): void {
+  private patchRuntimeState(connId: string, state: ConnectionState, message: string | null): void {
     const conn = this.connections.find((c) => c.id === connId);
     if (!conn) return;
     conn.connection = state;
-    // Clear transient error message once the connection recovers.
-    if (state === "connected" || state === "disconnected") conn.message = null;
+    conn.message = message;
   }
 
   /**

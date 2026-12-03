@@ -43,6 +43,8 @@ type Mode =
   | "notfound"; // answers the stream request 404: a wrong port, or API access off
 
 let mode: Mode = "dead";
+/** What the stand-in answers the subscription PUT with. */
+let putStatus = 200;
 let server: SelfSignedServer;
 const held = new Set<http.ServerResponse>();
 /** What the server presents unless a case swaps it, and what the cases remember. */
@@ -72,7 +74,7 @@ before(async () => {
       return;
     }
     if (req.method === "PUT") {
-      res.writeHead(200).end();
+      res.writeHead(putStatus).end();
       return;
     }
     // Anything else is the driver checking on a quiet stream.
@@ -86,7 +88,7 @@ after(async () => {
   await server.close();
 });
 
-type Watch = { p: SennheiserSpectera; states: ConnectionState[]; statuses: DeviceStatus[]; certs: CertificateEvent[] };
+type Watch = { p: SennheiserSpectera; states: ConnectionState[]; messages: (string | null)[]; statuses: DeviceStatus[]; certs: CertificateEvent[] };
 
 /**
  * `timeoutMs` bounds the connect and handshake (the agent's and the reader's)
@@ -109,9 +111,13 @@ async function watch(m: Mode, timeoutMs = 500, { opens = true, ...cfg }: { opens
   // Retries as soon as the service window allows, so a case can watch several.
   knobs.reconnectMs = 1;
   const states: ConnectionState[] = [];
+  const messages: (string | null)[] = [];
   const statuses: DeviceStatus[] = [];
   const certs: CertificateEvent[] = [];
-  p.onConnectionStateChange((s) => states.push(s));
+  p.onConnectionStateChange((s, m) => {
+    states.push(s);
+    messages.push(m);
+  });
   p.onStatus((s) => statuses.push(s));
   p.onCertificate((e) => certs.push(e));
   await p.connect({ host: "localhost", port: server.port, password: "pw", ...cfg });
@@ -120,7 +126,7 @@ async function watch(m: Mode, timeoutMs = 500, { opens = true, ...cfg }: { opens
     knobs.idleMs = IDLE_MS;
     knobs.armStreamWatchdog(); // the window is read when armed; re-arm so the short one applies from now
   }
-  return { p, states, statuses, certs };
+  return { p, states, messages, statuses, certs };
 }
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -190,14 +196,42 @@ describe("a Spectera stream that goes silent", () => {
   });
 
   it("reads error, not connecting, when the base station answers the stream with a 404", async () => {
-    const { p, states } = await watch("notfound", 5_000, { opens: false });
+    const { p, states, messages } = await watch("notfound", 5_000, { opens: false });
     try {
       assert.ok(
         await until(() => states.includes("error"), 2_500),
         `a base station answering 404 left the connection at: ${states.join(" → ")}`,
       );
+      assert.match(messages[states.indexOf("error")] ?? "", /HTTP 404/, "the card would say a bare Error");
     } finally {
       await p.disconnect();
+    }
+  });
+
+  it("takes the sentence off the card once the base station answers again", async () => {
+    const w = await watch("notfound", 5_000, { opens: false });
+    try {
+      assert.ok(await until(() => w.states.includes("error"), 2_500), `never failed: ${w.states.join(" → ")}`);
+      mode = "quiet"; // the retry, at 1 ms, now reaches a working stream
+      assert.ok(await until(() => w.states.at(-1) === "connected", 5_000), `never recovered: ${w.states.join(" → ")}`);
+      assert.equal(w.messages.at(-1), null, "a recovered connection kept saying why it failed");
+    } finally {
+      await w.p.disconnect();
+    }
+  });
+
+  it("says the telemetry subscription was refused, though the stream is open", async () => {
+    putStatus = 403;
+    try {
+      const w = await watch("quiet", 1_000, { opens: true });
+      try {
+        assert.ok(await until(() => w.states.at(-1) === "error", 3_000), `the refusal left the card at: ${w.states.join(" → ")}`);
+        assert.match(w.messages.at(-1) ?? "", /telemetry subscription \(HTTP 403\)/);
+      } finally {
+        await w.p.disconnect();
+      }
+    } finally {
+      putStatus = 200;
     }
   });
 });
@@ -423,6 +457,11 @@ describe("a Spectera connection with no API password", () => {
       assert.deepEqual(pinned(w!.certs).map((p) => p.certSha256), [sha(original)], "the certificate was not remembered");
       assert.equal(w!.states.filter((s) => s === "connecting").length, 1, `it retried: ${w!.states.join(" → ")}`);
       assert.equal(said(lines, "has no API password; not connecting until one is set").length, 1, JSON.stringify(lines));
+      assert.equal(
+        w!.messages[w!.states.lastIndexOf("error")],
+        "No API password is set · add it under Wireless Gear",
+        "the card would say a bare Error",
+      );
     } finally {
       await w!.p.disconnect();
     }

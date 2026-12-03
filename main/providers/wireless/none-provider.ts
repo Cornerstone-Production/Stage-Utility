@@ -24,8 +24,12 @@ export class NoneProvider implements DeviceProvider {
     // Never emits.
   }
 
-  onConnectionStateChange(_cb: (state: ConnectionState) => void): void {
+  onConnectionStateChange(_cb: (state: ConnectionState, message: string | null) => void): void {
     // Never transitions — inert placeholder.
+  }
+
+  getConnectionMessage(): string | null {
+    return null;
   }
 
   getConnectionState(): ConnectionState {

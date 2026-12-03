@@ -147,7 +147,7 @@ export abstract class SennheiserSscBase extends DeviceProviderBase implements De
 
     sock.on("message", (msg: Buffer) => this.onDatagram(msg.toString("utf8")));
     sock.on("error", (err: NodeJS.ErrnoException) => {
-      this.reportFailure(`socket ${err.code ?? err.message}`, `${this.where()} socket error: ${scrub(err.message)}`);
+      this.reportFailure(`socket ${err.code ?? err.message}`, `${this.where()} socket error: ${scrub(err.message)}`, "Can't reach the receiver · check its address and network");
       // The link's ping, poll and watchdog go with its socket; the retry brings
       // new ones. Left running, the watchdog reported the same outage again as
       // "has not answered".
@@ -170,7 +170,7 @@ export abstract class SennheiserSscBase extends DeviceProviderBase implements De
     try {
       sock.bind();
     } catch (err) {
-      this.reportFailure("bind", `could not open a UDP socket for ${this.where()}: ${scrub(String(err))}`);
+      this.reportFailure("bind", `could not open a UDP socket for ${this.where()}: ${scrub(String(err))}`, "Could not open a network socket · check the server's network");
       this.setState("error");
       this.scheduleReconnect();
     }
@@ -200,7 +200,7 @@ export abstract class SennheiserSscBase extends DeviceProviderBase implements De
       } catch (err) {
         // Not a link failure — the receiver answered — so on its own key, where
         // it can neither end an outage nor be hidden by one.
-        this.reportFailure("parse", `${this.where()} sent a frame this driver could not read: ${scrub(String(err))}`, "frame");
+        this.reportFailure("parse", `${this.where()} sent a frame this driver could not read: ${scrub(String(err))}`, null, "frame");
       }
     }
   }
@@ -224,6 +224,7 @@ export abstract class SennheiserSscBase extends DeviceProviderBase implements De
         "silent",
         `${this.where()} has not answered for ${RESPONSE_TIMEOUT_MS / 1000}s; marking its channels offline. ` +
           "Check the address, and that the receiver's network control is on.",
+        "The receiver stopped answering · check its address and that network control is on",
       );
       // Channels go offline once per silence; the report repeats so the outage
       // log can remind (it stays quiet between reminders).

@@ -28,6 +28,9 @@ import type { CertificateChange, DeviceChannel, DeviceProvider, TlsPin, TrustOut
 import { DeviceProviderBase, blankChannel, type ChannelState } from "./device-provider-base.js";
 import { PinnedAgent, pinFromStored, pinOf, presentedInstead, readPresentedCertificate, type PresentedCertificate } from "./tls-certificate.js";
 
+/** The card's badge when the base station cannot be reached at all. */
+const UNREACHABLE = "Can't reach the base station · check its address and network";
+
 const DEBUG = !!process.env.SPECTERA_DEBUG;
 const DEFAULT_PORT = 443;
 const USERNAME = "controlSennheiser"; // fixed per Sennheiser SSCv2 auth
@@ -218,7 +221,7 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
       // The base station keeps its API off until a password is set there, so a
       // request without one can only be refused. Nothing is sent and nothing is
       // retried: the save that sets the password reconnects.
-      this.reportFailure("no password", `${this.where()} has no API password; not connecting until one is set`);
+      this.reportFailure("no password", `${this.where()} has no API password; not connecting until one is set`, "No API password is set · add it under Wireless Gear");
       this.setState("error");
       return;
     }
@@ -235,6 +238,7 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
             "auth",
             `${this.where()} refused the API password (HTTP ${res.statusCode}). ` +
               "Check the password under Wireless Gear, and that API access is enabled on the base station.",
+            "The base station refused the API password · check it under Wireless Gear",
           );
           res.resume();
           // Done with this request: its watchdog would otherwise fire while the
@@ -245,7 +249,9 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
           return;
         }
         if (res.statusCode !== 200) {
-          this.reportFailure(`status ${res.statusCode}`, `${this.where()} answered the telemetry stream with HTTP ${res.statusCode}`);
+          this.reportFailure(`status ${res.statusCode}`, `${this.where()} answered the telemetry stream with HTTP ${res.statusCode}`,
+            `The base station refused the telemetry stream (HTTP ${res.statusCode}) · check that its API is on`,
+          );
           res.resume();
           this.abortStream();
           this.setState("error");
@@ -271,7 +277,7 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
         this.onAnotherKey(presented);
         return;
       }
-      this.reportFailure(`error ${err.code ?? err.message}`, `${this.where()} stream failed: ${scrub(err.message)}`);
+      this.reportFailure(`error ${err.code ?? err.message}`, `${this.where()} stream failed: ${scrub(err.message)}`, UNREACHABLE);
       this.onStreamClosed();
     });
     keepSocketAlive(req, STREAM_KEEPALIVE_MS);
@@ -299,7 +305,7 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
     } catch (err) {
       if (!current()) return null;
       const e = err as NodeJS.ErrnoException;
-      this.reportFailure(`error ${e.code ?? e.message}`, `${this.where()} stream failed: ${scrub(errorMessage(err))}`);
+      this.reportFailure(`error ${e.code ?? e.message}`, `${this.where()} stream failed: ${scrub(errorMessage(err))}`, UNREACHABLE);
       this.onStreamClosed();
       return null;
     }
@@ -351,6 +357,7 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
       this.reportFailure(
         `certificate unreadable ${cert.certSha256}`,
         `${this.where()} its remembered certificate cannot be read, so nothing is sent until one is trusted (presented ${short(cert.certSha256)})`,
+        "The remembered certificate cannot be read · trust the base station's certificate to connect",
       );
       this.onStreamClosed();
       return;
@@ -374,6 +381,7 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
       `certificate ${cert.certSha256}`,
       `${this.where()} presented a different certificate (${short(cert.certSha256)}, remembered ${short(pin?.certSha256 ?? "?")}); ` +
         "refused before sending the password",
+      "The base station presented a different certificate · review it on this card",
     );
     this.onStreamClosed();
   }
@@ -390,6 +398,7 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
       this.reportFailure(
         "no answer",
         `${this.where()} did not open the telemetry stream within ${this.idleMs / 1000}s; marking its packs offline`,
+        "The base station did not open the telemetry stream · check its address and network",
       );
       this.onStreamClosed();
       return;
@@ -436,6 +445,7 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
         "silent",
         `${this.where()} sent nothing for ${this.idleMs / 1000}s and did not answer a check (${scrub(err.message)}); ` +
           "marking its packs offline",
+        "The base station stopped answering · check its network",
       );
       this.onStreamClosed();
     });
@@ -526,8 +536,10 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
           this.reportFailure(
             `subscribe ${code}`,
             `${this.where()} refused the telemetry subscription (HTTP ${code}); the stream is open but no readings will arrive`,
+            `The base station refused the telemetry subscription (HTTP ${code}) · no readings will arrive`,
             "subscribe",
           );
+          this.setState("error");
         }
         res.resume();
       },
@@ -538,8 +550,10 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
       this.reportFailure(
         `subscribe ${err.code ?? err.message}`,
         `${this.where()} telemetry subscription failed: ${scrub(err.message)}`,
+        "The telemetry subscription failed · check the base station's network",
         "subscribe",
       );
+      this.setState("error");
     });
     put.write(body);
     put.end();

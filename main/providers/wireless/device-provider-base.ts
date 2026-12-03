@@ -112,9 +112,12 @@ const WIRELESS_CHANNEL = "wireless:connections-changed";
 
 export abstract class DeviceProviderBase {
   private statusCb: ((s: DeviceStatus) => void) | null = null;
-  private connCb: ((state: ConnectionState) => void) | null = null;
+  private connCb: ((state: ConnectionState, message: string | null) => void) | null = null;
   private certCb: ((event: CertificateEvent) => void) | null = null;
   private connState: ConnectionState = "disconnected";
+  /** What the card says beside "Error": the last failure's operator sentence. */
+  private connMessage: string | null = null;
+  private failureShown: string | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private readonly intervals = new Map<string, NodeJS.Timeout>();
   private watchdog: NodeJS.Timeout | null = null;
@@ -127,7 +130,7 @@ export abstract class DeviceProviderBase {
     this.statusCb = cb;
   }
 
-  onConnectionStateChange(cb: (state: ConnectionState) => void): void {
+  onConnectionStateChange(cb: (state: ConnectionState, message: string | null) => void): void {
     this.connCb = cb;
   }
 
@@ -140,16 +143,27 @@ export abstract class DeviceProviderBase {
     return this.connState;
   }
 
+  getConnectionMessage(): string | null {
+    return this.connMessage;
+  }
+
   /** A certificate learned, or a change to it, for the manager to keep. */
   protected emitCertificate(event: CertificateEvent): void {
     this.certCb?.(event);
   }
 
-  /** Report a connection state, but only when it actually changed. */
+  /**
+   * Report a connection state, but only when it or its message changed. An
+   * error carries the sentence its last failure was reported with; any other
+   * state clears it, so a recovered link does not keep saying why it failed.
+   */
   protected setState(s: ConnectionState): void {
-    if (s === this.connState) return;
+    if (s !== "error") this.failureShown = null;
+    const message = s === "error" ? this.failureShown : null;
+    if (s === this.connState && message === this.connMessage) return;
     this.connState = s;
-    this.connCb?.(s);
+    this.connMessage = message;
+    this.connCb?.(s, message);
   }
 
   /** Push one channel's telemetry to the device manager. */
@@ -257,8 +271,14 @@ export abstract class DeviceProviderBase {
    * outage, and must not end or extend one. `message` is the operator's line,
    * without the tag; every device- or operator-supplied value in it is scrubbed
    * by the caller.
+   *
+   * `shown` is what the card's badge says if the driver goes to "error" over
+   * this: what is wrong and where to fix it, in fixed copy with no raw error
+   * text (that stays on the log line). Null for a failure that is not the
+   * link's, which must not change what the badge says.
    */
-  protected reportFailure(kind: string, message: string, key: OutageKey = "link"): void {
+  protected reportFailure(kind: string, message: string, shown: string | null, key: OutageKey = "link"): void {
+    if (shown !== null) this.failureShown = shown;
     const d = this.outages.fail(key, kind, Date.now());
     if (d.log) console.warn(`${this.logTag()} ${message}${d.note}`);
   }

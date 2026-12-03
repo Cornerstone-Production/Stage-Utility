@@ -220,11 +220,11 @@ describe("a wireless failure reaches /log without a debug variable", () => {
     try {
       const inner = p as unknown as {
         sessionUuid: string | null;
-        reportFailure(kind: string, message: string, key: string): void;
+        reportFailure(kind: string, message: string, shown: string | null, key: string): void;
         handleEvent(e: { event: string | null; data: string }): void;
       };
       const lines = await captured(async () => {
-        inner.reportFailure("subscribe 403", "refused the telemetry subscription", "subscribe");
+        inner.reportFailure("subscribe 403", "refused the telemetry subscription", null, "subscribe");
         inner.sessionUuid = "session";
         mock.timers.tick(3 * 60 * 1000);
         inner.handleEvent({

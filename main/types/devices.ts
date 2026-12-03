@@ -155,7 +155,9 @@ export interface DeviceProvider {
   listChannels(): Promise<DeviceChannel[]>;
   onStatus(cb: (s: DeviceStatus) => void): void;
   /** Register a callback that fires whenever the provider's connection state transitions. */
-  onConnectionStateChange(cb: (state: ConnectionState) => void): void;
+  onConnectionStateChange(cb: (state: ConnectionState, message: string | null) => void): void;
+  /** What the driver says is wrong while it is in "error"; null otherwise. */
+  getConnectionMessage(): string | null;
   /** Register a callback for a certificate learned or changed. Only a provider
    *  that remembers a certificate has this. */
   onCertificate?(cb: (event: CertificateEvent) => void): void;

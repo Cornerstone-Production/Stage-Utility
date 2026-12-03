@@ -371,12 +371,12 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
     });
 
     socket.on("timeout", () => {
-      this.reportFailure("timeout", "socket timeout");
+      this.reportFailure("timeout", "socket timeout", "Can't reach the receiver · check its address and network");
       socket.destroy();
     });
 
     socket.on("error", (err) => {
-      this.reportFailure(`error ${(err as NodeJS.ErrnoException).code ?? err.message}`, `socket error: ${scrub(err.message)}`);
+      this.reportFailure(`error ${(err as NodeJS.ErrnoException).code ?? err.message}`, `socket error: ${scrub(err.message)}`, "Can't reach the receiver · check its address and network");
       this.setState("error");
       // Tear down so 'close' fires and we reconnect with back-off, rather than
       // leaving a half-open socket lingering.
