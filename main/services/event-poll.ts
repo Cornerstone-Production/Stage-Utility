@@ -16,6 +16,7 @@
 // directly by a test rather than through a socket.
 
 import { scrub } from "./scrub.js";
+import { clearedInterval } from "./timers.js";
 
 /** One recorded broadcast, kept as the JSON string the transport will send. */
 export interface PollFrame {
@@ -282,9 +283,7 @@ export class EventPollHub {
 
   /** Public so a shutting-down server, or a test, leaves no timer behind. */
   stopSweep(): void {
-    if (!this.sweepTimer) return;
-    clearInterval(this.sweepTimer);
-    this.sweepTimer = null;
+    this.sweepTimer = clearedInterval(this.sweepTimer);
   }
 
   /**

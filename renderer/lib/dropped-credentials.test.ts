@@ -57,3 +57,18 @@ test("the combined notice is null when nothing was cleared, and the message when
     droppedCredentialMessage("OBS", ["Password"]),
   );
 });
+
+test("a save that also forgot a remembered certificate says so in the same notice", () => {
+  assert.equal(
+    droppedCredentialNotice("Spectera", SCHEMA, { password: FORM_MASK }, { host: "b" }, { password: "" }, true),
+    `${droppedCredentialMessage("Spectera", ["Password"])} The remembered certificate was forgotten too.`,
+  );
+});
+
+test("a save that forgot only a remembered certificate says that alone", () => {
+  assert.equal(
+    droppedCredentialNotice("Spectera", SCHEMA, { password: "" }, { host: "b" }, { password: "" }, true),
+    "Spectera: the remembered certificate was forgotten because the address or provider changed.",
+  );
+  assert.equal(droppedCredentialNotice("Spectera", SCHEMA, { password: "" }, { host: "b" }, { password: "" }, false), null);
+});

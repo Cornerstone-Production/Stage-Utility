@@ -17,6 +17,7 @@
 // service it went live in July.
 
 import { DataStore } from "./data-store.js";
+import { scrubError } from "./scrub.js";
 
 /** Platform id -> ISO moment we first saw it live. */
 type Starts = Record<string, string>;
@@ -64,7 +65,7 @@ export const streamStartStore = {
       // Reported rather than swallowed, but not thrown: losing the persisted
       // start costs an accurate clock after a restart, and taking the poll down
       // with it would cost the live indicator entirely.
-      console.error("[stream-starts] could not persist the observed start:", err);
+      console.error("[stream-starts] could not persist the observed start:", scrubError(err));
     });
     return now;
   },
@@ -75,7 +76,7 @@ export const streamStartStore = {
     if (cache[platform] === startedAt) return;
     cache = { ...cache, [platform]: startedAt };
     void store.save(cache).catch((err) => {
-      console.error("[stream-starts] could not persist the reported start:", err);
+      console.error("[stream-starts] could not persist the reported start:", scrubError(err));
     });
   },
 
@@ -86,7 +87,7 @@ export const streamStartStore = {
     delete next[platform];
     cache = next;
     void store.save(cache).catch((err) => {
-      console.error("[stream-starts] could not clear the observed start:", err);
+      console.error("[stream-starts] could not clear the observed start:", scrubError(err));
     });
   },
 

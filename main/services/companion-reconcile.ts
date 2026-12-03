@@ -58,6 +58,7 @@ import {
   shortLocation,
 } from "./companion-fingerprint.js";
 import type { Rule } from "../types/automation.js";
+import { clearedInterval } from "./timers.js";
 
 /** Room for a whole sentence: scrub()'s 200-character default would cut a moved
  *  line off mid-coordinate, and these lines are what an operator reads. */
@@ -876,8 +877,5 @@ export function startCompanionReconcile(hasHost: boolean): void {
  * "start(false)" is a strange way for anything else to say "stop".
  */
 export function stopCompanionReconcile(): void {
-  if (timer) {
-    clearInterval(timer);
-    timer = null;
-  }
+  timer = clearedInterval(timer);
 }

@@ -7,6 +7,7 @@
 //
 // Imports nothing from Testing Library, as fetch-log.ts does not.
 
+import { planOwnedPress, type OwnedPressRequest } from "@main/services/owned-press-plan.js";
 import type { ParamDef, Rule } from "@main/types/automation.js";
 import type { CuesLive } from "../main/use-cue-live.js";
 import { reply, stubFetchWithLog } from "./fetch-log.js";
@@ -91,6 +92,8 @@ export function serve(opts: {
   companionDown?: boolean;
   /** Companion answers, with no page that has anything on it. */
   noPages?: boolean;
+  /** The layout's revision after the server's bind of the stored Button, carried on every owned-press reply. */
+  layoutRev?: number;
   /** Holds every rule write (POST or PATCH) until this settles, so a test can act while one is in flight. */
   hold?: Promise<void>;
   /** Answers first: a request it answers (anything but undefined) is not the shared server's. */
@@ -123,6 +126,31 @@ export function serve(opts: {
       }
       return reply(200, { rules: s.rules, settings: {} });
     }
+    if (path === "/api/automation/owned-press" && init?.method === "POST") return (async () => {
+      // The server's one request, answered by the server's own plan over this rule list, and
+      // recorded as the POST or PATCH it comes to: what these tests have always asserted on.
+      const request = JSON.parse(String(init.body)) as OwnedPressRequest;
+      const usage = new Map(Object.entries((opts.usage ?? {}) as Record<string, { viewId: string; objectId: string }[]>));
+      const plan = await planOwnedPress(request, { rules: s.rules, usage: usage as never, manifest: () => manifest().manifest });
+      if (plan.kind === "update") {
+        s.patches.push({ id: plan.id, patch: plan.patch });
+        if (opts.refuse) return reply(400, { error: "refused" });
+        const at = s.rules.findIndex((r) => r.id === plan.id);
+        const merged = { ...s.rules[at], ...plan.patch } as unknown as Rule;
+        s.rules[at] = merged;
+        return held(reply(200, { cue: plan.cue, rule: { ...merged, issues: [] }, layoutRev: opts.layoutRev }));
+      }
+      s.posts.push(plan.rule as unknown as Record<string, unknown>);
+      if (opts.refuse) return reply(400, { error: 'The command name "btn_x" is already used by "Walk"' });
+      const made = { ...plan.rule, id: `rule-${s.posts.length}` } as Rule;
+      s.rules.push(made);
+      if (plan.handOver) {
+        const at = s.rules.findIndex((r) => r.id === plan.handOver!.id);
+        s.patches.push({ id: plan.handOver.id, patch: { ownedBy: plan.handOver.to } });
+        s.rules[at] = { ...s.rules[at], ownedBy: plan.handOver.to } as Rule;
+      }
+      return held(reply(201, { cue: plan.cue, rule: { ...made, issues: [] }, layoutRev: opts.layoutRev }));
+    })();
     const one = /^\/api\/automation\/rules\/([^/]+)$/.exec(path);
     if (one && init?.method === "PATCH") {
       const patch = JSON.parse(String(init.body)) as Record<string, unknown>;

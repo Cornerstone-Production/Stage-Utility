@@ -40,6 +40,7 @@
 
 import { CARD_HAIRLINE, opaqueGroundFor } from "../types/readout-types.js";
 import type { LayoutObject, View } from "../types/views.js";
+import { mapLayoutObjects, walkLayoutObjects } from "./layout-walk.js";
 
 /**
  * The card the registry used to write, and the one it writes now.
@@ -59,29 +60,20 @@ function isLegacyCard(style: LayoutObject["style"]): boolean {
 }
 
 /**
- * Walk one object and its children bottom-up, asking `transformStyle` for each
- * one's replacement style. `null` means "leave this object's style alone".
- *
- * Shared by both passes below so the reference-preserving walk — the part a
- * test asserts on directly — exists once rather than twice in a file that is
- * already explicit about not wanting two walks over the same tree.
- *
- * Returns the SAME object when nothing in it or its children changed.
+ * One object with the style `transformStyle` gives it. `null` means "leave this
+ * object's style alone", and then the object comes back as itself.
  */
-function mapObjectStyle(
+function restyled(
   o: LayoutObject,
   transformStyle: (style: LayoutObject["style"]) => LayoutObject["style"] | null,
 ): LayoutObject {
-  const kids = o.children?.map((k) => mapObjectStyle(k, transformStyle));
-  const kidsChanged = kids != null && kids.some((k, i) => k !== o.children![i]);
   const style = transformStyle(o.style);
-  if (style == null) return kidsChanged ? { ...o, children: kids } : o;
-  return { ...o, style, ...(kidsChanged ? { children: kids } : null) };
+  return style == null ? o : { ...o, style };
 }
 
-/** Strip every never-chosen default from one object and its children. */
+/** Strip every never-chosen default from one object. */
 function cleanObject(o: LayoutObject): LayoutObject {
-  return mapObjectStyle(o, (style) => {
+  return restyled(o, (style) => {
     const opaque = opaqueGroundFor(style?.background);
     const oldCard = isLegacyCard(style);
     if (!opaque && !oldCard) return null;
@@ -96,7 +88,8 @@ function cleanObject(o: LayoutObject): LayoutObject {
 }
 
 /**
- * Run an object-level migration over every view.
+ * Run an object-level migration over every object of every view, nested ones
+ * included.
  *
  * Shared by both passes below and by the Run an action Button migration. Returns the views array BY REFERENCE when
  * nothing changed, so a load that has already been migrated skips the write
@@ -111,8 +104,8 @@ export function migrateViews(
   const out = views.map((v) => {
     const objects = v.layout?.objects;
     if (!objects?.length) return v;
-    const transformed = objects.map((o) => transformObject(o, v));
-    if (!transformed.some((o, i) => o !== objects[i])) return v;
+    const transformed = mapLayoutObjects(objects, (o) => transformObject(o, v));
+    if (transformed === objects) return v;
     changed = true;
     return { ...v, layout: { ...v.layout!, objects: transformed } };
   });
@@ -124,13 +117,7 @@ export function migrateViews(
  *  Counts an object ONCE however many of its defaults are being replaced. */
 function countMatching(views: readonly View[], matches: (style: LayoutObject["style"]) => boolean): number {
   let n = 0;
-  const walk = (objs: readonly LayoutObject[] | undefined) => {
-    for (const o of objs ?? []) {
-      if (matches(o.style)) n++;
-      walk(o.children);
-    }
-  };
-  for (const v of views) walk(v.layout?.objects);
+  for (const v of views) walkLayoutObjects(v.layout?.objects ?? [], (o) => { if (matches(o.style)) n++; });
   return n;
 }
 
@@ -157,7 +144,7 @@ function hasFaintHairline(style: LayoutObject["style"]): boolean {
  */
 export function migrateCardHairline(views: readonly View[]): View[] {
   return migrateViews(views, (o) =>
-    mapObjectStyle(o, (style) => (hasFaintHairline(style) ? { ...style, borderColor: CARD_HAIRLINE } : null)),
+    restyled(o, (style) => (hasFaintHairline(style) ? { ...style, borderColor: CARD_HAIRLINE } : null)),
   );
 }
 

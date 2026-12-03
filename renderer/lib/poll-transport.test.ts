@@ -99,9 +99,12 @@ let legMs = 0;
  *  a real `Response.json()` does, and the reason the client does not use it. */
 let parseMs = 0;
 
-(globalThis as { fetch?: unknown }).fetch = async (url: unknown) => {
+/** The channels of each subscribe report, in order. */
+const reported: string[][] = [];
+(globalThis as { fetch?: unknown }).fetch = async (url: unknown, init?: { body?: string }) => {
   const href = String(url);
   requests.push(href);
+  if (href.startsWith("/api/events/subscribe") && init?.body) reported.push((JSON.parse(init.body) as { channels: string[] }).channels);
   if (!href.startsWith("/api/events/poll")) return { ok: true, text: async () => "{}", json: async () => ({ ok: true }) };
   if (refusal !== null) {
     const status = refusal;
@@ -362,6 +365,32 @@ describe("?transport=poll", () => {
       "without this the client silently receives every channel on the box, metrics firehose included",
     );
     off();
+    fireReport();
+  });
+
+  test("asks for a history list's removal channel once a frame of it is cached, though nothing reads that list", async () => {
+    // A snapshot is not a resync and changes no subscription, so nothing else
+    // would report again: the panel would never hear the removal that makes
+    // the cached frame stale, and would replay the removed record.
+    const off = onNotification("pco:live", () => {});
+    fireReport();
+    await flush();
+    serves({ seq: 400, resync: false, frames: [{ channel: "attendance:history", data: { serviceKey: "st:p" } }] });
+    firePoll();
+    await flush();
+    assert.ok(fireReport(), "no report was armed when a frame a removal can clear was cached");
+    await flush();
+    assert.ok(reported.at(-1)?.includes("attendance:removed"), `the panel did not ask for the removal channel: ${JSON.stringify(reported.at(-1))}`);
+
+    serves({ seq: 401, resync: false, frames: [{ channel: "attendance:removed", data: { serviceKey: "st:p" } }] });
+    firePoll();
+    await flush();
+    const seen: unknown[] = [];
+    const offLate = onNotification("attendance:history", (p) => seen.push(p));
+    await flush();
+    assert.deepEqual(seen, [], "a subscriber mounting after the removal was handed the removed record");
+    off();
+    offLate();
     fireReport();
   });
 

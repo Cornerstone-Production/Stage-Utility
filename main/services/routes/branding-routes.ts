@@ -5,12 +5,13 @@
 // Extracted verbatim from remote-server.ts's route chain; a bare `return` still
 // means "handled, stop" (see RouteCtx). Ordering within this module is preserved.
 
-import { type RouteCtx, json, error, readBody, MAX_IMAGE_BODY_BYTES } from "./context.js";
+import { type RouteCtx, json, error, MAX_IMAGE_BODY_BYTES, readJsonObject } from "./context.js";
 import { stageController } from "../stage-controller.js";
-import { parseAppIcon, parseCrop } from "../app-icon.js";
+import { isTabBackground, parseAppIcon, parseCrop } from "../app-icon.js";
 import { brandingImageProblem, isStoredBrandingImage, looksLikeStoredRef } from "../branding-image-store.js";
 import { isHex6 } from "../settings-rules.js";
 import { appNameProblem } from "../app-name.js";
+import { NO_TAB_BACKGROUND } from "../install-metadata.js";
 
 export async function brandingRoutes(c: RouteCtx): Promise<void> {
   const { req, res, pathname, url, method } = c;
@@ -24,7 +25,7 @@ export async function brandingRoutes(c: RouteCtx): Promise<void> {
 
     if (method === "POST" && pathname === "/api/branding") {
       // Carries data-URL logos, so it needs headroom over the plain-JSON cap.
-      const body = await readBody(req, MAX_IMAGE_BODY_BYTES) as Record<string, unknown>;
+      const body = await readJsonObject(req, MAX_IMAGE_BODY_BYTES);
       const partial: Record<string, unknown> = {};
       if (typeof body.name === "string") {
         const problem = appNameProblem(body.name);
@@ -96,6 +97,32 @@ export async function brandingRoutes(c: RouteCtx): Promise<void> {
           return;
         }
         partial.icon = icon.value;
+      }
+
+      // One colour on its own, for an icon that is set. The tab's is drawn by the browser from the
+      // stored art, so no image changes. The home-screen's is baked into four PNGs the browser draws;
+      // saved alone it records the colour and Branding redraws the images when it next opens. A few
+      // bytes either way, which is what lets a colour pending as the page closes go out as a
+      // keepalive request; the icon as a whole is five PNGs and cannot.
+      for (const [field, valid, says] of [
+        ["iconBackground", isHex6, "a #rrggbb hex"],
+        ["iconTabBackground", isTabBackground, `a #rrggbb hex or "${NO_TAB_BACKGROUND}"`],
+      ] as const) {
+        if (!(field in body)) continue;
+        const v = body[field];
+        if (!valid(v)) {
+          error(res, `body.${field} must be ${says}`);
+          return;
+        }
+        if ("icon" in body) {
+          error(res, `body.${field} cannot be sent with body.icon, which carries its own backgrounds`);
+          return;
+        }
+        if (!stageController.getState().appIcon192) {
+          error(res, `body.${field} needs a custom icon, and none is set`);
+          return;
+        }
+        partial[field] = v.toLowerCase();
       }
 
       const state = await stageController.setBranding(

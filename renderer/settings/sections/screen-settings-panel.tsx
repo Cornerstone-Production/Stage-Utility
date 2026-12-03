@@ -26,12 +26,12 @@
 import { useState, type FormEvent } from "react";
 import { CopyIcon, PanelRightIcon, XIcon } from "lucide-react";
 
-import { Button, Checkbox, ErrorNote, NumberInput, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Tooltip, toast } from "../../components/ui";
-import { copyText } from "../../lib/clipboard";
+import { Button, Checkbox, ErrorNote, NumberInput, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Tooltip } from "../../components/ui";
+import { copyWithToast } from "../../lib/clipboard";
 import { cn } from "../../lib/cn";
 import { errorMessage } from "@main/services/errors";
 import { KIND_DRAWS_TOP_BAR, screenIsControlSurface, viewShownInSidebar, viewSurface, type CreateScreenInput, type ViewSurface } from "@main/types/views";
-import { useNameDraft } from "../../lib/use-name-draft";
+import { useNameDraft, type RenameResult } from "../../lib/use-name-draft";
 import { useResyncOn } from "../../lib/use-resync-on";
 import { NONE, chooseViewForScreen } from "../screen-role-confirm";
 import { useDevices } from "../../app/screens/use-devices";
@@ -49,6 +49,7 @@ import {
 } from "./screen-panel-parts";
 import { NewScreenBody, STEP_TITLES, type Step } from "./new-screen-body";
 import { ViewBody } from "./view-settings-body";
+import { QUIET_LINK } from "../../lib/link-classes";
 
 /** What the panel is open on. */
 export type PanelTarget =
@@ -74,7 +75,7 @@ export interface PanelDevice {
 /** Everything the panel does to the outside world, as callbacks, so the panel
  *  itself reads from props and a test can drive it with no server behind it. */
 export interface ScreenPanelActions {
-  onRename: (id: string, name: string) => void;
+  onRename: (id: string, name: string) => RenameResult;
   /** Rejects with the server's reason, which the panel shows without closing. */
   onSetSlug: (id: string, slug: string) => Promise<void>;
   onSetView: (id: string, viewId: string | null, expectSurface?: ViewSurface) => void;
@@ -100,7 +101,7 @@ export interface ScreenPanelActions {
   onEditLayout: (viewId: string) => void;
   /** Ask, then remove a screen (and its view, if the operator says so). */
   onRemoveScreen: (outputId: string) => void;
-  onRenameView: (viewId: string, name: string) => void;
+  onRenameView: (viewId: string, name: string) => RenameResult;
   /** Change what a view is for. Asks first when screens show it. */
   onSetViewSurface: (viewId: string, surface: ViewSurface) => void;
   onDuplicateView: (viewId: string) => void;
@@ -205,7 +206,7 @@ function GroupsChecklist({
     if (messageGroups.failed) return <p className="text-caption1 text-danger-11">Couldn't load the groups.</p>;
     if (!messageGroups.known) return <p className="text-caption1 text-fg-subtle">Loading groups...</p>;
     return (
-      <button type="button" onClick={() => onOpenMessagingSettings()} className="text-left text-footnote text-accent hover:underline">
+      <button type="button" onClick={() => onOpenMessagingSettings()} className={cn(QUIET_LINK, "text-left text-footnote")}>
         No groups yet. Make some in Settings → Messages
       </button>
     );
@@ -540,8 +541,11 @@ function EditBody({ output, views, baseUrl, online, messageGroups, created, canR
                 type="button"
                 aria-label="Copy the permanent URL"
                 onClick={async () => {
-                  if (await copyText(permanent)) toast.success("URL copied");
-                  else toast.error("Could not copy — select the URL and copy it by hand");
+                  await copyWithToast(permanent, {
+                    tag: "screens",
+                    ok: "URL copied",
+                    fail: "Could not copy — select the URL and copy it by hand",
+                  });
                 }}
                 className="shrink-0 rounded-md p-1 text-fg-subtle hover:bg-fill hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >

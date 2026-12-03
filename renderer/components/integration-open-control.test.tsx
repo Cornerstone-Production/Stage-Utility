@@ -77,7 +77,6 @@ async function controlled(initial: string | null) {
 const EVERY_CARD = [
   "companion",
   "obs",
-  "openai",
   "osc",
   "planning-center",
   "prodcom",

@@ -18,7 +18,9 @@
 // unchanged: the rules list still renders the collapsed row, and the editor is
 // only ever mounted by this dialog, so the two files split along that line.
 
+import { sameJson } from "@main/services/canonical-json";
 import { errorMessage } from "@main/services/errors";
+import { isRecord } from "@main/types/is-record";
 import { CALL_TRIGGER_ID, calledCueName, encodeAliases, nextAliases, parseAliases } from "@main/services/cue-aliases";
 import {
   choiceList,
@@ -100,6 +102,7 @@ import {
 import { CompanionPressFields } from "./companion-cues";
 import { homeEntity, homeImpact, impactQuestion, makeAutomatic, makeManual, setAside, type SetAside } from "./rule-conversion";
 import { NOT_PICKED_TRIGGERS, PickerField } from "./automation-picker";
+import { logFailure } from "../../lib/report-failure";
 
 // ── Registry shapes (functions are stripped server-side) ──────────────────────
 
@@ -199,8 +202,8 @@ const NO_NAMES: ReadonlySet<string> = new Set();
 function parseRows(value: string | number | undefined): [string, string][] {
   try {
     const parsed: unknown = JSON.parse(String(value ?? "") || "{}");
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return [];
-    return Object.entries(parsed as Record<string, unknown>).map(([k, v]) => [k, String(v ?? "")] as [string, string]);
+    if (!isRecord(parsed)) return [];
+    return Object.entries(parsed).map(([k, v]) => [k, String(v ?? "")] as [string, string]);
   } catch {
     return [];
   }
@@ -1518,7 +1521,7 @@ const roomOf = (params: Record<string, string | number>): string => String(param
 /** One trigger or action, as a rule stores it. */
 type RuleStep = Rule["trigger"];
 
-const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+const same = sameJson;
 
 /**
  * One trigger or action as it should be SAVED, or null when this dialog changed
@@ -1978,6 +1981,7 @@ export function RuleEditorDialog({
       else toast.success(`Test fire: ${r.detail}`);
     } catch (e) {
       toast.error(errorMessage(e));
+      logFailure("automation", "test fire a rule", e, onDraft.id);
     }
   }
 
@@ -2018,6 +2022,7 @@ export function RuleEditorDialog({
       onClose();
     } catch (e) {
       toast.error(errorMessage(e));
+      logFailure("automation", "remove a rule", e, onDraft.id);
     } finally {
       setBusy(false);
     }

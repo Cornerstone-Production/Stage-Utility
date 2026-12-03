@@ -8,18 +8,14 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, describe, test } from "node:test";
+import { describe, test } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const dir = await fs.mkdtemp(path.join(os.tmpdir(), "su-layout-backfill-"));
-process.env.STAGE_UTILITY_DATA = dir;
-process.env.HOME = path.join(dir, "home");
+const dir = tempDataDir("su-layout-backfill-", { home: true });
 
 const { serviceCueLayoutsStore } = await import("./servicecue-layouts-store.js");
 const { assignSlugs, findLayout, isSlug, slugify } = await import("./servicecue-slug.js");
-
-after(() => fs.rm(dir, { recursive: true, force: true }));
 
 const FILE = path.join(dir, "servicecue-layouts.json");
 const rolesFile = path.join(dir, "servicecue-roles.json");

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { cn } from "@renderer/lib/cn";
 import { useLatestRef } from "@renderer/lib/use-latest-ref";
+import { FRAME_SCALE_EVENT } from "@renderer/lib/visual-scale";
 import { previewSrc } from "@renderer/main/preview-url";
 import { PREVIEW_MSG, readPreviewMessage, sendPreviewMessage } from "@renderer/main/preview-messages";
 import { useLivenessProbe, type LivenessProbe } from "./use-liveness-probe";
@@ -84,6 +85,13 @@ export function ViewPreview({
     ro.observe(box);
     return () => ro.disconnect();
   }, []);
+
+  // The page in the frame measures what it draws from its own side, and a
+  // transform on its <iframe> never reaches it as a resize. Tell it, once the new
+  // scale is applied, so its photos ask for the size they are now drawn at.
+  useEffect(() => {
+    iframeRef.current?.contentWindow?.dispatchEvent(new Event(FRAME_SCALE_EVENT));
+  }, [scale]);
 
   // Push the draft into the iframe whenever it changes (best-effort; the ready
   // handshake below guarantees delivery for a freshly (re)loaded iframe).

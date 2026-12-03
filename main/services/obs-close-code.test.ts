@@ -21,13 +21,10 @@
 
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { sleep } from "./fixtures/within.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-utility-obs-close-"));
-process.env.STAGE_UTILITY_DATA = path.join(TMP, "data");
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-utility-obs-close-", { home: true });
 
 const { obsService } = await import("./obs-service.js");
 const { standDownReason, OBS_STAND_DOWN_CODES } = await import("./obs-protocol.js");
@@ -44,8 +41,6 @@ const fake = new FakeObs();
  * is sized to cover both — and the control test is what proves it is wide enough.
  */
 const RECONNECT_WINDOW_MS = 1600;
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function waitForConnected(): Promise<void> {
   const deadline = Date.now() + 5000;
@@ -66,7 +61,6 @@ before(async () => {
 after(async () => {
   obsService.stop();
   await fake.close();
-  await fs.rm(TMP, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
 });
 
 beforeEach(() => {

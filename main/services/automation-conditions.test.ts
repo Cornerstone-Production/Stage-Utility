@@ -12,7 +12,7 @@ import type { PvpLayerDTO } from "../types/pvp.js";
 // Sunday 2026-07-26 is a Sunday; 10:00 local.
 const SUNDAY_10AM = Date.parse("2026-07-26T10:00:00Z");
 const ctx = (over: Partial<ConditionCtx> = {}): ConditionCtx => ({
-  pcoLive: { mode: "item", serviceTimeId: "st1", startsAtMs: SUNDAY_10AM },
+  pcoLive: { mode: "item", running: true, serviceTimeId: "st1", startsAtMs: SUNDAY_10AM },
   pcoConfigured: true,
   serviceTypeId: "weekend",
   integrations: {},
@@ -32,10 +32,25 @@ describe("service.is-live", () => {
   });
   test("does not hold pre-service or when nothing is live", () => {
     assert.equal(
-      c.holds(ctx({ pcoLive: { mode: "preservice", serviceTimeId: null, startsAtMs: null } }), {}, SUNDAY_10AM),
+      c.holds(ctx({ pcoLive: { mode: "preservice", running: false, serviceTimeId: null, startsAtMs: null } }), {}, SUNDAY_10AM),
       false,
     );
     assert.equal(c.holds(ctx({ pcoLive: null }), {}, SUNDAY_10AM), false);
+  });
+});
+
+describe("parked past SERVICE END", () => {
+  // Live parked on the trailing item below SERVICE END: the engine reads it with
+  // live-service-gate.ts serviceRunning, as the recorders do, and hands the
+  // conditions `running: false`. The service is over: teardown may run.
+  const parked = () => ctx({ pcoLive: { mode: "item", running: false, serviceTimeId: "st1", startsAtMs: null } });
+
+  test("is not a service live", () => {
+    assert.equal(AUTOMATION_CONDITIONS["service.is-live"].holds(parked(), {}, SUNDAY_10AM), false);
+  });
+
+  test("lets a no-service-live cue through", () => {
+    assert.equal(AUTOMATION_CONDITIONS["service.is-not-live"].holds(parked(), {}, SUNDAY_10AM), true);
   });
 });
 
@@ -46,7 +61,7 @@ describe("service.is-not-live", () => {
   // Planning Center could not be read at all.
   const c = AUTOMATION_CONDITIONS["service.is-not-live"];
   const live = (mode: string, startsAtMs: number | null) =>
-    ctx({ pcoLive: { mode, serviceTimeId: "st1", startsAtMs } });
+    ctx({ pcoLive: { mode, running: mode === "item", serviceTimeId: "st1", startsAtMs } });
 
   test("holds only when PCO says nothing is on", () => {
     assert.equal(c.holds(live("none", null), {}, SUNDAY_10AM), true);

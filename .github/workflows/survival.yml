@@ -43,13 +43,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            run: bash scripts/survival/run-linux.sh
-          - os: macos-latest
-            run: bash scripts/survival/run-macos.sh
-          - os: windows-latest
-            run: pwsh scripts/survival/run-windows.ps1
+        # macOS runners are scarce: on a feature PR the macOS job could wait 15
+        # minutes for one and be cancelled with no runner at all. It runs where a
+        # release is decided instead: a push to beta, the release PR (beta into
+        # main), and by hand. Linux and Windows run everywhere the paths match.
+        os: ${{ fromJSON((github.ref == 'refs/heads/beta' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.head_ref == 'beta' && github.base_ref == 'main')) && '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest","windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
@@ -59,5 +57,40 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-      - name: Survival test
-        run: ${{ matrix.run }}
+      - name: Survival test (Linux)
+        if: runner.os == 'Linux'
+        run: bash scripts/survival/run-linux.sh
+      - name: Survival test (macOS)
+        if: runner.os == 'macOS'
+        run: bash scripts/survival/run-macos.sh
+      - name: Survival test (Windows)
+        if: runner.os == 'Windows'
+        run: pwsh scripts/survival/run-windows.ps1
+
+  # A job GitHub cancels before any runner picks it up has no steps and no log,
+  # so its red X says nothing. This names it, so a rerun is the obvious answer
+  # rather than a hunt through the survival scripts.
+  runner-check:
+    needs: survival
+    if: always() && needs.survival.result == 'cancelled'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - name: Name any survival job that never got a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          starved=$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs" --paginate \
+            --jq '.jobs[] | select((.name | startswith("survival")) and .conclusion == "cancelled" and ((.runner_name // "") == "") and ((.steps // []) | length) == 0) | .name')
+          if [ -z "$starved" ]; then
+            echo "The cancelled survival job had a runner; read its log."
+            exit 0
+          fi
+          while IFS= read -r name; do
+            echo "::error title=No runner::$name was cancelled before any runner picked it up. Nothing in the survival scripts ran; rerun the job."
+          done <<< "$starved"
+          exit 1

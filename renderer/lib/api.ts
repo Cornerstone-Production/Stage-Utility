@@ -8,11 +8,12 @@
 
 import { errorMessage } from "@main/services/errors";
 import { DEPLOY_NOW_TIMEOUT_MS } from "@main/types/servicecue-deploy";
+import { logToServer } from "./client-log";
 import { isPublicMode } from "./public-mode";
 import { startPublicLive, type PublicLiveDeps } from "./public-live";
 import { readStored } from "./safe-storage";
 import { monotonicNow, serverClock } from "./server-clock";
-import { HYDRATED_CHANNELS, HYDRATED_SET } from "./sse-channels";
+import { HYDRATED_CHANNELS, HYDRATED_SET, REMOVAL_CHANNELS, hasRemovalChannel, staleByRemoval, withRemovalChannels } from "./sse-channels";
 import { SSE_HEARTBEAT_EVENT, SSE_SILENCE_MS } from "@main/types/sse";
 import { createSubscribeReporter } from "./subscribe-reporter";
 import { uid } from "./uid";
@@ -284,11 +285,98 @@ async function asWrite<T>(send: () => Promise<T>): Promise<T> {
   }
 }
 
+// ── Leaving the page ─────────────────────────────────────────────────────────
+//
+// A tab close or a reload inside a debounce tears the page down before the timer
+// fires, and React runs no cleanup then, so what was typed in the last moment is
+// gone. Whatever holds such a value registers a flusher here; on `pagehide` the
+// flushers run, and a write sent while the page is leaving goes out as a keepalive
+// request, which the browser carries on after the page has gone. Both work over
+// plain HTTP, and neither reads a Sec-Fetch-* header.
+
+/** What a keepalive request's body may be. Browsers cap the bodies of all keepalive
+ *  requests in flight at once at 64 KiB, and refuse the whole request above it;
+ *  this stays under, for the headers and a log line that may be in flight beside it. */
+const KEEPALIVE_BODY_LIMIT = 60_000;
+
+/** True from `pagehide` until a `pageshow` says the page came back (the back/forward
+ *  cache restores it with its state, so it must not keep sending keepalive requests). */
+let pageLeaving = false;
+
+const leaveFlushers = new Set<() => void>();
+let leaveListenersOn: Window | null = null;
+
+/** Bound lazily, to whichever window exists when something first registers: a module
+ *  that loaded before the DOM (a test's) must not have missed its one chance. */
+function listenForPageLeave(): void {
+  if (typeof window === "undefined" || leaveListenersOn === window) return;
+  leaveListenersOn = window;
+  window.addEventListener("pagehide", () => {
+    pageLeaving = true;
+    // Every flusher runs even if one throws; the first failure is rethrown after,
+    // so it still reaches the console and window.onerror rather than being eaten.
+    let first: unknown;
+    let failed = false;
+    for (const flush of [...leaveFlushers]) {
+      try {
+        flush();
+      } catch (err) {
+        if (!failed) first = err;
+        failed = true;
+      }
+    }
+    if (failed) throw first;
+  });
+  window.addEventListener("pageshow", () => {
+    pageLeaving = false;
+  });
+}
+
+/**
+ * Run `flush` when the page is leaving, before it is gone. `flush` sends what is
+ * still waiting out a debounce, through `invoke`, which makes that a keepalive
+ * request. Returns the function that unregisters it.
+ */
+export function flushOnPageLeave(flush: () => void): () => void {
+  listenForPageLeave();
+  leaveFlushers.add(flush);
+  return () => {
+    leaveFlushers.delete(flush);
+  };
+}
+
+/** True while the page is leaving: a write that must go out now does not wait behind another. */
+export function pageIsLeaving(): boolean {
+  return pageLeaving;
+}
+
+/** The bytes a request body will put on the wire, or null when it is not a kind this knows. */
+function bodyBytes(body: RequestInit["body"]): number | null {
+  if (body === undefined || body === null) return 0;
+  if (typeof body === "string") return new TextEncoder().encode(body).length;
+  if (body instanceof Blob) return body.size;
+  return null;
+}
+
+/** `init`, made a keepalive request when the page is leaving and the write fits one. */
+function whileLeaving(path: string, init?: RequestInit): RequestInit | undefined {
+  if (!pageLeaving || !init?.method || init.method === "GET" || init.keepalive !== undefined) return init;
+  const size = bodyBytes(init.body);
+  if (size === null) return init;
+  if (size > KEEPALIVE_BODY_LIMIT) {
+    // Not dropped: sent as an ordinary request, which the browser may cancel with the page.
+    // Said on /log, so a note that did not survive a reload is not a mystery.
+    logToServer("api", `a ${size}-byte write to ${path} was still pending as the page closed, over the ${KEEPALIVE_BODY_LIMIT}-byte keepalive limit, so it was sent as an ordinary request and may not have arrived`);
+    return init;
+  }
+  return { ...init, keepalive: true };
+}
+
 async function sendAsAsked<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
     res = await fetch(path, {
-      ...init,
+      ...whileLeaving(path, init),
       headers: { "Content-Type": "application/json", ...init?.headers },
       signal: init?.signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
@@ -404,6 +492,7 @@ export type IpcChannel =
   | "automation:settings"
   | "automation:runRule"
   | "automation:updateRule"
+  | "automation:writeOwnedPress"
   | "backup:getSchedule"
   | "backup:runNow"
   | "backup:setSchedule"
@@ -508,10 +597,6 @@ export type IpcChannel =
   | "messaging:set"
   | "notes:set"
   | "obs:getStatus"
-  | "openai:clearKey"
-  | "openai:getStatus"
-  | "openai:saveKey"
-  | "openai:testKey"
   | "osc:addTarget"
   | "osc:getFeedback"
   | "osc:getFeedbackPort"
@@ -543,21 +628,6 @@ export type IpcChannel =
   | "pco:liveNext"
   | "pco:livePrevious"
   | "people:getCount"
-  | "photoThemes:approve"
-  | "photoThemes:approveAll"
-  | "photoThemes:choosePlan"
-  | "photoThemes:copy"
-  | "photoThemes:createTheme"
-  | "photoThemes:deleteTheme"
-  | "photoThemes:generate"
-  | "photoThemes:getPlanPeople"
-  | "photoThemes:getState"
-  | "photoThemes:keep"
-  | "photoThemes:keepPrompt"
-  | "photoThemes:move"
-  | "photoThemes:redo"
-  | "photoThemes:remove"
-  | "photoThemes:updateTheme"
   | "plans:exportPreview"
   | "plans:upcoming"
   | "presets:delete"
@@ -606,6 +676,7 @@ export type IpcChannel =
   | "security:setHostNames"
   | "servicecue:getConfig"
   | "servicecue:deployNow"
+  | "servicecue:generateToken"
   | "servicecue:getPublish"
   | "servicecue:listLayouts"
   | "servicecue:listRoles"
@@ -742,6 +813,7 @@ export type IpcChannel =
   | "wireless:removeConnection"
   | "wireless:setMeterRate"
   | "wireless:testConnection"
+  | "wireless:trustCertificate"
   | "wireless:updateConnection"
   | "youtube:connectCancel"
   | "youtube:connectDisconnect"
@@ -808,6 +880,10 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
     // Keeping the page itself up to date: the Cloudflare account and token, and "Update the page now".
     case "servicecue:setDeployCredentials":
       return post<T>("/api/servicecue/publish/deploy-credentials", p);
+
+    case "servicecue:generateToken":
+      // Waits for the secret, the page taking it (about 30 s) and the save: past the usual 15 s, so Update the page now's ceiling.
+      return apiFetch<T>("/api/servicecue/publish/generate-token", { method: "POST", body: "{}", signal: AbortSignal.timeout(DEPLOY_NOW_TIMEOUT_MS) });
 
     case "servicecue:deployNow":
       // The answer waits for the whole deploy, which runs well past the usual 15 s.
@@ -1274,7 +1350,7 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
       return post<T>("/api/update/track", p);
 
     case "update:restart":
-      return post<T>("/api/update/restart");
+      return post<T>("/api/update/restart", p);
 
     // ── Config snapshot (backup / restore) ───────────────────────────────
     case "backup:getSchedule":
@@ -1768,6 +1844,11 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
       return post<T>(`/api/wireless/connections/${encodeURIComponent(id)}/test`);
     }
 
+    case "wireless:trustCertificate": {
+      const id = p.id as string;
+      return post<T>(`/api/wireless/connections/${encodeURIComponent(id)}/trust-certificate`, { sha256: p.sha256 });
+    }
+
     // The picker list (id + label, including channels that have never reported).
     case "wireless:listChannels":
       return apiFetch<T>("/api/integrations/wireless/channels");
@@ -1815,6 +1896,7 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
     case "automation:propresenter-macros": return apiFetch("/api/automation/propresenter-macros");
     case "automation:addRule": return post("/api/automation/rules", params);
     case "automation:updateRule": return patch(`/api/automation/rules/${encodeURIComponent((params as { id: string }).id)}`, (params as { patch: unknown }).patch);
+    case "automation:writeOwnedPress": return post("/api/automation/owned-press", params);
     case "automation:removeRule": return del(`/api/automation/rules/${encodeURIComponent((params as { id: string }).id)}`);
     case "automation:runRule": {
       const { id, confirmed } = params as { id: string; confirmed?: boolean };
@@ -1930,57 +2012,6 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
     case "osc:setFeedbackPort":
       return post<T>("/api/osc/feedback-port", p);
 
-    // ── Photo themes (the Mic slots page's Theme photos) ───────────────
-    case "openai:getStatus":
-      return apiFetch<T>("/api/openai");
-    // The key goes in and never comes back: the answer carries only its hint.
-    case "openai:saveKey":
-      return put<T>("/api/openai/key", { apiKey: p.apiKey });
-    case "openai:clearKey":
-      return del<T>("/api/openai/key");
-    case "openai:testKey":
-      return post<T>("/api/openai/test");
-    case "photoThemes:getState":
-      return apiFetch<T>("/api/photo-themes");
-    case "photoThemes:createTheme":
-      return post<T>("/api/photo-themes/themes", { name: p.name, prompt: p.prompt });
-    case "photoThemes:updateTheme":
-      return patch<T>(`/api/photo-themes/themes/${encodeURIComponent(p.id as string)}`, {
-        ...("name" in p ? { name: p.name } : {}),
-        ...("prompt" in p ? { prompt: p.prompt } : {}),
-      });
-    case "photoThemes:deleteTheme":
-      return del<T>(`/api/photo-themes/themes/${encodeURIComponent(p.id as string)}`);
-    case "photoThemes:keepPrompt":
-      return post<T>(`/api/photo-themes/themes/${encodeURIComponent(p.id as string)}/keep-prompt`);
-    // An approval names the edit it was shown, so one that replaced it meanwhile is refused.
-    case "photoThemes:approve":
-      return post<T>(`/api/photo-themes/themes/${encodeURIComponent(p.id as string)}/people/${encodeURIComponent(p.personId as string)}/approve`, { file: p.file });
-    case "photoThemes:keep":
-      return post<T>(`/api/photo-themes/themes/${encodeURIComponent(p.id as string)}/people/${encodeURIComponent(p.personId as string)}/keep`);
-    case "photoThemes:redo":
-      // `planId` and `serviceTypeId` name the plan the redo is for; both or neither.
-      return post<T>(`/api/photo-themes/themes/${encodeURIComponent(p.id as string)}/people/${encodeURIComponent(p.personId as string)}/redo`, p.planId ? { planId: p.planId, serviceTypeId: p.serviceTypeId } : {});
-    case "photoThemes:move":
-      return post<T>(`/api/photo-themes/themes/${encodeURIComponent(p.id as string)}/people/${encodeURIComponent(p.personId as string)}/move`, { to: p.to });
-    case "photoThemes:copy":
-      return post<T>(`/api/photo-themes/themes/${encodeURIComponent(p.id as string)}/people/${encodeURIComponent(p.personId as string)}/copy`, { to: p.to });
-    case "photoThemes:remove":
-      return del<T>(`/api/photo-themes/themes/${encodeURIComponent(p.id as string)}/people/${encodeURIComponent(p.personId as string)}`);
-    case "photoThemes:choosePlan":
-      return patch<T>(`/api/photo-themes/plans/${encodeURIComponent(p.planId as string)}`, {
-        serviceTypeId: p.serviceTypeId,
-        ...(p.sortDate !== undefined ? { sortDate: p.sortDate } : {}),
-        ...("themeId" in p ? { themeId: p.themeId } : {}),
-        ...("show" in p ? { show: p.show } : {}),
-      });
-    case "photoThemes:generate":
-      return post<T>(`/api/photo-themes/plans/${encodeURIComponent(p.planId as string)}/generate`, { serviceTypeId: p.serviceTypeId, mode: p.mode });
-    case "photoThemes:approveAll":
-      return post<T>(`/api/photo-themes/plans/${encodeURIComponent(p.planId as string)}/approve-all`, { people: p.people });
-    case "photoThemes:getPlanPeople":
-      return apiFetch<T>(`/api/photo-themes/plans/${encodeURIComponent(p.planId as string)}?serviceTypeId=${encodeURIComponent(p.serviceTypeId as string)}`);
-
     // ── Window / app ───────────────────────────────────────────────────
     case "window:closeSettings":
       window.close();
@@ -2061,6 +2092,41 @@ const hydratedSet = HYDRATED_SET;
 /** Last payload seen per hydrated channel, for replay to late subscribers. */
 const lastPayload = new Map<string, unknown>();
 
+/** Keep the replay cache current with one frame: a hydrated channel's frame is
+ *  cached, and a removal naming the cached frame's key drops it (see
+ *  REMOVAL_CHANNELS). A frame a removal can clear, newly cached, reports the
+ *  channels again so the removal channel is asked for: a snapshot, or a frame
+ *  that lands after its last reader left, changes no subscription that would. */
+function cacheFrame(channel: string, payload: unknown): void {
+  if (hydratedSet.has(channel)) {
+    const fresh = !lastPayload.has(channel);
+    lastPayload.set(channel, payload);
+    if (fresh && hasRemovalChannel(channel)) {
+      if (sseWorker) workerReport();
+      else reportChannels();
+    }
+  }
+  const stale = staleByRemoval(channel, payload, (h) => lastPayload.get(h));
+  if (stale) lastPayload.delete(stale);
+}
+
+/** Forget every cached frame no reader in this tab holds, as the last
+ *  reader's leaving does, when this tab is on the shared worker and such a
+ *  frame cannot be kept current: the worker's stream came back (it forwards
+ *  the new hello burst only for the channels this tab asked for), or the tab
+ *  went back onto the worker from the direct stream, which cached every
+ *  hydrated channel. The next reader is a 0 to 1 change the worker replays
+ *  from its own cache. */
+function dropUnreadFrames(): void {
+  let dropped = false;
+  for (const channel of lastPayload.keys()) {
+    if (workerHandlers.has(channel)) continue;
+    lastPayload.delete(channel);
+    dropped = true;
+  }
+  if (dropped) workerReport(); // its removal channel is no longer needed
+}
+
 /**
  * Deliver one frame to every direct-path subscriber on a channel.
  *
@@ -2106,8 +2172,9 @@ function fanOut(
   /** For a replay, when its cache took it. Unknown is treated as now. */
   cachedAt?: number,
 ): void {
+  if (!replayed) livePushes.set(channel, (livePushes.get(channel) ?? 0) + 1);
   noteContent(channel, replayed && cachedAt !== undefined ? cachedAt : Date.now());
-  if (hydratedSet.has(channel)) lastPayload.set(channel, payload);
+  cacheFrame(channel, payload);
   if (!callbacks) return;
   for (const cb of [...callbacks]) {
     try {
@@ -2192,7 +2259,7 @@ let reportTimer: ReturnType<typeof setTimeout> | null = null;
 // does not help when a POST outlasts it (a slow Pi), and a stale report landing
 // last would drop channels added after it. See subscribe-reporter.ts.
 const subscribeReporter = createSubscribeReporter(
-  () => [...new Set([...directHandlers.keys(), ...sseListeners.map((l) => l.channel)])],
+  () => withRemovalChannels([...directHandlers.keys(), ...sseListeners.map((l) => l.channel)], lastPayload.keys()),
   (channels) => {
     // Every waiter registered before this report started is answered by it.
     const answering = [...subscribedWaiters];
@@ -2321,10 +2388,13 @@ export interface StreamStatus {
   downSince: number | null;
 }
 let streamStatus: StreamStatus = { up: false, downSince: null };
+/** Times the stream has gone down, for {@link applyReplyUnlessPushed}. */
+let streamDrops = 0;
 const streamStatusListeners = new Set<() => void>();
 
 function noteStream(up: boolean): void {
   if (streamStatus.up === up) return;
+  if (!up) streamDrops++;
   streamStatus = up ? { up: true, downSince: null } : { up: false, downSince: Date.now() };
   for (const cb of streamStatusListeners) cb();
 }
@@ -2487,6 +2557,7 @@ function ensureWorker(): boolean {
       const msg = ev.data as { type?: string; streamOpen?: boolean; delivering?: boolean; channel?: string; data?: unknown };
       if (msg.type === "stream") {
         // Whether the worker's stream is delivering: what every tab on it sees.
+        if (msg.delivering === true && !streamStatus.up) dropUnreadFrames();
         noteStream(msg.delivering === true);
         return;
       }
@@ -2629,6 +2700,9 @@ function scheduleWorkerRetry(): void {
       if (i >= 0) sseListeners.splice(i, 1);
     }
     fallbackWrappers.length = 0;
+    // The direct stream cached every hydrated channel; the worker forwards only
+    // what this tab asks for, so the rest would go stale here unread.
+    dropUnreadFrames();
     // workerHandlers still holds every callback, so the worker picks up exactly
     // what it was carrying before.
     workerReport();
@@ -2672,7 +2746,9 @@ function stopWorkerHeartbeat(): void {
 }
 
 function workerReport(): void {
-  sseWorker?.port.postMessage({ type: "subscribe", channels: [...workerHandlers.keys()] });
+  // With each held channel's removal channel: the worker forwards only what a
+  // port asked for, and this tab's cache must hear a removal (REMOVAL_CHANNELS).
+  sseWorker?.port.postMessage({ type: "subscribe", channels: withRemovalChannels(workerHandlers.keys(), lastPayload.keys()) });
 }
 
 function ensureEventSource(): EventSource {
@@ -2687,11 +2763,12 @@ function ensureEventSource(): EventSource {
   // yet — that is the whole point, since the hydrate lands before the tab that
   // wants it has mounted. These are attached directly to the EventSource and are
   // deliberately NOT in `sseListeners`, so they do not widen the channel filter
-  // reported to the server.
-  for (const channel of HYDRATED_CHANNELS) {
+  // reported to the server. The removal channels too, which drop a cached frame
+  // (REMOVAL_CHANNELS); the reporter asks for them beside the channel they clear.
+  for (const channel of [...HYDRATED_CHANNELS, ...REMOVAL_CHANNELS.keys()]) {
     eventSource.addEventListener(channel, (e: MessageEvent) => {
       try {
-        lastPayload.set(channel, JSON.parse(e.data));
+        cacheFrame(channel, JSON.parse(e.data));
         noteContent(channel, Date.now());
       } catch {
         /* a malformed frame is the dispatcher's problem, not the cache's */
@@ -2895,6 +2972,38 @@ if (typeof document !== "undefined") {
       ensureEventSource();
     }
   });
+}
+
+/** Live frames each channel has delivered to this tab, for {@link applyReplyUnlessPushed}. */
+const livePushes = new Map<string, number>();
+
+/** How many live frames `channel` has delivered to this tab. A write that wants to know whether a push arrived while it was out compares two readings. */
+export const livePushCount = (channel: string): number => livePushes.get(channel) ?? 0;
+
+/**
+ * Send a write whose reply is what the server also pushes on `channel`, and hand
+ * the reply to `apply` unless a live push on that channel reached this tab while
+ * the write was out. The server pushes a change before it replies to the write
+ * that made it, so such a push is as new as the reply or newer, and the reply set
+ * over it would put back what the push replaced: a wireless card's "connected",
+ * turned back into "Connecting…" by a reply read late. Resolves to the reply
+ * either way, for a caller that reads more than the list from it.
+ *
+ * A stream that dropped while the write was out gives the reply back its say:
+ * the write's own push may have been what the drop lost, and a reconnect's hello
+ * replays only some channels' state (a past service's history, for one).
+ *
+ * Only for a write whose change is pushed on `channel` before it is answered,
+ * whatever else is pushed there: a skipped reply's change then always arrives
+ * on its own push. A write that is answered but not pushed would lose its
+ * change on screen whenever another push landed while it was out.
+ */
+export async function applyReplyUnlessPushed<T>(channel: string, write: () => Promise<T>, apply: (reply: T) => void): Promise<T> {
+  const pushes = livePushCount(channel);
+  const drops = streamDrops;
+  const reply = await write();
+  if (streamDrops !== drops || livePushCount(channel) === pushes) apply(reply);
+  return reply;
 }
 
 /**

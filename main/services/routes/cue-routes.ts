@@ -35,8 +35,8 @@
 //
 // Every route must finish responding before it returns (see RouteCtx).
 
-import { type RouteCtx, error, json, readBody } from "./context.js";
-import { errorMessage } from "../errors.js";
+import { type RouteCtx, error, json, readBodyOrEmpty, readJsonObject, replyFailure } from "./context.js";
+import { replyMessage } from "../reply-error.js";
 import { scrub } from "../scrub.js";
 import { automationEngine } from "../automation-engine.js";
 import { companionApi } from "../companion-api.js";
@@ -55,6 +55,8 @@ import { runCompanionReconcile } from "../companion-reconcile.js";
 import { bearerOf, cueTokens, isSameOriginBrowser, refusalReason } from "../cue-tokens.js";
 import { CALL_TRIGGER_ID } from "../automation-triggers.js";
 import { homeAssistantYaml } from "../home-assistant-yaml.js";
+import { originFromHost } from "../http-origin.js";
+import { attachmentDisposition } from "../export-filename.js";
 import { cueStates, cueStatesBody } from "../cue-states.js";
 import { cueManifest } from "../cue-manifest.js";
 import { reservedCueNames } from "../builtin-cues.js";
@@ -102,13 +104,25 @@ async function requireCaller(
 }
 
 
+/** Where the YAML points when neither the LAN address nor the Host header gives one. */
+const FALLBACK_BASE_URL = "http://localhost:8788";
+
 /** Where Home Assistant should send its calls. A LAN IP, never a name. */
 function baseUrlFor(c: RouteCtx): string {
   const lan = stageController.getState().lanUrl;
   if (lan) return lan;
   // Falls back to whatever the caller reached us on, which at worst is the same
-  // address they already typed.
-  return `http://${c.req.headers.host ?? "localhost:8788"}`;
+  // address they already typed. The header is the client's, so it is held to
+  // the same rule as the installer stamp and the History export.
+  const host = c.req.headers.host;
+  const origin = originFromHost(host, false);
+  if (origin) return origin;
+  if (host) {
+    // Not the header itself: it is what was just refused. The address is
+    // written out rather than interpolated, so the line holds no value at all.
+    console.warn("[cues] the Home Assistant YAML was asked for with a Host header that is not a host name; its addresses use http://localhost:8788");
+  }
+  return FALLBACK_BASE_URL;
 }
 
 export async function cueRoutes(c: RouteCtx): Promise<void> {
@@ -124,7 +138,7 @@ export async function cueRoutes(c: RouteCtx): Promise<void> {
       return;
     }
     if (!(await requireCaller(c, { allowSameOrigin: true }))) return;
-    const body = (await readBody(req)) as Record<string, unknown>;
+    const body = await readJsonObject(req);
     if (typeof body.label !== "string" || !body.label.trim()) {
       error(res, "body.label (string) required — it is how you know which token to revoke");
       return;
@@ -134,7 +148,7 @@ export async function cueRoutes(c: RouteCtx): Promise<void> {
       // The secret is in this response and nowhere else, ever again.
       json(res, { token: minted.token, secret: minted.secret }, 201);
     } catch (err) {
-      error(res, errorMessage(err), 400);
+      replyFailure(res, err);
     }
     return;
   }
@@ -167,7 +181,7 @@ export async function cueRoutes(c: RouteCtx): Promise<void> {
     // same entities `/api/cues/manifest` lists.
     text(c, homeAssistantYaml(automationEngine.rulesWithBuiltins(), baseUrlFor(c)), {
       "Content-Type": "text/yaml; charset=utf-8",
-      "Content-Disposition": 'attachment; filename="stage_utility.yaml"',
+      "Content-Disposition": attachmentDisposition("stage_utility.yaml"),
     });
     return;
   }
@@ -226,7 +240,7 @@ export async function cueRoutes(c: RouteCtx): Promise<void> {
 
     // The confirmation may arrive either way round: Home Assistant's
     // rest_command sends a body easily, a shell sends a query string easily.
-    const body = (await readBody(req).catch(() => ({}))) as Record<string, unknown>;
+    const body = await readBodyOrEmpty(req);
     const confirm = url.searchParams.get("confirm") ?? (typeof body.confirm === "string" ? body.confirm : null);
 
     const result = await automationEngine.callByName(callMatch[1]!, {
@@ -396,7 +410,7 @@ export async function cueRoutes(c: RouteCtx): Promise<void> {
 
   if (method === "POST" && pathname === "/api/automation/rules/import-pairs") {
     if (!(await requireCaller(c, { allowSameOrigin: true }))) return;
-    const body = (await readBody(req)) as Record<string, unknown>;
+    const body = await readJsonObject(req);
     // Either key, or both, in ONE request: the dialog offers pairs and single
     // buttons in one list and a single Import button, and two requests would
     // report two half-results for one press.
@@ -656,7 +670,7 @@ async function addPairRules(
       await automationEngine.addRule(rule);
       out.created.push(name);
     } catch (err) {
-      out.skipped.push({ name, why: errorMessage(err) });
+      out.skipped.push({ name, why: replyMessage(err) });
     }
   }
 }
@@ -755,10 +769,12 @@ async function importButtons(raw: unknown[]): Promise<ImportResult> {
       continue;
     }
 
+    // A button offered with a command name and no label is named by its command, never "".
+    const name = spoken || slug;
     const rule: Omit<Rule, "id"> = {
-      name: spoken,
+      name,
       enabled: true,
-      trigger: { id: CALL_TRIGGER_ID, params: { name: slug, says: spoken } },
+      trigger: { id: CALL_TRIGGER_ID, params: { name: slug, says: name } },
       conditions: [{ id: "service.is-not-live", params: {} }],
       action: { id: "companion.press", params: pressParamsFor(button, label) },
       cooldownSec: IMPORT_COOLDOWN_SEC,
@@ -770,7 +786,7 @@ async function importButtons(raw: unknown[]): Promise<ImportResult> {
       await automationEngine.addRule(rule);
       created.push(slug);
     } catch (err) {
-      skipped.push({ name: slug, why: errorMessage(err) });
+      skipped.push({ name: slug, why: replyMessage(err) });
     }
   }
 

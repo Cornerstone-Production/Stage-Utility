@@ -24,13 +24,12 @@
 
 import assert from "node:assert/strict";
 import { describe, test, before, beforeEach, afterEach } from "node:test";
+import { captureConsole } from "./fixtures/capture-console.js";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-secret-migration-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-secret-migration-", { home: true });
 
 const {
   planSecretMigration,
@@ -40,14 +39,12 @@ const {
 } = await import("./integration-manager.js");
 const { settingsStore } = await import("./settings-store.js");
 const { secretsStore } = await import("./secrets.js");
-import { errorMessage } from "./errors.js";
 import type { IntegrationState } from "../types/integrations.js";
 
 const SPACE_ID = "ss-invented-never-real-0003";
 const VEA_SECRET = "vea-invented-client-secret-0003";
 
 const realSetMany = secretsStore.setManySecrets.bind(secretsStore);
-const realError = console.error;
 let logs: string[] = [];
 
 /** sensource's stored config as settings.json actually holds it. */
@@ -68,15 +65,11 @@ describe("a credential migration that cannot write", () => {
     });
   });
 
-  beforeEach(() => {
-    logs = [];
-    console.error = (...args: unknown[]) => {
-      logs.push(args.map((a) => errorMessage(a)).join(" "));
-    };
+  beforeEach((t) => {
+    logs = captureConsole(t, "error");
   });
 
   afterEach(() => {
-    console.error = realError;
     secretsStore.setManySecrets = realSetMany;
   });
 
@@ -152,6 +145,16 @@ describe("a credential migration that cannot write", () => {
 
     // ...and a migration that worked marks nothing at all.
     assert.equal(secretMigrationNotes(plan, { moved: true }).size, 0);
+  });
+
+  test("the note on a row names no file on the server, whatever the failed write said", async () => {
+    const settings = await settingsStore.load();
+    const plan = planSecretMigration(settings.integrationConfigs ?? {})!;
+    const why = `EACCES: permission denied, open '${TMP}/settings.json'`;
+
+    const note = secretMigrationNotes(plan, { moved: false, why }).get("sensource")!;
+    assert.ok(!note.includes(TMP), `the row names the data folder: ${note}`);
+    assert.match(note, /EACCES/, "the code is what an operator searches the log for");
   });
 });
 

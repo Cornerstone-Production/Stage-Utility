@@ -7,18 +7,18 @@ How a version number is decided, what a release contains, and how a server gets 
 Releases are cut automatically from Conventional Commits by
 `.github/workflows/release.yml`.
 
-| Push to | Produces |
-|---|---|
-| `beta` | a prerelease `X.Y.Z-beta.N`, tagged and published as a GitHub prerelease |
-| `main` | the release `X.Y.Z`, tagged and published as the latest GitHub release |
+| Branch | Released | Produces |
+|---|---|---|
+| `beta` | on the hour, when anything merged since the last tag | a prerelease `X.Y.Z-beta.N`, tagged and published as a GitHub prerelease |
+| `main` | on every push | the release `X.Y.Z`, tagged and published as the latest GitHub release |
 
-A push containing only `docs`/`chore`/`refactor`/`test`/`ci`/`build`/`revert` produces
+A release containing only `docs`/`chore`/`refactor`/`test`/`ci`/`build`/`revert` produces
 **no release**, so documentation churn does not mint versions.
 
 Otherwise the level is the highest severity among every commit since the last
-**stable** release — one `feat` among twenty `docs` makes it a minor. `fix`, `perf`
-and `polish` are patch level, so a release of only those is X.Y.Z+1. A `feat`,
-`fix`, `perf` or `polish` scoped to the tooling itself (`release`, `ci`, `dx`,
+**stable** release — one `feat` among twenty `docs` makes it a minor. `add`, `fix`,
+`perf` and `polish` are patch level, so a release of only those is X.Y.Z+1. A
+`feat`, `add`, `fix`, `perf` or `polish` scoped to the tooling itself (`release`, `ci`, `dx`,
 `test`) is left out of that reading, and out of the notes; see
 `scripts/release-level.sh`. Measuring from the last stable rather than the last
 tag is what lets a beta line accumulate:
@@ -36,12 +36,62 @@ The base version moves only when the pending release changes class; refinements
 advance `-beta.N`. The version never decreases — if the beta line already sits above
 what the level implies, it stays.
 
-Prereleases ship continuously, one per push to `beta` that carries a releasable
-commit. Stable releases are promoted about every two weeks, or sooner for a fix that
+Stable releases are promoted about every two weeks, or sooner for a fix that
 cannot wait; see [Release rhythm](../contributing.md#release-rhythm).
 
 Nothing is ever force-pushed. Deployments track these branches, and a rewrite breaks
 their updater.
+
+### Beta on the hour
+
+Merges to `beta` queue. At the top of each hour a scheduled run of the release
+workflow reads `beta`'s head as data, without checking it out or running any of its
+code, and asks `scripts/release-pending.sh` whether there is anything to release. If
+there is, it dispatches the release workflow on `beta`, so each batch appears in the
+Actions list as a `workflow_dispatch` run; that run runs the gate once and releases
+every merge since the last tag together. If not, the scheduled run ends within
+seconds. Both say which on a tagged line in the log and on the run page:
+
+```
+[release] releasing <sha>: 3 commit(s) since v1.29.1-beta.5
+[release] nothing new since v1.29.1-beta.5
+```
+
+Nothing new means `beta`'s head is the last release's bump commit, is already inside
+a release tag (a stable release can ship it before an hourly run tags it), or has no
+commits since the nearest tag (`main` merged back with nothing else). A head the gate has already judged is not judged again
+every hour: one that passed and holds nothing releasable (a `chore`-only merge, or
+`main` merged back after a stable release) stops, and so does one whose gate failed,
+until the next merge. A releasable head that passed but was not tagged, a failed
+signing-key check say, is tried again on the next hour.
+
+If `beta` moves while the run is testing, the version-bump push is refused as not a
+fast-forward and the run stands down green, logging `[release] beta advanced during
+this run, skipping v…; the next hourly run releases it`. It does not test the newer
+head in the same run.
+
+To release `beta` now, for a fix that cannot wait for the hour, or to re-run a gate
+that failed on a flaky test:
+
+```bash
+gh workflow run release.yml --ref beta
+```
+
+This is the same dispatch the hourly run makes. It releases `beta`'s head as it
+stands, and stops, the same way, when nothing is new. Beta's code only ever runs in a
+run on `beta`: a scheduled run has `main`'s token and cache, so it reads `beta`'s
+commits and tags and nothing more.
+
+GitHub runs a scheduled workflow from the default branch, `main`. So a change to the
+schedule, or to anything the hourly run does, takes effect when it reaches `main`, not
+when it merges to `beta`. Until the stable release that carries the hourly schedule
+(1.29.1) reaches `main`, nothing releases `beta` on its own: release it by hand with
+`gh workflow run release.yml --ref beta`. Scheduled runs can start some minutes after the hour when
+GitHub is busy, and GitHub turns a public repository's schedules off after 60 days with
+no activity.
+
+Until a run has gated it, `beta`'s newest merge carries no `build` status, so the
+release pull request shows none for its head for up to an hour.
 
 ## Tracks
 
@@ -82,12 +132,26 @@ never reads them. Like the archives, they are verified against the SHA-256 `dige
 the releases API lists for the asset; no checksum file is published beside them. A
 release made before GitHub began serving asset digests (2025) has none, and its zips
 cannot be verified, so a server running one refuses them. A tree without the
-build script skips the job and releases as before, and a macOS build that fails or is
-cancelled releases without the zips rather than stopping the release (the archives are
-built beside it, but publishing waits for it, up to its 60-minute timeout); the run then carries an
-error annotation, and Macs whose server runs that version cannot install the helper
-until the server updates. The assets are made before
-the release is created, because a published release cannot be added to.
+build script skips the job and releases as before. The two architectures build
+independently: one that fails, is cancelled or never gets a runner releases without
+its zip and signature rather than stopping the release, and the other's are attached
+as usual (the archives are built beside them, but publishing waits for both, up to
+their 60-minute timeout). Macs on the missing architecture whose server runs that
+version cannot install the helper until the server updates.
+
+The assets are made before the release is created, because releases in this
+repository are immutable: a published release cannot be added to, so a missing asset
+cannot be uploaded afterwards, by a rerun or by hand. The next release carries it. The
+artifacts job's last step compares what the release has with what it should and names
+each missing file, on the run page and in the log:
+
+```
+[release] v1.29.1-beta.5 published without: StageUtilityOutput-x86_64.zip, StageUtilityOutput-x86_64.zip.sig; a published release cannot be added to, so the next release carries them
+```
+
+Re-running the failed jobs of such a run builds what failed but cannot attach it: the
+artifacts job finds the release published, skips creating it, and names the gap again.
+It never bumps or tags a second time; the release job that did is not re-run.
 
 The app is compiled fresh for every release, since the version is stamped into it and
 the helper's updater compares that. What is cached between release runs is the

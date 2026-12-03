@@ -14,7 +14,7 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { eventually, installDom } from "../test-dom.js";
+import { eventually, installDom, settle } from "../test-dom.js";
 
 const teardown = installDom();
 
@@ -23,11 +23,13 @@ const NOW = Date.parse("2026-08-14T14:05:09.000Z");
 const ZONE = "Pacific/Kiritimati";
 
 let hourCycle: "12h" | "24h" = "24h";
+/** What the operator set; null is "follow the server's host clock", which the state carries as hostTimezone. */
+let zoneSetting: string | null = ZONE;
 
 (globalThis as unknown as { fetch: unknown }).fetch = async (url: string) => {
   const path = String(url);
   const body = path.includes("/api/state")
-    ? { hourCycle, timezone: ZONE, outputs: [], views: [], devices: [], pcoConfigured: true, serviceTypeId: "st1", planId: "p1" }
+    ? { hourCycle, timezone: zoneSetting, hostTimezone: ZONE, outputs: [], views: [], devices: [], pcoConfigured: true, serviceTypeId: "st1", planId: "p1" }
     : null;
   return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
 };
@@ -45,13 +47,12 @@ const { StageDisplayView } = await import("./stage-display-view.js");
 const { SplRundownView } = await import("./spl-rundown-view.js");
 const { __resetForTests: resetStageState } = await import("./use-stage-state.js");
 const { __resetReplayCacheForTests: resetReplayCache } = await import("../lib/api.js");
-const { setDisplayHourCycle } = await import("../lib/clock-format.js");
+const { setDisplayHourCycle, setDisplayTimeZone } = await import("../lib/clock-format.js");
 const { TooltipProvider } = await import("../components/ui/index.js");
 
 /** A day period right after a digit; the views put the seconds and the period in separate spans, so there is no word boundary to match. */
 const DAY_PERIOD = /\d\s?[AP]M/;
 
-const settle = () => new Promise((r) => setTimeout(r, 0));
 const realNow = Date.now;
 
 beforeEach(() => {
@@ -63,6 +64,8 @@ afterEach(async () => {
   resetStageState();
   resetReplayCache();
   setDisplayHourCycle(null);
+  setDisplayTimeZone(null);
+  zoneSetting = ZONE;
   await settle();
 });
 after(async () => {
@@ -72,8 +75,8 @@ after(async () => {
 
 const VIEWS = {
   "ServiceCue": () => React.createElement(ServiceCue, { showHeader: true }),
-  "Dashboard": () => React.createElement(DashboardView, { displayId: "d1" }),
-  "Stage display": () => React.createElement(StageDisplayView, { displayId: "d1" }),
+  "Dashboard": () => React.createElement(DashboardView),
+  "Stage display": () => React.createElement(StageDisplayView),
   "SPL rundown": () => React.createElement(SplRundownView, { displayId: "d1" }),
 } as const;
 
@@ -101,6 +104,22 @@ describe("a display view's clock follows the 12h/24h setting, in the app's zone"
       hourCycle = "12h";
       await textOf(make, /4:05/, `${name} did not draw the app zone's time`);
       await eventually(() => assert.match(document.body.textContent ?? "", DAY_PERIOD, `${name} drew no day period under a 12h setting`));
+    });
+  }
+});
+
+// The zone is "not set" on a server nobody configured, and every view has to
+// answer that the same way: the SERVER's host zone, which is what the ServiceCue
+// header, the History times and the recorders all use. The Dashboard, the Stage
+// display and the SPL rundown used to read the BROWSER's zone there, so on one
+// kiosk the Dashboard and the ServiceCue header disagreed by the offset between
+// the box and the screen.
+describe("with no zone set, every display view follows the server's host zone", () => {
+  for (const [name, make] of Object.entries(VIEWS)) {
+    test(`${name}`, async () => {
+      hourCycle = "24h";
+      zoneSetting = null;
+      await textOf(make, /04:05/, `${name} did not draw the host zone's time under an unset zone`);
     });
   }
 });

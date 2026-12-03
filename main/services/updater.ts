@@ -20,6 +20,7 @@
 
 import { execFile, spawn } from "node:child_process";
 import { errorMessage } from "./errors.js";
+import { replyText } from "./reply-error.js";
 
 import { APP_ROOT } from "./app-root.js";
 import { summarizeChangelog } from "./changelog.js";
@@ -45,6 +46,8 @@ import { broadcast } from "./broadcaster.js";
 import { plural } from "./plural.js";
 import { latestOnTrack, newerThan, unpublishedTags } from "./release-tags.js";
 import { appendUpdateLog, updateLogPath } from "./update-log.js";
+import { scrub, scrubError } from "./scrub.js";
+import { clearedInterval } from "./timers.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -492,7 +495,7 @@ export class Updater {
         } catch (err) {
           console.warn(
             "[updater] could not read release notes; the update dialog falls back to commit subjects:",
-            errorMessage(err),
+            scrub(errorMessage(err)),
           );
         }
       }
@@ -522,11 +525,12 @@ export class Updater {
         error: null,
       };
     } catch (err) {
+      console.warn(`[updater] the update check failed: ${scrub(errorMessage(err))}`);
       this.status = {
         ...this.status,
         phase: "idle",
         lastCheckedAt: new Date().toISOString(),
-        error: errorMessage(err),
+        error: replyText(errorMessage(err)),
       };
     }
     this.broadcast();
@@ -586,7 +590,8 @@ export class Updater {
       } catch (err) {
         // Same contract as a failed `git fetch` on the git path: report it, keep
         // the last known numbers, stay idle.
-        error = errorMessage(err);
+        console.warn(`[updater] the release check failed: ${scrub(errorMessage(err))}`);
+        error = replyText(errorMessage(err));
       }
     } else {
       error =
@@ -659,7 +664,7 @@ export class Updater {
         },
       }));
     } catch (err) {
-      console.warn("[updater] could not record the update notice:", err);
+      console.warn("[updater] could not record the update notice:", scrubError(err));
     }
   }
 
@@ -1051,10 +1056,7 @@ export class Updater {
 
   private stopProgressPolling(): void {
     this.watchdog.end();
-    if (this.progressTimer) {
-      clearInterval(this.progressTimer);
-      this.progressTimer = null;
-    }
+    this.progressTimer = clearedInterval(this.progressTimer);
   }
 
   private broadcast(): void {

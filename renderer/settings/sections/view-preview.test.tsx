@@ -19,6 +19,8 @@ const teardown = installRenderDom();
 const { render, cleanup } = await import("@testing-library/react");
 const React = (await import("react")).default;
 const { ViewPreview } = await import("./view-preview.js");
+const { act } = await import("@testing-library/react");
+const { FRAME_SCALE_EVENT } = await import("@renderer/lib/visual-scale");
 
 after(() => unmountAndTeardown(cleanup, teardown));
 
@@ -47,5 +49,38 @@ describe("ViewPreview's iframe", () => {
     const bleed = render(React.createElement(ViewPreview, { viewId: "v1", bleed: true })).container.querySelector("iframe")!.parentElement!;
     assert.ok(!bleed.classList.contains("rounded-xl"), "a bleed preview kept its radius");
     assert.ok(bleed.classList.contains("border-x-0"), "a bleed preview kept its side borders");
+  });
+});
+
+describe("ViewPreview's scale", () => {
+  test("tells the page in the frame when the frame is scaled, so its photos measure again", (t) => {
+    // A transform on the <iframe> never reaches the page inside as a resize; the event is the
+    // only way its photos learn what size they are now drawn at (see usePhotoSize). The box's
+    // size is stubbed and its observer fired by hand: jsdom lays nothing out.
+    let fire = () => {};
+    const RealRO = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      constructor(cb: ResizeObserverCallback) {
+        fire = () => cb([], this as unknown as ResizeObserver);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+    t.after(() => {
+      globalThis.ResizeObserver = RealRO;
+      cleanup();
+    });
+
+    const { container } = render(React.createElement(ViewPreview, { viewId: "v1" }));
+    const box = container.querySelector("iframe")!.parentElement!;
+    const frame = container.querySelector("iframe")!.contentWindow;
+    assert.ok(frame, "jsdom gave the iframe no window");
+    let told = 0;
+    frame.addEventListener(FRAME_SCALE_EVENT, () => told++);
+
+    Object.defineProperty(box, "clientWidth", { configurable: true, value: 640 });
+    act(() => fire());
+    assert.equal(told, 1, "the frame was scaled and the page inside was not told");
   });
 });

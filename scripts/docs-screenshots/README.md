@@ -78,6 +78,16 @@ that started 14 minutes ago, with "Hold Fast" live. Everything else is taken fir
 because a live service makes the app's recorders start a record for today, and
 that belongs in no screenshot of History.
 
+**Looking at other live states.** Under `--serve` the fake reads `state.json` in
+the scratch directory on every Planning Center request. `{"live": true}` lists the
+live Weekend plan with "Hold Fast" on air; `"item"` puts another rundown item on
+air by its index in `world.ts` `RUNDOWN` (`13`, "Stream Buffer", is past SERVICE
+END: a service that has ended), and `"item": null` puts nothing on air, so the plan
+counts down to a start that has passed: the service time 14 minutes ago, and the
+countdown's own target, the top of the pre-roll, about 29 minutes ago. Then `POST /api/refresh` and
+`POST /api/plan` with the live plan's id (`world.ts` `LIVE_PLAN_ID`), as the capture
+step does.
+
 ## When the UI changes
 
 Re-run the whole thing, look at every image it writes (an open banner, a spinner,

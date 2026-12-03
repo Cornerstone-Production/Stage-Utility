@@ -10,7 +10,7 @@ import { isServiceEndHeader, isServiceStartHeader } from "./pco-plan-markers.js"
 import { PcoRateLimit, describeRate, readRateHeaders, type RateStatus } from "./pco-rate-limit.js";
 import { parsePrepTagName, type TaggedPeople } from "./pco-prep-tags.js";
 import { pickServiceTime } from "./pick-service-time.js";
-import { RepeatLog } from "./repeat-log.js";
+import { OutageLog, RepeatLog } from "./repeat-log.js";
 import { serviceWindow } from "./service-window.js";
 
 /**
@@ -35,8 +35,83 @@ export class PcoAuthError extends Error {
     this.name = "PcoAuthError";
   }
 }
+
 import { scrub } from "./scrub.js";
+import { retryAfterMs } from "./retry-after.js";
+import { backoffMs } from "./timers.js";
 import { PCO_BASE, PcoUrlRefused, isPcoId, pcoAttachmentId, pcoId, pcoSegment, pcoUrl, pcoUrlOf, type PcoUrl } from "./pco-path.js";
+
+/** Longest reason PCO's answer may add to the message an operator reads. */
+const MAX_REASON = 120;
+/** How much of a refused answer's body the log keeps: enough for PCO's errors, not a gateway's whole HTML page. */
+const MAX_LOGGED_BODY = 2000;
+
+/** The short reason in a refused PCO answer: the first JSON:API error's title (else
+ *  detail), otherwise the status text. The raw body can be a page of JSON and belongs in
+ *  the log, not in the toast built from this message. */
+function refusalReason(statusText: string, body: string): string {
+  let reason = "";
+  try {
+    const first = (JSON.parse(body) as { errors?: { title?: unknown; detail?: unknown }[] }).errors?.[0];
+    for (const field of [first?.title, first?.detail]) {
+      // One line: a title or detail with a line break in it would split the message an operator reads.
+      const line = typeof field === "string" ? field.replace(/\s+/g, " ").trim() : "";
+      if (line) {
+        reason = line;
+        break;
+      }
+    }
+  } catch {
+    // Not JSON (a gateway's HTML page, say): the status text says it.
+  }
+  reason ||= statusText || "no reason given";
+  return reason.length > MAX_REASON ? `${reason.slice(0, MAX_REASON)}…` : reason;
+}
+
+/** URLs whose 404 run is open, oldest first, so the log's memory of them stays bounded. */
+const MAX_NOT_FOUND_URLS = 256;
+const notFound = new OutageLog();
+const notFoundUrls = new Set<string>();
+
+/** A polled read answered 404: one line per URL per outage (the status is the kind, so a body that
+ *  varies per request is not news), and a reminder every quarter hour it keeps failing. */
+function logNotFound(url: PcoUrl, line: string): void {
+  const key = String(url);
+  if (!notFoundUrls.has(key) && notFoundUrls.size >= MAX_NOT_FOUND_URLS) {
+    const oldest = notFoundUrls.values().next().value!;
+    notFoundUrls.delete(oldest);
+    notFound.forget(oldest);
+  }
+  notFoundUrls.add(key);
+  const d = notFound.fail(key, "404", Date.now());
+  if (d.log) console.log(`[pco] ${scrub(line)}${scrub(d.note)}`);
+}
+
+/** A URL that answered 404 and now reads: say so once, and end its outage. */
+function readAfterNotFound(url: PcoUrl): void {
+  const key = String(url);
+  if (!notFoundUrls.has(key)) return;
+  const d = notFound.ok(key, Date.now());
+  if (!d.log) return;
+  notFoundUrls.delete(key);
+  console.log(`[pco] ${scrub(url)} reads again${scrub(d.note)}`);
+}
+
+/** A refused PCO answer's operator-facing reason, with the start of the body on a tagged
+ *  log line, so the message stays readable and the evidence stays in /log. A 404 is an
+ *  answer (no such person, plan or item), often expected, so it is logged as information
+ *  rather than as a warning. */
+function refusal(url: PcoUrl, response: Response, body: string, polled = false): string {
+  const logged = (body || response.statusText).slice(0, MAX_LOGGED_BODY);
+  if (response.status === 404) {
+    // A followed plan deleted in Planning Center answers 404 on every live poll, so a polled read is
+    // logged once per outage (logNotFound); an operator's action is logged every time.
+    const line = `${scrub(response.status)} from ${scrub(url)}: ${scrub(logged)}`;
+    if (polled) logNotFound(url, line);
+    else console.log(`[pco] ${scrub(line)}`);
+  } else console.warn(`[pco] ${scrub(response.status)} from ${scrub(url)}: ${scrub(logged)}`);
+  return refusalReason(response.statusText, body);
+}
 
 /**
  * Every version Planning Center SERVICES publishes, newest first.
@@ -847,9 +922,10 @@ class PcoService {
   /** Backoff for a transient failure on attempt N (0-based). Honors PCO's
    *  Retry-After header when present, else exponential (1s, 2s, 4s) + jitter. */
   private backoffMs(attempt: number, retryAfter: string | null): number {
-    const ra = retryAfter ? parseInt(retryAfter, 10) : NaN;
-    if (Number.isFinite(ra) && ra > 0) return Math.min(ra * 1000, 15_000);
-    return Math.min(1000 * 2 ** attempt, 8000) + Math.floor(Math.random() * 250);
+    // A Retry-After of 0 is no instruction here: the exponential backoff still applies.
+    const ra = retryAfterMs(retryAfter, Date.now(), 15_000);
+    if (ra !== null && ra > 0) return ra;
+    return backoffMs(attempt + 1, 1000, 8000) + Math.floor(Math.random() * 250);
   }
 
   private async request<T extends PcoNode = PcoNode>(
@@ -996,10 +1072,11 @@ class PcoService {
       }
       if (!response.ok) {
         const body = await response.text().catch(() => "");
-        const message = `PCO API error ${response.status}: ${body || response.statusText}`;
-        throw response.status === 404 ? new PcoNotFoundError(message) : new Error(message);
+        if (response.status === 404) throw new PcoNotFoundError(`PCO API error 404: ${refusal(url, response, body, true)}`);
+        throw new Error(`PCO API error ${response.status}: ${refusal(url, response, body, true)}`);
       }
 
+      readAfterNotFound(url);
       const json = await response.json() as PcoResponse<T>;
       if (DEBUG_PCO) console.log(`[pco] OK ${scrub(url)} (${scrub(Array.isArray(json.data) ? (json.data as T[]).length : 1)} items)`);
       return json;
@@ -1023,7 +1100,7 @@ class PcoService {
     }
     if (!response.ok) {
       const body = await response.text().catch(() => "");
-      throw new Error(`PCO live control failed (${response.status}). ${response.statusText || body}`);
+      throw new Error(`PCO live control failed (${response.status}). ${refusal(url, response, body)}`);
     }
   }
 
@@ -1100,7 +1177,7 @@ class PcoService {
     }
     if (!response.ok) {
       const body = await response.text().catch(() => "");
-      throw new Error(`PCO API error ${response.status}: ${body || response.statusText}`);
+      throw new Error(`PCO API error ${response.status}: ${refusal(url, response, body)}`);
     }
     return (await response.json()) as PcoResponse<T>;
   }

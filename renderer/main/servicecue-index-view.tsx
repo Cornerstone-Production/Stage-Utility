@@ -8,16 +8,32 @@ import { invoke } from "../lib/api";
 import { useFailedReads } from "../lib/use-failed-reads";
 import { useResyncOn } from "../lib/use-resync-on";
 import { cn } from "../lib/cn";
-import { INLINE_LINK } from "../lib/link-classes";
+import { INLINE_LINK, QUIET_LINK } from "../lib/link-classes";
 import { useOriginHref } from "../lib/back-target";
 import { ALL_COLUMNS_SLUG, slugOf, slugify } from "@main/services/servicecue-slug";
 import { SERVICES_NOT_SENT, isPublicMode, notPublishedYet } from "../lib/public-mode";
+import { useImageLoad } from "../lib/use-image-load";
+import { BrandLogo } from "../components/brand-logo";
 
 const MESSAGE = "text-body text-fg-subtle text-center max-w-xs self-center";
 
 // Implicit layout that shows every note-category column — always available so the
 // landing page works before any custom layout is configured (Phase 3 adds those).
 export const ALL_COLUMNS_LAYOUT_ID = "__all__";
+
+/**
+ * The brand image the chromeless landing page draws above its list: the Branding page's
+ * empty slot image, always one colour as on a slot, else the app logo as it is set to
+ * draw. Null when neither is set. (A server older than its Worker sends no
+ * `emptySlotLogo`, and that falls through to the logo.)
+ */
+function landingImage(
+  state: Pick<StageState, "emptySlotLogo" | "appLogo" | "appLogoMonochrome"> | null | undefined,
+): { src: string; monochrome: boolean } | null {
+  if (state?.emptySlotLogo) return { src: state.emptySlotLogo, monochrome: true };
+  if (state?.appLogo) return { src: state.appLogo, monochrome: state.appLogoMonochrome };
+  return null;
+}
 
 /** Build a pretty ServiceCue URL: the service type's name, then the layout's slug
  *  (its id when the layout is unknown). The slug is the layout's stored one, which a
@@ -105,7 +121,15 @@ export function ServiceCueIndex({ standalone = false }: { standalone?: boolean }
   const messageShown =
     pcoConfigured === false || notSent || (!failed.has("load") && !!types && !stateLoading && rows.length === 0);
   const selectedFor = (typeId: string) => sel[typeId] ?? globalLayouts[0]?.id ?? ALL_COLUMNS_LAYOUT_ID;
-
+  // Only the chromeless page brands itself; the shell around /servicecue/manage already does.
+  const image = standalone ? landingImage(stage.state) : null;
+  const imageLoad = useImageLoad(image?.src ?? null);
+  // With an image the visible heading goes: the image says whose page this is, and the rows
+  // explain themselves. With none, or one that failed, the heading is what says what the
+  // page is. Until the state, and then the image, have answered, neither is drawn, so a
+  // branded page does not flash the heading on a cold load (the public page's state comes
+  // over the internet).
+  const headingShown = !stateLoading && (image === null || imageLoad.status === "failed");
 
   return (
     // Two URLs, one page. /servicecue is chromeless (isSharedChromelessPath),
@@ -113,12 +137,16 @@ export function ServiceCueIndex({ standalone = false }: { standalone?: boolean }
     // screen says what it is; /servicecue/manage sits in the shell, which
     // titles it, so the heading would be a second one there.
     <div className="flex flex-col h-full overscroll-none pt-[env(safe-area-inset-top)]">
-      {standalone && (
-        <div className="pt-5">
-          <h1 className="text-subheadline font-semibold text-fg">ServiceCue</h1>
-          <p className="text-footnote text-fg-muted">Pick a service and a layout to open its rundown.</p>
-        </div>
-      )}
+      {standalone &&
+        (headingShown ? (
+          // Its left edge lines up with the list's, so heading and rows read as one column.
+          <div className="mx-auto w-full max-w-md pt-6 max-sm:pt-4">
+            <h1 className="text-title2 font-semibold text-fg">ServiceCue</h1>
+            <p className="text-subheadline text-fg-muted">Pick a service and a layout to open its rundown.</p>
+          </div>
+        ) : (
+          <h1 className="sr-only">ServiceCue</h1>
+        ))}
       {/* Scroll container + inner min-h-full centering wrapper: centers when the
           list is short, scrolls without clipping the ends when it's long. */}
       <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
@@ -133,6 +161,20 @@ export function ServiceCueIndex({ standalone = false }: { standalone?: boolean }
             the window — auto margins collapse instead of clipping. */}
         <div className="flex min-h-full py-8 max-sm:py-4">
         <div className="m-auto flex flex-col gap-2 w-full max-w-md">
+          {/* Centred with the list, so the two centre together. 120px tall, 72px on a phone;
+              as wide as the artwork, never wider than the list. The mask a monochrome image
+              draws through needs the box sized, hence the measured ratio. Drawn only once it
+              has loaded, so a failed image leaves no broken icon and no empty box. */}
+          {image && imageLoad.status === "loaded" && (
+            <div data-landing-logo className="flex justify-center mb-4 max-sm:mb-2">
+              <BrandLogo
+                logo={image.src}
+                monochrome={image.monochrome}
+                className="h-[120px] max-sm:h-[72px] max-w-full text-fg"
+                style={{ aspectRatio: imageLoad.w / imageLoad.h }}
+              />
+            </div>
+          )}
 
           {pcoConfigured === false ? (
             <p className={MESSAGE}>
@@ -188,7 +230,7 @@ export function ServiceCueIndex({ standalone = false }: { standalone?: boolean }
           {!isPublicMode() && (
             <a
               href="/servicecue/presets"
-              className={cn("mt-2 text-caption1 text-accent hover:underline", messageShown ? "self-center" : "self-start")}
+              className={cn(QUIET_LINK, "mt-2 text-caption1", messageShown ? "self-center" : "self-start")}
             >
               Edit layouts
             </a>

@@ -8,7 +8,6 @@
 
 import { useState, type ChangeEvent } from "react";
 import { TrashIcon, CopyIcon, PanelTopIcon, PanelTopDashedIcon } from "lucide-react";
-import { errorMessage } from "@main/services/errors";
 import { cn } from "../../lib/cn";
 import {
   Button,
@@ -20,12 +19,13 @@ import {
   SelectItem,
   SelectValue,
   Separator,
-  toast,
 } from "../../components/ui";
 import { invoke } from "../../lib/api";
+import { reportFailure } from "../../lib/report-failure";
+import { useNameDraft } from "../../lib/use-name-draft";
 import { useServiceCueLayouts } from "../../lib/use-servicecue-layouts";
 import type { SectionProps } from "../types";
-import { LayoutEditor } from "../../editor/layout-editor";
+import { ViewLayoutEditor } from "../../editor/view-layout-editor";
 import { ViewPreview } from "./view-preview";
 import { KIND_LABELS, KIND_ORDER } from "./view-kinds";
 import { CalendarSources } from "./calendar-sources";
@@ -61,13 +61,8 @@ export function ViewDetail({
 > & { view: View; canDelete: boolean; startEditing?: boolean }) {
   // Parent remounts this component on view change (key={view.id}), so local
   // field state initializes fresh per view.
-  const [editName, setEditName] = useState(view.name);
-  // The layout revision THIS editing session started from. Deliberately not read
-  // off the live `view` prop at save time: that updates the moment anyone else
-  // saves, so every save would look up to date and the conflict check would
-  // never fire. Advanced only by our own saves.
-  const [sessionRev, setSessionRev] = useState(view.layoutRev ?? 0);
-  const [editorEpoch, setEditorEpoch] = useState(0);
+  // A refused rename puts the saved name back (useNameDraft).
+  const name = useNameDraft(view.name, (renamed) => handlers.handleRenameView(view.id, renamed));
   // Preview aspect ratio — shapes the thumbnail to match the target monitor
   // (default 16:9, e.g. a 37″ 4K panel). Editor-only; doesn't affect the kiosk.
   const [previewAspect, setPreviewAspect] = useState<number>(16 / 9);
@@ -78,12 +73,6 @@ export function ViewDetail({
   const layoutsRead = useServiceCueLayouts(view.kind === "script", { tag: "servicecue", what: "the ServiceCue layouts for a view" });
   const serviceCueLayouts = layoutsRead.layouts ?? [];
 
-  function handleNameBlur() {
-    const trimmed = editName.trim();
-    if (trimmed && trimmed !== view.name) handlers.handleRenameView(view.id, trimmed);
-    else setEditName(view.name);
-  }
-
   const board = view.kind === "slots" ? viewBoardId(view) : null;
 
   return (
@@ -93,9 +82,9 @@ export function ViewDetail({
       {/* Header: name + kind dropdown + actions */}
       <div className="flex flex-wrap items-center gap-2">
         <Input
-          value={editName}
-          onChange={(e: ChangeEvent<HTMLInputElement>) => setEditName(e.target.value)}
-          onBlur={handleNameBlur}
+          value={name.draft}
+          onChange={(e: ChangeEvent<HTMLInputElement>) => name.setDraft(e.target.value)}
+          onBlur={name.commit}
           // basis + min-w, not flex-1 alone. The row wraps, but the name was the
           // only flexible thing in it, so it absorbed every shortfall on behalf
           // of two fixed-width selects and two buttons — at a narrow window
@@ -168,7 +157,7 @@ export function ViewDetail({
             }
             onClick={() =>
               void invoke("views:setHideChrome", { id: view.id, hideChrome: !view.hideChrome })
-                .catch((e: unknown) => toast.error(`Could not change this console's chrome: ${errorMessage(e)}`))
+                .catch((e: unknown) => reportFailure("screens", "change this console's chrome", e, view.id))
             }
           >
             {view.hideChrome
@@ -215,7 +204,7 @@ export function ViewDetail({
                 void invoke("views:setServiceCueLayout", {
                   id: view.id,
                   serviceCueLayoutId: v === ALL_COLUMNS ? null : v,
-                }).catch((e: unknown) => toast.error(`Could not change this view's layout: ${errorMessage(e)}`))
+                }).catch((e: unknown) => reportFailure("screens", "change this view's layout", e, view.id))
               }
             >
               <SelectTrigger className="w-full sm:w-64" aria-label="Layout" data-flash-id={VIEW_LAYOUT_FLASH_ID}><SelectValue /></SelectTrigger>
@@ -234,23 +223,7 @@ export function ViewDetail({
           all other kinds get the read-only live preview. */}
       {view.kind === "custom" ? (
         <div className="flex-1 min-h-0">
-          <LayoutEditor
-            // Remounting on `editorEpoch` restarts the editor on whatever layout
-            // is in state — used when a conflict is resolved by keeping the other
-            // version, so the canvas stops showing edits that were thrown away.
-            key={`${view.id}:${editorEpoch}`}
-            view={view}
-            startEditing={startEditing}
-            templates={layoutTemplates}
-            onSave={async (layout) => {
-              const r = await handlers.handleSetViewLayout(view.id, layout, sessionRev);
-              setSessionRev(r.rev);
-              if (r.discarded) setEditorEpoch((e) => e + 1);
-            }}
-            onSaveTemplate={handlers.handleSaveLayoutTemplate}
-            onUpdateTemplate={handlers.handleUpdateLayoutTemplate}
-            onDeleteTemplate={handlers.handleDeleteLayoutTemplate}
-          />
+          <ViewLayoutEditor key={view.id} view={view} startEditing={startEditing} templates={layoutTemplates} handlers={handlers} />
         </div>
       ) : (
         <div className="flex flex-col gap-2">

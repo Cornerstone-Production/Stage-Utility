@@ -27,9 +27,17 @@ const MINOR = [
 ];
 // oxfmt-ignore
 const PATCH = [
+  "add",
   "fix",
   "perf",
   "polish",
+];
+// The types that add a capability, whatever their level: listed under New, never
+// held back as beta-only.
+// oxfmt-ignore
+const CAPABILITY = [
+  "add",
+  "feat",
 ];
 // oxfmt-ignore
 const INVISIBLE = [
@@ -74,7 +82,11 @@ function toolingRepo(version = "1.0.0") {
   fs.mkdirSync(path.join(dir, "main", "services"), { recursive: true });
   fs.copyFileSync(path.join(HERE, "release-level.sh"), path.join(dir, "scripts", "release-level.sh"));
   fs.chmodSync(path.join(dir, "scripts", "release-level.sh"), 0o755);
-  for (const f of ["commit-types.json", "internal-scopes.json"]) {
+  // The override reader it runs, and what that imports.
+  for (const f of ["release-overrides.ts", "is-main.ts", "release-pending.ts"]) {
+    fs.copyFileSync(path.join(HERE, f), path.join(dir, "scripts", f));
+  }
+  for (const f of ["commit-types.json", "internal-scopes.json", "commit-subject.ts"]) {
     fs.copyFileSync(path.join(ROOT, "main", "services", f), path.join(dir, "main", "services", f));
   }
   fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ version }));
@@ -100,6 +112,25 @@ function toolingRepo(version = "1.0.0") {
         env: GIT_ENV,
       }).trim();
     },
+    /** The same, survivable: a refused override is meant to exit non-zero. */
+    runLevel(range: string) {
+      const r = spawnSync("bash", [path.join(dir, "scripts", "release-level.sh"), range], {
+        cwd: dir,
+        encoding: "utf8",
+        env: GIT_ENV,
+      });
+      return { status: r.status, stdout: (r.stdout ?? "").trim(), stderr: r.stderr ?? "" };
+    },
+    /** An override file for `version`, where release-overrides.ts reads it; null removes it. */
+    setOverrides(version: string, body: unknown) {
+      const at = path.join(dir, "docs", "release-notes", "overrides", `${version}.json`);
+      if (body === null) return fs.rmSync(at, { force: true });
+      fs.mkdirSync(path.dirname(at), { recursive: true });
+      fs.writeFileSync(at, JSON.stringify(body));
+    },
+    head() {
+      return git("rev-parse", "HEAD");
+    },
   };
 }
 
@@ -107,15 +138,21 @@ describe("main/services/commit-types.json", () => {
   it("lists the types by level, exactly", () => {
     assert.deepEqual(COMMIT_TYPE_FILE.minor, MINOR);
     assert.deepEqual(COMMIT_TYPE_FILE.patch, PATCH);
+    assert.deepEqual(COMMIT_TYPE_FILE.capability, CAPABILITY);
     assert.deepEqual(COMMIT_TYPE_FILE.invisible, INVISIBLE);
     assert.deepEqual(COMMIT_TYPE_FILE.legacy, LEGACY);
     assert.deepEqual(COMMIT_TYPE_FILE.revert, ["revert"]);
   });
 
   it("keeps every list sorted", () => {
-    for (const list of [COMMIT_TYPE_FILE.minor, COMMIT_TYPE_FILE.patch, COMMIT_TYPE_FILE.invisible, COMMIT_TYPE_FILE.legacy]) {
+    for (const list of [COMMIT_TYPE_FILE.minor, COMMIT_TYPE_FILE.patch, COMMIT_TYPE_FILE.capability, COMMIT_TYPE_FILE.invisible, COMMIT_TYPE_FILE.legacy]) {
       assert.deepEqual(list, [...list].sort());
     }
+  });
+
+  it("a capability is a type that releases, at minor or patch", () => {
+    const releasing = [...COMMIT_TYPE_FILE.minor, ...COMMIT_TYPE_FILE.patch];
+    for (const t of COMMIT_TYPE_FILE.capability) assert.ok(releasing.includes(t), t);
   });
 });
 
@@ -162,12 +199,64 @@ describe("release-level.sh reads the levels from the shared list", () => {
     }
   });
 
+  it("an add is a patch: a small capability does not raise the release to a minor", () => {
+    repo.commit("add(x): a small capability");
+    repo.commit("fix(z): a bug");
+    assert.equal(repo.level("HEAD~2..HEAD"), "patch");
+  });
+
   it("a feat anywhere in the range keeps it a minor, whatever lands after", () => {
     repo.commit("feat(x): a capability");
     repo.commit("polish(y): spacing");
     repo.commit("fix(z): a bug");
     assert.equal(repo.level("HEAD~3..HEAD"), "minor");
     assert.equal(repo.level("HEAD~2..HEAD"), "patch");
+  });
+});
+
+describe("an override's \"as\" counts a commit at a lower level", () => {
+  const repo = toolingRepo();
+  repo.git("tag", "v1.0.0");
+  repo.commit("fix(x): a bug");
+  const fix = repo.head();
+  repo.commit("feat(servicecue): generate the publishing token");
+  const feat = repo.head();
+  repo.commit("polish(y): spacing");
+
+  it("a feat re-typed as an add leaves the release a patch, and is a minor without it", () => {
+    assert.equal(repo.level("v1.0.0..HEAD"), "minor");
+    repo.setOverrides("1.0.1", [{ commit: feat.slice(0, 8), as: "add", reason: "too small to name a release after" }]);
+    try {
+      const r = repo.runLevel("v1.0.0..HEAD");
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.stdout, "patch");
+      // Said on the release log, with the reason.
+      assert.match(r.stderr, /counted as add: — too small to name a release after/);
+    } finally {
+      repo.setOverrides("1.0.1", null);
+    }
+  });
+
+  it("an override for a commit outside the range changes nothing", () => {
+    repo.setOverrides("1.0.1", [{ commit: feat.slice(0, 8), as: "add", reason: "an older release's file" }]);
+    try {
+      repo.commit("feat(z): a later feature");
+      assert.equal(repo.level("HEAD~1..HEAD"), "minor");
+    } finally {
+      repo.setOverrides("1.0.1", null);
+    }
+  });
+
+  it("an override that would raise a commit's level is refused, and the level fails", () => {
+    repo.setOverrides("1.0.1", [{ commit: fix.slice(0, 8), as: "feat", reason: "trying to make it bigger" }]);
+    try {
+      const r = repo.runLevel("v1.0.0..HEAD");
+      assert.notEqual(r.status, 0, `a raising override was applied: ${r.stdout}`);
+      assert.match(r.stderr, /would raise "fix\(x\): a bug" from patch to minor/);
+      assert.equal(r.stdout, "", "a level was printed after the refusal");
+    } finally {
+      repo.setOverrides("1.0.1", null);
+    }
   });
 });
 
@@ -250,4 +339,84 @@ describe("the release workflow's Decide-the-version step", () => {
     assert.ok(r.summary.includes(`neither does a ${releasing.map(tk).join("/")} scoped to the release tooling itself`), r.summary);
     assert.ok(r.stdout.includes(`none of them ${releasing.join("/")}.`), r.stdout);
   });
+
+  describe("the hourly beta run and Decide the version agree on what is new", () => {
+    it("a fix the stable release shipped before beta tagged it is not news once main is merged back", () => {
+      const repo = toolingRepo("1.0.1-beta.1");
+      repo.git("tag", "v1.0.1-beta.1");
+      repo.git("checkout", "-q", "-b", "beta");
+      repo.commit("fix: the clock keeps its zone");
+      // The release PR ships it as stable before an hourly run tags it.
+      repo.git("checkout", "-q", "main");
+      repo.git("merge", "-q", "--no-ff", "-m", "Merge beta", "beta");
+      repo.setVersion("1.0.1");
+      repo.git("tag", "v1.0.1");
+      repo.git("checkout", "-q", "beta");
+      repo.git("merge", "-q", "--no-ff", "-m", "Merge main into beta", "main");
+
+      assert.equal(decide(repo, "beta").outputs["skip"], "true", "Decide stands down");
+      assert.deepEqual(pending(repo, "success"), { release: "release=false", line: `[release] nothing new since v1.0.1` });
+    });
+
+    it("beta's head is not released again as a beta once a stable release has shipped it", () => {
+      // The release PR merges while beta's head is still untagged, and the hourly run
+      // fires before main is merged back: a beta now would be 1.0.1-beta.2 after 1.0.1.
+      const repo = toolingRepo("1.0.1-beta.1");
+      repo.git("tag", "v1.0.1-beta.1");
+      repo.git("checkout", "-q", "-b", "beta");
+      repo.commit("fix: the clock keeps its zone");
+      repo.git("checkout", "-q", "main");
+      repo.git("merge", "-q", "--no-ff", "-m", "Merge beta", "beta");
+      repo.setVersion("1.0.1");
+      repo.git("tag", "v1.0.1");
+      repo.git("checkout", "-q", "beta");
+      assert.deepEqual(pending(repo, ""), { release: "release=false", line: "[release] nothing new since v1.0.1-beta.1" });
+    });
+
+    it("a fix since the last tag is news to both", () => {
+      const repo = toolingRepo("1.0.1-beta.1");
+      repo.git("tag", "v1.0.1-beta.1");
+      repo.git("checkout", "-q", "-b", "beta");
+      repo.commit("fix: the clock keeps its zone");
+      assert.equal(decide(repo, "beta").outputs["version"], "1.0.1-beta.2");
+      assert.equal(pending(repo, "").release, "release=true");
+    });
+  });
 });
+
+/**
+ * Whether beta's head is news, asked both ways release.yml asks it, each step run as written
+ * with `gh` answering `build`: the hourly job's (main checked out, beta fetched as a ref) and
+ * a release run's on beta (beta checked out). They must agree; the answer is returned.
+ */
+function pending(repo: ReturnType<typeof toolingRepo>, build: string) {
+  const wf = parse(fs.readFileSync(WORKFLOW, "utf8")) as { jobs: Record<string, { steps?: Array<{ id?: string; run?: string }> }> };
+  const step = (job: string) => {
+    const run = wf.jobs[job]?.steps?.find((s) => s.id === "pending")?.run;
+    assert.ok(run, `release.yml's ${job} job has no step with id: pending`);
+    return run;
+  };
+  const bin = path.join(repo.dir, ".bin");
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, "gh"), `#!/bin/sh\necho '${build}'\n`, { mode: 0o755 });
+  // The fixture is its own origin, so the hourly job's fetch of beta works as written.
+  if (!repo.git("remote").includes("origin")) repo.git("remote", "add", "origin", repo.dir);
+  fs.copyFileSync(path.join(HERE, "release-pending.sh"), path.join(repo.dir, "scripts", "release-pending.sh"));
+  fs.chmodSync(path.join(repo.dir, "scripts", "release-pending.sh"), 0o755);
+  const ask = (job: string, branch: string) => {
+    repo.git("checkout", "-q", branch);
+    const out = path.join(repo.dir, ".pending-output");
+    fs.writeFileSync(out, "");
+    const r = spawnSync("bash", ["-c", step(job)], {
+      cwd: repo.dir,
+      encoding: "utf8",
+      env: { ...GIT_ENV, PATH: `${bin}:${process.env.PATH}`, DISPATCH: "false", GITHUB_REPOSITORY: "o/r", GITHUB_OUTPUT: out },
+    });
+    assert.equal(r.status, 0, `${job}: ${r.stdout}\n${r.stderr}`);
+    return { release: fs.readFileSync(out, "utf8").trim(), line: r.stdout.split("\n")[0] };
+  };
+  const hourly = ask("hourly", "main");
+  const run = ask("target", "beta");
+  assert.deepEqual(hourly, run, "the hourly job and the release run disagree");
+  return run;
+}

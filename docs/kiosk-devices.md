@@ -187,8 +187,9 @@ folder, which the logged-in account owns. Each run:
    Mac it is, what it runs and what it last did. A server that moves to another
    address is followed by the helper (discovery) but not by the updater: run the
    installer again from the new address.
-2. **The server decides when.** Never while Planning Center reports a service live,
-   and not within the window around a rehearsal or service (the same window integration
+2. **The server decides when.** Never while a service is under way (Planning Center in
+   one of the plan's items, or a recorder still open: the check
+   [the server's own updates](ops/updates-and-logs.md#the-update-lock) use), and not within the window around a rehearsal or service (the same window integration
    reconnects use, [Winding down between services](ops/reliability.md#winding-down-between-services):
    *Lead time before rehearsal* and *Keep active after service ends* in Settings >
    Advanced > Schedule). Not with *Update Mac output helpers and Windows kiosks with this
@@ -596,12 +597,20 @@ outage would be worse than a dark one — but other servers can show it as *boun
 elsewhere* behind an explicit force-claim, so recovering from a decommissioned
 server does not need SSH.
 
+A device marks its probe `unreachable` once its own server has left more than 30
+probes unanswered, which is what makes other servers list it. Every agent (Pi and
+Linux, macOS, Windows, and the Mac output helper) probes every 2 s for ten
+unanswered probes, then every 30 s, and sets the flag from the 32nd. An older macOS shell
+agent never sent it, and an older Windows one fetches the new launcher on its own
+update; re-run a Mac kiosk's installer to make it appear on other servers.
+
 ## Two servers with one id
 
 A server's id (`serverId` in its `settings.json`) is what every screen and Mac
 output binds to. Two servers carrying the same id both answer those screens, which
-then switch between them: a helper output reloads, and reports its health to
-whichever answered last. A config restore is the usual way it happens, which is
+then switch between them. A Mac output helper with no `server` file stays on the
+address it loaded, logs it once, and says in its window that two servers answer for
+the id; the note clears once no second address has answered for 75 seconds. A config restore is the usual way it happens, which is
 why a restore keeps this server's own id unless told this box replaces the one the
 config came from ([Restoring a config snapshot](ops/reliability.md#restoring-a-config-snapshot)).
 A restore that keeps the id but brings the config's screens also releases every
@@ -636,8 +645,8 @@ found by both.
   An older Pi or Linux kiosk that sends no binding of its own, set up on both, is
   answered by both until it is released on one. Nothing restarts, and the check
   runs again at once under the new id.
-- The Server id row says what the last check found and when (**Checking…** for
-  the three seconds its answers are counted), **Not checked** while
+- The Server id row says what the last check found and when (*Checking for another
+  server with this id…* for the three seconds its answers are counted), **Not checked** while
   discovery is off (nothing answers or checks), and why when the check could not
   be sent.
 - A server older than this check answers it too, and also lists the server that

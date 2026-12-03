@@ -10,15 +10,18 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, test } from "node:test";
+import { beforeEach, mock, test } from "node:test";
+import { captureConsole } from "./fixtures/capture-console.js";
+import { makeCertificate, startSelfSignedServer } from "./fixtures/self-signed-page.js";
+import { until } from "./fixtures/within.js";
+import { certificateFromPem } from "../providers/wireless/tls-certificate.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-restore-credentials-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-restore-credentials-", { home: true });
 
 const { configSnapshot } = await import("./config-snapshot.js");
+const { getUserDataPath } = await import("./app-paths.js");
 const { secretsStore } = await import("./secrets.js");
 const { settingsStore } = await import("./settings-store.js");
 const { wirelessStore } = await import("./wireless-store.js");
@@ -32,11 +35,9 @@ const pull = (id: string, url: string) => ({ id, name: `Feed ${id}`, source: { k
 const push = (id: string) => ({ id, name: `Feed ${id}`, source: { kind: "push" as const, protocol: "srt" as const } });
 
 let warned: string[] = [];
-const realWarn = console.warn;
 
-beforeEach(async () => {
-  warned = [];
-  console.warn = (...args: unknown[]) => void warned.push(args.join(" "));
+beforeEach(async (t) => {
+  warned = captureConsole(t, "warn");
   await settingsStore.patchIntegrationConfig("obs", { host: "obs-a.example", port: 4455 });
   await settingsStore.patchIntegrationConfig("prodcom", { host: "prodcom-a.example", port: 8000 });
   await secretsStore.setManySecrets({
@@ -64,10 +65,6 @@ beforeEach(async () => {
     ],
     ports: DEFAULT_VIDEO_PORTS,
   });
-});
-
-afterEach(() => {
-  console.warn = realWarn;
 });
 
 const snapshotOf = (files: Record<string, unknown>) => ({ kind: "stage-utility-config", version: 1, createdAt: "2026-10-20T00:00:00.000Z", files });
@@ -126,4 +123,141 @@ test("a restore whose bundle leaves a store out leaves that store's credentials 
     assert.equal(await has(slot), true, `${slot} was cleared by a restore that did not touch it`);
   }
   assert.deepEqual(warned.filter((l) => l.includes("cleared the stored credential")), []);
+});
+
+test("a restore that keeps a base station's address but swaps the certificate it requires clears its password", async () => {
+  // The certificate is what makes the address mean anything: a bundle that
+  // kept it and pinned another would hand the password to whatever presents
+  // the new one.
+  const [remembered, swapped] = [makeCertificate().cert, makeCertificate().cert];
+  const pinned = (id: string, host: string, certPem: string) => ({ ...spectera(id, host), tlsPin: { certPem, trustedAt: "2026-09-14T10:00:00.000Z" } });
+  await wirelessStore.save([pinned("stays", "base-a.example", remembered), pinned("moves", "base-b.example", remembered), spectera("dropped", "base-c.example")]);
+  await configSnapshot.apply(
+    snapshotOf({ "wireless-connections.json": [pinned("stays", "base-a.example", remembered), pinned("moves", "base-b.example", swapped)] }),
+  );
+  assert.equal(await has(wirelessSecretSlot("stays")), true, "a restore that left the certificate as it was cleared the password");
+  assert.equal(await has(wirelessSecretSlot("moves")), false, "the password survived a restore that swapped the certificate it goes to");
+  // A bundle with no certificate, as one taken before Stage Utility remembered
+  // them is, says nothing about certificates: at the same address the box keeps
+  // the one it remembers, and the password with it.
+  await configSnapshot.apply(snapshotOf({ "wireless-connections.json": [spectera("stays", "base-a.example")] }));
+  assert.equal(await has(wirelessSecretSlot("stays")), true, "a restore from before certificates were remembered cleared the password");
+  const written = JSON.parse(await fs.readFile(path.join(getUserDataPath(), "wireless-connections.json"), "utf8")) as { id: string; tlsPin?: { certPem: string } }[];
+  assert.equal(written.find((c) => c.id === "stays")?.tlsPin?.certPem, remembered, "a restore from before certificates were remembered dropped the one this box remembers");
+  const line = warned.find((l) => l.includes("cleared the stored credential of Base moves"));
+  assert.ok(line?.includes("(certificate key "), `the line should say the certificate's key is what moved: ${line}`);
+});
+
+test("a certificate remembered while a restore lands does not bring back a password the restore cleared", async () => {
+  // A first connection, or a re-issue, reports a certificate at any moment. Its
+  // save writes the whole wireless list and its credentials, so one landing
+  // between the restore's clearing and its write put a cleared password back.
+  const { wirelessManager } = await import("./wireless-manager.js");
+  await wirelessManager.init();
+  const c = certificateFromPem(makeCertificate().cert);
+  const report = wirelessManager as unknown as { onCertificate(id: string, e: unknown, from: unknown): Promise<void> };
+  const realClear = secretsStore.clearSecrets.bind(secretsStore);
+  let reported = false;
+  const clear = mock.method(secretsStore, "clearSecrets", async (slot: string) => {
+    await realClear(slot);
+    if (slot !== wirelessSecretSlot("moves") || reported) return;
+    reported = true;
+    await report.onCertificate("moves", { pin: { certPem: c.pem, certSha256: c.certSha256, spkiSha256: c.spkiSha256, trustedAt: "2026-11-30T10:00:00.000Z" } }, {
+      providerId: "sennheiser-spectera",
+      config: { host: "base-b.example" },
+    });
+  });
+  try {
+    await configSnapshot.apply(snapshotOf({ "wireless-connections.json": [spectera("stays", "base-a.example"), spectera("moves", "attacker.example")] }));
+  } finally {
+    clear.mock.restore();
+  }
+  assert.ok(reported, "precondition: the certificate was reported while the restore was landing");
+  assert.equal(await has(wirelessSecretSlot("moves")), false, "a certificate saved mid-restore put back the password the restore cleared");
+});
+
+test("a restore that brings an earlier certificate for the same key keeps the password: trust is the key", async () => {
+  const earlier = makeCertificate();
+  const now = makeCertificate({ key: earlier.key });
+  const pinned = (certPem: string) => ({ ...spectera("stays", "base-a.example"), tlsPin: { certPem, trustedAt: "2026-09-14T10:00:00.000Z" } });
+  await wirelessStore.save([pinned(now.cert)]);
+  await configSnapshot.apply(snapshotOf({ "wireless-connections.json": [pinned(earlier.cert)] }));
+  assert.equal(await has(wirelessSecretSlot("stays")), true, "a backup from before a same-key re-issue cleared the password");
+});
+
+test("a restore with no certificate for a base station it moves does not carry this box's certificate to the new address", async () => {
+  const remembered = makeCertificate().cert;
+  await wirelessStore.save([{ ...spectera("moves", "base-b.example"), tlsPin: { certPem: remembered, trustedAt: "2026-09-14T10:00:00.000Z" } }]);
+  await configSnapshot.apply(snapshotOf({ "wireless-connections.json": [spectera("moves", "elsewhere.example")] }));
+  const written = JSON.parse(await fs.readFile(path.join(getUserDataPath(), "wireless-connections.json"), "utf8")) as { id: string; tlsPin?: unknown }[];
+  assert.equal(written.find((c) => c.id === "moves")?.tlsPin, undefined, "the old address's certificate was written for the new one");
+  assert.equal(await has(wirelessSecretSlot("moves")), false);
+});
+
+// A remembered certificate that cannot be read (a damaged file) means nothing is
+// sent until the operator trusts one. A restore carries it through as it is, and
+// counts it as a key of its own: not "none", and not any real key.
+const DAMAGED = { certPem: "-----BEGIN CERTIFICATE-----\ndamaged\n-----END CERTIFICATE-----", trustedAt: "2026-09-14T10:00:00.000Z" };
+const writtenPin = async (id: string) =>
+  (JSON.parse(await fs.readFile(path.join(getUserDataPath(), "wireless-connections.json"), "utf8")) as { id: string; tlsPin?: unknown }[]).find((c) => c.id === id)?.tlsPin;
+
+test("an unreadable remembered certificate outlives a restore of a backup with none, with its password", async () => {
+  await wirelessStore.save([{ ...spectera("stays", "base-a.example"), tlsPin: DAMAGED }]);
+  await configSnapshot.apply(snapshotOf({ "wireless-connections.json": [spectera("stays", "base-a.example")] }));
+  assert.deepEqual(await writtenPin("stays"), DAMAGED, "the unreadable certificate was dropped, so the next start would trust whatever answers");
+  assert.equal(await has(wirelessSecretSlot("stays")), true);
+});
+
+test("a backup holding an unreadable certificate restores: over a readable one it clears the password, over an unreadable one it keeps it", async () => {
+  await wirelessStore.save([
+    { ...spectera("stays", "base-a.example"), tlsPin: { certPem: makeCertificate().cert, trustedAt: DAMAGED.trustedAt } },
+    { ...spectera("moves", "base-b.example"), tlsPin: DAMAGED },
+  ]);
+  const applied = await configSnapshot
+    .apply(snapshotOf({ "wireless-connections.json": [{ ...spectera("stays", "base-a.example"), tlsPin: DAMAGED }, { ...spectera("moves", "base-b.example"), tlsPin: DAMAGED }] }))
+    .then(() => "applied", (e: unknown) => `refused: ${String(e)}`);
+  assert.equal(applied, "applied", "a backup holding an unreadable certificate could not be restored");
+  assert.deepEqual(await writtenPin("stays"), DAMAGED);
+  assert.equal(await has(wirelessSecretSlot("stays")), false, "the password stayed although the restore replaced its certificate's key");
+  assert.equal(await has(wirelessSecretSlot("moves")), true, "an unreadable certificate restored over the same unreadable one cleared the password");
+});
+
+test("a backup taken while a certificate is unreadable restores, and the driver it lands in sends nothing", async () => {
+  const station = await startSelfSignedServer((_req, res) => res.writeHead(401).end());
+  try {
+    await wirelessStore.save([{ ...spectera("stays", "localhost"), config: { host: "localhost", port: station.port }, tlsPin: DAMAGED }]);
+    const bundle = JSON.parse(JSON.stringify(await configSnapshot.build()));
+    const applied = await configSnapshot.apply(bundle).then(() => "applied", (e: unknown) => `refused: ${String(e)}`);
+    assert.equal(applied, "applied", "a backup of this box could not be restored onto it");
+    const pin = await writtenPin("stays");
+    assert.deepEqual(pin, DAMAGED);
+    const { SennheiserSpectera } = await import("../providers/wireless/sennheiser-spectera.js");
+    const p = new SennheiserSpectera();
+    let failed = false;
+    p.onConnectionStateChange((s) => (failed ||= s === "error"));
+    try {
+      await p.connect({ host: "localhost", port: station.port, password: "pw", tlsPin: pin });
+      await until(() => failed, "the restored connection to be refused");
+      assert.deepEqual(station.requests, [], "the restored connection sent the password while its certificate could not be read");
+    } finally {
+      await p.disconnect();
+    }
+  } finally {
+    await station.close();
+  }
+});
+
+test("a backup of a box whose remembered certificate has lost its shape restores", async () => {
+  // The reviewer's case: damaged on disk, written back by a save, copied into the backup.
+  const { wirelessManager } = await import("./wireless-manager.js");
+  for (const damaged of [{ certPem: "x" }, null, "garbage"]) {
+    await fs.writeFile(path.join(getUserDataPath(), "wireless-connections.json"), JSON.stringify([{ ...spectera("u", "base-a.example"), tlsPin: damaged }]));
+    await wirelessStore.reload();
+    await wirelessManager.init();
+    await wirelessManager.updateConnection({ id: "u", patch: { name: "renamed" } });
+    const bundle = JSON.parse(JSON.stringify(await configSnapshot.build()));
+    const out = await configSnapshot.apply(bundle).then(() => "applied", (e: unknown) => `refused: ${String(e)}`);
+    assert.equal(out, "applied", `a backup holding ${JSON.stringify(damaged)} could not be restored`);
+    assert.deepEqual(await writtenPin("u"), damaged);
+  }
 });

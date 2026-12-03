@@ -16,6 +16,7 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { scrubError } from "./scrub.js";
 
 let _userDataPath: string | null = null;
 
@@ -65,7 +66,7 @@ function migrateLegacyData(target: string): void {
     console.error(
       `[app-paths] could not migrate legacy data ${source} → ${target}; ` +
         `you may need to copy it manually. Error:`,
-      err,
+      scrubError(err),
     );
   }
 }

@@ -17,10 +17,11 @@ import { CalendarView } from "../main/calendar-view";
 import { useStageSettings } from "./use-stage-settings";
 import { capabilityLive } from "../main/render-context";
 import { canEditInPlace } from "../editor/can-edit";
-import { LayoutEditor } from "../editor/layout-editor";
+import { ViewLayoutEditor } from "../editor/view-layout-editor";
 import { Button, EmptyState } from "../components/ui";
 import { AppLink } from "./app-link";
 import { cn } from "../lib/cn";
+import { QUIET_LINK } from "../lib/link-classes";
 
 /** How close to the top-right corner the pointer has to be for Edit to appear.
  *  Wide enough to find without aiming, small enough that it is never a surprise
@@ -61,7 +62,7 @@ export function ConsoleRoute() {
         title="That console is gone"
         hint="It may have been deleted or renamed. Screens lists everything that exists."
         action={
-          <AppLink to="/screens" className="text-footnote text-accent hover:underline">
+          <AppLink to="/screens" className={cn(QUIET_LINK, "text-footnote")}>
             Open Screens
           </AppLink>
         }
@@ -75,14 +76,15 @@ export function ConsoleRoute() {
   if (editing && editable) {
     return (
       <div className="h-full min-h-0 pt-3">
-        <ConsoleEditor
-          // Keyed by the view, so the save-conflict state below belongs to the
-          // console it was read from. Carried across a tab switch it would send
-          // one console's revision as another's, and a save built on nobody's
-          // layout is exactly what that revision exists to refuse.
+        <ViewLayoutEditor
+          // Keyed by the view: switching console tabs keeps this route mounted.
           key={view.id}
           view={view}
-          settings={s}
+          templates={s.layoutTemplates}
+          handlers={s.handlers}
+          startEditing
+          // Done returns the operator to the live console. Without it the editor
+          // dropped into its own preview and the console never came back.
           onExit={() => setEditingFor(null)}
         />
       </div>
@@ -204,47 +206,5 @@ export function InPlaceEditFrame({
         </div>
       )}
     </div>
-  );
-}
-
-/**
- * The editor, as a console's content.
- *
- * Its own component so `key={view.id}` resets everything it holds when the
- * operator moves to another console — the revision it opened on above all.
- */
-export function ConsoleEditor({
-  view,
-  settings,
-  onExit,
-}: {
-  view: View;
-  settings: ReturnType<typeof useStageSettings>;
-  onExit: () => void;
-}) {
-  // sessionRev carries the revision the editor opened, so a save built on a
-  // layout someone else has since replaced is refused rather than silently
-  // overwriting their work. Remounting on editorEpoch restarts the canvas when a
-  // conflict is resolved by keeping the other version.
-  const [sessionRev, setSessionRev] = useState<number | undefined>(undefined);
-  const [editorEpoch, setEditorEpoch] = useState(0);
-  return (
-    <LayoutEditor
-      key={`${view.id}:${editorEpoch}`}
-      view={view}
-      startEditing
-      // Done returns the operator to the live console. Without it the editor
-      // dropped into its own preview and the console never came back.
-      onExit={onExit}
-      templates={settings.layoutTemplates}
-      onSave={async (layout) => {
-        const r = await settings.handlers.handleSetViewLayout(view.id, layout, sessionRev);
-        setSessionRev(r.rev);
-        if (r.discarded) setEditorEpoch((e) => e + 1);
-      }}
-      onSaveTemplate={settings.handlers.handleSaveLayoutTemplate}
-      onUpdateTemplate={settings.handlers.handleUpdateLayoutTemplate}
-      onDeleteTemplate={settings.handlers.handleDeleteLayoutTemplate}
-    />
   );
 }

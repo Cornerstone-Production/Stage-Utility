@@ -25,6 +25,7 @@ page first loads.
 | `home:snoozes` | under 1 KB | only when a snooze is set, cleared or lapses, and once on connect |
 | `trends:prefs` | under 0.1 KB | only when somebody chooses the Trends sound metric, sent only to an open History page, and once on connect |
 | `wireless:chargers` | ~0.3 KB per bay | when a bay's reading changes (a charging pack moves about a percent a minute), only to a page drawing bays: a Charger battery widget, the Mic slots page |
+| `servicecue:lists` | under 0.1 KB | once per save of the ServiceCue layouts or roles, sent only to an open ServiceCue screen or rundown page, and once on connect; it carries a sequence number, never the lists, which each page then reads again (two small `GET`s) |
 | `boards:changed` | ~0.1 KB per board named | once per write to the slot boards, sent only to an open Mic slots page, and once on connect; screens do not name it |
 | People's photos | ~1.3 MB total | once, then cached |
 | App bundle | ~900 KB | once per deploy |
@@ -184,7 +185,7 @@ What reaches the internet, and when:
 | SenSource Vea, and SafeSpace | People counts, only while those integrations are on |
 | ESPN | Live scores for followed teams, only while any are followed |
 | YouTube, and Resi | Whether you are live, only while those integrations are on |
-| OpenAI | [Photo themes](../features/photo-themes.md): each original photo and the theme's prompt, only while a Generate or Redo runs; a key test lists OpenAI's models |
+| Your public ServiceCue page, and Cloudflare | [ServiceCue on the web](servicecue-on-the-web.md), while the Public link is on or a venue is published, and when **Generate token** is pressed: the layouts, rundowns and live position ServiceCue shows, and published stage plots, to the page address you set. With a Cloudflare API token saved, Cloudflare's API too, to update that page |
 | Wherever an embed or external feed points | A YouTube or Resi player reaches its own platform, and an external feed reaches whatever address it names |
 
 Once, the first time video is switched on with a pull or push feed, the server
@@ -192,7 +193,7 @@ downloads the pinned MediaMTX release from GitHub (about 27 MB), unless the
 archive was placed by hand; see
 [Video feeds](../integrations/video-feeds.md#the-relay-and-its-switch).
 
-Every other integration, and every other feature, is LAN-only, and so is a pull or push feed: its picture
+Every other integration is LAN-only, and so is a pull or push feed: its picture
 passes through Stage Utility's own relay, but never any further than the network
 the encoders and screens are already on. NDI is the one path that skips the app
 entirely — discovered and received peer-to-peer by the client.

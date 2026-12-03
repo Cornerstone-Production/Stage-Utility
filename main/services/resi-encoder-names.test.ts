@@ -26,26 +26,16 @@
 
 import assert from "node:assert/strict";
 import { after, beforeEach, describe, test } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { captureConsole } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-utility-resi-names-"));
-process.env.STAGE_UTILITY_DATA = path.join(TMP, "data");
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-utility-resi-names-", { home: true });
 
 const { resiService, encoderNamesFrom, currentEventFor, startedAtFrom } = await import("./resi-service.js");
 const { streamStartStore } = await import("./stream-start-store.js");
 
 import type { StreamStatusDTO } from "../types/stage.js";
 import type { ResiEvent } from "./resi-service.js";
-
-after(async () => {
-  // The start store's save is fire-and-forget by design; let it drain before
-  // pulling the directory out from under it.
-  await new Promise((r) => setTimeout(r, 100));
-  await fs.rm(TMP, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
-});
 
 // ── The account, as captured ────────────────────────────────────────────────
 
@@ -245,21 +235,15 @@ describe("the elapsed clock", () => {
 // ── The join is allowed to fail ─────────────────────────────────────────────
 
 describe("when the broadcast list stops answering", () => {
-  test("the live readout survives it, and the operator gets a line to read", async () => {
+  test("the live readout survives it, and the operator gets a line to read", async (t) => {
     const now = Date.now();
     encodersPayload = encoderRows(now, [ENC_PRIMARY]);
     eventsPayload = [];
     eventsStatus = 500;
 
-    const warnings: string[] = [];
-    const realWarn = console.warn;
-    console.warn = (...args: unknown[]) => void warnings.push(args.map(String).join(" "));
+    const warnings = captureConsole(t, "warn");
     let snap: StreamStatusDTO;
-    try {
-      snap = await poll();
-    } finally {
-      console.warn = realWarn;
-    }
+    snap = await poll();
 
     assert.equal(snap.connected, true, "a names lookup failure took the whole integration down");
     assert.equal(snap.live, true, "a names lookup failure took the live readout down");

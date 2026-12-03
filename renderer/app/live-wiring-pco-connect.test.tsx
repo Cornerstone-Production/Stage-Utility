@@ -9,7 +9,8 @@
 // plans, in every open tab, for as long as the tab stayed open.
 //
 // Driven through the real hook and the real onNotification, with pushes on a
-// fake EventSource; what is counted is invalidateQueries on the three keys.
+// fake EventSource; what is counted is invalidateQueries on the two query keys,
+// and a read of the stage state, which its store (main/use-stage-state.ts) makes.
 
 import { strict as assert } from "node:assert";
 import { after, beforeEach, test } from "node:test";
@@ -19,7 +20,12 @@ import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
-(globalThis as unknown as { fetch: unknown }).fetch = async () => ({ ok: true, status: 200, json: async () => ({}) });
+/** Every read of the stage state, by the key it is kept under. */
+let refetched: string[] = [];
+(globalThis as unknown as { fetch: unknown }).fetch = async (url: string) => {
+  if (String(url).endsWith("/api/state")) refetched.push("stage:getState");
+  return { ok: true, status: 200, json: async () => ({}) };
+};
 
 const { render, cleanup, act } = await import("@testing-library/react");
 const React = await import("react");
@@ -27,6 +33,7 @@ const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query
 const { useStageLiveWiring } = await import("./live-wiring.js");
 const { QUERY_KEYS } = await import("./queries.js");
 const { __resetReplayCacheForTests } = await import("../lib/api.js");
+const { __resetForTests: resetStageState } = await import("../main/use-stage-state.js");
 
 /** Every client a case made, cleared at the end: a live one holds cache timers
  *  that keep the process from exiting after the last case. */
@@ -37,6 +44,7 @@ after(() => {
 });
 beforeEach(() => {
   cleanup();
+  resetStageState();
   __resetReplayCacheForTests();
 });
 
@@ -51,14 +59,14 @@ function mount(serviceTypesLoaded: boolean) {
   const qc = new QueryClient();
   clients.push(qc);
   if (serviceTypesLoaded) qc.setQueryData(QUERY_KEYS.serviceTypes, [{ id: "41227", name: "Weekend" }]);
-  const invalidated: string[] = [];
+  const invalidated: string[] = (refetched = []);
   const real = qc.invalidateQueries.bind(qc);
   qc.invalidateQueries = ((filters?: { queryKey?: readonly unknown[] }) => {
     invalidated.push(String(filters?.queryKey?.[0]));
     return real(filters);
   }) as typeof qc.invalidateQueries;
   function Wired() {
-    useStageLiveWiring(null);
+    useStageLiveWiring();
     return null;
   }
   render(React.createElement(QueryClientProvider, { client: qc }, React.createElement(Wired)));

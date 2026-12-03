@@ -8,6 +8,8 @@
 // caller already stringified the payload (e.g. for a dedupe check), it passes it
 // through so the SSE fan-out can reuse it instead of re-serializing — avoids a
 // second stringify of large payloads like the full StageState (base64 branding).
+import { scrubError } from "./scrub.js";
+
 type BroadcastListener = (channel: string, payload: unknown, serialized?: string) => void;
 
 const listeners: BroadcastListener[] = [];
@@ -23,7 +25,7 @@ export function broadcast(channel: string, payload: unknown, serialized?: string
     try {
       cb(channel, payload, serialized);
     } catch (err) {
-      console.error(`[broadcaster] listener error on channel "${channel}":`, err);
+      console.error(`[broadcaster] listener error on channel "${channel}":`, scrubError(err));
     }
   }
 }
@@ -103,7 +105,7 @@ export function streamClosed(cid: string, connection: object): void {
     try {
       cb(cid, connection);
     } catch (err) {
-      console.error("[broadcaster] stream-closed listener error:", err);
+      console.error("[broadcaster] stream-closed listener error:", scrubError(err));
     }
   }
 }
@@ -127,7 +129,7 @@ export function subscriptionsChanged(): void {
     try {
       cb();
     } catch (err) {
-      console.error("[broadcaster] subscription listener error:", err);
+      console.error("[broadcaster] subscription listener error:", scrubError(err));
     }
   }
 }

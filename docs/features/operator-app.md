@@ -34,7 +34,7 @@ done. Dismiss it and it stays dismissed.
 | Settings | **Integrations**, **Messages**, **Branding**, **Advanced** |
 
 That is the default arrangement. Every install can rearrange it: see
-[Customizing the sidebar](#customizing-the-sidebar).
+[Customizing the sidebar](#customizing-the-sidebar). Pages elsewhere in these docs name a page by its default section, as in Settings → Advanced; an install that has renamed or moved sections finds the same page by its name.
 
 **Screens** carries a number when devices have been heard on the network that are
 not set up, from any page, and it goes when they are set up or stop being heard.
@@ -64,10 +64,10 @@ without leaving the mode.
 | Reorder a page, or move it to another section | Drag it. A caret shows where it will land |
 | Put a page beside Home | Drag it into the unnamed group at the top |
 | Hide a page | Drag it out of the sidebar, or press its **×**. It goes to the tray and still opens from a link, from Home and from settings search |
-| Bring a page back | Click its tile in the tray to return it to the section it came from, or drag the tile to a place |
+| Bring a page back | Click its tile in the tray to return it to the end of its default section (the last section of pages if that section was removed), or drag the tile to a place |
 | Move a section | Drag its heading by the grip |
 | Rename a section | Click its name |
-| Remove a section | Press **×** on its heading. Its pages go to the tray, and the toast offers **Undo** |
+| Remove a section | Press **×** on its heading. Its pages go to the tray, except Advanced, which moves to the last section left, and the toast offers **Undo** |
 | Add a section | **New section**, in the sidebar or the tray. An empty section is not drawn outside the mode |
 | Start over | **Restore default sidebar** in the tray, with **Undo** |
 
@@ -220,7 +220,7 @@ holds wherever it is placed, on Home or on a layout.
 | Screen offline | A screen with a view and no browser attached, with when it was last seen | Warn; critical while live | **Open screen** (the screen's card) |
 | Recorder idle | The service is live and an enabled, connected REAPER or OBS is not recording | Warn | **Start recording**, which presses the built-in recording command in place, so Simulate and Disarm apply as they do to the Recording tile |
 | Integration down | An enabled integration in error or disconnected for more than 30 seconds, as this browser has seen it | Warn; critical for Planning Center while live | **Open integration** (its card) |
-| Note categories | Planning Center note categories, on the ServiceCue landing page's service types, that no category role claims, so no layout can show them as a column: "2 note categories are in no column". Counted as the **Categories in no role** list on the ServiceCue layouts page counts them: over the landing types, each name once (the notice at the top of that page lists a name once per service type). Not shown before any role exists, or when no landing type is ticked | Warn | **Open roles** (the Category roles section of the ServiceCue layouts page) |
+| Note categories | Planning Center note categories, on the ServiceCue landing page's service types, that no category role claims, so no layout can show them as a column: "2 note categories are in no column". Counted as the **Categories in no role** list on the ServiceCue layouts page counts them: over the landing types, each name once (the notice at the top of that page names each once too, under every service type it is in). Not shown before any role exists, or when no landing type is ticked | Warn | **Open roles** (the Category roles section of the ServiceCue layouts page) |
 
 The note-categories row reads ServiceCue's roles and the landing types' categories when Home opens and again when the
 live plan changes, never on a timer, and only with Planning Center connected and a landing type ticked. A read that
@@ -231,7 +231,10 @@ fix something it has not heard about, and a half-loaded Home draws no severity
 until it knows whether a service is live.
 
 **Snooze** hides one problem until the next service starts, for everyone: the
-booth and the iPad agree on what is handled. Outside Planning Center it lasts
+booth and the iPad agree on what is handled. A service starts when Planning
+Center Live moves into the plan from the countdown or from nothing live, so
+going straight from one service parked past its **SERVICE END** header to the
+next on the same plan keeps the snoozes: stop Live between the two to clear them. Outside Planning Center it lasts
 12 hours, and with it a snooze still lapses after 7 days if no service starts
 in that time. At most 500 can be held at once. A problem that clears and comes back stays snoozed, but one that gets
 worse (a warn that becomes critical) shows again. **Show N snoozed**, at the
@@ -318,7 +321,7 @@ exactly, and a Large leaves a gap two stacked Smalls complete.
 | | |
 |---|---|
 | **Always** | every day |
-| **During a service** | only while a plan is running |
+| **During a service** | while a plan is running, and from two hours before its start until half an hour after it while nothing has begun. Not once Planning Center Live is parked on an item past the plan's **SERVICE END** header |
 | **Rest of the week** | only while one is not |
 
 ### Placement and gaps
@@ -362,7 +365,7 @@ layout. Its menu (the vertical dots) is actions only:
 |---|---|
 | **Open display** | opens the screen's address in its own tab |
 | **Rename view** | renames the view the screen shows, everywhere it is used. Only while a view is assigned |
-| **Copy URL** | copies the screen's permanent address |
+| **Copy URL** | copies the screen's permanent address, on the Public address when one is set. A copy that fails shows an error and the address stays shown to copy by hand, with a `[screens]` line on `/log` |
 | **Refresh display** | reloads that screen |
 | **Screen settings…** | opens the panel below on this screen |
 | **Remove display…** | asks, then removes the screen: see [Removing a screen](#removing-a-screen). Refused for the last one |
@@ -467,7 +470,7 @@ Changes save as they are made.
 
 | Section | |
 |---|---|
-| **What it shows** | the view, grouped as **Wall views** and **Control surfaces**. Under the picker one line says what the choice makes the screen: a *Control surface* pill and *Its buttons work for anyone at it.*, a *Wall display* pill and *Read-only. Buttons draw but do nothing.*, or *Shows nothing yet.* **View settings →** opens the view's settings and **Edit layout** its layout editor. For a screen showing a console, **List in the sidebar** keeps that console in the sidebar's list, or out of it: see [Consoles](#consoles) |
+| **What it shows** | the view, grouped as **Wall views** and **Control surfaces**. Under the picker one line says what the choice makes the screen: a *Control surface* pill and *Its buttons work for anyone at it.*, a *Wall display* pill and *Read-only. Buttons draw but do nothing.*, or *Shows nothing yet.* **View settings →** opens the view's settings and **Edit layout** its layout editor. For a ServiceCue view, **Edit layout** opens the view's page, where **Layout** picks the [ServiceCue layout](servicecue-and-baptisms.md#layouts) it draws: **All columns** or any layout from the ServiceCue layouts page. For a screen showing a console, **List in the sidebar** keeps that console in the sidebar's list, or out of it: see [Consoles](#consoles) |
 | **Name and address** | the name; the **friendly link** (an alias such as `lobby`, saved with **Save** so a refusal stays on screen: see [Friendly URLs](../display-urls.md#friendly-urls)); and the permanent address, which never changes, with a button that copies it |
 | **On the screen** | **Top bar** (the brand, plan and QR strip along the top), **Lock** (keeps the top bar but removes its links, so the screen cannot be navigated away from) and **Text size** (50 to 300 %, for ServiceCue and readouts). Top bar and Lock are offered only where the view draws a bar; a calendar or a script wall draws none |
 | **Messages** | the [message groups](stage-messages.md#putting-a-screen-in-groups) the screen is in |
@@ -699,7 +702,7 @@ image.
 | **Recolor to match theme** | shown once a logo is set; the tab and home-screen icon dialog has the same switch, because the icon follows it. For a single-color logo: recolors it to light, dark and the kiosk's own gray. Off shows the logo's colors exactly as uploaded |
 | **Logo** | click it in the identity canvas. PNG, JPG, SVG or WebP, up to 1.5 MB, with **Upload** (**Replace** once set) and **Remove**, and the square crop edited in the dialog. Shown next to the app name and, unless a tab icon is set, used as the browser tab icon on every page. With **Recolor to match theme** on, the tab icon is the logo recolored to contrast with the browser's light or dark setting (a custom browser theme can differ from it); with it off, it is the logo as uploaded |
 | **Tab and home-screen icon** | the image behind the browser tab, bookmarks, and the icon on a phone or tablet home screen. Until one is set the tab shows your logo and phones show the built-in Stage Utility icon. The tab and the home screen have their own background |
-| **Empty slot image** | centered in an empty mic slot on a kiosk, recolored to the display's gray. Same **Upload**, **Remove** and crop editor |
+| **Empty slot image** | centered in an empty mic slot on a kiosk, recolored to the display's gray, and above the list on the [ServiceCue landing page](servicecue-and-baptisms.md), recolored to the theme (in place of the logo there). Same **Upload**, **Remove** and crop editor |
 | **Default avatar** | shown for a scheduled person with no photo in Planning Center, in place of their initials, recolored to match the theme. A built-in silhouette is the fallback when unset |
 
 The connect QR toggle is the last card on this page — see
@@ -725,8 +728,15 @@ art is drawn as uploaded. Changing it redraws the icon.
 white, the accent and a custom color; the tab also offers **Transparent**, which is its
 default. **Accent** is stored as the color the accent is when you pick it, not as a
 promise to follow it, because the home-screen images are PNGs the server keeps. Phones
-fill transparency with black, so the home screen always has a color. Changing either
-redraws the icon at once. Installs from before the two were separate keep their one
+fill transparency with black, so the home screen always has a color. Changing the
+home-screen background redraws the icon at once. The tab icon is drawn by the browser from
+the stored art and its own background, so changing the tab background saves just that
+color and redraws nothing. A custom color is saved a moment after you stop dragging, and at
+once if you close the dialog, the tab or reload the page. A home-screen color picked in the
+last moment before a tab close or reload is saved as the color alone, because the images are
+drawn in the browser, which cannot finish as the page goes; the next time Branding opens it
+sees they do not match and redraws them in that color. Until then phones keep the old images.
+Installs from before the two were separate keep their one
 background on the home screen and get a transparent tab.
 
 With Recolor on, the home-screen art is drawn in whichever ink reads against its
@@ -762,16 +772,18 @@ The tabs follow the keyboard pattern for tab strips: only the selected tab is re
 **Tab**, and the arrow keys, **Home** and **End** move to another tab and open it. While an
 update is waiting the **Updates** tab carries a dot, and while host names wait for an accept
 or a dismiss the **Network** tab carries their count. The sidebar's Advanced row shows the
-same two marks, and clicking it then opens the tab they are about (**Updates** when both
-apply). After an update restarts the server, a note saying so appears above the tabs, on
+same marks, and clicking it opens the tab they are about. Another server answering with this
+server's id puts a red mark on the **Network** tab and on the row, and comes first; otherwise
+**Updates** comes before **Network** when both apply. After an update restarts the server, a note saying so appears above the tabs, on
 whichever tab you land on, until you dismiss it.
 
 | Tab (`<tab>`) | Cards | Holds |
 |---|---|---|
-| **General** (`general`) | General | **Time zone**, **Clock format**, **Context bar** |
-| **Updates** (`updates`) | Updates | the update status with **Check now**, **Update now** and **Restart**, **Update track**, how updates are applied and the **Update window**, and whether Mac output helpers and Windows kiosks follow the server |
+| **General** (`general`) | General, Layout | **Time zone**, **Clock format**; **Sidebar** and **Context bar**, each with a **Customize…** button that opens [Customize mode](#customizing-the-sidebar) |
+| **Updates** (`updates`) | Updates | the update status with **Check now**, **Update now**, **Restart** and **What's new** (the running release's notes, read-only: see [What's new, at any time](../ops/updates-and-logs.md#whats-new-at-any-time)), **Update track**, how updates are applied and the **Update window**, and whether Mac output helpers and Windows kiosks follow the server |
 | **Schedule** (`schedule`) | Reconnects, Attendance sampling | **Wake around service times** and its three timings; the **Pre-service ramp** and **Post-service taper** |
-| **Network** (`network`) | Addresses, Host names | the **Public address (DNS)**, whether the server **answers devices looking for a server**, the commands that set up a screen; the host-name list and its refusal switch |
+| **Network** (`network`) | Addresses, Host names | the **Public address (DNS)**, the **Server id** and whether another server is answering with it, whether the server **answers devices looking for a server**, the commands that set up a screen; the host-name list and its refusal switch |
+| **Public link** (`public-link`) | Public link | the page address and publishing token, the switch, the link to hand out with its QR code, what the public sees, and the **Cloudflare connection** that keeps the page up to date: see [On the web](servicecue-and-baptisms.md#on-the-web) |
 | **Data** (`data`) | Backups, Records | **Automatic backups** and the **Config snapshot**; the **Data archive** and **History milestones** |
 | **Video relay** (`video`) | Video relay | the relay's ports and the ffmpeg path |
 | **Search** (`search`) | | every setting, below |

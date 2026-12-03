@@ -14,7 +14,7 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { eventually, installDom } from "../test-dom.js";
+import { eventually, installDom, settle, resetClientCaches } from "../test-dom.js";
 import { EVERYONE, type MessagesState, type StageMessage } from "@main/types/messages";
 
 const teardown = installDom();
@@ -39,23 +39,20 @@ const { render, cleanup, act, fireEvent } = await import("@testing-library/react
 const React = (await import("react")).default;
 const { StageView } = await import("./stage-view.js");
 const { __resetForTests } = await import("./use-stage-state.js");
-const { __resetReplayCacheForTests } = await import("../lib/api.js");
 const { serverClock } = await import("../lib/server-clock.js");
 const { TooltipProvider } = await import("../components/ui/tooltip-provider.js");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-const settle = () => new Promise((r) => setTimeout(r, 0));
 after(async () => {
   cleanup();
   await settle();
   teardown();
 });
-beforeEach(() => {
+beforeEach(async () => {
   cleanup();
   serverClock.reset();
-  __resetForTests();
-  __resetReplayCacheForTests();
+  await resetClientCaches();
   posted.length = 0;
 });
 afterEach(async () => {

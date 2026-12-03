@@ -1,6 +1,6 @@
 // Normalized device types — brand-agnostic shapes that every DeviceProvider emits.
 
-import type { ConfigField, ConnectionState } from "./integrations.js";
+import type { ConnectionState } from "./integrations.js";
 
 export interface WirelessConnection {
   id: string;
@@ -13,6 +13,65 @@ export interface WirelessConnection {
   message: string | null;
   /** Provider-specific configuration. */
   config: Record<string, unknown>;
+  /** The base station's certificate, remembered on the first connection, for a
+   *  provider that remembers one (Spectera). Outside `config` so the settings
+   *  form, which posts `config` back whole, can never write it. Never sent to a
+   *  client: see WirelessConnectionView. */
+  tlsPin?: TlsPin | UnreadableTlsPin;
+  /** Runtime-only: the certificate presented in place of the remembered one,
+   *  while it is. */
+  certificateChange?: CertificateChange | null;
+}
+
+/** A remembered certificate as wireless-connections.json keeps it. Its
+ *  fingerprints are worked out from `certPem` on every load and never stored, so
+ *  a hand-edited file or a restored backup cannot claim a key it does not hold. */
+export interface StoredTlsPin {
+  certPem: string;
+  /** When the operator's server first trusted this key, ISO. Kept across a
+   *  re-issue for the same key. */
+  trustedAt: string;
+}
+
+/** A remembered certificate in wireless-connections.json that is not one (a
+ *  damaged file), kept exactly as found so a save does not drop it. The driver
+ *  is handed it and sends nothing until the operator trusts a certificate. */
+export interface UnreadableTlsPin {
+  unreadable: unknown;
+}
+
+/** A remembered certificate, with its fingerprints. */
+export interface TlsPin extends StoredTlsPin {
+  /** The certificate's SHA-256, colon hex. */
+  certSha256: string;
+  /** Its public key's SHA-256: what trust follows. */
+  spkiSha256: string;
+}
+
+/** A certificate for a different key, presented where the remembered one was. */
+export interface CertificateChange {
+  presentedSha256: string;
+  /** When the presented certificate became valid, ISO. */
+  presentedValidFrom: string;
+  rememberedSha256: string;
+  rememberedAt: string;
+}
+
+/** What a driver that remembers certificates reports: a certificate to
+ *  remember, or a change to the one it has (null when that ends). */
+export type CertificateEvent = { pin: TlsPin } | { change: CertificateChange | null };
+
+/** The answer to the operator trusting a presented certificate. */
+export type TrustOutcome = { ok: true } | { ok: false; reason: string };
+
+/**
+ * A connection as the API and the wireless:connections-changed broadcast carry
+ * it: credentials masked, and the remembered certificate reduced to what the
+ * panel shows. `certificate` is there only for a provider that remembers one,
+ * null until it has.
+ */
+export interface WirelessConnectionView extends Omit<WirelessConnection, "tlsPin"> {
+  certificate?: { sha256: string; trustedAt: string } | null;
 }
 
 /**
@@ -91,12 +150,17 @@ export interface DeviceChannel {
 export interface DeviceProvider {
   readonly id: string;
   readonly label: string;
-  readonly configSchema: ConfigField[];
   connect(cfg: Record<string, unknown>): Promise<void>;
   disconnect(): Promise<void>;
   listChannels(): Promise<DeviceChannel[]>;
   onStatus(cb: (s: DeviceStatus) => void): void;
   /** Register a callback that fires whenever the provider's connection state transitions. */
   onConnectionStateChange(cb: (state: ConnectionState) => void): void;
+  /** Register a callback for a certificate learned or changed. Only a provider
+   *  that remembers a certificate has this. */
+  onCertificate?(cb: (event: CertificateEvent) => void): void;
+  /** Read the certificate presented now and trust it if it is still `sha256`.
+   *  Only a provider that remembers a certificate has this. */
+  trustPresented?(sha256: string): Promise<TrustOutcome>;
   getConnectionState(): ConnectionState;
 }

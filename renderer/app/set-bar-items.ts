@@ -10,6 +10,8 @@
 import type { QueryClient } from "@tanstack/react-query";
 
 import { invoke } from "../lib/api";
+import { installReply } from "../lib/optimistic";
+import { QUERY_KEYS } from "./queries";
 import { revisionOf, type Revised, type SavedListIo } from "./use-saved-list";
 import { hasMobileBar, normalizeBarRows, visibleBarItems, type BarRowId } from "./bar-items";
 
@@ -46,9 +48,7 @@ export function barRowsOf(state: Pick<StageState, "barItems" | "barMobileItems">
  * would leave two operators looking at different bars.
  */
 export async function saveBarSet(queryClient: QueryClient, set: BarSet, items: string[]): Promise<StageState> {
-  const next = await invoke<StageState>("barItems:set", set === "mobile" ? { mobileItems: items } : { items });
-  queryClient.setQueryData(["stage:getState"], next);
-  return next;
+  return installReply(queryClient, QUERY_KEYS.stageState, () => invoke<StageState>("barItems:set", set === "mobile" ? { mobileItems: items } : { items }));
 }
 
 /**
@@ -66,9 +66,7 @@ export function barListIo(queryClient: QueryClient, set: BarSet, nextKey: () => 
       return { list: sameBarIds(list, answered.map((r) => r.id)) ? list : answered, revision: revisionOf(next, "bar") };
     },
     read: async () => {
-      const next = await invoke<StageState>("stage:getState");
-      queryClient.setQueryData(["stage:getState"], next);
-      return barAnswerOf(next, set, nextKey);
+      return barAnswerOf(await installReply(queryClient, QUERY_KEYS.stageState, () => invoke<StageState>("stage:getState")), set, nextKey);
     },
   };
 }

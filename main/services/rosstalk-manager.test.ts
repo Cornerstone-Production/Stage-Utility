@@ -5,13 +5,9 @@
 import assert from "node:assert/strict";
 import { test, describe, before, after, beforeEach } from "node:test";
 import * as net from "node:net";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-rosstalk-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-rosstalk-", { home: true });
 
 const { rosstalkManager } = await import("./rosstalk-manager.js");
 
@@ -40,7 +36,6 @@ before(async () => {
 after(async () => {
   rosstalkManager.stopAll();
   await device.close();
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 beforeEach(() => {
   device.received.length = 0;
@@ -128,7 +123,7 @@ describe("send", () => {
   });
 
   test("an unknown target throws", async () => {
-    await assert.rejects(() => rosstalkManager.send("nope", { commandId: "ftb", params: {} }), /unknown target/i);
+    await assert.rejects(() => rosstalkManager.send("nope", { commandId: "ftb", params: {} }), /unknown id/i);
   });
 });
 

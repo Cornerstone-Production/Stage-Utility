@@ -51,10 +51,10 @@ initUpdateLog();
 //   and it would stop the supervisor restarting something genuinely wedged. This
 //   exists only so the crash reaches /log first.
 process.on("unhandledRejection", (reason) => {
-  console.error("[server] unhandled rejection (kept running):", reason);
+  console.error("[server] unhandled rejection (kept running):", scrubError(reason));
 });
 process.on("uncaughtException", (err) => {
-  console.error("[server] uncaught exception — exiting so the supervisor restarts us:", err);
+  console.error("[server] uncaught exception — exiting so the supervisor restarts us:", scrubError(err));
   // Through exitForRestart, not a bare exit: "the supervisor restarts us" is not
   // true on launchd, which parks the respawn of a background job that exits
   // ("pended nondemand spawn = inefficient") and leaves the box dark until a
@@ -73,8 +73,7 @@ import { baptismTimerService } from "./main/services/baptism-timer-service.js";
 import { messagesService } from "./main/services/messages-service.js";
 import { homeSnoozes } from "./main/services/home-snoozes.js";
 import { trendsPrefs } from "./main/services/trends-prefs.js";
-import { photoThemes } from "./main/services/photo-themes/service.js";
-import { scrubError } from "./main/services/scrub.js";
+import { scrub, scrubError } from "./main/services/scrub.js";
 import { backupScheduler } from "./main/services/backup-scheduler.js";
 import { configSnapshot } from "./main/services/config-snapshot.js";
 import { integrationManager } from "./main/services/integration-manager.js";
@@ -89,9 +88,12 @@ import { tslService } from "./main/services/tsl-service.js";
 import { oscManager } from "./main/services/osc-manager.js";
 import { remoteServer } from "./main/services/remote-server.js";
 import { stageController } from "./main/services/stage-controller.js";
+// Hands the controller's auto-update the same "is a service under way" check the
+// update lock and the ServiceCue deploy read. It wires itself when loaded.
+import "./main/services/service-activity.js";
 import { cacheMaintenance } from "./main/services/cache-maintenance.js";
 import { calendarBroadcaster } from "./main/services/calendar-broadcaster.js";
-import { reconcileOpenRecords } from "./main/services/reconcile-records.js";
+import { reconcileAtBoot } from "./main/services/boot-reconcile.js";
 import { videoService } from "./main/services/video/video-service.js";
 import { servicecuePublisher } from "./main/services/servicecue-publisher-instance.js";
 import { stageplotsPublisher } from "./main/services/stageplots-publish-instance.js";
@@ -103,7 +105,7 @@ import { stageplotsPublisher } from "./main/services/stageplots-publish-instance
 
 const DATA_DIR = getUserDataPath();
 await fs.mkdir(DATA_DIR, { recursive: true });
-console.log(`[server] data directory: ${DATA_DIR}`);
+console.log(`[server] data directory: ${scrub(DATA_DIR)}`);
 
 // A second copy started by hand (or a leftover service unit) from the home-dir
 // default, alongside a real install that already has one, has silently raced
@@ -113,7 +115,7 @@ console.log(`[server] data directory: ${DATA_DIR}`);
   const systemDir = SYSTEM_DATA_DIRS[process.platform];
   const systemDirHasSettings = !!systemDir && existsSync(path.join(systemDir, "settings.json"));
   const warning = wrongDataDirWarning(DATA_DIR, process.env, process.platform, systemDirHasSettings);
-  if (warning) console.warn(warning);
+  if (warning) console.warn(scrub(warning, 1000));
 }
 
 // ── Init services ─────────────────────────────────────────────────────────────
@@ -143,28 +145,18 @@ await baptismTimerService.init();
 // directory that cannot be written must not stop the server coming up and blank
 // every screen.
 for (const { what, error } of await messagesService.start()) {
-  console.error(`[messages] ${what} at start-up failed:`, scrubError(error));
+  console.error("[messages] start-up step failed:", scrub(what), "-", scrubError(error));
 }
 // Home's snoozed problems: load them, and watch pco:live for a service starting.
 await homeSnoozes.start();
 // The History Trends card's chosen sound metric: loaded so the hello burst can serve it.
 await trendsPrefs.start();
-// Theme photos: the controller asks it what each plan's slots draw, and it asks
-// the controller who is on a plan. Wired here, not by import, so neither module
-// imports the other.
-stageController.setThemedPhotoSource((planId) => photoThemes.shownPhotos(planId));
-await photoThemes.start({
-  planPeople: (serviceTypeId, planId) => stageController.planPeople(serviceTypeId, planId),
-  currentPhotoOf: (personId) => stageController.currentPhotoOf(personId),
-  currentPlanSortDate: (planId) => stageController.currentPlanSortDateFor(planId),
-  onShownChanged: () => stageController.refreshThemedPhotos(),
-});
 // Unattended backups, if the operator has turned them on.
 backupScheduler.start();
 
 // Close any history record left open by a prior run (crash / restart mid/after a
 // service) before the poller starts — a genuinely-live service reopens on the next tick.
-await reconcileOpenRecords().catch((err) => console.error("[server] reconcile failed:", err));
+await reconcileAtBoot();
 
 // Wire the remote URL into stage state so clients can see it.
 stageController.setRemoteUrl(remoteServer.getLanUrl());
@@ -174,7 +166,7 @@ if (stageController.getState().pcoConfigured) {
   try {
     await stageController.refresh();
   } catch (err) {
-    console.error("[server] startup PCO refresh failed:", err);
+    console.error("[server] startup PCO refresh failed:", scrubError(err));
   }
 }
 
@@ -197,12 +189,12 @@ stageplotsPublisher.start();
 cacheMaintenance.start();
 calendarBroadcaster.start();
 
-console.log(`[server] ready — control panel at ${remoteServer.getLanUrl()}`);
+console.log(`[server] ready — control panel at ${scrub(remoteServer.getLanUrl())}`);
 
 // ── Graceful shutdown ─────────────────────────────────────────────────────────
 
 async function shutdown(signal: string): Promise<void> {
-  console.log(`\n[server] received ${signal}, shutting down...`);
+  console.log(`\n[server] received ${scrub(signal)}, shutting down...`);
   stageController.stopAutoRefresh();
   stageController.stopUpdateChecks();
   stageController.stopDeviceStatusUpdates();
@@ -219,7 +211,6 @@ async function shutdown(signal: string): Promise<void> {
   tslService.stop();
   oscManager.stop();
   messagesService.stop();
-  photoThemes.stop();
   try {
     await remoteServer.stop();
     await deviceManager.stop();
@@ -230,14 +221,15 @@ async function shutdown(signal: string): Promise<void> {
     // timer's own emitRaw(): shutdown has to reach process.exit, so the failure
     // is said on /log and shutdown carries on.
     await baptismTimerService.flush().catch((err) => {
-      console.error("[baptism-timer] state not saved before shutdown:", err);
+      console.error("[baptism-timer] state not saved before shutdown:", scrubError(err));
     });
   }
   console.log("[server] shutdown complete");
   process.exit(0);
 }
 
-process.on("SIGTERM", () => { shutdown("SIGTERM").catch(console.error); });
-process.on("SIGINT",  () => { shutdown("SIGINT").catch(console.error); });
+const shutdownFailed = (err: unknown): void => console.error("[server] shutdown failed:", scrubError(err));
+process.on("SIGTERM", () => { shutdown("SIGTERM").catch(shutdownFailed); });
+process.on("SIGINT",  () => { shutdown("SIGINT").catch(shutdownFailed); });
 
 // Crash handlers are registered at the top of this file, above the awaits.

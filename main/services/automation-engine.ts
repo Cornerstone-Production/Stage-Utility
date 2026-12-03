@@ -11,8 +11,10 @@
 import { errorMessage } from "./errors.js";
 import { randomUUID } from "node:crypto";
 import { scrub } from "./scrub.js";
+import { secretsMatch } from "./secret-compare.js";
 
 import type { AutomationSettings, ConditionCtx, OwnedBy, Rule } from "../types/automation.js";
+import type { PcoLiveDTO } from "../types/stage.js";
 import { addBroadcastListener, addChannelDemandSource, broadcast } from "./broadcaster.js";
 import { AUTOMATION_ACTIONS } from "./automation-actions.js";
 import { missingSentence, readFingerprint } from "./companion-fingerprint.js";
@@ -48,10 +50,13 @@ import {
 import { cueStates, type CueCommand, type CueStateName } from "./cue-states.js";
 import { notePressForLearning } from "./companion-state-probe.js";
 import { cueLive } from "./cue-live.js";
-import { calledCueName, parseAliases } from "./cue-aliases.js";
+import { calledCueName, cueKey, parseAliases } from "./cue-aliases.js";
+import { serviceOccurrence } from "./service-key.js";
+import { countdownStartMs, serviceRunning } from "./live-service-gate.js";
 import { splRecorder } from "./spl-recorder.js";
 import { stageController } from "./stage-controller.js";
 import { plural } from "./plural.js";
+import { SavedList } from "./saved-list.js";
 import { cueUsage, ownedByProblem, watchOwnedRules } from "./button-ownership.js";
 
 /**
@@ -127,19 +132,28 @@ export type RunNowResult =
   | { status: 200; body: { outcome: RunOutcome; detail: string } }
   | { status: 404 | 409 | 428; body: { error: string } };
 
-/** ISO timestamp -> epoch ms, or null when absent or unparseable. */
-function parseMs(iso: string | null | undefined): number | null {
-  if (!iso) return null;
-  const t = Date.parse(iso);
-  return Number.isFinite(t) ? t : null;
-}
-
 /** How long a handed-out confirmation stays good. Long enough to say "yes",
  *  short enough that walking away cancels it. */
 const CONFIRM_WINDOW_MS = 30_000;
 
 class AutomationEngine {
   private rules: Rule[] = [];
+  /**
+   * Every change to `rules` after init goes through here: see saved-list.ts. The
+   * rules are never changed in place. At init `rules` IS the store's copy, so an
+   * edit made in place changed what the store hands the next reader before the
+   * save had landed, and a failed save left it there.
+   */
+  private readonly saved = new SavedList<Rule>({
+    tag: "automation",
+    noun: "rule",
+    read: () => this.rules,
+    write: (list) => {
+      this.rules = list;
+    },
+    save: (next) => automationStore.saveRules([...next]),
+    switchOff: (r) => ({ ...r, enabled: false }),
+  });
   /** Set at init when the rules file could not be read: see assertRulesRead(). */
   private rulesUnread: StoreReadError | null = null;
   private settings: AutomationSettings = { simulate: true, disarmed: false };
@@ -147,10 +161,12 @@ class AutomationEngine {
   private prev = new Map<string, unknown>();
   private lastFiredAt = new Map<string, number>();
   private firedForService = new Map<string, string>();
-  /** Latest service occurrence id, taken from the pco:live payload when one flows.
+  /** The last pco:live snapshot off the bus, for oncePerService's occurrence.
    *  Preferred over stageController so the engine stays drivable by a broadcast
-   *  alone — which is what makes oncePerService testable without the controller. */
-  private serviceKeyFromBus: string | null = null;
+   *  alone — which is what makes oncePerService testable without the controller.
+   *  The whole snapshot, not only a non-empty service-time id: keeping the last
+   *  non-empty id let a plan with no service time inherit the previous one's. */
+  private liveFromBus: PcoLiveDTO | null = null;
   /** ruleId -> the confirmation handed out and when it lapses. In memory only:
    *  a confirmation must not survive a restart, which is thirty seconds of
    *  nobody watching turning into a cue that fires on a call made yesterday. */
@@ -201,7 +217,7 @@ class AutomationEngine {
     this.lastFiredAt.clear();
     this.firedForService.clear();
     this.pendingConfirm.clear();
-    this.serviceKeyFromBus = null;
+    this.liveFromBus = null;
 
     // Said once per process however many times init runs: a Button that owned a
     // rule went with a views save, and the rule was kept.
@@ -456,9 +472,10 @@ class AutomationEngine {
     this.assertRulesRead();
     // A client that clears an owner by sending null on a create means "none".
     const next = withOwner({ ...rule, id: randomUUID() }, (rule as { ownedBy?: unknown }).ownedBy);
-    this.assertCueValid(next, null);
-    this.rules.push(next);
-    await automationStore.saveRules(this.rules);
+    await this.saved.edit((list) => {
+      this.assertCueValid(next, null, list);
+      return [...list, next];
+    });
     const cue = calledCueName(next.trigger);
     console.log(
       `[automation] rule added "${scrub(next.name)}" (${scrub(next.id)})${cue ? ` as cue "${scrub(cue)}"` : ""}` +
@@ -468,23 +485,41 @@ class AutomationEngine {
     return next;
   }
 
+  /**
+   * Switching a rule off takes it out of service, so it stops firing at once and
+   * stays off if its save fails (see saved-list.ts). Every other change, switching
+   * one on included, waits for its save.
+   */
   async updateRule(id: string, patch: RulePatch): Promise<Rule[]> {
     this.assertRulesRead();
-    const r = this.rules.find((x) => x.id === id);
-    if (!r) throw new Error(`Automation: unknown rule ${id}`);
     // The merged rule is what must be valid, and what is then applied: `ownedBy`
     // is merged once, by withOwner, for the check and for the write alike.
-    const { ownedBy, ...rest } = patch;
-    const merged = withOwner({ ...r, ...rest }, ownedBy);
-    this.assertCueValid(merged, id);
-    const cueBefore = calledCueName(r.trigger);
-    const ownerBefore = r.ownedBy;
-    if (!("ownedBy" in merged)) delete r.ownedBy;
-    Object.assign(r, merged);
-    await automationStore.saveRules(this.rules);
-    console.log(`[automation] rule updated "${scrub(r.name)}" (${scrub(id)})${scrub(ownerNote(ownerBefore, r.ownedBy))}`);
+    const merge = (list: readonly Rule[], r: Rule): Rule => {
+      const { ownedBy, ...rest } = patch;
+      const merged = withOwner({ ...r, ...rest }, ownedBy);
+      this.assertCueValid(merged, id, list);
+      return merged;
+    };
+    const asked = this.rules.find((x) => x.id === id);
+    if (!asked) throw new Error(`Automation: unknown rule ${id}`);
+    // Checked against the rules now, so a patch refused outright switches nothing off.
+    merge(this.rules, asked);
+    // What its turn saved: the rule before and after, or nothing if a newer removal took it.
+    const turn: { saved?: { before: Rule; after: Rule } } = {};
+    const change = (list: readonly Rule[]): readonly Rule[] => {
+      const r = list.find((x) => x.id === id);
+      if (!r) return list;
+      const after = merge(list, r);
+      turn.saved = { before: r, after };
+      return list.map((x) => (x.id === id ? after : x));
+    };
+    await this.saved.update(id, patch.enabled === false, change, () => this.rulesChanged());
+    if (!turn.saved) return this.listRules();
+    const { before, after: r } = turn.saved;
+    console.log(`[automation] rule updated "${scrub(r.name)}" (${scrub(id)})${scrub(ownerNote(before.ownedBy, r.ownedBy))}`);
     // A cue's name is a URL somebody else holds. When it changes or goes, "a console
     // button reads Unbound" needs a line to be traced back to.
+    const cueBefore = calledCueName(before.trigger);
     const cueAfter = calledCueName(r.trigger);
     if (cueBefore && cueBefore !== cueAfter) {
       console.log(
@@ -495,26 +530,26 @@ class AutomationEngine {
     return this.listRules();
   }
 
+  /** Out of service at once, like switching it off: see updateRule. */
   async removeRule(id: string): Promise<Rule[]> {
     this.assertRulesRead();
-    // The name has to be read before the filter — afterwards the rule is gone and
+    // The name has to be read before the removal — afterwards the rule is gone and
     // the log line that says which 300 rules went is the only record left.
     const gone = this.rules.find((r) => r.id === id);
-    this.rules = this.rules.filter((r) => r.id !== id);
-    await automationStore.saveRules(this.rules);
-    if (gone) {
-      // A cue's name is a URL somebody else holds, and Buttons name it: say which went and how many are left pressing nothing.
-      const cue = calledCueName(gone.trigger);
-      const pressing = cue ? (cueUsage(stageController.getState().views)[cue.trim().toLowerCase()] ?? []).length : 0;
-      if (cue) {
-        console.log(
-          `[automation] rule removed "${scrub(gone.name)}" (${scrub(id)}) as cue "${scrub(cue)}", ${scrub(plural(pressing, "Button still names", "Buttons still name"))} it`,
-        );
-      } else {
-        console.log(`[automation] rule removed "${scrub(gone.name)}" (${scrub(id)})`);
-      }
-    }
+    if (!gone) return this.listRules();
+    const saving = this.saved.withdraw(id, "remove");
     this.rulesChanged();
+    await saving;
+    // A cue's name is a URL somebody else holds, and Buttons name it: say which went and how many are left pressing nothing.
+    const cue = calledCueName(gone.trigger);
+    const pressing = cue ? (cueUsage(stageController.getState().views)[cueKey(cue)] ?? []).length : 0;
+    if (cue) {
+      console.log(
+        `[automation] rule removed "${scrub(gone.name)}" (${scrub(id)}) as cue "${scrub(cue)}", ${scrub(plural(pressing, "Button still names", "Buttons still name"))} it`,
+      );
+    } else {
+      console.log(`[automation] rule removed "${scrub(gone.name)}" (${scrub(id)})`);
+    }
     return this.listRules();
   }
 
@@ -593,7 +628,7 @@ class AutomationEngine {
     opts: { caller: string; confirm?: string | null; now?: number },
   ): Promise<CueCallResult> {
     const now = opts.now ?? Date.now();
-    const wanted = name.trim().toLowerCase();
+    const wanted = cueKey(name);
     // NAMES FIRST, then former names. A live name always wins: a rule that is
     // called by its own name must never be shadowed by another rule that used to
     // be called that.
@@ -789,7 +824,7 @@ class AutomationEngine {
     if (rule.confirmRequired) {
       const pending = this.pendingConfirm.get(rule.id);
       const presented = String(opts.confirm ?? "").trim();
-      const valid = !!pending && pending.expiresAt > now && presented !== "" && presented === pending.token;
+      const valid = !!pending && pending.expiresAt > now && presented !== "" && secretsMatch(presented, pending.token);
       if (!valid) {
         const token = randomUUID();
         this.pendingConfirm.set(rule.id, { token, expiresAt: now + CONFIRM_WINDOW_MS });
@@ -940,11 +975,10 @@ class AutomationEngine {
   }
 
   private async handleBroadcast(channel: string, payload: unknown, now: number): Promise<void> {
-    // Track the live service occurrence straight off the bus, before any early
-    // return — oncePerService keys on it and must not depend on evaluation order.
+    // Track the live snapshot straight off the bus, before any early return —
+    // oncePerService keys on it and must not depend on evaluation order.
     if (channel === "pco:live" && payload && typeof payload === "object") {
-      const id = (payload as { serviceTimeId?: unknown }).serviceTimeId;
-      if (typeof id === "string" && id) this.serviceKeyFromBus = id;
+      this.liveFromBus = payload as PcoLiveDTO;
     }
 
     const triggers = triggersForChannel(channel);
@@ -1099,11 +1133,15 @@ class AutomationEngine {
       pcoLive: live
         ? {
             mode: live.mode,
+            // Not marked stale: a reading kept through failed Planning Center
+            // reads still counts, so "no service is live" stays closed through
+            // an outage that starts mid-service rather than letting teardown in.
+            running: serviceRunning(live),
             serviceTimeId: live.serviceTimeId ?? null,
-            // The countdown target first: in "preservice" it is when things
-            // actually begin, which is earlier than the service time by the
-            // length of the pre-roll items above the SERVICE START header.
-            startsAtMs: parseMs(live.targetAt ?? live.serviceTimeStartsAt),
+            // The countdown's start (live-service-gate.ts countdownStartMs): the
+            // target first, which pre-roll items above the SERVICE START header
+            // put before the service time. Only a countdown has one.
+            startsAtMs: countdownStartMs(live),
           }
         : null,
       pcoConfigured,
@@ -1122,10 +1160,11 @@ class AutomationEngine {
     };
   }
 
-  /** Identifies one service occurrence, for oncePerService. Prefers what the bus
-   *  just carried; falls back to the controller when no pco:live has flowed yet. */
+  /** The service occurrence oncePerService counts by (see serviceOccurrence).
+   *  Prefers what the bus just carried; falls back to the controller when no
+   *  pco:live has flowed yet. */
   private serviceKey(): string | null {
-    return this.serviceKeyFromBus ?? stageController.getLastLive()?.serviceTimeId ?? null;
+    return serviceOccurrence(this.liveFromBus ?? stageController.getLastLive());
   }
 
   /**

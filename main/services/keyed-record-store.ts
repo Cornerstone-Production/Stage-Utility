@@ -28,7 +28,7 @@ import { StoreReadError } from "./data-store.js";
 import { errorMessage, isNotFound } from "./errors.js";
 import { scrub } from "./scrub.js";
 import { registerStore, type StoreClass } from "./store-registry.js";
-import { atomicWrite } from "./write-queue.js";
+import { WriteQueue, atomicWrite } from "./write-queue.js";
 
 /** One stamp per server run, so a held save from this run never replaces one
  *  an earlier run held for the same service. */
@@ -51,7 +51,7 @@ function safeName(key: string): string {
 
 export class KeyedRecordStore<T extends Keyed> {
   private cache: Map<string, T> | null = null;
-  private chain: Promise<unknown> = Promise.resolve();
+  private readonly writes = new WriteQueue();
   /** In-flight load, so concurrent callers share one directory scan. */
   private loading: Promise<Map<string, T>> | null = null;
   /** Bumped by invalidate(), so an in-flight load cannot install a stale cache. */
@@ -96,12 +96,7 @@ export class KeyedRecordStore<T extends Keyed> {
 
   /** Serialise writes, so two concurrent upserts cannot interleave. */
   private enqueue<R>(fn: () => Promise<R>): Promise<R> {
-    const result = this.chain.then(fn, fn);
-    this.chain = result.then(
-      () => undefined,
-      () => undefined,
-    );
-    return result;
+    return this.writes.enqueue(fn);
   }
 
   /**
@@ -193,7 +188,7 @@ export class KeyedRecordStore<T extends Keyed> {
       if (!isNotFound(err) && !this.dirFailure) {
         this.dirFailure = new StoreReadError(`The ${this.dirName} folder`, err);
         console.error(
-          `[${this.dirName}] ${this.dirFailure.message}: ${errorMessage(err)}. History from it is missing, and every save to it goes to a .held file beside the one it would replace until the server restarts. Fix the permissions or the disk, then restart.`,
+          `[${this.dirName}] ${scrub(this.dirFailure.message, 1000)}: ${scrub(errorMessage(err), 1000)}. History from it is missing, and every save to it goes to a .held file beside the one it would replace until the server restarts. Fix the permissions or the disk, then restart.`,
         );
       }
     }
@@ -222,7 +217,7 @@ export class KeyedRecordStore<T extends Keyed> {
   private markUnread(name: string, failure: StoreReadError): void {
     if (!this.unread.has(name)) {
       console.error(
-        `[${this.dirName}] ${failure.message}: ${errorMessage(failure.cause)}. Left as it is, missing from history, and a save for that service goes to a .held file beside it until the server restarts. Fix the file, then restart.`,
+        `[${this.dirName}] ${scrub(failure.message, 1000)}: ${scrub(errorMessage(failure.cause), 1000)}. Left as it is, missing from history, and a save for that service goes to a .held file beside it until the server restarts. Fix the file, then restart.`,
       );
     }
     this.unread.set(name, failure);
@@ -234,7 +229,7 @@ export class KeyedRecordStore<T extends Keyed> {
     if (this.legacyFailure) return;
     this.legacyFailure = failure;
     console.error(
-      `[${this.dirName}] ${failure.message}: ${errorMessage(failure.cause)}. The services in it are missing from history, and it is left in place. Fix it, then restart.`,
+      `[${this.dirName}] ${scrub(failure.message, 1000)}: ${scrub(errorMessage(failure.cause), 1000)}. The services in it are missing from history, and it is left in place. Fix it, then restart.`,
     );
   }
 
@@ -298,6 +293,43 @@ export class KeyedRecordStore<T extends Keyed> {
     });
   }
 
+  /**
+   * Replace one record that is already on disk, keeping the file as it was
+   * beside it first, as `<file>.<suffix>`: for a repair that rewrites records
+   * an operator never asked to change.
+   *
+   * The copy is the file's bytes, not the record re-serialised, and an existing
+   * copy is never replaced: a second run must not turn "the original" into the
+   * first run's result. A record whose file could not be read, or is not there,
+   * throws and writes nothing; it is never held beside like a recording's save,
+   * since nothing is lost by leaving it alone. The copy's name must not end in
+   * `.json`, or the next load would read it as a record. Answers whether it
+   * made the copy (false: an earlier one was kept). Written through
+   * atomicWrite rather than a plain copy: a copy torn by a crash would be kept,
+   * by the rule above, as "the original".
+   */
+  async replaceKeepingPrior(record: T, suffix: string): Promise<boolean> {
+    if (`.${suffix}`.endsWith(".json")) throw new Error(`a kept copy named *.${suffix} would load as a record`);
+    return this.enqueue(async () => {
+      const map = await this.loadAll();
+      const unread = this.unreadFor(record.serviceKey);
+      if (unread) throw unread;
+      const file = path.join(this.dir(), safeName(record.serviceKey));
+      const copy = `${file}.${suffix}`;
+      let kept = false;
+      try {
+        await fs.access(copy);
+        kept = true;
+      } catch (err) {
+        if (!isNotFound(err)) throw err;
+      }
+      if (!kept) await atomicWrite(copy, await fs.readFile(file));
+      await this.writeOne(record);
+      map.set(record.serviceKey, record);
+      return !kept;
+    });
+  }
+
   private async writeHeld(record: T, unread: StoreReadError): Promise<void> {
     const name = safeName(record.serviceKey);
     const held = `${name}.held-${RUN_STAMP}`;
@@ -306,7 +338,7 @@ export class KeyedRecordStore<T extends Keyed> {
     if (!this.heldLogged.has(name)) {
       this.heldLogged.add(name);
       console.error(
-        `[${this.dirName}] saving ${scrub(record.serviceKey)} to ${held} rather than over ${name}, because ${unread.message}. Both are kept: fix the file, restart, and compare them.`,
+        `[${this.dirName}] saving ${scrub(record.serviceKey)} to ${held} rather than over ${name}, because ${scrub(unread.message, 1000)}. Both are kept: fix the file, restart, and compare them.`,
       );
     }
   }

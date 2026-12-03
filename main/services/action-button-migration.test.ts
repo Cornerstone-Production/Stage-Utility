@@ -5,16 +5,12 @@
 // save wrote the store back without it. These tests ask the engine.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
-import { after, describe, test } from "node:test";
+import { describe, test } from "node:test";
 
 import type { View } from "../types/stage.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "action-button-migration-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("action-button-migration-", { home: true });
 
 const { viewsStore } = await import("./views-store.js");
 const { automationStore } = await import("./automation-store.js");
@@ -23,10 +19,6 @@ const { applyViewBundle } = await import("./view-import.js");
 const { planActionButtonMigration } = await import("./action-button-migration.js");
 const { stageController } = await import("./stage-controller.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
-
-after(async () => {
-  await fs.rm(TMP, { recursive: true, force: true });
-});
 
 const actionButton = (config: Record<string, unknown>) => ({ id: "o-1", x: 0.1, y: 0.1, w: 0.2, h: 0.1, z: 1, config: { type: "action-button", ...config } });
 const view = (objects: unknown[]): View =>
@@ -82,6 +74,17 @@ describe("a stored Run an action Button that cannot be converted", () => {
     const run = await runActionButtonMigration([view([actionButton({ actionId: "", params: {}, label: "Action" })])]);
     assert.equal(run.failure, null);
     assert.ok(lines.some((l) => l.startsWith("[automation]") && l.includes("no action chosen")), JSON.stringify(lines));
+  });
+});
+
+describe("a layout with a container and no Run an action Button", () => {
+  test("the plan hands back the same views array, which the caller reads as nothing to save", () => {
+    const clock = { id: "c-1", x: 0, y: 0, w: 0.1, h: 0.1, z: 1, config: { type: "clock" } };
+    const group = { id: "g-1", x: 0, y: 0, w: 1, h: 1, z: 1, config: { type: "container" }, children: [clock, { ...clock, id: "c-2" }] };
+    const views = [view([group, { ...clock, id: "c-3" }])];
+    const plan = planActionButtonMigration(views, [], () => undefined);
+    assert.equal(plan.views, views);
+    assert.equal(plan.count, 0);
   });
 });
 

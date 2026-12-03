@@ -10,15 +10,13 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, test } from "node:test";
+import { test } from "node:test";
 
 import type { Output, View } from "../types/stage.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "action-button-unreadable-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("action-button-unreadable-", { home: true });
 // A directory where the file should be: readFile fails with EISDIR, not ENOENT, so it
 // is "a file we could not read" and not "a first run".
 await fs.mkdir(path.join(TMP, "automation-rules.json"), { recursive: true });
@@ -32,10 +30,6 @@ type Pass = (views: View[], outputs: Output[]) => Promise<{ views: View[]; outpu
 const runLoadPass = (stageController as unknown as { applySurfaceMigration: Pass }).applySurfaceMigration.bind(
   stageController,
 ) as Pass;
-
-after(async () => {
-  await fs.rm(TMP, { recursive: true, force: true });
-});
 
 test("unreadable rules: one precise line, no view changed", async (t) => {
   const views = [

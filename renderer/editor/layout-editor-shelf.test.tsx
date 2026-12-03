@@ -8,7 +8,7 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
-import { installRenderDom, settle, unmountAndTeardown, mountInAct } from "../test-dom.js";
+import { installRenderDom, mountInAct, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
 import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
 import { NoStream } from "../test-fixtures/no-stream.js";
 
@@ -22,8 +22,6 @@ const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query
 const { TooltipProvider } = await import("../components/ui/index.js");
 const { LayoutEditor } = await import("./layout-editor.js");
 const { PALETTE_GROUP_ORDER } = await import("../main/layout-objects.js");
-const { __resetForTests: resetStageState } = await import("../main/use-stage-state.js");
-const { __resetReplayCacheForTests: resetReplayCache } = await import("../lib/api.js");
 // The editor calls useBlocker, which needs a router in context even when
 // nothing navigates.
 const { RouterContextProvider, createRouter, createRootRoute, createMemoryHistory } =
@@ -34,12 +32,11 @@ const testRouter = createRouter({
 });
 
 after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => {
+afterEach(async () => {
   cleanup();
   // The fold is remembered per browser; one test's fold must not open the next folded.
   localStorage.clear();
-  resetStageState();
-  resetReplayCache();
+  await resetClientCaches();
 });
 
 const VIEW: View = {
@@ -302,5 +299,38 @@ test("Delete and Backspace leave the canvas alone while a dialog or a list is op
   } finally {
     cleanup();
     f.restore();
+  }
+});
+
+// The delete keys yield to a dialog over the editor. The app's own confirm() is an
+// alertdialog, which the guard used to miss.
+async function selectFirstLayer() {
+  const layer = screen.getAllByRole("button").find((b) => b.getAttribute("draggable") === "true" && !b.getAttribute("aria-label") && /container/i.test(b.textContent ?? ""));
+  assert.ok(layer, "no layer to select");
+  await act(async () => { fireEvent.click(layer!); });
+}
+
+test("Delete removes the selected object when nothing is open", async () => {
+  await mount();
+  await selectFirstLayer();
+  const before = layerNames().length;
+  keydown(document.body, { key: "Delete" });
+  await settleAct();
+  assert.ok(layerNames().length < before, "Delete removed nothing: the control for the next test is void");
+});
+
+test("Delete does nothing while a confirm (alertdialog) is open", async () => {
+  await mount();
+  await selectFirstLayer();
+  const before = layerNames().length;
+  const dialog = document.createElement("div");
+  dialog.setAttribute("role", "alertdialog");
+  document.body.appendChild(dialog);
+  try {
+    keydown(document.body, { key: "Delete" });
+    await settleAct();
+    assert.equal(layerNames().length, before, "Delete removed the object behind an open confirm");
+  } finally {
+    dialog.remove();
   }
 });

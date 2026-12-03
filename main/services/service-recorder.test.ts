@@ -21,13 +21,11 @@
 
 import assert from "node:assert/strict";
 import { describe, it, beforeEach, afterEach, mock } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { makeLive } from "./fixtures/live-dto.js";
+import { captureConsole } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-back-to-back-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-back-to-back-", { home: true });
 
 // Through the settings store, not setAppTimeZone: every settings read re-applies
 // the saved zone (null means the host's), so a recorder that reads settings on
@@ -61,7 +59,7 @@ function tick(
   item: { id: string; title: string; lengthSec?: number | null; liveStartAt?: string },
 ): Promise<void> {
   mock.timers.setTime(Date.parse(at));
-  return serviceTimelineRecorder.onLiveTick({
+  return serviceTimelineRecorder.onLiveTick(makeLive({
     mode: "item",
     currentItemId: item.id,
     label: item.title,
@@ -75,16 +73,15 @@ function tick(
     serviceTimeId: occ.id,
     serviceTimeStartsAt: occ.startsAt,
     beforeServiceStart: false,
-  });
+  }));
 }
 
 describe("ServiceRecorder.ensureRecord: back-to-back services on one plan", () => {
   let logs: string[] = [];
-  let originalLog: typeof console.log;
   let planId = "";
   let n = 0;
 
-  beforeEach(() => {
+  beforeEach((t) => {
     mock.timers.enable({ apis: ["Date"] }); // Date only — the debounced persist still uses a real timer
     planId = `plan-${++n}`; // a fresh key space per case, so no store entry leaks between them
     (stageController as unknown as { getState(): unknown }).getState = () => ({
@@ -98,15 +95,10 @@ describe("ServiceRecorder.ensureRecord: back-to-back services on one plan", () =
     held.currentKey = null;
     held.lastLiveAt = 0;
     held.lastItemId = null;
-    logs = [];
-    originalLog = console.log;
-    console.log = (...args: unknown[]) => {
-      logs.push(args.map(String).join(" "));
-    };
+    logs = captureConsole(t, "log");
   });
 
   afterEach(() => {
-    console.log = originalLog;
     // forget() cancels the debounced persist, so no 4 s timer outlives the case.
     held.forget(held.currentKey ?? "");
     held.current = null;
@@ -261,5 +253,37 @@ describe("ServiceRecorder.ensureRecord: back-to-back services on one plan", () =
     assert.equal(serviceTimelineRecorder.getCurrent()?.serviceKey, `75953:${planId}:2026-09-18`);
     assert.equal(serviceTimelineRecorder.getCurrent()?.items.length, 2);
     assert.equal(recorderLogs().length, 0);
+  });
+});
+
+describe("laterEnd and clampItemsToWindow", async () => {
+  const { clampItemsToWindow, laterEnd } = await import("./service-recorder.js");
+
+  it("takes the later of two ends, and passes over one that will not parse", () => {
+    const a = "2026-10-04T16:00:00.000Z";
+    const b = "2026-10-04T16:30:00.000Z";
+    assert.equal(laterEnd(a, b), b);
+    assert.equal(laterEnd(b, a), b);
+    assert.equal(laterEnd(a, null), a);
+    assert.equal(laterEnd(null, b), b);
+    assert.equal(laterEnd("not a time", a), a, "an unreadable end beat a real one");
+    assert.equal(laterEnd(a, "not a time"), a);
+    assert.equal(laterEnd("not a time", null), "not a time", "with nothing better, the stored end stands");
+  });
+
+  it("drops what starts after the end, closes what runs past it or never closed, and leaves the rest", () => {
+    const end = Date.parse("2026-10-04T16:00:00.000Z");
+    const items = [
+      { id: "inside", startedAt: "2026-10-04T15:00:00.000Z", endedAt: "2026-10-04T15:30:00.000Z" },
+      { id: "past", startedAt: "2026-10-04T15:30:00.000Z", endedAt: "2026-10-04T16:10:00.000Z" },
+      { id: "open", startedAt: "2026-10-04T15:50:00.000Z", endedAt: null as string | null },
+      { id: "after", startedAt: "2026-10-04T16:05:00.000Z", endedAt: "2026-10-04T16:20:00.000Z" },
+    ];
+    const closed: string[] = [];
+    const { kept, dropped } = clampItemsToWindow(items, end, (it, iso) => { closed.push(it.id); it.endedAt = iso; });
+    assert.deepEqual(kept.map((i) => i.id), ["inside", "past", "open"]);
+    assert.equal(dropped, 1);
+    assert.deepEqual(closed, ["past", "open"]);
+    assert.equal(kept[0]!.endedAt, "2026-10-04T15:30:00.000Z");
   });
 });

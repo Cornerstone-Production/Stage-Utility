@@ -21,7 +21,6 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { HandIcon, ZapIcon } from "lucide-react";
-import { useQuery } from "@tanstack/react-query";
 
 import { takenCueNames } from "@main/services/cue-aliases";
 import { errorMessage } from "@main/services/errors";
@@ -34,7 +33,7 @@ import { invoke } from "../../lib/api";
 import { logReadFailure, logToServer } from "../../lib/client-log";
 import { cn } from "../../lib/cn";
 import { joinWithAnd } from "../../lib/join-with-and";
-import { QUERY_KEYS } from "../../app/queries";
+import { useStageState } from "../../main/use-stage-state";
 import { addCueButtonToConsoles, consolesWithLayouts, type ConsoleResult } from "../../lib/console-cue-buttons";
 import {
   Button,
@@ -123,10 +122,7 @@ export function NewCueDialog({
 
   // Consoles come from the same state read the rest of the app shares, so this
   // is not a request of its own while the page already holds it.
-  const { data: stage, error: stageError } = useQuery({
-    queryKey: QUERY_KEYS.stageState,
-    queryFn: () => invoke<{ views?: View[] }>("stage:getState"),
-  });
+  const { state: stage, error: stageError } = useStageState();
   const consoles = useMemo(() => consolesWithLayouts(stage?.views ?? []), [stage]);
   // A failed read is not "there are no consoles": the step says so, and /log has it.
   useEffect(() => {

@@ -8,14 +8,14 @@
 import assert from "node:assert/strict";
 import { describe, it, before } from "node:test";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
+import { captureConsole, captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-secrets-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-secrets-", { home: true });
 
 const { secretsStore } = await import("./secrets.js");
+const { getEncryptionBackend } = await import("./encryption.js");
 const BIN = path.join(TMP, "secrets.bin");
 
 const keptFiles = async (): Promise<string[]> =>
@@ -135,6 +135,116 @@ describe("secrets store", () => {
       (secretsStore as unknown as { cache: unknown; unreadable: boolean }).cache = null;
       (secretsStore as unknown as { unreadable: boolean }).unreadable = false;
       assert.deepEqual(await secretsStore.getSecrets("planning-center"), { appId: "keep-me" });
+    });
+  });
+
+  describe("when the file holds an entry that is not text", () => {
+    // A hand-edited or damaged secrets.bin decrypts and parses, then hands a
+    // number, an object or null to every reader that expects a string. The entry
+    // reads as absent, is named once on a tagged line (never its value), and the
+    // file keeps it: nothing here may delete what an operator wrote.
+    const WRONG = {
+      good: { token: "keep-me", pin: 1234, nested: { a: "leak-1" }, gone: null },
+      "not-a-slot": 7,
+      "null-slot": null,
+      "text-slot": "leak-2",
+    };
+    const reload = async (blob: unknown) => {
+      await fs.writeFile(BIN, await getEncryptionBackend().encrypt(JSON.stringify(blob)));
+      const s = secretsStore as unknown as { cache: unknown; unreadable: boolean };
+      s.cache = null;
+      s.unreadable = false;
+    };
+    const onDisk = async () => JSON.parse((await getEncryptionBackend().decrypt(await fs.readFile(BIN))) as string);
+
+    it("reads a non-string entry as absent, and a non-object slot as empty", async () => {
+      await reload(WRONG);
+      assert.deepEqual(await secretsStore.getSecrets("good"), { token: "keep-me" });
+      for (const slot of ["not-a-slot", "null-slot", "text-slot"]) {
+        assert.deepEqual(await secretsStore.getSecrets(slot), {}, slot);
+      }
+    });
+
+    it("names each key once, never a value", async (t) => {
+      await reload(WRONG);
+      const lines = captureConsole(t, "error");
+      await secretsStore.getSecrets("good");
+      await secretsStore.getSecrets("good");
+      const text = lines.join("\n");
+      for (const key of ["good.pin", "good.nested", "good.gone", "not-a-slot", "null-slot", "text-slot"]) {
+        assert.equal(text.split(key).length - 1, 1, `${key} should be named exactly once:\n${text}`);
+      }
+      assert.ok(!/1234|leak-1|leak-2|keep-me/.test(text), "a value reached the log");
+    });
+
+    it("setSecret into a slot that is not an object starts it fresh, never respreads it", async () => {
+      await reload(WRONG);
+      await secretsStore.setSecret("text-slot", "k", "v");
+      assert.deepEqual((await onDisk())["text-slot"], { k: "v" });
+    });
+
+    it("treats a file that is not an object at all as damaged, not as empty, and says so", async (t) => {
+      const lines = captureConsole(t, "error");
+      await reload(5);
+      assert.deepEqual(await secretsStore.getSecrets("good"), {});
+      assert.equal(await secretsStore.isUnreadable(), true);
+      const text = lines.join("\n");
+      assert.match(text, /not a JSON object/);
+      assert.doesNotMatch(text, /encryption key/, `a damaged file read as a key problem:\n${text}`);
+    });
+
+    // The rule lives in the store, where slots are written: a save replaces the
+    // slot, and a non-text entry it held goes with it, named once on a line
+    // logged after the write lands, never its value.
+    it("a save replaces its slot through every writer, and names what it dropped", async () => {
+      const cases: [string, () => Promise<void>, string | undefined][] = [
+        ["setSecrets", () => secretsStore.setSecrets("good", { token: "new" }), "new"],
+        ["setManySecrets", () => secretsStore.setManySecrets({ good: { token: "new" } }), "new"],
+        ["setSecret", () => secretsStore.setSecret("good", "token", "new"), "new"],
+        ["clearSecrets", () => secretsStore.clearSecrets("good"), undefined],
+      ];
+      for (const [name, save, token] of cases) {
+        await reload(WRONG);
+        const lines = await captureConsoleDuringAsync(["error"], save);
+        assert.equal((await onDisk()).good?.token, token, name);
+        assert.deepEqual((await onDisk()).good?.pin, undefined, name);
+        const text = lines.filter((l) => /dropped/.test(l)).join("\n");
+        for (const key of ["good.pin", "good.nested", "good.gone"]) assert.match(text, new RegExp(key.replace(".", "\\.")), `${name}: ${key}`);
+        assert.doesNotMatch(text, /1234|leak-1|new/, `${name}: a value reached the log`);
+      }
+    });
+
+    it("a save with nothing removes the slot from the file, rather than leaving {}", async () => {
+      for (const save of [() => secretsStore.clearSecrets("good"), () => secretsStore.setSecrets("good", {}), () => secretsStore.setManySecrets({ good: {} })]) {
+        await reload(WRONG);
+        await save();
+        assert.equal("good" in (await onDisk()), false);
+      }
+    });
+
+    it("names a slot that is not an object when a save replaces it", async (t) => {
+      await reload(WRONG);
+      const lines = captureConsole(t, "error");
+      await secretsStore.setSecrets("text-slot", { k: "v" });
+      assert.match(lines.filter((l) => /dropped/.test(l)).join("\n"), /text-slot/);
+    });
+
+    it("says nothing about a replacement when the save fails", async (t) => {
+      await reload(WRONG);
+      const lines = captureConsole(t, "error");
+      await fs.chmod(TMP, 0o500);
+      try {
+        await assert.rejects(secretsStore.setSecrets("good", { pin: "x" }));
+      } finally {
+        await fs.chmod(TMP, 0o700);
+      }
+      assert.ok(!lines.some((l) => /dropped/.test(l)), lines.join("\n"));
+    });
+
+    it("leaves the file as it was across a save of another slot", async () => {
+      await reload(WRONG);
+      await secretsStore.setSecret("other", "k", "v");
+      assert.deepEqual(await onDisk(), { ...WRONG, other: { k: "v" } });
     });
   });
 });

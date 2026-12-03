@@ -8,17 +8,13 @@
 // HTTP API: a test that presses a button presses one in a building.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
-import { after, before, describe, test } from "node:test";
+import { before, describe, test } from "node:test";
 
 import type { Output, View } from "../types/stage.js";
 import type { Rule } from "../types/automation.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "one-button-server-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("one-button-server-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
 const { viewsStore } = await import("./views-store.js");
@@ -33,15 +29,12 @@ const { companionDeps } = await import("./companion-api.js");
 const { buttonCueRule } = await import("./cue-naming.js");
 const { planActionButtonMigration } = await import("./action-button-migration.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
+const { cueManifestDeps } = await import("./cue-manifest.js");
 
 type Pass = (views: View[], outputs: Output[]) => Promise<{ views: View[]; outputs: Output[] }>;
 const runLoadPass = (stageController as unknown as { applySurfaceMigration: Pass }).applySurfaceMigration.bind(
   stageController,
 ) as Pass;
-
-after(async () => {
-  await fs.rm(TMP, { recursive: true, force: true });
-});
 
 // ── The fixture ───────────────────────────────────────────────────────────────
 
@@ -814,5 +807,268 @@ describe("a layout saved with a Run an action Button in it", () => {
     assert.deepEqual(rule.action, { id: "obs.record", params: { mode: "toggle" } });
     assert.equal((saved.config as { cue: string }).cue, String(rule.trigger.params.name));
     assert.deepEqual(lines.filter((l) => l.includes("on save")), ["[automation] converted 1 Run an action button to its own command on save (Booth console 1)"]);
+  });
+});
+
+// ── A Button's own command, in one request ────────────────────────────────────
+
+describe("POST /api/automation/owned-press", () => {
+  before(startEngine);
+
+  const logMessage = (message: string) => ({ id: "log.message", params: { message } });
+  const write = (owner: { viewId: string; objectId: string }, over: Record<string, unknown> = {}) =>
+    api(automationRoutes, "/api/automation/owned-press", "POST", {
+      owner,
+      cue: "",
+      label: "Walk in",
+      target: { name: "Write a log message", action: logMessage("hello") },
+      draftButtons: [],
+      ...over,
+    });
+  const ownedBy = async (objectId: string) =>
+    (await automationStore.loadRules()).filter((r) => r.ownedBy?.objectId === objectId);
+
+  test("a Button with no command of its own gets one, in the one request", async () => {
+    const r = await write({ viewId: "v-booth", objectId: "fresh-1" });
+    assert.equal(r.status, 201);
+    const body = r.json as { cue: string; rule: Rule };
+    assert.equal(body.cue, "btn_walk_in");
+    assert.deepEqual(body.rule.ownedBy, { viewId: "v-booth", objectId: "fresh-1" });
+    assert.equal(body.rule.action.params.message, "hello");
+    assert.equal((await ownedBy("fresh-1")).length, 1);
+  });
+
+  test("the one request binds a saved Button to its command: a page that closes never reads the reply", async () => {
+    // As the browser's keepalive request does: sent, and its reply read by nobody. The Button
+    // is nested in a container, so the bind walks the tree.
+    const held = stageController as unknown as { state: { views: View[] } };
+    held.state = { ...held.state, views: await viewsStore.load() };
+    const revBefore = held.state.views.find((v) => v.id === "v-booth")!.layoutRev;
+    const r = await write({ viewId: "v-booth", objectId: "b-cue" }, { cue: "projectors", label: "Same cue, nested" });
+    assert.equal(r.status, 201);
+    const made = (r.json as { cue: string }).cue;
+    assert.equal(cueOf(await viewsStore.load(), "v-booth", "b-cue"), made, "the stored Button still names its old command");
+    assert.equal(cueOf(stageController.getState().views, "v-booth", "b-cue"), made, "the running state was not told");
+    // A change to the layout like any save: the revision moves, and the reply says to what, so
+    // the editor that picked can move its own past it.
+    const revAfter = stageController.getState().views.find((v) => v.id === "v-booth")!.layoutRev;
+    assert.equal(revAfter, (revBefore ?? 0) + 1, "the bind did not move the layout's revision");
+    assert.equal((r.json as { layoutRev?: number }).layoutRev, revAfter);
+    assert.equal(cueOf(await viewsStore.load(), "home", "h-cue"), "projectors", "another Button that named the same command was moved off it");
+  });
+
+  test("an editor that opened the layout before a bind is refused as changed elsewhere", async () => {
+    const booth = stageController.getState().views.find((v) => v.id === "v-booth")!;
+    const opened = booth.layoutRev ?? 0;
+    const stale = JSON.parse(JSON.stringify(booth.layout)) as NonNullable<View["layout"]>;
+    const r = await write({ viewId: "v-booth", objectId: "b-cue" }, { cue: cueOf([booth], "v-booth", "b-cue"), draftButtons: [{ viewId: "v-booth", objectId: "b-copy", cue: cueOf([booth], "v-booth", "b-cue") }] });
+    assert.equal(r.status, 201);
+    await assert.rejects(stageController.setViewLayout("v-booth", stale as never, opened), (e: unknown) => (e as { code?: string }).code === "layout-conflict");
+    assert.equal(cueOf(await viewsStore.load(), "v-booth", "b-cue"), (r.json as { cue: string }).cue, "the stale save put the old command back");
+  });
+
+  test("a rewrite that leaves the stored Button as it was does not move the revision", async () => {
+    const before = stageController.getState().views.find((v) => v.id === "v-booth")!;
+    const r = await write({ viewId: "v-booth", objectId: "b-cue" }, { cue: cueOf([before], "v-booth", "b-cue"), label: "Same cue, nested" });
+    assert.equal(r.status, 200);
+    assert.equal(stageController.getState().views.find((v) => v.id === "v-booth")!.layoutRev, before.layoutRev);
+    assert.equal((r.json as { layoutRev?: number }).layoutRev, undefined);
+  });
+
+  test("a re-pick binds a saved Button again that was stored on another command, as a rewrite", async () => {
+    const booth = stageController.getState().views.find((v) => v.id === "v-booth")!;
+    const own = ruleFor(automationEngine.listRules(), "v-booth", "b-cue")!;
+    // Undo, then Save: the Button back on the command it named, its own command still its own.
+    const back = JSON.parse(JSON.stringify(booth.layout)) as NonNullable<View["layout"]>;
+    (back.objects.find((o) => o.id === "b-box")!.children!.find((o) => o.id === "b-cue")!.config as { cue: string }).cue = "projectors";
+    await stageController.setViewLayout("v-booth", back as never);
+    assert.equal(cueOf(await viewsStore.load(), "v-booth", "b-cue"), "projectors");
+    const revBefore = stageController.getState().views.find((v) => v.id === "v-booth")!.layoutRev ?? 0;
+    const r = await write({ viewId: "v-booth", objectId: "b-cue" }, { cue: "projectors", label: "Same cue, nested" });
+    assert.equal(r.status, 200);
+    assert.equal((r.json as { cue: string }).cue, own.trigger.params.name);
+    // The picker moves its own revision past this, or its next Save is refused as its own conflict.
+    assert.equal((r.json as { layoutRev?: number }).layoutRev, revBefore + 1, "the rewrite's reply did not say the revision it moved to");
+    assert.equal(cueOf(await viewsStore.load(), "v-booth", "b-cue"), own.trigger.params.name, "the rewrite left the stored Button on the other command");
+  });
+
+  test("a bind waits for a layout save already under way, so the save does not put the old command back", async () => {
+    const home = stageController.getState().views.find((v) => v.id === "home")!;
+    // Both started at once: the save, sent first, lands first, and the bind on top of it.
+    await Promise.all([
+      stageController.setViewLayout("home", home.layout as never),
+      stageController.bindButtonCue({ viewId: "home", objectId: "h-cue" }, "queued_cue"),
+    ]);
+    assert.equal(cueOf(await viewsStore.load(), "home", "h-cue"), "queued_cue", "the layout save overwrote the bind");
+    assert.equal(cueOf(stageController.getState().views, "home", "h-cue"), "queued_cue");
+  });
+
+  test("a bind that cannot be saved is said in the reply and on a line: the command is made either way", async (t) => {
+    const real = stageController.bindButtonCue.bind(stageController);
+    stageController.bindButtonCue = async () => {
+      throw new Error("disk full");
+    };
+    const lines = captureConsole(t, "warn");
+    try {
+      const r = await write({ viewId: "v-booth", objectId: "fresh-10" });
+      assert.equal(r.status, 201);
+      assert.match((r.json as { warning: string }).warning, /saved layout could not be pointed at it: disk full/);
+    } finally {
+      stageController.bindButtonCue = real;
+    }
+    assert.equal((await ownedBy("fresh-10")).length, 1);
+    assert.ok(lines.some((l) => l.includes("[automation]") && l.includes("disk full")), `nothing was logged: ${JSON.stringify(lines)}`);
+  });
+
+  test("a second write for the same Button rewrites its command in place and keeps its name", async () => {
+    const first = (await write({ viewId: "v-booth", objectId: "fresh-2" })).json as { cue: string; rule: Rule };
+    // A rewrite keeps its name, so it does not build the manifest (which can ask Companion) to pick one.
+    const realRules = cueManifestDeps.rules;
+    let manifestBuilt = 0;
+    cueManifestDeps.rules = () => {
+      manifestBuilt += 1;
+      return realRules();
+    };
+    let again;
+    try {
+      again = await write({ viewId: "v-booth", objectId: "fresh-2" }, {
+        cue: first.cue,
+        target: { name: "Write a log message", action: logMessage("changed") },
+      });
+    } finally {
+      cueManifestDeps.rules = realRules;
+    }
+    assert.equal(manifestBuilt, 0, "the rewrite built the manifest");
+    assert.equal(again.status, 200);
+    assert.equal((again.json as { cue: string }).cue, first.cue);
+    const rules = await ownedBy("fresh-2");
+    assert.equal(rules.length, 1);
+    assert.equal(rules[0]!.action.params.message, "changed");
+    assert.equal(rules[0]!.id, first.rule.id);
+  });
+
+  test("a command another Button also presses is not rewritten: this Button gets a new one and the other keeps the old", async () => {
+    const first = (await write({ viewId: "v-booth", objectId: "fresh-3" })).json as { cue: string; rule: Rule };
+    const again = await write({ viewId: "v-booth", objectId: "fresh-3" }, {
+      cue: first.cue,
+      target: { name: "Write a log message", action: logMessage("mine") },
+      draftButtons: [{ viewId: "v-booth", objectId: "copy-of-fresh-3", cue: first.cue }],
+    });
+    assert.equal(again.status, 201);
+    const body = again.json as { cue: string; warning?: string };
+    assert.notEqual(body.cue, first.cue);
+    assert.equal(body.warning, undefined);
+    assert.equal((await ownedBy("fresh-3")).length, 1);
+    const handed = await ownedBy("copy-of-fresh-3");
+    assert.deepEqual(handed.map((r) => r.id), [first.rule.id], "the copy was not given the old command");
+    assert.equal(handed[0]!.action.params.message, "hello", "the old command was rewritten under the copy");
+  });
+
+  test("a handover that fails after this Button's own command is made says so, and the Button still has its command", async (t) => {
+    const first = (await write({ viewId: "v-booth", objectId: "fresh-7" })).json as { cue: string; rule: Rule };
+    const real = automationEngine.updateRule.bind(automationEngine);
+    automationEngine.updateRule = async (id, patch) => {
+      if (patch.ownedBy) throw new Error("disk full");
+      return real(id, patch);
+    };
+    const lines = captureConsole(t, "warn");
+    try {
+      const r = await write({ viewId: "v-booth", objectId: "fresh-7" }, {
+        cue: first.cue,
+        draftButtons: [{ viewId: "v-booth", objectId: "copy-of-fresh-7", cue: first.cue }],
+      });
+      assert.equal(r.status, 201);
+      assert.match((r.json as { warning: string }).warning, /could not be given it: disk full/);
+    } finally {
+      automationEngine.updateRule = real;
+    }
+    assert.equal((await ownedBy("fresh-7")).length, 2, "this Button has its own new command beside the old one");
+    assert.ok(lines.some((l) => l.includes("[automation]") && l.includes("disk full")), `nothing was logged: ${JSON.stringify(lines)}`);
+  });
+
+  test("a refused new command leaves the shared one with this Button: the handover comes after the make", async () => {
+    const first = (await write({ viewId: "v-booth", objectId: "fresh-8" })).json as { cue: string; rule: Rule };
+    const real = automationEngine.addRule.bind(automationEngine);
+    automationEngine.addRule = async () => {
+      throw new Error("refused");
+    };
+    try {
+      const r = await write({ viewId: "v-booth", objectId: "fresh-8" }, {
+        cue: first.cue,
+        draftButtons: [{ viewId: "v-booth", objectId: "copy-of-fresh-8", cue: first.cue }],
+      });
+      assert.equal(r.status, 400);
+    } finally {
+      automationEngine.addRule = real;
+    }
+    assert.deepEqual((await ownedBy("fresh-8")).map((x) => x.id), [first.rule.id], "the old command left this Button before the new one existed");
+    assert.equal((await ownedBy("copy-of-fresh-8")).length, 0);
+  });
+
+  test("a rewrite that leaves a required field blank is refused, not saved turned off", async () => {
+    const first = (await write({ viewId: "v-booth", objectId: "fresh-9" })).json as { cue: string; rule: Rule };
+    const r = await write({ viewId: "v-booth", objectId: "fresh-9" }, {
+      cue: first.cue,
+      target: { name: "Write a log message", action: { id: "log.message", params: {} } },
+    });
+    assert.equal(r.status, 409);
+    const [rule] = await ownedBy("fresh-9");
+    assert.equal(rule!.enabled, true);
+    assert.equal(rule!.action.params.message, "hello");
+  });
+
+  test("two requests for one Button at once make one command, not two", async () => {
+    const owner = { viewId: "v-booth", objectId: "fresh-4" };
+    const [a, b] = await Promise.all([write(owner), write(owner)]);
+    assert.deepEqual([a.status, b.status].sort(), [200, 201]);
+    assert.equal((await ownedBy("fresh-4")).length, 1);
+  });
+
+  test("a request that is not shaped right is refused with a sentence, and writes nothing", async () => {
+    const before = (await automationStore.loadRules()).length;
+    // Every text field is capped at 200 characters.
+    const long = "x".repeat(201);
+    const bad: [Record<string, unknown>, RegExp][] = [
+      [{ owner: { viewId: "v" } }, /body\.owner/],
+      [{ cue: 5 }, /body\.cue/],
+      [{ target: { name: "x" } }, /body\.target\.action/],
+      [{ target: { name: "x", action: { params: {} } } }, /body\.target\.action/],
+      // A pick with no name and an id of spaces would make a rule named " ".
+      [{ label: undefined, target: { name: "", action: { id: " ", params: {} } } }, /body\.target\.action/],
+      [{ draftButtons: "no" }, /body\.draftButtons/],
+      [{ draftButtons: Array.from({ length: 1001 }, (_, i) => ({ viewId: "v", objectId: `o${i}`, cue: "x" })) }, /body\.draftButtons/],
+      [{ draftButtons: [{ viewId: "v" }] }, /body\.draftButtons\[0\]/],
+      [{ draftButtons: [{ viewId: "v", objectId: "o" }] }, /body\.draftButtons\[0\]\.cue/],
+      [{ owner: { viewId: long, objectId: "o" } }, /body\.owner is too long/],
+      [{ owner: { viewId: "v", objectId: long } }, /body\.owner is too long/],
+      [{ cue: long }, /body\.cue/],
+      [{ label: long }, /body\.label/],
+      [{ target: { name: long, action: logMessage("hello") } }, /body\.target/],
+      [{ draftButtons: [{ viewId: long, objectId: "o", cue: "x" }] }, /body\.draftButtons\[0\] is too long/],
+      [{ draftButtons: [{ viewId: "v", objectId: long, cue: "x" }] }, /body\.draftButtons\[0\] is too long/],
+      [{ draftButtons: [{ viewId: "v", objectId: "o", cue: long }] }, /body\.draftButtons\[0\]\.cue/],
+    ];
+    for (const [over, say] of bad) {
+      const r = await write({ viewId: "v-booth", objectId: "fresh-5" }, over);
+      assert.equal(r.status, 400, JSON.stringify(over).slice(0, 80));
+      assert.match((r.json as { error: string }).error, say);
+    }
+    assert.equal((await automationStore.loadRules()).length, before);
+    // At the cap, every field is accepted.
+    const atCap = "x".repeat(200);
+    const fits = await write({ viewId: atCap, objectId: atCap }, {
+      cue: atCap,
+      label: atCap,
+      target: { name: atCap, action: logMessage("hello") },
+      draftButtons: [{ viewId: atCap, objectId: atCap, cue: atCap }],
+    });
+    assert.equal(fits.status, 201, JSON.stringify(fits.json));
+  });
+
+  test("an action with a required field left blank is refused as a create is, and nothing is made", async () => {
+    const r = await write({ viewId: "v-booth", objectId: "fresh-6" }, { target: { name: "Write a log message", action: { id: "log.message", params: {} } } });
+    assert.equal(r.status, 409);
+    assert.equal((r.json as { code: string }).code, "invalid-params");
+    assert.equal((await ownedBy("fresh-6")).length, 0);
   });
 });

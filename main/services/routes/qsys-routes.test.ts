@@ -433,6 +433,8 @@ describe("/api/qsys", () => {
         },
       },
     ] as never);
+    const { stageController } = await import("../stage-controller.js");
+    await stageController.reloadViews();
     const tight = { ...MUTE, label: "set by hand" };
     assert.equal((await quietly(() => put([tight]))).status, 200);
     const r = await quietly(() => callRoute(qsysRoutes, "/api/qsys/allowlist/add-panel", { method: "POST", body: { panelId: "p1" } }));
@@ -444,7 +446,13 @@ describe("/api/qsys", () => {
     // Again: nothing more to add.
     const again = await quietly(() => callRoute(qsysRoutes, "/api/qsys/allowlist/add-panel", { method: "POST", body: { panelId: "p1" } }));
     assert.deepEqual((again.json as { added: unknown[] }).added, []);
-    assert.equal((await callRoute(qsysRoutes, "/api/qsys/allowlist/add-panel", { method: "POST", body: { panelId: "gone" } })).status, 404);
+    // A panel that is not there is the dispatcher's answer, as on every view route: 404, view-not-found.
+    const { handlerErrorStatus, handlerErrorCode } = await import("../remote-server.js");
+    const gone = await callRoute(qsysRoutes, "/api/qsys/allowlist/add-panel", { method: "POST", body: { panelId: "gone" } }).then(
+      (r) => assert.fail(`the route answered ${r.status} itself instead of throwing`),
+      (e: unknown) => e,
+    );
+    assert.deepEqual([handlerErrorStatus(gone), handlerErrorCode(gone, handlerErrorStatus(gone))], [404, "view-not-found"]);
     assert.equal((await callRoute(qsysRoutes, "/api/qsys/allowlist/add-panel", { method: "POST", body: { panelId: 7 } })).status, 400);
   });
   test("PUT /api/qsys/allowlist with the revision it read saves; over a revision since moved it is refused 409 and saves nothing", async () => {

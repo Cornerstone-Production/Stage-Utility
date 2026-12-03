@@ -11,6 +11,8 @@
 // string and array before they reach a Map that lives in memory.
 
 import { DEVICE_OUTPUT_KINDS, type DeviceOutput, type DiscoveryProbe, type DiscoveryReply } from "../types/kiosk.js";
+import { isRecord } from "../types/is-record.js";
+import { sameJson } from "./canonical-json.js";
 
 /** Marks our datagrams so we ignore whatever else is on the port. */
 const MAGIC = "stageUtility";
@@ -29,6 +31,8 @@ export const MAX_MODES = 24;
 export const MAX_MODE_LEN = 32;
 /** A datagram larger than this is not ours. Keeps a flood cheap to reject. */
 export const MAX_DATAGRAM = 2048;
+/** The longest address a reply carries; the helper refuses a longer one rather than cut it. */
+export const MAX_URL = 512;
 
 const str = (v: unknown, max = MAX_STR): string | undefined =>
   typeof v === "string" && v.length > 0 ? v.slice(0, max) : undefined;
@@ -64,8 +68,8 @@ export function encodeProbe(p: DiscoveryProbe): string {
  * today" promises.
  */
 function decodeOutput(v: unknown): DeviceOutput | undefined {
-  if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
-  const o = v as Record<string, unknown>;
+  if (!isRecord(v)) return undefined;
+  const o = v;
   const kind = DEVICE_OUTPUT_KINDS.find((k) => k === o.kind);
   const name = str(o.name);
   const port = str(o.port);
@@ -74,9 +78,9 @@ function decodeOutput(v: unknown): DeviceOutput | undefined {
   return modes.length > 0 ? { kind, name, port, modes } : { kind, name, port };
 }
 
-/** Do two reports describe the same output? A small plain object, so JSON says. */
+/** Do two reports describe the same output? */
 export function sameOutput(a: DeviceOutput | undefined, b: DeviceOutput | undefined): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
+  return sameJson(a, b);
 }
 
 /** Parse a probe, or null when the datagram is not one. Never throws. */
@@ -85,8 +89,8 @@ export function decodeProbe(buf: Buffer | string): DiscoveryProbe | null {
   let o: Record<string, unknown>;
   try {
     const parsed: unknown = JSON.parse(buf.toString());
-    if (!parsed || typeof parsed !== "object") return null;
-    o = parsed as Record<string, unknown>;
+    if (!isRecord(parsed)) return null;
+    o = parsed;
   } catch {
     // Anything at all can land on a broadcast port. Not ours, not an error.
     return null;
@@ -121,14 +125,14 @@ export function decodeReply(buf: Buffer | string): DiscoveryReply | null {
   let o: Record<string, unknown>;
   try {
     const parsed: unknown = JSON.parse(buf.toString());
-    if (!parsed || typeof parsed !== "object") return null;
-    o = parsed as Record<string, unknown>;
+    if (!isRecord(parsed)) return null;
+    o = parsed;
   } catch {
     return null;
   }
   if (o[MAGIC] !== REPLY || o.v !== VERSION) return null;
   const serverId = str(o.serverId);
-  const url = str(o.url, 512);
+  const url = str(o.url, MAX_URL);
   if (!serverId || !url) return null;
   return {
     serverId,

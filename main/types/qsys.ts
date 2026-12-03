@@ -1,8 +1,9 @@
 // qsys.ts — shapes shared by the Q-SYS server code and the panels that read it.
 
 import { HOME_VIEW_ID } from "../services/home-view.js";
-import { slugCore } from "./slug.js";
-import { viewSurface, walkLayoutObjects, type LayoutObject, type LayoutObjectConfig, type View, type ViewSurface } from "./views.js";
+import { slugText } from "../services/slug.js";
+import { walkLayoutObjects } from "../services/layout-walk.js";
+import { viewSurface, type LayoutObject, type LayoutObjectConfig, type View, type ViewSurface } from "./views.js";
 
 /** The objects of panel `panelId` (a View), containers' children included; none when there is no such view. */
 function panelObjects(views: View[], panelId: string | null): LayoutObject[] {
@@ -276,12 +277,11 @@ export function isQsysSlug(v: unknown): v is string {
   return typeof v === "string" && v.length <= QSYS_SLUG_MAX && SLUG_SHAPE.test(v) && !RESERVED_QSYS_SLUGS.has(v);
 }
 
-/** A panel's name as a slug: accents dropped, then the shared slug rule
- *  (slugCore). "panel" for a name with nothing left, and a reserved word gets "-panel". */
+/** A panel's name as a slug: accents dropped (the Latin combining block), then
+ *  the shared slug rule, cut to QSYS_SLUG_MAX. "panel" for a name with nothing
+ *  left, and a reserved word gets "-panel". */
 export function qsysSlugFromName(name: string): string {
-  const base = slugCore(name.normalize("NFKD").replace(/[̀-ͯ]/g, ""))
-    .slice(0, QSYS_SLUG_MAX)
-    .replace(/-+$/, "");
+  const base = slugText(name, { fold: "combining", max: QSYS_SLUG_MAX });
   if (!base) return "panel";
   return RESERVED_QSYS_SLUGS.has(base) ? `${base}-panel` : base;
 }

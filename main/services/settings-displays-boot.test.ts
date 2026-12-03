@@ -13,13 +13,11 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, test } from "node:test";
+import { test } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-displays-boot-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-displays-boot-", { home: true });
 await fs.writeFile(path.join(TMP, "settings.json"), JSON.stringify({ outputs: [], displays: "junk" }));
 await fs.writeFile(path.join(TMP, "views.json"), "[]");
 
@@ -28,10 +26,6 @@ const ctl = stageController as unknown as { broadcast: () => void; recomputeReso
 ctl.broadcast = () => {};
 ctl.recomputeResolved = () => {};
 ctl.startUpdateChecks = () => {};
-
-after(async () => {
-  await fs.rm(TMP, { recursive: true, force: true });
-});
 
 test("init() survives a legacy displays list that is not a list, and makes the default screen", async () => {
   await stageController.init();

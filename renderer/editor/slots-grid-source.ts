@@ -2,6 +2,7 @@
 // or "Embed a view") comes back from the server pointed at a board; the editor
 // adopts that pointer so the widget does not keep the old shape until reopened.
 
+import { mapLayoutObjects, walkLayoutObjects } from "@main/services/layout-walk";
 import type { LayoutObject, LayoutObjectConfig } from "@main/types/stage";
 
 /**
@@ -12,28 +13,11 @@ import type { LayoutObject, LayoutObjectConfig } from "@main/types/stage";
  */
 export function adoptSavedGridPointers(local: LayoutObject[], saved: readonly LayoutObject[]): LayoutObject[] {
   const savedConfig = new Map<string, LayoutObjectConfig>();
-  const collect = (objs: readonly LayoutObject[]): void => {
-    for (const o of objs) {
-      if (o.config.type === "slots-grid") savedConfig.set(o.id, o.config);
-      if (o.children) collect(o.children);
-    }
-  };
-  collect(saved);
-  let changed = false;
-  const adopt = (objs: LayoutObject[]): LayoutObject[] =>
-    objs.map((o) => {
-      let next = o;
-      const fresh = savedConfig.get(o.id);
-      if (o.config.type === "slots-grid" && "source" in o.config && fresh && !("source" in fresh)) {
-        next = { ...next, config: fresh };
-        changed = true;
-      }
-      if (o.children) {
-        const children = adopt(o.children);
-        if (children !== o.children) next = { ...next, children };
-      }
-      return next;
-    });
-  const out = adopt(local);
-  return changed ? out : local;
+  walkLayoutObjects(saved, (o) => {
+    if (o.config.type === "slots-grid") savedConfig.set(o.id, o.config);
+  });
+  return mapLayoutObjects(local, (o) => {
+    const fresh = savedConfig.get(o.id);
+    return o.config.type === "slots-grid" && "source" in o.config && fresh && !("source" in fresh) ? { ...o, config: fresh } : o;
+  });
 }

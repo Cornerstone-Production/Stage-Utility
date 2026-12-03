@@ -8,13 +8,17 @@
 // keyed `${serviceTypeId}:${planId}:${serviceTimeId ?? YYYY-MM-DD}` and persisted,
 // so a mid-service restart resumes the same record.
 
+import { ATTENDANCE_REMOVED_CHANNEL } from "../types/history.js";
 import type { AttendanceSample, PcoLiveDTO, ServiceAttendance } from "../types/stage.js";
 import { broadcast } from "./broadcaster.js";
+import { announceRemoved } from "./history-removed.js";
+import { scrub } from "./scrub.js";
 import { sampleArchive } from "./archive/sample-archive.js";
 import { attendanceStore } from "./attendance-store.js";
 import { settingsStore, DEFAULT_TAPER_WINDOW } from "./settings-store.js";
 import { sensourceService } from "./sensource-service.js";
-import { classifyPhase, type Phase } from "./attendance-phase.js";
+import { classifyPhase, inTaper, type Phase } from "./attendance-phase.js";
+import { serviceRunning } from "./live-service-gate.js";
 import { ServiceRecorder, type NewRecordContext, type RecorderStore } from "./service-recorder.js";
 
 /** Minimum gap between recorded trend points (attendance changes slowly). */
@@ -52,9 +56,14 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
     };
   }
 
-  /** Told by ensureRecord's split — see publishClosed's doc on the base class. */
+  /** Told by ensureRecord's split and closeIfOpen — see publishClosed's doc on the base class. */
   protected override publishClosed(record: ServiceAttendance): void {
     broadcast("attendance:history", record);
+  }
+
+  /** Told by dropEmptyRamp once the emptied ramp record is deleted. */
+  protected override publishRemoved(record: ServiceAttendance): void {
+    announceRemoved(ATTENDANCE_REMOVED_CHANNEL, record.serviceKey);
   }
 
   protected override async resumeRecord(existing: ServiceAttendance): Promise<ServiceAttendance> {
@@ -72,10 +81,88 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
     sensourceService.pollNowIfIdle();
   }
 
+  protected override isEmptyRecord(record: ServiceAttendance): boolean {
+    return record.samples.length === 0;
+  }
+
+  /**
+   * The arrival-ramp counts taken after the outgoing service stopped: while it
+   * held the stopped record in case the service came back (see
+   * shouldHoldThroughServiceTimeChange), the room filling was the next
+   * service's. Re-based on the incoming record's own baseline, which is the
+   * first of them when it has none, as its other samples are. Going back to a
+   * stopped service, the ramp record's counts return to it the same way.
+   *
+   * Moved into a record joined without aligning (attendanceUnaligned) all the
+   * same: its baseline is the frame this box's own counts are in, and the live
+   * sampler writes the next reading into it by that baseline anyway. Never
+   * moved OUT of one: its baseline does not describe every sample in it, and
+   * going back moves every arrival count it holds, another machine's included.
+   */
+  protected override takeAfterStop(from: ServiceAttendance, into: ServiceAttendance, stopIso: string, back = false): boolean {
+    const stopMs = Date.parse(stopIso);
+    const moving = from.samples.filter((x) => x.phase === "pre" && Date.parse(x.t) >= stopMs);
+    // Going back, a record the split resumed keeps the counts it held before
+    // the lull began: they are its own, and stay where they are.
+    const kept = back ? from.samples.filter((x) => x.phase === "pre" && Date.parse(x.t) < stopMs).length : 0;
+    if (kept > 0) {
+      console.log(
+        `[attendance-recorder] ${scrub(kept)} arrival count(s) ${scrub(from.serviceKey)} held from before ${scrub(into.serviceKey)} was stopped stay there: they are its own`,
+      );
+    }
+
+    if (moving.length === 0) return false;
+    if (from.attendanceUnaligned) {
+      console.log(
+        `[attendance-recorder] ${scrub(moving.length)} count(s) left in ${scrub(from.serviceKey)}, not moved to ${scrub(into.serviceKey)}: it holds attendance joined without aligning (an archive import or a History merge), so no one baseline re-bases them`,
+      );
+      return false;
+    }
+    const fromBase = from.attendanceBaseline ?? 0;
+    const rawOf = (x: AttendanceSample) => x.attendance + fromBase;
+    into.attendanceBaseline ??= rawOf(moving[0]!);
+    const base = into.attendanceBaseline;
+    from.samples = from.samples.filter((x) => !moving.includes(x));
+    if (from.samples.length === 0) from.attendanceBaseline = null; // nothing left counted from it
+    into.samples = [...moving.map((x) => ({ ...x, attendance: Math.max(0, rawOf(x) - base) })), ...into.samples].sort(
+      (a, b) => Date.parse(a.t) - Date.parse(b.t),
+    );
+    // Two calls, not one with a ternary: the log-injection scan reads each
+    // call's argument and cannot follow a ternary.
+    if (back) {
+      console.log(
+        `[attendance-recorder] ${scrub(moving.length)} count(s) taken while ${scrub(into.serviceKey)} was stopped went back to it from ${scrub(from.serviceKey)}`,
+      );
+    } else {
+      console.log(
+        `[attendance-recorder] ${scrub(moving.length)} arrival count(s) taken after ${scrub(from.serviceKey)} stopped belong to ${scrub(into.serviceKey)}; moved there`,
+      );
+    }
+    return true;
+  }
+
+  /**
+   * A next-service record the split resumed keeps the end it was closed at and
+   * the day's total of its own last reading: the lull's readings moved both on,
+   * and going back says the lull was the stopped service's. Only once the
+   * lull's counts have left it: in a record that keeps them (one joined without
+   * aligning, see takeAfterStop) the end and total stay theirs. A record
+   * stored open keeps the end going back gave it, never written back open.
+   */
+  protected override restoreAfterGoBack(record: ServiceAttendance, before: ServiceAttendance, lullFrom: string): boolean {
+    const lullMs = Date.parse(lullFrom);
+    if (record.samples.some((sample) => Date.parse(sample.t) >= lullMs)) return false;
+    const endedAt = before.endedAt ?? record.endedAt;
+    if (record.endedAt === endedAt && record.totalAttendance === before.totalAttendance) return false;
+    record.endedAt = endedAt;
+    record.totalAttendance = before.totalAttendance;
+    return true;
+  }
+
   /** What (if anything) to sample this tick — see attendance-phase.ts. */
   private classify(live: PcoLiveDTO): Phase | null {
     return classifyPhase(live, {
-      hasOpenRecord: this.current != null && this.current.endedAt == null,
+      hasOpenRecord: this.getOpenRecord() != null,
       endedAt: this.current?.endedAt ?? null,
       heldServiceStartedAt: this.current?.serviceStartedAt ?? null,
       preMs: this.preMs,
@@ -93,9 +180,7 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
    */
   isSampling(): boolean {
     if (!this.current) return false;
-    if (!this.current.endedAt) return true;
-    const ended = Date.parse(this.current.endedAt);
-    return Number.isFinite(ended) && Date.now() - ended <= this.postMs;
+    return !this.current.endedAt || inTaper(this.current.endedAt, this.postMs);
   }
 
   /** Called by the live-poller after each pco:live broadcast. */
@@ -113,16 +198,16 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
         // Nothing to sample. Close any record left open (mode dropped with no end
         // header, before the cooldown branch can tag it) so it stops reading as live;
         // the next tick's cooldown check then resumes it as "post".
-        if (this.current && !this.current.endedAt) {
-          this.finalizeRecord();
-          await this.saveClosed(this.current);
-          broadcast("attendance:history", this.current);
-        }
+        await this.closeIfOpen();
         return;
       }
 
-      const gapSinceLive = this.lastLiveAt === 0 ? Infinity : Date.now() - this.lastLiveAt;
-      if (live.mode === "item") this.lastLiveAt = Date.now(); // gap is measured between live items
+      // Ticks of a RUNNING service, as the SPL and timeline recorders count
+      // them (see noteLiveTick). Counting the parked ticks past SERVICE END too
+      // made this recorder alone hold the finished service open when the next
+      // one began, and sample the next service into it. A "pre" tick in
+      // preservice mode, the arrival ramp, is not counted either.
+      const gapSinceLive = this.noteLiveTick(serviceRunning(live));
 
       // Establish the record for pre/service; "post" only ever samples into the
       // record we just ended (never spins up a new one for an emptying room).

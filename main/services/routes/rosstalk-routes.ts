@@ -2,10 +2,12 @@
 //
 // Every route must finish responding before it returns (see RouteCtx).
 
-import { errorMessage } from "../errors.js";
-import { type RouteCtx, json, error, readBody, readBodyOrEmpty } from "./context.js";
+import { replyMessage } from "../reply-error.js";
+import { type RouteCtx, json, error, readBodyOrEmpty, readJsonObject } from "./context.js";
 import { ROSSTALK_COMMANDS, commandsForFamily } from "../rosstalk-commands.js";
 import { rosstalkManager } from "../rosstalk-manager.js";
+import { answeringUnknownTarget } from "./unknown-target.js";
+import { ROSSTALK_CONFIG_RULES, parseTargetPatch } from "../target-list.js";
 
 export async function rosstalkRoutes(c: RouteCtx): Promise<void> {
   const { req, res, pathname, url, method } = c;
@@ -24,18 +26,19 @@ export async function rosstalkRoutes(c: RouteCtx): Promise<void> {
 
   const idMatch = pathname.match(/^\/api\/rosstalk\/targets\/([^/]+)$/);
   if (method === "PATCH" && idMatch) {
-    const body = (await readBody(req)) as Record<string, unknown>;
-    json(res, await rosstalkManager.updateTarget({ id: idMatch[1], patch: body }));
+    const body = await readJsonObject(req);
+    const patch = parseTargetPatch(body, { configRules: ROSSTALK_CONFIG_RULES });
+    await answeringUnknownTarget(res, async () => json(res, await rosstalkManager.updateTarget({ id: idMatch[1], patch })));
     return;
   }
   if (method === "DELETE" && idMatch) {
-    json(res, await rosstalkManager.removeTarget({ id: idMatch[1] }));
+    await answeringUnknownTarget(res, async () => json(res, await rosstalkManager.removeTarget({ id: idMatch[1] })));
     return;
   }
 
   const testMatch = pathname.match(/^\/api\/rosstalk\/targets\/([^/]+)\/test$/);
   if (method === "POST" && testMatch) {
-    json(res, await rosstalkManager.testTarget({ id: testMatch[1] }));
+    await answeringUnknownTarget(res, async () => json(res, await rosstalkManager.testTarget({ id: testMatch[1] })));
     return;
   }
 
@@ -54,7 +57,7 @@ export async function rosstalkRoutes(c: RouteCtx): Promise<void> {
     return;
   }
   if (method === "POST" && pathname === "/api/rosstalk/simulate") {
-    const body = (await readBody(req)) as Record<string, unknown>;
+    const body = await readJsonObject(req);
     if (typeof body.simulate !== "boolean") {
       error(res, "body.simulate (boolean) required");
       return;
@@ -64,7 +67,7 @@ export async function rosstalkRoutes(c: RouteCtx): Promise<void> {
   }
 
   if (method === "POST" && pathname === "/api/rosstalk/send") {
-    const body = (await readBody(req)) as Record<string, unknown>;
+    const body = await readJsonObject(req);
     if (typeof body.targetId !== "string") {
       error(res, "body.targetId (string) required");
       return;
@@ -80,7 +83,7 @@ export async function rosstalkRoutes(c: RouteCtx): Promise<void> {
       );
     } catch (err) {
       // A rejected command is operator error, not a server fault.
-      error(res, errorMessage(err), 400);
+      error(res, replyMessage(err), 400);
     }
     return;
   }

@@ -11,13 +11,11 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-screen-roles-restore-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-screen-roles-restore-", { home: true });
 
 const { configSnapshot } = await import("./config-snapshot.js");
 const { stageController } = await import("./stage-controller.js");
@@ -32,10 +30,6 @@ const NOW = "2026-01-01T00:00:00.000Z";
 const layout = { version: 1, canvas: { width: 1920, height: 1080, background: null }, objects: [] };
 
 describe("restoring a backup that stores a role on each screen", () => {
-  after(async () => {
-    await fs.rm(TMP, { recursive: true, force: true });
-  });
-
   it("is migrated by the load that follows it: a read-only screen stays read-only, a live one stays live", async () => {
     await configSnapshot.apply({
       kind: "stage-utility-config",

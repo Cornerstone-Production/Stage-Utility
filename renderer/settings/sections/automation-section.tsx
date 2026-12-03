@@ -15,6 +15,7 @@ import { hasServiceGuard } from "@main/services/service-guard";
 // to the outcome copy by hand, and nothing would have said so if it had not
 // been. Type-only, so nothing these modules reach at runtime is bundled.
 import type { AutomationOutcome, Rule } from "@main/types/automation";
+import { uniquePvpLayerNames } from "@main/types/pvp";
 import { fieldsNeedAttention, type RuleIssue } from "@main/services/automation-param-validation";
 import type { CueStateRow } from "@main/services/cue-states";
 import { labelFor, ruleMatchesSearch } from "./rule-search";
@@ -23,6 +24,7 @@ import { BelongsToButton, OwnedRows } from "./automation-owned";
 import { HomeAssistantChip, UsedOn, VoiceChip } from "./automation-chips";
 import { useOptionSources } from "./automation-option-sources";
 import { joinWithAnd } from "../../lib/join-with-and";
+import { logFailure } from "../../lib/report-failure";
 
 /** A rule as GET /api/automation/rules sends it — its own fields plus the
  *  issues the server computed against the current registry. See
@@ -53,7 +55,7 @@ import { DownloadIcon, OctagonXIcon, PlayIcon, PlusIcon } from "lucide-react";
 import { invoke, onNotification } from "../../lib/api";
 import { automationRegistryQuery } from "../../lib/automation-registry";
 import { Button, Switch, toast } from "../../components/ui";
-import { formatClock } from "../../lib/clock-format";
+import { formatClock, viewerZone } from "../../lib/clock-format";
 import { logReadFailure, logToServer } from "../../lib/client-log";
 import { CueAccessCard, CueButtonStatus, ImportPairsDialog } from "./companion-cues";
 import { PageSearchBox, PageTabBar } from "../../components/page-tabs";
@@ -126,7 +128,7 @@ function ActivityLog() {
               className="flex items-baseline gap-2 border-b border-line px-3 py-2 text-caption1 last:border-b-0"
             >
               <span className="shrink-0 font-mono text-caption2 text-fg-subtle">
-                {formatClock(e.at, { seconds: true })}
+                {formatClock(e.at, { seconds: true, timeZone: viewerZone() })}
               </span>
               <span className="shrink-0 font-medium text-fg-muted">{e.ruleName}</span>
               {e.caller && (
@@ -150,6 +152,7 @@ function ActivityLog() {
                 await invoke("automation:clearLog");
               } catch (e) {
                 toast.error(`Could not clear the log: ${errorMessage(e)}`);
+                logFailure("automation", "clear the log", e);
               }
               refresh();
             }}
@@ -274,7 +277,7 @@ const RUN_TONE: Record<RunResult["outcome"], string> = {
 };
 
 function runResultText(r: RunResult): string {
-  const at = formatClock(r.at, { seconds: true });
+  const at = formatClock(r.at, { seconds: true, timeZone: viewerZone() });
   if (r.outcome === "simulated") return `Simulated at ${at} · nothing was sent`;
   if (r.outcome === "failed") return `Run by hand at ${at} · failed: ${r.detail}`;
   return `Run by hand at ${at} · done`;
@@ -452,6 +455,7 @@ function RuleRow({
               // the same request this client-side check would have. Same
               // wording either way.
               toast.error(errorMessage(e));
+              logFailure("automation", "turn a rule on or off", e, rule.id);
             }
             onChanged();
           }}
@@ -707,7 +711,9 @@ export function AutomationSection({
   // ungated one would hold an unconfigured PVP's poll open for anybody who
   // opened the Automation page.
   const pvp = usePvpState(configuredIntegrations.has("pvp"));
-  const pvpLayers = useMemo(() => (pvp?.layers ?? []).map((l) => l.name), [pvp]);
+  // One entry per NAME: two layers PVP calls the same are one source, which reads
+  // unknown (see findPvpLayer), not two options with one value.
+  const pvpLayers = useMemo(() => uniquePvpLayerNames(pvp?.layers ?? []), [pvp]);
 
   // Memoised because the pair resolution below depends on it: `data?.rules ?? []`
   // is a new array on every render, which would re-resolve every pair each time.
@@ -844,7 +850,7 @@ export function AutomationSection({
       .map((r) => ({
         kind: "rule" as const,
         key: r.id,
-        sortBy: spokenCueName(r.trigger.params, String(r.trigger.params.name ?? r.name)),
+        sortBy: r.name,
         rule: r,
       }))
       .sort(byName);
@@ -862,10 +868,13 @@ export function AutomationSection({
    * be a pair that cannot be found by half its own names. The screens a command is
    * used on, and its Buttons' labels, are part of what a rule is found by.
    */
-  const searching = query.trim() !== "";
+  const needle = query.trim().toLowerCase();
+  const searching = needle !== "";
   const matchedIds = useMemo(() => {
     if (!searching) return new Set<string>();
     const out = new Set<string>();
+    // A pair draws its own words, which no half's haystack holds.
+    for (const p of pairRows) if (p.name.toLowerCase().includes(needle)) out.add(p.on.id);
     for (const r of rules) {
       const uses = usesByRuleId?.get(r.id) ?? [];
       const onScreens = [...screenNames(uses), ...uses.map((u) => u.label).filter((l) => l !== "")];
@@ -882,7 +891,7 @@ export function AutomationSection({
       }
     }
     return out;
-  }, [rules, query, searching, registry, usesByRuleId]);
+  }, [rules, query, searching, needle, registry, usesByRuleId, pairRows]);
   const found = useMemo(
     () => ({
       commands: commandEntries.filter((e) => entryMatches(e, matchedIds)),

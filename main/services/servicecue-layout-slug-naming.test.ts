@@ -3,17 +3,13 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, describe, test } from "node:test";
+import { describe, test } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const dir = await fs.mkdtemp(path.join(os.tmpdir(), "su-layout-slug-naming-"));
-process.env.STAGE_UTILITY_DATA = dir;
-process.env.HOME = path.join(dir, "home");
+const dir = tempDataDir("su-layout-slug-naming-", { home: true });
 
 const { serviceCueLayoutsStore: store } = await import("./servicecue-layouts-store.js");
-
-after(() => fs.rm(dir, { recursive: true, force: true }));
 
 const rename = async (id: string, name: string) =>
   (await store.save((await store.load()).map((l) => (l.id === id ? { ...l, name } : l))))

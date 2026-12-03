@@ -9,14 +9,12 @@
 // dir and reads the bytes on disk, so a write path that skips the strip fails here.
 
 import assert from "node:assert/strict";
-import { describe, it, before, after, beforeEach } from "node:test";
+import { describe, it, before, beforeEach } from "node:test";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-slots-resolved-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-slots-resolved-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
 const { slotsStore } = await import("./slots-store.js");
@@ -68,10 +66,6 @@ function assertClean(text: string, where: string): void {
 
 before(() => {
   ctl.broadcast = () => {};
-});
-
-after(() => {
-  fs.rm(TMP, { recursive: true, force: true }).catch(() => {});
 });
 
 beforeEach(async () => {

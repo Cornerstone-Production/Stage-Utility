@@ -14,6 +14,9 @@ import { layoutGroupsStore } from "./layout-groups-store.js";
 import { MAX_IMAGE_BYTES, imageDir, mimeOfStoredName, saveImage, storedImageProblem, type ContentRule } from "./image-files.js";
 import { atomicWrite } from "./write-queue.js";
 import { errorMessage, isNotFound } from "./errors.js";
+import { fileExists } from "./file-exists.js";
+import { scrub } from "./scrub.js";
+import { walkLayoutObjects } from "./layout-walk.js";
 
 /** The folder under the data directory the images live in. */
 export const LAYOUT_IMAGE_DIR = "layout-images";
@@ -56,12 +59,7 @@ export async function saveLayoutImageBytes(file: string, bytes: Buffer): Promise
   // only ever there whole: it is written aside and renamed into place, because a
   // truncated one under the final name would be taken for the image by this check
   // and served as it was.
-  try {
-    await fs.access(full);
-    return false;
-  } catch (err) {
-    if (!isNotFound(err)) throw err;
-  }
+  if (await fileExists(full)) return false;
   await atomicWrite(full, bytes);
   return true;
 }
@@ -73,14 +71,13 @@ const PRUNE_GRACE_MS = 6 * 60 * 60 * 1000;
 
 /** Collect referenced "/layout-images/<file>" names from a layout's objects (recursive). */
 function collectRefs(objs: LayoutObject[] | undefined, into: Set<string>): void {
-  for (const o of objs ?? []) {
+  walkLayoutObjects(objs ?? [], (o) => {
     const cfg = o.config as { type?: string; src?: string };
     if (cfg?.type === "image" && typeof cfg.src === "string") {
       const m = /\/layout-images\/([^/?#]+)/.exec(cfg.src);
       if (m) into.add(m[1]);
     }
-    if (o.children?.length) collectRefs(o.children, into);
-  }
+  });
 }
 
 /** Delete stored images no longer referenced by any View / layout template / group
@@ -96,7 +93,7 @@ export async function pruneLayoutImages(): Promise<number> {
   } catch (err) {
     // Never risk deleting a referenced image. Said, because a prune that never
     // runs is otherwise invisible.
-    console.warn("[layout-images] prune skipped, a layout store could not be read:", errorMessage(err));
+    console.warn("[layout-images] prune skipped, a layout store could not be read:", scrub(errorMessage(err)));
     return 0;
   }
   let files: string[];
@@ -105,7 +102,7 @@ export async function pruneLayoutImages(): Promise<number> {
   } catch (err) {
     // No directory yet is nothing to prune; one that cannot be listed is said.
     if (!isNotFound(err)) {
-      console.warn("[layout-images] prune skipped, the image directory could not be read:", errorMessage(err));
+      console.warn("[layout-images] prune skipped, the image directory could not be read:", scrub(errorMessage(err)));
     }
     return 0;
   }

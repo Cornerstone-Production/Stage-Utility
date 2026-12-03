@@ -13,6 +13,7 @@ import { useQuery } from "@tanstack/react-query";
 import { validateParams } from "@main/services/automation-param-validation";
 
 import { ErrorNote } from "../components/ui";
+import { flushOnPageLeave } from "../lib/api";
 import { automationRegistryQuery } from "../lib/automation-registry";
 import { cn } from "../lib/cn";
 import { useOptionSources } from "../settings/sections/automation-option-sources";
@@ -59,15 +60,20 @@ export function ActionPane({
   const headings = useMemo(() => pickerHeadings(entries), [entries]);
 
   // The pane going away under a typed field sends it at once: a typed value must not be lost
-  // to a click elsewhere.
-  useEffect(
-    () => () => {
+  // to a click elsewhere. A tab close or a reload runs no unmount, so the page leaving sends it
+  // too, as the one keepalive request the write is (POST /api/automation/owned-press).
+  useEffect(() => {
+    const sendPending = () => {
       if (!pendingRef.current) return;
       clearTimeout(pendingRef.current.timer);
       pendingRef.current.send();
-    },
-    [pendingRef],
-  );
+    };
+    const stopListening = flushOnPageLeave(sendPending);
+    return () => {
+      stopListening();
+      sendPending();
+    };
+  }, [pendingRef]);
 
   function change(next: { actionId: string; params: Record<string, string | number> }, delayMs: number) {
     setDraft(next);

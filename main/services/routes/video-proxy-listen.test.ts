@@ -7,14 +7,11 @@ import { strict as assert } from "node:assert";
 import { after, before, describe, test } from "node:test";
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 import { FakeSupervisor } from "../fixtures/fake-supervisor.js";
 import { within } from "../fixtures/within.js";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-video-proxy-listen-"));
-process.env.STAGE_UTILITY_DATA = TMP;
+tempDataDir("stage-video-proxy-listen-");
 
 const { videoService, videoPollDeps } = await import("../video/video-service.js");
 const { videoProxyRoutes, proxyOutage } = await import("./video-proxy-routes.js");

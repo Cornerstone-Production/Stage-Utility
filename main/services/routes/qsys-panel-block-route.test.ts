@@ -32,6 +32,15 @@ function seed(...views: View[]): void {
 const view = (id: string) => stageController.getState().views.find((v) => v.id === id);
 const patch = (id: string, body: Record<string, unknown>) => callRoute(viewRoutes, `/api/views/${id}`, { method: "PATCH", body });
 const errorOf = (r: { json: unknown }) => (r.json as { error?: string }).error ?? "";
+const { handlerErrorStatus } = await import("../remote-server.js");
+const { replyMessage } = await import("../reply-error.js");
+/** What the client receives: the route's own answer, or for what it throws (a
+ *  QsysPanelRefused declares its status), the dispatcher's, by the dispatcher's rules. */
+const answered = (call: ReturnType<typeof callRoute>) =>
+  call.then(
+    (r) => ({ status: r.status, json: r.json }),
+    (err: unknown) => ({ status: handlerErrorStatus(err), json: { error: replyMessage(err) } as unknown }),
+  );
 
 async function onDisk(): Promise<View[]> {
   return JSON.parse(await fs.readFile(`${process.env.STAGE_UTILITY_DATA}/views.json`, "utf8")) as View[];
@@ -151,7 +160,7 @@ describe("the Q-SYS panel block", () => {
     assert.equal(created?.name, "Lobby");
     assert.equal(created?.surface, "console");
     const before = stageController.getState().views.length;
-    const clash = await callRoute(viewRoutes, "/api/views", { method: "POST", body: { name: "Again", kind: "custom", surface: "console", qsys: { kind: "staff", slug: "zone-1" } } });
+    const clash = await answered(callRoute(viewRoutes, "/api/views", { method: "POST", body: { name: "Again", kind: "custom", surface: "console", qsys: { kind: "staff", slug: "zone-1" } } }));
     assert.equal(clash.status, 400);
     assert.match(errorOf(clash), /\/qsys\/zone-1 is already used/);
     assert.equal(stageController.getState().views.length, before, "a view was made anyway");
@@ -257,8 +266,9 @@ describe("renaming a panel's address", () => {
     const r = await patch("c1", { qsys: { kind: "staff", slug: "zone-1" } });
     assert.equal(r.status, 400);
     assert.match(errorOf(r), /\/qsys\/zone-1 is already used by "Zone one" \(it was that panel's address before a rename/);
-    const made = await callRoute(viewRoutes, "/api/views", { method: "POST", body: { name: "New", kind: "custom", surface: "console", qsys: { kind: "staff", slug: "zone-1" } } });
+    const made = await answered(callRoute(viewRoutes, "/api/views", { method: "POST", body: { name: "New", kind: "custom", surface: "console", qsys: { kind: "staff", slug: "zone-1" } } }));
     assert.equal(made.status, 400, "a new panel took an old address");
+    assert.match(errorOf(made), /\/qsys\/zone-1 is already used by "Zone one"/);
     const { view: copy } = await stageController.duplicateView("p1");
     assert.equal(copy.qsys?.slug, "front-2");
     assert.equal(copy.qsys?.aliases, undefined, "a copy took the original's old addresses");
@@ -334,12 +344,15 @@ describe("panel settings kept aside", () => {
     assert.equal(r.status, 200, JSON.stringify(r.json));
     assert.deepEqual(view("c1")?.qsysInactive, [other], "the wrong entry went, or none did");
     assert.ok(lines.some((l) => l.includes("kept-aside panel settings dismissed by the operator") && l.includes("Foyer Main")), lines.join("\n"));
-    const again = await callRoute(viewRoutes, "/api/views/c1/qsys-inactive/dismiss", { method: "POST", body: { entry: unreadable } });
+    const again = await answered(callRoute(viewRoutes, "/api/views/c1/qsys-inactive/dismiss", { method: "POST", body: { entry: unreadable } }));
     assert.equal(again.status, 404);
+    assert.equal(errorOf(again), '"Booth" keeps no panel settings like that aside; the page may be out of date');
     assert.deepEqual(view("c1")?.qsysInactive, [other]);
     assert.equal((await callRoute(viewRoutes, "/api/views/c1/qsys-inactive/dismiss", { method: "POST", body: { entry: other } })).status, 200);
     assert.equal(view("c1")?.qsysInactive, undefined, "an empty list was left behind");
-    assert.equal((await callRoute(viewRoutes, "/api/views/nope/qsys-inactive/dismiss", { method: "POST", body: { entry: other } })).status, 404);
+    // A view that is not there throws, and the dispatcher answers it by replyStatus.
+    const ghost = await answered(callRoute(viewRoutes, "/api/views/nope/qsys-inactive/dismiss", { method: "POST", body: { entry: other } }));
+    assert.equal(ghost.status, 404, "a view that is not there answered as something else");
     assert.equal((await callRoute(viewRoutes, "/api/views/c1/qsys-inactive/dismiss", { method: "POST", body: {} })).status, 400);
   });
 

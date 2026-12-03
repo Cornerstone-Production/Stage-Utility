@@ -8,10 +8,11 @@ import type { FeedState, ScreenVideoHealth, VideoFeedView, VideoProbeEntry, Vide
 
 import { Button } from "../../components/ui";
 import { cn } from "../../lib/cn";
-import { formatClock } from "../../lib/clock-format";
+import { formatClock, viewerZone } from "../../lib/clock-format";
 import { useNow } from "../../lib/use-now";
 import { bFramesSentence, isObsWhipFeed } from "./b-frames-copy";
 import { plural } from "@main/services/plural";
+import { formatAge } from "../../lib/age-label";
 
 /**
  * The row's pill: its text, its tint and its dot, or null for a feed this
@@ -62,9 +63,8 @@ function codecLabel(codec: string): string {
 }
 
 /** "4 s ago", or minutes once it has been that long. */
-function agoText(ageMs: number): string {
-  const s = Math.max(0, Math.round(ageMs / 1000));
-  return s < 60 ? `${s} s ago` : `${Math.floor(s / 60)} min ago`;
+export function agoText(ageMs: number): string {
+  return formatAge(ageMs / 1000, { seconds: true, ago: true });
 }
 
 /**
@@ -106,7 +106,7 @@ export function probeView(
       return { pill: { label: "Ready", tint: "bg-fill text-fg-muted", dot: "bg-live-9" }, line: { text: parts.join(" · "), bad: false } };
     }
     case "failed": {
-      const since = entry.since !== undefined ? ` · since ${formatClock(entry.since)}` : "";
+      const since = entry.since !== undefined ? ` · since ${formatClock(entry.since, { timeZone: viewerZone() })}` : "";
       return {
         pill: { label: "Not answering", tint: "bg-danger-9/11 text-danger-11", dot: "bg-current" },
         line: { text: `${entry.reason ?? "The camera did not answer"}${since}`, bad: true },

@@ -6,7 +6,6 @@
 // be driven with no server behind it. This is the one place that knows which
 // handler each callback is.
 
-import { useQueryClient } from "@tanstack/react-query";
 import type { ViewSurface } from "@main/types/views";
 
 import { SCREEN_PANEL_ID, ScreenSettingsPanel, type PanelDevice, type PanelTarget, type ScreenPanelActions } from "../../settings/sections/screen-settings-panel";
@@ -15,9 +14,10 @@ import type { CreateScreenOutcome, SectionHandlers } from "../../settings/types"
 import { toast } from "../../components/ui";
 import { invoke } from "../../lib/api";
 import { useMessageGroups } from "../../main/use-message-groups";
+import { reloadStageState } from "../../main/use-stage-state";
 import { useDisplayPresence } from "./use-display-presence";
 import { refreshDevices } from "./use-devices";
-import { QUERY_KEYS } from "../queries";
+import { appBaseUrl } from "../../lib/app-base-url";
 
 /** What the host needs of the page around it. */
 export interface ScreenPanelHostProps {
@@ -52,7 +52,6 @@ export function ScreenPanelHost({
   onDeleteView,
   onOpenMessagingSettings,
 }: ScreenPanelHostProps) {
-  const queryClient = useQueryClient();
   const outputs = stageState.outputs ?? [];
   // The same list the cards' pickers use: Home left out, by name.
   const views = screenPickerViews(stageState.views ?? []);
@@ -74,7 +73,7 @@ export function ScreenPanelHost({
       // A claim answers with the screen's id, not the state, so the page reads the
       // state once more before the panel moves to a screen it does not list yet.
       // (A failed read is not an error here: the broadcast brings the screen in.)
-      await queryClient.refetchQueries({ queryKey: QUERY_KEYS.stageState });
+      await reloadStageState();
     }
     // The note after it offers the layout of a view that was made with the screen.
     onCreated(outcome.outputId, input.newView !== undefined);
@@ -120,7 +119,7 @@ export function ScreenPanelHost({
         target={target}
         outputs={outputs}
         views={views}
-        baseUrl={stageState.publicUrl || window.location.origin}
+        baseUrl={appBaseUrl(stageState.publicUrl)}
         online={target?.kind === "edit" && connected.has(target.outputId)}
         messageGroups={messageGroups}
         actions={actions}

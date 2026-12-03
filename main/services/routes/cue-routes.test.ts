@@ -17,23 +17,22 @@
 //    same-origin page still works. Half of that is easy to break silently.
 
 import assert from "node:assert/strict";
-import { after, before, beforeEach, describe, test } from "node:test";
-import * as os from "node:os";
-import * as path from "node:path";
-import * as fsp from "node:fs/promises";
+import crypto from "node:crypto";
+import { after, before, beforeEach, describe, test, type TestContext } from "node:test";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-const TMP = await fsp.mkdtemp(path.join(os.tmpdir(), "cue-routes-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("cue-routes-", { home: true });
 
 const { cueRoutes } = await import("./cue-routes.js");
 const { automationRoutes } = await import("./automation-routes.js");
 const { callRoute } = await import("./route-harness.js");
+const { captureConsole } = await import("../fixtures/capture-console.js");
 const { automationEngine } = await import("../automation-engine.js");
 const { automationLog } = await import("../automation-log.js");
 const { cueTokens } = await import("../cue-tokens.js");
 const { secretsStore } = await import("../secrets.js");
 const { handlerErrorStatus } = await import("../remote-server.js");
+const { BodyTooLargeError, MAX_JSON_BODY_BYTES } = await import("./context.js");
 const { errorMessage } = await import("../errors.js");
 const { companionApi, companionDeps } = await import("../companion-api.js");
 const { companionExportFixture, FIXTURE_PAGES, FIXTURE_PAGE_IDS, fixtureActionId } = await import(
@@ -49,10 +48,6 @@ const { cueStates, SETTLE_MS } = await import("../cue-states.js");
 const { __resetWatches, stateProbeDeps } = await import("../companion-state-probe.js");
 const { reaperDeps, reaperService } = await import("../reaper-service.js");
 const { builtinCuesDeps, __resetBuiltinCues } = await import("../builtin-cues.js");
-
-after(async () => {
-  await fsp.rm(TMP, { recursive: true, force: true });
-});
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────
 
@@ -83,8 +78,8 @@ function setPco(live: Record<string, unknown> | null, planTitle: string | null =
 
 /** PCO answering, with nothing on. The baseline every cue needs to run. */
 const setQuiet = () => setPco({ mode: "none", serviceTimeId: null, targetAt: null, serviceTimeStartsAt: null });
-/** A plan item live. */
-const setLive = (planTitle: string) => setPco({ mode: "item", serviceTimeId: "st-1" }, planTitle);
+/** A plan item live (item mode always carries the item's id); `over` changes what the test is about. */
+const setLive = (planTitle: string, over: Record<string, unknown> = {}) => setPco({ mode: "item", currentItemId: "i1", serviceTimeId: "st-1", ...over }, planTitle);
 
 /**
  * Whether the Planning Center integration counts as set up.
@@ -597,6 +592,18 @@ describe("guards on a call", () => {
     assert.equal((r.json as { reason: string }).reason, "unknown");
   });
 
+  test("Live parked past SERVICE END is not a live service: the teardown cue runs", async () => {
+    // The engine reads the controller's live reading through live-service-gate.ts
+    // serviceRunning, as the recorders do. Parked on the trailing item below
+    // SERVICE END the service is over, and every cue carrying "no service is
+    // live" was refused until somebody moved Live.
+    await withCue();
+    setLive("The Gospel Way", { currentItemId: "buffer", serviceEnded: true });
+    const r = await call("projectors_on");
+    assert.equal(r.status, 200, `refused: ${JSON.stringify(r.json)}`);
+    assert.equal(presses.length, 1);
+  });
+
   test("a live service is 409, with a sentence an assistant can say", async () => {
     await withCue();
     setLive("The Gospel Way");
@@ -775,6 +782,35 @@ describe("confirmRequired", () => {
     assert.equal(replay.status, 202, "a spent confirmation ran the cue again");
     assert.notEqual((replay.body as { confirm: string }).confirm, token, "the same token came back");
     assert.equal(presses.length, 1, "a replayed confirmation pressed a second time");
+  });
+
+  test("a confirmation is compared in constant time, right or wrong", async (t) => {
+    // Watched at crypto.timingSafeEqual, as every presented secret is (see
+    // secret-compare.test.ts). A bare `===` never calls it.
+    await withCue({ confirmRequired: true, cooldownSec: 0 });
+    const first = await automationEngine.callByName("projectors_on", { caller: "test", now: 1_000 });
+    const spy = t.mock.method(crypto, "timingSafeEqual");
+    const wrong = await automationEngine.callByName("projectors_on", { caller: "test", confirm: "not-the-token", now: 2_000 });
+    assert.equal(wrong.status, 202);
+    assert.notEqual((first.body as { confirm: string }).confirm, (wrong.body as { confirm: string }).confirm);
+    // An empty confirmation is no confirmation, and is refused before any compare.
+    const empty = await automationEngine.callByName("projectors_on", { caller: "test", confirm: "", now: 2_100 });
+    assert.equal(empty.status, 202);
+    // The pending token with more after it: a different length, refused rather than thrown at.
+    const pending = (empty.body as { confirm: string }).confirm;
+    const longer = await automationEngine.callByName("projectors_on", { caller: "test", confirm: `${pending}x`, now: 2_200 });
+    assert.equal(longer.status, 202);
+    assert.equal(presses.length, 0, "a wrong, empty or longer confirmation pressed");
+    const right = await automationEngine.callByName("projectors_on", {
+      caller: "test",
+      confirm: (longer.body as { confirm: string }).confirm,
+      now: 3_000,
+    });
+    assert.equal(right.status, 200);
+    assert.deepEqual(
+      spy.mock.calls.map((c) => [(c.arguments[0] as Buffer).length, (c.arguments[1] as Buffer).length]),
+      [[32, 32], [32, 32], [32, 32]],
+    );
   });
 
   test("a confirmation EXPIRES after 30 seconds", async () => {
@@ -1643,6 +1679,25 @@ describe("the Home Assistant config", () => {
     // current Home Assistant, so every switch in a pasted fragment vanished.
     assert.equal((yaml.match(/^template:$/gm) ?? []).length, 1);
     assert.equal(/^switch:$/m.test(yaml), false, "the legacy switch: block is back");
+  });
+
+  test("a Host header that is not a host name is not written into the addresses", async (t) => {
+    // Used only while the LAN address is unknown, which it is under test. The
+    // header is whatever the client sent; the installer stamp and the History
+    // export refuse these shapes, and so does this.
+    const warnings = captureConsole(t as TestContext, "warn");
+    for (const host of ["evil.example/x", `${"a".repeat(64)}.example.org`, "stage.local:port"]) {
+      const r = await callRoute(cueRoutes, "/api/cues/home-assistant.yaml", { headers: { host } });
+      assert.equal(r.status, 200);
+      const urls = r.body.match(/url: "[^"]*"/g) ?? [];
+      assert.ok(urls.length > 0, "no addresses in the YAML");
+      for (const u of urls) assert.match(u, /^url: "http:\/\/localhost:8788\/api\/cues\//, `${host} reached ${u}`);
+    }
+    const refused = warnings.filter((w) => w.startsWith("[cues]") && w.includes("Host"));
+    assert.equal(refused.length, 3, warnings.join("\n"));
+    // A plain one is used as it came.
+    const ok = await callRoute(cueRoutes, "/api/cues/home-assistant.yaml", { headers: { host: "stage.local:8788" } });
+    assert.match(ok.body, /url: "http:\/\/stage\.local:8788\/api\/cues\//);
   });
 
   test("it is an open read, and never contains a token", async () => {
@@ -2818,7 +2873,7 @@ describe("a bound cue does not press when the device is already there", () => {
       oncePerService: false,
     });
     const at = Date.parse("2026-07-26T10:00:00Z");
-    const live = (mode: string) => ({ mode, currentItemTitle: null, serviceTimeId: "st1" });
+    const live = (mode: string) => ({ mode, currentItemId: mode === "item" ? "i1" : null, currentItemTitle: null, serviceTimeId: "st1" });
     await automationEngine.__handleBroadcast("pco:live", live("preservice"), at);
     await automationEngine.__handleBroadcast("pco:live", live("item"), at + 1000);
     assert.equal(presses.length, 1, "the triggered rule did not press");
@@ -3546,5 +3601,44 @@ describe("built-in cues through the routes", () => {
       ["obs_record_on"],
     );
     assert.match(skipped[0]!.why, /already used/);
+  });
+
+  test("a button imported with a command name and no label is named by its command, never blank", async () => {
+    const r = await callRoute(cueRoutes, "/api/automation/rules/import-pairs", {
+      method: "POST",
+      headers: browser,
+      body: { buttons: [{ page: 1, row: 0, col: 0, pageId: "p1", label: "", slug: "unlabelled_press" }] },
+    });
+    assert.deepEqual((r.json as { created: string[] }).created, ["unlabelled_press"]);
+    const rule = automationEngine.listRules().find((x) => x.trigger.params.name === "unlabelled_press")!;
+    assert.equal(rule.name, "unlabelled_press");
+  });
+});
+
+describe("the body of a cue call", () => {
+  test("an over-cap body is a 413 and the cue does NOT fire", async () => {
+    // The body is read with readBodyOrEmpty. A bare `.catch(() => ({}))` swallowed
+    // the size limit, so an over-cap call proceeded with an empty body, pressed
+    // the button and answered 200.
+    await withCue();
+    await assert.rejects(
+      call("projectors_on", { headers: { ...auth(), "content-length": String(MAX_JSON_BODY_BYTES + 1) } }),
+      (err: unknown) => err instanceof BodyTooLargeError && handlerErrorStatus(err) === 413,
+    );
+    assert.equal(presses.length, 0, "a 413 call fired the cue");
+    assert.equal(automationLog.list().length, 0, "a 413 call reached the engine");
+  });
+
+  test("a body of null is read as empty, not a 500", async () => {
+    await withCue();
+    const r = await call("projectors_on", { raw: "null" });
+    assert.equal(r.status, 200);
+  });
+
+  test("a body that is not JSON still calls the cue", async () => {
+    // Deliberate: a shell sends the confirmation in the query string and may send junk.
+    await withCue();
+    const r = await call("projectors_on", { raw: "{ not json" });
+    assert.equal(r.status, 200);
   });
 });

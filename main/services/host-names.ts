@@ -31,6 +31,7 @@ import { HOST_NAMES_CHANNEL, alwaysAnswered, listableName } from "./host-name-ru
 import { hostnameOf } from "./http-origin.js";
 import { scrub } from "./scrub.js";
 import { WriteQueue } from "./write-queue.js";
+import { cleared, clearedInterval } from "./timers.js";
 
 /** Where an accepted name came from, for the card. */
 export type AcceptedSource = "added" | "accepted" | "seen";
@@ -508,10 +509,8 @@ export class HostNames {
 
   /** For a stopping server or a test: write what is pending, stop the timers. */
   async stop(): Promise<void> {
-    if (this.tickTimer) clearInterval(this.tickTimer);
-    this.tickTimer = null;
-    if (this.changeTimer) clearTimeout(this.changeTimer);
-    this.changeTimer = null;
+    this.tickTimer = clearedInterval(this.tickTimer);
+    this.changeTimer = cleared(this.changeTimer);
     if (this.seenDirty) await this.flushSeen();
   }
 }

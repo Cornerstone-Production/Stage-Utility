@@ -27,7 +27,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react"
 
 import { gameLabel, ScoreSide, ScoreStrip } from "../main/score-strip";
 import { leagueById } from "@main/types/scores";
-import { formatClock } from "../lib/clock-format";
+import { formatClock, viewerZone } from "../lib/clock-format";
 import { cn } from "../lib/cn";
 import { scoreActivity, useScoreActivity } from "./score-activity-store";
 import { halfInning, halfInningLabel } from "./score-capsule-state";
@@ -214,7 +214,7 @@ function ScoreCardBody({ game, error }: { game: ScoreGameDTO; error: string | nu
       <div className="score-meta">
         {game.venue && <span>{game.venue}</span>}
         {league && <span>{league.label}</span>}
-        {Number.isFinite(start) && <span>{formatClock(start)}</span>}
+        {Number.isFinite(start) && <span>{formatClock(start, { timeZone: viewerZone() })}</span>}
       </div>
       {/* A failed poll reaches the operator rather than freezing the panel on
           numbers that stopped being true an hour ago. */}

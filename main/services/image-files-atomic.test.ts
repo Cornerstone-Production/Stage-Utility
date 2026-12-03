@@ -10,17 +10,14 @@ import assert from "node:assert/strict";
 import * as crypto from "node:crypto";
 import fsp from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, before, describe, it } from "node:test";
+import { before, describe, it } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fsp.mkdtemp(path.join(os.tmpdir(), "image-files-atomic-"));
-process.env.STAGE_UTILITY_DATA = TMP;
+const TMP = tempDataDir("image-files-atomic-");
 
 const { saveImage, restoreImage, listImages, readImage } = await import("./image-files.js");
 const { saveLayoutImage, saveLayoutImageBytes } = await import("./layout-image-store.js");
-
-after(() => fsp.rm(TMP, { recursive: true, force: true }));
 
 // A real one-pixel PNG, so the magic-number check passes.
 const PNG = Buffer.from(

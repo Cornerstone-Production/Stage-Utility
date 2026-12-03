@@ -35,11 +35,16 @@ import { useInAppLink } from "../../lib/use-search-param";
 import { docsPageUrl } from "../../lib/docs-url";
 import { cn } from "../../lib/cn";
 import { useFailedReads } from "../../lib/use-failed-reads";
+import { useNow } from "../../lib/use-now";
 import { ConnectionField } from "./connection-field";
+import { PUBLISH_QUERY_KEY, usePublishQuery } from "./servicecue-publish-query";
 import { selectMask, tokenReason, typedTokenOf } from "./servicecue-token";
-import { KeepPageUpToDate, Note } from "./servicecue-deploy-section";
+import { KeepPageUpToDate, Note, RAISED_BUTTON } from "./servicecue-deploy-section";
+import { GenerateToken, MakeTokenHere, useGenerateToken, type SetupCredentials } from "./servicecue-generate-token";
+import { useResyncOn } from "../../lib/use-resync-on";
 import { advancedTabPath } from "./advanced-settings";
 import { byOrder } from "./servicecue-layouts-model";
+import { formatAge } from "../../lib/age-label";
 import type { ServiceCueConfig, ServiceCueLayout, ServiceTypeDTO } from "../../../main/types/pco.js";
 import type {
   PublishProblem,
@@ -51,24 +56,15 @@ import { INTEGRATIONS_ROUTE } from "../../app/legacy-hash";
 /** How often the card asks how it is going while the page is open. */
 const POLL_MS = 5_000;
 
-const QUERY_KEY = ["servicecue:getPublish"] as const;
-
-
 /** The line under the setup fields that says why the switch is off; the switch is described by it. */
 const TOKEN_LINE_ID = "pl-tokline";
 
 const ADDRESS_PLACEHOLDER = "https://servicecue.your-account.workers.dev";
 
-/** The mockup's button: a hairline border on the raised surface, which `filled` alone does not draw. */
-const RAISED_BUTTON = "border border-line-strong bg-surface-raised hover:bg-fill-hover";
 
 /** How long ago, as the card's facts say it: "8 s", "6 min", "2 h". */
 export function sentAgo(ms: number): string {
-  const s = Math.max(0, Math.round(ms / 1000));
-  if (s < 60) return `${s} s`;
-  const m = Math.round(s / 60);
-  if (m < 60) return `${m} min`;
-  return `${Math.round(m / 60)} h`;
+  return formatAge(ms / 1000, { seconds: true });
 }
 
 /** The origin an address names, for telling an edit from a re-typing: null when it names none. */
@@ -188,17 +184,6 @@ function viewOf(dto: PublishSettingsDTO | undefined): View {
   if (!dto?.enabled) return "off";
   if (dto.status.state === "problem" && dto.status.lastError) return "problem";
   return dto.status.sourceProblem ? "source" : "publishing";
-}
-
-/** The publishing settings and how it is going, read every `pollMs` while anything
- *  that shows them is mounted. One cache entry, so the card and its row's summary make
- *  one request between them. */
-function usePublishQuery(pollMs: number) {
-  return useQuery({
-    queryKey: QUERY_KEY,
-    queryFn: () => invoke<PublishSettingsDTO>("servicecue:getPublish"),
-    refetchInterval: pollMs,
-  });
 }
 
 /**
@@ -333,12 +318,19 @@ export function PublicLinkCard({
   embedded?: boolean;
 }) {
   const queryClient = useQueryClient();
-  const { data: dto, error: readError, dataUpdatedAt } = usePublishQuery(pollMs);
+  const generation = useGenerateToken({
+    quiet: () => queryClient.cancelQueries({ queryKey: PUBLISH_QUERY_KEY }),
+    adopt,
+    // Read at the press, from this render's settings: a token saved for the address in the field would be replaced.
+    confirmFirst: () => tokenStored && sameAddress,
+  });
+  // While a token is being made, every second: often enough to follow its steps.
+  const { data: dto, error: readError, dataUpdatedAt } = usePublishQuery(generation.state.phase === "working" ? 1_000 : pollMs);
   const look = embedded ? EMBEDDED_LOOK : CARD_LOOK;
   const branch = useUpdateStatus().data?.branch ?? null;
   // The clock now. The age is read off the SERVER's stamps and the browser's own time
   // since the answer arrived, so a browser whose clock is wrong still says how long ago.
-  const [clock, setClock] = useState(() => Date.now());
+  const clock = useNow(1_000);
   // What the operator has typed. null follows the server, so a value read back is
   // what shows until something is typed over it.
   const [addrDraft, setAddrDraft] = useState<string | null>(null);
@@ -354,6 +346,8 @@ export function PublicLinkCard({
   const [connOpen, setConnOpen] = useState<boolean | null>(null);
   // Once the update has needed the operator the section stays in view: fixing it must not make the answer disappear.
   const [deployShown, setDeployShown] = useState(false);
+  /** Setup's "Or make one here" is open. */
+  const [makeOpen, setMakeOpen] = useState(false);
   const { failed, fail, clear } = useFailedReads<"publish">("servicecue");
 
   useEffect(() => {
@@ -361,12 +355,13 @@ export function PublicLinkCard({
     else clear("publish");
   }, [readError, fail, clear]);
 
-  useEffect(() => {
-    const tick = setInterval(() => setClock(Date.now()), 1_000);
-    return () => clearInterval(tick);
-  }, []);
+  // What the last press came to belongs to the card it was made on (setup's, or publishing's) and, once publishing,
+  // to the Cloudflare connection it was made with. Setup saves its connection as part of the press.
+  const publishing = dto?.enabled === true;
+  useResyncOn([publishing, publishing && isMask(dto?.deploy?.token)], generation.reset);
 
-  const { state: copyState, copy: copyLink } = useCopyFeedback();
+  // The label says it landed; a copy that did not is said out loud and on /log.
+  const { state: copyState, copy: copyLink } = useCopyFeedback({ fail: "Couldn't copy the link — select it and copy it by hand", tag: "servicecue" });
   const copied = copyState === "copied";
 
   if (failed.has("publish") && !dto) {
@@ -379,7 +374,9 @@ export function PublicLinkCard({
   }
 
   const status = dto?.status ?? null;
-  const view = viewOf(dto);
+  // A new token the page holds and this server does not stops publishing at once, before any send finds out.
+  const stopped = generation.stopped;
+  const view = dto?.enabled && stopped ? "problem" : viewOf(dto);
   const tokenStored = isMask(dto?.token);
   const addr = addrDraft ?? dto?.url ?? "";
   const tok = tokDraft ?? (tokenStored ? FORM_MASK : "");
@@ -398,7 +395,7 @@ export function PublicLinkCard({
 
   /** An answer from a write: newer than any read, so it replaces what was read, and the drafts it settled are dropped. */
   function adopt(next: PublishSettingsDTO) {
-    queryClient.setQueryData(QUERY_KEY, next);
+    queryClient.setQueryData(PUBLISH_QUERY_KEY, next);
     setAddrDraft(null);
     setTokDraft(null);
     setDropped(next.dropped && !next.dropped.ok ? next.dropped.message : null);
@@ -431,7 +428,7 @@ export function PublicLinkCard({
     setDropped(null);
     setDeployRemoved(false);
     // A poll that lands in the middle of a write would put back what the write is changing.
-    await queryClient.cancelQueries({ queryKey: QUERY_KEY });
+    await queryClient.cancelQueries({ queryKey: PUBLISH_QUERY_KEY });
     try {
       await action();
     } catch (err) {
@@ -468,16 +465,45 @@ export function PublicLinkCard({
     if (!dto || working) return;
     const changed = originOf(addr) !== originOf(dto.url);
     if (!changed && typedToken === null) return;
-    if (changed && typedToken === null) {
+    // An address that was set and is now emptied needs no token: the server takes it as it is, and removes the saved
+    // token and switches publishing off with it.
+    const empty = addr.trim() === "";
+    const cleared = changed && empty;
+    if (changed && typedToken === null && !cleared) {
       // The server would refuse it, and says so; this says it before anything is sent.
       setHint("A different address needs its token: paste it again.");
       return;
     }
+    if (empty && !changed) {
+      // A token with no address to be saved for: the server would refuse it. Kept in its field for the address to join,
+      // and said here rather than sent.
+      setHint("Enter the page address with the token: a token is saved for one address.");
+      return;
+    }
     if (changed && !(await movingIsOk(addr))) return;
     await write(async () =>
-      adopt(await invoke<PublishSettingsDTO>("servicecue:setPublish", { ...(changed ? { url: addr.trim() } : {}), token: typedToken })),
+      adopt(await invoke<PublishSettingsDTO>("servicecue:setPublish", { ...(changed ? { url: addr.trim() } : {}), ...(typedToken !== null && !cleared ? { token: typedToken } : {}) })),
     );
   }
+
+  /**
+   * Setup's Generate token: the address, then the Cloudflare credentials, are saved first, each refusal said in the
+   * block like the generate's own.
+   */
+  async function generateHere(credentials: SetupCredentials) {
+    // A new address leaves the old one's token and Cloudflare connection behind: asked as any change of address is.
+    if (!sameAddress && !(await movingIsOk(addr.trim()))) return;
+    void generation.run(async () => {
+      adopt(await invoke<PublishSettingsDTO>("servicecue:setPublish", { url: addr.trim() }));
+      if (credentials) adopt(await invoke<PublishSettingsDTO>("servicecue:setDeployCredentials", credentials));
+    });
+  }
+
+  /** The address typed is the one saved: what is stored for it (token, Cloudflare connection) is its own. */
+  const sameAddress = originOf(addr) === originOf(dto?.url ?? "");
+  const madeHere = view === "off" && generation.state.phase === "done";
+  /** Setup's "Make the token from this server": opened, or kept after the token it made. */
+  const makeShown = makeOpen || madeHere;
 
   // Under the token field, where the eye is while typing; the switch points at it. Until both
   // fields are filled it is the hint; then the token's own state, said before the flip. The
@@ -485,7 +511,11 @@ export function PublicLinkCard({
   const tokenLine =
     view === "off" ? (
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-        {addr.trim() !== "" && typedToken !== null ? (
+        {madeHere ? (
+          <span id={TOKEN_LINE_ID} className="text-caption1 text-ok-11">
+            Saved. The page takes it.
+          </span>
+        ) : addr.trim() !== "" && typedToken !== null ? (
           <span id={TOKEN_LINE_ID} className={cn("text-caption1", reason ? "text-warn-11" : "text-ok-11")}>
             {reason ?? "The token is long enough."}
           </span>
@@ -499,16 +529,32 @@ export function PublicLinkCard({
             Setup guide
           </a>
         </Button>
+        {!makeShown && (
+          <Button variant="transparent" size="small" className="px-1 text-accent" aria-expanded={false} onClick={() => setMakeOpen(true)}>
+            Or make one here
+          </Button>
+        )}
       </div>
     ) : null;
+
+  const generate = (
+    <GenerateToken
+      setup={false}
+      ready={isMask(dto?.deploy?.token)}
+      state={generation.state}
+      progress={dto?.generating ?? null}
+      timeZone={timeZone}
+      onGenerate={() => void generation.run()}
+    />
+  );
 
   const fields = (
     <ConnectionFields
       setup={view === "off"}
-      below={tokenLine}
+      below={tokenLine ?? generate}
       addr={addr}
       tok={tok}
-      disabled={working}
+      disabled={working || generation.state.phase === "working"}
       hint={hint}
       onAddr={setAddrDraft}
       onTok={setTokDraft}
@@ -601,7 +647,8 @@ export function PublicLinkCard({
         </div>
       )}
 
-      {dto && view === "problem" && status?.lastError && (
+      {/* Not beside a stopped generate, whose own note under the token field says more. */}
+      {dto && view === "problem" && status?.lastError && !stopped && (
         <Note>
           <ProblemText problem={status.lastError} />
         </Note>
@@ -636,6 +683,18 @@ export function PublicLinkCard({
         <div className="flex flex-col gap-2.5">
           {notice && <Note>{notice}</Note>}
           {fields}
+          {makeShown && (
+            <MakeTokenHere
+              // The Cloudflare connection saved is the saved address's: a new address needs its own typed.
+              deploy={sameAddress ? dto.deploy : undefined}
+              guideHref={`${docsPageUrl("ops/servicecue-on-the-web", branch)}#keeping-it-up-to-date`}
+              state={generation.state}
+              progress={dto.generating ?? null}
+              timeZone={timeZone}
+              onGenerate={(credentials) => void generateHere(credentials)}
+              onClose={() => setMakeOpen(false)}
+            />
+          )}
         </div>
       )}
 
@@ -684,9 +743,9 @@ export function PublicLinkCard({
               readAt={dataUpdatedAt}
               guideHref={`${docsPageUrl("ops/servicecue-on-the-web", branch)}#keeping-it-up-to-date`}
               cache={{
-                quiet: () => queryClient.cancelQueries({ queryKey: QUERY_KEY }),
-                setSettings: (next) => queryClient.setQueryData(QUERY_KEY, next),
-                setDeploy: (deploy) => queryClient.setQueryData<PublishSettingsDTO>(QUERY_KEY, (old) => (old ? { ...old, deploy } : old)),
+                quiet: () => queryClient.cancelQueries({ queryKey: PUBLISH_QUERY_KEY }),
+                setSettings: (next) => queryClient.setQueryData(PUBLISH_QUERY_KEY, next),
+                setDeploy: (deploy) => queryClient.setQueryData<PublishSettingsDTO>(PUBLISH_QUERY_KEY, (old) => (old ? { ...old, deploy } : old)),
               }}
             />
           )}

@@ -16,6 +16,7 @@ import { afterEach, before, after, describe, it } from "node:test";
 import * as http from "node:http";
 
 import { AUTOMATION_ACTIONS } from "./automation-actions.js";
+import { until } from "./fixtures/within.js";
 import { propresenterService, propresenterManager } from "./propresenter-service.js";
 
 /** Every path the stub was asked for, in order. */
@@ -100,9 +101,30 @@ before(async () => {
   otherPort = (otherServer.address() as { port: number }).port;
 });
 
-after(() => {
+/** The read a holding case started, so the case after it never counts a
+ *  request of this one's that arrives late. */
+let readInFlight: Promise<unknown> | null = null;
+
+/** Stop parking macro reads, and hang up on any still parked. */
+function unholdMacros(): void {
+  holdMacros = false;
   for (const res of heldMacros) res.destroy();
   heldMacros = [];
+}
+
+// After every case, not only the ones that clear it themselves: a case that
+// fails between setting holdMacros and clearing it would otherwise park every
+// later macro read until its 4 s request timeout, and one failure took the
+// cases after it down too. listMacros never rejects, and gives up after that
+// timeout at worst.
+afterEach(async () => {
+  unholdMacros();
+  await readInFlight;
+  readInFlight = null;
+});
+
+after(() => {
+  unholdMacros();
   server.close();
   otherServer.close();
 });
@@ -255,9 +277,11 @@ describe("propresenterService.listMacros", () => {
     // machine was perfectly healthy and the list came back empty.
     configured();
     holdMacros = true;
-    const inFlight = propresenterService.listMacros();
-    await new Promise((r) => setTimeout(r, 30));
-    assert.equal(heldMacros.length, 1, "the macro read never reached the stub");
+    const inFlight = (readInFlight = propresenterService.listMacros());
+    // On the arrival itself, not a fixed 30 ms: on a loaded machine the read
+    // can take longer than that to reach the stub.
+    await until(() => heldMacros.length > 0, "the macro read to reach the stub");
+    assert.equal(heldMacros.length, 1, "more than one macro read reached the stub");
 
     // The interval edit, landing inside the round trip. Same host, same port.
     propresenterService.setTarget("127.0.0.1", port, 900);
@@ -354,9 +378,9 @@ describe("propresenterService.listMacros", () => {
     clearMacroCache();
 
     holdMacros = true;
-    const inFlight = propresenterService.listMacros();
-    await new Promise((r) => setTimeout(r, 30)); // let the read reach the stub
-    assert.equal(heldMacros.length, 1, "the macro read never reached the stub");
+    const inFlight = (readInFlight = propresenterService.listMacros());
+    await until(() => heldMacros.length > 0, "the macro read to reach the stub");
+    assert.equal(heldMacros.length, 1, "more than one macro read reached the stub");
 
     // The repoint, landing inside the round trip.
     point("127.0.0.1", otherPort);

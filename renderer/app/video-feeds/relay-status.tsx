@@ -5,6 +5,7 @@
 // single strip below it. video-feeds-route.tsx renders RelayPill and RelaySwitch directly
 // into its own header row; RelayDetailRow is the strip beneath it.
 
+import { formatBytes } from "@main/services/bytes-format";
 import type { ReactNode } from "react";
 import { Loader2Icon } from "lucide-react";
 
@@ -12,10 +13,9 @@ import type { RelayStatus } from "@main/types/video";
 import { MEDIAMTX_DISK_BYTES, MEDIAMTX_DOWNLOAD_BYTES, MEDIAMTX_VERSION } from "@main/services/video/mediamtx-pin";
 
 import { Switch } from "../../components/ui";
-import { formatClock } from "../../lib/clock-format";
+import { formatClock, viewerZone } from "../../lib/clock-format";
 import { cn } from "../../lib/cn";
-
-const mb = (bytes: number) => Math.round(bytes / 1_000_000);
+import { QUIET_LINK } from "../../lib/link-classes";
 
 /** The header pill: the design's "Relay running" style for `running`, and a
  *  quiet/warn/danger tint for every other state — the same tint language
@@ -75,7 +75,7 @@ function Detail({ children }: { children: ReactNode }) {
 function ChangePortsLink({ onChangePorts }: { onChangePorts: () => void }) {
   return (
     <Detail>
-      <button type="button" className="font-medium text-accent hover:underline" onClick={onChangePorts}>
+      <button type="button" className={cn(QUIET_LINK, "font-medium")} onClick={onChangePorts}>
         Change ports in Advanced
       </button>
     </Detail>
@@ -149,8 +149,8 @@ function relayDetail({
     }
     return (
       <Detail>
-        Turning this on downloads MediaMTX {MEDIAMTX_VERSION}, a {mb(MEDIAMTX_DOWNLOAD_BYTES)} MB download and{" "}
-        {mb(MEDIAMTX_DISK_BYTES)} MB on disk.
+        Turning this on downloads MediaMTX {MEDIAMTX_VERSION}, a {formatBytes(MEDIAMTX_DOWNLOAD_BYTES, { whole: true, decimal: true })} download and{" "}
+        {formatBytes(MEDIAMTX_DISK_BYTES, { whole: true, decimal: true })} on disk.
       </Detail>
     );
   }
@@ -187,7 +187,7 @@ function relayDetail({
       return (
         <>
           <Detail>{relay.reason}</Detail>
-          {relay.retryAt !== null && <Detail>Next try at {formatClock(relay.retryAt, { seconds: true })}</Detail>}
+          {relay.retryAt !== null && <Detail>Next try at {formatClock(relay.retryAt, { seconds: true, timeZone: viewerZone() })}</Detail>}
           {/* The asset's file name comes from the server, not from splitting
               `placeArchiveAt` on "/", which breaks where the path uses "\". */}
           {relay.assetName && relay.placeArchiveAt && (

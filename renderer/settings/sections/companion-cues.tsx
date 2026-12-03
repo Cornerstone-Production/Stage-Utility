@@ -62,11 +62,15 @@ import {
   toast,
 } from "../../components/ui";
 import { SETTINGS_CARD } from "../../lib/card-classes";
-import { copyText } from "../../lib/clipboard";
+import { copyWithToast } from "../../lib/clipboard";
+import { logToServer } from "../../lib/client-log";
+import { logFailure } from "../../lib/report-failure";
 import { companionButtonsQuery, type ButtonsReply } from "../../lib/companion-buttons";
 import { CompanionPageBody, CompanionPageSelect, listedPages, type CompanionPick } from "../../components/companion-pages";
 import { Segmented } from "../../editor/inspector-rows";
 import { plural } from "@main/services/plural";
+import { formatAge } from "../../lib/age-label";
+import { formatDateTime } from "../../lib/clock-format";
 
 // ── Shapes the server sends ───────────────────────────────────────────────────
 
@@ -180,17 +184,7 @@ export function relativeSince(iso: string | null, nowMs: number): string {
   if (!iso) return "";
   const at = Date.parse(iso);
   if (!Number.isFinite(at)) return "";
-  const secs = Math.max(0, Math.round((nowMs - at) / 1000));
-  if (secs < 90) return "just now";
-  const units: [number, string][] = [
-    [60, "minute"],
-    [3600, "hour"],
-    [86400, "day"],
-  ];
-  let best = units[0]!;
-  for (const unit of units) if (secs >= unit[0]) best = unit;
-  const n = Math.round(secs / best[0]);
-  return `${plural(n, best[1])} ago`;
+  return formatAge((nowMs - at) / 1000, { now: { under: 90, text: "just now" }, long: true, days: true, ago: true });
 }
 
 /** The pill's words, PURE — one place, so the row and the editor cannot disagree. */
@@ -424,9 +418,11 @@ function ButtonPickerDialog({
           `Read Companion, but could not save ${failed.length} command status(es): ` +
             `${failed.map((f) => f.label).join(", ")}`,
         );
+        logToServer("companion", `read Companion, but could not save ${failed.length} command status(es)`);
       }
     } catch (e) {
       toast.error(errorMessage(e));
+      logFailure("companion", "refresh the Companion buttons", e);
     }
   }
 
@@ -1045,6 +1041,7 @@ export function ImportPairsDialog({
       close();
     } catch (e) {
       toast.error(errorMessage(e));
+      logFailure("companion", "import the commands", e);
     } finally {
       setBusy(false);
     }
@@ -1248,16 +1245,21 @@ export function CueAccessCard() {
       refresh();
     } catch (e) {
       toast.error(errorMessage(e));
+      logFailure("companion", "mint a token", e);
     }
   }
 
   async function showYaml() {
     try {
       const r = await invoke<{ yaml: string }>("cues:homeAssistantYaml");
-      await copyText(r.yaml);
-      toast.success("Home Assistant config copied to the clipboard");
+      await copyWithToast(r.yaml, {
+        tag: "companion",
+        ok: "Home Assistant config copied to the clipboard",
+        fail: "Could not copy the Home Assistant config — try again, or copy it by hand",
+      });
     } catch (e) {
       toast.error(errorMessage(e));
+      logFailure("companion", "build the Home Assistant config", e);
     }
   }
 
@@ -1299,8 +1301,13 @@ export function CueAccessCard() {
                 variant="transparent"
                 size="small"
                 onClick={async () => {
-                  await copyText(minted);
-                  toast.success("Copied");
+                  // The token is shown once and is not stored. A copy that did not
+                  // happen must say so and leave it here, or Done loses it.
+                  await copyWithToast(minted, {
+                    tag: "companion",
+                    ok: "Copied",
+                    fail: "Could not copy — the token is still here; select it and copy it by hand",
+                  });
                 }}
               >
                 <CopyIcon className="size-3.5" /> Copy
@@ -1319,7 +1326,7 @@ export function CueAccessCard() {
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-footnote text-fg">{t.label}</span>
                   <span className="block text-caption2 text-fg-subtle">
-                    {t.lastUsedAt ? `last used ${new Date(t.lastUsedAt).toLocaleString()}` : "never used"}
+                    {t.lastUsedAt ? `last used ${formatDateTime(t.lastUsedAt)}` : "never used"}
                   </span>
                 </span>
                 <Button
@@ -1333,6 +1340,7 @@ export function CueAccessCard() {
                       refresh();
                     } catch (e) {
                       toast.error(errorMessage(e));
+                      logFailure("companion", "revoke a token", e, t.id);
                     }
                   }}
                 >

@@ -78,7 +78,7 @@ $env:STAGE_PORT = "8080"; irm https://raw.githubusercontent.com/Cornerstone-Prod
 
 ### Installing a beta
 
-Betas are cut from the `beta` branch on every merge and carry the same
+Betas are cut from the `beta` branch on the hour, one prerelease for everything merged since the last tag, and carry the same
 verification as a stable release — CI has to pass before the tag exists. They
 are the right choice for a spare machine you are testing on, and the wrong one
 for the machine running Sunday.
@@ -359,15 +359,15 @@ page's and layout editor's switcher steps — within one type, or across every a
 See [Switching plans in the editor](../slots.md#switching-plans-in-the-editor).
 
 **Screens** — build the content and route it to your physical screens. A view is a
-mic slots view, dashboard, stage screen, captions, script rundown, SPL rundown, or a
+mic slots view, dashboard, stage screen, transcription, ServiceCue rundown, SPL rundown, calendar, or a
 custom layout you design on a canvas; build once and route it to any number of
-screens, each with its own URL. **Mic slots**, in the same sidebar group, edits the
+screens, each with its own URL. **Mic slots**, beside it in the sidebar by default, edits the
 [slot boards](../slots.md#the-mic-slots-page) those views show.
 
 **Branding, Automation, History, Baptisms, Patch** — appearance, event-driven
 rules, recorded services, the baptism timer and the stage patch sheet.
 
-**Advanced** — updates and the update track, the server log, the context bar,
+**Advanced** — updates and the update track, the server log, the sidebar and context bar layout, the public ServiceCue link,
 kiosk devices and the server id they bind to, time zone and clock format, the
 public address, host names, how integrations back off between services, backup
 and restore, automatic backups, and the data archive.
@@ -399,16 +399,24 @@ automation conditions.
 
 It also governs the dates the app writes for you to read:
 
-- the date in the name of every downloaded file: config, archive, view, patch and
+- the date in the name of every downloaded file: config, archive, view, plan, patch and
   Video feeds exports
 - the plan dates in the editor's plan switcher and its pill, and in the Mic slots
   **Copy from** dialog
 - the clock in the ServiceCue header, and the plan dates in the ServiceCue page's
   plan list, which reads Planning Center's own zone for the plan first when it has
   one
+- every other clock and stamp the app draws: the context bar, the Dashboard, Stage
+  display and SPL rundown clocks, the layout Clock object, the times and dates in
+  History, and the dates in Advanced (last backup, last update check). They also
+  follow **Clock format**. A few readings stay on the browser's own clock because
+  they describe this session rather than the venue: the Video feeds retry and
+  since times, the integrations' Synced time, the Automation log and run results,
+  and a score card's game start.
 
 Left unset, each of these follows the server's clock, never the zone of the
-browser viewing it. The setting does not govern whether a live service is
+browser viewing it (a page the server cannot tell its host zone to, such as the
+public ServiceCue page, falls back to its own browser's). The setting does not govern whether a live service is
 recorded: that is deliberately independent of the clock.
 
 Setting the host's own zone (`timedatectl set-timezone America/Chicago`) also
@@ -471,12 +479,7 @@ own variables, set on the command line of the machine being set up:
 
 **Tooling and tests.** `STAGE_UTILITY_TEST_RELEASE_BASE` points the Mac output
 helper download, and the releases API call that gives its digest, at a test server
-instead of GitHub, and the server logs a notice when it is set.
-`STAGE_UTILITY_OPENAI_BASE_URL` points [photo theme](../features/photo-themes.md)
-requests (the key test and image edits) at a fake OpenAI, such as the one the tests
-run (`main/services/photo-themes/photo-themes-harness.ts`), and the server logs a
-notice under `[photo-theme]` when it is set; an address that is not `http(s)` is
-ignored, and said so. `STAGE_UTILITY_RELEASE_NOTES_DIR` redirects where
+instead of GitHub, and the server logs a notice when it is set. `STAGE_UTILITY_RELEASE_NOTES_DIR` redirects where
 the release-notes script looks for notes. `PRIVATE_TERMS` and `REQUIRE_TERMS` are
 read by the public-hygiene check in CI, described in
 [Contributing](../contributing.md#public-hygiene). None of these has a use in

@@ -26,7 +26,7 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { compileWithReactCompiler } from "../../test-fixtures/react-compiler-hook.js";
-import { installDom, unmountAndTeardown } from "../../test-dom.js";
+import { installDom, resetClientCaches, unmountAndTeardown } from "../../test-dom.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 import { ok, reply, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
 
@@ -52,11 +52,13 @@ const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query
 const { QsysPanelRoute, OFFLINE_BODY, OFFLINE_TITLE, NO_CORE_TITLE } = await import("./qsys-panel-route.js");
 const { QsysTimingContext, QSYS_TIMING } = await import("./qsys-timing.js");
 const { QsysManageRoute, QsysManagePanelRoute } = await import("./qsys-manage-route.js");
-const { __resetForTests: resetStageState } = await import("../../main/use-stage-state.js");
+const { __resetForTests: resetStageState, shareStageState } = await import("../../main/use-stage-state.js");
 const { __resetReplayCacheForTests, __sseFallback } = await import("../../lib/api.js");
 const { __resetQsysPanelsForTests } = await import("../../main/qsys/use-qsys-values.js");
 const { slugTakenMessage } = await import("@main/types/qsys");
 const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
+// The layout editor opened in place draws tooltips, as the shell provides them.
+const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
 
@@ -201,6 +203,9 @@ const f = stubFetchWithLog((url, init) => {
   }
   if (url === "/api/qsys/pin") return ok({ set: server.pinSet });
   if (url === "/api/qsys/panel-repairs") return ok(server.repairs);
+  // Read by the layout editor opened in place; an empty {} takes the editor down.
+  if (url.startsWith("/api/cues/manifest")) return ok({ version: 1, switches: [], buttons: [] });
+  if (url.startsWith("/api/layout-groups")) return ok([]);
   if (url === "/api/qsys/catalog") return ok(CATALOG);
   if (url === "/api/qsys/bindings") return reply(server.bindings.status, server.bindings.body);
   if (url === "/api/qsys/write") {
@@ -243,6 +248,8 @@ let client: InstanceType<typeof QueryClient>;
 
 async function open(path: string) {
   client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  // The page's client holds the stage state, as router.tsx wires it.
+  shareStageState(client);
   const root = createRootRoute();
   const routes = [
     createRoute({ getParentRoute: () => root, path: "/qsys/manage", component: QsysManageRoute }),
@@ -256,7 +263,7 @@ async function open(path: string) {
       QsysTimingContext.Provider,
       // The offline card after 50 ms without the Core and 150 ms without the page's stream.
       { value: { ...QSYS_TIMING, coreLostAfterMs: 50, pageLostAfterMs: 150 } },
-      React.createElement(QueryClientProvider, { client }, React.createElement(RouterProvider, { router })),
+      React.createElement(QueryClientProvider, { client }, React.createElement(TooltipProvider, null, React.createElement(RouterProvider, { router }))),
     ),
   );
   await wait(60);
@@ -625,6 +632,18 @@ describe("/qsys/manage", () => {
     assert.ok(document.querySelector('[data-qsys-panel="zone-one"]'));
   });
 
+  test("the editor stays open only while the panel may be edited in place, as on a console page", async () => {
+    await open("/qsys/manage/zone-1");
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    await wait(40);
+    assert.equal(document.querySelector("[data-editor-canvas]") !== null, true, "Edit did not open the editor");
+    // A state in which the panel is no longer a console (a surface the server would refuse,
+    // but a pushed state can carry): the editor closes instead of editing what may not be edited.
+    act(() => FakeEventSource.last!.push("stage:state-changed", { views: [{ ...ZONE, surface: "display" }, BOOTH], outputs: [], appName: "Stage Utility" }));
+    await wait(40);
+    assert.equal(document.querySelector("[data-editor-canvas]") !== null, false, "the editor stayed open on a view that may not be edited in place");
+  });
+
   // Not unit-tested: that the hover Edit pill sits clear of the header's address and kind
   // text. That is layout (jsdom loads no stylesheet and measures every box as 0); it was
   // checked in a browser by comparing the two boxes.
@@ -672,6 +691,8 @@ describe("/qsys/manage", () => {
     assert.match(rows[0]![1] ?? "", /Lobby_Mixer output\.2\.gain/);
     assert.doesNotMatch(rows[0]![1] ?? "", /output\.1\.gain/, "a fader on a measured range was listed");
     cleanup();
+    // The stage state outlives an unmount, as on a page: the second mount reads the new views.
+    await resetClientCaches();
     __resetQsysPanelsForTests();
     server.views = [{ ...BOOTH, layout: layoutWith(fader("output.1.gain")) }];
     await open("/qsys/manage");
@@ -691,6 +712,7 @@ describe("/qsys/manage", () => {
     assert.match(gaps!.textContent ?? "", /Zone 1: gone-1, gone-2/);
     assert.equal((gaps!.textContent ?? "").includes("booth"), false, "a sibling that exists was reported missing");
     cleanup();
+    await resetClientCaches();
     __resetQsysPanelsForTests();
     server.views = [ZONE, BOOTH];
     await open("/qsys/manage");

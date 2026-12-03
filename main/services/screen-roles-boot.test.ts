@@ -13,13 +13,12 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, before, describe, it } from "node:test";
+import { before, describe, it } from "node:test";
+import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-screen-roles-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-screen-roles-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
 const { screenIsControlSurface, viewSurface } = await import("../types/views.js");
@@ -94,7 +93,6 @@ const STORED_SCREENS: { id: string; viewId: string | null; mode?: string; live: 
 ];
 
 const lines: string[] = [];
-const realLog = console.log;
 
 async function readJson(file: string): Promise<unknown> {
   return JSON.parse(await fs.readFile(path.join(TMP, file), "utf8"));
@@ -117,15 +115,7 @@ describe("the first boot after the upgrade", () => {
     await slotsStore.setDefault(GRID_ID, "st-1", [
       { id: "row-1", channel: "1", order: 0, link: { kind: "static", label: "Drums", color: "#2E6691" } } as never,
     ]);
-    console.log = (...a: unknown[]) => { lines.push(a.map(String).join(" ")); };
-    try {
-      await stageController.init();
-    } finally {
-      console.log = realLog;
-    }
-  });
-  after(async () => {
-    await fs.rm(TMP, { recursive: true, force: true });
+    lines.push(...(await captureConsoleDuringAsync(["log"], () => stageController.init())));
   });
 
   const state = () => stageController.getState();
@@ -252,13 +242,7 @@ describe("the first boot after the upgrade", () => {
 
   it("the next boot finds nothing to do, says nothing, and writes nothing", async () => {
     const before = [await fs.readFile(path.join(TMP, "settings.json"), "utf8"), await fs.readFile(path.join(TMP, "views.json"), "utf8")];
-    const again: string[] = [];
-    console.log = (...a: unknown[]) => { again.push(a.map(String).join(" ")); };
-    try {
-      await stageController.init();
-    } finally {
-      console.log = realLog;
-    }
+    const again = await captureConsoleDuringAsync(["log"], () => stageController.init());
     assert.deepEqual(again.filter((l) => l.startsWith("[screens]") || l.startsWith("[surface-migration]")), []);
     assert.deepEqual([await fs.readFile(path.join(TMP, "settings.json"), "utf8"), await fs.readFile(path.join(TMP, "views.json"), "utf8")], before);
   });
