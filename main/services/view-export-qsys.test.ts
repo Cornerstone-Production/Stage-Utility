@@ -27,13 +27,18 @@ const bundle = (views: unknown[]) => ({
 type Report = { views: { id: string; name: string }[]; qsysPanels: { id: string; name: string; slug: string; renamedFrom?: string; droppedAliases?: string[]; missingSiblings: string[] }[] };
 const importBundle = (b: unknown) => callRoute(viewRoutes, "/api/views/import", { method: "POST", body: b });
 const have = async () => await viewsStore.load();
+// The controller holds the views the import adds to, so a test that seeds the file loads them too.
+const seedViews = async (views: View[]) => {
+  await viewsStore.save(views);
+  await stageController.reloadViews();
+};
 
 describe("Q-SYS panels in a view bundle", () => {
   it("the qsys block travels: exported with the view, and a panel on the far side with it", async () => {
-    await viewsStore.save([panel("p1", "zone-1", "Zone 1", { qsys: { kind: "staff", slug: "zone-1", siblings: ["booth"], returnAfterMin: 0 } })]);
+    await seedViews([panel("p1", "zone-1", "Zone 1", { qsys: { kind: "staff", slug: "zone-1", siblings: ["booth"], returnAfterMin: 0 } })]);
     const out = await buildViewBundle("p1");
     assert.deepEqual(out.views[0]?.qsys, { kind: "staff", slug: "zone-1", siblings: ["booth"], returnAfterMin: 0 });
-    await viewsStore.save([]);
+    await seedViews([]);
     const r = await importBundle(out);
     assert.equal(r.status, 200, JSON.stringify(r.json));
     const landed = (await have()).find((v) => v.name === "Zone 1");
@@ -42,7 +47,7 @@ describe("Q-SYS panels in a view bundle", () => {
   });
 
   it("a slug taken here gets a numeric suffix, the panel here is untouched, and the report says so", async () => {
-    await viewsStore.save([panel("p1", "zone-1", "Zone 1"), panel("p2", "zone-1-2", "Zone 1 again")]);
+    await seedViews([panel("p1", "zone-1", "Zone 1"), panel("p2", "zone-1-2", "Zone 1 again")]);
     const r = await importBundle(bundle([panel("x", "zone-1", "Zone 1 from file")]));
     assert.equal(r.status, 200, JSON.stringify(r.json));
     const report = r.json as Report;
@@ -54,7 +59,7 @@ describe("Q-SYS panels in a view bundle", () => {
   });
 
   it("two panels in one file sharing a slug do not share it here, and a sibling follows the rename", async () => {
-    await viewsStore.save([panel("p1", "booth", "Local booth")]);
+    await seedViews([panel("p1", "booth", "Local booth")]);
     const a = panel("a", "booth", "Booth from file", { qsys: { kind: "staff", slug: "booth", siblings: ["lobby"], returnAfterMin: 5 } });
     const b = panel("b", "lobby", "Lobby from file", { qsys: { kind: "volunteer", slug: "lobby", siblings: ["booth", "gone"], returnAfterMin: 5 } });
     const c = panel("c", "lobby", "Lobby twin", {});
@@ -72,7 +77,7 @@ describe("Q-SYS panels in a view bundle", () => {
   });
 
   it("a sibling that exists nowhere after the import is kept in the block and reported, not an error", async () => {
-    await viewsStore.save([]);
+    await seedViews([]);
     const r = await importBundle(bundle([panel("a", "lobby", "Lobby", { qsys: { kind: "volunteer", slug: "lobby", siblings: ["booth", "gone"], returnAfterMin: 5 } }), panel("b", "booth", "Booth")]));
     assert.equal(r.status, 200, JSON.stringify(r.json));
     const report = (r.json as Report).qsysPanels;
@@ -92,7 +97,7 @@ describe("Q-SYS panels in a view bundle", () => {
       ["a slots screen", panel("x", "ok", "Bad", { kind: "slots", layout: null }), /custom console/],
     ];
     for (const [what, view, message] of bad) {
-      await viewsStore.save(before);
+      await seedViews(before);
       const r = await importBundle(bundle([panel("good", "fine", "Good"), view]));
       assert.equal(r.status, 400, `${what}: ${JSON.stringify(r.json)}`);
       assert.match((r.json as { error: string }).error, message, what);
@@ -101,7 +106,7 @@ describe("Q-SYS panels in a view bundle", () => {
   });
 
   it("qsys: null in a file is no block, as PATCH and the load read it", async () => {
-    await viewsStore.save([]);
+    await seedViews([]);
     const r = await importBundle(bundle([panel("x", "ok", "Plain", { qsys: null })]));
     assert.equal(r.status, 200, JSON.stringify(r.json));
     const landed = (await have()).find((v) => v.name === "Plain");
@@ -110,7 +115,7 @@ describe("Q-SYS panels in a view bundle", () => {
 
   it("settings a view keeps aside travel, bounded: not a list, more than 20, or an entry over 4 KB is refused whole", async () => {
     const kept = [{ kind: "guest", slug: "Foyer" }];
-    await viewsStore.save([]);
+    await seedViews([]);
     const ok = await importBundle(bundle([panel("x", "ok", "Keeps", { qsysInactive: kept })]));
     assert.equal(ok.status, 200, JSON.stringify(ok.json));
     assert.deepEqual((await have()).find((v) => v.name === "Keeps")?.qsysInactive, kept);
@@ -120,7 +125,7 @@ describe("Q-SYS panels in a view bundle", () => {
       ["an entry over 4 KB", [{ note: "x".repeat(5000) }], /over 4096 characters/],
     ];
     for (const [what, qsysInactive, message] of bad) {
-      await viewsStore.save([panel("p1", "zone-1", "Zone 1")]);
+      await seedViews([panel("p1", "zone-1", "Zone 1")]);
       const r = await importBundle(bundle([panel("x", "ok", "Bad", { qsysInactive })]));
       assert.equal(r.status, 400, `${what}: ${JSON.stringify(r.json)}`);
       assert.match((r.json as { error: string }).error, message, what);
@@ -129,7 +134,7 @@ describe("Q-SYS panels in a view bundle", () => {
   });
 
   it("a panel's old addresses travel, less any taken here, and the report names those", async () => {
-    await viewsStore.save([panel("p1", "front", "Here")]);
+    await seedViews([panel("p1", "front", "Here")]);
     const r = await importBundle(bundle([panel("x", "zone-9", "From file", { qsys: { kind: "staff", slug: "zone-9", siblings: [], returnAfterMin: 5, aliases: ["front", "old-9"] } })]));
     assert.equal(r.status, 200, JSON.stringify(r.json));
     const landed = (await have()).find((v) => v.name === "From file");
@@ -139,7 +144,7 @@ describe("Q-SYS panels in a view bundle", () => {
   });
 
   it("a bundle imports on a server with no Q-SYS integration: it lands, the check says there is no Core, nothing throws", async () => {
-    await viewsStore.save([]);
+    await seedViews([]);
     const r = await importBundle(bundle([panel("a", "lobby", "Lobby", {})]));
     assert.equal(r.status, 200, JSON.stringify(r.json));
     assert.equal(stageController.getState().views.filter((v) => v.qsys).length, 1);
@@ -154,7 +159,7 @@ describe("Q-SYS panels in a view bundle", () => {
     // onClash decides a patch variant and a preset; a view is never overwritten, so the
     // panel already here keeps its address whichever way the choice is made.
     for (const onClash of ["keep", "replace"]) {
-      await viewsStore.save([panel("p1", "zone-1", "Zone 1 here")]);
+      await seedViews([panel("p1", "zone-1", "Zone 1 here")]);
       const r = await importBundle({ bundle: bundle([panel("x", "zone-1", "Zone 1 from file")]), onClash });
       assert.equal(r.status, 200, JSON.stringify(r.json));
       const views = await have();

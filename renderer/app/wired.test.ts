@@ -42,7 +42,7 @@ const WIRING: { what: string; helper: string; usedBy: string }[] = [
   {
     what: "the church's accent colour is applied",
     helper: "applyAccentVar",
-    usedBy: "app/live-wiring.ts",
+    usedBy: "main/use-stage-state.ts",
   },
   {
     what: "the context bar's arrangement is saved",

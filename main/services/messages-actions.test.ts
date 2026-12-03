@@ -10,14 +10,11 @@
 // by the messaging store and read back. Every name below is invented.
 
 import { strict as assert } from "node:assert";
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
+import { captureConsole } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const DATA = fs.mkdtempSync(path.join(os.tmpdir(), "messages-actions-"));
-process.env.STAGE_UTILITY_DATA = DATA;
-process.env.HOME = path.join(DATA, "home");
+tempDataDir("messages-actions-", { home: true });
 
 const { AUTOMATION_ACTIONS } = await import("./automation-actions.js");
 const { ruleIssues, validateParams } = await import("./automation-param-validation.js");
@@ -29,14 +26,11 @@ const { EVERYONE } = await import("../types/messages.js");
 const send = AUTOMATION_ACTIONS["messages.send"]!;
 const clearAlerts = AUTOMATION_ACTIONS["messages.clear-alerts"]!;
 
-const real = { log: console.log, warn: console.warn, error: console.error };
 let green = "";
 let stage = "";
 
-beforeEach(async () => {
-  console.log = () => {};
-  console.warn = () => {};
-  console.error = () => {};
+beforeEach(async (t) => {
+  captureConsole(t, "log", "warn", "error");
   const { config } = await messagingStore.replace({
     version: messagingStore.get().version,
     groups: [{ name: "Green room" }, { name: "Stage" }],
@@ -48,7 +42,6 @@ beforeEach(async () => {
   for (const m of messagesService.state().alerts) await messagesService.clearAlert(m.id);
 });
 afterEach(() => {
-  Object.assign(console, real);
   mock.restoreAll();
 });
 

@@ -364,6 +364,61 @@ describe("History: a service still in its arrival ramp", () => {
     const rows = [...view.container.querySelectorAll("button")].filter((b) => text(b as HTMLElement).includes("Sunday Gathering"));
     assert.equal(rows.length, 1, `expected exactly one row for the service, got ${rows.length}: ${txt}`);
   });
+
+  // The ramp record a go-back empties is deleted on the server and announced on
+  // attendance:removed. A page already open drops the row, with its samples,
+  // without a reload; one showing that service goes back to the list, and the
+  // next push for the key (the service really starting) does not reopen it.
+  // The replay cache is cleared first: an earlier case's timeline push for this
+  // key would otherwise be handed to the new page as live, and make the row a
+  // timeline row. No assertion below takes a DOM node as an operand: a failing
+  // one would print the whole tree.
+  const freshPage = async () => (await import("../../lib/api.js")).__resetReplayCacheForTests();
+  const rowButton = (view: ReturnType<typeof mountSection>) =>
+    [...view.container.querySelectorAll("button")].find((b) => text(b as HTMLElement).includes("Sunday Gathering"));
+
+  test("(g) a ramp record removed on the server leaves the list without a reload", async (t) => {
+    await freshPage();
+    installFetch({ list: [], attList: [arrivingAttendance()] });
+    const view = mountSection(ServiceHistorySection);
+    t.after(() => cleanup());
+    await settle();
+    await eventually(() => assert.ok(rowButton(view), "precondition: the arriving row rendered"));
+
+    await act(async () => FakeEventSource.last!.push("attendance:removed", { serviceKey: SERVICE_KEY }));
+    await settle();
+
+    await eventually(() => assert.equal(rowButton(view) === undefined, true, "the removed ramp row is still listed"));
+  });
+
+  test("(h) a ramp record removed while it is open goes back to the list, and a later push does not reopen it", async (t) => {
+    await freshPage();
+    installFetch({ list: [], attList: [arrivingAttendance()] });
+    const view = mountSection(ServiceHistorySection);
+    t.after(() => cleanup());
+    await settle();
+    const row = await eventually(() => {
+      const found = rowButton(view);
+      assert.ok(found, "the row's button never rendered");
+      return found;
+    });
+    fireEvent.click(row);
+    await settle();
+    await eventually(() => assert.ok(view.container.querySelector("svg") && text(view.container).includes("All services"), "the service did not open"));
+
+    // Another service's record going leaves this one open.
+    await act(async () => FakeEventSource.last!.push("attendance:removed", { serviceKey: "weekend:plan-1:another" }));
+    await settle();
+    assert.equal(text(view.container).includes("All services"), true, "another record's removal closed the open service");
+
+    await act(async () => FakeEventSource.last!.push("attendance:removed", { serviceKey: SERVICE_KEY }));
+    await settle();
+    await eventually(() => assert.equal(text(view.container).includes("All services"), false, "the page still shows a service that is gone"));
+
+    await act(async () => FakeEventSource.last!.push("attendance:history", arrivingAttendance()));
+    await settle();
+    assert.equal(text(view.container).includes("All services"), false, "a push for the removed key reopened it");
+  });
 });
 
 // ── Guard proof ──────────────────────────────────────────────────────────────

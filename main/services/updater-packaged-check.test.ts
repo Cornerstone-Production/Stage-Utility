@@ -100,3 +100,36 @@ describe("checkForUpdate on a packaged install", () => {
     assert.equal(s.lastCheckedAt === null, false);
   });
 });
+
+describe("a failed check, as the status every client reads says it", () => {
+  const DISK = "EACCES: permission denied, open '/srv/stage-utility/.git/FETCH_HEAD'";
+  let savedKind: string | undefined;
+  beforeEach(() => {
+    savedKind = process.env.STAGE_UTILITY_INSTALL_KIND;
+    process.env.STAGE_UTILITY_INSTALL_KIND = "tarball";
+  });
+  afterEach(() => {
+    if (savedKind === undefined) delete process.env.STAGE_UTILITY_INSTALL_KIND;
+    else process.env.STAGE_UTILITY_INSTALL_KIND = savedKind;
+  });
+
+  it("a packaged install's failed release check names no file on the server", async () => {
+    const s = await packagedUpdater("1.9.4", async () => {
+      throw Object.assign(new Error(DISK), { code: "EACCES" });
+    }).checkForUpdate();
+    assert.ok(s.error, "the failed check reported nothing");
+    assert.ok(!s.error.includes("/srv/stage-utility"), `the status names a path: ${s.error}`);
+    assert.ok(!s.error.includes("FETCH_HEAD"), `the status names a file: ${s.error}`);
+  });
+
+  it("a checkout's failed git call names no file on the server", async () => {
+    const git = async (args: string[]): Promise<string> => {
+      if (args[0] === "rev-parse" && args[1] === "--show-toplevel") return process.cwd();
+      throw Object.assign(new Error(DISK), { code: "EACCES" });
+    };
+    const s = await new Updater({ git, fetchReleases: async () => RELEASES, version: () => "1.9.4" }).checkForUpdate();
+    assert.ok(s.error, "the failed check reported nothing");
+    assert.ok(!s.error.includes("/srv/stage-utility"), `the status names a path: ${s.error}`);
+    assert.ok(!s.error.includes("FETCH_HEAD"), `the status names a file: ${s.error}`);
+  });
+});

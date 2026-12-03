@@ -25,7 +25,8 @@
 
 import { scrub } from "../scrub.js";
 import { viewsStore } from "../views-store.js";
-import { walkLayoutObjects, type LayoutObject, type View } from "../../types/views.js";
+import type { LayoutObject, View } from "../../types/views.js";
+import { walkLayoutObjects } from "../layout-walk.js";
 import { addressKey, addressOf, panelKindOf, qsysAddressesOf, slotsOf, type QsysAddress, type QsysSlotRole } from "../../types/qsys.js";
 import { kindText, untaperedRanges } from "../../types/qsys-taper.js";
 import { qsysAllowlist, type AllowEntry } from "./qsys-allowlist-store.js";

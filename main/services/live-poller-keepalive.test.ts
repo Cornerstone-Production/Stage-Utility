@@ -16,18 +16,16 @@
 // broadcasts nothing until its fetch resolves.
 
 import assert from "node:assert/strict";
-import { describe, it, beforeEach, afterEach, type TestContext } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { describe, it, beforeEach, afterEach } from "node:test";
+import { fakeTime as fakeClock, settle } from "./fixtures/live-poller-clock.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-keepalive-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-keepalive-", { home: true });
 
 const { livePoller } = await import("./live-poller.js");
 const { stageController } = await import("./stage-controller.js");
 const { addBroadcastListener, setSubscriberCheck } = await import("./broadcaster.js");
+
 type Controller = {
   fetchLive: () => Promise<unknown>;
   getLastLive: () => unknown;
@@ -50,15 +48,13 @@ addBroadcastListener((channel, payload) => {
   if (channel === "pco:live") frames.push({ channel, payload });
 });
 
-type Poller = { keepaliveTimer: ReturnType<typeof setInterval> | null };
-
 /** A fetch that resolves with a live item whose label moves every time, so the
  *  poller's own tick broadcasts on each of its 1 s passes. */
 function fetchAdvances(): void {
   let n = 0;
   (stageController as unknown as Controller).fetchLive = () => {
     fetchCalls++;
-    return Promise.resolve({ ...LAST_LIVE, mode: "item", label: `item ${n++}` });
+    return Promise.resolve({ ...LAST_LIVE, mode: "item", currentItemId: "item-1", label: `item ${n++}` }); // item mode always carries its id
   };
 }
 
@@ -70,22 +66,9 @@ function fetchHangs(): void {
   };
 }
 
-const settle = () => new Promise((r) => setImmediate(r));
-
-/**
- * Fake timers with a fake clock, each case an hour after the last.
- *
- * Date must be mocked too: the keepalive compares Date.now() against when it
- * last pushed, so with a real clock only the FIRST tick ever gets through and
- * the interval would look right while delivering one frame. The hour between
- * cases is because the poller is a module singleton — its last-broadcast stamp
- * survives into the next case, and a real clock leaves it moments in the past.
- */
-let base = Date.UTC(2026, 8, 17, 12, 0, 0);
-function fakeClock(t: TestContext): void {
-  base += 3_600_000;
-  t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now: base });
-}
+// fakeClock mocks Date too: the keepalive compares Date.now() against when it
+// last pushed, so with a real clock only the FIRST tick ever gets through and
+// the interval would look right while delivering one frame.
 
 describe("live-poller clock keepalive", () => {
   beforeEach(() => {
@@ -178,13 +161,31 @@ describe("live-poller clock keepalive", () => {
     );
   });
 
+  it("pushes a change to serviceEnded alone: passing SERVICE END is news to every reader", async (t) => {
+    // The bar, Home, ServiceCue (public page too) and automation all end the
+    // service on it. Moving the SERVICE END header under a parked Live changes
+    // nothing else in the reading, and was held back until the next keepalive.
+    let n = 0;
+    (stageController as unknown as Controller).fetchLive = () => {
+      fetchCalls++;
+      return Promise.resolve({ ...LAST_LIVE, mode: "item", currentItemId: "buffer", label: "Stream Buffer", serviceEnded: n++ > 0 });
+    };
+    fakeClock(t);
+    livePoller.start();
+    await settle();
+    t.mock.timers.tick(1_000);
+    await settle();
+    assert.equal(frames.length, 2, "the flip to serviceEnded was not pushed");
+    assert.equal((frames[1]?.payload as { serviceEnded?: boolean }).serviceEnded, true);
+  });
+
   it("stops with the poller, leaving no interval behind", async (t) => {
     fakeClock(t);
     livePoller.start();
     await settle();
     livePoller.stop();
     assert.equal(
-      (livePoller as unknown as Poller).keepaliveTimer,
+      livePoller["keepaliveTimer"],
       null,
       "a stopped poller holding a live interval keeps the process awake and fires again on restart",
     );

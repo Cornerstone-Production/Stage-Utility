@@ -57,7 +57,11 @@ export function VideoFeedsRoute() {
   const [panel, setPanel] = useState<"export" | "import" | null>(null);
   /**
    * The feed a Save just returned, and the video:state `rev` the page held
-   * when it did. Until a push has landed since then, the list still carries
+   * when Save was pressed: the editor's handler calls the onSaved of that
+   * render. A save is pushed before it is answered, so a push that landed while
+   * it was out is as new as the answer or newer, and moving `rev` lets it win;
+   * the rev at the answer instead would paint the answer over another window's
+   * newer change. Until a push has landed since then, the list still carries
    * the version from before the save — the old name after a rename, or no
    * entry at all for a new feed, which let the editor fall back to
    * `feeds[0]` and flash to some OTHER feed right after a save. So the saved

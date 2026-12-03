@@ -169,7 +169,7 @@ describe("what is in the bundle", () => {
       "renderer/lib/cn.ts",
       "renderer/lib/drawer-drag.ts",
       "renderer/lib/icon-ink.ts",
-      // The one inline-link style the launcher's empty messages share with the layouts page.
+      // The inline and quiet link styles the launcher and the layouts page share.
       "renderer/lib/link-classes.ts",
       "renderer/lib/live-refresh.ts",
       "renderer/lib/public-build.ts",
@@ -183,9 +183,13 @@ describe("what is in the bundle", () => {
       // The stage plots page's plot width, which its labels are sized by.
       "renderer/lib/use-element-size.ts",
       "renderer/lib/use-failed-reads.ts",
+      "renderer/lib/use-image-load.ts",
       // The stage plots page's pan and zoom.
       "renderer/lib/use-latest-ref.ts",
+      // The layouts and roles read again when saved; on the public page the Worker's doc notices.
+      "renderer/lib/use-live-servicecue-lists.ts",
       "renderer/lib/use-media-query.ts",
+      "renderer/lib/use-now.ts",
       "renderer/lib/use-resync-on.ts",
       "renderer/lib/use-search-param.ts",
       "renderer/lib/use-theme.ts",
@@ -240,17 +244,28 @@ describe("what is in the bundle", () => {
       // Intl and nothing else.
       "main/services/app-timezone.ts",
       "main/services/clamp.ts",
+      "main/services/duration-format.ts",
       "main/services/errors.ts",
+      // Is a service running: pco-timer.ts and servicecue-body.tsx ask the gate the
+      // recorders ask. Pure. It also imports is-record.ts, for asPcoLive, which no
+      // public file calls, so the build drops it and it is not listed.
+      "main/services/live-service-gate.ts",
+      "main/services/plural.ts",
       // The address a layout is found under, shared with the server that assigns it.
       "main/services/servicecue-slug.ts",
+      // The slug rule servicecue-slug.ts is built on: pure.
+      "main/services/slug.ts",
       // A plot's height and which plot a plan shows: pure, and imports only types.
       "main/services/stageplots-doc.ts",
       // renderer/lib/api.ts gives Update the page now its timeout from here: two
       // numbers, and types the build erases.
+      // The size limits stageplots.ts reads: constants only, no imports.
+      "main/types/limits.ts",
       "main/types/servicecue-deploy.ts",
+      // The channel name the layouts and roles hook listens on in the building, and a type the
+      // build erases: nothing of the lists crosses it.
+      "main/types/servicecue-lists.ts",
       "main/types/servicecue-publish.ts",
-      // The one slug rule servicecue-slug.ts (and the Q-SYS panels) wrap: one pure function.
-      "main/types/slug.ts",
       // The event stream's heartbeat name and silence deadline, which api.ts's own
       // stream reads: three constants.
       "main/types/sse.ts",

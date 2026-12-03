@@ -15,13 +15,12 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
+import { captureConsole } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-screen-roles-crash-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-screen-roles-crash-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
 const { settingsStore } = await import("./settings-store.js");
@@ -36,11 +35,7 @@ const NOW = "2026-01-01T00:00:00.000Z";
 const layout = { version: 1, canvas: { width: 1920, height: 1080, background: null }, objects: [] };
 
 describe("a start that dies after the screens were written", () => {
-  after(async () => {
-    await fs.rm(TMP, { recursive: true, force: true });
-  });
-
-  it("leaves every live screen live and every read-only screen read-only on the start after", async () => {
+  it("leaves every live screen live and every read-only screen read-only on the start after", async (t) => {
     await fs.writeFile(
       path.join(TMP, "settings.json"),
       JSON.stringify({
@@ -75,17 +70,13 @@ describe("a start that dies after the screens were written", () => {
       if ("outputs" in partial) screensWritten = true;
       return result;
     };
-    const realLog = console.log;
-    const realWarn = console.warn;
-    console.log = () => {};
-    console.warn = () => {};
+    captureConsole(t, "log");
+    captureConsole(t, "warn");
     try {
       await stageController.init().catch(() => undefined);
       settingsStore.patch = real;
       await stageController.init();
     } finally {
-      console.log = realLog;
-      console.warn = realWarn;
       settingsStore.patch = real;
     }
 

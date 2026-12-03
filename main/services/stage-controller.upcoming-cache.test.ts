@@ -12,19 +12,14 @@
 // read is in flight share it rather than each asking Planning Center again.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
-import { after, beforeEach, describe, it } from "node:test";
+import { beforeEach, describe, it } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "upcoming-cache-"));
-process.env.STAGE_UTILITY_DATA = TMP;
+tempDataDir("upcoming-cache-");
 
 const { stageController } = await import("./stage-controller.js");
 const { UPCOMING_CACHE_MS, UPCOMING_OUTAGE_CACHE_MS, UPCOMING_PARTIAL_CACHE_MS } = await import("./upcoming-plans.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
-
-after(() => fs.rm(TMP, { recursive: true, force: true }));
 
 const ctl = stageController as unknown as {
   listServiceTypes: () => Promise<{ id: string; name: string }[]>;

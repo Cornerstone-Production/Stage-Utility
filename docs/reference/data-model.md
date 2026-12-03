@@ -15,16 +15,16 @@ View kinds:
 | **Slots** | the mic channel grid — its own slot set per service type |
 | **Dashboard** | clock, service countdown, ProPresenter now/next |
 | **Stage** | confidence view — slide text, section, chords, thumbnail, timers |
-| **Captions** | full-screen auto-scrolling transcription |
+| **Captions** | full-screen transcription that follows the newest line; scroll up to read back, and back to the bottom to follow again |
 | **ServiceCue** | the full rundown with note columns, headers, lengths, live countdown |
 | **SPL Rundown** | a compact item-plus-level list for the live service |
 | **Calendar** | a month of [Planning Center Calendar](../integrations/planning-center.md#calendar) events, filtered by calendar and tag |
 | **Custom** | a layout you design in the visual editor |
 
 Every kind also renders inside a custom layout, through the **Embedded view**
-widget — **Calendar** among them. Dashboard, Stage and SPL Rundown are configured
-per display rather than per view, so those three are reached with **Embedded
-screen** instead.
+widget — **Calendar** among them. None needs a screen behind the tile; the SPL
+Rundown names the screen in its header only when there is no plan title and the
+tile follows a screen (**Embedded screen**).
 
 ## Surfaces: displays and consoles
 
@@ -195,7 +195,7 @@ A routed view isn't the only thing a display can render. In order of precedence:
 The strip across the top of a kiosk carries the brand, the plan context and the
 QR link back. Not every view kind draws one: a full-bleed kind gives its content
 the whole panel instead. `KIND_DRAWS_TOP_BAR` in `main/types/views.ts` is the
-single declaration of which do — today slots, custom and dashboard — and both
+single declaration of which do — today slots, custom, dashboard, stage and transcription — and both
 the kiosk and the Screens card read it, so the two cannot disagree. The
 placeholder screens (loading, unrouted, empty, not configured, view missing)
 draw a bar whatever the routing says, because there is no content yet to fill
@@ -261,7 +261,8 @@ trigger, an operator reaches it on a press.
 **Notes** and **checklists** hold what an operator types. That content is stored
 separately from the layout (in `notes.json`, keyed by object) so it survives
 renaming or rearranging a view, and it is treated as configuration — it rides
-along in every backup.
+along in every backup. A note is saved a moment after you stop typing, and at
+once if you switch view, close the tab or reload the page.
 
 ## Slots
 
@@ -409,7 +410,7 @@ class means for backups.
 | `automation-settings.json` | config | Simulate and disarm |
 | `baptism-triggers.json` | config | Which plan items start the baptism timer's phases, per plan |
 | `baptism.json` | runtime | The baptism timer's live state and its saved sessions |
-| `bar-config.json` | config | The [context bar](../features/context-bar.md)'s items and order |
+| `bar-config.json` | config | The [context bar](../features/context-bar.md)'s desktop items and order, and the phone's own set (`mobileItems`; empty means the phone follows the desktop bar) |
 | `checklist-ticks.json` | runtime | Which checklist rows are ticked, per plan |
 | `history-milestones.json` | config | The dated marks on the Trends chart |
 | `home-snoozes.json` | runtime | What is snoozed on Home's [Needs attention](../features/operator-app.md#needs-attention); cleared when a service starts |
@@ -423,14 +424,13 @@ class means for backups.
 | `notes.json` | config | What was typed into notes and checklist objects, keyed by object |
 | `osc-targets.json` | config | [OSC](../integrations/osc.md) targets |
 | `patch.json` | config | The [patch sheet](../patch-sheet/README.md) |
-| `photo-themes.json` | config | [Photo themes](../features/photo-themes.md): each theme's name, prompt and people's photos (approved, and waiting for review or failed), and each plan's theme and Original / Themed switch |
 | `presets.json` | config | Slot presets |
 | `rosstalk-settings.json` | config | The RossTalk simulate switch |
 | `rosstalk-targets.json` | config | [RossTalk](../integrations/rosstalk.md) targets |
 | `saved-colors.json` | config | Colors kept from the color picker |
 | `scores-favourites.json` | config | Followed teams |
 | `servicecue-config.json` | config | Which service types the ServiceCue landing shows |
-| `servicecue-layouts.json` | config | ServiceCue column layouts |
+| `servicecue-layouts.json` | config | ServiceCue layouts |
 | `servicecue-publish.json` | config | Whether ServiceCue is [published to the web](../features/servicecue-and-baptisms.md#on-the-web), and the address of its page. The token is in `secrets.bin`, which a backup does not carry |
 | `servicecue-roles.json` | config | ServiceCue category roles |
 | `service-timeline.json` | runtime | Per-item timing recordings, one file per service in a folder of the same name |
@@ -440,7 +440,7 @@ class means for backups.
 | `slots.json` | config | [Slot](#slots) boards: their names and column widths, and each board's layouts by service type and plan |
 | `spl-history.json` | runtime | Sound-level recordings, one file per service in a folder of the same name |
 | `stageplot-drafts.json` | config | The [stage plot](../features/stageplots.md#save-and-discard) editor's unsaved drafts, one per plot |
-| `stageplots.json` | config | [Stage plot](../features/stageplots.md) venues, plots, the backgrounds they draw on, and each plan's plot overrides |
+| `stageplots.json` | config | [Stage plot](../features/stageplots.md) venues, plots, the backgrounds they draw on, each plan's plot overrides, each published venue's secret link and the old links waiting to be removed from the public page |
 | `stream-starts.json` | runtime | When each streaming platform was first seen live |
 | `trends-prefs.json` | config | Which Smaart metric the Trends card plots under Sound |
 | `update-notices.json` | runtime | Which release has been announced, the after-update notice until it is dismissed, and the running release's notes kept for What's new |
@@ -453,23 +453,25 @@ class means for backups.
 The three recordings are keyed stores: the name in the table is the legacy
 single-document file a pre-split install may still hold, and the live data is the
 folder beside it (`attendance-history/`, `service-timeline/`, `spl-history/`).
-Uploaded logos, layout images, stage-plot backgrounds and themed photos are files in
-`branding-images/`, `layout-images/`, `stageplot-images/` and `photo-theme-images/`,
-named by content hash and carried by a config snapshot. Uploaded stage-plot PDFs are in
+Uploaded logos, layout images and stage-plot backgrounds are files in
+`branding-images/`, `layout-images/` and `stageplot-images/`, named by content hash
+and carried by a config snapshot. Uploaded stage-plot PDFs are in
 `stageplot-originals/`, carried by a snapshot and never served.
 
-The custom tab and home-screen icon is nine `settings.json` fields: `appIcon`
+The custom tab and home-screen icon is ten `settings.json` fields: `appIcon`
 (the square art the sizes are drawn from), `appIconOriginal` and `appIconCrop`
 (the upload and its crop, which the crop editor reopens on), `appIconBackground`
 (the home-screen background, `#rrggbb`, `#000000` by default), `appIconTabBackground`
 (the tab's background: `#rrggbb`, or `none` for the logo alone, which is the default and
-what a file without the field reads as) and the four sizes served to browsers and phones, `appIconApple`
+what a file without the field reads as), `appIconDrawnBackground` (the colour the four sizes were drawn in: it
+differs from `appIconBackground` only after a colour was saved alone as a page closed, and a file without the
+field reads as matching) and the four sizes served to browsers and phones, `appIconApple`
 (180 px), `appIcon192`, `appIcon512` and `appIconMaskable` (512 px, art inside the
 safe zone). The image fields are references into `branding-images/`. The icon is
-set or removed as a whole, so the seven image and crop fields are null until one is set; only
+set or removed as a whole (a background colour alone can be changed; the images are redrawn by the browser, never the server), so the seven image and crop fields are null until one is set; only
 `appIconOriginal` and `appIconCrop` may stay null in a set icon (one made through
 the API has no upload to adjust). The state carries `appIcon192`, `appIconMaskable`,
-`appIconBackground`, `appIconTabBackground` and `appIconArt` (the stored art, which the
+`appIconBackground`, `appIconTabBackground`, `appIconDrawnBackground` and `appIconArt` (the stored art, which the
 browser tab is drawn from), and nothing else of it.
 
 ## How state reaches a screen

@@ -7,16 +7,12 @@
 // what such a page sends, by name, and check what it gets back.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
 
 import { serveOnSocket, type SocketServer } from "./fixtures/socket-server.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-host-check-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-host-check-", { home: true });
 
 const { RemoteServer } = await import("./remote-server.js");
 const { configSnapshot } = await import("./config-snapshot.js");
@@ -49,7 +45,6 @@ after(async () => {
   await server.close();
   console.warn = realWarn;
   console.log = realLog;
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 describe("refusal off, the default", () => {

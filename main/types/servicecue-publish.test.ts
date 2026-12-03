@@ -83,7 +83,15 @@ describe("the lists", () => {
   test("the state fields the public page may receive", () => {
     assert.deepEqual(
       [...PUBLIC_STATE_FIELDS],
-      ["accentColor", "appLogo", "appLogoMonochrome", "hourCycle", "pcoConfigured", "timezone"],
+      [
+        "accentColor",
+        "appLogo",
+        "appLogoMonochrome",
+        "emptySlotLogo",
+        "hourCycle",
+        "pcoConfigured",
+        "timezone",
+      ],
     );
   });
 

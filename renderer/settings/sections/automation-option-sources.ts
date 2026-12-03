@@ -26,7 +26,8 @@ import type { ParamDef } from "@main/types/automation";
 import { EVERYONE } from "@main/types/messages";
 import { invoke } from "../../lib/api";
 import { useQuery } from "@tanstack/react-query";
-import { useServiceTypes, useStageStateQuery } from "../../app/queries";
+import { useServiceTypes } from "../../app/queries";
+import { useStageState } from "../../main/use-stage-state";
 import { messagingConfigQuery } from "../../lib/messaging-config";
 
 /** One runtime option source's name — the closed set ParamDef declares. */
@@ -238,7 +239,7 @@ export function useOptionSources(): OptionSources {
     ...messagingConfigQuery,
     staleTime: OPTION_SOURCE_STALE_MS,
   });
-  const { data: stageState } = useStageStateQuery();
+  const stageState = useStageState().state ?? undefined;
   const { data: serviceTypes } = useServiceTypes(stageState);
 
   const outputs = stageState?.outputs;

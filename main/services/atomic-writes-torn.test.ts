@@ -18,18 +18,14 @@
 import assert from "node:assert/strict";
 import fsp from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, afterEach, describe, it } from "node:test";
+import { afterEach, describe, it } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fsp.mkdtemp(path.join(os.tmpdir(), "atomic-writes-torn-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("atomic-writes-torn-", { home: true });
 
 const { configSnapshot, configFiles } = await import("./config-snapshot.js");
 const { backupScheduler } = await import("./backup-scheduler.js");
-
-after(() => fsp.rm(TMP, { recursive: true, force: true }));
 
 /** Run `body` with fs.writeFile tearing for any path `which` accepts: it writes 3
  *  bytes of the data, then throws as a full disk does. */

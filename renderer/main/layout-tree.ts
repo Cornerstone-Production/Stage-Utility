@@ -6,6 +6,8 @@
 // returns new arrays/objects along the changed path (structural sharing), which
 // is what makes the editor's snapshot-based undo correct.
 
+import { mapLayoutObjects } from "@main/services/layout-walk";
+
 /** A rect in fractions (0..1). Used both for parent-local coords and, after the
  *  ancestor fold, for absolute canvas-space coords. */
 export interface FracRect {
@@ -28,21 +30,15 @@ export function findById(nodes: LayoutObject[], id: string | null): LayoutObject
   return null;
 }
 
-/** Return a new tree with `fn` applied to the node matching `id` (others kept by
- *  reference). Recurses into children so nested nodes update too. */
+/** Return a new tree with `fn` applied to the node matching `id` (everything
+ *  off the changed path kept by reference). Recurses into children so nested
+ *  nodes update too. */
 export function mapById(
   nodes: LayoutObject[],
   id: string,
   fn: (o: LayoutObject) => LayoutObject,
 ): LayoutObject[] {
-  return nodes.map((n) => {
-    if (n.id === id) return fn(n);
-    if (n.children?.length) {
-      const next = mapById(n.children, id, fn);
-      if (next !== n.children) return { ...n, children: next };
-    }
-    return n;
-  });
+  return mapLayoutObjects(nodes, (o) => (o.id === id ? fn(o) : o));
 }
 
 /**
@@ -199,17 +195,4 @@ export function isLockedInTree(nodes: LayoutObject[], id: string): boolean {
   };
   walk(nodes, false);
   return result ?? false;
-}
-
-/** Deep-clone an object (and its whole subtree), minting a fresh id at every
- *  depth via `uid`. Copies `style`/`config`/`children` so no references are shared
- *  with the source — required when duplicating objects or loading templates. */
-export function deepCloneFreshIds(o: LayoutObject, uid: () => string): LayoutObject {
-  return {
-    ...o,
-    id: uid(),
-    style: o.style ? { ...o.style } : undefined,
-    config: { ...o.config },
-    children: o.children?.map((c) => deepCloneFreshIds(c, uid)),
-  };
 }

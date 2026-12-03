@@ -26,7 +26,9 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { confirm, toast } from "../../components/ui";
-import { invoke as ipc, onNotification } from "../../lib/api";
+import { applyReplyUnlessPushed, invoke as ipc, onNotification, type IpcChannel } from "../../lib/api";
+import { installReply } from "../../lib/optimistic";
+import { joinWithAnd } from "../../lib/join-with-and";
 import { BOARDS_CHANGED_CHANNEL, type BoardsChanged } from "@main/types/boards-changed";
 import { useStageState } from "../../main/use-stage-state";
 import { useWirelessTelemetryStatus } from "../../main/use-wireless-telemetry";
@@ -36,6 +38,7 @@ import type { DeviceStatus } from "@main/types/devices";
 import { useEditingTarget, registerTargetGuard, requestEditingTarget } from "../../settings/sections/editing-target";
 import { boardTargetsKey, confirmDiscardSlotEdits, namedType, useSlotsTarget, type SlotsTargetSide } from "../../settings/sections/slots-target-pill";
 import { errorMessage } from "@main/services/errors";
+import { walkLayoutObjects } from "@main/services/layout-walk";
 import { gridBoardId, gridDisplayWidthIn, forEachSlotsGrid, pointedGrid, positiveOrNull, viewBoardId } from "@main/services/slot-boards";
 import { plural } from "@main/services/plural";
 import {
@@ -52,6 +55,7 @@ import {
 } from "./board-model";
 import { duplicateOf, newSlot, newSpacer } from "./slot-factory";
 import { boardsToReread, rereadBoards } from "./boards-changed";
+import { QUERY_KEYS } from "../queries";
 
 export const BOARDS_KEY = ["boards:list"] as const;
 const TARGETS_PREFIX = ["boards:targets"] as const;
@@ -134,11 +138,6 @@ function staleNamed(err: unknown): string[] | null {
   const listed = (err as { body?: { boards?: unknown } }).body?.boards;
   if (!Array.isArray(listed)) return null;
   return listed.flatMap((b) => (b && typeof (b as { boardId?: unknown }).boardId === "string" ? [(b as { boardId: string }).boardId] : []));
-}
-
-/** "A", "A and B", "A, B and C". */
-function listNames(names: readonly string[]): string {
-  return names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
 export interface Selection {
@@ -373,9 +372,10 @@ export function useMicSlots() {
   useLayoutEffect(() => {
     for (const v of state?.views ?? []) latestViews.current.set(v.id, newerView(latestViews.current.get(v.id), v));
   }, [state]);
-  function takeState(next: StageState): void {
-    qc.setQueryData(["stage:getState"], next);
+  async function sendState(channel: IpcChannel, params: Record<string, unknown>): Promise<StageState> {
+    const next = await installReply(qc, QUERY_KEYS.stageState, () => ipc<StageState>(channel, params));
     for (const v of next.views ?? []) latestViews.current.set(v.id, newerView(latestViews.current.get(v.id), v));
+    return next;
   }
 
   // ── leaving with unsaved work ────────────────────────────────────────
@@ -458,7 +458,7 @@ export function useMicSlots() {
     for (const id of ids) sent[id] = editsRef.current[id]!;
     try {
       const target = wireTarget();
-      const next = await ipc<StageState>("boards:saveAll", {
+      await sendState("boards:saveAll", {
         boards: ids.map((id) => {
           const rev = bases.current.get(id);
           return {
@@ -469,7 +469,6 @@ export function useMicSlots() {
           };
         }),
       });
-      takeState(next);
       // The saved layouts are read BEFORE the edits go, so the board never draws
       // the old layout in between.
       await refresh();
@@ -514,7 +513,7 @@ export function useMicSlots() {
     const named = staleIds ?? boards.filter((b) => message.startsWith(`Board "${b.name}"`)).map((b) => b.id);
     console.warn(`[mic-slots] save-all refused, ${plural(named.length, "board")} changed elsewhere: ${message}`);
     await refresh();
-    const names = named.length > 0 ? listNames(named.map(nameOf)) : "A board";
+    const names = named.length > 0 ? joinWithAnd(named.map(nameOf)) : "A board";
     const one = named.length <= 1;
     const ok = await confirm({
       title: `${names} ${one ? "was" : "were"} changed elsewhere`,
@@ -677,6 +676,10 @@ export function useMicSlots() {
     }
   }
 
+  /** A write that answers the board list: installed, unless boards:changed (sent before the answer) already had the page re-read it. */
+  const writeBoards = (write: () => Promise<SlotBoardDTO[]>) =>
+    applyReplyUnlessPushed(BOARDS_CHANGED_CHANNEL, write, (list) => qc.setQueryData(BOARDS_KEY, list));
+
   async function createBoard(input: {
     name: string;
     from?: { boardId: string } | { presetId: string };
@@ -687,7 +690,6 @@ export function useMicSlots() {
       ipc<{ id: string; boards: SlotBoardDTO[] }>("boards:create", { name: input.name, from: input.from, target }),
     );
     if (!made) return null;
-    qc.setQueryData(BOARDS_KEY, made.boards);
     for (const t of input.showOn) await showOn(t, made.id);
     await refresh();
     setPicked(null);
@@ -695,8 +697,7 @@ export function useMicSlots() {
   }
 
   async function renameBoard(boardId: string, name: string): Promise<void> {
-    const list = await attempt("rename the board", () => ipc<SlotBoardDTO[]>("boards:update", { id: boardId, name }));
-    if (list) qc.setQueryData(BOARDS_KEY, list);
+    await attempt("rename the board", () => writeBoards(() => ipc<SlotBoardDTO[]>("boards:update", { id: boardId, name })));
   }
 
   async function duplicateBoard(boardId: string): Promise<string | null> {
@@ -714,15 +715,12 @@ export function useMicSlots() {
       ipc<{ id: string; boards: SlotBoardDTO[] }>("boards:duplicate", { id: boardId }),
     );
     if (!made) return null;
-    qc.setQueryData(BOARDS_KEY, made.boards);
     await refresh();
     return made.id;
   }
 
   async function deleteBoard(boardId: string, replacement: string | null): Promise<boolean> {
-    const next = await attempt("delete the board", () => ipc<StageState>("boards:delete", { id: boardId, replacement }));
-    if (!next) return false;
-    takeState(next);
+    if (!(await attempt("delete the board", () => sendState("boards:delete", { id: boardId, replacement })))) return false;
     dropEdits(boardId);
     // Out of the list first, so nothing still mounted asks for its layouts again.
     qc.setQueryData<SlotBoardDTO[]>(BOARDS_KEY, (old) => old?.filter((b) => b.id !== boardId));
@@ -734,9 +732,7 @@ export function useMicSlots() {
   }
 
   async function setColumnWidth(boardId: string, columnWidthIn: number | null): Promise<boolean> {
-    const list = await attempt("set the charger layout", () => ipc<SlotBoardDTO[]>("boards:update", { id: boardId, columnWidthIn }));
-    if (list) qc.setQueryData(BOARDS_KEY, list);
-    return !!list;
+    return !!(await attempt("set the charger layout", () => writeBoards(() => ipc<SlotBoardDTO[]>("boards:update", { id: boardId, columnWidthIn }))));
   }
 
   /**
@@ -754,24 +750,16 @@ export function useMicSlots() {
       return false;
     }
     const layout = structuredClone(view.layout);
-    const walk = (objs: LayoutObject[]): void => {
-      for (const o of objs) {
-        if (o.id === t.id && o.config.type === "slots-grid") o.config = change(o.config);
-        if (o.children?.length) walk(o.children);
-      }
-    };
-    walk(layout.objects);
-    const next = await attempt(what, () => ipc<StageState>("views:setLayout", { id: t.viewId, layout, layoutRev: view.layoutRev }));
-    if (next) takeState(next);
-    return !!next;
+    walkLayoutObjects(layout.objects, (o) => {
+      if (o.id === t.id && o.config.type === "slots-grid") o.config = change(o.config);
+    });
+    return !!(await attempt(what, () => sendState("views:setLayout", { id: t.viewId, layout, layoutRev: view.layoutRev ?? 0 })));
   }
 
   /** Point a screen, or a widget, at a board. */
   async function showOn(t: ShowTarget, boardId: string | null): Promise<boolean> {
     if (t.kind === "view") {
-      const next = await attempt(`show the board on ${t.name}`, () => ipc<StageState>("views:setBoard", { id: t.id, boardId }));
-      if (next) takeState(next);
-      return !!next;
+      return !!(await attempt(`show the board on ${t.name}`, () => sendState("views:setBoard", { id: t.id, boardId })));
     }
     return rewriteGrid(t, `show the board on ${t.name}`, (c) => pointedGrid(c, boardId));
   }
@@ -779,11 +767,9 @@ export function useMicSlots() {
   /** A screen's or a widget's own display width, the other half of charger alignment. */
   async function setDisplayWidth(t: ShowTarget, displayWidthIn: number): Promise<boolean> {
     if (t.kind === "view") {
-      const next = await attempt(`set the display width of ${t.name}`, () =>
-        ipc<StageState>("views:setSlotsLayout", { id: t.id, slotsLayout: { displayWidthIn } }),
-      );
-      if (next) takeState(next);
-      return !!next;
+      return !!(await attempt(`set the display width of ${t.name}`, () =>
+        sendState("views:setSlotsLayout", { id: t.id, slotsLayout: { displayWidthIn } }),
+      ));
     }
     return rewriteGrid(t, `set the display width of ${t.name}`, (c) => pointedGrid(c, gridBoardId(c, t.id), displayWidthIn));
   }
@@ -846,7 +832,7 @@ export function useMicSlots() {
     await whileWriting(copies.map((b) => b.id), async () => {
       for (const b of copies) {
         try {
-          takeState(await ipc<StageState>("boards:copyFrom", { id: b.id, ...from, target: wireTarget() }));
+          await sendState("boards:copyFrom", { id: b.id, ...from, target: wireTarget() });
           landed.push(b.id);
         } catch (err) {
           failed.push({ name: b.name, message: errorMessage(err) });
@@ -875,8 +861,7 @@ export function useMicSlots() {
    *  actions act on it. */
   const overridden = boards.filter((b) => targetsById.get(b.id)?.overrideSlots != null);
 
-  /** Run a write per board; which landed, and which did not. Each landed board's
-   *  state is taken as it comes. */
+  /** Run a write per board; which landed, and which did not. */
   async function eachBoard(
     ids: readonly string[],
     run: (id: string) => Promise<StageState>,
@@ -885,7 +870,7 @@ export function useMicSlots() {
     const landed: string[] = [];
     for (const id of ids) {
       try {
-        takeState(await run(id));
+        await run(id);
         landed.push(id);
       } catch (err) {
         failed.push({ name: boards.find((b) => b.id === id)?.name ?? id, message: errorMessage(err) });
@@ -920,7 +905,7 @@ export function useMicSlots() {
     });
     if (!ok) return false;
     const r = await whileWriting(ids, async () => {
-      const done = await eachBoard(ids, (id) => ipc<StageState>("boards:clearOverride", { id, planId }));
+      const done = await eachBoard(ids, (id) => sendState("boards:clearOverride", { id, planId }));
       dropEditsOf(done.landed);
       return done;
     });
@@ -962,7 +947,7 @@ export function useMicSlots() {
     });
     if (!ok) return false;
     if (unsaved.length > 0 && !(await submitSave(unsaved, false))) return false;
-    const r = await eachBoard(targets, (id) => ipc<StageState>("boards:promote", { id, planId }));
+    const r = await eachBoard(targets, (id) => sendState("boards:promote", { id, planId }));
     reportPartial("Set as default", { done: r.landed.length, failed: r.failed });
     if (r.landed.length > 0 && Object.keys(editsRef.current).length === 0) setOwnSide("default");
     await refresh();

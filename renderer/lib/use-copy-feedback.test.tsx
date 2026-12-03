@@ -10,6 +10,7 @@ const { useCopyFeedback } = await import("./use-copy-feedback.js");
 
 after(() => teardown());
 
+const REPORT = { fail: "could not copy", tag: "test" };
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function clipboard(result: "ok" | "reject") {
@@ -29,7 +30,7 @@ describe("useCopyFeedback", () => {
   });
 
   test("copied, then back to idle after the duration", async () => {
-    const { result } = renderHook(() => useCopyFeedback(60));
+    const { result } = renderHook(() => useCopyFeedback(REPORT, 60));
     await act(async () => void (await result.current.copy("x")));
     assert.equal(result.current.state, "copied");
     await act(async () => void (await wait(110)));
@@ -38,26 +39,30 @@ describe("useCopyFeedback", () => {
 
   test("a refused copy reads failed", async () => {
     clipboard("reject");
-    const { result } = renderHook(() => useCopyFeedback(60));
+    const { result } = renderHook(() => useCopyFeedback(REPORT, 60));
     let ok = true;
     await act(async () => void (ok = await result.current.copy("x")));
     assert.equal(ok, false);
     assert.equal(result.current.state, "failed");
   });
 
-  test("a second copy restarts the timer", async () => {
-    const { result } = renderHook(() => useCopyFeedback(100));
+  // On a mocked clock: with real waits, a loaded machine that ran the second 70 ms wait 30 ms late let the
+  // second copy's own timer fire, and the test read that as the first one. The other cases' real waits only
+  // ever run long, which they allow.
+  test("a second copy restarts the timer", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { result } = renderHook(() => useCopyFeedback(REPORT, 100));
     await act(async () => void (await result.current.copy("x")));
-    await act(async () => void (await wait(70)));
+    act(() => t.mock.timers.tick(70));
     await act(async () => void (await result.current.copy("x")));
-    await act(async () => void (await wait(70)));
+    act(() => t.mock.timers.tick(99));
     assert.equal(result.current.state, "copied", "the first timer must not fire against the second copy");
-    await act(async () => void (await wait(80)));
-    assert.equal(result.current.state, "idle");
+    act(() => t.mock.timers.tick(1));
+    assert.equal(result.current.state, "idle", "the second copy's timer runs its full duration and no longer");
   });
 
   test("ms null stays until reset", async () => {
-    const { result } = renderHook(() => useCopyFeedback(null));
+    const { result } = renderHook(() => useCopyFeedback(REPORT, null));
     await act(async () => void (await result.current.copy("x")));
     await act(async () => void (await wait(60)));
     assert.equal(result.current.state, "copied");
@@ -91,7 +96,7 @@ describe("useCopyFeedback", () => {
     });
 
     test("cancels the timer a finished copy left running", async () => {
-      const { result, unmount } = renderHook(() => useCopyFeedback(5_000));
+      const { result, unmount } = renderHook(() => useCopyFeedback(REPORT, 5_000));
       await act(async () => void (await result.current.copy("x")));
       assert.equal(pending.size, 1, "a copy starts one timer");
       unmount();
@@ -104,7 +109,7 @@ describe("useCopyFeedback", () => {
         configurable: true,
         value: { writeText: () => new Promise<void>((r) => (resolveWrite = r)) },
       });
-      const { result, unmount } = renderHook(() => useCopyFeedback(5_000));
+      const { result, unmount } = renderHook(() => useCopyFeedback(REPORT, 5_000));
       const late = result.current.copy("x");
       unmount();
       resolveWrite();

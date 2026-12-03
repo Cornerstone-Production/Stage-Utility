@@ -14,7 +14,8 @@
 // panel's dB-linear scale (renderer/main/qsys/fader-scale.ts); the server logs it
 // once and /qsys/manage lists it, by type and range, so it can be measured and added here.
 
-import { walkLayoutObjects, type LayoutObjectConfig, type View } from "./views.js";
+import type { LayoutObjectConfig, View } from "./views.js";
+import { walkLayoutObjects } from "../services/layout-walk.js";
 import type { QsysAddress } from "./qsys.js";
 
 /** One measured taper: the component Type and control range it applies to, and its points, Value to Position, value ascending. */

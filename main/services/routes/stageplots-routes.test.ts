@@ -3,17 +3,15 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
 
 import sharp from "sharp";
 
 import { serveOnSocket, type SocketServer } from "../fixtures/socket-server.js";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stageplots-routes-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stageplots-routes-", { home: true });
 
 const { callRoute } = await import("./route-harness.js");
 const { stageplotsRoutes } = await import("./stageplots-routes.js");
@@ -36,7 +34,6 @@ before(async () => {
 });
 after(async () => {
   await server.close();
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 beforeEach(async () => {
@@ -418,10 +415,12 @@ describe("stage plot routes", () => {
     assert.deepEqual(saidName, ['[stageplots] upload refused: "(no name)" the background needs a name']);
     const saidPage = await warnings(() => upload("/api/stageplots/backgrounds?name=p.png&original=0000000000000000&page=x&pages=2", jpg));
     assert.deepEqual(saidPage, ['[stageplots] upload refused: "p.png" ?page= must be a page number']);
+    const saidEmptyPage = await warnings(() => upload("/api/stageplots/backgrounds?name=p.png&original=0000000000000000&page=&pages=2", jpg));
+    assert.deepEqual(saidEmptyPage, ['[stageplots] upload refused: "p.png" ?page= must be a page number']);
     const saidCap = await warnings(() =>
       callRoute(stageplotsRoutes, "/api/stageplots/backgrounds?name=big.jpg", { method: "POST", raw: new Uint8Array(13 * 1024 * 1024) }).catch(() => null),
     );
-    assert.deepEqual(saidCap, ['[stageplots] upload refused: "big.jpg" is over the 12288 KB cap']);
+    assert.deepEqual(saidCap, ['[stageplots] upload refused: "big.jpg" is over the 12.0 MB cap']);
   });
 
   test("after a damaged stageplots.json, old originals do not block a new PDF", async () => {
@@ -1327,6 +1326,20 @@ describe("publishing: POST /api/stageplots/venues/:id/publish and the rest", () 
       const link = await call("GET", `/api/stageplots/venues/${id}/link`);
       assert.deepEqual(link.json, { url: `${origin.origin}/stageplots/${secret}` });
       assert.equal(link.headers["Cache-Control"], "no-store", "the link may be cached, and outlive a regenerate");
+      // Only to a name already answered, refusal on or off: a page that rebinds its own name must not read it.
+      const asHost = (host: string) => callRoute(stageplotsRoutes, `/api/stageplots/venues/${id}/link`, { headers: { host } });
+      const seen403 = await warnings(async () => {
+        const evil = await asHost("evil.example.com:8788");
+        assert.equal(evil.status, 403);
+        assert.equal(evil.body.includes(secret), false, "the refusal carries the secret");
+        assert.match((evil.json as { error: string }).error, /host name/i);
+      });
+      assert.ok(seen403.some((l) => l.includes("evil.example.com")), seen403.join(" / "));
+      const { hostNames } = await import("../host-names.js");
+      await hostNames.add("stage.example.org", "added");
+      for (const host of ["192.168.1.20:8788", "localhost:8788", "[::1]:8788", "stage.example.org:8788"]) {
+        assert.equal((await asHost(host)).status, 200, host);
+      }
       await answer("POST", `/api/stageplots/venues/${id}/unpublish`);
       assert.deepEqual((await call("GET", `/api/stageplots/venues/${id}/link`)).json, { url: null });
       assert.equal((await call("GET", "/api/stageplots/venues/v-000000000000/link")).status, 404);

@@ -8,14 +8,12 @@
 // and skip the part that can actually be wrong.
 
 import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
+import { before, describe, test } from "node:test";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-spl-series-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-spl-series-", { home: true });
 
 const { statusRoutes } = await import("./status-routes.js");
 const { callRoute } = await import("./route-harness.js");
@@ -89,10 +87,6 @@ before(async () => {
   await fs.writeFile(path.join(rolledDir, "spl.2.csv"), rolledCsv(0, 30), "utf8");
 });
 
-after(() => {
-  fs.rm(TMP, { recursive: true, force: true }).catch(() => {});
-});
-
 const url = (key: string, query = "") =>
   `/api/spl/history/${encodeURIComponent(key)}/series${query}`;
 
@@ -132,7 +126,7 @@ describe("GET /api/spl/history/:key/series", () => {
   });
 
   test("a nonsense bucketSec does not divide by zero", async () => {
-    for (const q of ["?bucketSec=0", "?bucketSec=-4", "?bucketSec=abc"]) {
+    for (const q of ["?bucketSec=0", "?bucketSec=-4", "?bucketSec=abc", "?bucketSec="]) {
       const r = await callRoute(statusRoutes, url(KEY, q));
       assert.equal(r.status, 200, q);
       assert.ok((r.json as { bucketSec: number }).bucketSec > 0, q);

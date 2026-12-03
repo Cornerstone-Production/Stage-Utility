@@ -1,5 +1,6 @@
 import { errorMessage } from "@main/services/errors";
 import type { RebuildOutcome } from "@main/services/history-edit";
+import { ATTENDANCE_REMOVED_CHANNEL, TIMELINE_REMOVED_CHANNEL, type HistoryRecordRemoved } from "@main/types/history";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "@tanstack/react-router";
 import { linkBaptisms, baptismStats } from "../../lib/link-baptisms";
@@ -10,14 +11,15 @@ import { useResyncOn } from "@renderer/lib/use-resync-on";
 import { useStageState } from "../../main/use-stage-state";
 import { ClockIcon, ChevronRightIcon, DownloadIcon, DropletIcon } from "lucide-react";
 
-import { invoke, onNotification } from "../../lib/api";
+import { applyReplyUnlessPushed, invoke, onNotification, type ApiError } from "../../lib/api";
 import { logToServer } from "../../lib/client-log";
 import { useFailedReads } from "../../lib/use-failed-reads";
+import { useHistoryLists } from "../../lib/use-history-lists";
 import { useServerNow } from "@renderer/lib/server-clock";
 import { Popover as PopoverPrimitive } from "radix-ui";
 
 import { confirm, EmptyState, ErrorNote, Skeleton, SkeletonRows, Button, toast, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui";
-import { copyText } from "../../lib/clipboard";
+import { copyReport } from "../../lib/copy-report";
 import { prefersReducedMotion } from "../../lib/reduced-motion";
 import { HistoryCalendar } from "../../components/history-calendar";
 import { AppLink } from "../../app/app-link";
@@ -33,8 +35,10 @@ import { sessionWindow, clipToSession, planLaneItems } from "./baptisms/session-
 import { reloadOnBaptismChange } from "./baptisms/reload-on-baptism-change";
 import { TrendsCard } from "./history-trends/trends-card";
 import { useHistoryShown, type RowSpl } from "./history-shown";
-import { trendClock, type TrendClock, type TrendRecording } from "./history-trends/trends";
+import { dayStartMs, trendClock, type TrendClock, type TrendRecording } from "./history-trends/trends";
 import { appZoneOf } from "../../lib/app-zone";
+import { fromZonedTimeInput, toZonedTimeInput } from "../../lib/zoned-time-input";
+import { hostTimeZone, type TimeZone } from "@main/services/app-timezone";
 import {
   summarize,
   fmtDur,
@@ -44,11 +48,12 @@ import {
   isCountedItem,
 } from "./overview-data";
 import { plural } from "@main/services/plural";
+import { QUIET_LINK } from "../../lib/link-classes";
+import { formatDate } from "../../lib/clock-format";
 
+/** An instant's date, on the app's calendar: it sits beside fmtTime's reading of the same instant. */
 function fmtDate(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric" });
+  return formatDate(iso, { weekday: "short", month: "short", day: "numeric", year: "numeric" }) || iso;
 }
 function fmtDay(day: string): string {
   const d = new Date(`${day}T00:00:00`);
@@ -173,47 +178,9 @@ function dayGroupId(day: string): string {
   return `history-day-${day}`;
 }
 
-/** ISO → local "HH:MM" for a <input type="time">, or "" if absent/invalid. */
-function toTimeInput(iso: string | null): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-}
-/** Local "HH:MM" on the record's service date → ISO, or undefined if blank/invalid. */
-function fromTimeInput(serviceDate: string, hhmm: string): string | undefined {
-  if (!hhmm) return undefined;
-  const d = new Date(`${serviceDate}T${hhmm}:00`);
-  return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
-}
-
-/** ISO → local "HH:MM:SS", for an item field. Seconds, unlike the service window
- *  above: an item's whole point is its DURATION, and a minute-resolution field
- *  cannot say "two minutes" about something that started at 20:15:33. */
-function toItemTimeInput(iso: string | null): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
-}
-
-/**
- * Local "HH:MM[:SS]" on the same local DAY as `anchorIso` → ISO.
- *
- * Anchored on the item's OWN recorded stamp rather than the record's
- * serviceDate, so an item that ran after midnight keeps its own date instead of
- * being dragged back to the day the service started on.
- */
-function fromItemTimeInput(anchorIso: string | null, hhmmss: string): string | undefined {
-  if (!hhmmss) return undefined;
-  const anchor = anchorIso ? new Date(anchorIso) : null;
-  if (!anchor || Number.isNaN(anchor.getTime())) return undefined;
-  const [h, m, sec] = hhmmss.split(":");
-  const d = new Date(anchor);
-  d.setHours(Number(h), Number(m), Number(sec ?? 0), 0);
-  return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
-}
+/** Half a day, in ms: where an End field's anchor sits after the start, so the
+ *  end resolves to the first reading of that time after the service began. */
+const HALF_DAY_MS = 12 * 3_600_000;
 
 /** A row's identity in the edit-times form. An item can run twice in one record,
  *  so the id alone would stack two rows' fields on top of each other. */
@@ -242,8 +209,9 @@ export function editedTooltip(it: ServiceTimelineItem): string {
  *  `failed` is a list, not a leg; `baptismDetail` is baptism's own extra
  *  detail, not a fifth leg; and `baptism` itself is reported SEPARATELY (see
  *  describeRebuild), because unlike the other three it is a MERGE, never a
- *  replace, with its own six-way split of what happened to each session. */
-type RebuildLegName = Exclude<keyof RebuildOutcome, "failed" | "baptismDetail" | "baptism">;
+ *  replace, with its own six-way split of what happened to each session;
+ *  `gapRepair` is what the boot repair's rule did afterwards, said on its own. */
+type RebuildLegName = Exclude<keyof RebuildOutcome, "failed" | "baptismDetail" | "baptism" | "gapRepair">;
 
 /**
  * The noun each REPLACE-style leg counts, in the order they are reported.
@@ -335,8 +303,20 @@ export function describeRebuild(out: RebuildOutcome): string {
     parts.push(`the store is full, so ${out.baptismDetail.full} baptism sessions were not added`);
   }
   if (out.failed.length) parts.push(`could not save: ${out.failed.join(", ")}`);
+  const gap = GAP_REPAIR_CLAUSE[out.gapRepair ?? "none"];
+  if (gap) parts.push(gap);
   return parts.join(" · ");
 }
+
+/** What the boot repair's rule did to an item length a boot-time close left
+ *  out (see repairBootCloseGaps on the server), when it did anything. */
+const GAP_REPAIR_CLAUSE: Record<NonNullable<RebuildOutcome["gapRepair"]>, string | null> = {
+  none: null,
+  repaired: "filled in the length a crash left out",
+  left: "a length a crash left out stays unknown",
+  waiting: "a length a crash left out is filled in at the next start, once the attendance records can be read",
+  failed: "could not fill in the length a crash left out; tried again at the next start (see the log)",
+};
 
 /** A plain-text service report combining timing + attendance + audio + baptisms (shareable). */
 export function buildReport(tl: ServiceTimeline, att: ServiceAttendance | null, spl: ServiceSplHistory | null, baptisms: BaptismSession[] = []): string {
@@ -538,7 +518,24 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
   // What this page showed last time it was open, drawn from at once and
   // replaced when the reads below land. See history-shown.tsx.
   const shown = useHistoryShown();
-  const [list, setList] = useState<ServiceTimeline[] | null>(() => shown?.last.timeline ?? null);
+  // The three lists the page is built from, read once and kept current by the
+  // live pushes — the same hook Home's headline cards read through. Seeded
+  // from the last visit's lists; a seeded list counts as settled.
+  const {
+    list,
+    setList,
+    attList,
+    setAttList,
+    splList,
+    attSettled,
+    splSettled,
+    failed: listsFailed,
+    reload,
+    reloadAttendance,
+  } = useHistoryLists({
+    spl: true,
+    seed: { timeline: shown?.last.timeline, attendance: shown?.last.attendance, spl: shown?.last.spl },
+  });
   const [selectedKey, setSelectedKey] = useSelectedServiceKey();
   // The open service's record and sound as its own reads (or a live push)
   // answered them. The page draws `detail` and `spl`, below, which fall back
@@ -561,17 +558,6 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
   // tells the two apart; nothing here may treat "not answered yet" or "the
   // read failed" as "there is nothing to report".
   const [baptisms, setBaptisms] = useState<BaptismSession[] | null>(null);
-  // Attendance records for all services — the day rows and the Trends card are
-  // both built from these.
-  const [attList, setAttList] = useState<ServiceAttendanceSummary[]>(() => shown?.last.attendance ?? []);
-  // Whether the attendance list and the SPL summary have come back at all, well
-  // or not: an empty array cannot tell "none recorded" from "not read yet", and
-  // the Trends card must not say the first while it is the second.
-  const [attSettled, setAttSettled] = useState(() => shown?.last.attendance != null);
-  const [splSettled, setSplSettled] = useState(() => shown?.last.spl != null);
-  /** One level per service — the sound measure on Trends, and each day row's
-   *  peak. A summary, not the archive: see splHistoryStore.summary(). */
-  const [splList, setSplList] = useState<SplServiceSummary[]>(() => shown?.last.spl ?? []);
 
   /**
    * The SPL record behind each of the VISIBLE MONTH's rows, so a row's peak
@@ -610,6 +596,11 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
   const [editingTimes, setEditingTimes] = useState(false);
   const [editStart, setEditStart] = useState("");
   const [editEnd, setEditEnd] = useState("");
+  /** The zone the open form was filled in, and so the zone it is read back in.
+   *  Pinned when the form opens: stage state landing mid-edit would otherwise
+   *  read an untouched field in a different zone from the one that filled it,
+   *  and an untouched field would count as a change. */
+  const [editZone, setEditZone] = useState<TimeZone>(() => hostTimeZone());
   /** Per-row time fields, keyed by rowKey(), holding ONLY what the operator has
    *  typed. A row with no entry renders from the record, so a save (or another
    *  operator's edit arriving over SSE) drops through without clobbering a row
@@ -642,59 +633,26 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
   }
 
   /**
-   * Which of the three history loads FAILED, as opposed to came back empty.
+   * Which of the page's loads FAILED, as opposed to came back empty.
    *
-   * All three used to `.catch(() => set…([]))`, which is the same shape three
-   * times and the same lie three times: a server that was down, or a request
-   * that timed out, read as "No service timings recorded yet" and "No sound
-   * recorded yet". Three found, three changed. Each failure now names itself on
-   * a `[history]` line AND is visible on the surface it starved:
+   * All of them used to `.catch(() => set…([]))`, the same lie each time: a
+   * server that was down, or a request that timed out, read as "No service
+   * timings recorded yet" and "No sound recorded yet". Each failure now names
+   * itself on a `[history]` line AND is visible on the surface it starved:
    *
    *   timeline / attendance   the empty state says the history could not be read
    *   spl                     the Trends card says the sound summary is missing
+   *   baptisms                the list and the Baptisms card say so
    *
-   * `noteLoaded` is the other half: a load that came back clears its own
-   * failure, so a retry that works stops the page saying otherwise. Both are
-   * stable, which matters — `reload` closes over them and the mount effect
-   * closes over `reload`, so anything rebuilt per render would reload the whole
-   * history on every one.
+   * The three list reads are useHistoryLists'; baptisms are this page's own.
+   * Both callbacks below are stable, which matters: the baptisms effect closes
+   * over them, and anything rebuilt per render would refetch on every one.
    */
-  const { failed: loadFailed, fail: noteFailure, clear: noteLoaded } = useFailedReads<HistoryLoad>("history");
-
-  const reload = useCallback(() => {
-    invoke<ServiceTimeline[]>("serviceTimeline:list")
-      .then((l) => {
-        setList(l);
-        noteLoaded("timeline");
-      })
-      .catch((e) => {
-        setList([]);
-        noteFailure("timeline", "the service timings", e);
-      });
-  }, [noteFailure, noteLoaded]);
-  useEffect(() => {
-    reload();
-    invoke<ServiceAttendanceSummary[]>("attendance:listSummaries")
-      .then((a) => {
-        setAttList(a ?? []);
-        noteLoaded("attendance");
-      })
-      .catch((e) => {
-        setAttList([]);
-        noteFailure("attendance", "the attendance history", e);
-      })
-      .finally(() => setAttSettled(true));
-    invoke<SplServiceSummary[]>("spl:getSummary")
-      .then((r) => {
-        setSplList(r ?? []);
-        noteLoaded("spl");
-      })
-      .catch((e) => {
-        setSplList([]);
-        noteFailure("spl", "the sound summary", e);
-      })
-      .finally(() => setSplSettled(true));
-  }, [reload, noteFailure, noteLoaded]);
+  const { failed: baptismsFailed, fail: noteFailure, clear: noteLoaded } = useFailedReads<"baptisms">("history");
+  const loadFailed = useMemo<ReadonlySet<HistoryLoad>>(
+    () => new Set<HistoryLoad>([...listsFailed, ...baptismsFailed]),
+    [listsFailed, baptismsFailed],
+  );
 
   // Keep what the page shows for its next visit: the lists as they stand, so
   // a live push or a delete on this page is what the next visit draws, not the
@@ -710,20 +668,13 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     });
   }, [shown, list, attList, attSettled, splList, splSettled, splByKey, loadFailed]);
 
-  // Live updates while a service is recording — refresh the open detail/list, the
-  // attendance chart (samples), and SPL, all without a page reload.
+  // Live updates while a service is recording — refresh the open detail, the
+  // attendance chart (samples), and SPL, all without a page reload. The lists
+  // take the same pushes inside useHistoryLists.
   useEffect(() => {
     const offTl = onNotification("service-timeline:history", (p) => {
       const rec = p as ServiceTimeline | null;
       if (!rec) return;
-      setList((prev) => {
-        if (!prev) return prev;
-        const i = prev.findIndex((s) => s.serviceKey === rec.serviceKey);
-        if (i === -1) return [rec, ...prev];
-        const next = prev.slice();
-        next[i] = rec;
-        return next;
-      });
       setDetail((d) => {
         if (d && d.serviceKey === rec.serviceKey) return rec;
         // The service just went live — its timeline record now exists where a
@@ -738,13 +689,6 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     const offAtt = onNotification("attendance:history", (p) => {
       const rec = p as ServiceAttendance | null;
       if (!rec) return;
-      setAttList((prev) => {
-        const i = prev.findIndex((a) => a.serviceKey === rec.serviceKey);
-        if (i === -1) return [rec, ...prev];
-        const next = prev.slice();
-        next[i] = rec;
-        return next;
-      });
       // As the record's handler above does: a push for the OPEN service is its
       // record even when nothing is loaded yet — including when the read
       // failed, so a live service's note gives way to the data streaming in.
@@ -769,6 +713,27 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     });
     return () => { offTl(); offAtt(); offSpl(); };
   }, []);
+
+  // A record deleted elsewhere (a delete or merge on another screen, or the
+  // arrival-ramp record a go-back emptied): the lists drop its row inside
+  // useHistoryLists. A service open here on that key goes back to the list, as
+  // this page's own delete does; left selected, the next push for the key (the
+  // service really starting) would open it again unasked. Either channel closes
+  // it: a delete or merge announces both, and the one record removed alone (an
+  // emptied arrival-ramp record) is a service no item has run in, so it has no
+  // timeline to keep open. Its own effect, not the pushes' above: that one
+  // subscribes once with no deps, and this needs setSelectedKey.
+  useEffect(() => {
+    const gone = (p: unknown, clear: () => void) => {
+      const key = (p as HistoryRecordRemoved | null)?.serviceKey;
+      if (typeof key !== "string" || selectedKeyRef.current !== key) return;
+      clear();
+      setSelectedKey(null);
+    };
+    const offTl = onNotification(TIMELINE_REMOVED_CHANNEL, (p) => gone(p, () => setDetail(null)));
+    const offAtt = onNotification(ATTENDANCE_REMOVED_CHANNEL, (p) => gone(p, () => setAttendance(null)));
+    return () => { offTl(); offAtt(); };
+  }, [setSelectedKey]);
 
   // While a service is still recording — the open detail OR any row in the day
   // list — tick every second so the live "Actual"/"running" durations count up
@@ -878,7 +843,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
           serviceTypeId: r.serviceTypeId,
           serviceTypeName: r.serviceTypeName ?? null,
           serviceDate: r.serviceDate,
-          t: Date.parse(r.startsAt ?? `${r.serviceDate}T00:00:00`),
+          t: r.startsAt ? Date.parse(r.startsAt) : dayStartMs(r.serviceDate),
           seriesTitle: r.timeline?.seriesTitle ?? r.attendance?.seriesTitle ?? null,
           peakOccupancy: r.attendance && r.attendance.peakOccupancy > 0 ? r.attendance.peakOccupancy : null,
           peakDb: summary ? peakOn(summary.metrics, soundMetric) : null,
@@ -1219,11 +1184,8 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
       // reads as a glitch, and the most likely reason for a refusal is one the
       // operator can act on: the service is still recording.
       reload();
-      invoke<ServiceAttendanceSummary[]>("attendance:listSummaries")
-        .then((a) => setAttList(a ?? []))
-        .catch(() => {
-          /* the optimistic removal above just stays applied */
-        });
+      // A failed re-read keeps the optimistic removal above applied, and logs.
+      reloadAttendance();
       toast.error(`Couldn't delete that recording: ${errorMessage(e)}`);
     }
   }
@@ -1277,34 +1239,69 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     const sections = linkedBap.length > 0
       ? [SERVICE_SECTIONS[0], { id: "history-baptisms", label: "Baptisms" }, ...SERVICE_SECTIONS.slice(1)]
       : SERVICE_SECTIONS;
-    async function copyReport() {
+    async function copyServiceReport() {
       // The page opens before the attendance and sound are read, and a report
       // copied then would leave them out without saying so.
       if (reading("attendance") || splPending) {
         toast.info("This service is still loading — copy the report once its charts appear");
         return;
       }
-      const ok = await copyText(buildReport(det, attendance, spl, linkedBap));
-      if (ok) toast.success("Report copied to clipboard");
-      else toast.error("Couldn't copy the report");
+      await copyReport(buildReport(det, attendance, spl, linkedBap), "history");
     }
     function startEditTimes() {
-      setEditStart(toTimeInput(det.startedAt));
-      setEditEnd(toTimeInput(det.endedAt));
+      // In the APP's zone, the one the server dates the service in. This
+      // browser's own zone put an evening service a day out whenever its
+      // calendar had rolled past the app's, and the stamps it sent back moved
+      // the whole service a day.
+      setEditZone(zone);
+      setEditStart(toZonedTimeInput(det.startedAt, zone));
+      setEditEnd(toZonedTimeInput(det.endedAt, zone));
       setItemTimeDraft({}); // rows render from the record until they are typed in
       setEditingTimes(true);
     }
-    async function saveTimes() {
+    /**
+     * Send only the fields the operator changed.
+     *
+     * A field that still reads what it was filled with is not an edit. Sending it
+     * back anyway is how pressing Save on an untouched form re-windowed a
+     * service, and a re-window can trim recorded data. A blank field means
+     * "leave it", as it always has.
+     *
+     * The start resolves to the day nearest the recorded start; the end to the
+     * first reading of its time after the start, so a service that ran past
+     * midnight ends on the next day.
+     */
+    async function saveTimes(trim = false) {
+      const z = editZone;
+      const recordedStart = Date.parse(det.startedAt);
+      const startedAt = editStart !== toZonedTimeInput(det.startedAt, z)
+        ? fromZonedTimeInput(editStart, recordedStart, z)
+        : undefined;
+      const startMs = startedAt ? Date.parse(startedAt) : recordedStart;
+      const endedAt = editEnd !== toZonedTimeInput(det.endedAt, z)
+        ? fromZonedTimeInput(editEnd, Number.isFinite(startMs) ? startMs + HALF_DAY_MS : Date.parse(det.endedAt ?? ""), z)
+        : undefined;
+      if (!startedAt && !endedAt) {
+        setEditingTimes(false);
+        return;
+      }
       try {
-        await invoke("history:editWindow", {
-          serviceKey: det.serviceKey,
-          startedAt: fromTimeInput(det.serviceDate, editStart),
-          endedAt: fromTimeInput(det.serviceDate, editEnd),
-        });
+        await invoke("history:editWindow", { serviceKey: det.serviceKey, startedAt, endedAt, ...(trim ? { trim } : {}) });
         setEditingTimes(false);
         setReloadKey((k) => k + 1);
         toast.success("Service times updated");
       } catch (e) {
+        // A window that would delete recorded data is refused until the operator
+        // says it is meant. The refusal names what would go.
+        if ((e as ApiError).code === "trims-data" && !trim) {
+          if (await confirm({
+            title: "Delete what falls outside?",
+            message: errorMessage(e),
+            confirmLabel: "Trim",
+            destructive: true,
+          })) await saveTimes(true);
+          return;
+        }
         toast.error(`Couldn't update times: ${errorMessage(e)}`);
       }
     }
@@ -1375,16 +1372,12 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         setSelectedKey(mergeTarget); // jump to the record we merged into
         reload(); // drop the now-deleted source from the list (avoid a dead row)
         // mergeServiceRecords deletes the source's attendance record too (same
-        // serviceKey the timeline's own reload() above just dropped), with no
-        // push naming the deletion — only the TARGET's own merged record is
-        // broadcast (attendance:history), which the live-push handler below
-        // already merges into attList by key. Left uncleared, the source's own
-        // stale entry in attList resurrects itself the instant `rows`
-        // recomputes: an attendance-only "no items recorded" row and an extra
-        // Trends point (rows/Trends both derive from list + attList), until
-        // the page is reopened and attList's own one-shot fetch runs again.
-        // Same fix, same reason, as deleteService's identical optimistic
-        // removal just above.
+        // serviceKey the timeline's own reload() above just dropped). Its
+        // attendance:removed push drops the row as well; this drops it now,
+        // before that push arrives. Left in attList, the source's entry would
+        // draw an attendance-only "no items recorded" row and an extra Trends
+        // point (rows/Trends both derive from list + attList). Same as
+        // deleteService's optimistic removal just above.
         setAttList((prev) => prev.filter((a) => a.serviceKey !== det.serviceKey));
         setReloadKey((k) => k + 1);
         toast.success("Merged");
@@ -1392,9 +1385,16 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         toast.error(`Merge failed: ${errorMessage(e)}`);
       }
     }
+    /** An item stamp as its field shows it: seconds, unlike the service window
+     *  above, because an item's whole point is its DURATION and a
+     *  minute-resolution field cannot say "two minutes" about something that
+     *  started at 20:15:33. In the form's pinned zone, like the window's. A
+     *  typed time resolves to the day nearest the stamp it corrects, so an item
+     *  that ran after midnight keeps its own date. */
+    const itemTimeInput = (iso: string | null) => toZonedTimeInput(iso, editZone, { seconds: true });
     /** The values a row's two fields show: what has been typed, else the record. */
     function draftFor(it: ServiceTimelineItem): { start: string; end: string } {
-      return itemTimeDraft[rowKey(it)] ?? { start: toItemTimeInput(it.startedAt), end: toItemTimeInput(it.endedAt) };
+      return itemTimeDraft[rowKey(it)] ?? { start: itemTimeInput(it.startedAt), end: itemTimeInput(it.endedAt) };
     }
     function setDraft(it: ServiceTimelineItem, patch: Partial<{ start: string; end: string }>) {
       const key = rowKey(it);
@@ -1403,7 +1403,24 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     function itemTimesDirty(it: ServiceTimelineItem): boolean {
       const d = itemTimeDraft[rowKey(it)];
       if (!d) return false;
-      return d.start !== toItemTimeInput(it.startedAt) || d.end !== toItemTimeInput(it.endedAt);
+      return d.start !== itemTimeInput(it.startedAt) || d.end !== itemTimeInput(it.endedAt);
+    }
+
+    /**
+     * One run's correction. The server broadcasts the record it then answers with,
+     * overlay applied, so the push is as good as the answer and a newer one is
+     * better. The answer is shown only when no push reached this tab while the
+     * request was out: a client whose stream had dropped, or a round trip longer
+     * than the push, still sees its row change.
+     */
+    function setItemTimes(run: { itemId: string; sequence: number; startedAt: string | null; endedAt: string | null }) {
+      return applyReplyUnlessPushed(
+        "service-timeline:history",
+        () => invoke<ServiceTimeline>("history:setItemTimes", { serviceKey: det.serviceKey, ...run }),
+        (saved) => {
+          if (saved && typeof saved === "object" && Array.isArray(saved.items)) setDetail(saved);
+        },
+      );
     }
 
     /**
@@ -1443,33 +1460,20 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
        */
       const field = (typed: string, recorded: string | null) => {
         if (!typed) return null;
-        if (recorded != null && typed === toItemTimeInput(recorded)) return null;
-        return fromItemTimeInput(recorded ?? it.startedAt, typed) ?? null;
+        if (recorded != null && typed === itemTimeInput(recorded)) return null;
+        return fromZonedTimeInput(typed, Date.parse(recorded ?? it.startedAt), editZone) ?? null;
       };
       const startedAt = field(d.start, wasStart);
       const endedAt = field(d.end, wasEnd);
       setItemTimeSaving((s) => new Set(s).add(key));
       try {
-        const saved = await invoke<ServiceTimeline>("history:setItemTimes", {
-          serviceKey: det.serviceKey,
-          itemId: it.itemId,
-          sequence: it.sequence,
-          startedAt,
-          endedAt,
-        });
+        await setItemTimes({ itemId: it.itemId, sequence: it.sequence, startedAt, endedAt });
         // Drop the draft so the row re-renders from the record.
         setItemTimeDraft((prev) => {
           const next = { ...prev };
           delete next[key];
           return next;
         });
-        // Render what the ROUTE answered rather than waiting for the broadcast.
-        // The answer is the authority — it is the record the server actually
-        // stored, overlay applied — and relying on the SSE push meant the row
-        // sat on its old value for as long as the round trip took, and did not
-        // update at all on a client whose stream had dropped. The push still
-        // arrives and still agrees; this just does not need it.
-        if (saved && typeof saved === "object" && Array.isArray(saved.items)) setDetail(saved);
         toast.success("Item times updated");
       } catch (e) {
         toast.error(`Couldn't update this item: ${errorMessage(e)}`);
@@ -1486,13 +1490,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     async function resetItemTimes(it: ServiceTimelineItem) {
       const key = rowKey(it);
       try {
-        const saved = await invoke<ServiceTimeline>("history:setItemTimes", {
-          serviceKey: det.serviceKey,
-          itemId: it.itemId,
-          sequence: it.sequence,
-          startedAt: null,
-          endedAt: null,
-        });
+        await setItemTimes({ itemId: it.itemId, sequence: it.sequence, startedAt: null, endedAt: null });
         // Reset discards what was typed as well as what was stored — that is what
         // makes it reachable on a dirty row: "put it back" has to work while the
         // fields are mid-edit, which is exactly when an operator wants it.
@@ -1501,7 +1499,6 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
           delete next[key];
           return next;
         });
-        if (saved && typeof saved === "object" && Array.isArray(saved.items)) setDetail(saved);
         toast.success("Item times reset to the recording");
       } catch (e) {
         toast.error(`Couldn't reset this item: ${errorMessage(e)}`);
@@ -1556,7 +1553,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
           sections={sections}
           onBack={() => setSelectedKey(null)}
           onEditTimes={startEditTimes}
-          onCopyReport={copyReport}
+          onCopyReport={copyServiceReport}
           onMerge={mergeCandidates.length > 0 ? () => { setMerging((v) => !v); setEditingTimes(false); } : undefined}
           onRebuild={rebuildFromRaw}
           onDelete={() => void deleteService(det.serviceKey, det.planTitle ?? det.serviceKey)}
@@ -1597,11 +1594,19 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
               End
               <input type="time" value={editEnd} onChange={(e) => setEditEnd(e.target.value)} className="rounded-md border border-line-strong bg-field px-2 py-1 font-mono tabular-nums text-caption1 text-fg" />
             </label>
-            <Button variant="accent" size="small" onClick={saveTimes}>Save</Button>
+            <Button variant="accent" size="small" onClick={() => void saveTimes()}>Save</Button>
             <Button variant="transparent" size="small" onClick={() => setEditingTimes(false)}>Cancel</Button>
             <Button variant="transparent" size="small" onClick={recalc} tooltip="Re-derive peak/min from samples without changing the window">Recalculate</Button>
             <span className="text-caption2 text-fg-muted flex-1 min-w-[14rem]">
-              Trims attendance samples + SPL/timing items outside the window and recomputes peak, min, and durations. Applies to all three records for this service. Each item's own Started and Ended are editable in the table below — save a row to correct it, Reset to put the recorded times back; neighbouring items do not move. <strong className="font-medium text-fg">Rebuild from raw</strong>, in the header above, goes further: it discards the stored timing/sound/attendance summaries and derives them again from the archived rows, keeping your item corrections — and merges this service's baptism sessions in from their own raw rows, updating or adding but never deleting.
+              {/* The zone, said only when it differs from this browser's: the
+                  rundown's read-only times are still in the browser's zone, and
+                  two columns of times an hour or a day apart with nothing to say
+                  why reads as a fault. In the hint, not beside the fields, so it
+                  takes the hint's own type and place. */}
+              {editZone !== hostTimeZone() && (
+                <>Times are in <strong className="font-medium text-fg">{editZone}</strong>, the app's time zone. </>
+              )}
+              Trims attendance samples + SPL/timing items outside the window and recomputes peak, min, and durations — asking first when that would delete any. Applies to all three records for this service. Each item's own Started and Ended are editable in the table below — save a row to correct it, Reset to put the recorded times back; neighbouring items do not move. <strong className="font-medium text-fg">Rebuild from raw</strong>, in the header above, goes further: it discards the stored timing/sound/attendance summaries and derives them again from the archived rows, keeping your item corrections — and merges this service's baptism sessions in from their own raw rows, updating or adding but never deleting.
             </span>
           </div>
         )}
@@ -1759,7 +1764,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
             // the Workflow toggle, not a read-only view of anything.
             headerRight={
               readOnly ? undefined : (
-                <AppLink to="/baptism" className="text-caption1 text-accent hover:underline">
+                <AppLink to="/baptism" className={cn(QUIET_LINK, "text-caption1")}>
                   Open in Baptisms →
                 </AppLink>
               )

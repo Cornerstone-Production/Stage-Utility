@@ -13,14 +13,12 @@
 // single test file's first read cold too.
 
 import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
+import { before, describe, test } from "node:test";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "automation-restore-keeps-issues-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("automation-restore-keeps-issues-", { home: true });
 
 /** Missing "meter" (required) and "targetId" (required) — two real, unrelated
  *  registry fields, not a stub shape. */
@@ -40,10 +38,6 @@ await fs.writeFile(path.join(TMP, "automation-rules.json"), JSON.stringify([LEGA
 const { automationEngine } = await import("./automation-engine.js");
 const { automationRoutes } = await import("./routes/automation-routes.js");
 const { callRoute } = await import("./routes/route-harness.js");
-
-after(async () => {
-  await fs.rm(TMP, { recursive: true, force: true });
-});
 
 before(async () => {
   await automationEngine.init();

@@ -11,22 +11,14 @@
 // saved rule listens to, and didFire cannot see a channel.
 
 import assert from "node:assert/strict";
-import { describe, test, beforeEach, after } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { describe, test, beforeEach } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-recorder-triggers-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-recorder-triggers-", { home: true });
 
 const { automationEngine } = await import("./automation-engine.js");
 const { automationLog } = await import("./automation-log.js");
 const { AUTOMATION_TRIGGERS } = await import("./automation-triggers.js");
-
-after(async () => {
-  await fs.rm(TMP, { recursive: true, force: true });
-});
 
 const NOW = Date.parse("2026-09-11T15:00:00Z");
 

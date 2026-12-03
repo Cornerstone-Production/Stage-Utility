@@ -20,11 +20,12 @@ import { alerts, ok, reply, stubFetchWithLog } from "../../test-fixtures/fetch-l
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
+const { render, screen, cleanup, fireEvent, act, within } = await import("@testing-library/react");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const React = await import("react");
 const { PublicLinkCard, PublicLinkStatusRow, ProblemText, sentAgo } = await import("./servicecue-public-link.js");
 const { TooltipProvider } = await import("../../components/ui/index.js");
+const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
 const { RouterContextProvider } = await import("@tanstack/react-router");
 const { routerAt } = await import("../../test-fixtures/router.js");
 const { FORM_MASK, MASK } = await import("../../../main/services/mask.js");
@@ -70,6 +71,7 @@ const NO_DEPLOY: DeployStatus = {
   files: null,
   waitingFor: null,
   waitingUntil: null,
+  liveReasons: null,
   error: null,
   now: NOW,
 };
@@ -117,6 +119,10 @@ interface Server {
   slowRead: number;
   /** When set, a settings write is refused with this message, as the route refuses a bad token or address. */
   refuseSave: string | null;
+  /** When set, a Cloudflare credentials write is refused with this message. */
+  refuseCredentials: string | null;
+  /** When set, Generate token is refused with this status and outcome. */
+  generateRefusal: { status: number; generate: { kind: string; [k: string]: unknown } } | null;
 }
 
 let server: Server;
@@ -138,6 +144,8 @@ beforeEach(() => {
     reads: 0,
     slowRead: 0,
     refuseSave: null,
+    refuseCredentials: null,
+    generateRefusal: null,
   };
   const f = stubFetchWithLog((url, init) => {
     if (init?.method === "POST") {
@@ -145,6 +153,18 @@ beforeEach(() => {
       if (url === "/api/servicecue/publish/test") {
         server.posts.push(["test", body]);
         return ok(server.test);
+      }
+      if (url === "/api/servicecue/publish/deploy-credentials") {
+        server.posts.push(["credentials", body]);
+        if (server.refuseCredentials) return reply(400, { error: server.refuseCredentials });
+        server.dto = { ...server.dto, deploy: { ...NO_DEPLOY, state: "unchecked", accountId: String(body.accountId), token: MASK } };
+        return ok(server.dto);
+      }
+      if (url === "/api/servicecue/publish/generate-token") {
+        server.posts.push(["generate", body]);
+        if (server.generateRefusal) return reply(server.generateRefusal.status, { ...server.dto, generate: server.generateRefusal.generate, error: "refused", code: server.generateRefusal.generate.kind });
+        server.dto = { ...server.dto, token: MASK };
+        return ok({ ...server.dto, generate: { kind: "ok", at: NOW } });
       }
       if (url === "/api/servicecue/publish") {
         server.posts.push(["save", body]);
@@ -183,7 +203,7 @@ function inApp(card: React.ReactElement): React.ReactElement {
   router = routerAt("/servicecue/manage", "/servicecue/manage", INTEGRATIONS);
   return React.createElement(
     RouterContextProvider,
-    { router, children: React.createElement(QueryClientProvider, { client }, React.createElement(TooltipProvider, null, card)) } as never,
+    { router, children: React.createElement(QueryClientProvider, { client }, React.createElement(TooltipProvider, null, card, React.createElement(ConfirmHost))) } as never,
   );
 }
 
@@ -349,6 +369,157 @@ describe("Not set up", () => {
   });
 });
 
+describe("Not set up, making the token here", () => {
+  const ACCOUNT = "0123456789abcdef0123456789abcdef";
+  const CF_TOKEN = "cf-token-typed-0123456789abcdef";
+  const openIt = () => fire.click(screen.getByRole("button", { name: "Or make one here" }));
+  const heading = () => screen.queryByRole("heading", { name: "Make the token from this server" });
+
+  test("Or make one here opens the Cloudflare fields and Generate token, and Paste a token instead puts the link back", async () => {
+    await mount();
+    assert.equal(heading(), null);
+    await openIt();
+    assert.ok(heading());
+    assert.ok(
+      text().includes(
+        "Make the token from this server Connect the page's Cloudflare Worker and this server makes the publishing token, sets it on the page and saves it. The same connection keeps the page up to date after each update. Clear the API token to stop.",
+      ),
+      text(),
+    );
+    assert.equal(document.activeElement?.id, "pl-cf-acct", "the account ID does not take focus");
+    // Disabled, with the reason, until both are filled.
+    const button = () => screen.getByRole("button", { name: "Generate token" }) as HTMLButtonElement;
+    assert.ok(text().includes("Generate token Needs the Cloudflare account ID and API token above."), text());
+    assert.equal(button().disabled, true);
+    assert.equal(button().getAttribute("aria-describedby"), "pl-gen-why");
+    await fire.change(screen.getByLabelText("Cloudflare account ID"), { target: { value: ACCOUNT } });
+    assert.equal(button().disabled, true, "enabled with the API token still empty");
+    await fire.change(screen.getByLabelText("API token"), { target: { value: CF_TOKEN } });
+    assert.equal(button().disabled, false);
+    assert.ok(text().includes("Generate token Makes a token, sets it on the page with the Cloudflare token below and saves it here. You never copy it."), text());
+    assert.equal(screen.queryByRole("button", { name: "Or make one here" }), null);
+    await fire.click(screen.getByRole("button", { name: "Paste a token instead" }));
+    assert.equal(heading(), null);
+    assert.ok(screen.getByRole("button", { name: "Or make one here" }));
+    assert.deepEqual(server.posts, []);
+  });
+
+  test("Generate token saves the address, then the credentials, then makes the token, asks nothing, and the switch can turn on", async () => {
+    await mount();
+    await fire.change(input("Page address"), { target: { value: ORIGIN } });
+    await openIt();
+    await fire.change(screen.getByLabelText("Cloudflare account ID"), { target: { value: ACCOUNT } });
+    await fire.change(screen.getByLabelText("API token"), { target: { value: CF_TOKEN } });
+    assert.equal(sw().disabled, true);
+    await fire.click(screen.getByRole("button", { name: "Generate token" }));
+    await eventually(() => assert.match(text(), /Token made, set on the page and saved here at .+\. Turn publishing on above\./));
+    assert.deepEqual(server.posts, [
+      ["save", { url: ORIGIN }],
+      ["credentials", { accountId: ACCOUNT, token: CF_TOKEN }],
+      ["generate", {}],
+    ]);
+    assert.equal(screen.queryByRole("alertdialog"), null);
+    assert.ok(text().includes("Saved. The page takes it."), text());
+    assert.equal(input("Publishing token").value, FORM_MASK);
+    assert.equal((screen.getByLabelText("API token") as HTMLInputElement).value, FORM_MASK, "the API token saved still shows as typed, not as stored");
+    assert.equal(sw().disabled, false, "the switch cannot be turned on with the token made here");
+    assert.equal(screen.queryByRole("button", { name: "Paste a token instead" }), null);
+    assert.equal(text().includes(CF_TOKEN), false);
+  });
+
+  test("asks first when a token is already saved, though publishing is off, and keeping it sends nothing", async () => {
+    server.dto = { ...off(), url: ORIGIN, token: MASK };
+    await mount();
+    await openIt();
+    await fire.change(screen.getByLabelText("Cloudflare account ID"), { target: { value: ACCOUNT } });
+    await fire.change(screen.getByLabelText("API token"), { target: { value: CF_TOKEN } });
+    await fire.click(screen.getByRole("button", { name: "Generate token" }));
+    const d = await screen.findByRole("alertdialog");
+    assert.match(d.textContent ?? "", /Replace the publishing token\?/);
+    await act(async () => {
+      fireEvent.click(within(d).getByRole("button", { name: "Keep the current token" }));
+      await settle();
+    });
+    assert.deepEqual(server.posts, [], "the saved token was replaced without asking");
+  });
+
+  // Nothing was publishing in setup: its notes do not say the current token still works, or that publishing stopped.
+  const SETUP_NOTES: [number, Record<string, unknown>, string][] = [
+    [
+      502,
+      { kind: "refused", message: "Authentication error", step: "set the secret", code: 10000, status: 403, unsure: false },
+      "Cloudflare refused the API token, so nothing changed: no token was set. Check the token has the Workers Editor role on the servicecue Worker. (set the secret, Cloudflare code 10000) Try again",
+    ],
+    [
+      502,
+      { kind: "cloudflare", message: "bad binding", step: "set the secret", code: 10021, status: 400, unsure: false },
+      "Cloudflare couldn't set the new token, so nothing changed: no token was set. bad binding. (set the secret, Cloudflare code 10021) Try again",
+    ],
+    [
+      502,
+      { kind: "not-accepted", tries: 5, afterSec: 30, reached: false },
+      "Cloudflare set the new token, but the page could not be reached in 30 s, so it was not saved here. Generate again to set and check a fresh one. Generate again",
+    ],
+    [
+      500,
+      { kind: "save-failed", reason: "The server's disk is full. The log page has the cause." },
+      "The page took the new token, but saving it here failed twice: The server's disk is full. The log page has the cause. Generate again once it can be saved. Generate again",
+    ],
+  ];
+  for (const [status, generate, words] of SETUP_NOTES) {
+    test(`says a ${String(generate.kind)} failure in setup without what is only true while publishing`, async () => {
+      server.generateRefusal = { status, generate: generate as { kind: string } };
+      await mount();
+      await fire.change(input("Page address"), { target: { value: ORIGIN } });
+      await openIt();
+      await fire.change(screen.getByLabelText("Cloudflare account ID"), { target: { value: ACCOUNT } });
+      await fire.change(screen.getByLabelText("API token"), { target: { value: CF_TOKEN } });
+      await fire.click(screen.getByRole("button", { name: "Generate token" }));
+      await eventually(() => assert.ok(text().includes(words), text()));
+    });
+  }
+
+  test("for a new address, asks to move off the old one, and waits for credentials typed for the new one", async () => {
+    // Publishing off, the old address still holding its token and its Cloudflare connection.
+    server.dto = { ...off(), url: ORIGIN, token: MASK, deploy: { ...NO_DEPLOY, state: "unchecked", accountId: ACCOUNT, token: MASK } };
+    const MOVED = "https://servicecue.moved.example";
+    await mount();
+    await fire.change(input("Page address"), { target: { value: MOVED } });
+    await openIt();
+    const button = () => screen.getByRole("button", { name: "Generate token" }) as HTMLButtonElement;
+    assert.equal((screen.getByLabelText("API token") as HTMLInputElement).value, "", "the old address's API token is offered for the new one");
+    assert.equal(button().disabled, true, "the old address's Cloudflare connection counts for the new one");
+    await fire.change(screen.getByLabelText("Cloudflare account ID"), { target: { value: ACCOUNT } });
+    await fire.change(screen.getByLabelText("API token"), { target: { value: CF_TOKEN } });
+    await fire.click(button());
+    const d = await screen.findByRole("alertdialog");
+    assert.match(d.textContent ?? "", /Remove the Cloudflare connection\?/);
+    await act(async () => {
+      fireEvent.click(within(d).getByRole("button", { name: "Change the address" }));
+      await settle();
+    });
+    await eventually(() => assert.match(text(), /Token made, set on the page and saved here at/));
+    assert.deepEqual(server.posts, [
+      ["save", { url: MOVED }],
+      ["credentials", { accountId: ACCOUNT, token: CF_TOKEN }],
+      ["generate", {}],
+    ]);
+  });
+
+  test("a refused Cloudflare connection is said in the block, and no token is made", async () => {
+    server.refuseCredentials = "The Cloudflare account ID is 32 letters and digits (Workers & Pages, on the right of the page).";
+    await mount();
+    await fire.change(input("Page address"), { target: { value: ORIGIN } });
+    await openIt();
+    await fire.change(screen.getByLabelText("Cloudflare account ID"), { target: { value: "abc" } });
+    await fire.change(screen.getByLabelText("API token"), { target: { value: CF_TOKEN } });
+    await fire.click(screen.getByRole("button", { name: "Generate token" }));
+    await eventually(() => assert.ok(alerts().includes(server.refuseCredentials!), alerts()));
+    assert.deepEqual(server.posts.map(([p]) => p), ["save", "credentials"]);
+    assert.ok(screen.getByRole("button", { name: "Generate token" }), "the button went with the refusal");
+  });
+});
+
 describe("Publishing", () => {
   beforeEach(() => {
     server.dto = publishing();
@@ -407,6 +578,28 @@ describe("Publishing", () => {
     // A second on, with no new answer from the server: 9 s. The browser's own clock
     // is never compared with the server's, only with itself.
     await eventually(() => assert.ok(text().includes("Last sent 9 s ago"), text()), 4000);
+  });
+
+  test("a copy that did not land says so on /log, and does not read as copied", async () => {
+    // Plain HTTP with no copy command: copyText answers false, as it does in a browser that refuses.
+    const nav = globalThis.navigator as unknown as { clipboard?: unknown };
+    const hadClipboard = Object.getOwnPropertyDescriptor(nav, "clipboard");
+    delete nav.clipboard;
+    const doc = globalThis.document as unknown as { execCommand?: unknown };
+    const hadExec = Object.getOwnPropertyDescriptor(doc, "execCommand");
+    Object.defineProperty(doc, "execCommand", { configurable: true, value: () => false });
+    try {
+      await mount();
+      await act(async () => {
+        await fire.click(screen.getByRole("button", { name: "Copy" }));
+      });
+      await eventually(() => assert.deepEqual(logs, [{ tag: "servicecue", message: "could not copy to the clipboard" }]));
+      assert.equal(screen.queryByRole("button", { name: "Copied" }), null, "a failed copy read as copied");
+    } finally {
+      if (hadClipboard) Object.defineProperty(nav, "clipboard", hadClipboard);
+      if (hadExec) Object.defineProperty(doc, "execCommand", hadExec);
+      else delete doc.execCommand;
+    }
   });
 
   test("copies the link, and says so", async () => {
@@ -532,6 +725,30 @@ describe("Publishing", () => {
     await eventually(() => assert.equal(server.posts.length, 1));
     await settle();
     assert.deepEqual(server.posts[0], ["save", { url: "https://another.example-account.example", token: "tok-for-it" }]);
+  });
+
+  test("keeps a token typed while the saved address is empty, sends nothing, and says why", async () => {
+    // Publishing with no address is a file the editor never writes (a restore, a hand edit), and the card must
+    // not drop the token typed to repair it: the server would refuse a token with no address, so nothing is sent.
+    server.dto = { ...server.dto, url: "" };
+    await mount();
+    await fire.click(screen.getByRole("button", { name: "Cloudflare connection" }));
+    await fire.change(input("Publishing token"), { target: { value: long("tok-typed") } });
+    await fire.blur(input("Publishing token"));
+    await settle();
+    assert.deepEqual(server.posts, [], "a token was sent with no address to be saved for");
+    assert.equal(input("Publishing token").value, long("tok-typed"), "the typed token was dropped");
+    assert.ok(text().includes("Enter the page address with the token: a token is saved for one address."), text());
+  });
+
+  test("clears the address without a token: the server takes an empty address, and switches publishing off with it", async () => {
+    await mount();
+    await fire.click(screen.getByRole("button", { name: "Cloudflare connection" }));
+    await fire.change(input("Page address"), { target: { value: "" } });
+    await fire.blur(input("Page address"));
+    await eventually(() => assert.equal(server.posts.length, 1));
+    assert.deepEqual(server.posts[0], ["save", { url: "" }]);
+    assert.ok(!text().includes("A different address needs its token"), "told an emptied address needs a token");
   });
 
   test("Tab from a new address to the token field saves nothing and says nothing until the pair is left", async () => {

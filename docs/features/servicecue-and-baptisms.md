@@ -33,6 +33,12 @@ An empty launcher says why and links to the fix: **Connect Planning Center** goe
 Integrations, and with no service types enabled the message goes to the layouts page with
 Landing page open.
 
+The tablet's `/servicecue` and the public page draw a brand image centred above the list:
+the Branding page's **Empty slot image**, recolored to the theme, else the **Logo** as it is
+set to draw. With an image shown it stands in for the page's heading. With neither set, or
+an image that cannot load, the heading **ServiceCue** and its line sit at the top instead.
+The sidebar's `/servicecue/manage` shows neither, since the shell already titles it.
+
 Configure it on the **ServiceCue layouts** page (`/servicecue/presets`, **Edit layouts** on the
 launcher), with a live preview. The layouts and category roles are this app's own and can be edited before Planning Center
 is connected; the preview, which reads a plan, says to connect it. So do the
@@ -104,6 +110,14 @@ shut once one is; a notice when some category is in no role (see
 link to where it is set up. `/servicecue/presets#landing` opens the Landing page row,
 and keeps opening it on reload.
 
+A saved layout or role reaches every open ServiceCue screen and rundown page at once,
+without a reload: the server announces the save on the shared event stream
+(`servicecue:lists`, no contents on it) and each page reads both lists again. A read that
+failed is retried every minute until it succeeds (in the building; the public page reads when
+the Worker says a document changed), and a failure is a line on
+[the log](../ops/updates-and-logs.md) tagged `[servicecue]`; the screen says so on itself
+while it has no list to fall back on. The rundown itself is read every minute.
+
 **Landing page** opens to a tick box per service type (without Planning Center it says only
 to connect it, with a link to Integrations). Only the ticked types appear on
 the landing page, each with the layouts in the page's order, then All columns; the first
@@ -131,8 +145,10 @@ column there, and a line under the preview says which.
 The card ends in its **Address**, `/servicecue/<service type>/<layout>`, with a **Copy**
 button, and **Used by:** the ServiceCue views set to it, in the order Screens lists them
 (the Delete confirm names the same ones), or "no views yet". The address uses the
-service type in **Preview with**, and **Copy** puts this app's full address on the
-clipboard, falling back to a hidden text field on plain HTTP. Without Planning Center
+service type in **Preview with**, and **Copy** puts the full address on the clipboard,
+falling back to a hidden text field on plain HTTP. A copy that fails shows an error and writes a `[servicecue]` line. Like every screen link, it starts
+with the Public address when one is set, and otherwise with the address this browser
+is using. Without Planning Center
 the address shows `<service type>` and **Copy** is off.
 
 Clock, Time, Max SPL and Item keep their places; only roles move. Role columns move by
@@ -338,6 +354,10 @@ you are browsing or the next plan of a service type the app is not on, shows its
 own **Starts in** countdown instead, and none once it has started. Planning
 Center's live position never moves a page that is browsing.
 
+Live parked on an item past the plan's **SERVICE END** header is a service that
+has ended, as it is to the recorders: the Live badge and the Remaining and Over
+timer go, and the live highlight stays on the item Live sits on.
+
 The top of the menu takes a pasted Planning Center plan link
 (`…/plans/<id>`, with or without a trailing `/live` or `/edit`): Enter opens that
 plan. A link to a plan of another service type opens that type's page on it.
@@ -427,8 +447,8 @@ plans is public to anyone with the link.** It has four states:
 
 | | |
 |---|---|
-| **Off** | The page address and the publishing token, and a switch that stays off until both are filled in and the token is one the server will take: at least 32 characters once trimmed, printable ASCII with no spaces. A line under the fields counts what is typed ("The token needs at least 32 characters (12 so far).") and turns to "The token is long enough." at 32. Switching it on asks the page first, so a wrong address or token is said on the card and nothing is switched on |
-| **Publishing** | The link, with **Copy** and a **QR code** to print (dark on white in either theme), how long ago the page last accepted something, how many service types, layouts and upcoming plans (those dated today or later; last week's are on the page but not counted) it holds, and what the public sees. **Cloudflare connection** opens the address and token to change them |
+| **Off** | The page address and the publishing token, and a switch that stays off until both are filled in and the token is one the server will take: at least 32 characters once trimmed, printable ASCII with no spaces. A line under the fields counts what is typed ("The token needs at least 32 characters (12 so far).") and turns to "The token is long enough." at 32. Switching it on asks the page first, so a wrong address or token is said on the card and nothing is switched on. **Or make one here** takes the Cloudflare account ID and API token instead, and **Generate token** has the server make the token, set it on the page and save it, never showing it ([how](../ops/servicecue-on-the-web.md#set-it-up)) |
+| **Publishing** | The link, with **Copy** and a **QR code** to print (dark on white in either theme), how long ago the page last accepted something, how many service types, layouts and upcoming plans (those dated today or later; last week's are on the page but not counted) it holds, and what the public sees. **Cloudflare connection** opens the address and token to change them, and **Generate new token**, which replaces the token on the page and here at once ([rotating it](../ops/servicecue-on-the-web.md#rotating-the-token-and-taking-it-down)) |
 | **Not reaching the page** | The same, and why. The card names the cause: the token was refused, a rule on the Cloudflare account blocked this server, the page is limiting requests, the page has no token of its own, another server error, an address that is not the ServiceCue page, a redirect (never followed), no answer, something on the network intercepting the connection (a firewall or web filter presenting its own certificate), or a page that speaks another protocol version. The connection fields open themselves when the fix is in them |
 | **Can't read Planning Center** | The page is reached, but a read of the service types, the plan list or a rundown failed, so the page gets no new rundowns and keeps what it last received. The card gives the reason the server logged and links to **Integrations**, where the credentials are. While the page is not reached either, the pill says that, and both notes show |
 
@@ -441,9 +461,10 @@ What the public sees is what ServiceCue shows here:
   public for up to 7 days
 - the live position and the SPL peaks, for the plan the page offers and only that one.
   Of the live position that is the current item's id, label and length, the countdown
-  target, the mode and the clock; of the SPL recording, each item's id and peak. While
+  target, the mode, whether Live has passed the plan's **SERVICE END** header, and the
+  clock; of the SPL recording, each item's id and peak. While
   nothing on the landing page is live or recording they are `null`
-- the brand logo and accent color, the hour cycle and the time zone the app's clocks
+- the brand logo, the empty slot image and the accent color, the hour cycle and the time zone the app's clocks
   run in (the configured zone, or the server's own while none is set, so the page's
   clocks never fall back to the visitor's zone)
 
@@ -505,7 +526,7 @@ saved for. It is never sent back to the browser, never logged, and not in a
 page's address and the switch only. It has to be at least 32 characters of printable
 ASCII with no space: the page treats a shorter secret as not set and answers 503 to
 every request, so a shorter one is refused where it is entered. Changing the address
-needs the token typed again, and a saved token is never sent to an address it was
+needs a token for the new one, typed or made with **Generate token**, and a saved token is never sent to an address it was
 not saved for.
 
 The address has to start with `https://`. For development, `http://localhost` and
@@ -526,7 +547,7 @@ address moves them too, each under a new link, and removes them from the old pag
 its token. Stage plots keep using the saved address and token whether or not the switch
 is on.
 
-Each of these is on [`/log`](../ops/updates-and-logs.md) as a `[publish]` line.
+Each of these is on [`/log`](../ops/updates-and-logs.md) as a `[publish]` line; making a new publishing token logs each step on `[servicecue]`.
 
 ## On different screens
 

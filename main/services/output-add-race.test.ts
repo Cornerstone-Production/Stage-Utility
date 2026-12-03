@@ -13,14 +13,12 @@
 // because the file is what a restart reads.
 
 import assert from "node:assert/strict";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-out-race-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-out-race-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
 
@@ -37,10 +35,6 @@ ctl.state = {
   views: [],
   outputs: [{ id: "display-1", name: "Primary", viewId: null }],
 };
-
-after(async () => {
-  await fs.rm(TMP, { recursive: true, force: true });
-});
 
 async function outputsOnDisk(): Promise<{ id: string; name: string }[]> {
   const raw = JSON.parse(await fs.readFile(path.join(TMP, "settings.json"), "utf8")) as {

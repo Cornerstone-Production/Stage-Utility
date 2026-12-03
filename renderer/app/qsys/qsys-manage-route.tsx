@@ -35,7 +35,7 @@ import {
   type QsysSlugRepair,
 } from "@main/types/qsys";
 import type { View } from "@main/types/views";
-import { walkLayoutObjects } from "@main/types/views";
+import { walkLayoutObjects } from "@main/services/layout-walk";
 import { allowEntryFor } from "@main/types/qsys-allow-entry";
 import { kindText, untaperedRanges, type TaperCatalog, type UntaperedRange } from "@main/types/qsys-taper";
 import { errorMessage } from "@main/services/errors";
@@ -48,7 +48,8 @@ import { QsysCoreBrowser, allowKey } from "../../editor/qsys-core-browser";
 import { downloadJson } from "../mic-slots/download";
 import { AppLink } from "../app-link";
 import { cn } from "../../lib/cn";
-import { ConsoleEditor, InPlaceEditFrame } from "../console-route";
+import { InPlaceEditFrame } from "../console-route";
+import { ViewLayoutEditor } from "../../editor/view-layout-editor";
 import { INTEGRATIONS_ROUTE } from "../legacy-hash";
 import { useStageSettings } from "../use-stage-settings";
 import { QsysPanelNotFound, QsysPanelSurface } from "./qsys-panel-route";
@@ -97,7 +98,7 @@ export function QsysManagePanelRoute() {
   if (editingFor === view.id) {
     return (
       <div className="h-full min-h-0 pt-3">
-        <ConsoleEditor key={view.id} view={view} settings={s} onExit={() => setEditingFor(null)} />
+        <ViewLayoutEditor key={view.id} view={view} templates={s.layoutTemplates} handlers={s.handlers} startEditing onExit={() => setEditingFor(null)} />
       </div>
     );
   }

@@ -22,6 +22,17 @@ import * as fs from "node:fs";
 import { isMain } from "./is-main.ts";
 
 const VERSION_FILES = new Set(["package.json", "package-lock.json"]);
+/**
+ * A run as the Actions API describes it, kept only when its commit and link have the shapes
+ * GitHub gives them. Both end up in $GITHUB_OUTPUT and a workflow command, where a newline
+ * in either would write a line of its own, so anything else is not trusted as a verified run.
+ */
+export function trustedRun(run: { head_sha?: unknown; html_url?: unknown }): { sha: string; url: string } | null {
+  const sha = typeof run.head_sha === "string" && /^[0-9a-f]{40}$/.test(run.head_sha) ? run.head_sha : null;
+  const url = typeof run.html_url === "string" && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+$/.test(run.html_url) ? run.html_url : null;
+  return sha && url ? { sha, url } : null;
+}
+
 /** The release.yml jobs that make up the gate, as the Actions API names them. */
 export const GATE_JOBS = ["verify lint, type-check, build", "verify tests (1/4)", "verify tests (2/4)", "verify tests (3/4)", "verify tests (4/4)"];
 
@@ -83,11 +94,14 @@ export async function findVerified({
   cwd: string;
   runs?: number;
 }): Promise<{ sha: string; url: string } | null> {
-  const list = await getJson(`${api}/repos/${repo}/actions/workflows/release.yml/runs?branch=beta&event=push&per_page=${runs}`, token);
+  // Any event: beta releases by dispatch (the hourly job starts one), and a run on beta
+  // checks out and gates its own head_sha. A schedule run is on main and gates nothing.
+  const list = await getJson(`${api}/repos/${repo}/actions/workflows/release.yml/runs?branch=beta&per_page=${runs}`, token);
   for (const run of list.workflow_runs ?? []) {
-    if (!sameButVersion(run.head_sha, cwd)) continue;
+    const trusted = trustedRun(run);
+    if (!trusted || !sameButVersion(trusted.sha, cwd)) continue;
     const { jobs } = await getJson(`${run.jobs_url}?per_page=100`, token);
-    if (gatePassed(jobs ?? [])) return { sha: run.head_sha, url: run.html_url };
+    if (gatePassed(jobs ?? [])) return trusted;
   }
   return null;
 }

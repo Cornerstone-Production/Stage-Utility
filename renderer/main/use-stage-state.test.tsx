@@ -17,7 +17,7 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { eventually, installDom } from "../test-dom.js";
+import { eventually, installDom, settle, resetClientCaches } from "../test-dom.js";
 
 const teardown = installDom();
 
@@ -81,24 +81,9 @@ const requests: string[] = [];
 
 const { render, screen, cleanup, act } = await import("@testing-library/react");
 const React = (await import("react")).default;
-const { useStageState, __resetForTests } = await import("./use-stage-state.js");
-const { __resetReplayCacheForTests } = await import("../lib/api.js");
+const { reloadStageState, shareStageState, useStageState } = await import("./use-stage-state.js");
+const { QueryClient } = await import("@tanstack/react-query");
 const { __resetForTests: __resetFavicon, STOCK_FAVICON, STOCK_FAVICON_TYPE } = await import("../lib/apply-favicon.js");
-
-/**
- * Let everything in flight settle BEFORE anything is asserted or torn down.
- *
- * Wrapped in `act` because the hydrate resolves outside React's knowledge and
- * the store notifies its subscribers from there; unwrapped, every case would
- * pass while printing an act warning. And run before `teardown()` for the reason
- * this repo has hit twice: a promise that settles after `window` is gone throws
- * from inside React and fails the FILE while every test in it passes.
- */
-const settle = async () => {
-  await act(async () => {
-    await new Promise((r) => setTimeout(r, 0));
-  });
-};
 
 /** Deliver a `stage:state-changed` frame to whatever subscribed to it. */
 function emitStateChanged(next: unknown): void {
@@ -129,16 +114,12 @@ after(async () => {
   await settle();
   teardown();
 });
-beforeEach(() => {
+beforeEach(async () => {
   cleanup();
-  // The cache is module-level by design, so without this a case would inherit
-  // the previous one's state and pass or fail on test ORDER.
-  __resetForTests();
-  // api.ts replays the last frame of a hydrated channel to a late subscriber, and
-  // that cache outlives __resetForTests. Without this, a case that emits a
-  // broadcast hands the NEXT case's mount a state frame it never asked for, and
-  // "the server was down at page load" quietly stops being testable.
-  __resetReplayCacheForTests();
+  // The state cache is module-level by design, and api.ts replays the last frame
+  // of a hydrated channel to a late subscriber; both outlive a case, so a case
+  // would inherit the previous one's state and pass or fail on test ORDER.
+  await resetClientCaches();
   listeners.clear();
   requests.length = 0;
 });
@@ -451,5 +432,126 @@ describe("a failed hydrate", () => {
       "Live",
       "a failed hydrate blanked live state — every routed screen now draws 'Could not load stage state'",
     );
+  });
+
+  test("a re-read a write asked for leaves the state it had on screen, and says so on /log", async () => {
+    // reloadStageState is how a write that changed what the page should hold
+    // (a screen made, a layout conflict discarded, Planning Center connecting)
+    // asks for a fresh copy. Failing, it must not blank a console that has one.
+    function Watcher(): React.ReactElement {
+      const { state, error } = useStageState();
+      return React.createElement("div", { "data-testid": "reread" }, error ? `error:${error}` : (state?.appName ?? ""));
+    }
+    render(React.createElement(Watcher));
+    await eventually(() => assert.equal(screen.getByTestId("reread").textContent, "Stage"));
+    const realFetch = (globalThis as unknown as { fetch: unknown }).fetch;
+    const logged: string[] = [];
+    (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: { body?: string }) => {
+      if (String(input).includes("/api/log/client")) logged.push(String(init?.body ?? ""));
+      if (String(input).includes("/api/state")) throw new Error("wifi blip");
+      return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
+    };
+    try {
+      let landed: boolean | undefined;
+      await act(async () => {
+        landed = await reloadStageState();
+      });
+      assert.equal(landed, false, "a failed re-read told its caller it landed");
+      assert.equal(screen.getByTestId("reread").textContent, "Stage", "a failed re-read blanked the state the page had");
+      await eventually(() => assert.ok(logged.some((l) => l.includes("could not read the stage state again")), `not on /log: ${logged.join(" | ")}`));
+    } finally {
+      (globalThis as unknown as { fetch: unknown }).fetch = realFetch;
+    }
+  });
+});
+
+describe("a re-read a write asks for", () => {
+  test("reads after the write, not by joining a read that started before it", async () => {
+    // A write that changed what the page should hold asks for a fresh copy. A read
+    // already out started before the write, so its answer can be the state from
+    // before it: the re-read waits for it and then reads again.
+    const realFetch = (globalThis as unknown as { fetch: unknown }).fetch;
+    const answers: ((body: unknown) => void)[] = [];
+    (globalThis as unknown as { fetch: unknown }).fetch = (input: unknown) => {
+      if (!String(input).includes("/api/state")) return Promise.resolve({ ok: true, status: 200, json: async () => ({}), text: async () => "{}" });
+      return new Promise((resolve) => answers.push((body) => resolve({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) })));
+    };
+    try {
+      render(React.createElement(OneConsumer));
+      await settle();
+      assert.equal(answers.length, 1, "the first read is out");
+      let done = false;
+      const reread = reloadStageState().then(() => (done = true));
+      // The write lands now; the read that went out before it answers with the state before it.
+      await act(async () => {
+        answers[0]!({ ...BASE, appName: "Before the write" });
+        await settle();
+      });
+      assert.equal(done, false, "the re-read resolved on a read that started before the write");
+      await eventually(() => assert.equal(answers.length, 2, "no read went out after the write"));
+      await act(async () => {
+        answers[1]!({ ...BASE, appName: "After the write" });
+        await reread;
+      });
+      assert.equal(screen.getByTestId("app-name").textContent, "After the write");
+    } finally {
+      (globalThis as unknown as { fetch: unknown }).fetch = realFetch;
+    }
+  });
+});
+
+describe("a telemetry push", () => {
+  test("moves the slots without re-applying the page's settings", async () => {
+    // slots:devices arrives several times a second while mics are live; the accent,
+    // the clock and the tab icon are read off the rest of the state and are not
+    // re-applied for it.
+    const SLOT = { id: "slot-1", name: "Lead vocal", device: null };
+    const realFetch = (globalThis as unknown as { fetch: unknown }).fetch;
+    const withSlot = { ...BASE, accentColor: "#336699", slotsByView: { v1: [SLOT] } };
+    (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
+      const body = String(input).includes("/api/state") ? withSlot : {};
+      return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
+    };
+    function SlotWatcher(): React.ReactElement {
+      const { state } = useStageState();
+      const device = (state?.slotsByView?.v1?.[0] as { device?: { battery?: number } | null } | undefined)?.device;
+      return React.createElement("div", { "data-testid": "battery" }, String(device?.battery ?? "none"));
+    }
+    try {
+      render(React.createElement(SlotWatcher));
+      await eventually(() => assert.equal(document.documentElement.style.getPropertyValue("--brand-accent"), "#336699"));
+      // Something else set the accent since (the picker's live preview does): a re-apply would undo it.
+      document.documentElement.style.setProperty("--brand-accent", "#aa0000");
+      act(() => {
+        const frame = { data: JSON.stringify({ "slot-1": { battery: 42 } }) };
+        for (const handler of [...(listeners.get("slots:devices") ?? [])]) handler(frame);
+      });
+      assert.equal(screen.getByTestId("battery").textContent, "42", "the telemetry did not reach the slot");
+      assert.equal(document.documentElement.style.getPropertyValue("--brand-accent"), "#aa0000", "a telemetry push re-applied the page's settings");
+    } finally {
+      (globalThis as unknown as { fetch: unknown }).fetch = realFetch;
+      document.documentElement.style.removeProperty("--brand-accent");
+    }
+  });
+});
+
+describe("the state is kept in a query cache", () => {
+  test("a write to the page's cache reaches every consumer at once, and the store's pushes land in it", async () => {
+    // The operator app hands its client over (router.tsx), so an optimistic
+    // write there is what the sidebar reads, not a second copy that waits for
+    // the push.
+    const client = new QueryClient();
+    shareStageState(client);
+    render(React.createElement(ThreeConsumers));
+    await eventually(() => assert.equal(screen.getAllByTestId("app-name")[0]?.textContent, "Stage"));
+    act(() => {
+      client.setQueryData(["stage:getState"], { ...BASE, appName: "Patched" });
+    });
+    assert.deepEqual(screen.getAllByTestId("app-name").map((n) => n.textContent), ["Patched", "Patched", "Patched"]);
+    act(() => {
+      emitStateChanged({ ...BASE, appName: "Pushed" });
+    });
+    assert.equal(client.getQueryData<StageState>(["stage:getState"])?.appName, "Pushed");
+    client.clear();
   });
 });

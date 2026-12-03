@@ -1,27 +1,28 @@
-// The receive half of the OSC manager: which target a packet is attributed to,
-// and how much of the message survives being stored.
+// The OSC manager: which target a packet is attributed to, how much of the
+// message survives being stored, and which targets send() reaches.
 //
 // Drives the REAL receive path — the same method the UDP socket's "message"
-// handler calls — with a stubbed DNS lookup. No packet is sent anywhere: the
-// manager's send socket is never used here, and the only target configured
-// carries no subscribe address, so nothing goes out on the wire.
+// handler calls — with a stubbed DNS lookup. No target carries a subscribe
+// address, so no keepalive goes out. The only packets put on a wire go to
+// 127.0.0.1, to sockets this process bound on ports the OS handed out.
 
 import assert from "node:assert/strict";
 import { describe, test, before, beforeEach, after } from "node:test";
 import * as dgram from "node:dgram";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 
 import { addBroadcastListener } from "./broadcaster.js";
+import { captureConsole } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-osc-manager-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-osc-manager-", { home: true });
 
 const { oscManager, oscDeps } = await import("./osc-manager.js");
+const { decodePacket, encodeMessage } = await import("./osc-codec.js");
 const { oscStore } = await import("./osc-store.js");
-const { encodeMessage } = await import("./osc-codec.js");
+const { settingsStore } = await import("./settings-store.js");
+const { configSnapshot } = await import("./config-snapshot.js");
 
 const BY_IP = "11111111-1111-4111-8111-111111111111";
 const BY_NAME = "22222222-2222-4222-8222-222222222222";
@@ -53,30 +54,28 @@ let PORT = 0;
 
 before(async () => {
   PORT = await oscManager.bindEphemeralFeedbackPort();
-  await fs.writeFile(path.join(TMP, "osc-targets.json"), JSON.stringify(TARGETS), "utf8");
   oscDeps.lookup = async (hostname) => {
     if (hostname === NAME_HOST) return [NAME_IP];
     throw new Error(`unexpected lookup of ${hostname}`);
   };
-  await oscManager.reloadTargets();
-  await settle();
 });
 
 after(() => {
   oscManager.stop();
 });
 
-/** Put the target list back and re-resolve. Through the STORE, not by writing
- *  the file: DataStore.load answers from an in-memory cache once it has read
- *  once, so a direct write after that is invisible to reloadTargets. Two tests
- *  change the list — one removes a target, one replaces it — and every test
- *  below starts from the canonical two. Each uses its own address, so stored
- *  values do not collide. */
-beforeEach(async () => {
-  await oscStore.save(TARGETS);
-  await oscManager.reloadTargets();
+/** Make the manager's list exactly `list`, through its own edits, and wait for
+ *  the resolve pass that follows. */
+async function setTargets(list: typeof TARGETS): Promise<void> {
+  for (const t of oscManager.listTargets()) await oscManager.removeTarget({ id: t.id });
+  await oscManager.importTargets(list);
   await settle();
-});
+}
+
+/** Some tests change the list (one removes a target, others replace it), and
+ *  every test below starts from the canonical two. Each uses its own address, so
+ *  stored values do not collide. */
+beforeEach(() => setTargets(TARGETS));
 
 const values = () => oscManager.getFeedback().values;
 
@@ -116,8 +115,7 @@ describe("which target a packet is attributed to", () => {
       if (hostname === NAME_HOST) throw new Error("EAI_AGAIN");
       return [];
     };
-    await oscManager.reloadTargets();
-    await settle();
+    await setTargets(TARGETS);
     oscManager.receive(encodeMessage("/ch/01/mix/on", [{ type: "i", value: 1 }]), IP_HOST);
     assert.equal(values()[`${BY_IP}::/ch/01/mix/on`], 1);
     // Restore for the rest of the file.
@@ -126,7 +124,7 @@ describe("which target a packet is attributed to", () => {
 });
 
 describe("two targets on one address", () => {
-  test("only the first is attributed, and the operator is told", async () => {
+  test("only the first is attributed, and the operator is told", async (t) => {
     // A packet carries a source ADDRESS and no port, so an X32 entry for
     // sending and a second entry for its /xremote subscribe are the same sender
     // as far as this can tell. A layout button survives on the wildcard; a rule
@@ -135,30 +133,22 @@ describe("two targets on one address", () => {
     const SHARED = "192.0.2.50";
     const A = "aaaaaaaa-0000-4000-8000-000000000001";
     const B = "bbbbbbbb-0000-4000-8000-000000000002";
-    const warnings: string[] = [];
-    const realWarn = console.warn;
-    console.warn = (...args: unknown[]) => void warnings.push(args.join(" "));
-    try {
-      await oscStore.save([
-        { id: A, name: "Desk send", enabled: true, config: { host: SHARED, port: 10023 } },
-        { id: B, name: "Desk subscribe", enabled: true, config: { host: SHARED, port: 10024 } },
-      ]);
-      await oscManager.reloadTargets();
-      await settle();
-      oscManager.receive(encodeMessage("/shared", [{ type: "i", value: 1 }]), SHARED);
-      const keys = Object.keys(values()).filter((k) => k.endsWith("::/shared")).sort();
-      assert.deepEqual(keys, [`${A}::/shared`, "*::/shared"].sort(), "the FIRST target wins the key");
-      assert.ok(
-        warnings.some((w) => w.includes(SHARED) && w.includes("Desk send") && w.includes("Desk subscribe")),
-        "nothing warned that two enabled targets share an address — a rule scoped to the second " +
-          `would fire never, silently. Warnings seen: ${JSON.stringify(warnings)}`,
-      );
-    } finally {
-      console.warn = realWarn;
-    }
+    const warnings = captureConsole(t, "warn");
+    await setTargets([
+      { id: A, name: "Desk send", enabled: true, config: { host: SHARED, port: 10023 } },
+      { id: B, name: "Desk subscribe", enabled: true, config: { host: SHARED, port: 10024 } },
+    ]);
+    oscManager.receive(encodeMessage("/shared", [{ type: "i", value: 1 }]), SHARED);
+    const keys = Object.keys(values()).filter((k) => k.endsWith("::/shared")).sort();
+    assert.deepEqual(keys, [`${A}::/shared`, "*::/shared"].sort(), "the FIRST target wins the key");
+    assert.ok(
+      warnings.some((w) => w.includes(SHARED) && w.includes("Desk send") && w.includes("Desk subscribe")),
+      "nothing warned that two enabled targets share an address — a rule scoped to the second " +
+        `would fire never, silently. Warnings seen: ${JSON.stringify(warnings)}`,
+    );
   });
 
-  test("two NAMES resolving to one address break the tie the same way", async () => {
+  test("two NAMES resolving to one address break the tie the same way", async (t) => {
     // The literal lookup is a `find` (first wins) and the resolved map was a
     // `set` (last wins). Two targets on one box would be attributed to
     // DIFFERENT ones depending on whether the operator typed an address or a
@@ -166,16 +156,13 @@ describe("two targets on one address", () => {
     const A = "cccccccc-0000-4000-8000-000000000003";
     const B = "dddddddd-0000-4000-8000-000000000004";
     const ONE_IP = "192.0.2.60";
-    const realWarn = console.warn;
-    console.warn = () => {};
+    captureConsole(t, "warn");
     try {
       oscDeps.lookup = async () => [ONE_IP];
-      await oscStore.save([
+      await setTargets([
         { id: A, name: "By name one", enabled: true, config: { host: "one.invalid", port: 10023 } },
         { id: B, name: "By name two", enabled: true, config: { host: "two.invalid", port: 10024 } },
       ]);
-      await oscManager.reloadTargets();
-      await settle();
       oscManager.receive(encodeMessage("/tie", [{ type: "i", value: 1 }]), ONE_IP);
       assert.equal(
         values()[`${A}::/tie`],
@@ -184,7 +171,6 @@ describe("two targets on one address", () => {
       );
       assert.equal(values()[`${B}::/tie`], undefined);
     } finally {
-      console.warn = realWarn;
       oscDeps.lookup = async (hostname) => (hostname === NAME_HOST ? [NAME_IP] : []);
     }
   });
@@ -388,5 +374,162 @@ describe("the socket is wired to the ingest path", () => {
     } finally {
       await new Promise<void>((resolve) => sender.close(resolve));
     }
+  });
+});
+
+describe("which targets send() reaches", () => {
+  test("a target switched off is sent nothing, and the caller is told", async (t) => {
+    // The listener stands in for the device. Sending while on, then while off,
+    // then on again, and reading what arrived in order, is the proof that the
+    // off one never left: UDP to loopback keeps its order, so "/on-2" arriving
+    // straight after "/on-1" leaves no place where "/off" could have landed.
+    const device = dgram.createSocket("udp4");
+    const port = await new Promise<number>((resolve) => {
+      device.bind(0, "127.0.0.1", () => resolve((device.address() as { port: number }).port));
+    });
+    t.after(() => device.close());
+    const arrived: string[] = [];
+    device.on("message", (msg) => arrived.push(...decodePacket(msg).map((m) => m.address)));
+    const received = async (n: number) => {
+      const deadline = Date.now() + 2000;
+      while (arrived.length < n && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+    };
+    const ID = "eeeeeeee-0000-4000-8000-000000000005";
+    await setTargets([{ id: ID, name: "Loopback desk", enabled: true, config: { host: "127.0.0.1", port } }]);
+
+    await oscManager.send(ID, "/on-1");
+    await received(1);
+    await oscManager.updateTarget({ id: ID, patch: { enabled: false } });
+    await assert.rejects(oscManager.send(ID, "/off"), /switched off/, "a target switched off was sent to");
+    await oscManager.updateTarget({ id: ID, patch: { enabled: true } });
+    await oscManager.send(ID, "/on-2");
+    await received(2);
+    assert.deepEqual(arrived, ["/on-1", "/on-2"], "a message reached a target that was switched off");
+  });
+});
+
+describe("OSC targets are switched on", () => {
+  // send() used to ignore the switch, so a target left off (as every new one was
+  // made) still received every press. Now that off means off, a target an earlier
+  // release wrote is read as on; every target saved since says its switch holds.
+  test("a target an earlier release left off is read as on, and one switched off since stays off through a restart", async (t) => {
+    const logged = captureConsole(t, "log");
+    const OFF = "ffffffff-0000-4000-8000-000000000006";
+    // As an earlier release wrote it: no mark, a field this build does not know,
+    // and its own key order.
+    const stored = { config: { port: 8000, host: IP_HOST }, enabled: false, name: "Left off", id: OFF, extra: "kept" };
+    const file = path.join(TMP, "osc-targets.json");
+    await fs.writeFile(file, JSON.stringify([stored]), "utf8");
+    // init() binds the feedback port from settings: this file's own, never 9000.
+    await settingsStore.patch({ oscFeedbackPort: PORT });
+    await oscStore.reload();
+    await oscManager.init();
+    assert.equal(oscManager.listTargets().find((x) => x.id === OFF)?.enabled, true, "a stored target left off was not switched on");
+    assert.deepEqual(await oscStore.load(), [{ ...stored, enabled: true, offMeansOff: true }], "reading it changed more than the switch");
+    assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")), [stored], "reading it wrote the file");
+    assert.ok(logged.some((l) => l.startsWith("[osc]") && l.includes("Left off")), `no [osc] line names it: ${logged.join("|")}`);
+
+    await oscManager.updateTarget({ id: OFF, patch: { enabled: false } });
+    await oscStore.reload();
+    await oscManager.init();
+    assert.equal(oscManager.listTargets().find((x) => x.id === OFF)?.enabled, false, "the restart switched the operator's choice back on");
+    await oscManager.whenListening();
+  });
+
+  test("restoring a backup with no targets in it keeps a target switched off after the upgrade off", async (t) => {
+    captureConsole(t, "log");
+    captureConsole(t, "warn");
+    const OFF = "efefefef-0000-4000-8000-000000000009";
+    await setTargets([{ id: OFF, name: "Switched off since", enabled: true, config: { host: IP_HOST, port: 8000 } }]);
+    await settingsStore.patch({ oscFeedbackPort: PORT });
+    await oscManager.init();
+    await oscManager.updateTarget({ id: OFF, patch: { enabled: false } });
+    // A backup from before the upgrade: settings.json, and no osc-targets.json in it.
+    await configSnapshot.apply({ kind: "stage-utility-config", version: 1, createdAt: "2026-07-26T00:00:00.000Z", files: { "settings.json": { oscFeedbackPort: PORT, onboardingDismissed: true } } });
+    // The restart a restore ends in: every file read cold from disk.
+    const restored = JSON.parse(await fs.readFile(path.join(TMP, "settings.json"), "utf8"));
+    assert.equal(restored.onboardingDismissed, true, "the backup's settings.json did not land");
+    t.mock.method(settingsStore, "load", async () => restored);
+    await oscStore.reload();
+    await oscManager.init();
+    assert.equal(oscManager.listTargets().find((x) => x.id === OFF)?.enabled, false, "the restore switched the operator's off back on");
+    await oscManager.whenListening();
+  });
+
+  test("a restored backup's targets carry their own answer", async (t) => {
+    const logged = captureConsole(t, "log");
+    captureConsole(t, "warn");
+    const target = { enabled: false, config: { host: IP_HOST, port: 8000 } };
+    const SINCE = "efefefef-0000-4000-8000-00000000000a";
+    const EARLIER = "efefefef-0000-4000-8000-00000000000b";
+    await configSnapshot.apply({ kind: "stage-utility-config", version: 1, createdAt: "2026-07-26T00:00:00.000Z", files: { "osc-targets.json": [
+      { ...target, id: SINCE, name: "Off since", offMeansOff: true },
+      { ...target, id: EARLIER, name: "Off earlier" },
+    ] } });
+    await oscStore.reload();
+    await oscManager.init();
+    const enabled = (id: string) => oscManager.listTargets().find((x) => x.id === id)?.enabled;
+    assert.equal(enabled(SINCE), false, "a backup's target switched off since the upgrade was restored on");
+    assert.equal(enabled(EARLIER), true, "a backup's target an earlier release left off was restored off, and goes silent");
+    assert.ok(logged.some((l) => l.startsWith("[osc] osc-targets.json") && l.includes("Off earlier") && !l.includes("Off since")), `no [osc] line names only it: ${logged.join("|")}`);
+    await oscManager.whenListening();
+  });
+
+  test("on a 1.29.1-beta.4 install, whose one-time pass already ran, a target switched off since stays off and the flag goes", async (t) => {
+    const logged = captureConsole(t, "log");
+    // As beta.4 left it: the pass recorded in settings.json, and a target the
+    // operator switched off after it, saved without the mark.
+    const OFF = "bcbcbcbc-0000-4000-8000-00000000000c";
+    await fs.writeFile(path.join(TMP, "osc-targets.json"), JSON.stringify([{ id: OFF, name: "Off on beta.4", enabled: false, config: { host: IP_HOST, port: 8000 } }]), "utf8");
+    await settingsStore.patch({ oscFeedbackPort: PORT, oscTargetsSwitchedOn: true });
+    await oscStore.reload();
+    await oscManager.init();
+    assert.equal(oscManager.listTargets().find((x) => x.id === OFF)?.enabled, false, "the upgrade switched beta.4's off back on");
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(TMP, "osc-targets.json"), "utf8")).map((x: { offMeansOff?: true }) => x.offMeansOff), [true], "the off was not saved with the mark");
+    assert.equal("oscTargetsSwitchedOn" in JSON.parse(await fs.readFile(path.join(TMP, "settings.json"), "utf8")), false, "the flag is still in settings.json");
+    assert.ok(logged.some((l) => l.startsWith("[osc]") && l.includes("Off on beta.4")), `no [osc] line names it: ${logged.join("|")}`);
+    await oscManager.whenListening();
+  });
+
+  test("when the bridge cannot save, the store's list reads off, so an export carries them off, and the flag stays", async (t) => {
+    captureConsole(t, "log");
+    const warned = captureConsole(t, "warn");
+    const OFF = "bcbcbcbc-0000-4000-8000-00000000000e";
+    await fs.writeFile(path.join(TMP, "osc-targets.json"), JSON.stringify([{ id: OFF, name: "Off on beta.4", enabled: false, config: { host: IP_HOST, port: 8000 } }]), "utf8");
+    await settingsStore.patch({ oscFeedbackPort: PORT, oscTargetsSwitchedOn: true });
+    await oscStore.reload();
+    // A read-only data directory fails the atomic write for real (as data-store.test.ts does).
+    await fs.chmod(TMP, 0o555);
+    try {
+      await oscManager.init();
+    } finally {
+      await fs.chmod(TMP, 0o755);
+    }
+    assert.equal((await oscStore.load()).find((x) => x.id === OFF)?.enabled, false, "the store's list shows beta.4's off ON after the failed save");
+    assert.equal((await settingsStore.load()).oscTargetsSwitchedOn, true, "the flag went with the targets unsaved");
+    assert.ok(warned.some((l) => l.includes("runs again at the next start")), `no [osc] warning: ${warned.join("|")}`);
+    await oscManager.whenListening();
+  });
+
+  test("restoring a 1.29.1-beta.4 backup keeps the targets switched off there off", async (t) => {
+    captureConsole(t, "log");
+    captureConsole(t, "warn");
+    const OFF = "bcbcbcbc-0000-4000-8000-00000000000d";
+    await configSnapshot.apply({ kind: "stage-utility-config", version: 1, createdAt: "2026-07-26T00:00:00.000Z", files: {
+      "settings.json": { oscFeedbackPort: PORT, oscTargetsSwitchedOn: true },
+      "osc-targets.json": [{ id: OFF, name: "Off in the backup", enabled: false, config: { host: IP_HOST, port: 8000 } }],
+    } });
+    // The restart a restore ends in: every file read cold from disk.
+    const restored = JSON.parse(await fs.readFile(path.join(TMP, "settings.json"), "utf8"));
+    t.mock.method(settingsStore, "load", async () => restored);
+    await oscStore.reload();
+    await oscManager.init();
+    assert.equal(oscManager.listTargets().find((x) => x.id === OFF)?.enabled, false, "the restore switched beta.4's off back on");
+    await oscManager.whenListening();
+  });
+
+  test("a new target is made switched on", async () => {
+    const made = (await oscManager.addTarget({ name: "New desk" })).find((x) => x.name === "New desk");
+    assert.equal(made?.enabled, true);
   });
 });

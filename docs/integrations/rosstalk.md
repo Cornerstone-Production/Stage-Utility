@@ -22,6 +22,13 @@ Stage keeps one persistent TCP socket per enabled target. Because it is TCP, the
 connection badge is honest — a successful connect really does prove the device is
 reachable, unlike OSC where "connected" can only mean "configured".
 
+A dropped or refused socket reconnects with exponential backoff from 3 s to a fixed
+30 s ceiling. The ceiling does not follow the service window the other
+integrations use: nothing subscribes to an output, so that cap would read it as
+dormant and leave a switcher powered on mid-week unreachable for half an hour. An
+unreachable target is logged as `[rosstalk] <host>:<port> unreachable (…)` once
+per outage, on the rule in [Connection outages](../ops/updates-and-logs.md#connection-outages).
+
 Commands come from a **catalogue** (`rosstalk-commands.ts`) — pure formatters with
 typed parameters, so the UI renders a form and the wire string is validated before a
 socket is touched. That matters more than usual here: a malformed command produces no
@@ -55,7 +62,9 @@ string containing CR/LF cannot smuggle a second command onto the wire.
 ## Simulate mode
 
 A global switch, **on by default**. With it on, commands are validated, formatted,
-logged and reported back — but nothing is written to the socket.
+logged and reported back — but nothing is written to the socket. Turning it on
+takes effect at once and stays on if its save fails (`[rosstalk] simulate was turned
+on but not saved …`); turning it off waits for the save, so a failed save leaves it on.
 
 Leave it on while you build. The failure it protects against is not a wrong command so
 much as an untested one: because the device never replies, the only way to know what
@@ -100,7 +109,7 @@ Do this off-air.
 ## API
 
 `POST /api/rosstalk/send` is the entry point for the layout button, Bitfocus Companion
-and (in future) automation rules alike:
+and automation rules alike:
 
 ```json
 { "targetId": "…", "commandId": "cc", "params": { "bank": 1, "cc": 5 } }

@@ -37,7 +37,31 @@ describe("the window", () => {
     // what a host-clock window would have computed at 23:00Z.
     const today = Date.parse("2026-09-08T05:00:00Z");
     assert.equal(w.from, today - UPCOMING_LOOKBACK_DAYS * DAY);
-    assert.equal(w.to, today + 61 * DAY);
+    // 8 Nov is past the 1 Nov fall-back, so it is midnight CST (06:00Z), not 61 * 24h on.
+    assert.equal(w.to, Date.parse("2026-11-08T06:00:00Z"));
+  });
+
+  // Whole days are CIVIL days: a window is "seven days back", not "168 hours
+  // back". Across a clock change those differ by an hour, and the hour is the one
+  // a midnight plan sits in. Two zones on opposite sides of UTC, so no host zone
+  // can satisfy both by luck.
+  it("starts at midnight seven civil days back across a fall-back change (Chicago)", () => {
+    const w = planWindow(Date.parse("2026-11-05T23:00:00Z"), 60, CHICAGO);
+    assert.equal(new Date(w.from).toISOString(), "2026-10-29T05:00:00.000Z");
+    assert.equal(withinWindow("2026-10-29T05:30:00Z", w), true, "a plan at 00:30 on the first day is in the window");
+  });
+
+  it("starts at midnight seven civil days back across a spring-forward change (Chicago)", () => {
+    const w = planWindow(Date.parse("2026-03-10T23:00:00Z"), 60, CHICAGO);
+    assert.equal(new Date(w.from).toISOString(), "2026-03-03T06:00:00.000Z");
+    assert.equal(withinWindow("2026-03-03T05:30:00Z", w), false, "23:30 the evening before is out");
+  });
+
+  it("ends at midnight the civil day after the last one, across a clock change (Sydney)", () => {
+    // Sydney springs forward 4 Oct 2026 and falls back 4 Apr 2026.
+    const w = planWindow(Date.parse("2026-09-30T01:00:00Z"), 7, "Australia/Sydney");
+    assert.equal(new Date(w.from).toISOString(), "2026-09-22T14:00:00.000Z");
+    assert.equal(new Date(w.to).toISOString(), "2026-10-07T13:00:00.000Z");
   });
 
   it("keeps a plan from earlier the same day", () => {

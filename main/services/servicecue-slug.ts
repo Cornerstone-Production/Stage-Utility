@@ -7,8 +7,8 @@
 // guards slugs) and the renderer (which resolves and builds addresses).
 
 import type { ServiceCueLayout } from "../types/pco.js";
-import { slugCore } from "../types/slug.js";
 import { firstFree } from "./first-free.js";
+import { slugText } from "./slug.js";
 
 /** The implicit layout showing every column; its slug is not a layout's to take. */
 export const ALL_COLUMNS_SLUG = "all-columns";
@@ -20,7 +20,7 @@ export const ALL_COLUMNS_SLUG = "all-columns";
  * pinned before slugs were stored was built by exactly this function.
  */
 export function slugify(s: string): string {
-  return slugCore(s) || "x";
+  return slugText(s, { fallback: "x" });
 }
 
 /** A value fit to be a stored slug: a string slugify leaves as it is. */

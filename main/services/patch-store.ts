@@ -5,6 +5,7 @@
 
 import type { PatchFile, PatchSheet, PatchSheetKind } from "../types/stage.js";
 import { broadcast } from "./broadcaster.js";
+import { errorMessage } from "./errors.js";
 import { DataStore, StoreReadError } from "./data-store.js";
 import { normalizePatch } from "./patch-shape.js";
 import { asArray, asObject, checked } from "./restore-check.js";
@@ -25,6 +26,17 @@ const seedSheets = (): PatchSheet[] => [
 ];
 
 const EMPTY: PatchFile = { sheets: seedSheets(), updatedAt: "" };
+
+/** A file's save stamp in ms, for ordering saves. A file never saved by save() (the seed, an older build's or a
+ *  hand-written one) has none, and is older than any that was. */
+const stampMs = (updatedAt: string): number => {
+  const ms = Date.parse(updatedAt);
+  return Number.isFinite(ms) ? ms : -Infinity;
+};
+
+/** The last moment a Date can hold. A stamp already there (only a hand-edited or restored file) is not stepped past it:
+ *  toISOString() would throw, and every save after it would fail. */
+const LAST_STAMP_MS = 8.64e15;
 
 /**
  * Normalize any stored shape into the current multi-sheet PatchFile:
@@ -51,7 +63,73 @@ function migrate(raw: PatchFile): PatchFile {
   };
 }
 
+/**
+ * The patch was saved and announced, but something that follows it (the stage plot points) could
+ * not be brought up to date. The message is the whole instruction: saving again retries it.
+ */
+export class PatchLinksNotUpdated extends Error {
+  constructor(cause: unknown) {
+    super("The patch was saved, but the stage plot connection points could not be updated to follow it. Saving the patch again retries it.", { cause });
+    this.name = "PatchLinksNotUpdated";
+  }
+}
+
+/** Entries of `unfollowed` kept before the oldest are folded together. */
+const MAX_UNFOLLOWED = 4;
+
+/** What a retry stamps from a replaced patch: each sheet's devices (their names and colours) and nothing else. */
+function forStamping(file: PatchFile): PatchFile {
+  return { updatedAt: file.updatedAt, sheets: file.sheets.map((s) => ({ ...s, endpoints: [], variants: [], assignments: emptyAssignments() })) };
+}
+
+/** Two replaced patches as one, `newer` winning: a sheet, and a device on it, as the newer one has it. A sheet or device only the older has stays. */
+function foldPatches(older: PatchFile, newer: PatchFile): PatchFile {
+  const sheets = new Map(older.sheets.map((s) => [s.id, s]));
+  for (const s of newer.sheets) {
+    const was = sheets.get(s.id);
+    const devices = new Map((was?.devices ?? []).map((d) => [d.id, d]));
+    for (const d of s.devices) devices.set(d.id, d);
+    sheets.set(s.id, { ...s, devices: [...devices.values()] });
+  }
+  return { updatedAt: newer.updatedAt, sheets: [...sheets.values()] };
+}
+
+/**
+ * What a saved patch owes others before it is announced. `before` is the files it replaced, oldest
+ * first: the one this save replaced, preceded by the ones earlier saves whose followers failed
+ * replaced (a retry still stamps the devices those saves removed).
+ */
+type SavedHook = (before: readonly PatchFile[], after: PatchFile) => Promise<void>;
+
 class PatchStore {
+  private savedHooks: SavedHook[] = [];
+  /**
+   * The patch each save whose follower failed replaced, by the order the saves were stored in, until a later save's
+   * followers all succeed with it in hand. Keyed per save so two saves in flight at once cannot overwrite each other's
+   * entry: a success clears only the entries it was handed. Held in memory: a restart forgets it. Each is cut down to
+   * what a retry stamps (forStamping), and past MAX_UNFOLLOWED the oldest are folded into one (foldPatches), so a
+   * follower that keeps failing holds a bounded amount, not a patch per save.
+   */
+  private unfollowed = new Map<number, PatchFile>();
+  /** Counts saves in the order their writes landed, to key `unfollowed`. */
+  private saves = 0;
+  /** The last file save() stored, for a reader that must not act on a patch older than one just saved. */
+  private lastSaved: PatchFile | null = null;
+
+  private remember(seq: number, replaced: PatchFile): void {
+    this.unfollowed.set(seq, forStamping(replaced));
+    while (this.unfollowed.size > MAX_UNFOLLOWED) {
+      const [oldest, second] = [...this.unfollowed.keys()].sort((a, b) => a - b);
+      this.unfollowed.set(second!, foldPatches(this.unfollowed.get(oldest)!, this.unfollowed.get(second!)!));
+      this.unfollowed.delete(oldest!);
+    }
+  }
+
+  /** Run, awaited, after every save and before patch:updated goes out. A hook that throws is said on [patch], and save() throws PatchLinksNotUpdated once the patch is stored and announced. */
+  onSaved(hook: SavedHook): void {
+    this.savedHooks.push(hook);
+  }
+
   // POST /api/patch: an object with a list of sheets. A file in the shape
   // before sheets existed restores too, and migrate() reads it on load.
   private store = new DataStore<PatchFile>("patch.json", EMPTY, "config", {
@@ -100,16 +178,51 @@ class PatchStore {
     return this.read(raw);
   }
 
+  /** The newer of `read` and the last file this process saved: a read made before a save is overtaken by it. On a tie
+   *  the read is that save's own file, since save() stamps every file after the one it replaces. */
+  newest(read: PatchFile): PatchFile {
+    return this.lastSaved && stampMs(this.lastSaved.updatedAt) >= stampMs(read.updatedAt) ? this.lastSaved : read;
+  }
+
   /**
    * Replace the whole patch file, stamping updatedAt, and broadcast it on patch:updated.
-   * Returns the saved file. The broadcast is here and not in a route because every saver
+   * Returns the saved file, or throws PatchLinksNotUpdated when the patch is saved and a follower failed. The broadcast is here and not in a route because every saver
    * owes it: /patch, the editor and the stage plots publisher all follow the patch on it,
    * and a view import that saved variants without one left them all on the old patch.
    */
   async save(file: PatchFile): Promise<PatchFile> {
-    const next: PatchFile = { ...file, updatedAt: new Date().toISOString() };
-    await this.store.update(() => next);
+    let next!: PatchFile;
+    let before: PatchFile = EMPTY;
+    let seq = 0;
+    await this.store.update((prev) => {
+      before = prev;
+      seq = ++this.saves;
+      // Stamped after the file it replaces, whatever the clock says: newest() orders by the stamp, and a save in the
+      // same millisecond as the last, or after the clock stepped back (across a restart too, or a restore from a
+      // machine whose clock ran ahead), would otherwise tie with or sort before the file it overtook.
+      next = { ...file, updatedAt: new Date(Math.min(LAST_STAMP_MS, Math.max(Date.now(), stampMs(prev.updatedAt) + 1))).toISOString() };
+      return next;
+    });
+    this.lastSaved = next;
+    const replaced = this.read(before);
+    const taken = [...this.unfollowed.keys()].sort((a, b) => a - b);
+    const handed = taken.map((k) => [k, this.unfollowed.get(k)!] as const);
+    const befores = [...handed.map(([, f]) => f), replaced];
+    let failed: unknown = null;
+    for (const hook of this.savedHooks) {
+      try {
+        await hook(befores, next);
+      } catch (err) {
+        console.error(`[patch] a follower of the saved patch failed: ${scrub(errorMessage(err))}`);
+        failed ??= err;
+      }
+    }
+    // Only an entry still the one handed out: remember() may have folded a later failure into it meanwhile.
+    if (failed === null) {
+      for (const [k, f] of handed) if (this.unfollowed.get(k) === f) this.unfollowed.delete(k);
+    } else this.remember(seq, replaced);
     broadcast("patch:updated", next);
+    if (failed !== null) throw new PatchLinksNotUpdated(failed);
     return next;
   }
 }

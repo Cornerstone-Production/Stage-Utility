@@ -15,6 +15,7 @@
 
 import { clampSchedule } from "./settings-rules.js";
 import { errorMessage } from "./errors.js";
+import { replyText } from "./reply-error.js";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
@@ -23,6 +24,8 @@ import { getUserDataPath } from "./app-paths.js";
 import { configSnapshot } from "./config-snapshot.js";
 import { settingsStore } from "./settings-store.js";
 import { atomicWrite } from "./write-queue.js";
+import { scrub } from "./scrub.js";
+import { clearedInterval } from "./timers.js";
 
 export interface BackupSchedule {
   enabled: boolean;
@@ -92,8 +95,7 @@ class BackupScheduler {
   }
 
   stop(): void {
-    if (this.timer) clearInterval(this.timer);
-    this.timer = null;
+    this.timer = clearedInterval(this.timer);
   }
 
   private async tick(): Promise<void> {
@@ -137,8 +139,9 @@ class BackupScheduler {
       return this.persistResult(sched, { lastRunAt: new Date().toISOString(), lastError: null });
     } catch (err) {
       const msg = errorMessage(err);
-      console.error("[backup] failed:", msg);
-      return this.persistResult(await this.getSchedule(), { lastError: msg });
+      console.error("[backup] failed:", scrub(msg));
+      // Kept in settings and in every backup: no file named. The line above has the full text.
+      return this.persistResult(await this.getSchedule(), { lastError: replyText(msg) });
     } finally {
       this.running = false;
     }

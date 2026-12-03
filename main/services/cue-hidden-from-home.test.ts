@@ -20,12 +20,10 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { captureConsole } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "cue-hidden-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("cue-hidden-", { home: true });
 
 const { automationEngine } = await import("./automation-engine.js");
 const { automationLog } = await import("./automation-log.js");
@@ -37,7 +35,6 @@ type Rule = import("../types/automation.js").Rule;
 
 after(async () => {
   await automationLog.whenIdle();
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 before(async () => {
@@ -222,9 +219,7 @@ describe("a save that fails does not fail silently", () => {
     if (asRoot) return t.skip("mode bits do not apply to root");
     await automationEngine.addRule(cue("log_write_failure_probe"));
 
-    const errors: unknown[][] = [];
-    const realError = console.error;
-    console.error = (...args: unknown[]) => void errors.push(args);
+    const errors = captureConsole(t, "error");
     // Removes write access from the directory automation-log.json lives in, so
     // the atomic write's temp file cannot even be created — the same EACCES
     // shape as a card gone read-only or an operator's home directory owned by
@@ -241,16 +236,10 @@ describe("a save that fails does not fail silently", () => {
       await automationLog.whenIdle();
 
       assert.ok(
-        errors.some(
-          (args) =>
-            typeof args[0] === "string" &&
-            args[0].includes("[automation-log]") &&
-            args[0].includes("could not persist"),
-        ),
+        errors.some((line) => line.includes("[automation-log]") && line.includes("could not persist")),
         `expected a "[automation-log] could not persist" line reaching /log; saw: ${JSON.stringify(errors)}`,
       );
     } finally {
-      console.error = realError;
       await fs.chmod(TMP, 0o700);
     }
   });

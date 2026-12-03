@@ -7,27 +7,32 @@
 
 import { randomUUID } from "node:crypto";
 import { errorMessage } from "./errors.js";
+import { replyText } from "./reply-error.js";
+import { firstFree } from "./first-free.js";
 
 import { remapBundle } from "./view-remap.js";
 import { collectRefsFrom } from "./view-refs.js";
 import { runActionButtonMigration } from "./action-button-migration.js";
 import { viewsStore } from "./views-store.js";
+import { stageController } from "./stage-controller.js";
 import { settingsStore } from "./settings-store.js";
 import { slotsStore, type NewBoard } from "./slots-store.js";
 import { stripResolvedFields } from "./slot-resolver.js";
-import { patchStore } from "./patch-store.js";
+import { PatchLinksNotUpdated, patchStore } from "./patch-store.js";
 import { presetsStore } from "./presets-store.js";
 import { scrub } from "./scrub.js";
 import { notesStore } from "./notes-store.js";
 import { adoptLegacyViewFields, bundledServiceCueLayouts } from "./servicecue-legacy-names.js";
 import { serviceCueLayoutsStore } from "./servicecue-layouts-store.js";
-import { oscStore } from "./osc-store.js";
-import { rosstalkStore } from "./rosstalk-store.js";
+import { oscManager } from "./osc-manager.js";
+import { logSwitchedOn, readAsSwitchedOn } from "./osc-store.js";
+import { rosstalkManager } from "./rosstalk-manager.js";
+import { OSC_CONFIG_RULES, ROSSTALK_CONFIG_RULES, parseTargetPatch, type ConfigFieldRule } from "./target-list.js";
 import { saveLayoutImageBytes } from "./layout-image-store.js";
 import { isSafeKey } from "./safe-key.js";
 import { isRecord } from "../types/is-record.js";
-import { hasLegacyGridFields, migrateBoards } from "./slot-boards.js";
-import { walkLayoutObjects } from "./view-refs.js";
+import { hasLegacyGridFields, migrateBoards, withFreshIds } from "./slot-boards.js";
+import { walkLayoutObjects } from "./layout-walk.js";
 import { isLayoutShape } from "../types/views.js";
 import { landQsysPanels, normalizeQsysBlocks, qsysInactiveRefusal } from "./qsys/qsys-import.js";
 import type { Slot } from "../types/stage.js";
@@ -44,8 +49,8 @@ import type { NotesContent } from "./notes-store.js";
  * would otherwise reject on its own write path are rejected here too.
  */
 function assertBundle(b: unknown): asserts b is ViewBundle {
-  const o = b as Record<string, unknown> | null;
-  if (!o || typeof o !== "object" || Array.isArray(o)) throw new Error("import — not a JSON object");
+  if (!isRecord(b)) throw new Error("import — not a JSON object");
+  const o = b;
   if (o.kind !== "stage-utility-view") {
     // Named, because picking the config snapshot by mistake is the likely error
     // and "invalid file" would teach nobody anything.
@@ -113,6 +118,12 @@ function assertBundle(b: unknown): asserts b is ViewBundle {
     }
   }
 
+  if (o.targets != null) {
+    if (!isRecord(o.targets)) throw new Error("import — targets is not an object");
+    assertTargetList(o.targets.osc, "osc", "OSC", OSC_CONFIG_RULES);
+    assertTargetList(o.targets.rosstalk, "rosstalk", "RossTalk", ROSSTALK_CONFIG_RULES);
+  }
+
   if (o.roots != null) {
     if (!Array.isArray(o.roots) || o.roots.some((r) => typeof r !== "string" || !r)) {
       throw new Error("import — roots is not a list of view ids");
@@ -134,8 +145,8 @@ function assertBundle(b: unknown): asserts b is ViewBundle {
       if (typeof e.sheetId !== "string" || typeof e.sheetName !== "string") {
         throw new Error("import — a patch variant entry does not name its sheet");
       }
-      const v = e.variant as Record<string, unknown> | null;
-      if (!v || typeof v !== "object" || Array.isArray(v)) {
+      const v = e.variant;
+      if (!isRecord(v)) {
         throw new Error(`import — the patch variant for "${e.sheetName}" is not an object`);
       }
       if (typeof v.id !== "string" || !v.id || typeof v.name !== "string") {
@@ -162,13 +173,32 @@ function assertBundle(b: unknown): asserts b is ViewBundle {
   }
 }
 
+/**
+ * One list of a bundle's targets, held to what the target's own route holds a
+ * PATCH to (parseTargetPatch), plus the id, name and config a stored target
+ * cannot be without. An id-less entry would be saved and never found again.
+ */
+function assertTargetList(list: unknown, field: string, label: string, configRules: Record<string, ConfigFieldRule>): void {
+  if (list == null) return;
+  if (!Array.isArray(list)) throw new Error(`import — targets.${field} is not a list`);
+  list.forEach((entry: unknown, i) => {
+    const at = `import — ${label} target ${i + 1}`;
+    if (!isRecord(entry)) throw new Error(`${at} is not an object`);
+    if (typeof entry.id !== "string" || !entry.id) throw new Error(`${at} has no id`);
+    if (entry.name === undefined) throw new Error(`${at} has no name`);
+    if (entry.config === undefined) throw new Error(`${at} has no config`);
+    try {
+      parseTargetPatch(entry, { configRules });
+    } catch (err) {
+      throw new Error(`${at}: ${errorMessage(err)}`, { cause: err });
+    }
+  });
+}
+
 /** `Left Display` -> `Left Display (imported)` when taken. */
 function freeName(name: string, taken: Set<string>): string {
   if (!taken.has(name)) return name;
-  let candidate = `${name} (imported)`;
-  let n = 2;
-  while (taken.has(candidate)) candidate = `${name} (imported ${n++})`;
-  return candidate;
+  return firstFree(`${name} (imported)`, (s) => taken.has(s), (_, n) => `${name} (imported ${n})`);
 }
 
 export interface ImportOptions {
@@ -365,7 +395,7 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
         continue;
       }
       // Fresh slot ids: two boards must never share a slot row identity.
-      defaults.set(landing, rows.map((r) => ({ ...r, id: randomUUID() })));
+      defaults.set(landing, withFreshIds(rows, randomUUID));
     }
     const meta = Object.hasOwn(incomingBoards, oldId) ? incomingBoards[oldId] : undefined;
     const name = freeName(meta?.name ?? "Imported board", boardNames);
@@ -403,7 +433,7 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
     skipped.push("Run an action buttons were imported unconverted: their commands could not be made, so they show Needs converting and do nothing (see the log)");
   }
   try {
-    await viewsStore.save([...existing, ...actions.views]);
+    await stageController.addViews(actions.views);
   } catch (err) {
     // The boards and rules are already on disk and the views will not land: the
     // import is refused (rethrown, the save's reason intact) and the operator is
@@ -452,11 +482,10 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   const svAfter = await serviceCueLayoutsStore.load();
   const svHave = new Set(svAfter.map((l) => l.id));
   if (svIncoming.length) {
-    // One pass, in the same shape as mergeTargets below: `svHave` has to grow as
-    // we go. Filtering the add-list up front instead let two incoming presets
+    // One pass, in the same shape as SavedList.addMissing: `svHave` has to grow
+    // as we go. Filtering the add-list up front instead let two incoming presets
     // sharing an id both pass the check and both get appended, leaving a
-    // duplicate id in the store — the exact case mergeTargets guards against and
-    // explains, re-implemented here without the guard.
+    // duplicate id in the store.
     const add: typeof svIncoming = [];
     for (const l of svIncoming) {
       if (!isRecord(l) || typeof l.id !== "string" || typeof l.name !== "string") {
@@ -493,28 +522,22 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   const targetsAdded: ImportReport["targetsAdded"] = [];
   const targetsKept: ImportReport["targetsKept"] = [];
 
-  async function mergeTargets<T extends { id: string; name: string }>(
-    kind: "osc" | "rosstalk",
-    cur: T[],
-    incoming: T[],
-    save: (next: T[]) => Promise<void>,
-  ): Promise<void> {
-    // `have` grows as we go: two incoming targets sharing an id would otherwise
-    // both be appended, leaving a duplicate id in the store.
-    const have = new Set(cur.map((t) => t.id));
-    const add: T[] = [];
-    for (const t of incoming) {
-      const row = { kind, id: t.id, name: t.name };
-      if (have.has(t.id)) targetsKept.push(row);
-      else { have.add(t.id); add.push(t); targetsAdded.push(row); }
-    }
-    if (add.length) await save([...cur, ...add]);
+  // Through each manager's save queue, so an edit in flight and the import
+  // cannot each write the file without the other.
+  const note = (kind: "osc" | "rosstalk", r: { added: { id: string; name: string }[]; kept: { id: string; name: string }[] }) => {
+    for (const t of r.added) targetsAdded.push({ kind, id: t.id, name: t.name });
+    for (const t of r.kept) targetsKept.push({ kind, id: t.id, name: t.name });
+  };
+  // Read as the store reads its file: an export from an earlier release carries
+  // targets it saved off, which would go silent here. Named only once added.
+  if (bundle.targets?.osc?.length) {
+    const { list, switchedOn } = readAsSwitchedOn(bundle.targets.osc);
+    const r = await oscManager.importTargets(list);
+    note("osc", r);
+    const added = new Set(r.added.map((t) => t.id));
+    logSwitchedOn("view import", switchedOn.filter((t) => added.has(t.id)));
   }
-
-  await mergeTargets("osc", await oscStore.load(), bundle.targets?.osc ?? [],
-    (next) => oscStore.save(next));
-  await mergeTargets("rosstalk", await rosstalkStore.loadTargets(), bundle.targets?.rosstalk ?? [],
-    (next) => rosstalkStore.saveTargets(next));
+  if (bundle.targets?.rosstalk?.length) note("rosstalk", await rosstalkManager.importTargets(bundle.targets.rosstalk));
 
   // Images. Content-addressed, so a logo already here collapses to the same file
   // rather than duplicating.
@@ -640,16 +663,22 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
       try {
         await patchStore.save(file);
       } catch (err) {
-        const msg = errorMessage(err);
-        skipped.push(`patch variants — could not be saved: ${msg}`);
-        console.error(`[view-import] patch variants failed: ${scrub(msg)}`);
-        // "kept" and "no-such-sheet" wrote nothing either way, so they are still
-        // true. Everything else described a write that did not happen.
-        const survived = patchOutcomes.filter(
-          (o) => o.outcome === "kept" || o.outcome === "no-such-sheet",
-        );
-        patchOutcomes.length = 0;
-        patchOutcomes.push(...survived);
+        if (err instanceof PatchLinksNotUpdated) {
+          // Stored and announced: every outcome stands. Only the stage plot points did not follow.
+          skipped.push("patch variants — saved, but the stage plot connection points could not be updated to follow the patch; saving the patch again retries it");
+          console.error(`[view-import] patch variants saved, stage plot points not updated: ${scrub(errorMessage(err.cause))}`);
+        } else {
+          const msg = errorMessage(err);
+          skipped.push(`patch variants — could not be saved: ${replyText(msg)}`);
+          console.error(`[view-import] patch variants failed: ${scrub(msg)}`);
+          // "kept" and "no-such-sheet" wrote nothing either way, so they are still
+          // true. Everything else described a write that did not happen.
+          const survived = patchOutcomes.filter(
+            (o) => o.outcome === "kept" || o.outcome === "no-such-sheet",
+          );
+          patchOutcomes.length = 0;
+          patchOutcomes.push(...survived);
+        }
       }
     }
   }
@@ -697,7 +726,7 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
       // on disk. `kept` stays — a kept preset was never touched and is exactly
       // where it was.
       const msg = errorMessage(err);
-      skipped.push(`presets — could not be saved: ${msg}`);
+      skipped.push(`presets — could not be saved: ${replyText(msg)}`);
       console.error(`[view-import] presets failed: ${scrub(msg)}`);
       presets.added = 0;
       presets.replaced = 0;

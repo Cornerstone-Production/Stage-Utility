@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { parse } from "yaml";
 
-import { GATE_JOBS, gatePassed, sameButVersion } from "./verified-tree.ts";
+import { findVerified, GATE_JOBS, gatePassed, sameButVersion, trustedRun } from "./verified-tree.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -119,5 +119,71 @@ describe("gatePassed", () => {
     const tests = wf.jobs["verify-tests"]!;
     const expanded = [checks.name!, ...(tests.strategy?.matrix?.shard ?? []).map((n) => tests.name!.replace("${{ matrix.shard }}", String(n)))];
     assert.deepEqual([...GATE_JOBS].sort(), expanded.sort());
+  });
+});
+
+describe("trustedRun", () => {
+  const sha = "0123456789abcdef0123456789abcdef01234567";
+  const url = "https://github.com/owner/repo/actions/runs/123456";
+  it("keeps a run whose commit and link have GitHub's shapes", () => {
+    assert.deepEqual(trustedRun({ head_sha: sha, html_url: url }), { sha, url });
+  });
+  it("refuses a value that would write a line of its own into $GITHUB_OUTPUT", () => {
+    assert.equal(trustedRun({ head_sha: `${sha}\nverified=true`, html_url: url }), null, "a commit carrying a newline was trusted");
+    assert.equal(trustedRun({ head_sha: sha, html_url: `${url}\nsha=evil` }), null, "a link carrying a newline was trusted");
+  });
+  it("refuses anything that is not GitHub's shape", () => {
+    assert.equal(trustedRun({ head_sha: "main", html_url: url }), null);
+    assert.equal(trustedRun({ head_sha: sha, html_url: "https://example.com/x" }), null);
+    assert.equal(trustedRun({}), null);
+  });
+});
+
+describe("findVerified", () => {
+  const API = "https://api.example.invalid";
+  const RUN = "https://github.com/owner/repo/actions/runs/42";
+  let repo = "";
+  let gated = "";
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
+  const commit = (msg: string, version: string) => {
+    fs.writeFileSync(path.join(repo, "package.json"), JSON.stringify({ name: "app", version }) + "\n");
+    git("add", "-A");
+    git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", msg);
+    return git("rev-parse", "HEAD");
+  };
+  const realFetch = globalThis.fetch;
+
+  before(() => {
+    repo = fs.mkdtempSync(path.join(os.tmpdir(), "su-verified-find-"));
+    git("init", "-q", "-b", "main");
+    fs.writeFileSync(path.join(repo, "app.ts"), "export const a = 1;\n");
+    gated = commit("feat: the head a dispatched beta release gated", "1.2.0-beta.2");
+    commit("chore(release): v1.2.0-beta.3 [skip ci]", "1.2.0-beta.3");
+  });
+  after(() => {
+    globalThis.fetch = realFetch;
+    fs.rmSync(repo, { recursive: true, force: true });
+  });
+
+  /** The Actions API answering with release.yml's runs on beta, whichever event started them. */
+  const serve = (event: string, conclusion = "success") => {
+    const runs = { workflow_runs: [{ event, head_branch: "beta", head_sha: gated, html_url: RUN, jobs_url: `${API}/runs/42/jobs` }] };
+    globalThis.fetch = (async (url: string) => {
+      const body = url.startsWith(`${API}/repos/o/r/actions/workflows/release.yml/runs?branch=beta&`)
+        ? event === "push" || !url.includes("event=push") ? runs : { workflow_runs: [] }
+        : url === `${API}/runs/42/jobs?per_page=100` ? { jobs: GATE_JOBS.map((name) => ({ name, conclusion })) } : undefined;
+      return { ok: body !== undefined, status: body === undefined ? 404 : 200, json: async () => body };
+    }) as typeof fetch;
+  };
+  const find = () => findVerified({ api: API, repo: "o/r", token: "t", cwd: repo });
+
+  it("finds the head a dispatched beta release gated, which is how the hourly job releases beta", async () => {
+    serve("workflow_dispatch");
+    assert.deepEqual(await find(), { sha: gated, url: RUN });
+  });
+
+  it("refuses a run whose gate did not pass", async () => {
+    serve("workflow_dispatch", "failure");
+    assert.equal(await find(), null);
   });
 });

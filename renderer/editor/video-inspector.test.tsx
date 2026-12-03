@@ -285,7 +285,7 @@ describe("the full Inspector, for a Video object", () => {
             onReparentOut: noop,
             onToggleLock: noop,
             onSaveGroup: noop,
-            onSnapToGrid: noop,
+            onSnapToGrid: noop, onBound: noop,
           }),
         ),
       ),

@@ -18,16 +18,12 @@
 
 import assert from "node:assert/strict";
 import { describe, it, before, beforeEach } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 
 import type { CalendarWindow } from "../types/calendar.js";
 import type { View } from "../types/stage.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-calendar-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-calendar-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
 const { pcoCalendarService } = await import("./pco-calendar-service.js");

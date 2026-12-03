@@ -35,6 +35,7 @@
 
 import {
   cuePairs,
+  distinctSpokenNames,
   isHiddenFromHome,
   isPairHalfName,
   isTogglePair,
@@ -197,7 +198,7 @@ export async function cueManifest(opts: { includeHidden?: boolean } = {}): Promi
     const row = states?.states.get(pair.base);
     const entry: ManifestSwitch = {
       id: pair.base,
-      name: spokenName(pair.on, pair.base),
+      name: spokenCueName(pair.on.trigger.params, pair.base),
       room: roomOf(pair.on) || roomOf(pair.off),
       on: pair.onName,
       off: pair.offName,
@@ -223,6 +224,9 @@ export async function cueManifest(opts: { includeHidden?: boolean } = {}): Promi
   }
 
   const buttons: ManifestButton[] = [];
+  // A Button's own command has a generated name (`btn_…`); with no `says` its rule, named for the label
+  // or the action, is what the Button reads. Two Buttons may read alike, so these skip distinctSpokenNames.
+  const ownNames = new Set<string>();
   for (const rule of rules) {
     if (rule.trigger.id !== CALL_TRIGGER_ID || paired.has(rule.id)) continue;
     const cue = calledCueName(rule.trigger);
@@ -238,16 +242,31 @@ export async function cueManifest(opts: { includeHidden?: boolean } = {}): Promi
       hidden += 1;
       if (!opts.includeHidden) continue;
     }
+    const own = rule.ownedBy && !String(rule.trigger.params.says ?? "").trim() ? rule.name.trim() : "";
+    if (own) ownNames.add(cue);
     buttons.push({
       ...(hiddenButton ? { hiddenFromHome: true as const } : {}),
       ...(isBuiltinRule(rule) ? { builtin: true as const } : {}),
       id: cue,
-      name: spokenName(rule, cue),
+      name: own || spokenCueName(rule.trigger.params, cue),
       room: roomOf(rule),
       cue,
       available: pressable(rule),
     });
   }
+
+  // Two cues of one kind may say the same words: told apart within the kind, by the
+  // function the YAML uses. Never a switch against a button: the integration has
+  // always shown a switch and a button of one name as they are, and comparing them
+  // would rename both in Home Assistant on upgrade.
+  const switchNames = distinctSpokenNames(
+    switches.map((s) => ({ key: s.id, kind: "switch" as const, id: s.id, friendly: s.name })),
+  );
+  const buttonNames = distinctSpokenNames(
+    buttons.filter((b) => !ownNames.has(b.id)).map((b) => ({ key: b.id, kind: "button" as const, id: b.id, friendly: b.name })),
+  );
+  for (const s of switches) s.name = switchNames.get(s.id) ?? s.name;
+  for (const b of buttons) b.name = buttonNames.get(b.id) ?? b.name;
 
   reportHidden(hidden);
   const state = stageController.getState();
@@ -257,14 +276,6 @@ export async function cueManifest(opts: { includeHidden?: boolean } = {}): Promi
     switches,
     buttons,
   };
-}
-
-/**
- * What to call a cue on a screen. See spokenCueName — the rule editor names the
- * same switch, and this module cannot be imported from a renderer.
- */
-function spokenName(rule: Rule, fallback: string): string {
-  return spokenCueName(rule.trigger.params, fallback);
 }
 
 function roomOf(rule: Rule): string {

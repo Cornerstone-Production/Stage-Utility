@@ -33,7 +33,7 @@ const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "su-new-cue-"));
 process.env.STAGE_UTILITY_DATA = TMP;
 process.env.HOME = path.join(TMP, "home");
 
-import { eventually, installRenderDom, settle } from "../../test-dom.js";
+import { eventually, installRenderDom, resetClientCaches, settle } from "../../test-dom.js";
 const teardown = installRenderDom();
 
 const { automationRoutes } = await import("../../../main/services/routes/automation-routes.js");
@@ -218,6 +218,8 @@ afterEach(async () => {
   Object.assign(consoleButtonDeps, realConsoleDeps);
   cleanup();
   client?.clear();
+  // The consoles come from the page's one stage state, which outlives a mount.
+  await resetClientCaches();
   await settle();
 });
 
@@ -520,8 +522,7 @@ describe("On a console", () => {
     await act(async () => {
       fireEvent.click(button("Create")!);
     });
-    for (let i = 0; i < 4; i++) await settle();
-    assert.equal(rules().length, 1, "the rule should exist while the button write is held");
+    await eventually(() => assert.equal(rules().length, 1, "the rule should exist while the button write is held"));
     assert.ok(button("Creating…"), "Create finished before the held write did");
     assert.ok(cueRow().includes("stage_reset") && !cueRow().includes("stage_reset_2"), `the Review renamed the cue: ${cueRow()}`);
     release();
@@ -536,8 +537,7 @@ describe("On a console", () => {
     await act(async () => {
       fireEvent.click(button("Create")!);
     });
-    for (let i = 0; i < 4; i++) await settle();
-    assert.ok(button("Creating…"), "Create finished before the held write did");
+    await eventually(() => assert.ok(button("Creating…"), "Create finished before the held write did"));
     await press(document.querySelector('[aria-label="Close"]'), "the close button");
     await act(async () => {
       fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });

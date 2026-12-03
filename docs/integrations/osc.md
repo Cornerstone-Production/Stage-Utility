@@ -14,7 +14,25 @@ manager uses Node's built-in `dgram` plus a hand-rolled OSC codec.
   An optional per-target subscribe/keepalive message (e.g. an X32 `/xremote`)
   can be sent on connect and repeated at an interval.
 - **Send:** a button POSTs to `/api/osc/send` with `{ targetId, address, args }`;
-  the manager encodes and sends it over one shared UDP socket.
+  the manager encodes and sends it over one shared UDP socket. A target that is
+  switched off is sent nothing: the request fails with `osc:send — target
+  "<name>" is switched off`, and an automation rule sending to it records that as its
+  failure. Switching a target off also stops its subscribe keepalive. **Test**
+  still sends its one probe to a target that is off, so an address can be checked
+  before it is switched on. A new target is made switched on.
+
+  A target saved without `"offMeansOff": true` was saved by an older release
+  and is read as switched on, so none of those goes silent; `[osc]
+  osc-targets.json: switched on N target(s) an earlier release saved switched
+  off: …` names them. A `settings.json` that still carries `oscTargetsSwitchedOn`
+  marks a 1.29.1-beta.4 install: its switched-off targets stay off and are saved
+  with the mark (`[osc] kept N target(s) switched off on 1.29.1-beta.4 off: …`),
+  then the record is removed. A restored backup is read the same way, and a
+  backup without `osc-targets.json` leaves the switches as they are. A view
+  export without the mark adds its targets switched on (`[osc] view import:
+  switched on …`, naming only those it added). Only the switch changes;
+  `osc-targets.json` keeps what it has (the line repeats at each start) until
+  a target is next saved.
 - **Feedback:** one shared UDP socket listens on the feedback port (default
   `9000`). Incoming OSC is stored per `targetId::address` (and under a `*`
   wildcard so a button can match regardless of which target replied) and

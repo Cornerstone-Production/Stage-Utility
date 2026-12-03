@@ -7,13 +7,11 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, test } from "node:test";
+import { test } from "node:test";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stageplots-drafts-damaged-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stageplots-drafts-damaged-", { home: true });
 
 const DRAFT = {
   plotId: "p-1",
@@ -27,8 +25,6 @@ await fs.writeFile(path.join(TMP, "stageplot-drafts.json"), JSON.stringify({ dra
 const { callRoute } = await import("./route-harness.js");
 const { stageplotsRoutes } = await import("./stageplots-routes.js");
 const { stageplotsStore } = await import("../stageplots-store.js");
-
-after(() => fs.rm(TMP, { recursive: true, force: true }));
 
 test("a damaged stageplots.json leaves every draft where it is: the read leaves them out and deletes none", async () => {
   const quiet = [console.error, console.warn] as const;

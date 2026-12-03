@@ -113,9 +113,6 @@ const EXPECTED_CONFIG = [
   "notes.json",
   "osc-targets.json",
   "patch.json",
-  // Theme photo prompts, approvals and which theme each plan uses. The edits
-  // themselves ride in the snapshot's images (photo-theme-images/).
-  "photo-themes.json",
   "presets.json",
   // The Q-SYS controls a panel may write, and their limits: safety policy the operator set.
   "qsys-allowlist.json",
@@ -153,6 +150,8 @@ const EXPECTED_RUNTIME = [
   "automation-log.json",
   "baptism.json",
   "checklist-ticks.json",
+  // Which one-time repairs of THIS machine's history have run.
+  "history-repairs.json",
   // Which Needs attention problems were snoozed this week.
   "home-snoozes.json",
   "host-names-seen.json",

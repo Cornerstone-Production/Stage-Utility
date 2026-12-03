@@ -437,22 +437,21 @@ export class QsysService extends StatusIntegration<QsysStatusDto> {
     this.lost(err ?? new Error("connection closed"));
   }
 
-  /** A live connection failed: say so, drop it, and try again. */
+  /** A live connection failed: say so (once per outage), drop it, and try again. */
   private lost(err: unknown): void {
-    console.warn(`[qsys] connection lost: ${scrub(errorMessage(err))}`);
+    this.noteOutage(`connection lost: ${scrub(errorMessage(err))}`);
     this.failed(err, true);
   }
 
   /** A connection attempt, or a connection, failed: report, tear down, schedule a retry.
-   *  Logs only the first failure in a run of them; the backoff retries quietly. */
+   *  Says the failure once per outage (noteOutage); the backoff retries quietly. */
   private failed(err: unknown, alreadyLogged = false): void {
-    const first = !alreadyLogged && this.attempt === 0;
     if (isLogonRefused(err)) {
       const user = this.settings?.user ?? "";
-      if (first) console.warn(user ? "[qsys] logon refused" : "[qsys] logon required, and no user is set");
+      if (!alreadyLogged) this.noteOutage(user ? "logon refused" : "logon required, and no user is set");
       this.report("error", logonMessage(user));
     } else {
-      if (first) console.warn(`[qsys] ${scrub(this.settings?.host)} connection failed: ${scrub(errorMessage(err))}`);
+      if (!alreadyLogged) this.noteOutage(`${scrub(this.settings?.host)} connection failed: ${scrub(errorMessage(err))}`);
       this.report("error", err instanceof QrcError ? `The Core answered with an error: ${err.message}` : `Can't reach the Core: ${errorMessage(err)}`);
     }
     this.teardown();

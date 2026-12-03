@@ -6,14 +6,10 @@
 // Every id and name is invented.
 
 import assert from "node:assert/strict";
-import { describe, it, before, beforeEach, after } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { describe, it, before, beforeEach } from "node:test";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-board-routes-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-board-routes-", { home: true });
 
 const { boardRoutes } = await import("./board-routes.js");
 const { viewRoutes } = await import("./view-routes.js");
@@ -73,9 +69,6 @@ before(() => {
   ctl.broadcast = () => {};
 });
 beforeEach(seed);
-after(() => {
-  fs.rm(TMP, { recursive: true, force: true }).catch(() => {});
-});
 
 describe("GET /api/boards", () => {
   it("lists every board by name with where it is shown", async () => {
@@ -299,6 +292,44 @@ describe("creating, changing and copying boards", () => {
     const id = (r.json as { id: string }).id;
     assert.equal(ctl.boards.get(id)?.name, "Right copy");
     assert.equal((await slotsStore.getDefault(id, TYPE)).length, 1);
+  });
+
+  it("a body that is not JSON is refused with a 400 and changes nothing", async () => {
+    // bodyOf once read through readBodyOrEmpty, so junk read as {} and the
+    // duplicate went ahead and made a board.
+    const before = ctl.boards.size;
+    await assert.rejects(
+      callRoute(boardRoutes, "/api/boards/b-right/duplicate", { method: "POST", raw: "{ not json" }),
+      (err: unknown) => (err as { status?: number }).status === 400,
+    );
+    assert.equal(ctl.boards.size, before);
+  });
+
+  it("a body that is JSON but not an object is refused with a 400 on every route that reads one, and changes nothing", async () => {
+    // Every body field of a duplicate or copy is optional, so a bare list or null used to read
+    // as an empty object and go ahead. The routes read through readJsonObject, which names
+    // what it wanted. One case per route that reads a body, so a route put back on a
+    // tolerant reader goes red by its own line.
+    const routes: [string, string][] = [
+      ["POST", "/api/boards"],
+      ["POST", "/api/boards/slots"],
+      ["POST", "/api/boards/b-right/promote"],
+      ["POST", "/api/boards/b-right/duplicate"],
+      ["POST", "/api/boards/b-left/copy-from"],
+      ["PATCH", "/api/boards/b-right"],
+      ["DELETE", "/api/boards/b-right"],
+    ];
+    const before = ctl.boards.size;
+    for (const [method, route] of routes) {
+      for (const raw of ["[]", "null", '"a name"']) {
+        await assert.rejects(
+          callRoute(boardRoutes, route, { method, raw }),
+          (err: unknown) => (err as { status?: number }).status === 400,
+          `${method} ${route} accepted a ${raw} body`,
+        );
+      }
+    }
+    assert.equal(ctl.boards.size, before);
   });
 
   it("copies another board's layout into one target", async () => {

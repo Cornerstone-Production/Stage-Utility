@@ -152,6 +152,16 @@ describe("context bar state", () => {
     assert.equal(s.isOver, true);
   });
 
+  test("an item parked past SERVICE END is not live, and has nothing to count", () => {
+    // Parking on a trailing buffer item below the plan's SERVICE END header is
+    // how every service ends, and Live stays in that item. The recorders close
+    // there (live-service-gate.ts serviceRunning); the badge stayed lit, and the
+    // buffer item's timer ran on, until somebody stopped Live.
+    const s = contextBarState({ ...LIVE_ITEM, serviceEnded: true }, Date.parse("2026-08-14T14:05:00.000Z"));
+    assert.equal(s.isLive, false, "a service parked past SERVICE END reported itself live");
+    assert.equal(s.timerText, null, "a service parked past SERVICE END still counted its buffer item");
+  });
+
   test("a running ITEM is live", () => {
     // The other half: the badge has to still appear when it should, or this is
     // just a different bug.

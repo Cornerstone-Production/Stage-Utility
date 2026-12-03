@@ -619,9 +619,11 @@ on this server, each tagged:
 
 - **New**: not here; it is added under the file's id.
 - **Same as here**: nothing to do.
-- **Differs**: the changed fields are listed (`address old → new`; a password
-  only reads "password differs", never the values), with a choice per feed:
-  **Use the file's** (the default) or **Keep this server's**.
+- **Differs**: the changed fields are listed (`address old → new`), with a
+  choice per feed: **Use the file's** (the default) or **Keep this server's**.
+  A feed the file gives a password always differs and reads "password set in
+  the file · importing replaces this server's": the password is never shown,
+  and never compared with the one stored here.
 - **Can't import**: this build cannot take the feed (a source kind it does not
   offer, an address with a login inside it, an SRT address on the same camera
   whose kept password is not a valid passphrase); the reason is shown and the

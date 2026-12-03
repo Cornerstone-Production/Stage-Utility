@@ -1,20 +1,16 @@
-// An edit that lands after the inspector's click is undone one step at a time.
+// A Button pick that lands after the operator typed is not an Undo step.
 //
-// Picking what a Button presses (and an image upload, and Fit box to file) call the
-// inspector's onConfig LATER than the click that started them, and onConfig is
-// withHistory(...), whose pushHistory used to close over the layout as it was at the
-// click. Anything typed meanwhile was then missing from the undo entry the late call
-// pushed, so one Undo threw away the typing as well as the write. This drives the real
-// LayoutEditor: pick an app action, type a label while the command's write is in
-// flight, let it land, press Undo ONCE, save, and read what the layout holds.
-//
-// Delete the ref in pushHistory (snapshot the `objects` the callback closed over) and
-// the saved Button has lost the label.
+// The server binds the stored Button to its command in the pick's own request, so the
+// editor takes the command into its draft and into every Undo snapshot, without an
+// edit of its own. An Undo that put the old command back would have the next Save
+// unbind the Button. This drives the real LayoutEditor: pick an app action, type a
+// label while the command's write is in flight, let it land, press Undo ONCE, save,
+// and read what the layout holds: the typing is gone, the command is not.
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
-import { eventually, installRenderDom, settle, unmountAndTeardown } from "../test-dom.js";
+import { eventually, installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
 import { ok, reply, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
 import { NoStream } from "../test-fixtures/no-stream.js";
 
@@ -31,8 +27,6 @@ const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query
 const { TooltipProvider } = await import("../components/ui/index.js");
 const { LayoutEditor } = await import("./layout-editor.js");
 const { DEFAULT_STAGE_STATE } = await import("../main/test-render-ctx.js");
-const { __resetForTests: resetStageState } = await import("../main/use-stage-state.js");
-const { __resetReplayCacheForTests: resetReplayCache } = await import("../lib/api.js");
 const { RouterContextProvider, createRouter, createRootRoute, createMemoryHistory } = await import("@tanstack/react-router");
 const router = createRouter({ routeTree: createRootRoute({}), history: createMemoryHistory({ initialEntries: ["/"] }) });
 
@@ -40,30 +34,32 @@ after(() => {
   Element.prototype.getBoundingClientRect = realRect;
   unmountAndTeardown(cleanup, teardown);
 });
-afterEach(() => {
+afterEach(async () => {
   cleanup();
-  resetStageState();
-  resetReplayCache();
+  await resetClientCaches();
 });
 
 const settleAct = async () => act(async () => settle());
 
 describe("a Button pick, landing after the operator typed", () => {
-  test("one Undo takes back the write and leaves what was typed", async () => {
+  test("one Undo takes back what was typed and not the pick, which the server has already bound", async () => {
     let release: () => void = () => {};
     const gate = new Promise<void>((r) => (release = r));
     const f = stubFetchWithLog((url, init) => {
       if (url.includes("/api/automation/registry")) {
         return ok({ triggers: [], conditions: [], actions: [{ id: "display.refresh", label: "Refresh displays", params: [] }] });
       }
-      if (url.endsWith("/api/automation/rules")) {
-        if (init?.method === "POST") {
-          const body = JSON.parse(String(init.body)) as Record<string, unknown>;
-          return gate.then(() => reply(201, { ...body, id: "rule-1", issues: [] }));
-        }
-        // Not the rule just POSTed: this read is not what the test is about.
-        return ok({ rules: [], settings: {} });
+      if (url.endsWith("/api/automation/owned-press") && init?.method === "POST") {
+        // The server makes the Button's command in this one request; held until the test lets it land.
+        const body = JSON.parse(String(init.body)) as { target: { action: unknown } };
+        const rule = {
+          id: "rule-1", name: "Refresh displays", enabled: true, conditions: [], cooldownSec: 0, oncePerService: false, issues: [],
+          trigger: { id: "call.by-name", params: { name: "btn_refresh_displays" } }, action: body.target.action,
+        };
+        return gate.then(() => reply(201, { cue: "btn_refresh_displays", rule }));
       }
+      // Not the rule just written: this read is not what the test is about.
+      if (url.endsWith("/api/automation/rules")) return ok({ rules: [], settings: {} });
       return url.endsWith("/api/state") ? ok(DEFAULT_STAGE_STATE)
         : url.includes("/api/propresenter/instances") ? ok({ list: [], conn: {}, status: {} })
         : url.includes("/api/cues/manifest") ? ok({ version: 1, switches: [], buttons: [] })
@@ -105,8 +101,10 @@ describe("a Button pick, landing after the operator typed", () => {
       fireEvent.click(screen.getByRole("button", { name: "Save" }));
       await settleAct();
 
-      // The pick is taken back and the label typed meanwhile is not.
-      assert.deepEqual(saved.at(-1)!.objects[0].config, { type: "cue-button", cue: "", showDevice: true, label: "Walk" });
+      // The label typed is taken back. The pick is not an edit of the layout: the server has
+      // bound the stored Button, and an Undo that put the old command back would have this Save
+      // unbind it.
+      assert.deepEqual(saved.at(-1)!.objects[0].config, { type: "cue-button", cue: "btn_refresh_displays", showDevice: true });
     } finally {
       f.restore();
     }

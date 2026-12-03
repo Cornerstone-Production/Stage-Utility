@@ -11,7 +11,7 @@
 import { strict as assert } from "node:assert";
 import { after, describe, test } from "node:test";
 
-import { eventually, installDom, isPlumbing, readLedger } from "./test-dom.js";
+import { eventually, installDom, installRenderDom, isPlumbing, readLedger } from "./test-dom.js";
 
 // The client build reads `window`, as it would in a browser.
 const teardown = installDom();
@@ -75,11 +75,24 @@ describe("eventually", () => {
     assert.equal(got, 3);
   });
 
-  test("takes one more look after the last gap, as the wait always did", { timeout: 3000 }, async () => {
+  // The deadline is read from a clock the test owns, so these do not race a real 5 ms budget: under
+  // load the first look alone outlasted it and the wait gave up after one look.
+  test("looks again after a gap that ends inside the budget, and returns what that look finds", { timeout: 3000 }, async () => {
     let looks = 0;
-    // A 5 ms budget is spent inside the first 10 ms gap: the look that follows it is the one that passes.
-    await eventually(() => assert.ok(++looks >= 2, `looked ${looks} time(s)`), 5);
+    // Reads: the deadline (0 + 5), then once after the first failed look (still inside the budget).
+    const reads = [0, 4];
+    await eventually(() => assert.ok(++looks >= 2, `looked ${looks} time(s)`), 5, () => reads.shift() ?? 99);
     assert.equal(looks, 2);
+  });
+
+  test("gives up on the failed look that finds the deadline spent, with no gap after it", { timeout: 3000 }, async () => {
+    let looks = 0;
+    const reads = [0, 6];
+    await assert.rejects(
+      eventually(() => assert.ok(++looks >= 2, `looked ${looks} time(s)`), 5, () => reads.shift() ?? 99),
+      /looked 1 time\(s\)/,
+    );
+    assert.equal(looks, 1);
   });
 
   test("reports the last failure, not a bare timeout, when the thing never arrives", { timeout: 3000 }, async () => {
@@ -187,5 +200,47 @@ describe("installDom and the React act environment", () => {
     assert.notEqual(console.error, before, "the recorder is not installed");
     inner();
     assert.equal(console.error, before, "the teardown left its recorder behind");
+  });
+});
+
+// IntersectionObserver and matchMedia are opt-in because production branches on
+// their ABSENCE (lazy-preview.tsx, history-service-header.tsx, use-media-query.ts,
+// apply-favicon.ts). A default stub would silently flip those branches in every DOM
+// test, so the default leaves both undefined and the opt-in installs and removes them.
+describe("the opt-in platform stubs", () => {
+  const g = globalThis as unknown as { IntersectionObserver?: unknown; matchMedia?: unknown };
+  const win = () => window as unknown as { matchMedia?: (q: string) => { matches: boolean } };
+
+  test("a plain DOM has neither, so the absent-branches stay testable", () => {
+    const off = installDom();
+    try {
+      assert.equal(typeof g.IntersectionObserver, "undefined", "IntersectionObserver was installed by default");
+      assert.equal(typeof win().matchMedia, "undefined", "matchMedia was installed by default");
+    } finally {
+      off();
+    }
+  });
+
+  test("asking for them installs both, and the teardown takes them away again", () => {
+    const off = installDom(undefined, { intersectionObserver: true, matchMedia: true });
+    try {
+      const observer = new (g.IntersectionObserver as new (cb: () => void) => { observe: (el: unknown) => void; disconnect: () => void })(() => {});
+      observer.observe({});
+      observer.disconnect();
+      assert.equal(win().matchMedia?.("(prefers-color-scheme: dark)").matches, false);
+    } finally {
+      off();
+    }
+    assert.equal(typeof g.IntersectionObserver, "undefined", "IntersectionObserver outlived its teardown");
+  });
+
+  test("each is asked for on its own, and installRenderDom passes the request on", () => {
+    const off = installRenderDom({ intersectionObserver: true });
+    try {
+      assert.equal(typeof g.IntersectionObserver, "function");
+      assert.equal(typeof win().matchMedia, "undefined", "matchMedia came along with IntersectionObserver");
+    } finally {
+      off();
+    }
   });
 });

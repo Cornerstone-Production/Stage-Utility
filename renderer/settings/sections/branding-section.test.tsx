@@ -13,7 +13,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, before, describe, test } from "node:test";
 
-import { eventually, installRenderDom } from "../../test-dom.js";
+import { eventually, installRenderDom, settle } from "../../test-dom.js";
 
 const teardown = installRenderDom();
 const { render, screen, cleanup, fireEvent, act, within } = await import("@testing-library/react");
@@ -22,7 +22,6 @@ const { TooltipProvider } = await import("../../components/ui/tooltip-provider.j
 const { BrandingSection } = await import("./branding-section.js");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 
-const settle = () => new Promise((r) => setTimeout(r, 0));
 after(() => {
   cleanup();
   teardown();
@@ -49,6 +48,9 @@ const BASE = {
   showQr: true,
 };
 
+/** The state a test hands the page: its own over BASE. The images count as drawn in the saved colour unless it says otherwise. */
+const stateOf = (state: Partial_ = {}) => ({ ...BASE, appIconDrawnBackground: state.appIconBackground ?? BASE.appIconBackground, ...state });
+
 /** Mount the page over `state`; `accept` is what every write answers. */
 function mount(state: Partial_ = {}, accept = true) {
   const writes: Partial_[] = [];
@@ -60,17 +62,17 @@ function mount(state: Partial_ = {}, accept = true) {
     },
     handleShowQrChange: (v: boolean) => qr.push(v),
   };
-  render(
+  const page = (st: Partial_) =>
     React.createElement(
       TooltipProvider,
       null,
       React.createElement(BrandingSection, {
-        stageState: { ...BASE, ...state },
+        stageState: stateOf(st),
         handlers,
       } as never),
-    ),
-  );
-  return { writes, qr };
+    );
+  const { rerender } = render(page(state));
+  return { writes, qr, rerenderWith: (next: Partial_) => rerender(page(next)) };
 }
 
 /** Asserts absence WITHOUT handing the node to assert, whose failure message would inspect it. */
@@ -139,6 +141,20 @@ describe("the identity hero", () => {
     });
     assert.equal(writes.length, 1, "a blank name was sent");
     assert.equal(input.value, "Stage Utility", "a blank name was left in the field");
+  });
+
+  // handleSetBranding answers false once it has toasted the failure. The saved name
+  // did not change, so nothing else would put it back.
+  test("a refused name is put back to the saved one", async () => {
+    const { writes } = mount({}, false);
+    const input = screen.getByRole("textbox", { name: "App name" }) as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "Renamed app" } });
+      fireEvent.blur(input);
+      await settle();
+    });
+    assert.deepEqual(writes, [{ name: "Renamed app" }]);
+    assert.equal(input.value, "Stage Utility", "a refused name was left in the field");
   });
 
   test("Enter commits the name", async () => {
@@ -491,6 +507,81 @@ const SAVED_ICON = {
   appIconTabBackground: "none",
 };
 
+describe("an icon whose images are not in the saved colour", () => {
+  // A colour saved alone as the tab closed (the images cannot be redrawn as a page goes).
+  // Branding redraws them when it opens, from the saved art, and saves them once.
+  async function opened(state: Partial_, accept = true) {
+    const restoreCanvas = fakeCanvas();
+    const before = globalThis.fetch;
+    const beforeTimeout = AbortSignal.timeout;
+    AbortSignal.timeout = () => new AbortController().signal;
+    globalThis.fetch = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ original: null, crop: { scale: 1, x: 0, y: 0 }, art: "/branding-images/cccccccccccccccc.png" }),
+    })) as unknown as typeof fetch;
+    try {
+      const { writes } = mount({ ...SAVED_ICON, ...state }, accept);
+      await act(async () => new Promise((r) => setTimeout(r, 50)));
+      return writes;
+    } finally {
+      restoreCanvas();
+      globalThis.fetch = before;
+      AbortSignal.timeout = beforeTimeout;
+    }
+  }
+
+  test("are redrawn in the saved colour, once, with the tab background as saved", async () => {
+    const writes = await opened({ appIconBackground: "#123456", appIconDrawnBackground: "#000000", appIconTabBackground: "#2e6691" });
+    const icons = writes.filter((w) => w.icon).map((w) => w.icon as { background: string; tabBackground: string });
+    assert.deepEqual(icons.map((i) => [i.background, i.tabBackground]), [["#123456", "#2e6691"]]);
+    assert.equal(writes.length, 1);
+  });
+
+  const MISMATCH = { appIconBackground: "#123456", appIconDrawnBackground: "#000000" };
+
+  // The server records the drawn colour only when it takes the upload, so a refused one leaves the
+  // mismatch in the stored state and the next open finds it again.
+  test("a redraw the server refuses is tried again the next time Branding opens", async () => {
+    assert.equal((await opened(MISMATCH, false)).filter((w) => w.icon).length, 1, "the first open did not try");
+    cleanup();
+    assert.equal((await opened(MISMATCH, false)).filter((w) => w.icon).length, 1, "the next open did not try again");
+  });
+
+  test("a rerender while the redraw is still running does not start a second", async () => {
+    const restoreCanvas = fakeCanvas();
+    const before = globalThis.fetch;
+    const beforeTimeout = AbortSignal.timeout;
+    AbortSignal.timeout = () => new AbortController().signal;
+    let release: () => void = () => {};
+    const held = new Promise<void>((r) => (release = r));
+    globalThis.fetch = (async () => {
+      await held;
+      return { ok: true, status: 200, json: async () => ({ original: null, crop: { scale: 1, x: 0, y: 0 }, art: "/branding-images/cccccccccccccccc.png" }) };
+    }) as unknown as typeof fetch;
+    try {
+      const { writes, rerenderWith } = mount({ ...SAVED_ICON, ...MISMATCH });
+      await act(async () => new Promise((r) => setTimeout(r, 20)));
+      // The icon's image reference changing re-runs the effect with the same colour pair, still mid-draw.
+      rerenderWith({ ...SAVED_ICON, ...MISMATCH, appIcon192: "/branding-images/dddddddddddddddd.png" });
+      await act(async () => new Promise((r) => setTimeout(r, 20)));
+      release();
+      await act(async () => new Promise((r) => setTimeout(r, 50)));
+      assert.equal(writes.filter((w) => w.icon).length, 1, "the redraw ran twice");
+    } finally {
+      restoreCanvas();
+      globalThis.fetch = before;
+      AbortSignal.timeout = beforeTimeout;
+    }
+  });
+
+  // An install that never stored the colour the images were drawn in is told they match by the
+  // server (iconBackgrounds in app-icon.test.ts), so it never reaches here as a mismatch.
+  test("are left alone when they match", async () => {
+    assert.deepEqual(await opened({ appIconBackground: "#123456", appIconDrawnBackground: "#123456" }), []);
+  });
+});
+
 describe("the icon dialog: two backgrounds, Recolor, and the real shapes", () => {
   /** fetch answering the icon source read, as a saved icon has one. */
   function iconSource() {
@@ -576,7 +667,7 @@ describe("the icon dialog: two backgrounds, Recolor, and the real shapes", () =>
           React.createElement(
             TooltipProvider,
             null,
-            React.createElement(BrandingSection, { stageState: { ...BASE, ...st }, handlers } as never),
+            React.createElement(BrandingSection, { stageState: stateOf(st), handlers } as never),
           ),
         );
       const view = render(tree(state));
@@ -660,7 +751,7 @@ describe("the icon dialog: two backgrounds, Recolor, and the real shapes", () =>
     });
   });
 
-  test("the tab and home screen are picked apart: a tab pick redraws with the home background untouched", async () => {
+  test("the tab and home screen are picked apart: a tab pick is its own small write and redraws no icon", async () => {
     const restoreSource = iconSource();
     const restoreCanvas = fakeCanvas();
     try {
@@ -669,9 +760,9 @@ describe("the icon dialog: two backgrounds, Recolor, and the real shapes", () =>
       const d = within(await dialog("Tab and home-screen icon"));
       await press(button(d, "Tab background black"));
       await act(async () => new Promise((r) => setTimeout(r, 50)));
-      const icon = writes.find((w) => w.icon)?.icon as { background: string; tabBackground: string } | undefined;
-      assert.ok(icon, "no icon was written");
-      assert.deepEqual([icon.tabBackground, icon.background], ["#000000", "#ffffff"]);
+      // The browser draws the tab from the stored art and this colour; the home-screen PNGs are not
+      // redrawn for it, so the write carries the colour and nothing else.
+      assert.deepEqual(writes, [{ iconTabBackground: "#000000" }]);
     } finally {
       restoreCanvas();
       restoreSource();

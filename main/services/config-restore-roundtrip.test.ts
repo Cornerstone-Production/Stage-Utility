@@ -10,14 +10,12 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, test } from "node:test";
+import { test } from "node:test";
 import { deflateSync } from "node:zlib";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-restore-roundtrip-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-restore-roundtrip-", { home: true });
 
 const { configSnapshot, configFiles } = await import("./config-snapshot.js");
 const { stageController } = await import("./stage-controller.js");
@@ -67,10 +65,6 @@ const ctl = stageController as unknown as { broadcast: () => void; recomputeReso
 ctl.broadcast = () => {};
 ctl.recomputeResolved = () => {};
 ctl.startUpdateChecks = () => {};
-
-after(async () => {
-  await fs.rm(TMP, { recursive: true, force: true });
-});
 
 test("the backup of a fresh install, plus saves through the real setters, restores unchanged", async () => {
   await stageController.init();
@@ -141,6 +135,28 @@ test("the backup of a fresh install, plus saves through the real setters, restor
 
 test("the public URL setter refuses what is not a web address, as a restore does", async () => {
   await assert.rejects(() => stageController.setPublicUrl("javascript:alert(1)//"), /http or https/);
+});
+
+test("the public URL setter refuses an address with a user name or password in it, and never repeats them", async () => {
+  // The address goes on the connect QR and into every display link, so a
+  // password typed into it would be handed to everyone who scans the code.
+  // The last three would otherwise land the password in the path: a mistyped
+  // scheme is taken as a host once `http://` is put in front of it.
+  for (const url of [
+    "http://admin:hunter22@stage.example.org",
+    "operator:hunter22@stage.example.org",
+    "https://admin@stage.example.org",
+    "https:/admin:hunter22@stage.example.org",
+    "ftp://operator:hunter22@stage.example.org",
+    "admin:1234/x@stage.example.org",
+  ]) {
+    await assert.rejects(
+      () => stageController.setPublicUrl(url),
+      (err: Error) => !/hunter22|admin|operator/.test(err.message),
+      url,
+    );
+  }
+  assert.doesNotMatch(String(stageController.getState().publicUrl), /@/, "a refused address was kept");
 });
 
 test("the caption colour setter writes no key a restore would refuse", async () => {

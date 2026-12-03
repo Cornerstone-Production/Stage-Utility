@@ -1,12 +1,10 @@
 import assert from "node:assert/strict";
-import { describe, it, beforeEach, after } from "node:test";
+import { describe, it, beforeEach } from "node:test";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-notes-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-notes-", { home: true });
 
 const { notesStore } = await import("./notes-store.js");
 const { configFiles, runtimeFiles } = await import("./config-snapshot.js");
@@ -84,8 +82,6 @@ describe("notes content", () => {
     assert.equal(before.mtimeMs, after.mtimeMs, "a no-op must not write");
   });
 });
-
-after(() => fs.rm(TMP, { recursive: true, force: true }));
 
 // The object id is chosen by the CLIENT — it arrives in a request body — and is
 // used as a property name. CodeQL caught this as a high-severity remote

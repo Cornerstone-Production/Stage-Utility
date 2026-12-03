@@ -20,13 +20,11 @@
 
 import assert from "node:assert/strict";
 import { describe, it, beforeEach, afterEach, mock } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { feedLiveTick, loadLiveConsumers, makeLive } from "./fixtures/live-dto.js";
+import { captureConsole } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-opening-item-split-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-opening-item-split-", { home: true });
 
 // Through the settings store, not setAppTimeZone: every settings read re-applies
 // the saved zone (null means the host's), so a recorder that reads settings on
@@ -42,6 +40,7 @@ const { attendanceStore } = await import("./attendance-store.js");
 const { serviceTimelineRecorder } = await import("./service-timeline-recorder.js");
 const { splRecorder } = await import("./spl-recorder.js");
 const { attendanceRecorder } = await import("./attendance-recorder.js");
+await loadLiveConsumers();
 
 const OCC_1 = "200000001";
 const OCC_2 = "200000003";
@@ -65,43 +64,37 @@ const RECORDERS: { name: string; rec: Held; store: Store }[] = [
   { name: "service-timeline-recorder", rec: serviceTimelineRecorder as unknown as Held, store: serviceTimelineStore as unknown as Store },
 ];
 
-/** One live tick, at `at` (ISO), on `occ`, fed to all three recorders in the
- *  same order live-poller.ts uses (spl, attendance, timeline). */
+/** One live tick, at `at` (ISO), on `occ`, fed to every consumer in
+ *  live-poller.ts's order (see fixtures/live-dto.ts). */
 function tick(
   at: string,
   occ: { id: string | null; startsAt: string | null },
   item: { id: string; title: string; lengthSec?: number | null; liveStartAt?: string },
 ): Promise<unknown> {
   mock.timers.setTime(Date.parse(at));
-  const live = {
-    mode: "item" as const,
-    currentItemId: item.id,
-    label: item.title,
-    itemType: null,
-    lengthSec: item.lengthSec ?? null,
-    liveStartAt: item.liveStartAt ?? at,
-    targetAt: null,
-    serverNow: at,
-    currentItemTitle: item.title,
-    nextItemTitle: null,
-    serviceTimeId: occ.id,
-    serviceTimeStartsAt: occ.startsAt,
-    beforeServiceStart: false,
-  };
-  return Promise.all([
-    splRecorder.onLiveTick(live),
-    attendanceRecorder.onLiveTick(live),
-    serviceTimelineRecorder.onLiveTick(live),
-  ]);
+  return feedLiveTick(
+    makeLive({
+      mode: "item",
+      currentItemId: item.id,
+      label: item.title,
+      itemType: null,
+      lengthSec: item.lengthSec ?? null,
+      liveStartAt: item.liveStartAt ?? at,
+      serverNow: at,
+      currentItemTitle: item.title,
+      serviceTimeId: occ.id,
+      serviceTimeStartsAt: occ.startsAt,
+      beforeServiceStart: false,
+    }),
+  );
 }
 
 describe("a held record splits when the next service's OPENING item goes live", () => {
   let logs: string[] = [];
-  let originalLog: typeof console.log;
   let planId = "";
   let n = 0;
 
-  beforeEach(() => {
+  beforeEach((t) => {
     mock.timers.enable({ apis: ["Date"] }); // Date only — the debounced persist still uses a real timer
     planId = `plan-${++n}`; // a fresh key space per case, so no store entry leaks between them
     (stageController as unknown as { getState(): unknown }).getState = () => ({
@@ -119,15 +112,10 @@ describe("a held record splits when the next service's OPENING item goes live", 
       (rec as unknown as { lastAiring: unknown; inheritedAiring: unknown }).lastAiring = null;
       (rec as unknown as { lastAiring: unknown; inheritedAiring: unknown }).inheritedAiring = null;
     }
-    logs = [];
-    originalLog = console.log;
-    console.log = (...args: unknown[]) => {
-      logs.push(args.map(String).join(" "));
-    };
+    logs = captureConsole(t, "log");
   });
 
   afterEach(() => {
-    console.log = originalLog;
     for (const { rec } of RECORDERS) {
       rec.forget(rec.currentKey ?? "");
       rec.current = null;

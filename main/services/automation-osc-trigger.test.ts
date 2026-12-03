@@ -13,13 +13,9 @@
 
 import assert from "node:assert/strict";
 import { describe, test, before, beforeEach, after } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-osc-trigger-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-osc-trigger-", { home: true });
 
 const { AUTOMATION_TRIGGERS, triggersForChannel } = await import("./automation-triggers.js");
 const { automationEngine } = await import("./automation-engine.js");
@@ -35,7 +31,6 @@ const feed = (values: Record<string, number | string | boolean>) => ({ values })
 
 after(async () => {
   oscManager.stop();
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 describe("the osc.value edge", () => {
@@ -260,13 +255,6 @@ async function onlyRule(params: Record<string, string | number>): Promise<void> 
 describe("a rule driven by real inbound OSC", () => {
   before(async () => {
     oscDeps.lookup = async () => [];
-    await fs.writeFile(
-      path.join(TMP, "osc-targets.json"),
-      JSON.stringify([
-        { id: TARGET_ID, name: "Desk", enabled: true, config: { host: DESK_IP, port: 8000 } },
-      ]),
-      "utf8",
-    );
     // An OS-assigned port, so this never contends with a real instance on
     // udp/9000 — nothing here needs the socket, but init binds one regardless.
     // bindEphemeralFeedbackPort() asks the manager's own socket, not a probe
@@ -274,7 +262,7 @@ describe("a rule driven by real inbound OSC", () => {
     // rebind later — that gap is exactly what let two test files racing under
     // CI's parallel workers land on the same port (see osc-manager.ts).
     await oscManager.bindEphemeralFeedbackPort();
-    await oscManager.reloadTargets();
+    await oscManager.importTargets([{ id: TARGET_ID, name: "Desk", enabled: true, config: { host: DESK_IP, port: 8000 } }]);
   });
 
   beforeEach(async () => {

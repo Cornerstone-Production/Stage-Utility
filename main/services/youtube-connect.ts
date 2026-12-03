@@ -16,6 +16,7 @@
 
 import { scrub } from "./scrub.js";
 import { errorMessage } from "./errors.js";
+import { replyText } from "./reply-error.js";
 import { integrationManager } from "./integration-manager.js";
 
 const DEVICE_CODE_URL = "https://oauth2.googleapis.com/device/code";
@@ -199,7 +200,7 @@ async function finishSuccess(a: Attempt, accessToken: string, refreshToken: stri
     await youtubeConnectDeps.saveConnection(refreshToken, channelTitle ?? "");
   } catch (err) {
     if (attempt !== a) return; // cancelled or disconnected while saving
-    const message = `The token could not be saved: ${errorMessage(err)}`;
+    const message = `The token could not be saved: ${replyText(errorMessage(err))}`;
     attempt = null;
     lastError = message;
     console.warn(`[youtube] connect: ${scrub(message)}`);

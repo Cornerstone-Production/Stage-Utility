@@ -25,7 +25,9 @@ import {
   FieldSet,
   toast,
 } from "../../components/ui";
+import { logFailure } from "../../lib/report-failure";
 import { settingText } from "./advanced-settings";
+import { postArchive } from "./data-archive-request";
 
 interface ServiceMeta {
   serviceKey: string;
@@ -44,6 +46,18 @@ interface ImportPlan {
   newBaptismSessions: number;
 }
 
+/** What the import route answers: the services it touched, any raw sample
+ *  file it could not write, and what became of their boot-close gaps. */
+interface ImportOutcome {
+  added: ServiceMeta[];
+  merged: ServiceMeta[];
+  replaced: ServiceMeta[];
+  rawFilesFailed?: { file: string; reason: string }[];
+  /** Imported services whose boot-close gap was repaired, and why the repair
+   *  could not run or save (ImportResult in archive-bundle.ts). */
+  gapsRepaired: string[];
+  gapRepairFailed: string | null;
+}
 
 const CHOICES: { id: Choice; label: string; hint: string }[] = [
   {
@@ -88,14 +102,15 @@ export function DataArchivePanel() {
     setBusy(true);
     setPending(null);
     try {
-      const res = await fetch("/api/archive/inspect", { method: "POST", body: await file.arrayBuffer() });
-      const body = await res.json();
-      if (!res.ok) throw new Error(body?.error ?? "Could not read that archive.");
-      setPending({ file, plan: body as ImportPlan });
+      const plan = await postArchive<ImportPlan>("/api/archive/inspect", await file.arrayBuffer(), {
+        failure: "Could not read that archive.",
+      });
+      setPending({ file, plan });
       setChoice("skip"); // keeping what is here is always the default
 
     } catch (err) {
       toast.error(errorMessage(err));
+      logFailure("archive", "read that archive", err);
     } finally {
       setBusy(false);
     }
@@ -105,13 +120,10 @@ export function DataArchivePanel() {
     if (!pending) return;
     setBusy(true);
     try {
-      const res = await fetch("/api/archive/import", {
-        method: "POST",
+      const body = await postArchive<ImportOutcome>("/api/archive/import", await pending.file.arrayBuffer(), {
         headers: { "X-Archive-Mode": choice },
-        body: await pending.file.arrayBuffer(),
+        failure: "Import failed.",
       });
-      const body = await res.json();
-      if (!res.ok) throw new Error(body?.error ?? "Import failed.");
       const parts = [
         body.added.length > 0 && `added ${plural(body.added.length, "service")}`,
         body.merged.length > 0 && `merged ${body.merged.length}`,
@@ -126,7 +138,14 @@ export function DataArchivePanel() {
         toast.error(
           `Import finished, but ${plural(failed.length, "raw sample file")} could not be written ` +
             `(${failed[0].reason}). The services are here; their samples are not. Check disk space, ` +
-            `then import again — keep the file.`,
+            `then import again — keep the file.` +
+            (body.gapRepairFailed ? ` A length a crash left out could not be filled in either; it is tried again when the server next starts.` : ""),
+        );
+      } else if (body.gapRepairFailed) {
+        // The records landed; filling a length a crash left out in them did not.
+        toast.error(
+          `Import done${parts.length ? `: ${parts.join(", ")}` : ""}, but a length a crash left out in them ` +
+            `could not be filled in (${body.gapRepairFailed}). It is tried again when the server next starts.`,
         );
       } else {
         toast.success(
@@ -139,6 +158,7 @@ export function DataArchivePanel() {
       setChoice("skip");
     } catch (err) {
       toast.error(errorMessage(err));
+      logFailure("archive", "import that archive", err);
     } finally {
       setBusy(false);
     }

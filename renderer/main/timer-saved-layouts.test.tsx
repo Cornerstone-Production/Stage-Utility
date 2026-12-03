@@ -83,7 +83,7 @@ const SAVED: { name: string; old: Record<string, unknown>; timer: Record<string,
 ];
 
 const pcoLive = {
-  mode: "item", label: "Message", lengthSec: 60, liveStartAt: new Date(NOW - 72_000).toISOString(),
+  mode: "item", currentItemId: "message", label: "Message", lengthSec: 60, liveStartAt: new Date(NOW - 72_000).toISOString(),
   targetAt: null, serverNow: new Date(NOW).toISOString(), nextItemTitle: "Announcements",
 } as unknown as PcoLiveDTO;
 

@@ -6,8 +6,11 @@
 // their place on the drawing when the background changes or is re-converted.
 // See docs/features/stageplots.md.
 //
-// It imports nothing: the public page's contract (servicecue-publish.ts) takes
-// STAGEPLOT_LIMITS from here, and the ServiceCue Worker and plain Node load it.
+// It imports only limits.ts, which imports nothing: the public page's contract
+// (servicecue-publish.ts) takes STAGEPLOT_LIMITS from here, and the ServiceCue
+// Worker and plain Node load it, so both import with their .ts extension.
+
+import { MAX_IMAGE_BYTES, MAX_PDF_BYTES } from "./limits.ts";
 
 export type VenueKind = "home" | "offsite";
 
@@ -184,8 +187,8 @@ export interface PlotItem {
 /**
  * A connection point's link to a device on a patch sheet. Read-only: the point takes the
  * device's name and colour while the sheet can be read and the device is there, and lists
- * the channels whose path runs through it. lastName and lastColor are what it showed when
- * the plot was last saved, and what it shows ("unlinked") when the sheet cannot be read or
+ * the channels whose path runs through it. lastName and lastColor are what the device had at
+ * the last patch save, and what the point shows ("unlinked") when the sheet cannot be read or
  * the device is gone. See docs/features/stageplots.md#patch-link.
  */
 export interface PatchLink {
@@ -302,9 +305,9 @@ export interface PublishedPlot {
 
 export const STAGEPLOT_LIMITS = {
   /** The largest PNG or JPEG upload, and the largest page raster. */
-  imageBytes: 12 * 1024 * 1024,
+  imageBytes: MAX_IMAGE_BYTES,
   /** The largest PDF upload. */
-  pdfBytes: 25 * 1024 * 1024,
+  pdfBytes: MAX_PDF_BYTES,
   venues: 50,
   plotsPerVenue: 20,
   backgrounds: 50,

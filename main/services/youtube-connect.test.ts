@@ -9,6 +9,7 @@
 
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
+import { captureConsole } from "./fixtures/capture-console.js";
 
 import {
   __resetForTests,
@@ -265,7 +266,7 @@ describe("polling", () => {
     assert.equal(timers.length, 0, "nothing may poll after a terminal state");
   });
 
-  test("a channels.list failure still saves the token, but logs why the channel name is unknown", async () => {
+  test("a channels.list failure still saves the token, but logs why the channel name is unknown", async (t) => {
     installFakes();
     await startPending();
     handlers[TOKEN] = () => ({
@@ -274,14 +275,8 @@ describe("polling", () => {
     });
     handlers[CHANNELS] = () => ({ status: 403, body: { error: { message: "insufficient scope" } } });
 
-    const warnings: string[] = [];
-    const realWarn = console.warn;
-    console.warn = (...args: unknown[]) => warnings.push(args.map(String).join(" "));
-    try {
-      await advance(5000);
-    } finally {
-      console.warn = realWarn;
-    }
+    const warnings = captureConsole(t, "warn");
+    await advance(5000);
 
     assert.deepEqual(saved, [{ refreshToken: "refresh-1", channelTitle: "" }]);
     assert.ok(
@@ -459,6 +454,24 @@ describe("race safety", () => {
 
     assert.deepEqual(saved, [], "a cancel during the channel-title lookup must still block the save");
     assert.deepEqual(await status(), { status: "idle" });
+  });
+
+  test("a saver that fails on a file names no file on the server in the sentence", async () => {
+    installFakes();
+    await startPending();
+    youtubeConnectDeps.saveConnection = async () => {
+      throw new Error("EACCES: permission denied, open '/srv/stage-utility/secrets.bin'");
+    };
+    handlers[TOKEN] = () => ({ status: 200, body: { access_token: "access-1", refresh_token: "refresh-1" } });
+    handlers[CHANNELS] = () => ({ status: 200, body: { items: [{ snippet: { title: "Grace Church" } }] } });
+
+    await advance(5000);
+
+    const shown = await status();
+    const message = "message" in shown ? (shown.message ?? "") : "";
+    assert.ok(message, `no error was reported: ${JSON.stringify(shown)}`);
+    assert.ok(!message.includes("/srv/stage-utility"), `the status names a path: ${message}`);
+    assert.match(message, /EACCES/, "the code is lost");
   });
 
   test("a rejecting saver surfaces a sentence instead of vanishing silently", async () => {

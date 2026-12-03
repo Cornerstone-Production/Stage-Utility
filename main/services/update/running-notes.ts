@@ -19,6 +19,7 @@
 
 import { errorMessage, fetchFailureMessage } from "../errors.js";
 import { releasePageUrl } from "../github-repo.js";
+import { replyMessage } from "../reply-error.js";
 import { releaseTagOf } from "../release-tags.js";
 import { updateNoticesStore, type KeptReleaseNotes } from "../update-notices-store.js";
 import { pkgVersion } from "../updater.js";
@@ -127,7 +128,7 @@ export async function runningReleaseNotes(deps: RunningNotesDeps = {}): Promise<
     // not kept, and the next press fetches again.
     const why = errorMessage(err);
     warn(`[updater] fetched the release notes for ${tag} but could not keep them: ${why}`);
-    return { ...answer, keepFailed: why };
+    return { ...answer, keepFailed: replyMessage(err) };
   }
 }
 

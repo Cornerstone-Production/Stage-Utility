@@ -339,7 +339,10 @@ describe("panel settings kept aside", () => {
     assert.deepEqual(view("c1")?.qsysInactive, [other]);
     assert.equal((await callRoute(viewRoutes, "/api/views/c1/qsys-inactive/dismiss", { method: "POST", body: { entry: other } })).status, 200);
     assert.equal(view("c1")?.qsysInactive, undefined, "an empty list was left behind");
-    assert.equal((await callRoute(viewRoutes, "/api/views/nope/qsys-inactive/dismiss", { method: "POST", body: { entry: other } })).status, 404);
+    // A view that is not there throws, and the dispatcher answers it by replyStatus.
+    const { replyStatus } = await import("../reply-error.js");
+    const ghost = await callRoute(viewRoutes, "/api/views/nope/qsys-inactive/dismiss", { method: "POST", body: { entry: other } }).then(() => null, (e: unknown) => e);
+    assert.equal(replyStatus(ghost), 404, "a view that is not there answered itself, or not as a 404");
     assert.equal((await callRoute(viewRoutes, "/api/views/c1/qsys-inactive/dismiss", { method: "POST", body: {} })).status, 400);
   });
 

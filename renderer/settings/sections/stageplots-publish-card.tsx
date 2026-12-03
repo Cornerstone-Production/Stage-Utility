@@ -22,10 +22,8 @@
 // selected, to be copied by hand.
 
 import { useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import { CircleXIcon, CopyIcon, GlobeIcon, RefreshCwIcon, TriangleAlertIcon } from "lucide-react";
 
-import type { PublishSettingsDTO } from "@main/types/servicecue-publish-status";
 import type { PendingRemovalView, VenueView } from "@main/types/stageplots";
 import { STAGEPLOTS_PATH } from "@main/types/servicecue-publish";
 import { plural } from "@main/services/plural";
@@ -33,7 +31,7 @@ import { plural } from "@main/services/plural";
 import { Button } from "../../components/ui/button";
 import { Switch } from "../../components/ui/switch";
 import { confirm } from "../../components/ui/confirm-dialog";
-import { invoke } from "../../lib/api";
+import type { ApiError } from "../../lib/api";
 import { logReadFailure } from "../../lib/client-log";
 import { useCopyFeedback } from "../../lib/use-copy-feedback";
 import { formatClock } from "../../lib/clock-format";
@@ -42,6 +40,7 @@ import { useResyncOn } from "../../lib/use-resync-on";
 import { Mono } from "../../main/stageplots/mono";
 import { stageplotsApi } from "../../main/stageplots/stageplots-api";
 import { SettingsInAdvancedLink } from "./servicecue-public-link";
+import { usePublishQuery } from "./servicecue-publish-query";
 import { zonedDayLabel } from "./plan-date-label";
 import { CardHeader, iconButton, type Save } from "./stageplots-shared";
 
@@ -64,15 +63,6 @@ const SAVED_HERE = "Your plots save and show on this network as usual; only the 
 const pill = "inline-flex h-5 items-center gap-1.5 rounded-full px-2 text-[11px] leading-[13px] font-medium";
 const statusLine = "flex items-start gap-[7px] text-caption1 [&>svg]:mt-px [&>svg]:size-3.5 [&>svg]:shrink-0";
 
-/** The Public link card's address and whether a token is saved for it: the page this server publishes to. */
-function usePublishTarget() {
-  return useQuery({
-    queryKey: ["stageplots", "publish-target"],
-    queryFn: () => invoke<PublishSettingsDTO>("servicecue:getPublish"),
-    staleTime: 60_000,
-  });
-}
-
 /** What names the venue's link without carrying it: changed by a publish, regenerate or move, never by a republish. */
 function linkKey(venue: VenueView): string | null {
   const pub = venue.publish;
@@ -85,20 +75,22 @@ function linkKey(venue: VenueView): string | null {
  * (linkAt: a publish, regenerate or move, here or from another desk), never on a republish, which
  * every edit sets off. Until the read for a new link answers, no link is offered, never the one
  * before it; Try again keeps the link it has while it reads. A read that fails is said on the
- * client log and on the card.
+ * client log and on the card; a refusal (403: this page was opened by a host name the server
+ * does not answer, see SECURITY.md) carries the server's sentence, since trying again cannot help.
  */
-export function usePublishedLink(venue: VenueView): { url: string | null; failed: boolean; retry: () => void } {
+export function usePublishedLink(venue: VenueView): { url: string | null; failed: boolean; refused: string | null; retry: () => void } {
   const key = linkKey(venue);
   const [attempt, setAttempt] = useState(0);
-  const [read, setRead] = useState<{ key: string; url: string | null; failed: boolean } | null>(null);
+  const [read, setRead] = useState<{ key: string; url: string | null; failed: boolean; refused: string | null } | null>(null);
   useEffect(() => {
     if (key === null) return;
     let live = true;
     stageplotsApi.link(venue.id).then(
-      (r) => live && setRead({ key, url: r.url, failed: false }),
+      (r) => live && setRead({ key, url: r.url, failed: false, refused: null }),
       (err: unknown) => {
         logReadFailure("stageplots", `the public link of ${venue.name}`, err);
-        if (live) setRead((was) => ({ key, url: was?.key === key ? was.url : null, failed: true }));
+        const refused = (err as ApiError).status === 403 ? (err as ApiError).message : null;
+        if (live) setRead((was) => ({ key, url: was?.key === key ? was.url : null, failed: true, refused }));
       },
     );
     return () => {
@@ -108,7 +100,9 @@ export function usePublishedLink(venue: VenueView): { url: string | null; failed
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, attempt, venue.id]);
   const retry = () => setAttempt((n) => n + 1);
-  return read && read.key === key ? { url: read.url, failed: read.failed, retry } : { url: null, failed: false, retry };
+  return read && read.key === key
+    ? { url: read.url, failed: read.failed, refused: read.refused, retry }
+    : { url: null, failed: false, refused: null, retry };
 }
 
 /**
@@ -118,7 +112,7 @@ export function usePublishedLink(venue: VenueView): { url: string | null; failed
  * page up again. Never a secret: the server does not send them.
  */
 function PendingLinks({ pending, save }: { pending: readonly PendingRemovalView[]; save: Save }) {
-  const target = usePublishTarget();
+  const target = usePublishQuery();
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   if (pending.length === 0) return null;
@@ -203,13 +197,13 @@ export function PublishCard({
 }) {
   const pub = venue.publish ?? null;
   // The Public link card's address, for the host and whether there is a page to publish to.
-  const target = usePublishTarget();
+  const target = usePublishQuery();
   const [working, setWorking] = useState<Action | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** What the server said beside a success: a copy left on a page this server cannot reach. Kept until another venue. */
   const [notice, setNotice] = useState<string | null>(null);
   // No timer: the status stays until another venue or link, and a failed copy selects the field.
-  const { state: copyState, copy: copyLink, reset: resetCopy } = useCopyFeedback(null);
+  const { state: copyState, copy: copyLink, reset: resetCopy } = useCopyFeedback({ fail: "Couldn't copy the link — select it and copy it by hand", tag: "stageplots" }, null);
   const copy = copyState === "failed" ? "select" : copyState;
   const fieldRef = useRef<HTMLInputElement>(null);
 
@@ -350,12 +344,16 @@ export function PublishCard({
           {published.failed && (
             <p role="alert" className={cn(statusLine, "-mt-1.5 text-danger-11")}>
               <CircleXIcon aria-hidden />
-              <span>
-                The link could not be read from the server.{" "}
-                <button type="button" className="underline underline-offset-2" onClick={published.retry}>
-                  Try again
-                </button>
-              </span>
+              {published.refused ? (
+                <span>{published.refused}</span>
+              ) : (
+                <span>
+                  The link could not be read from the server.{" "}
+                  <button type="button" className="underline underline-offset-2" onClick={published.retry}>
+                    Try again
+                  </button>
+                </span>
+              )}
             </p>
           )}
           {copy === "copied" && (

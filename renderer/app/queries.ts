@@ -13,10 +13,13 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { invoke as ipc } from "../lib/api";
+import { STAGE_STATE_KEY } from "../main/use-stage-state";
 import type { WirelessChannel } from "../settings/types";
 
 export const QUERY_KEYS = {
-  stageState: ["stage:getState"] as const,
+  /** Kept by the stage-state store (main/use-stage-state.ts), which reads and
+   *  pushes it: read it with useStageState, write it through lib/optimistic. */
+  stageState: STAGE_STATE_KEY,
   serviceTypes: ["stage:listServiceTypes"] as const,
   /** The service type is a LATER element so invalidating ["stage:listPlans"]
    *  with no id clears every variant by prefix — which handlers rely on. */
@@ -28,13 +31,6 @@ export const QUERY_KEYS = {
   slotPresets: ["presets:list"] as const,
   updateStatus: ["update:status"] as const,
 };
-
-export function useStageStateQuery() {
-  return useQuery({
-    queryKey: QUERY_KEYS.stageState,
-    queryFn: () => ipc<StageState>("stage:getState"),
-  });
-}
 
 /**
  * All service types. Gated on PCO being configured, as the plan and

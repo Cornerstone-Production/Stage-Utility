@@ -11,18 +11,14 @@
 // same function start() runs on its timer.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
 import * as http from "node:http";
-import * as os from "node:os";
-import * as path from "node:path";
 import { after, before, test } from "node:test";
 
 import { serveOnSocket, type SocketServer } from "./fixtures/socket-server.js";
 import { createSseReader } from "./sse-reader.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-heartbeat-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-heartbeat-", { home: true });
 
 const { RemoteServer, writeSseHeartbeats } = await import("./remote-server.js");
 const { SSE_HEARTBEAT_EVENT } = await import("../types/sse.js");
@@ -35,7 +31,6 @@ before(async () => {
 
 after(async () => {
   await server.close();
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 test("the heartbeat is a named event, which EventSource dispatches, not a comment it drops", async () => {

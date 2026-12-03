@@ -241,9 +241,9 @@ export async function planImport(
     if (existing.name !== parsed.name) differences.push({ field: "name", here: existing.name, file: parsed.name });
     differences.push(...sourceDifferences(existing.source, parsed.source));
     differences.push(...audioDifferences(existing, parsed));
-    // Only a password the file carries is compared, against the stored one, and
-    // the difference names neither value.
-    if (pw.password !== undefined && pw.password !== (await readPassword(id))) differences.push({ field: "password" });
+    // A password the file carries replaces the stored one. It is never compared
+    // with it: an answer that said whether they matched would be a way to guess it.
+    if (pw.password !== undefined) differences.push({ field: "password" });
     // A replaced pull feed whose file carries no password keeps the one stored
     // here, so an SRT address takes it as its passphrase: held to the same rule
     // parseFeedInput applies to a feed edited that way. Not when the address is

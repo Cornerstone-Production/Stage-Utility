@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, test, beforeEach } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-process.env.STAGE_UTILITY_DATA = await fs.mkdtemp(path.join(os.tmpdir(), "su-announce-"));
+tempDataDir("su-announce-");
 
 const { addBroadcastListener, setSubscriberCheck } = await import("../broadcaster.js");
 const { updateNoticesStore } = await import("../update-notices-store.js");

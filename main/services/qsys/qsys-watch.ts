@@ -30,7 +30,7 @@
 // hands over in the same shape. An empty push is parsed and dropped: no
 // broadcast, no line, nothing cached.
 
-import { backoffMs } from "../backoff.js";
+import { backoffMs } from "../timers.js";
 import { addSubscriptionListener, broadcast, channelNamedByClient } from "../broadcaster.js";
 import { errorMessage } from "../errors.js";
 import { scrub } from "../scrub.js";
