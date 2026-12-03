@@ -26,7 +26,7 @@ import { type RouteCtx, json, error, BodyTooLargeError, isDisplayKind, MAX_CONFI
 import { isLayoutShape, isSlotsLayoutValue, type ViewSurface } from "../../types/views.js";
 import type { ViewKind, LayoutDTO, LayoutObject, Slot, ViewSlotsLayout, SlotsPreviewTarget, SlotsScope } from "../../types/stage.js";
 import { readSlotsTarget, INVALID_TARGET, TARGET_ERROR } from "../slots-target-body.js";
-import { LayoutConflictError, QsysPanelRefused, SlotsNotFoundError, stageController, ViewScreensChangedError, ViewShownError } from "../stage-controller.js";
+import { LayoutConflictError, SlotsNotFoundError, stageController, ViewScreensChangedError, ViewShownError } from "../stage-controller.js";
 import { parseQsysPanelBlock, type QsysPanelBlock } from "../../types/qsys.js";
 import { isSelectionList } from "../../types/calendar.js";
 import { calendarBroadcaster } from "../calendar-broadcaster.js";
@@ -107,13 +107,8 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         error(res, qsys.error);
         return;
       }
-      try {
-        const state = await stageController.createView(name ?? "", kind, surface, qsys?.block ?? null);
-        json(res, state, 201);
-      } catch (err) {
-        if (!(err instanceof QsysPanelRefused)) throw err;
-        error(res, err.message, err.status);
-      }
+      // A refusal (QsysPanelRefused, a taken slug) declares its status: the dispatcher answers it.
+      json(res, await stageController.createView(name ?? "", kind, surface, qsys?.block ?? null), 201);
       return;
     }
 
@@ -368,12 +363,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     if (method === "POST" && dismissMatch) {
       const body = await readJsonObject(req);
       if (!("entry" in body)) return error(res, "entry (the kept-aside settings, as GET /api/state lists them) is required");
-      try {
-        json(res, await stageController.dismissQsysInactive(dismissMatch[1], body.entry));
-      } catch (err) {
-        if (!(err instanceof QsysPanelRefused)) throw err;
-        error(res, err.message, err.status);
-      }
+      json(res, await stageController.dismissQsysInactive(dismissMatch[1], body.entry));
       return;
     }
 
@@ -579,20 +569,13 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
       if (hasServiceCueLayout) state = await stageController.setViewServiceCueLayout(id, serviceCueLayoutId as string | null);
       if (hasHideChrome) state = await stageController.setViewHideChrome(id, body.hideChrome as boolean);
       if (hasShowInSidebar) state = await stageController.setViewShowInSidebar(id, body.showInSidebar as boolean);
-      if (qsys) {
-        try {
-          state = await stageController.setViewQsys(id, qsys);
-        } catch (err) {
-          // Taken between the check above and here: another save landed during this
-          // body's awaits. Accepted, and narrow (two operators claiming one address in
-          // the same moment): the fields applied above this have landed, and the 400
-          // says the address did not. Holding the slug across the awaits would need a
-          // reservation the controller does not keep for any other field.
-          if (!(err instanceof QsysPanelRefused)) throw err;
-          error(res, err.message, err.status);
-          return;
-        }
-      }
+      // A slug taken between the check above and here (another save landed during this
+      // body's awaits) throws QsysPanelRefused, a 400 the dispatcher answers. Accepted,
+      // and narrow (two operators claiming one address in the same moment): the fields
+      // applied above this have landed, and the 400 says the address did not. Holding the
+      // slug across the awaits would need a reservation the controller does not keep for
+      // any other field.
+      if (qsys) state = await stageController.setViewQsys(id, qsys);
       if (calendarFilters) {
         state = await stageController.setViewCalendarFilters(id, calendarFilters.sources, calendarFilters.tags);
         // Forced past the subscriber gate and NOT awaited. The operator who just
