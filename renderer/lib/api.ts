@@ -813,6 +813,7 @@ export type IpcChannel =
   | "wireless:removeConnection"
   | "wireless:setMeterRate"
   | "wireless:testConnection"
+  | "wireless:trustCertificate"
   | "wireless:updateConnection"
   | "youtube:connectCancel"
   | "youtube:connectDisconnect"
@@ -1841,6 +1842,11 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
     case "wireless:testConnection": {
       const id = p.id as string;
       return post<T>(`/api/wireless/connections/${encodeURIComponent(id)}/test`);
+    }
+
+    case "wireless:trustCertificate": {
+      const id = p.id as string;
+      return post<T>(`/api/wireless/connections/${encodeURIComponent(id)}/trust-certificate`, { sha256: p.sha256 });
     }
 
     // The picker list (id + label, including channels that have never reported).

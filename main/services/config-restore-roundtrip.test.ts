@@ -27,6 +27,8 @@ const { saveLayoutImage } = await import("./layout-image-store.js");
 const { claim, updateDevices } = await import("./kiosk-devices-store.js");
 const { videoService } = await import("./video/video-service.js");
 const { automationEngine } = await import("./automation-engine.js");
+const { wirelessStore } = await import("./wireless-store.js");
+const { makeCertificate } = await import("./fixtures/self-signed-page.js");
 
 /** A real 1x1 PNG, built here so the branding upload's content check sees one. */
 function tinyPng(): string {
@@ -111,8 +113,20 @@ test("the backup of a fresh install, plus saves through the real setters, restor
     { id: "s1", channel: "07", order: 0, link: { kind: "pco", matchBy: "position", positions: [{ name: "Vocals" }] }, deviceBinding: null, displayName: null, photoUrl: null } as never,
   ], { kind: "default", serviceTypeId: "123" });
 
+  // A Spectera connection with the certificate it remembered, as wireless-manager writes it.
+  await wirelessStore.save([
+    {
+      id: "w1",
+      name: "Base station",
+      providerId: "sennheiser-spectera",
+      enabled: false,
+      config: { host: "192.0.2.40" },
+      tlsPin: { certPem: makeCertificate().cert, trustedAt: "2026-09-14T10:00:00.000Z" },
+    },
+  ]);
+
   const bundle = JSON.parse(JSON.stringify(await configSnapshot.build()));
-  for (const name of ["settings.json", "views.json", "saved-colors.json", "notes.json", "history-milestones.json", "kiosk-devices.json", "video-feeds.json", "automation-rules.json", "slots.json"]) {
+  for (const name of ["settings.json", "views.json", "saved-colors.json", "notes.json", "history-milestones.json", "kiosk-devices.json", "video-feeds.json", "automation-rules.json", "slots.json", "wireless-connections.json"]) {
     assert.ok(Object.hasOwn(bundle.files, name), `${name} should be in the backup`);
   }
   const images = Object.keys(bundle.images ?? {});

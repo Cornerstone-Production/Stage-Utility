@@ -9,7 +9,9 @@ import { errorMessage } from "./errors.js";
 import { SavedList } from "./saved-list.js";
 import { newTargetName, requireTarget } from "./target-list.js";
 
-import type { WirelessConnection } from "../types/devices.js";
+import type { CertificateEvent, TlsPin, WirelessConnection, WirelessConnectionView } from "../types/devices.js";
+import type { ConnectedWith } from "./device-manager.js";
+import { pinFromStored, toStoredPin } from "../providers/wireless/tls-certificate.js";
 import type { ConnectionState, IntegrationDescriptor } from "../types/integrations.js";
 import { providerRegistry } from "../providers/registry.js";
 import { broadcast } from "./broadcaster.js";
@@ -20,6 +22,7 @@ import { clampMeterRate } from "./settings-rules.js";
 import {
   allCredentialKeys,
   foldSecrets,
+  pinsCertificate,
   publicConfig,
   splitConfig,
   wirelessCredentialTarget,
@@ -54,14 +57,28 @@ class WirelessManager {
     tag: "wireless",
     noun: "wireless connection",
     read: () => this.connections,
-    // No live state to carry over: reconcile(), run after every edit, sets every row's.
+    // The runtime fields are the driver's, not the edit's. reconcile(), run after an
+    // operator's edit, sets every row's; a certificate save runs no reconcile, so a
+    // state or certificate change reported while its save was out is carried over.
     write: (list) => {
-      this.connections = list;
+      const live = new Map(this.connections.map((c) => [c.id, c]));
+      this.connections = list.map((c) => {
+        const was = live.get(c.id);
+        if (!was) return c;
+        const { connection, message, certificateChange } = was;
+        return { ...c, connection, message, ...(certificateChange !== undefined ? { certificateChange } : {}) };
+      });
     },
     save: (next, current) => this.persist(next, current),
   });
   // Global metering/polling interval (ms) applied to all wireless gear.
   private meterRateMs = 1000;
+  /** A remembered certificate's save while it is out, by connection: a trust
+   *  answers only once the certificate it trusted is on disk, and says so when
+   *  that save failed, which waiting on the edit queue alone would not tell it. */
+  private readonly pinSaves = new Map<string, Promise<void>>();
+  /** Holds taken by restores landing: while any is, no certificate is saved. */
+  private pinSavesHeld = 0;
 
   // ── Init ──────────────────────────────────────────────────────────────
 
@@ -77,12 +94,19 @@ class WirelessManager {
     // back in from the encrypted store — the drivers need the real password, only
     // the persisted file and the API surface go without it.
     this.connections = await Promise.all(
-      configs.map(async (cfg) => ({
-        ...cfg,
-        config: withSecrets(cfg.config, await secretsStore.getSecrets(wirelessSecretSlot(cfg.id))),
-        connection: "disconnected" as const,
-        message: null,
-      })),
+      configs.map(async ({ tlsPin: stored, ...cfg }) => {
+        // Fingerprints are worked out from the certificate, never read from the file.
+        const readable = pinFromStored(stored);
+        const tlsPin = readable ?? (stored !== undefined ? { unreadable: stored } : undefined);
+        if (tlsPin && !readable) console.warn(`[spectera] ${scrub(cfg.name)}: its remembered certificate cannot be read; nothing is sent to it until one is trusted`);
+        return {
+          ...cfg,
+          ...(tlsPin ? { tlsPin } : {}),
+          config: withSecrets(cfg.config, await secretsStore.getSecrets(wirelessSecretSlot(cfg.id))),
+          connection: "disconnected" as const,
+          message: null,
+        };
+      }),
     );
 
     // One-time migration for a box upgrading from when passwords lived in
@@ -111,6 +135,7 @@ class WirelessManager {
       this.patchRuntimeState(connId, state);
       this.broadcast();
     });
+    deviceManager.setCertificateListener((connId, event, from) => void this.onCertificate(connId, event, from));
 
     console.log(`[wireless] init complete — ${scrub(this.connections.length)} connection(s), meterRate=${scrub(this.meterRateMs)}ms`);
   }
@@ -161,11 +186,17 @@ class WirelessManager {
    * it. The UI used to mask on arrival, which meant the cleartext had already
    * crossed the LAN to get there.
    */
-  listConnections(): WirelessConnection[] {
-    return this.connections.map((c) => ({ ...c, config: publicConfig(c.providerId, c.config) }));
+  listConnections(): WirelessConnectionView[] {
+    // The remembered certificate goes out as its fingerprint and date only: the
+    // panel needs nothing else of it.
+    return this.connections.map(({ tlsPin, ...c }) => ({
+      ...c,
+      config: publicConfig(c.providerId, c.config),
+      ...(pinsCertificate(c.providerId) ? { certificate: tlsPin && !("unreadable" in tlsPin) ? { sha256: tlsPin.certSha256, trustedAt: tlsPin.trustedAt } : null } : {}),
+    }));
   }
 
-  async addConnection(params: { name?: string; providerId?: string }): Promise<WirelessConnection[]> {
+  async addConnection(params: { name?: string; providerId?: string }): Promise<WirelessConnectionView[]> {
     await this.saved.edit((list) => {
       const conn: WirelessConnection = {
         id: randomUUID(),
@@ -187,7 +218,7 @@ class WirelessManager {
   async updateConnection(params: {
     id: string;
     patch: Partial<Pick<WirelessConnection, "name" | "providerId" | "enabled" | "config">>;
-  }): Promise<WirelessConnection[]> {
+  }): Promise<WirelessConnectionView[]> {
     const patch = params.patch;
     // Credential lines are written once the save has succeeded: until then
     // nothing was cleared.
@@ -253,6 +284,11 @@ class WirelessManager {
               "to an address it was not entered for. Enter it again if the new one needs it.",
           });
         }
+        // The certificate was the old address's too: the next connection
+        // remembers whatever the new one presents.
+        // A change it was showing ends when the old driver disconnects.
+        if (conn.tlsPin) clearedLines.push({ level: "warn", line: `[spectera] ${scrub(conn.name)}: address or provider changed; remembered certificate forgotten` });
+        delete conn.tlsPin;
       }
 
       // The keys come off the request body, so a key holding a newline would
@@ -266,7 +302,7 @@ class WirelessManager {
     return this.listConnections();
   }
 
-  async removeConnection(params: { id: string }): Promise<WirelessConnection[]> {
+  async removeConnection(params: { id: string }): Promise<WirelessConnectionView[]> {
     await this.saved.edit((list) => {
       requireTarget(list, params.id, "Wireless");
       console.log(`[wireless] removeConnection — ${scrub(params.id)}`);
@@ -300,7 +336,88 @@ class WirelessManager {
     };
   }
 
+  /**
+   * The operator trusts the certificate a Spectera connection presents now in
+   * place of its remembered one: `sha256` is the fingerprint they were shown.
+   * The driver reads it again and trusts it only if it is still that one; it
+   * reports the new pin through onCertificate, which saves it.
+   */
+  async trustCertificate(params: { id: string; sha256: string }): Promise<{ ok: true } | { ok: false; reason: string }> {
+    const conn = requireTarget(this.connections, params.id, "Wireless");
+    if (!pinsCertificate(conn.providerId)) return { ok: false, reason: `${conn.name} does not remember a certificate.` };
+    const outcome = await deviceManager.trustCertificate(conn.id, params.sha256);
+    if (!outcome.ok) return outcome;
+    try {
+      await this.pinSaves.get(conn.id);
+    } catch (err) {
+      return { ok: false, reason: `The new certificate is in use, but it could not be saved, so a restart would ask again: ${errorMessage(err)}` };
+    }
+    return outcome;
+  }
+
   // ── Helpers ───────────────────────────────────────────────────────────
+
+  /**
+   * Hold every certificate save while a config restore lands, once any save in
+   * flight has finished. Returns the release. A save writes the whole wireless
+   * list and its credentials, so one landing between the restore's clearing and
+   * its write would put a cleared password back, or the old list over the
+   * restored one. The restore restarts the server, which reads what it wrote.
+   */
+  async holdPinSaves(): Promise<() => void> {
+    this.pinSavesHeld++;
+    try {
+      // Queued behind every edit in flight, and saves nothing itself.
+      await this.saved.edit((list) => list);
+    } catch (err) {
+      this.pinSavesHeld--;
+      throw err;
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.pinSavesHeld--;
+    };
+  }
+
+  /** A driver remembered a certificate, or saw one for another key in its place. */
+  private async onCertificate(connId: string, event: CertificateEvent, from: ConnectedWith): Promise<void> {
+    if ("pin" in event) return this.savePin(connId, event.pin, from);
+    // A change is runtime only: shown, never saved.
+    const conn = this.connections.find((c) => c.id === connId);
+    if (!conn) return;
+    conn.certificateChange = event.change;
+    this.broadcast();
+  }
+
+  /** Save a certificate the driver remembered, without reconnecting it, and tell the panel. */
+  private async savePin(connId: string, pin: TlsPin, from: ConnectedWith): Promise<void> {
+    // Read at the address the driver was connected to. A move saved since (this
+    // edit waits behind it) means it is that address's, not the connection's.
+    const readAt = wirelessCredentialTarget(from.providerId, from.config);
+    const saving = this.pinSavesHeld > 0 ? Promise.reject(new Error("a config restore is landing")) : this.saved.edit((list) =>
+      list.map((c) => {
+        if (c.id !== connId) return c;
+        if (!credentialTargetMoved(readAt, wirelessCredentialTarget(c.providerId, c.config))) return { ...c, tlsPin: pin };
+        console.warn(`[spectera] ${scrub(c.name)}: a certificate read at ${scrub(describeTarget(readAt))} arrived after the address changed; not remembered`);
+        return c;
+      }),
+    );
+    this.pinSaves.set(connId, saving);
+    try {
+      await saving;
+      this.broadcast();
+    } catch (err) {
+      // The driver goes on requiring it; a restart, reading the file without
+      // it, would remember whatever is presented then. A trust waiting on this
+      // save reports it too (trustCertificate).
+      const name = this.connections.find((c) => c.id === connId)?.name ?? connId;
+      console.error(`[spectera] ${scrub(name)}: the remembered certificate could not be saved: ${scrub(errorMessage(err))}`);
+    } finally {
+      if (this.pinSaves.get(connId) === saving) this.pinSaves.delete(connId);
+    }
+  }
 
   /** Update a single connection's runtime state without reloading from disk. */
   private patchRuntimeState(connId: string, state: ConnectionState): void {
@@ -347,7 +464,17 @@ class WirelessManager {
     // credential — once per connection, on the request path and on boot.
     await secretsStore.setManySecrets(secretSlots(next, current ?? []));
     try {
-      await wirelessStore.save(next.map(({ id, name, providerId, enabled, config }) => ({ id, name, providerId, enabled, config: splitConfig(config).safe })));
+      await wirelessStore.save(
+        next.map(({ id, name, providerId, enabled, config, tlsPin }) => ({
+          id,
+          name,
+          providerId,
+          enabled,
+          config: splitConfig(config).safe,
+          // The certificate and when it was trusted; its fingerprints are worked out on load.
+          ...(tlsPin ? { tlsPin: "unreadable" in tlsPin ? tlsPin.unreadable : toStoredPin(tlsPin) } : {}),
+        })),
+      );
     } catch (err) {
       // Nothing to put back at init: the migration only moves what the file still holds.
       if (!current) throw err;
