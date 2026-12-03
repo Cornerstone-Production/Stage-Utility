@@ -818,8 +818,8 @@ describe("DELETE /api/views/:id?ifUnshown=1 — delete a view only if no screen 
     assert.equal(outputs().some((o) => o.name === "Wing"), false);
   });
 
-  it("keeps every view write that lands while its objects are cleaned up: a layout save, a rename and a new view", async () => {
-    // The same window: hold the notes cleanup open and write to OTHER views in it.
+  it("keeps every view write asked for while its objects are cleaned up: a layout save, a rename and a new view", async () => {
+    // Hold the notes cleanup open and ask to write to OTHER views meanwhile.
     // The delete commits the views without this one after the cleanup, so a list
     // read before it would put back what these writes replaced, in memory and on disk.
     const inline = {
@@ -1025,9 +1025,11 @@ describe("DELETE /api/views/:id?ifUnshown=1 — delete a view only if no screen 
 // reloadViews reads views.json back into the state after an import. A write whose save is still
 // waiting in the store's queue has put its change in the state and not yet in the file, so a read
 // then is older than the state, and assigning it puts the change back for good: the file goes on
-// to hold it, and every page shows the old list until the next write. One row per way views.json
-// is written at runtime: each holds a viewWrites turn until its save lands, and the reload takes
-// one too. A writer taken off the queue fails its row.
+// to hold it, and every page shows the old list until the next write. Each writer holds a viewWrites
+// turn until its save lands, and the reload takes one too: one row per writer that used to hold
+// none, plus addViews and setViewLayout. A writer taken off the queue fails its row. setViewKind,
+// setViewSlotsLayout, setViewServiceCueLayout and deleteView are held by the delete-race rows
+// above, createScreen by its own, and bindButtonCue in one-button-server.test.ts.
 describe("reloadViews while a view write's save is still waiting", () => {
   const find = (l: View[], id: string) => l.find((v) => v.id === id);
   const ROWS: [string, () => Promise<unknown>, (list: View[]) => boolean][] = [

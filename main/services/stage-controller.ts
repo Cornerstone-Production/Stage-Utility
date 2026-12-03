@@ -4990,9 +4990,6 @@ export class StageController {
         this.state = { ...this.state, notesByObject: notesStore.all() };
       }
     }
-    // Read in the same turn as the commit, as every other views write does: a
-    // list read before the await above would put back whatever another view's
-    // write changed during it.
     await this.commitViews(this.state.views.filter((v) => v.id !== id));
     // Unroute any outputs pointing at this view (render placeholder, never fail).
     // views.json is still written first, so a crash between the two leaves an
@@ -5575,7 +5572,7 @@ export class StageController {
       await this.setViewSurfaceNow(id, surface, { screensConfirmed: true });
     } catch (err) {
       // Everything refusable was checked above, so what reaches here is the save
-      // failing, and setViewSurface has put the view back by then.
+      // failing, and setViewSurfaceNow has put the view back by then.
       console.warn(
         `[stage-controller] setViewRole failed at "${scrub(step)}": ${scrub(errorMessage(err))}; rolled back: ${scrub(step)}`,
       );

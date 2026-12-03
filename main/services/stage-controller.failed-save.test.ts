@@ -253,32 +253,26 @@ describe("overlapping saves of one field", () => {
   });
 
   it("the first landing and the second failing leaves the first: it is what the disk holds", async (t) => {
+    // On a setting: view writes take turns, so two of them never overlap like this.
     captureConsole(t, "log", "warn", "error");
-    await stageController.renameView(viewA, "Before both");
-    const real = viewsStore.save.bind(viewsStore);
+    await stageController.setShowQr(false);
+    const real = settingsStore.patch.bind(settingsStore);
     let landFirst!: () => void;
     let failSecond!: (err: Error) => void;
     let calls = 0;
-    let saving!: () => void;
-    let inSave = new Promise<void>((r) => { saving = r; });
-    t.mock.method(viewsStore, "save", (views: Parameters<typeof real>[0]) => {
+    t.mock.method(settingsStore, "patch", (p: Parameters<typeof real>[0]) => {
       calls++;
-      saving();
-      if (calls === 1) return new Promise<void>((resolve, reject) => { landFirst = () => real(views).then(resolve, reject); });
+      if (calls === 1) return new Promise<void>((resolve, reject) => { landFirst = () => { real(p).then(() => resolve(), reject); }; });
       return new Promise<void>((_resolve, reject) => { failSecond = reject; });
     });
-    const first = stageController.renameView(viewA, "First, saved");
-    await inSave;
-    inSave = new Promise<void>((r) => { saving = r; });
-    const second = stageController.renameView(viewA, "Second, never saved");
+    const first = stageController.setShowQr(true);
+    const second = stageController.setShowQr(false);
     landFirst();
     await first;
-    await inSave;
     failSecond(new Error("ENOSPC: no space left on device"));
     await assert.rejects(second);
-    const name = stageController.getState().views.find((v) => v.id === viewA)!.name;
-    assert.equal(name, "First, saved", "the failed second save went back past the first, which landed");
-    assert.equal((await viewsStore.load()).find((v) => v.id === viewA)!.name, "First, saved");
+    assert.equal(stageController.getState().showQr, true, "the failed second save went back past the first, which landed");
+    assert.equal((await settingsStore.load()).showQr, true);
   });
 });
 
