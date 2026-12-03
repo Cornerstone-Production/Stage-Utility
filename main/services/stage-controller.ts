@@ -3224,9 +3224,15 @@ export class StageController {
    *
    * The pointers move first and the board goes second, so a failure between the
    * two leaves a board nothing shows — listed, and deletable again — never a
-   * screen pointing at a board that is gone.
+   * screen pointing at a board that is gone. In a viewWrites turn, as every
+   * write that points a screen at a board is, so none can find the board
+   * between the pointers moving and the board going.
    */
   async deleteBoard(boardId: string, replacement: string | null): Promise<StageState> {
+    return this.viewWrites.enqueue(() => this.deleteBoardNow(boardId, replacement));
+  }
+
+  private async deleteBoardNow(boardId: string, replacement: string | null): Promise<StageState> {
     const meta = this.boards.get(this.boardFor("board", boardId)) as SlotBoardMeta;
     if (replacement !== null) {
       this.boardFor("board", replacement);
@@ -3254,6 +3260,10 @@ export class StageController {
 
   /** `PUT /api/views/:id/board`: point a slots screen at a board (null: none). */
   async setViewBoard(viewId: string, boardId: string | null): Promise<StageState> {
+    return this.viewWrites.enqueue(() => this.setViewBoardNow(viewId, boardId));
+  }
+
+  private async setViewBoardNow(viewId: string, boardId: string | null): Promise<StageState> {
     const view = this.requireView(viewId, "views:setBoard");
     if (view.kind !== "slots") {
       throw new SlotsNotFoundError(`"${view.name}" is a ${view.kind} view, not a slots screen; point its slots widgets at a board in its layout.`, 400);
@@ -4702,7 +4712,7 @@ export class StageController {
    * second screen over the same charger.
    */
   async duplicateView(id: string, name?: string, opts: { copyBoards?: boolean } = {}): Promise<{ state: StageState; view: View }> {
-    const view = await this.copyViewRecord(id, name, opts.copyBoards ?? true);
+    const view = await this.viewWrites.enqueue(() => this.copyViewRecord(id, name, opts.copyBoards ?? true));
     return { state: this.state, view };
   }
 
