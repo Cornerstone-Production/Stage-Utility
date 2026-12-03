@@ -57,6 +57,8 @@ const { __resetReplayCacheForTests, __sseFallback } = await import("../../lib/ap
 const { __resetQsysPanelsForTests } = await import("../../main/qsys/use-qsys-values.js");
 const { slugTakenMessage } = await import("@main/types/qsys");
 const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
+// The layout editor opened in place draws tooltips, as the shell provides them.
+const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
 
@@ -201,6 +203,9 @@ const f = stubFetchWithLog((url, init) => {
   }
   if (url === "/api/qsys/pin") return ok({ set: server.pinSet });
   if (url === "/api/qsys/panel-repairs") return ok(server.repairs);
+  // Read by the layout editor opened in place; an empty {} takes the editor down.
+  if (url.startsWith("/api/cues/manifest")) return ok({ version: 1, switches: [], buttons: [] });
+  if (url.startsWith("/api/layout-groups")) return ok([]);
   if (url === "/api/qsys/catalog") return ok(CATALOG);
   if (url === "/api/qsys/bindings") return reply(server.bindings.status, server.bindings.body);
   if (url === "/api/qsys/write") {
@@ -258,7 +263,7 @@ async function open(path: string) {
       QsysTimingContext.Provider,
       // The offline card after 50 ms without the Core and 150 ms without the page's stream.
       { value: { ...QSYS_TIMING, coreLostAfterMs: 50, pageLostAfterMs: 150 } },
-      React.createElement(QueryClientProvider, { client }, React.createElement(RouterProvider, { router })),
+      React.createElement(QueryClientProvider, { client }, React.createElement(TooltipProvider, null, React.createElement(RouterProvider, { router }))),
     ),
   );
   await wait(60);
@@ -625,6 +630,18 @@ describe("/qsys/manage", () => {
     await wait(40);
     assert.equal(where().path, "/qsys/manage/zone-one");
     assert.ok(document.querySelector('[data-qsys-panel="zone-one"]'));
+  });
+
+  test("the editor stays open only while the panel may be edited in place, as on a console page", async () => {
+    await open("/qsys/manage/zone-1");
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    await wait(40);
+    assert.equal(document.querySelector("[data-editor-canvas]") !== null, true, "Edit did not open the editor");
+    // A state in which the panel is no longer a console (a surface the server would refuse,
+    // but a pushed state can carry): the editor closes instead of editing what may not be edited.
+    act(() => FakeEventSource.last!.push("stage:state-changed", { views: [{ ...ZONE, surface: "display" }, BOOTH], outputs: [], appName: "Stage Utility" }));
+    await wait(40);
+    assert.equal(document.querySelector("[data-editor-canvas]") !== null, false, "the editor stayed open on a view that may not be edited in place");
   });
 
   // Not unit-tested: that the hover Edit pill sits clear of the header's address and kind

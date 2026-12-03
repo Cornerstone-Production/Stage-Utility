@@ -95,14 +95,15 @@ export function QsysManagePanelRoute() {
       </div>
     );
   }
-  if (editingFor === view.id) {
+  const editable = canEditInPlace(view, "shell");
+  // As on a console page: a view that may no longer be edited in place closes the editor.
+  if (editingFor === view.id && editable) {
     return (
       <div className="h-full min-h-0 pt-3">
         <ViewLayoutEditor key={view.id} view={view} templates={s.layoutTemplates} handlers={s.handlers} startEditing onExit={() => setEditingFor(null)} />
       </div>
     );
   }
-  const editable = canEditInPlace(view, "shell");
   return (
     // The panel's status strip (h-10, address and kind) runs along the top. The pill sits inside it, at the
     // right, and the strip leaves that end clear, so it covers none of the strip's text.
