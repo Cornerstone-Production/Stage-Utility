@@ -4,7 +4,7 @@
 // lands on a server with no Core set up without anything throwing.
 
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, mock } from "node:test";
 
 import { outputRouteHarness } from "./fixtures/output-routes.js";
 
@@ -13,6 +13,7 @@ const { viewsStore } = await import("./views-store.js");
 const { buildViewBundle } = await import("./view-export.js");
 const { qsysRoutes } = await import("./routes/qsys-routes.js");
 const { qsysSlugsOf } = await import("../types/qsys.js");
+const { slotsStore } = await import("./slots-store.js");
 
 const LAYOUT = { version: 1, canvas: { width: 1920, height: 1080, background: null }, objects: [] };
 const panel = (id: string, slug: string, name: string, over: Record<string, unknown> = {}) =>
@@ -167,5 +168,27 @@ describe("Q-SYS panels in a view bundle", () => {
       assert.equal(views.find((v) => v.name === "Zone 1 from file")?.qsys?.slug, "zone-1-2", `${onClash}: the file's copy shares it`);
       assert.equal(views.length, 2, `${onClash}: a view was replaced`);
     }
+  });
+
+  it("a panel saved here while the import is between its reads and its save keeps its address; the file's copy is suffixed", async () => {
+    await seedViews([]);
+    // The import awaits the boards' write after it has read the views here: a panel
+    // created in that gap is one the import's first look could not see.
+    const createBoards = mock.method(slotsStore, "createBoards", async (...args: Parameters<typeof slotsStore.createBoards>) => {
+      createBoards.mock.restore();
+      await stageController.createView("Zone 1 here", "custom", "console", { kind: "volunteer", slug: "zone-1", siblings: [], returnAfterMin: 5 });
+      return slotsStore.createBoards(...args);
+    });
+    try {
+      const r = await importBundle(bundle([panel("x", "zone-1", "Zone 1 from file")]));
+      assert.equal(r.status, 200, JSON.stringify(r.json));
+      assert.deepEqual((r.json as Report).qsysPanels.map((p) => [p.slug, p.renamedFrom]), [["zone-1-2", "zone-1"]]);
+    } finally {
+      createBoards.mock.restore();
+    }
+    const views = await have();
+    assert.equal(views.find((v) => v.name === "Zone 1 here")?.qsys?.slug, "zone-1");
+    assert.equal(views.find((v) => v.name === "Zone 1 from file")?.qsys?.slug, "zone-1-2");
+    assert.equal(qsysSlugsOf(views).size, 2, "two panels share an address");
   });
 });

@@ -6065,10 +6065,11 @@ export class StageController {
   /**
    * Add views an importer built to the stored list. The list is read here, in a view-writes
    * turn, and not by the importer before its own awaits: a rename or a delete that landed
-   * in between would be written back over.
+   * in between would be written back over. `build` is handed that list, in the same turn,
+   * for what must be checked against it: a Q-SYS address a panel saved meanwhile now has.
    */
-  async addViews(added: View[]): Promise<void> {
-    return this.viewWrites.enqueue(() => this.commitViews([...this.state.views, ...added]));
+  async addViews(build: (live: readonly View[]) => View[]): Promise<void> {
+    return this.viewWrites.enqueue(() => this.commitViews([...this.state.views, ...build(this.state.views)]));
   }
 
   /**

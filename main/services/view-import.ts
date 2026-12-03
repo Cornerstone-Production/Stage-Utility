@@ -418,22 +418,25 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   // failure after this leaves boards nothing shows, listed as unused.
   await slotsStore.createBoards(newBoards);
 
-  // A panel's address is its URL, so it is unique across the views: a slug taken
-  // here (or by another panel in the file) gets the next numeric suffix, and the
-  // report says so. After the names, before the views are saved.
-  const qsys = landQsysPanels(named, existing);
-
   // A Run an action Button in the file ignores Simulate and Disarm, so it is made a
   // cue Button with a rule of its own, as the start-up pass does. The rules are
   // written first and the views after, so a crash between them leaves rules whose
   // Buttons never landed (kept, and listed as such) and never Buttons bound to nothing.
-  const actions = await runActionButtonMigration(qsys.views, { onImport: true });
+  const actions = await runActionButtonMigration(named, { onImport: true });
   if (actions.failure) {
     console.error(scrub(actions.failure));
     skipped.push("Run an action buttons were imported unconverted: their commands could not be made, so they show Needs converting and do nothing (see the log)");
   }
+  let qsys: ReturnType<typeof landQsysPanels> = { views: [], panels: [] };
   try {
-    await stageController.addViews(actions.views);
+    // A panel's address is its URL, so it is unique across the views: a slug taken
+    // here (or by another panel in the file) gets the next numeric suffix, and the
+    // report says so. Checked against the views as they are at the save, not as
+    // read above: a panel saved during this import's awaits has its address by now.
+    await stageController.addViews((live) => {
+      qsys = landQsysPanels(actions.views, live);
+      return qsys.views;
+    });
   } catch (err) {
     // The boards and rules are already on disk and the views will not land: the
     // import is refused (rethrown, the save's reason intact) and the operator is
