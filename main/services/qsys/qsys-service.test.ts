@@ -445,3 +445,34 @@ test("a Core that will not say its buttons' names still connects; the component 
     warn.mock.restore();
   }
 });
+
+test("a Core that drops and comes back says connected once, and the outage once each way", { timeout: 20_000 }, async () => {
+  // OutageLog measures the settle window on Date.now, which the file's timer mock leaves real.
+  let now = Date.now();
+  const clock = mock.method(Date, "now", () => now);
+  try {
+    const lines = await qsysLines(async () => {
+      svc.configure(settings(), null);
+      await until(() => svc.getStatus().connected, "connected");
+      for (let drop = 1; drop <= 3; drop++) {
+        await fake.dropClients();
+        await until(() => svc.getStatus().state === "reconnecting", `reconnecting after drop ${drop}`);
+        now += 3_000;
+        mock.timers.tick(3_000);
+        await until(() => svc.getStatus().connected, `reconnected after drop ${drop}`);
+      }
+      // The recovery is said once the Core has answered for the settle window.
+      now += 121_000;
+      mock.timers.tick(121_000);
+      await settle();
+    });
+    // qsysLines gathers log before warn, so the order is not the order written.
+    assert.deepEqual(
+      lines.filter((l) => !l.startsWith("[qsys] connecting to")).map((l) => l.replace(/:.*| to .*| after .*/, "")).sort(),
+      ["[qsys] connected", "[qsys] connection lost", "[qsys] reachable again"],
+      lines.join("\n"),
+    );
+  } finally {
+    clock.mock.restore();
+  }
+});

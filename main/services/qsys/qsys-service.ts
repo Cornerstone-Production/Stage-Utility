@@ -127,6 +127,9 @@ export class QsysService extends StatusIntegration<QsysStatusDto> {
   /** Stopped from outside, or never started: see stop(). */
   private off = true;
   private restarting = false;
+  /** "connected to" is said once per start; a reconnect after a drop is the
+   *  outage log's to report ("reachable again"), once per outage. */
+  private saidConnected = false;
 
   constructor() {
     super("qsys", "qsys:status", OFFLINE);
@@ -152,6 +155,7 @@ export class QsysService extends StatusIntegration<QsysStatusDto> {
     // Set up from here on, before the first dial answers: a slow dial is not "no Core".
     this.emitIfChanged({ ...this.last, configured: true });
     console.log(`[qsys] connecting to ${scrub(this.settings!.host)}:${this.settings!.port}`);
+    this.saidConnected = false;
     super.start();
   }
 
@@ -304,9 +308,12 @@ export class QsysService extends StatusIntegration<QsysStatusDto> {
       this.wrapped = transport;
       this.resetBackoff();
       this.announce(status, catalog);
-      console.log(
-        `[qsys] connected to ${scrub(status.DesignName)} (${catalog.components.length} components, emulator=${status.IsEmulator === true})`,
-      );
+      if (!this.saidConnected) {
+        this.saidConnected = true;
+        console.log(
+          `[qsys] connected to ${scrub(status.DesignName)} (${catalog.components.length} components, emulator=${status.IsEmulator === true})`,
+        );
+      }
       // A push that arrived while the sequence was reading is compared now.
       this.checkDesign();
     } catch (err) {
