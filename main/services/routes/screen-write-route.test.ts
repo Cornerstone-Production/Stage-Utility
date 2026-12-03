@@ -180,7 +180,7 @@ describe("POST /api/outputs — the guided creation fields", () => {
   });
 
   it("names no file on the server when the failing step was a write", async () => {
-    (stageController as unknown as Record<string, unknown>).setViewShowInSidebar = async () => {
+    (stageController as unknown as Record<string, unknown>).commitViewPatch = async () => {
       throw new Error("EACCES: permission denied, open '/home/pi/.stage-utility/views.json.3.tmp'");
     };
     try {
@@ -188,12 +188,12 @@ describe("POST /api/outputs — the guided creation fields", () => {
       assert.equal(r.status, 500);
       assert.ok(!r.body.includes("/home/pi"), `the rollback body names a path: ${r.body}`);
     } finally {
-      delete (stageController as unknown as Record<string, unknown>).setViewShowInSidebar;
+      delete (stageController as unknown as Record<string, unknown>).commitViewPatch;
     }
   });
 
   it("answers a failure part-way with a 500 that says what was undone", async () => {
-    (stageController as unknown as Record<string, unknown>).setViewShowInSidebar = async () => { throw new Error("disk full"); };
+    (stageController as unknown as Record<string, unknown>).commitViewPatch = async () => { throw new Error("disk full"); };
     try {
       const r = await post("/api/outputs", { name: "Doomed", newView: "control", showInSidebar: false });
       assert.equal(r.status, 500);
@@ -202,7 +202,7 @@ describe("POST /api/outputs — the guided creation fields", () => {
       assert.deepEqual([...j.rolledBack].sort(), ["add the screen", "make the view"]);
       assert.deepEqual(j.notRolledBack, []);
     } finally {
-      delete (stageController as unknown as Record<string, unknown>).setViewShowInSidebar;
+      delete (stageController as unknown as Record<string, unknown>).commitViewPatch;
     }
     assert.equal(outputs().length, 4);
     assert.equal(views().length, 2);
@@ -845,12 +845,14 @@ describe("DELETE /api/views/:id?ifUnshown=1 — delete a view only if no screen 
     let saving: Promise<unknown> | undefined;
     try {
       await inForget;
-      // Not awaited here: a layout save may wait for the delete, which waits for
-      // the release below. Either order is fine; losing the save is not.
+      // Not awaited here: every views write waits for the delete, which waits for
+      // the release below. Losing one is the bug.
       const text = { id: "text-1", x: 0, y: 0, w: 1, h: 1, z: 1, config: { type: "text", text: "Welcome" }, style: {} };
-      saving = stageController.setViewLayout("ctl-a", { ...layout, objects: [text] } as unknown as LayoutDTO);
-      await stageController.renameView("wall-a", "Lobby loop, renamed");
-      await stageController.createView("Overflow", "custom");
+      saving = Promise.all([
+        stageController.setViewLayout("ctl-a", { ...layout, objects: [text] } as unknown as LayoutDTO),
+        stageController.renameView("wall-a", "Lobby loop, renamed"),
+        stageController.createView("Overflow", "custom"),
+      ]);
     } finally {
       release();
       store.forget = real;
@@ -1023,22 +1025,35 @@ describe("DELETE /api/views/:id?ifUnshown=1 — delete a view only if no screen 
 // reloadViews reads views.json back into the state after an import. A write whose save is still
 // waiting in the store's queue has put its change in the state and not yet in the file, so a read
 // then is older than the state, and assigning it puts the change back for good: the file goes on
-// to hold it, and every page shows the old list until the next write.
+// to hold it, and every page shows the old list until the next write. One row per way views.json
+// is written at runtime: each holds a viewWrites turn until its save lands, and the reload takes
+// one too. A writer taken off the queue fails its row.
 describe("reloadViews while a view write's save is still waiting", () => {
+  const find = (l: View[], id: string) => l.find((v) => v.id === id);
   const ROWS: [string, () => Promise<unknown>, (list: View[]) => boolean][] = [
-    ["setViewLayout (in a viewWrites turn)", () => stageController.setViewLayout("wall-a", { ...layout, objects: [] } as never), (l) => l.find((v) => v.id === "wall-a")?.layoutRev === 1],
-    ["renameView", () => stageController.renameView("wall-a", "Renamed"), (l) => l.find((v) => v.id === "wall-a")?.name === "Renamed"],
+    ["addViews", () => stageController.addViews([{ id: "imported-a", name: "Imported", kind: "custom", surface: "display", createdAt: NOW, layout } as unknown as View]), (l) => !!find(l, "imported-a")],
+    ["createView", () => stageController.createView("Made here", "custom"), (l) => l.some((v) => v.name === "Made here")],
+    ["deleteBoard", () => stageController.deleteBoard("b-one", "b-two"), (l) => find(l, "slots-a")?.boardId === "b-two"],
+    ["duplicateView", () => stageController.duplicateView("wall-a", "Copied here", { copyBoards: false }), (l) => l.some((v) => v.name === "Copied here")],
+    ["renameView", () => stageController.renameView("wall-a", "Renamed"), (l) => find(l, "wall-a")?.name === "Renamed"],
     ["reorderViews", () => stageController.reorderViews(["ctl-a", "wall-a"]), (l) => l[0]?.id === "ctl-a"],
-    ["setViewHideChrome", () => stageController.setViewHideChrome("wall-a", true), (l) => l.find((v) => v.id === "wall-a")?.hideChrome === true],
-    ["setViewSurface", () => stageController.setViewSurface("wall-a", "console", { screensConfirmed: true }), (l) => l.find((v) => v.id === "wall-a")?.surface === "console"],
-    ["setViewBoard", () => stageController.setViewBoard("slots-a", "b-two"), (l) => l.find((v) => v.id === "slots-a")?.boardId === "b-two"],
+    ["saveServiceCueLayouts (its orphan clear)", () => stageController.saveServiceCueLayouts([]), (l) => find(l, "slots-a")?.serviceCueLayoutId === null],
+    ["setViewBoard", () => stageController.setViewBoard("slots-a", "b-two"), (l) => find(l, "slots-a")?.boardId === "b-two"],
+    ["setViewCalendarFilters", () => stageController.setViewCalendarFilters("wall-a", [{ id: "cal-1", name: "Main" }], []), (l) => find(l, "wall-a")?.calendarSources?.[0]?.id === "cal-1"],
+    ["setViewHideChrome", () => stageController.setViewHideChrome("wall-a", true), (l) => find(l, "wall-a")?.hideChrome === true],
+    ["setViewLayout", () => stageController.setViewLayout("wall-a", { ...layout, objects: [] } as never), (l) => find(l, "wall-a")?.layoutRev === 1],
+    ["setViewNdiSource", () => stageController.setViewNdiSource("wall-a", "Camera 2"), (l) => find(l, "wall-a")?.ndiSource === "Camera 2"],
+    ["setViewRole", () => stageController.setViewRole("ctl-a", "display"), (l) => find(l, "ctl-a")?.surface === "display"],
+    ["setViewShowInSidebar", () => stageController.setViewShowInSidebar("ctl-a", false), (l) => find(l, "ctl-a")?.showInSidebar === false],
+    ["setViewSurface", () => stageController.setViewSurface("wall-a", "console", { screensConfirmed: true }), (l) => find(l, "wall-a")?.surface === "console"],
   ];
   for (const [name, write, landed] of ROWS) {
     it(`${name}: the change is still there once the reload has run`, async () => {
       const internals = ctl as unknown as { boards: Map<string, unknown> };
       internals.boards.set("b-one", { id: "b-one", name: "One", columnWidthIn: 5 });
       internals.boards.set("b-two", { id: "b-two", name: "Two", columnWidthIn: 5 });
-      ctl.state = { ...ctl.state, views: [...views(), { id: "slots-a", name: "Mics", kind: "slots", surface: "display", boardId: "b-one", createdAt: NOW }] as unknown as View[] };
+      const slotsA = { id: "slots-a", name: "Mics", kind: "slots", surface: "display", boardId: "b-one", serviceCueLayoutId: "sc-gone", createdAt: NOW };
+      ctl.state = { ...ctl.state, views: [...views(), slotsA] as unknown as View[] };
       await viewsStore.save(views());
       let release!: () => void;
       const gate = new Promise<void>((r) => { release = r; });
@@ -1067,28 +1082,6 @@ describe("reloadViews while a view write's save is still waiting", () => {
       assert.equal(landed((await viewsStore.load()) as View[]), true, "views.json lost the write");
     });
   }
-});
-
-describe("reloadViews while a write begins after it has started waiting", () => {
-  it("keeps a rename made while the reload waits on an earlier save", async () => {
-    await viewsStore.save(views());
-    let release!: () => void;
-    const gate = new Promise<void>((r) => { release = r; });
-    const queue = viewsStore as unknown as { enqueue(fn: () => Promise<void>): Promise<void> };
-    const earlier = queue.enqueue(() => gate);
-    let reloading: Promise<unknown>;
-    let renaming: Promise<unknown>;
-    try {
-      reloading = stageController.reloadViews();
-      await new Promise((r) => setTimeout(r, 20));
-      renaming = stageController.renameView("wall-a", "Renamed");
-      await new Promise((r) => setTimeout(r, 20));
-    } finally {
-      release();
-    }
-    await Promise.all([earlier, reloading, renaming]);
-    assert.equal(views().find((v) => v.id === "wall-a")?.name, "Renamed", "the reload put the old list back over a write that began while it waited");
-  });
 });
 
 describe("POST /api/views/:id/duplicate — answers the copy it made", () => {

@@ -295,6 +295,11 @@ function namedScreens(outputs: readonly Pick<Output, "id" | "name">[]): { id: st
   return outputs.map((o) => ({ id: o.id, name: screenName(o) }));
 }
 
+/** The log line for a sidebar listing set, by setViewShowInSidebar or by createScreen in its turn. */
+function showInSidebarLine(id: string, shown: boolean): string {
+  return `[stage-controller] setViewShowInSidebar id=${scrub(id)} → ${scrub(shown ? "listed" : "HIDDEN")}`;
+}
+
 /**
  * setViewRole was told which screens the operator was shown before they agreed,
  * and they are not the screens it would change now: another operator or a
@@ -655,9 +660,9 @@ export class StageController {
    */
   private outputWrites = new WriteQueue();
 
-  /** Layout saves, one at a time — see setViewLayout. */
-  /** Every view write that awaits between finding its view and committing it, and every delete,
-   *  one at a time: a delete that landed in the await made the write answer 200 and keep nothing. */
+  /** Every write to views.json, and reloadViews, one at a time, each from its read of the list to
+   *  its save landing: a delete that landed in a write's await made it answer 200 and keep
+   *  nothing, and a reload between a write's change and its save put the old list back. */
   private viewWrites = new WriteQueue();
 
   /** Save-all, one at a time, so a rev checked is still the rev written over. */
@@ -1987,7 +1992,6 @@ export class StageController {
     calendarSources: CalendarSelection[],
     calendarTags: CalendarSelection[],
   ): Promise<StageState> {
-    this.requireView(id, "views:setCalendarFilters");
     const clean = (list: CalendarSelection[]): CalendarSelection[] => {
       const seen = new Set<string>();
       const out: CalendarSelection[] = [];
@@ -1999,8 +2003,9 @@ export class StageController {
       }
       return out;
     };
-    return this.commitViewPatch(
+    return this.patchViewInTurn(
       id,
+      "views:setCalendarFilters",
       { calendarSources: clean(calendarSources), calendarTags: clean(calendarTags) },
       `[stage-controller] setViewCalendarFilters id=${scrub(id)} calendars=${scrub(calendarSources.length)} tags=${scrub(calendarTags.length)}`,
     );
@@ -2031,21 +2036,23 @@ export class StageController {
       throw err;
     }
     const live = new Set(layouts.map((l) => l.id));
-    const orphaned = this.state.views.filter(
-      (v) => v.serviceCueLayoutId && !live.has(v.serviceCueLayoutId),
-    );
-    if (orphaned.length > 0) {
-      console.log(
-        `[stage-controller] ${scrub(orphaned.length)} view(s) referenced a deleted ServiceCue layout — ` +
-          `cleared to all columns: ${orphaned.map((v) => scrub(v.name)).join(", ")}`,
+    await this.viewWrites.enqueue(async () => {
+      const orphaned = this.state.views.filter(
+        (v) => v.serviceCueLayoutId && !live.has(v.serviceCueLayoutId),
       );
-      const views = this.state.views.map((v) =>
-        v.serviceCueLayoutId && !live.has(v.serviceCueLayoutId) ? { ...v, serviceCueLayoutId: null } : v,
-      );
-      await this.commitViews(views);
-      this.recomputeResolved();
-      this.broadcast();
-    }
+      if (orphaned.length > 0) {
+        console.log(
+          `[stage-controller] ${scrub(orphaned.length)} view(s) referenced a deleted ServiceCue layout — ` +
+            `cleared to all columns: ${orphaned.map((v) => scrub(v.name)).join(", ")}`,
+        );
+        const views = this.state.views.map((v) =>
+          v.serviceCueLayoutId && !live.has(v.serviceCueLayoutId) ? { ...v, serviceCueLayoutId: null } : v,
+        );
+        await this.commitViews(views);
+        this.recomputeResolved();
+        this.broadcast();
+      }
+    });
     return layouts;
   }
 
@@ -4270,7 +4277,7 @@ export class StageController {
     kind: ViewKind = "slots",
     surface: ViewSurface = "display",
   ): Promise<StageState> {
-    await this.createViewRecord(name, kind, surface);
+    await this.viewWrites.enqueue(() => this.createViewRecord(name, kind, surface));
     return this.state;
   }
 
@@ -4346,11 +4353,20 @@ export class StageController {
     return this.state;
   }
 
+  /** commitViewPatch for a setter whose patch is its arguments alone, in a viewWrites turn of its
+   *  own, the view looked up in that turn: a delete queued first refuses it rather than answering
+   *  200 and keeping nothing. */
+  private patchViewInTurn(id: string, what: string, patch: Partial<View>, logLine: string): Promise<StageState> {
+    return this.viewWrites.enqueue(async () => {
+      this.requireView(id, what);
+      return this.commitViewPatch(id, patch, logLine);
+    });
+  }
+
   async renameView(id: string, name: string): Promise<StageState> {
     const trimmed = name.trim();
     if (!trimmed) throw new Error("views:rename — name must be non-empty");
-    this.requireView(id, "views:rename");
-    return this.commitViewPatch(id, { name: trimmed }, `[stage-controller] renameView id=${scrub(id)} name="${scrub(trimmed)}"`);
+    return this.patchViewInTurn(id, "views:rename", { name: trimmed }, `[stage-controller] renameView id=${scrub(id)} name="${scrub(trimmed)}"`);
   }
 
   /** Change a View's kind (used by the legacy /api/displays kind alias). */
@@ -4371,6 +4387,10 @@ export class StageController {
     /** The caller has told the operator which screens this changes. */
     opts: { screensConfirmed?: boolean } = {},
   ): Promise<StageState> {
+    return this.viewWrites.enqueue(() => this.setViewSurfaceNow(id, surface, opts));
+  }
+
+  private async setViewSurfaceNow(id: string, surface: ViewSurface, opts: { screensConfirmed?: boolean }): Promise<StageState> {
     const view = this.requireView(id, "setViewSurface");
     if (surface === "console" && viewSurface(view) !== "console") this.assertCanBeControlSurface(view);
 
@@ -4443,10 +4463,10 @@ export class StageController {
 
   /** Assign (or clear) the NDI source a View should show. Empty → null. */
   async setViewNdiSource(id: string, source: string | null): Promise<StageState> {
-    this.requireView(id, "views:setNdiSource");
     const ndiSource = source?.trim() ? source.trim() : null;
-    return this.commitViewPatch(
+    return this.patchViewInTurn(
       id,
+      "views:setNdiSource",
       { ndiSource },
       `[stage-controller] setViewNdiSource id=${scrub(id)} source=${scrub(ndiSource ?? "(none)")}`,
     );
@@ -4514,9 +4534,9 @@ export class StageController {
    * time a console was flipped to a display and back.
    */
   async setViewHideChrome(id: string, hideChrome: boolean): Promise<StageState> {
-    this.requireView(id, "views:setHideChrome");
-    return this.commitViewPatch(
+    return this.patchViewInTurn(
       id,
+      "views:setHideChrome",
       { hideChrome },
       `[stage-controller] setViewHideChrome id=${scrub(id)} → ${scrub(hideChrome ? "HIDDEN" : "shown")}`,
     );
@@ -4531,12 +4551,7 @@ export class StageController {
    * console keeps its live controls, its page and its URL.
    */
   async setViewShowInSidebar(id: string, showInSidebar: boolean): Promise<StageState> {
-    this.requireView(id, "views:setShowInSidebar");
-    return this.commitViewPatch(
-      id,
-      { showInSidebar },
-      `[stage-controller] setViewShowInSidebar id=${scrub(id)} → ${scrub(showInSidebar ? "listed" : "HIDDEN")}`,
-    );
+    return this.patchViewInTurn(id, "views:setShowInSidebar", { showInSidebar }, showInSidebarLine(id, showInSidebar));
   }
 
   /**
@@ -5002,21 +5017,23 @@ export class StageController {
   /** Reorder views to match the given id order (drag-and-drop). Ids not present
    *  are appended in their existing order; unknown ids are ignored. */
   async reorderViews(orderedIds: string[]): Promise<StageState> {
-    const byId = new Map(this.state.views.map((v) => [v.id, v]));
-    const reordered: View[] = [];
-    for (const id of orderedIds) {
-      const v = byId.get(id);
-      if (v) {
-        reordered.push(v);
-        byId.delete(id);
+    return this.viewWrites.enqueue(async () => {
+      const byId = new Map(this.state.views.map((v) => [v.id, v]));
+      const reordered: View[] = [];
+      for (const id of orderedIds) {
+        const v = byId.get(id);
+        if (v) {
+          reordered.push(v);
+          byId.delete(id);
+        }
       }
-    }
-    for (const v of byId.values()) reordered.push(v);
-    console.log(`[stage-controller] reorderViews → ${scrub(reordered.map((v) => v.id).join(", "))}`);
-    await this.commitViews(reordered);
-    this.recomputeResolved();
-    this.broadcast();
-    return this.state;
+      for (const v of byId.values()) reordered.push(v);
+      console.log(`[stage-controller] reorderViews → ${scrub(reordered.map((v) => v.id).join(", "))}`);
+      await this.commitViews(reordered);
+      this.recomputeResolved();
+      this.broadcast();
+      return this.state;
+    });
   }
 
   // ── Outputs (physical screens + routing) ─────────────────────────────
@@ -5447,10 +5464,10 @@ export class StageController {
                 // A view made here is dropped whole on rollback, so only an
                 // existing view's listing has anything to put back.
                 if (!createdViewId) sidebarWas = viewShownInSidebar(view);
-                await this.setViewShowInSidebar(viewId!, input.showInSidebar!);
+                await this.commitViewPatch(viewId!, { showInSidebar: input.showInSidebar! }, showInSidebarLine(viewId!, input.showInSidebar!));
               }
             },
-            undo: async () => { if (sidebarWas === undefined || !viewId) return false; await this.setViewShowInSidebar(viewId, sidebarWas); },
+            undo: async () => { if (sidebarWas === undefined || !viewId) return false; await this.commitViewPatch(viewId, { showInSidebar: sidebarWas }, showInSidebarLine(viewId, sidebarWas)); },
           }]
         : []),
       ...(last ? [{ label: last.label, run: () => last.run(output!) }] : []),
@@ -5532,6 +5549,10 @@ export class StageController {
    * kind has something to operate may become a console.
    */
   async setViewRole(id: string, surface: ViewSurface, opts: { screens?: string[] } = {}): Promise<StageState> {
+    return this.viewWrites.enqueue(() => this.setViewRoleNow(id, surface, opts));
+  }
+
+  private async setViewRoleNow(id: string, surface: ViewSurface, opts: { screens?: string[] }): Promise<StageState> {
     if (surface !== "display" && surface !== "console") throw new Error('views:setRole — surface must be "display" or "console"');
     const view = this.requireViewToShow(id);
     if (viewSurface(view) === surface) return this.state;
@@ -5551,7 +5572,7 @@ export class StageController {
 
     const step = `make the view a ${surface === "console" ? "control surface" : "wall view"}`;
     try {
-      await this.setViewSurface(id, surface, { screensConfirmed: true });
+      await this.setViewSurfaceNow(id, surface, { screensConfirmed: true });
     } catch (err) {
       // Everything refusable was checked above, so what reaches here is the save
       // failing, and setViewSurface has put the view back by then.
@@ -5904,28 +5925,23 @@ export class StageController {
    * writes straight to disk (slot boards, notes) reaches memory here. Without
    * this every open page still shows the old list, because `broadcast()` sends
    * `this.state`.
+   *
+   * In a viewWrites turn: every views write holds one from its read of the list
+   * to its save landing, so the file read here is the list in memory.
    */
   async reloadViews(): Promise<StageState> {
-    // A write's change is in the state before its save is in the cache `load` reads: wait for the
-    // saves queued, and go round again if a write began meanwhile, so nothing awaits between the
-    // read and the assignment below.
-    let before: View[];
-    let views: View[];
-    do {
-      before = this.state.views;
-      await viewsStore.settled();
-      views = await viewsStore.load();
-    } while (this.state.views !== before);
-    this.state = { ...this.state, views };
-    // An import adds boards as well as views, and the rows of every board an
-    // imported screen or widget shows are on disk but not yet in memory.
-    // recomputeResolved reads rawSlotsByBoard, so without this an imported
-    // screen resolves to nothing.
-    this.boards = await slotsStore.listBoards();
-    await this.loadShownBoards();
-    this.recomputeResolved();
-    this.broadcast();
-    return this.state;
+    return this.viewWrites.enqueue(async () => {
+      this.state = { ...this.state, views: await viewsStore.load() };
+      // An import adds boards as well as views, and the rows of every board an
+      // imported screen or widget shows are on disk but not yet in memory.
+      // recomputeResolved reads rawSlotsByBoard, so without this an imported
+      // screen resolves to nothing.
+      this.boards = await slotsStore.listBoards();
+      await this.loadShownBoards();
+      this.recomputeResolved();
+      this.broadcast();
+      return this.state;
+    });
   }
 
   async refresh(full = true): Promise<StageState> {
