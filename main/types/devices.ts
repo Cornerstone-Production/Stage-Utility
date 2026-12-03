@@ -2,6 +2,14 @@
 
 import type { ConnectionState } from "./integrations.js";
 
+/** Why a running driver is in "error": `cause` is the few words the badge
+ *  shows, `detail` the sentence (what is wrong, where to fix it) it carries as
+ *  its title and accessible name. One value, so the two cannot drift apart. */
+export interface Failure {
+  cause: string;
+  detail: string;
+}
+
 export interface WirelessConnection {
   id: string;
   name: string;
@@ -11,6 +19,9 @@ export interface WirelessConnection {
   connection: ConnectionState;
   /** Runtime-only: informational message (e.g. error text or stub notice). */
   message: string | null;
+  /** Runtime-only: the short cause the badge shows when `message` is a driver's
+   *  failure sentence. Absent for any other message. */
+  cause?: string | null;
   /** Provider-specific configuration. */
   config: Record<string, unknown>;
   /** The base station's certificate, remembered on the first connection, for a
@@ -155,9 +166,9 @@ export interface DeviceProvider {
   listChannels(): Promise<DeviceChannel[]>;
   onStatus(cb: (s: DeviceStatus) => void): void;
   /** Register a callback that fires whenever the provider's connection state transitions. */
-  onConnectionStateChange(cb: (state: ConnectionState, message: string | null) => void): void;
+  onConnectionStateChange(cb: (state: ConnectionState, failure: Failure | null) => void): void;
   /** What the driver says is wrong while it is in "error"; null otherwise. */
-  getConnectionMessage(): string | null;
+  getConnectionFailure(): Failure | null;
   /** Register a callback for a certificate learned or changed. Only a provider
    *  that remembers a certificate has this. */
   onCertificate?(cb: (event: CertificateEvent) => void): void;

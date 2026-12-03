@@ -17,7 +17,7 @@
 // bookkeeping around it.
 
 import type { ConnectionState } from "../../types/integrations.js";
-import type { CertificateEvent, DeviceStatus } from "../../types/devices.js";
+import type { CertificateEvent, DeviceStatus, Failure } from "../../types/devices.js";
 import { channelHasSubscribers } from "../../services/broadcaster.js";
 import { serviceWindow } from "../../services/service-window.js";
 import { cleared } from "../../services/timers.js";
@@ -110,14 +110,22 @@ export type OutageKey = "link" | "subscribe" | "frame";
 /** The SSE channel the wireless panel listens on — see reconnectDelayMs. */
 const WIRELESS_CHANNEL = "wireless:connections-changed";
 
+/** The failure every driver reports for an empty address. */
+export const NO_ADDRESS: Failure = { cause: "No address set", detail: "No address is set · add it under Wireless Gear" };
+
+/** The failure for a device that cannot be reached at all; `what` is "receiver" or "base station". */
+export function unreachable(what: string): Failure {
+  return { cause: "Can't reach it", detail: `Can't reach the ${what} · check its address and network` };
+}
+
 export abstract class DeviceProviderBase {
   private statusCb: ((s: DeviceStatus) => void) | null = null;
-  private connCb: ((state: ConnectionState, message: string | null) => void) | null = null;
+  private connCb: ((state: ConnectionState, failure: Failure | null) => void) | null = null;
   private certCb: ((event: CertificateEvent) => void) | null = null;
   private connState: ConnectionState = "disconnected";
-  /** What the card says beside "Error": the last failure's operator sentence. */
-  private connMessage: string | null = null;
-  private failureShown: string | null = null;
+  /** What the card says beside "Error": the last link failure's cause and sentence. */
+  private connFailure: Failure | null = null;
+  private failureShown: Failure | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private readonly intervals = new Map<string, NodeJS.Timeout>();
   private watchdog: NodeJS.Timeout | null = null;
@@ -130,7 +138,7 @@ export abstract class DeviceProviderBase {
     this.statusCb = cb;
   }
 
-  onConnectionStateChange(cb: (state: ConnectionState, message: string | null) => void): void {
+  onConnectionStateChange(cb: (state: ConnectionState, failure: Failure | null) => void): void {
     this.connCb = cb;
   }
 
@@ -143,8 +151,8 @@ export abstract class DeviceProviderBase {
     return this.connState;
   }
 
-  getConnectionMessage(): string | null {
-    return this.connMessage;
+  getConnectionFailure(): Failure | null {
+    return this.connFailure;
   }
 
   /** A certificate learned, or a change to it, for the manager to keep. */
@@ -159,11 +167,11 @@ export abstract class DeviceProviderBase {
    */
   protected setState(s: ConnectionState): void {
     if (s !== "error") this.failureShown = null;
-    const message = s === "error" ? this.failureShown : null;
-    if (s === this.connState && message === this.connMessage) return;
+    const failure = s === "error" ? this.failureShown : null;
+    if (s === this.connState && failure === this.connFailure) return;
     this.connState = s;
-    this.connMessage = message;
-    this.connCb?.(s, message);
+    this.connFailure = failure;
+    this.connCb?.(s, failure);
   }
 
   /** Push one channel's telemetry to the device manager. */
@@ -272,12 +280,13 @@ export abstract class DeviceProviderBase {
    * without the tag; every device- or operator-supplied value in it is scrubbed
    * by the caller.
    *
-   * `shown` is what the card's badge says if the driver goes to "error" over
-   * this: what is wrong and where to fix it, in fixed copy with no raw error
-   * text (that stays on the log line). Null for a failure that is not the
+   * `shown` is what the card says if the driver goes to "error" over this, in
+   * fixed copy with no raw error text (that stays on the log line): the short
+   * `cause` the badge displays and the `detail` sentence (what is wrong, where
+   * to fix it) it carries as its title. Null for a failure that is not the
    * link's, which must not change what the badge says.
    */
-  protected reportFailure(kind: string, message: string, shown: string | null, key: OutageKey = "link"): void {
+  protected reportFailure(kind: string, message: string, shown: Failure | null, key: OutageKey = "link"): void {
     if (shown !== null) this.failureShown = shown;
     const d = this.outages.fail(key, kind, Date.now());
     if (d.log) console.warn(`${this.logTag()} ${message}${d.note}`);

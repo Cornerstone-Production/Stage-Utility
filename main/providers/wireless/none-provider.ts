@@ -1,7 +1,7 @@
 // NoneProvider — the default wireless provider. It is inert: no TCP connections,
 // no data emitted. Selecting it leaves the connection in "disconnected" state.
 
-import type { DeviceChannel, DeviceProvider, DeviceStatus } from "../../types/devices.js";
+import type { DeviceChannel, DeviceProvider, DeviceStatus, Failure } from "../../types/devices.js";
 import type { ConnectionState } from "../../types/integrations.js";
 
 export class NoneProvider implements DeviceProvider {
@@ -24,11 +24,11 @@ export class NoneProvider implements DeviceProvider {
     // Never emits.
   }
 
-  onConnectionStateChange(_cb: (state: ConnectionState, message: string | null) => void): void {
+  onConnectionStateChange(_cb: (state: ConnectionState, failure: Failure | null) => void): void {
     // Never transitions — inert placeholder.
   }
 
-  getConnectionMessage(): string | null {
+  getConnectionFailure(): Failure | null {
     return null;
   }
 

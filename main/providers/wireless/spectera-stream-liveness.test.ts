@@ -24,7 +24,7 @@ import assert from "node:assert/strict";
 import { after, afterEach, before, describe, it } from "node:test";
 import type * as http from "node:http";
 
-import type { CertificateEvent, DeviceStatus, TlsPin } from "../../types/devices.js";
+import type { CertificateEvent, DeviceStatus, Failure, TlsPin } from "../../types/devices.js";
 import type { ConnectionState } from "../../types/integrations.js";
 import { captureConsoleDuringAsync } from "../../services/fixtures/capture-console.js";
 import { makeCertificate, startSelfSignedServer, type CertificatePair, type SelfSignedServer } from "../../services/fixtures/self-signed-page.js";
@@ -88,7 +88,7 @@ after(async () => {
   await server.close();
 });
 
-type Watch = { p: SennheiserSpectera; states: ConnectionState[]; messages: (string | null)[]; statuses: DeviceStatus[]; certs: CertificateEvent[] };
+type Watch = { p: SennheiserSpectera; states: ConnectionState[]; messages: (Failure | null)[]; statuses: DeviceStatus[]; certs: CertificateEvent[] };
 
 /**
  * `timeoutMs` bounds the connect and handshake (the agent's and the reader's)
@@ -111,7 +111,7 @@ async function watch(m: Mode, timeoutMs = 500, { opens = true, ...cfg }: { opens
   // Retries as soon as the service window allows, so a case can watch several.
   knobs.reconnectMs = 1;
   const states: ConnectionState[] = [];
-  const messages: (string | null)[] = [];
+  const messages: (Failure | null)[] = [];
   const statuses: DeviceStatus[] = [];
   const certs: CertificateEvent[] = [];
   p.onConnectionStateChange((s, m) => {
@@ -202,7 +202,8 @@ describe("a Spectera stream that goes silent", () => {
         await until(() => states.includes("error"), 2_500),
         `a base station answering 404 left the connection at: ${states.join(" → ")}`,
       );
-      assert.match(messages[states.indexOf("error")] ?? "", /HTTP 404/, "the card would say a bare Error");
+      assert.equal(messages[states.indexOf("error")]?.cause, "Stream refused", "the card would say a bare Error");
+      assert.match(messages[states.indexOf("error")]?.detail ?? "", /HTTP 404/);
     } finally {
       await p.disconnect();
     }
@@ -226,7 +227,8 @@ describe("a Spectera stream that goes silent", () => {
       const w = await watch("quiet", 1_000, { opens: true });
       try {
         assert.ok(await until(() => w.states.at(-1) === "error", 3_000), `the refusal left the card at: ${w.states.join(" → ")}`);
-        assert.match(w.messages.at(-1) ?? "", /telemetry subscription \(HTTP 403\)/);
+        assert.equal(w.messages.at(-1)?.cause, "Subscription refused");
+        assert.match(w.messages.at(-1)?.detail ?? "", /telemetry subscription \(HTTP 403\)/);
       } finally {
         await w.p.disconnect();
       }
@@ -457,9 +459,9 @@ describe("a Spectera connection with no API password", () => {
       assert.deepEqual(pinned(w!.certs).map((p) => p.certSha256), [sha(original)], "the certificate was not remembered");
       assert.equal(w!.states.filter((s) => s === "connecting").length, 1, `it retried: ${w!.states.join(" → ")}`);
       assert.equal(said(lines, "has no API password; not connecting until one is set").length, 1, JSON.stringify(lines));
-      assert.equal(
+      assert.deepEqual(
         w!.messages[w!.states.lastIndexOf("error")],
-        "No API password is set · add it under Wireless Gear",
+        { cause: "No API password", detail: "No API password is set · add it under Wireless Gear" },
         "the card would say a bare Error",
       );
     } finally {

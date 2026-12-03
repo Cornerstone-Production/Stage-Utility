@@ -4,7 +4,7 @@
 
 import { sameJson } from "./canonical-json.js";
 import { errorMessage } from "./errors.js";
-import type { CertificateEvent, DeviceChannel, DeviceProvider, TrustOutcome, WirelessConnection } from "../types/devices.js";
+import type { CertificateEvent, DeviceChannel, DeviceProvider, Failure, TrustOutcome, WirelessConnection } from "../types/devices.js";
 import type { ConnectionState } from "../types/integrations.js";
 import { providerRegistry } from "../providers/registry.js";
 import { stageController } from "./stage-controller.js";
@@ -32,6 +32,12 @@ interface RuntimeEntry {
   config: Record<string, unknown>;
 }
 
+/** A driver's failure as the runtime fields of a connection: the sentence is its
+ *  `message`, the few words for the badge its `cause`. Null clears both. */
+export function failureFields(failure: Failure | null): { message: string | null; cause: string | null } {
+  return { message: failure?.detail ?? null, cause: failure?.cause ?? null };
+}
+
 export class DeviceManager {
   // connectionId → live provider entry
   private entries = new Map<string, RuntimeEntry>();
@@ -41,7 +47,7 @@ export class DeviceManager {
 
   // Optional listener notified whenever a provider's connection state changes.
   private connectionStateListener:
-    | ((connId: string, state: ConnectionState, message: string | null) => void)
+    | ((connId: string, state: ConnectionState, failure: Failure | null) => void)
     | null = null;
 
   // Notified when a provider learns, or sees a change to, the certificate its device presents.
@@ -49,7 +55,7 @@ export class DeviceManager {
 
   /** Register a listener for async connection-state transitions. */
   setConnectionStateListener(
-    cb: (connId: string, state: ConnectionState, message: string | null) => void,
+    cb: (connId: string, state: ConnectionState, failure: Failure | null) => void,
   ): void {
     this.connectionStateListener = cb;
   }
@@ -119,6 +125,7 @@ export class DeviceManager {
 
     // Connect new/updated enabled connections.
     for (const conn of connections) {
+      delete conn.cause;
       if (!conn.enabled) {
         // Disabled — ensure disconnected (already handled above if it was active).
         conn.connection = "disconnected";
@@ -140,7 +147,7 @@ export class DeviceManager {
         // Already connected; update name in case it changed.
         existing.connectionName = conn.name;
         conn.connection = existing.provider.getConnectionState();
-        conn.message = existing.provider.getConnectionMessage();
+        Object.assign(conn, failureFields(existing.provider.getConnectionFailure()));
         continue;
       }
 
@@ -162,14 +169,14 @@ export class DeviceManager {
       });
 
       // Forward async connection-state changes to WirelessManager.
-      provider.onConnectionStateChange((newState, message) => {
+      provider.onConnectionStateChange((newState, failure) => {
         // Keep the in-memory WirelessConnection list consistent.
         const liveConn = connections.find((c) => c.id === connectionId);
         if (liveConn) {
           liveConn.connection = newState;
-          liveConn.message = message;
+          Object.assign(liveConn, failureFields(failure));
         }
-        this.connectionStateListener?.(connectionId, newState, message);
+        this.connectionStateListener?.(connectionId, newState, failure);
       });
       const connectedWith: ConnectedWith = { providerId: conn.providerId, config: { ...conn.config } };
       provider.onCertificate?.((event) => this.certificateListener?.(connectionId, event, connectedWith));
@@ -183,7 +190,7 @@ export class DeviceManager {
         await provider.connect({ ...conn.config, meterRateMs: this.meterRateMs, tlsPin: conn.tlsPin ?? null });
         this.entries.set(connectionId, { provider, connectionId, connectionName, ...connectedWith });
         conn.connection = provider.getConnectionState();
-        conn.message = provider.getConnectionMessage();
+        Object.assign(conn, failureFields(provider.getConnectionFailure()));
         console.log(`[device-manager] connected: ${connectionId} (${conn.name})`);
       } catch (err) {
         const msg = errorMessage(err);

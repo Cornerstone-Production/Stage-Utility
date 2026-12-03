@@ -17,6 +17,7 @@ import { once } from "node:events";
 import { after, before, describe, it, mock } from "node:test";
 import type * as dgram from "node:dgram";
 
+import type { Failure } from "../../types/devices.js";
 import type { ConnectionState } from "../../types/integrations.js";
 import { startSelfSignedPage, type SelfSignedPage } from "../../services/fixtures/self-signed-page.js";
 import { SennheiserEwDx } from "./sennheiser-ewdx.js";
@@ -246,15 +247,15 @@ describe("a wireless connection with no address", () => {
   it("says so on the card and in /log, for every driver", async () => {
     for (const make of [() => new SennheiserSpectera(), () => new SennheiserEwDx(), () => new ShureUlxd()]) {
       const p = make();
-      const seen: (string | null)[] = [];
-      p.onConnectionStateChange((s: ConnectionState, m: string | null) => {
+      const seen: (Failure | null)[] = [];
+      p.onConnectionStateChange((s: ConnectionState, m: Failure | null) => {
         if (s === "error") seen.push(m);
       });
       const lines = await captured(async () => {
         await p.connect({ host: "", port: 1 });
         await p.disconnect();
       });
-      assert.deepEqual(seen, ["No address is set · add it under Wireless Gear"], `${p.constructor.name}: the card would say a bare Error`);
+      assert.deepEqual(seen, [{ cause: "No address set", detail: "No address is set · add it under Wireless Gear" }], `${p.constructor.name}: the card would say a bare Error`);
       assert.ok(lines.some((l) => /no address is set/.test(l)), `${p.constructor.name}: /log says nothing. Saw: ${JSON.stringify(lines)}`);
     }
   });

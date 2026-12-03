@@ -21,6 +21,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { beforeEach, describe, mock, test, type TestContext } from "node:test";
+import type { Failure } from "../types/devices.js";
 import type { ConnectionState } from "../types/integrations.js";
 import { captureConsole } from "./fixtures/capture-console.js";
 import { makeCertificate, startSelfSignedServer } from "./fixtures/self-signed-page.js";
@@ -185,7 +186,7 @@ describe("a Spectera connection", () => {
 /** Fake drivers in place of the real ones: nothing is dialled. Each connect waits
  *  for `gate`, as a driver that dials before it returns would. */
 function fakeDrivers(t: TestContext, gate: Promise<void> = Promise.resolve()) {
-  const made: { providerId: string; stopped: boolean; meterRateMs?: unknown; emit?: (state: ConnectionState, message: string | null) => void }[] = [];
+  const made: { providerId: string; stopped: boolean; meterRateMs?: unknown; emit?: (state: ConnectionState, failure: Failure | null) => void }[] = [];
   t.mock.method(providerRegistry, "createProvider", (providerId: string) => {
     const driver: (typeof made)[number] = { providerId, stopped: false };
     made.push(driver);
@@ -201,15 +202,15 @@ function fakeDrivers(t: TestContext, gate: Promise<void> = Promise.resolve()) {
       },
       listChannels: async () => [],
       onStatus: () => {},
-      onConnectionStateChange: (cb: (state: ConnectionState, message: string | null) => void) => {
+      onConnectionStateChange: (cb: (state: ConnectionState, failure: Failure | null) => void) => {
         driver.emit = cb;
       },
       getConnectionState: () => "connected" as const,
-      getConnectionMessage: () => null,
+      getConnectionFailure: () => null,
     };
   });
   const live = () => made.filter((d) => !d.stopped);
-  return { emit: (state: ConnectionState, message: string | null) => made[made.length - 1]!.emit!(state, message), started: () => made.length, running: () => live().map((d) => d.providerId), rates: () => live().map((d) => d.meterRateMs) };
+  return { emit: (state: ConnectionState, failure: Failure | null) => made[made.length - 1]!.emit!(state, failure), started: () => made.length, running: () => live().map((d) => d.providerId), rates: () => live().map((d) => d.meterRateMs) };
 }
 
 /** A promise and the function that resolves it. */
@@ -236,6 +237,8 @@ describe("a running connection switched to another provider at the same address"
   });
 });
 
+const FAILURE: Failure = { cause: "API password refused", detail: "The base station refused the API password · check it under Wireless Gear" };
+
 describe("a running driver that fails on its own", () => {
   test("puts its sentence on the connection, and takes it off when it recovers", async (t) => {
     const drivers = fakeDrivers(t);
@@ -244,11 +247,13 @@ describe("a running driver that fails on its own", () => {
     const row = () => wirelessManager.listConnections().find((c) => c.id === id);
     try {
       await wirelessManager.updateConnection({ id, patch: { enabled: true, config: { host: "base.example" } } });
-      drivers.emit("error", "The base station refused the API password · check it under Wireless Gear");
+      drivers.emit("error", FAILURE);
       assert.equal(row()?.connection, "error");
-      assert.equal(row()?.message, "The base station refused the API password · check it under Wireless Gear", "the card would say a bare Error");
+      assert.equal(row()?.message, FAILURE.detail, "the card would say a bare Error");
+      assert.equal(row()?.cause, FAILURE.cause);
       drivers.emit("connected", null);
       assert.equal(row()?.message, null, "the sentence outlived the failure");
+      assert.equal(row()?.cause, null, "the cause outlived the failure");
     } finally {
       await wirelessManager.updateConnection({ id, patch: { enabled: false } });
     }
