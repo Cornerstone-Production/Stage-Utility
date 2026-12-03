@@ -4355,7 +4355,7 @@ export class StageController {
   }
 
   /** The view with this id, or a throw naming the operation (`views:rename`) that asked. */
-  private requireView(id: string, what: string): View {
+  requireView(id: string, what: string): View {
     const view = this.state.views.find((v) => v.id === id);
     if (!view) {
       console.log(`[stage-controller] ${scrub(what)} refused: view ${scrub(id)} not found`);
