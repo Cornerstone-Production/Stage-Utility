@@ -2,7 +2,7 @@
 //
 // Shure, Sennheiser SSC (ewG4 / EW-DX) and Spectera speak three unrelated
 // protocols — ASCII over TCP, JSON over UDP, JSON over HTTPS+SSE — but each had
-// independently grown the same surrounding machinery: the two callbacks the
+// independently grown the same surrounding machinery: the callbacks the
 // device manager registers, a connection state that must only be reported when it
 // CHANGES, a reconnect timer, and the fourteen-field DeviceStatus literal.
 //
@@ -17,7 +17,7 @@
 // bookkeeping around it.
 
 import type { ConnectionState } from "../../types/integrations.js";
-import type { DeviceStatus } from "../../types/devices.js";
+import type { CertificateEvent, DeviceStatus } from "../../types/devices.js";
 import { channelHasSubscribers } from "../../services/broadcaster.js";
 import { serviceWindow } from "../../services/service-window.js";
 import { cleared } from "../../services/timers.js";
@@ -113,6 +113,7 @@ const WIRELESS_CHANNEL = "wireless:connections-changed";
 export abstract class DeviceProviderBase {
   private statusCb: ((s: DeviceStatus) => void) | null = null;
   private connCb: ((state: ConnectionState) => void) | null = null;
+  private certCb: ((event: CertificateEvent) => void) | null = null;
   private connState: ConnectionState = "disconnected";
   private reconnectTimer: NodeJS.Timeout | null = null;
   private readonly intervals = new Map<string, NodeJS.Timeout>();
@@ -130,8 +131,18 @@ export abstract class DeviceProviderBase {
     this.connCb = cb;
   }
 
+  /** A driver that remembers no certificate never calls this back. */
+  onCertificate(cb: (event: CertificateEvent) => void): void {
+    this.certCb = cb;
+  }
+
   getConnectionState(): ConnectionState {
     return this.connState;
+  }
+
+  /** A certificate learned, or a change to it, for the manager to keep. */
+  protected emitCertificate(event: CertificateEvent): void {
+    this.certCb?.(event);
   }
 
   /** Report a connection state, but only when it actually changed. */

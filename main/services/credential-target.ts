@@ -44,13 +44,14 @@ export function credentialTargetMoved(before: CredentialTarget | null, after: Cr
 
 /** A target for a log line, `scheme://host:port` as far as it has them, then
  *  what else picks the listener, or "no address". Never a credential: a target
- *  holds none. Every part is said, so a move of the provider alone does not
- *  read as "from X to X". */
+ *  holds none. Every part is said, so a move of the provider, or of the
+ *  key a connection's certificate must have, alone does not read as "from X to X". */
 export function describeTarget(t: CredentialTarget | null): string {
   if (!t?.host) return "no address";
   const scheme = typeof t.scheme === "string" ? `${t.scheme}://` : "";
   const port = t.port === null || t.port === undefined ? "" : `:${t.port}`;
   const encrypted = t.encrypted === true ? " (encrypted)" : "";
   const provider = typeof t.provider === "string" && t.provider ? ` (${t.provider})` : "";
-  return `${scheme}${t.host}${port}${encrypted}${provider}`;
+  const key = typeof t.key === "string" ? ` (certificate key ${t.key.slice(0, 8)}…)` : "";
+  return `${scheme}${t.host}${port}${encrypted}${provider}${key}`;
 }

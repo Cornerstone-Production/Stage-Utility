@@ -222,6 +222,26 @@ describe("config restore checks", () => {
     assert.deepEqual(await snapshotDir(), before, "a refused restore changed a file");
   });
 
+  test("restores a wireless connection whose remembered certificate cannot be read, as it is", async () => {
+    // Unreadable means nothing is sent until the operator trusts one, so it is
+    // safe to restore, and a backup of a box holding one must not be refused.
+    const pin = { certPem: "not a certificate", trustedAt: "2026-09-14T10:00:00.000Z" };
+    const unreadable = [{ id: "w1", name: "Rack", providerId: "sennheiser-spectera", enabled: false, config: {}, tlsPin: pin }];
+    await configSnapshot.apply(bundleOf({ "wireless-connections.json": unreadable }));
+    assert.deepEqual(((await readOnDisk("wireless-connections.json")) as { tlsPin?: unknown }[])[0]?.tlsPin, pin);
+  });
+
+  test("restores a remembered certificate that has lost its shape, as it is: unreadable, so nothing is sent", async () => {
+    // Load already treats any of these as unreadable and persist writes them back,
+    // so every backup of that box carries one: refusing it refused the whole bundle.
+    for (const pin of [{ certPem: 42 }, { certPem: "x" }, null, "garbage"]) {
+      const wrong = [{ id: "w1", name: "Rack", providerId: "sennheiser-spectera", enabled: false, config: {}, tlsPin: pin }];
+      const out = await configSnapshot.apply(bundleOf({ "wireless-connections.json": wrong })).then(() => "applied", (e: unknown) => `refused: ${String(e)}`);
+      assert.equal(out, "applied", `a pin of ${JSON.stringify(pin)} made the backup unrestorable`);
+      assert.deepEqual(((await readOnDisk("wireless-connections.json")) as { tlsPin?: unknown }[])[0]?.tlsPin, pin);
+    }
+  });
+
   for (const [name, bad] of Object.entries(BAD)) {
     test(`refuses a bad ${name}`, async () => {
       const err = await configSnapshot.apply(bundleOf({ [name]: bad.value })).then(() => null, (e: unknown) => e);
