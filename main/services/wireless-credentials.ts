@@ -76,6 +76,12 @@ export function wirelessCredentialTarget(providerId: string, config: Record<stri
   return { host, port, provider: providerId };
 }
 
+/** Whether this provider's driver remembers the certificate its device
+ *  presents. Compared by name, as above: providerId arrives in request bodies. */
+export function pinsCertificate(providerId: string): boolean {
+  return providerId === "sennheiser-spectera";
+}
+
 /** Split a full config into the part safe to persist and the part that is not. */
 export function splitConfig(config: Record<string, unknown>): {
   safe: Record<string, unknown>;

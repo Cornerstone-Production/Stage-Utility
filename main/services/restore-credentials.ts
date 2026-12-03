@@ -31,6 +31,7 @@ import { scrub } from "./scrub.js";
 import { secretsStore } from "./secrets.js";
 import { feedSecretSlot } from "./video/feed-id.js";
 import { pullCredentialTarget } from "./video/feed-input.js";
+import { pinFromStored, storedPinKey, toStoredPin } from "../providers/wireless/tls-certificate.js";
 import { wirelessCredentialTarget, wirelessSecretSlot } from "./wireless-credentials.js";
 import { isRecord } from "../types/is-record.js";
 
@@ -105,6 +106,28 @@ async function clearReplaced(
 }
 
 /**
+ * The wireless connections a restore writes, where each one the bundle carries
+ * with no remembered certificate keeps the one this box remembers for it, while
+ * it still points where it does now. A bundle taken before Stage Utility
+ * remembered certificates says nothing about them, and must not make the next
+ * connection trust whatever answers. Returns the list to write.
+ */
+export async function keepRememberedCertificates(restored: unknown): Promise<unknown> {
+  if (!Array.isArray(restored)) return restored;
+  const live = new Map(entriesOf(await readLive("wireless-connections.json")).map((e) => [e.id, e]));
+  const target = (e: Entry) => wirelessCredentialTarget(providerOf(e), configOf(e));
+  return restored.map((e: unknown) => {
+    if (!isRecord(e) || e.tlsPin !== undefined || typeof e.id !== "string") return e;
+    const was = live.get(e.id);
+    if (!was || was.tlsPin === undefined || credentialTargetMoved(target(was), target(e as Entry))) return e;
+    console.log(`[config-snapshot] ${scrub(was.name)}: the backup remembers no certificate for it, so the one this box remembers is kept`);
+    // As persist writes it: a readable one as its certificate and date, an unreadable one as found.
+    const pin = pinFromStored(was.tlsPin);
+    return { ...e, tlsPin: pin ? toStoredPin(pin) : was.tlsPin };
+  });
+}
+
+/**
  * Clear every stored credential that the bundle's files would send to a new
  * address. `files` is what the restore is about to write, by today's file
  * names; a file the bundle does not carry is not being replaced, so nothing in
@@ -133,7 +156,15 @@ export async function clearCredentialsARestoreMoves(files: ReadonlyMap<string, u
 
   const wireless = files.get("wireless-connections.json");
   if (wireless !== undefined) {
-    const target = (e: Entry) => wirelessCredentialTarget(providerOf(e), configOf(e));
+    // The certificate a connection requires is part of where its password goes:
+    // a bundle that kept the address and swapped the certificate would hand the
+    // password to whatever presents the new one. One that carries none has had
+    // this box's put in by keepRememberedCertificates, so it keeps the password.
+    const target = (e: Entry) => ({
+      ...wirelessCredentialTarget(providerOf(e), configOf(e)),
+      // The key, not the certificate: a backup from before a same-key re-issue is the same base station.
+      key: storedPinKey(e.tlsPin),
+    });
     await clearReplaced(entriesOf(await readLive("wireless-connections.json")), entriesOf(wireless), wirelessSecretSlot, target, (was, now) =>
       was !== undefined && !credentialTargetMoved(target(was), target(now)),
     );

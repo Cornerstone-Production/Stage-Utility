@@ -96,7 +96,7 @@ the running server reports its own path as `dataDir` at `/api/version`:
 | `patch.json` | the stage patch sheet |
 | `automation-rules.json`, `automation-settings.json` | rules, and simulate/disarm |
 | `osc-targets.json`, `rosstalk-targets.json`, `rosstalk-settings.json` | control targets |
-| `wireless-connections.json` | receivers and chargers (never their passwords) |
+| `wireless-connections.json` | receivers and chargers (never their passwords), and the certificate each Spectera base station is [remembered by](../integrations/wireless.md#specteras-certificate) |
 | `kiosk-devices.json` | which machine drives which screen |
 | `bar-config.json`, `sidebar-config.json`, `saved-colors.json` | the context bar's and the sidebar's arrangements, and your colors |
 | `baptism-triggers.json`, `scores-favourites.json` | per-plan baptism items, followed teams |
