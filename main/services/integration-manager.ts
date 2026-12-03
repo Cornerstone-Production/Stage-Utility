@@ -371,7 +371,7 @@ const SMAART_DESCRIPTOR: IntegrationDescriptor = {
 
 // Q-SYS integration — QRC (JSON-RPC over TCP, default port 1710) to a Core.
 // Connects, reports status and reads the design's components and controls (the
-// catalog). The two meter rates are stored for the Q-SYS panels of a later release.
+// catalog). The two meter rates are how often the panels' meters update (qsys-watch.ts).
 const QSYS_DESCRIPTOR: IntegrationDescriptor = {
   id: "qsys",
   kind: "control",
@@ -395,7 +395,7 @@ const QSYS_DESCRIPTOR: IntegrationDescriptor = {
       default: QSYS_DEFAULT_RATES.volunteerMeterHz,
       min: QSYS_MIN_HZ,
       max: QSYS_MAX_HZ,
-      help: "Meter updates per second for volunteer panels (1 to 30). Stored for the Q-SYS panels of a later release.",
+      help: "How many times a second the meters on volunteer panels update (1 to 30).",
     },
     {
       key: "staffMeterHz",
@@ -404,7 +404,7 @@ const QSYS_DESCRIPTOR: IntegrationDescriptor = {
       default: QSYS_DEFAULT_RATES.staffMeterHz,
       min: QSYS_MIN_HZ,
       max: QSYS_MAX_HZ,
-      help: "Meter updates per second for staff panels (1 to 30). Stored for the Q-SYS panels of a later release.",
+      help: "How many times a second the meters on staff panels update (1 to 30). A meter on both kinds of panel updates at this rate.",
     },
   ],
 };

@@ -252,7 +252,7 @@ export const INTEGRATION_DESCRIPTOR_FIXTURE: IntegrationDescriptor[] = [
         "default": 10,
         "min": 1,
         "max": 30,
-        "help": "Meter updates per second for volunteer panels (1 to 30). Stored for the Q-SYS panels of a later release."
+        "help": "How many times a second the meters on volunteer panels update (1 to 30)."
       },
       {
         "key": "staffMeterHz",
@@ -261,7 +261,7 @@ export const INTEGRATION_DESCRIPTOR_FIXTURE: IntegrationDescriptor[] = [
         "default": 20,
         "min": 1,
         "max": 30,
-        "help": "Meter updates per second for staff panels (1 to 30). Stored for the Q-SYS panels of a later release."
+        "help": "How many times a second the meters on staff panels update (1 to 30). A meter on both kinds of panel updates at this rate."
       }
     ]
   },

@@ -48,7 +48,7 @@ the reason it could not connect. `/log` shows the decisions, tagged `[qsys]`; se
 | Port | QRC port. Default 1710. |
 | User, Password | Only if the Core requires a QRC logon. The password is stored encrypted on this machine and is never sent to a browser. |
 | Volunteer meter rate | Meter updates per second for volunteer panels. Whole number, 1 to 30, default 10. |
-| Staff meter rate | Meter updates per second for staff panels. Whole number, 1 to 30, default 20. |
+| Staff meter rate | Meter updates per second for staff panels. Whole number, 1 to 30, default 20. A meter shown on both a staff and a volunteer panel updates at this rate. |
 
 A [volunteer panel](#panels) moves its meters at the volunteer rate, and a staff panel,
 or a console with Q-SYS objects that is not a panel, at the staff rate.
