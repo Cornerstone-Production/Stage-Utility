@@ -16,7 +16,7 @@
 // is shared here. Set SENNHEISER_DEBUG=1 to log every raw datagram in/out.
 
 import { clamp } from "../../services/clamp.js";
-import { scrub } from "../../services/scrub.js";
+import { scrub, scrubCause } from "../../services/scrub.js";
 import * as dgram from "node:dgram";
 
 import type { DeviceChannel, DeviceProvider } from "../../types/devices.js";
@@ -147,7 +147,7 @@ export abstract class SennheiserSscBase extends DeviceProviderBase implements De
 
     sock.on("message", (msg: Buffer) => this.onDatagram(msg.toString("utf8")));
     sock.on("error", (err: NodeJS.ErrnoException) => {
-      this.reportFailure(`socket ${err.code ?? err.message}`, `${this.where()} socket error: ${scrub(err.message)}`);
+      this.reportFailure(`socket ${err.code ?? err.message}`, `${this.where()} socket error: ${scrubCause(err.message)}`);
       // The link's ping, poll and watchdog go with its socket; the retry brings
       // new ones. Left running, the watchdog reported the same outage again as
       // "has not answered".

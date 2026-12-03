@@ -38,7 +38,7 @@ import type { FfmpegStatus } from "../../types/video.js";
 import { isRecord } from "../../types/is-record.js";
 import { errorMessage } from "../errors.js";
 import { WriteQueue } from "../write-queue.js";
-import { scrub } from "../scrub.js";
+import { scrub, scrubCause } from "../scrub.js";
 import { ffmpegPathStore, loadFfmpegPath } from "./ffmpeg-path-store.js";
 
 /** Long enough for a cold start of a 80 MB binary on a slow disk; short enough
@@ -288,7 +288,7 @@ export function createFfmpegFinder(deps: FfmpegFinderDeps): { find: () => Promis
   async function locate(configured: string): Promise<FfmpegResult> {
     const hint = installHint(deps.platform);
     const fail = (reason: string, detail: string = reason): FfmpegResult => {
-      console.warn(`[video] ${scrub(detail)}`);
+      console.warn(`[video] ${scrubCause(detail)}`);
       return { ok: false, reason, detail, hint };
     };
     let candidate: string;

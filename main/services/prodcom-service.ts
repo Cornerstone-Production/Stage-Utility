@@ -43,7 +43,7 @@ import * as http from "http";
 import type { ProdcomChannelDTO, TranscriptLineDTO } from "../types/stage.js";
 import { broadcast, channelInDemand } from "./broadcaster.js";
 import { errorMessage } from "./errors.js";
-import { scrub } from "./scrub.js";
+import { scrub, scrubCause } from "./scrub.js";
 import { ConnectionLifecycle, type ConnState } from "./integration-base.js";
 import { DEFAULT_SETTLE_MS, OutageLog } from "./repeat-log.js";
 import { cleared, clearedInterval, trailing } from "./timers.js";
@@ -3083,7 +3083,7 @@ export class ProdComService extends ConnectionLifecycle {
    *  say the same thing. */
   private logChannelFailure(error: string): void {
     console.warn(
-      `[prodcom] channel list unavailable (${scrub(error)}) — ` +
+      `[prodcom] channel list unavailable (${scrubCause(error)}) — ` +
         `captions fall back to per-channel colors chosen by the display`,
     );
   }
@@ -3207,7 +3207,7 @@ export class ProdComService extends ConnectionLifecycle {
   private logKeywordFailure(error: string): void {
     const held = this.globalSensitive.length + [...this.channelSensitive.values()].reduce((n, p) => n + p.length, 0);
     console.warn(
-      `[prodcom] keyword list unavailable (${scrub(error)}) — ` +
+      `[prodcom] keyword list unavailable (${scrubCause(error)}) — ` +
         (held > 0
           ? `still hiding ${scrub(held)} sensitive keyword(s) from the last successful read`
           : "no sensitive keywords are loaded, so nothing is being hidden on displays"),

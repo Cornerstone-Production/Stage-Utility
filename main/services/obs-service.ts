@@ -30,7 +30,7 @@ import {
   type ObsClose,
   type ObsEvent,
 } from "./obs-protocol.js";
-import { scrub } from "./scrub.js";
+import { scrubCause } from "./scrub.js";
 import { clearedInterval } from "./timers.js";
 
 /**
@@ -426,7 +426,7 @@ class ObsService extends StatusIntegration<ObsStatusDTO> {
       const out = this.anchorOutages.fail("anchor", msg, Date.now());
       if (out.log) {
         console.warn(
-          `[obs] record anchor (${why}) failed: ${scrub(msg)} — the timecode keeps running from the last anchor and may drift from OBS${out.note}`,
+          `[obs] record anchor (${why}) failed: ${scrubCause(msg)} — the timecode keeps running from the last anchor and may drift from OBS${out.note}`,
         );
       }
       return msg;
@@ -556,7 +556,7 @@ export async function obsOutput(
     return { ok: true, detail: `sent ${requestType}` };
   } catch (err) {
     const detail = errorMessage(err);
-    console.warn(`[obs] ${kind} ${command} failed: ${scrub(detail)}`);
+    console.warn(`[obs] ${kind} ${command} failed: ${scrubCause(detail)}`);
     return { ok: false, detail };
   }
 }

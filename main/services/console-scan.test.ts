@@ -135,6 +135,7 @@ describe("isScrubCall", () => {
   it("accepts a scrub call that is the whole argument", () => {
     assert.equal(isScrubCall("scrub(id)"), true);
     assert.equal(isScrubCall("scrubError(err)"), true);
+    assert.equal(isScrubCall("scrubCause(errorMessage(err))"), true);
     assert.equal(isScrubCall("scrub(a, 200)"), true);
     assert.equal(isScrubCall("scrub(`${x}`)"), true);
   });

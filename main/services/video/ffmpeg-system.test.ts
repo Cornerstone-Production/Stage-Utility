@@ -5,8 +5,11 @@ import { test, type TestContext } from "node:test";
 
 import { captureConsole } from "../fixtures/capture-console.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
+import { scrub } from "../scrub.js";
 
-const TMP = tempDataDir("stage-ffmpeg-system-");
+// Deep on any machine: the finder's log lines carry paths, and a failure's cause must
+// not be cut at the 200 characters scrub() allows other values.
+const TMP = tempDataDir(`stage-ffmpeg-system-${"deep-".repeat(32)}`);
 const { createFfmpegFinder, findFfmpeg, installHint, namesFfmpeg, parseFfmpegPath, publicFfmpegStatus, RECHECK_AFTER_MS, setFfmpegPath } = await import("./ffmpeg-system.js");
 const { loadFfmpegPath } = await import("./ffmpeg-path-store.js");
 
@@ -277,7 +280,8 @@ test("a Homebrew-style symlink (bin/ffmpeg into a Cellar bin/ffmpeg) is followed
   const r = await finderFor({ PATH: linkDir }).find();
   assert.deepEqual(r, { ok: true, path: link, resolvedPath: await fs.realpath(real.exe), version: "5.0-linked", source: "automatic" });
   assert.equal(logs.length, 1);
-  assert.ok(logs[0].includes(`at ${link} (resolves to ${await fs.realpath(real.exe)})`), logs[0]);
+  // The paths are values, not a failure's cause, so each is cut at scrub()'s 200 characters.
+  assert.equal(logs[0], `[video] ffmpeg 5.0-linked at ${scrub(link)} (resolves to ${scrub(await fs.realpath(real.exe))})`);
   assert.equal(await real.calls(), 5, "the target was what ran");
 });
 

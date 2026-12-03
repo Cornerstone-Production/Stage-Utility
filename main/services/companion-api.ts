@@ -24,7 +24,7 @@
 // minutes; the picker's Refresh button busts it.
 
 import { fetchFailureMessage } from "./errors.js";
-import { scrub } from "./scrub.js";
+import { scrub, scrubCause } from "./scrub.js";
 import { OutageLog } from "./repeat-log.js";
 import {
   type ConnectionHealth,
@@ -600,7 +600,7 @@ class CompanionApi {
         } else {
           const error = "error" in result ? result.error : "";
           const d = this.variableOutages.fail(ref, error, Date.now());
-          if (d.log) console.warn(`[companion] page variable $(${ref}) not read, drawn as written: ${scrub(error)}${d.note}`);
+          if (d.log) console.warn(`[companion] page variable $(${ref}) not read, drawn as written: ${scrubCause(error)}${d.note}`);
         }
         return value;
       } finally {

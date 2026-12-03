@@ -4,7 +4,7 @@
 
 import { randomUUID } from "crypto";
 
-import { scrub } from "./scrub.js";
+import { scrub, scrubCause } from "./scrub.js";
 import { errorMessage } from "./errors.js";
 import { SavedList } from "./saved-list.js";
 import { newTargetName, requireTarget } from "./target-list.js";
@@ -413,7 +413,7 @@ class WirelessManager {
       // it, would remember whatever is presented then. A trust waiting on this
       // save reports it too (trustCertificate).
       const name = this.connections.find((c) => c.id === connId)?.name ?? connId;
-      console.error(`[spectera] ${scrub(name)}: the remembered certificate could not be saved: ${scrub(errorMessage(err))}`);
+      console.error(`[spectera] ${scrub(name)}: the remembered certificate could not be saved: ${scrubCause(errorMessage(err))}`);
     } finally {
       if (this.pinSaves.get(connId) === saving) this.pinSaves.delete(connId);
     }
@@ -485,7 +485,7 @@ class WirelessManager {
       if (undo === null) throw err;
       console.error(
         `[wireless] the connections were not saved, and the credentials saved with them could not be put back, ` +
-          `so secrets.bin may hold a password for a change the connections file does not have: ${scrub(errorMessage(undo))}`,
+          `so secrets.bin may hold a password for a change the connections file does not have: ${scrubCause(errorMessage(undo))}`,
       );
       throw new Error(`${errorMessage(err)} (and the credentials saved with it could not be put back: ${errorMessage(undo)})`, {
         cause: err,

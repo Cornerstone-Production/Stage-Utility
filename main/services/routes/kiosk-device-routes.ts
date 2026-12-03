@@ -29,7 +29,7 @@ import { getUserDataPath } from "../app-paths.js";
 import { OutputHelperDownloads, parseHelperPath } from "../output-helper-download.js";
 import { pkgVersion } from "../updater.js";
 import { readSigningKey } from "../release-signing-key.js";
-import { scrub } from "../scrub.js";
+import { scrub, scrubCause } from "../scrub.js";
 import { isStamped, originFromHost, stampOrigin } from "../kiosk-installer-origin.js";
 
 /** Exactly what may be served from scripts/kiosk. An allowlist rather than a
@@ -93,7 +93,7 @@ async function checkLauncherSignature(sigFile: string): Promise<LauncherCheck> {
     return outcome;
   } catch (err) {
     if (id) launcherChecks.set(id, "unchecked");
-    console.warn(`[helper-update] could not check this server's kiosk-windows.ps1 against the release's signature: ${scrub(errorMessage(err))}`);
+    console.warn(`[helper-update] could not check this server's kiosk-windows.ps1 against the release's signature: ${scrubCause(errorMessage(err))}`);
     return "unchecked";
   }
 }
@@ -137,7 +137,7 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
       if (!(err instanceof StoreReadError)) throw err;
       if (!enrollUnreadableLogged) {
         enrollUnreadableLogged = true;
-        console.warn(`[kiosk] screens cannot be shown while the screen list is unreadable; they get a page that retries: ${scrub(err.message)}`);
+        console.warn(`[kiosk] screens cannot be shown while the screen list is unreadable; they get a page that retries: ${scrubCause(err.message)}`);
       }
       res.writeHead(503, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
       res.end(holdingScreen({ id, reason: "unreadable" }));
@@ -230,7 +230,7 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
       try {
         body = stampOrigin(body, originFromHost(req.headers.host, secure), name);
       } catch (err) {
-        console.error(`[output-helper] could not prepare ${scrub(name)}: ${scrub(err)}`);
+        console.error(`[output-helper] could not prepare ${scrub(name)}: ${scrubCause(err)}`);
         error(res, "installer could not be prepared", 500);
         return;
       }
@@ -250,7 +250,7 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
     try {
       key = await readSigningKey();
     } catch (err) {
-      console.error(`[helper-update] cannot give an installer the release signing key, so no updater can be installed: ${scrub(errorMessage(err))}`);
+      console.error(`[helper-update] cannot give an installer the release signing key, so no updater can be installed: ${scrubCause(errorMessage(err))}`);
       error(res, "this build has no usable release signing key", 500);
       return;
     }
@@ -288,7 +288,7 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
       // Headers are out, so there is no status left to send: closing the socket
       // is what tells the client the file is short, and curl then fails the
       // transfer. The line is for whoever asks why the install stopped.
-      console.warn(`[output-helper] transfer of ${scrub(asset.name)} did not finish: ${scrub(err)}`);
+      console.warn(`[output-helper] transfer of ${scrub(asset.name)} did not finish: ${scrubCause(err)}`);
       res.destroy();
     }
     return;
@@ -403,7 +403,7 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
       try {
         want = await windowsLauncherDigest();
       } catch (err) {
-        console.error(`[helper-update] could not read kiosk-windows.ps1 to answer a Windows kiosk: ${scrub(err)}`);
+        console.error(`[helper-update] could not read kiosk-windows.ps1 to answer a Windows kiosk: ${scrubCause(err)}`);
         error(res, "this build has no Windows launcher to offer", 500);
         return;
       }

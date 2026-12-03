@@ -15,7 +15,7 @@
 import { DataStore } from "./data-store.js";
 import { checked } from "./restore-check.js";
 import { toError } from "./errors.js";
-import { scrub } from "./scrub.js";
+import { scrub, scrubCause } from "./scrub.js";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { getUserDataPath } from "./app-paths.js";
@@ -55,11 +55,11 @@ export const sidebarConfigStore = {
       try {
         await fs.copyFile(path.join(getUserDataPath(), FILE), path.join(getUserDataPath(), aside));
         console.error(
-          `[sidebar] sidebar-config.json breaks the save rules (${scrub(reason)}). A copy is kept as ${scrub(aside)}; the sidebar is drawn from what in it can be read, and the next save replaces sidebar-config.json.`,
+          `[sidebar] sidebar-config.json breaks the save rules (${scrubCause(reason)}). A copy is kept as ${scrub(aside)}; the sidebar is drawn from what in it can be read, and the next save replaces sidebar-config.json.`,
         );
       } catch (copyErr) {
         console.error(
-          `[sidebar] sidebar-config.json breaks the save rules (${scrub(reason)}) and could not be copied aside (${scrub(toError(copyErr).message)}). The sidebar is drawn from what in it can be read; copy sidebar-config.json somewhere safe before the next save replaces it.`,
+          `[sidebar] sidebar-config.json breaks the save rules (${scrubCause(reason)}) and could not be copied aside (${scrub(toError(copyErr).message)}). The sidebar is drawn from what in it can be read; copy sidebar-config.json somewhere safe before the next save replaces it.`,
         );
       }
     }

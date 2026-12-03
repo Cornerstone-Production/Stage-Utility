@@ -14,7 +14,7 @@
 import { errorMessage, isNotFound } from "../errors.js";
 import { replyText } from "../reply-error.js";
 import { canonicalJson } from "../canonical-json.js";
-import { scrub, scrubError } from "../scrub.js";
+import { scrub, scrubCause, scrubError } from "../scrub.js";
 import { readFileSync } from "node:fs";
 import type { Dirent } from "node:fs";
 import * as fs from "node:fs/promises";
@@ -572,7 +572,7 @@ export async function importArchive(
     if (repair.waiting) gapRepairFailed = repair.waiting;
     else if (repair.failed.length) gapRepairFailed = `could not save ${repair.failed.length} repaired record(s)`;
   } catch (err) {
-    gapRepairFailed = scrub(errorMessage(err));
+    gapRepairFailed = scrubCause(errorMessage(err));
     console.warn(`[archive] import: could not repair the boot-close gaps of the imported records: ${gapRepairFailed}`);
   }
 

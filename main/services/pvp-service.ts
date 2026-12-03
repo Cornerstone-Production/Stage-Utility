@@ -23,7 +23,7 @@ import { errorMessage } from "./errors.js";
 import { hasUserinfo } from "./http-origin.js";
 import { StatusIntegration } from "./integration-base.js";
 import { pinToOrigin } from "./pinned-origin.js";
-import { scrub } from "./scrub.js";
+import { scrub, scrubCause } from "./scrub.js";
 import {
   cueSuccessors, driftedLayers, hasUnknownCue, isPlaylistsResponse, isWorkspaceResponse,
   layerSignature, parseWorkspace, updateMediaSince, withMediaSinceAt, withNextCues,
@@ -486,7 +486,7 @@ class PvpService extends StatusIntegration<PvpStatusDTO> {
       // refreshSuccessors does not reject today; this is what keeps that from
       // becoming an unhandled rejection if it ever does.
       void this.refreshSuccessors(t, layers).catch((err: unknown) => {
-        console.warn(`[pvp] playlist refresh failed (${scrub(errorMessage(err))}) — the next-cue line may be stale`);
+        console.warn(`[pvp] playlist refresh failed (${scrubCause(errorMessage(err))}) — the next-cue line may be stale`);
       });
     } catch (err) {
       const msg = errorMessage(err);

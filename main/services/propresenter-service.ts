@@ -32,7 +32,7 @@ import { broadcast } from "./broadcaster.js";
 import { StatusIntegration } from "./integration-base.js";
 import { createSseReader, keepSocketAlive } from "./sse-reader.js";
 import { backoffMs, cleared } from "./timers.js";
-import { scrub } from "./scrub.js";
+import { scrub, scrubCause } from "./scrub.js";
 
 /** Fallback poll only — see streamFallback. Exported so the case that pins the
  *  fallback's demand gate can assert the two cadences rather than "one is
@@ -1274,7 +1274,7 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
         this.unreadable.add(endpoint);
         console.warn(
           `[propresenter] unreadable ${endpoint} frame from ${this.host}:${this.port} ` +
-            `(${scrub(errorMessage(err))}) — that field goes blank, staying quiet about the rest`,
+            `(${scrubCause(errorMessage(err))}) — that field goes blank, staying quiet about the rest`,
         );
       }
       // DROPPED, not kept. Keeping the last good value is only "that field stops
@@ -1477,7 +1477,7 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
         if (this.playlistFailures === 1) {
           // Once per playlist, not once per frame. The retry is quiet after this.
           console.warn(
-            `[propresenter] playlist unreadable on ${host}:${port} (${scrub(errorMessage(err))}) — ` +
+            `[propresenter] playlist unreadable on ${host}:${port} (${scrubCause(errorMessage(err))}) — ` +
               `no next-item name, retrying in ${Math.round(wait / 1000)}s`,
           );
         }

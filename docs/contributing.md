@@ -668,7 +668,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/retry-after.ts` | A `Retry-After` header | `retryAfterMs` |
 | `main/services/routes/context.ts` | Reading a request body; a numeric query parameter | `readJsonObject` for an object, `readBody` for any JSON value, `queryNumber`; `readBodyOrEmpty`, `readBodyTolerant` and `readObjectBody` for the cases their comments name |
 | `main/services/saved-list.ts` | Editing a list a manager holds in memory and saves whole: one edit at a time, applied once saved | `SavedList` |
-| `main/services/scrub.ts` | Outside text in a log line | `scrub`, `scrubError` |
+| `main/services/scrub.ts` | Outside text in a log line | `scrub`, `scrubCause`, `scrubError` |
 | `main/services/secret-compare.ts` | Comparing a presented secret | `secretsMatch` |
 | `main/services/service-activity.ts` | May the server restart, update or deploy now? | `serviceActivity` |
 | `main/services/service-key.ts` | Which service occurrence is this? | `currentServiceKey` |

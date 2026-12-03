@@ -9,7 +9,7 @@ import { errorMessage } from "./errors.js";
 import { DataStore, StoreReadError } from "./data-store.js";
 import { normalizePatch } from "./patch-shape.js";
 import { asArray, asObject, checked } from "./restore-check.js";
-import { scrub } from "./scrub.js";
+import { scrub, scrubCause } from "./scrub.js";
 
 const emptyAssignments = () => ({ byServiceType: {}, byPlan: {} });
 function blankSheet(id: string, name: string, kind: PatchSheetKind): PatchSheet {
@@ -213,7 +213,7 @@ class PatchStore {
       try {
         await hook(befores, next);
       } catch (err) {
-        console.error(`[patch] a follower of the saved patch failed: ${scrub(errorMessage(err))}`);
+        console.error(`[patch] a follower of the saved patch failed: ${scrubCause(errorMessage(err))}`);
         failed ??= err;
       }
     }

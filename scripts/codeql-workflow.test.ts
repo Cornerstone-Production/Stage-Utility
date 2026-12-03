@@ -629,6 +629,7 @@ describe("the model pack", () => {
         "barrierModel | file:main/services/builtin-cues.ts | Member[layerSlug].ReturnValue | log-injection",
         "barrierModel | file:main/services/cue-slug.ts | Member[slugForCue].ReturnValue | log-injection",
         "barrierModel | file:main/services/export-filename.ts | Member[filenameSlug].ReturnValue | log-injection",
+        "barrierModel | file:main/services/scrub.ts | Member[scrubCause].ReturnValue | log-injection",
         "barrierModel | file:main/services/scrub.ts | Member[scrubError].ReturnValue | log-injection",
         "barrierModel | file:main/services/scrub.ts | Member[scrub].ReturnValue | log-injection",
         "barrierModel | file:main/services/servicecue-publish-rules.ts | Member[parsePublishUrl].ReturnValue | request-forgery",
