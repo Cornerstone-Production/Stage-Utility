@@ -1,11 +1,11 @@
 import { strict as assert } from "node:assert";
 import * as fs from "node:fs/promises";
+import * as os from "node:os";
 import * as path from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { captureConsole } from "../fixtures/capture-console.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
-import { scrub } from "../scrub.js";
 
 // Deep on any machine: the finder's log lines carry paths, and a failure's cause must
 // not be cut at the 200 characters scrub() allows other values.
@@ -38,8 +38,8 @@ interface Fake {
 
 let counter = 0;
 /** Writes a fake ffmpeg into a fresh directory; returns the directory and the script. */
-async function makeFake(fake: Fake = {}): Promise<{ dir: string; exe: string; calls: () => Promise<number> }> {
-  const dir = path.join(TMP, `fake-${counter++}`);
+async function makeFake(fake: Fake = {}, base = TMP): Promise<{ dir: string; exe: string; calls: () => Promise<number> }> {
+  const dir = path.join(base, `fake-${counter++}`);
   await fs.mkdir(dir, { recursive: true });
   const exe = path.join(dir, "ffmpeg");
   const files = { ...CAPABLE, ...fake };
@@ -270,18 +270,20 @@ test("a saved path that does not name ffmpeg (a hand-edited or restored file) is
 });
 
 test("a Homebrew-style symlink (bin/ffmpeg into a Cellar bin/ffmpeg) is followed, and the log names where it resolves to", { skip: SKIP }, async (t: TestContext) => {
-  const real = await makeFake({ version: "5.0-linked" });
-  const linkDir = path.join(TMP, "linkdir");
+  // Its own short directory: the log line cuts each path at scrub()'s 200 characters, and
+  // the padded TMP would leave the assertion comparing only the folder at the start of a path.
+  const short = await fs.mkdtemp(path.join(os.tmpdir(), "ff-link-"));
+  t.after(() => fs.rm(short, { recursive: true, force: true }));
+  const real = await makeFake({ version: "5.0-linked" }, short);
+  const linkDir = path.join(short, "linkdir");
   await fs.mkdir(linkDir, { recursive: true });
   const link = path.join(linkDir, "ffmpeg");
-  await fs.rm(link, { force: true });
   await fs.symlink(real.exe, link);
   const logs = captureConsole(t, "log", "warn");
   const r = await finderFor({ PATH: linkDir }).find();
   assert.deepEqual(r, { ok: true, path: link, resolvedPath: await fs.realpath(real.exe), version: "5.0-linked", source: "automatic" });
   assert.equal(logs.length, 1);
-  // The paths are values, not a failure's cause, so each is cut at scrub()'s 200 characters.
-  assert.equal(logs[0], `[video] ffmpeg 5.0-linked at ${scrub(link)} (resolves to ${scrub(await fs.realpath(real.exe))})`);
+  assert.ok(logs[0].includes(`at ${link} (resolves to ${await fs.realpath(real.exe)})`), logs[0]);
   assert.equal(await real.calls(), 5, "the target was what ran");
 });
 
