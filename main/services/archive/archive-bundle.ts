@@ -585,6 +585,7 @@ export async function importArchive(
     rawFilesFailed,
     itemTimeEditsDropped,
     gapsRepaired,
-    gapRepairFailed,
+    // Read by the browser (archive-routes.ts), so no path of the server's; the log above keeps it.
+    gapRepairFailed: gapRepairFailed && replyText(gapRepairFailed),
   };
 }

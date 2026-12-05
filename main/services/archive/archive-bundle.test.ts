@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import * as fs from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 
 import { strToU8, unzipSync, zipSync } from "fflate";
 import { captureConsoleDuringAsync } from "../fixtures/capture-console.js";
@@ -155,6 +155,31 @@ test("importing a service this box does not have adds it, raw files and all", as
   assert.ok(res.added.includes("st1:pX:t1"), JSON.stringify(res));
   assert.ok(await splHistoryStore.get("st1:pX:t1"), "derived record restored");
   assert.equal(await fs.readFile(path.join(dir, "spl.csv"), "utf8"), "at,db\n2026-08-02T09:00:00.000Z,88\n");
+});
+
+test("an import whose gap repair fails answers without the data folder's path, and the log keeps the cause", async (t: TestContext) => {
+  const { attendanceStore } = await import("../attendance-store.js");
+  await splHistoryStore.upsert(record("st1:pGap:t1", "2026-08-09"));
+  const zip = await buildArchive();
+  await splHistoryStore.delete("st1:pGap:t1");
+
+  const named = path.join(dataDir, "attendance", "2026-08-09.json");
+  // The import reads this box's records several times before the repair; only the repair's
+  // read, which comes after the records have landed, fails.
+  const read = attendanceStore.list.bind(attendanceStore);
+  t.mock.method(attendanceStore, "list", async () => {
+    if (new Error().stack?.includes("repairBootCloseGaps")) throw new Error(`EIO: i/o error, read '${named}'`);
+    return read();
+  });
+  let res: Awaited<ReturnType<typeof importArchive>> | undefined;
+  const warned = await captureConsoleDuringAsync(["warn"], async () => {
+    res = await importArchive(zip);
+  });
+
+  // Rides back to the browser (archive-routes.ts) and shows in the Data panel.
+  assert.ok(res?.gapRepairFailed, JSON.stringify(res));
+  assert.ok(!res.gapRepairFailed.includes(dataDir), `the reply names the server's data folder: ${res.gapRepairFailed}`);
+  assert.ok(warned.some((w) => w.startsWith("[archive]") && w.includes(named)), `the log lost the cause: ${warned.join("\n")}`);
 });
 
 test("importing the same archive twice is a no-op the second time", async () => {
