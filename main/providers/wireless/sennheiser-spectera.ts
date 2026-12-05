@@ -21,7 +21,7 @@ import { clamp } from "../../services/clamp.js";
 import * as https from "node:https";
 import { sameJson } from "../../services/canonical-json.js";
 import { errorMessage } from "../../services/errors.js";
-import { scrub } from "../../services/scrub.js";
+import { scrub, scrubCause } from "../../services/scrub.js";
 import { createSseReader, keepSocketAlive, SSE_MAX_BUFFER, type SseEvent, type SseReader } from "../../services/sse-reader.js";
 
 import type { CertificateChange, DeviceChannel, DeviceProvider, TlsPin, TrustOutcome } from "../../types/devices.js";
@@ -151,7 +151,7 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
     try {
       cert = await this.presented(host);
     } catch (err) {
-      console.warn(`[spectera] ${this.where()} could not be reached to trust its certificate: ${scrub(errorMessage(err))}`);
+      console.warn(`[spectera] ${this.where()} could not be reached to trust its certificate: ${scrubCause(errorMessage(err))}`);
       return { ok: false, reason: `The base station could not be reached: ${errorMessage(err)}` };
     }
     if (!this.running) return { ok: false, reason: "The connection was turned off." };
@@ -271,7 +271,7 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
         this.onAnotherKey(presented);
         return;
       }
-      this.reportFailure(`error ${err.code ?? err.message}`, `${this.where()} stream failed: ${scrub(err.message)}`);
+      this.reportFailure(`error ${err.code ?? err.message}`, `${this.where()} stream failed: ${scrubCause(err.message)}`);
       this.onStreamClosed();
     });
     keepSocketAlive(req, STREAM_KEEPALIVE_MS);
@@ -299,7 +299,7 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
     } catch (err) {
       if (!current()) return null;
       const e = err as NodeJS.ErrnoException;
-      this.reportFailure(`error ${e.code ?? e.message}`, `${this.where()} stream failed: ${scrub(errorMessage(err))}`);
+      this.reportFailure(`error ${e.code ?? e.message}`, `${this.where()} stream failed: ${scrubCause(errorMessage(err))}`);
       this.onStreamClosed();
       return null;
     }
@@ -434,7 +434,7 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
       }
       this.reportFailure(
         "silent",
-        `${this.where()} sent nothing for ${this.idleMs / 1000}s and did not answer a check (${scrub(err.message)}); ` +
+        `${this.where()} sent nothing for ${this.idleMs / 1000}s and did not answer a check (${scrubCause(err.message)}); ` +
           "marking its packs offline",
       );
       this.onStreamClosed();
@@ -537,7 +537,7 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
       if (this.subscription === put) this.subscription = null;
       this.reportFailure(
         `subscribe ${err.code ?? err.message}`,
-        `${this.where()} telemetry subscription failed: ${scrub(err.message)}`,
+        `${this.where()} telemetry subscription failed: ${scrubCause(err.message)}`,
         "subscribe",
       );
     });
@@ -706,7 +706,7 @@ function discardRequest(req: ReturnType<typeof https.request>): void {
   // there is no caller left to hand a failure to. Kept on DEBUG so it is still
   // visible when somebody is pinning the schema against a real base station.
   req.on("error", (err: Error) => {
-    if (DEBUG) console.log(`[spectera] discarded request error after abort: ${scrub(err.message)}`);
+    if (DEBUG) console.log(`[spectera] discarded request error after abort: ${scrubCause(err.message)}`);
   });
   try {
     req.destroy();

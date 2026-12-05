@@ -34,7 +34,7 @@ import {
 } from "./stageplots-files.js";
 import { configFilenames, renamedStores, restoreCheckFor, storesOfClass } from "./stores.js";
 import { initialFloor, type IdKind } from "./id-allocator.js";
-import { scrub } from "./scrub.js";
+import { scrub, scrubCause } from "./scrub.js";
 import { plural } from "./plural.js";
 import { mergeRestoredStagePlots, type LiveStagePlots, type RestoreMode } from "./stageplots-doc.js";
 import { isStagePlotsSecret } from "../types/servicecue-publish.js";
@@ -1061,7 +1061,7 @@ class ConfigSnapshotService {
       return JSON.parse(raw) as ConfigSnapshot;
     } catch (err) {
       // A damaged file is the store's fault, not a bad request: 503 (StoreReadError).
-      console.warn(`[config-snapshot] snapshot ${id}.json is not valid JSON: ${scrub(errorMessage(err))}`);
+      console.warn(`[config-snapshot] snapshot ${id}.json is not valid JSON: ${scrubCause(errorMessage(err))}`);
       throw new StoreReadError(`snapshot ${id}.json`, err, "is damaged and cannot be recalled");
     }
   }

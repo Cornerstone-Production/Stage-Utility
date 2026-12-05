@@ -11,7 +11,7 @@ import { getUserDataPath } from "./app-paths.js";
 import { downscaleAvatarUrl } from "./avatar-geometry.js";
 import { pruneCacheDir } from "./cache-prune.js";
 import { readCapped } from "./capped-download.js";
-import { scrub, scrubError } from "./scrub.js";
+import { scrub, scrubCause, scrubError } from "./scrub.js";
 import { atomicWrite } from "./write-queue.js";
 
 // Photos are small; keep ~90 days of them, capped at 250 MB.
@@ -331,7 +331,7 @@ async function fetchPhoto(photoUrl: string): Promise<Buffer | null> {
       // The URL is a caller's string (/photos?u=), so it goes through scrub() like
       // every other value here. One template, no trailing arguments: a `%s` in the
       // URL then has nothing to eat.
-      console.error(`[photo-cache] fetch attempt ${scrub(attempt + 1)} failed for ${scrub(photoUrl)}: ${scrub(err)}`);
+      console.error(`[photo-cache] fetch attempt ${scrub(attempt + 1)} failed for ${scrub(photoUrl)}: ${scrubCause(err)}`);
     }
   }
   return null;

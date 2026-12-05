@@ -15,7 +15,7 @@ import { rebuildSplRecord, rebuildTimelineRecord } from "./archive/rebuild.js";
 import { rebuildBaptismSessions, readBaptismRows, type BaptismRow } from "./archive/rebuild-baptism.js";
 import { sampleArchive } from "./archive/sample-archive.js";
 import { errorMessage } from "./errors.js";
-import { scrub } from "./scrub.js";
+import { scrub, scrubCause } from "./scrub.js";
 import { serviceTimelineStore } from "./service-timeline-store.js";
 import { attendanceStore } from "./attendance-store.js";
 import { baptismStore, MAX_SESSIONS as MAX_BAPTISM_SESSIONS } from "./baptism-store.js";
@@ -890,7 +890,7 @@ export async function rebuildServiceRecords(serviceKey: string): Promise<Rebuild
     // Nothing has been written, so this costs the operator nothing but the
     // answer. The REASON is logged, never returned: a raw filesystem error
     // names a path, and this response reaches a LAN-visible page.
-    console.warn(`[history] rebuild of ${scrub(serviceKey)} failed: ${scrub(errorMessage(err))}`);
+    console.warn(`[history] rebuild of ${scrub(serviceKey)} failed: ${scrubCause(errorMessage(err))}`);
     throw new RebuildFailedError(errorMessage(err));
   }
 
@@ -913,7 +913,7 @@ export async function rebuildServiceRecords(serviceKey: string): Promise<Rebuild
       landed += 1;
     } catch (err) {
       console.warn(
-        `[history] rebuild of ${scrub(serviceKey)}: could not write the ${scrub(leg.name)} record: ${scrub(errorMessage(err))}`,
+        `[history] rebuild of ${scrub(serviceKey)}: could not write the ${scrub(leg.name)} record: ${scrubCause(errorMessage(err))}`,
       );
       outcome[leg.name].rebuilt = false;
       if (landed === 0) throw new RebuildFailedError(errorMessage(err));
@@ -953,7 +953,7 @@ async function repairRebuiltGap(serviceKey: string): Promise<GapRepairOutcome> {
     if (r.waiting) return "waiting";
     return r.leftAsIs.length ? "left" : "none";
   } catch (err) {
-    console.warn(`[history] rebuild of ${scrub(serviceKey)}: could not repair its boot-close gap: ${scrub(errorMessage(err))}`);
+    console.warn(`[history] rebuild of ${scrub(serviceKey)}: could not repair its boot-close gap: ${scrubCause(errorMessage(err))}`);
     return "failed";
   }
 }
@@ -1349,7 +1349,7 @@ async function applyBaptismRebuild(
       // [history] log line reported "That recording could not be rebuilt, and
       // nothing was changed" — RebuildFailedError's OWN sentence — instead of
       // the real reason, since errorMessage() reads `.message`, never `.cause`.
-      console.warn(`[baptism] rebuild of ${scrub(serviceKey)} failed: ${scrub(errorMessage(err))}`);
+      console.warn(`[baptism] rebuild of ${scrub(serviceKey)} failed: ${scrubCause(errorMessage(err))}`);
       throw err;
     }
 

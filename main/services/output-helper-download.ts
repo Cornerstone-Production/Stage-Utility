@@ -53,7 +53,7 @@ import { withoutDataDir } from "./app-paths.js";
 import { commitPart, downloadWatchdog, SMALL_JSON_ANSWER_BYTES, readCapped, sha256OfFile, streamToPart, type WatchdogTimers } from "./capped-download.js";
 import { errorMessage, fetchFailureMessage, isNotFound } from "./errors.js";
 import { GITHUB_API_REPO, GITHUB_RELEASE_DOWNLOAD, rateLimitMessage } from "./github-repo.js";
-import { scrub } from "./scrub.js";
+import { scrub, scrubCause } from "./scrub.js";
 import { atomicWrite } from "./write-queue.js";
 import { isRecord } from "../types/is-record.js";
 
@@ -288,10 +288,10 @@ export class OutputHelperDownloads {
       const refusal =
         err instanceof Refusal
           ? err
-          : new Refusal(502, `could not store ${asset.name}: ${scrub(errorMessage(err))}`);
+          : new Refusal(502, `could not store ${asset.name}: ${scrubCause(errorMessage(err))}`);
       // The message is built from our own words, the version and an error text
       // whose paths are reduced to the data folder before a LAN client sees it.
-      console.warn(`[output-helper] ${scrub(asset.name)} failed: ${scrub(refusal.message)}`);
+      console.warn(`[output-helper] ${scrub(asset.name)} failed: ${scrubCause(refusal.message)}`);
       return { ok: false, status: refusal.status, message: this.forClient(refusal.message) };
     }
   }

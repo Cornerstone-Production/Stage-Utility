@@ -40,7 +40,7 @@ import * as path from "node:path";
 import { errorMessage } from "../errors.js";
 import { getLanIp } from "../lan-ip.js";
 import { OutageLog } from "../repeat-log.js";
-import { scrub } from "../scrub.js";
+import { scrub, scrubCause } from "../scrub.js";
 import { cleared } from "../timers.js";
 import type { ConnectionState } from "../../types/integrations.js";
 import type { RelayFailureKind, RelayStatus, VideoPorts } from "../../types/video.js";
@@ -314,7 +314,7 @@ export class RelayLifecycle {
       return;
     }
     const decision = this.prelaunchOutage.fail("relay-step", reason, Date.now());
-    if (decision.log) console.warn(`[video] ${scrub(reason)}${scrub(decision.note)}`);
+    if (decision.log) console.warn(`[video] ${scrubCause(reason)}${scrub(decision.note)}`);
     const delay = restartDelayMs(this.attempt);
     this.attempt++;
     this.retryTimer = cleared(this.retryTimer);
@@ -759,7 +759,7 @@ export class RelayLifecycle {
       // outage rather than swallowing it.
       const reason = `could not stop the relay: ${errorMessage(err)}`;
       const decision = this.prelaunchOutage.fail("relay-stop", reason, Date.now());
-      if (decision.log) console.warn(`[video] ${scrub(reason)}${scrub(decision.note)}`);
+      if (decision.log) console.warn(`[video] ${scrubCause(reason)}${scrub(decision.note)}`);
     } finally {
       await videoService.detachRelay();
       videoService.setPreAttachStatus(null);
