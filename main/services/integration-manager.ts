@@ -2662,7 +2662,7 @@ class IntegrationManager {
       }
       if (!answer.ok) {
         console.warn(`[integration-manager] PCO credential check failed: ${scrubCause(answer.message)}`);
-        this.setConnectionState("planning-center", "error", answer.message);
+        this.setConnectionState("planning-center", "error", replyText(answer.message));
         this.broadcastStates();
         return false;
       }
@@ -2680,7 +2680,7 @@ class IntegrationManager {
       } catch (err) {
         console.error("[integration-manager] could not restart the live poller:", scrubError(err));
         // Said on the tile too: the credentials work, and a tile that reads "connected" over a poller that is not running is wrong.
-        this.setConnectionState("planning-center", "error", `Credentials work, but the live poller could not start: ${scrubCause(errorMessage(err))}`);
+        this.setConnectionState("planning-center", "error", `Credentials work, but the live poller could not start: ${scrub(replyText(errorMessage(err)))}`);
         this.broadcastStates();
         return false;
       }
@@ -2699,7 +2699,7 @@ class IntegrationManager {
       // the tile says so instead of staying at "connecting", and nothing is left unhandled.
       const message = errorMessage(err);
       console.warn(`[integration-manager] Planning Center's credential check could not be applied: ${scrubCause(message)}`);
-      this.setConnectionState("planning-center", "error", message);
+      this.setConnectionState("planning-center", "error", replyText(message));
       this.broadcastStates();
       return false;
     }
