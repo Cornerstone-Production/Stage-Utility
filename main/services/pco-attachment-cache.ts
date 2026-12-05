@@ -30,7 +30,7 @@ import { commitPart, downloadWatchdog, streamToPart } from "./capped-download.js
 import { errorMessage } from "./errors.js";
 import { plural } from "./plural.js";
 import { OutageLog } from "./repeat-log.js";
-import { scrub } from "./scrub.js";
+import { scrub, scrubCause } from "./scrub.js";
 
 // Attachments (PDFs/images) are larger but rarely change; keep ~90 days, 500 MB.
 const MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
@@ -145,7 +145,7 @@ const outage = new OutageLog();
 function reportFailure(id: string, filename: string, reason: string): void {
   const d = outage.fail(id, reason, Date.now());
   if (d.log) {
-    console.error(`[attachment-cache] could not get "${scrub(filename)}" (attachment ${scrub(id)}): ${scrub(reason)}${scrub(d.note)}`);
+    console.error(`[attachment-cache] could not get "${scrub(filename)}" (attachment ${scrub(id)}): ${scrubCause(reason)}${scrub(d.note)}`);
   }
 }
 

@@ -170,7 +170,7 @@ export abstract class SennheiserSscBase extends DeviceProviderBase implements De
     try {
       sock.bind();
     } catch (err) {
-      this.reportFailure("bind", `could not open a UDP socket for ${this.where()}: ${scrub(String(err))}`);
+      this.reportFailure("bind", `could not open a UDP socket for ${this.where()}: ${scrubCause(String(err))}`);
       this.setState("error");
       this.scheduleReconnect();
     }
@@ -200,7 +200,7 @@ export abstract class SennheiserSscBase extends DeviceProviderBase implements De
       } catch (err) {
         // Not a link failure — the receiver answered — so on its own key, where
         // it can neither end an outage nor be hidden by one.
-        this.reportFailure("parse", `${this.where()} sent a frame this driver could not read: ${scrub(String(err))}`, "frame");
+        this.reportFailure("parse", `${this.where()} sent a frame this driver could not read: ${scrubCause(String(err))}`, "frame");
       }
     }
   }

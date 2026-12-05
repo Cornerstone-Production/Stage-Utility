@@ -270,7 +270,7 @@ class CompanionApi {
       // `base` is "" when getTarget itself failed, and "17/2/6 at " reads as a
       // truncated sentence — the coordinate alone is what is left to say.
       const detail = fetchFailureMessage(e, base ? `${loc.page}/${loc.row}/${loc.col} at ${base}` : where);
-      console.warn(`[companion] press ${where} failed: ${scrub(detail)}`);
+      console.warn(`[companion] press ${where} failed: ${scrubCause(detail)}`);
       return { ok: false, status: null, detail };
     }
   }
@@ -344,7 +344,7 @@ class CompanionApi {
       return { ok: true, buttons, pairs, build, customVariables, pages, pageViews, cachedAt: this.cache.at };
     } catch (e) {
       const reason = fetchFailureMessage(e, base);
-      console.warn(`[companion] export unavailable: ${scrub(reason)}`);
+      console.warn(`[companion] export unavailable: ${scrubCause(reason)}`);
       return { ok: false, reason };
     }
   }

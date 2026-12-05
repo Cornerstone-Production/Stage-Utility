@@ -29,7 +29,7 @@ import { DataStore } from "./data-store.js";
 import { asArray, asObject, checked, optional, refuse } from "./restore-check.js";
 import { HOST_NAMES_CHANNEL, alwaysAnswered, listableName } from "./host-name-rules.js";
 import { hostnameOf } from "./http-origin.js";
-import { scrub } from "./scrub.js";
+import { scrub, scrubCause } from "./scrub.js";
 import { WriteQueue } from "./write-queue.js";
 import { cleared, clearedInterval } from "./timers.js";
 
@@ -356,7 +356,7 @@ export class HostNames {
     } catch (err) {
       // An observation, written again by the next tick; nothing an operator did is lost.
       this.seenDirty = true;
-      console.warn("[security] host names: could not save the seen list:", scrub(String(err)));
+      console.warn("[security] host names: could not save the seen list:", scrubCause(String(err)));
     }
   }
 

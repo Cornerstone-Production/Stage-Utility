@@ -90,11 +90,11 @@ class CalendarBroadcaster {
     void this.refresh(force)
       .then((failed) => {
         for (const f of failed) {
-          console.warn(`[calendar] view ${scrub(f.viewId)} could not be refreshed (${scrubCause(reason)}): ${scrubCause(f.message)}`);
+          console.warn(`[calendar] view ${scrub(f.viewId)} could not be refreshed (${scrub(reason)}): ${scrubCause(f.message)}`);
         }
       })
       .catch((err: unknown) => {
-        console.error(`[calendar] refresh (${scrubCause(reason)}) failed outright: ${scrubCause(errorMessage(err))}`);
+        console.error(`[calendar] refresh (${scrub(reason)}) failed outright: ${scrubCause(errorMessage(err))}`);
       });
   }
 

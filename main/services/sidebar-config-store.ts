@@ -59,7 +59,7 @@ export const sidebarConfigStore = {
         );
       } catch (copyErr) {
         console.error(
-          `[sidebar] sidebar-config.json breaks the save rules (${scrubCause(reason)}) and could not be copied aside (${scrub(toError(copyErr).message)}). The sidebar is drawn from what in it can be read; copy sidebar-config.json somewhere safe before the next save replaces it.`,
+          `[sidebar] sidebar-config.json breaks the save rules (${scrubCause(reason)}) and could not be copied aside (${scrubCause(toError(copyErr).message)}). The sidebar is drawn from what in it can be read; copy sidebar-config.json somewhere safe before the next save replaces it.`,
         );
       }
     }

@@ -369,7 +369,7 @@ class PvpService extends StatusIntegration<PvpStatusDTO> {
         // Not `report`: the transport-state poll is working, so the integration
         // is not in error. What the operator sees is the "next cue" line absent,
         // which is what this line explains if they come looking.
-        console.warn(`[pvp] playlist tree unavailable (${scrub(got.error)}) — the next-cue line will stay blank`);
+        console.warn(`[pvp] playlist tree unavailable (${scrubCause(got.error)}) — the next-cue line will stay blank`);
       }
       return;
     }

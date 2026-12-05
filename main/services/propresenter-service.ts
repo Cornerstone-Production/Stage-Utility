@@ -32,7 +32,7 @@ import { broadcast } from "./broadcaster.js";
 import { StatusIntegration } from "./integration-base.js";
 import { createSseReader, keepSocketAlive } from "./sse-reader.js";
 import { backoffMs, cleared } from "./timers.js";
-import { scrub, scrubCause } from "./scrub.js";
+import { scrubCause } from "./scrub.js";
 
 /** Fallback poll only — see streamFallback. Exported so the case that pins the
  *  fallback's demand gate can assert the two cadences rather than "one is
@@ -898,7 +898,7 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
       // NOT errorMessage: a destroyed request says only "timeout", and the
       // operator needs to know which machine did not answer.
       const detail = fetchFailureMessage(err, `${host}:${port}`);
-      console.warn(`[propresenter] macro "${name}" failed: ${scrub(detail)}`);
+      console.warn(`[propresenter] macro "${name}" failed: ${scrubCause(detail)}`);
       return { ok: false, detail };
     }
   }

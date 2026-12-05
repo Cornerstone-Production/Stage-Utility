@@ -940,7 +940,7 @@ export class RemoteServer {
           : err.code === "EADDRINUSE"
             ? `port ${FRIENDLY_PORT} still in use (likely a restart releasing it)`
             : err.message;
-        console.warn(`[remote-server] port ${FRIENDLY_PORT} not bound yet — ${scrub(why)}. Serving :${PORT} and retrying in the background.`);
+        console.warn(`[remote-server] port ${FRIENDLY_PORT} not bound yet — ${scrubCause(why)}. Serving :${PORT} and retrying in the background.`);
       }
       // Fast retries first (covers the restart-release race), then back off — but
       // never give up, so 80 is reclaimed the moment it frees up.

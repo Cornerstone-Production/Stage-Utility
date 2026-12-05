@@ -1455,7 +1455,7 @@ export class ProdComService extends ConnectionLifecycle {
       if (out.log) {
         console.warn(
           `[prodcom] could not check whether the ${scrub(promoted ? "promoted " : "")}websocket is missing transcript ` +
-            `lines (${scrub(page.error)}) — leaving it alone and asking again in ${scrub(quiet)}${scrub(out.note)}`,
+            `lines (${scrubCause(page.error)}) — leaving it alone and asking again in ${scrub(quiet)}${scrub(out.note)}`,
         );
       }
       this.armSilenceCheck();
@@ -2923,7 +2923,7 @@ export class ProdComService extends ConnectionLifecycle {
     const result = await this.backfill(host, port);
     if (result.error) {
       console.warn(
-        `[prodcom] backfill failed after ${scrub(result.pages)} page(s) (${scrub(result.error)}) — ` +
+        `[prodcom] backfill failed after ${scrub(result.pages)} page(s) (${scrubCause(result.error)}) — ` +
           `${scrub(result.added)} line(s) landed; the live stream is unaffected`,
       );
     } else if (result.added > 0 || result.pages > 1) {
@@ -2972,7 +2972,7 @@ export class ProdComService extends ConnectionLifecycle {
     if (this.wsDelivered) return;
     if (!page.ok) {
       console.warn(
-        `[prodcom] could not read the transcript's newest page (${scrub(page.error)}) — ` +
+        `[prodcom] could not read the transcript's newest page (${scrubCause(page.error)}) — ` +
           `the silence check reads it at its first window instead, so a websocket that delivers nothing ` +
           `is noticed a window later than usual`,
       );

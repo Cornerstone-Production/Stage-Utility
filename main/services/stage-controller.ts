@@ -676,7 +676,7 @@ export class StageController {
     // init(), which is what slug-migration.test.ts and others already drive.
     for (const f of (await adoptLegacyStoreFiles(getUserDataPath())).failures) {
       console.error(
-        `[${scrub(f.logTag)}] could not move ${scrub(f.legacy)} to ${scrub(f.current)}: ${scrub(f.error)}. ` +
+        `[${scrub(f.logTag)}] could not move ${scrub(f.legacy)} to ${scrub(f.current)}: ${scrubCause(f.error)}. ` +
           `The old file is untouched; what it holds will not load until it is moved by hand.`,
       );
     }
@@ -1512,7 +1512,7 @@ export class StageController {
     const decision = this.plansOutage.fail("upcoming", reason, now);
     if (decision.log) {
       console.warn(
-        `[plans] upcoming list unavailable: ${scrub(reason)}; the answer is held ${scrub(UPCOMING_OUTAGE_CACHE_MS / 1000)} s before Planning Center is asked again${scrub(decision.note)}`,
+        `[plans] upcoming list unavailable: ${scrubCause(reason)}; the answer is held ${scrub(UPCOMING_OUTAGE_CACHE_MS / 1000)} s before Planning Center is asked again${scrub(decision.note)}`,
       );
     }
     return this.unavailableAnswer(reason, now);
@@ -1590,7 +1590,7 @@ export class StageController {
       }
     }
     if (failed.length > 0) {
-      console.warn(`[pco] team positions read failed for ${scrub(String(failed.length))} of ${scrub(String(types.length))} service types (${scrub(reasons.join("; "))})`);
+      console.warn(`[pco] team positions read failed for ${scrub(String(failed.length))} of ${scrub(String(types.length))} service types (${scrubCause(reasons.join("; "))})`);
     }
     return { positions, failed };
   }
@@ -2617,7 +2617,7 @@ export class StageController {
     const decision = this.plansOutage.fail(`hold:${typeId}`, `${reason}|${why}`, Date.now());
     if (decision.log) {
       console.warn(
-        `[plans] holding the followed plan ${scrub(this.state.planId)} (${scrub(this.state.planTitle)}): ${scrub(typeName)}'s plans could not be read — ${scrub(reason)}; ${scrub(why)}${scrub(decision.note)}`,
+        `[plans] holding the followed plan ${scrub(this.state.planId)} (${scrub(this.state.planTitle)}): ${scrub(typeName)}'s plans could not be read — ${scrubCause(reason)}; ${scrub(why)}${scrub(decision.note)}`,
       );
     }
     if (surface) throw new Error(`holding the followed plan: ${typeName} could not be read — ${reason}`);
