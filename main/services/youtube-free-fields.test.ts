@@ -17,17 +17,13 @@
 // stops the service afterwards, so no poll timer outlives it.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, describe, test } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { afterEach, describe, test } from "node:test";
 
 import type { YouTubeConfig, YouTubeVideo } from "./youtube-service.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { sleep } from "./fixtures/within.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-utility-youtube-"));
-process.env.STAGE_UTILITY_DATA = path.join(TMP, "data");
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-utility-youtube-", { home: true });
 
 const { concurrentViewers, nextScheduledStart, youtubeService } = await import("./youtube-service.js");
 
@@ -35,10 +31,6 @@ const realFetch = globalThis.fetch;
 afterEach(() => {
   youtubeService.stop();
   globalThis.fetch = realFetch;
-});
-
-after(async () => {
-  await fs.rm(TMP, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
 });
 
 const KEY: YouTubeConfig = {

@@ -13,12 +13,10 @@
 import assert from "node:assert/strict";
 import { after, describe, it } from "node:test";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-unreadable-boot-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-unreadable-boot-", { home: true });
 
 // Written BEFORE anything is imported: the state a restarted server finds.
 const SETTINGS = JSON.stringify(
@@ -57,7 +55,6 @@ ctl.startUpdateChecks = () => {};
 
 after(async () => {
   stageController.pauseBackgroundWork();
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 describe("boot with views.json unreadable", () => {
