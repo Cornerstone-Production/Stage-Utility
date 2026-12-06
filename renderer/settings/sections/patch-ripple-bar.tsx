@@ -52,7 +52,7 @@ function Chip({ pressed, onClick, children }: { pressed: boolean; onClick: () =>
       onClick={onClick}
       className={cn(
         "rounded-full border px-2.5 py-px text-caption1 tabular-nums transition-colors",
-        pressed ? "border-accent bg-accent text-white" : "border-line-strong bg-surface-raised text-fg hover:bg-fill",
+        pressed ? "border-accent bg-accent text-on-accent" : "border-line-strong bg-surface-raised text-fg hover:bg-fill",
       )}
     >
       {children}

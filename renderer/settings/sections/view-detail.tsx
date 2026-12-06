@@ -259,7 +259,7 @@ export function ViewDetail({
             <AppLink
               to="/mic-slots"
               search={(board ? { board } : undefined) as never}
-              className="inline-flex h-8 items-center rounded-md bg-accent px-3 text-footnote font-medium text-white hover:bg-accent-hover"
+              className="inline-flex h-8 items-center rounded-md bg-accent px-3 text-footnote font-medium text-on-accent hover:bg-accent-hover"
             >
               Edit slots
             </AppLink>

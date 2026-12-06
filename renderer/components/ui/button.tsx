@@ -58,7 +58,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
           size === "medium" && iconOnly && ["h-8 w-8 p-0 text-footnote", touchTargetY ? "touch-target-y" : "touch-target"],
           // Variant
           variant === "accent" && [
-            "bg-accent text-white",
+            "bg-accent text-on-accent",
             "hover:bg-accent-hover active:bg-accent-active",
           ],
           // An inset ring, not a border or a box-shadow of its own: it composes

@@ -339,8 +339,8 @@ export function MessageComposerObject({ state, known, outputs, from, interactive
                   font: "inherit",
                   fontSize: "0.93em",
                   fontWeight: 600,
-                  color: "#fff",
-                  // The brand blue, or the one the operator picked in Branding.
+                  // The brand blue, or the one the operator picked in Branding, with the text that reads on it.
+                  color: alert ? "#fff" : "var(--brand-on-accent-set, #ffffff)",
                   background: alert ? undefined : "var(--brand-accent-set, #2e6691)",
                   border: 0,
                   borderRadius: "0.48em",

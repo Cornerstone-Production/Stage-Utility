@@ -306,6 +306,7 @@
   --su-accent-soft-active: color-mix(in srgb, var(--su-accent), transparent 70%);
   --su-accent-soft-line:   color-mix(in srgb, var(--su-accent), transparent 70%);
   --su-accent-soft-fg:     var(--su-accent);
+  /* Text and icons on the accent. A picked accent overrides this from apply-accent.ts. */
   --su-on-accent:      #ffffff;
   --su-focus:          var(--brand-accent);   /* focus ring */
   --su-field:          var(--gray-a2);  /* input / control fill */
@@ -349,6 +350,8 @@
   --su-fg-soft:        rgba(255, 255, 255, 0.82);
   /* A lighter accent reads better on near-black (mockup default); still themeable. */
   --brand-accent:      #6aa6df;
+  /* Text and icons on that accent. White is 2.58:1 on it; black is 8.13:1. A picked accent sets this from apply-accent.ts. */
+  --su-on-accent:      #000000;
   /* On dark, accent states lighten (not darken). */
   --su-accent-hover:  color-mix(in srgb, var(--brand-accent), white 14%);
   --su-accent-active: color-mix(in srgb, var(--brand-accent), white 26%);

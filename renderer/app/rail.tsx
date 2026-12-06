@@ -64,7 +64,7 @@ function CountBadge({ count, compact }: { count: number; compact: boolean }) {
   return (
     <span
       className={cn(
-        "grid place-items-center rounded-full bg-accent font-semibold tabular-nums text-white",
+        "grid place-items-center rounded-full bg-accent font-semibold tabular-nums text-on-accent",
         compact ? "h-4 min-w-4 px-1 text-[10px]" : "h-[18px] min-w-[18px] px-[5px] text-[11px]",
       )}
     >
