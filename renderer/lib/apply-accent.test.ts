@@ -83,6 +83,62 @@ describe("text on the accent reads at 4.5:1", () => {
     assert.ok(r && r === g && g === b, "dark --su-on-accent is not R=G=B");
   });
 
+  // Hover and press. The state colours are CSS color-mix() of the accent toward
+  // --su-accent-shift, which applyAccentVar sets beside --su-on-accent. jsdom
+  // computes no color-mix, so the percentages are read from styles.css, the target
+  // from the real applyAccentVar, and the sRGB interpolation (what color-mix(in srgb)
+  // does to gamma-encoded channels) is the one line below.
+  const hex2 = (n: number) => Math.round(n).toString(16).padStart(2, "0");
+  const mix = (hex: string, target: string, pct: number): string => {
+    const t = target === "white" ? 255 : 0;
+    const c = [1, 3, 5].map((k) => Number.parseInt(hex.slice(k, k + 2), 16) * (1 - pct / 100) + t * (pct / 100));
+    return `#${c.map(hex2).join("")}`;
+  };
+  const pct = (theme: ":root" | ".dark", prop: string) => Number(/ (\d+)%\)$/.exec(decl(theme, prop))?.[1]);
+  const shiftOf = () => root().getPropertyValue("--su-accent-shift");
+
+  function statesRead(hex: string): string[] {
+    applyAccentVar(hex);
+    const on = root().getPropertyValue("--su-on-accent");
+    const bad: string[] = [];
+    for (const theme of [":root", ".dark"] as const) {
+      for (const [state, prop] of [["rest", ""], ["hover", "--su-accent-hover"], ["pressed", "--su-accent-active"]] as const) {
+        const bg = prop ? mix(hex, shiftOf(), pct(theme, prop)) : hex;
+        const ratio = contrastRatio(on, bg);
+        if (ratio < 4.5) bad.push(`${hex} ${theme === ".dark" ? "dark" : "light"} ${state} ${ratio.toFixed(2)}:1`);
+      }
+    }
+    applyAccentVar(null);
+    return bad;
+  }
+
+  test("#2e6691 in dark reads on hover and on pressed (was 4.53 and 3.49)", () => {
+    assert.deepEqual(statesRead("#2e6691"), []);
+  });
+
+  test("the default accent of each theme moves away from its text", () => {
+    assert.equal(decl(":root", "--su-accent-shift"), "black", "light default text is white, so states darken");
+    assert.equal(decl(".dark", "--su-accent-shift"), "white", "dark default text is black, so states lighten");
+  });
+
+  test("a 72-accent grid, in both themes, reads at rest, hover and pressed", () => {
+    const hslHex = (h: number, s: number, l: number) => {
+      const a = (s / 100) * Math.min(l / 100, 1 - l / 100);
+      const f = (n: number) => { const k = (n + h / 30) % 12; return (l / 100 - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))) * 255; };
+      return `#${hex2(f(0))}${hex2(f(8))}${hex2(f(4))}`;
+    };
+    const failures: string[] = [];
+    let n = 0;
+    for (const l of [30, 42, 54, 66, 72, 80]) {
+      for (let i = 0; i < 12; i++) {
+        n++;
+        failures.push(...statesRead(hslHex(i * 30 + 8, l > 70 ? 62 : 58, l)));
+      }
+    }
+    assert.equal(n, 72);
+    assert.deepEqual(failures, []);
+  });
+
   // The seam the tokens cannot enforce: a component that names white (or black)
   // beside bg-accent never reads the token. Whole-file scan of every class string
   // that puts bg-accent on an element; an exact list, empty because there are none.

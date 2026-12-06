@@ -285,8 +285,8 @@
      derives via color-mix, so one picked hex works in both themes. */
   --brand-accent:      #2e6691;
   --su-accent:         var(--brand-accent);
-  --su-accent-hover:   color-mix(in srgb, var(--brand-accent), black 12%);
-  --su-accent-active:  color-mix(in srgb, var(--brand-accent), black 22%);
+  --su-accent-hover:   color-mix(in srgb, var(--brand-accent), var(--su-accent-shift) 12%);
+  --su-accent-active:  color-mix(in srgb, var(--brand-accent), var(--su-accent-shift) 22%);
   /* The accent as TEXT on a dark ground (the rundown's key/BPM line): the picked
      hex lifted 45% toward white, so it keeps its hue and follows Branding but no
      longer depends on the operator's blue being bright enough to read on black.
@@ -308,6 +308,9 @@
   --su-accent-soft-fg:     var(--su-accent);
   /* Text and icons on the accent. A picked accent overrides this from apply-accent.ts. */
   --su-on-accent:      #ffffff;
+  /* Hover and press move the accent AWAY from its text colour, so a state never loses contrast:
+     black here (white text darkens), white in .dark (black text lightens). A picked accent sets it. */
+  --su-accent-shift:   black;
   --su-focus:          var(--brand-accent);   /* focus ring */
   --su-field:          var(--gray-a2);  /* input / control fill */
   --su-fill:           var(--gray-a3);  /* interaction fill (ghost/filled) */
@@ -352,9 +355,10 @@
   --brand-accent:      #6aa6df;
   /* Text and icons on that accent. White is 2.58:1 on it; black is 8.13:1. A picked accent sets this from apply-accent.ts. */
   --su-on-accent:      #000000;
-  /* On dark, accent states lighten (not darken). */
-  --su-accent-hover:  color-mix(in srgb, var(--brand-accent), white 14%);
-  --su-accent-active: color-mix(in srgb, var(--brand-accent), white 26%);
+  --su-accent-shift:   white;
+  /* On dark, accent states lighten (not darken): --su-accent-shift is white here. */
+  --su-accent-hover:  color-mix(in srgb, var(--brand-accent), var(--su-accent-shift) 14%);
+  --su-accent-active: color-mix(in srgb, var(--brand-accent), var(--su-accent-shift) 26%);
   --su-accent-soft-fg: var(--su-accent-text);
   --su-shadow-1: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 4px 18px rgba(0, 0, 0, 0.40);
   --su-shadow-2: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 14px 44px rgba(0, 0, 0, 0.55);
@@ -376,8 +380,8 @@
   --su-fg-faint:       rgba(255, 255, 255, 0.34);
   --su-fg-strong:      #ffffff;                    /* department + item notes */
   --su-fg-soft:        rgba(255, 255, 255, 0.82);  /* rundown Clock and Time */
-  --su-accent-hover:  color-mix(in srgb, var(--brand-accent), white 14%);
-  --su-accent-active: color-mix(in srgb, var(--brand-accent), white 26%);
+  --su-accent-hover:  color-mix(in srgb, var(--brand-accent), var(--su-accent-shift) 14%);
+  --su-accent-active: color-mix(in srgb, var(--brand-accent), var(--su-accent-shift) 26%);
   --su-accent-soft-fg: var(--su-accent-text);
   --su-shadow-1: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 4px 18px rgba(0, 0, 0, 0.45);
   --su-shadow-2: 0 1px 0 rgba(255, 255, 255, 0.06) inset, 0 16px 48px rgba(0, 0, 0, 0.6);
