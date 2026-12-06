@@ -39,13 +39,15 @@ import { walkLayoutObjects } from "@main/services/layout-walk";
 import { allowEntryFor } from "@main/types/qsys-allow-entry";
 import { kindText, untaperedRanges, type TaperCatalog, type UntaperedRange } from "@main/types/qsys-taper";
 import { errorMessage } from "@main/services/errors";
-import { Button, Callout, Checkbox, DialogContent, DialogDescription, DialogRoot, DialogTitle, Input, NumberInput, Radio, RadioGroup, Switch, confirm } from "../../components/ui";
+import { Button, Callout, Checkbox, toast, DialogContent, DialogDescription, DialogRoot, DialogTitle, Input, NumberInput, Radio, RadioGroup, Switch, confirm } from "../../components/ui";
 import { invoke } from "../../lib/api";
 import { logReadFailure, logToServer } from "../../lib/client-log";
 import { useRead, type ReadState } from "../../lib/use-read";
 import { canEditInPlace } from "../../editor/can-edit";
 import { QsysCoreBrowser, allowKey } from "../../editor/qsys-core-browser";
+import { ImportPanelsDialog } from "./qsys-panel-import";
 import { downloadJson } from "../mic-slots/download";
+import { CheckIcon, DownloadIcon, UploadIcon } from "lucide-react";
 import { AppLink } from "../app-link";
 import { cn } from "../../lib/cn";
 import { InPlaceEditFrame } from "../console-route";
@@ -145,9 +147,9 @@ export function QsysManageRoute() {
   );
 }
 
-function Section({ title, hint, children, action }: { title: string; hint?: string; children: React.ReactNode; action?: React.ReactNode }) {
+function Section({ title, hint, children, action, id }: { title: string; hint?: string; children: React.ReactNode; action?: React.ReactNode; id?: string }) {
   return (
-    <section aria-label={title} className="flex flex-col gap-3">
+    <section aria-label={title} id={id} className="flex flex-col gap-3 scroll-mt-4">
       <div className="flex items-end justify-between gap-3">
         <div className="flex flex-col gap-0.5">
           <h2 className="text-subheadline font-semibold text-fg">{title}</h2>
@@ -215,6 +217,11 @@ function repairText(r: QsysSlugRepair): string {
 function PanelsSection({ views, panels, bindings }: { views: View[]; panels: View[]; bindings: Bindings }) {
   const [editing, setEditing] = useState<View | null>(null);
   const [creating, setCreating] = useState(false);
+  const [importing, setImporting] = useState(false);
+  /** Select mode: the cards become checkboxes and the bar offers one file for every panel picked. */
+  const [selecting, setSelecting] = useState(false);
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
+  const [exportError, setExportError] = useState<string | null>(null);
   // Panel blocks the server repaired when it loaded the views (a restored backup with
   // two panels at one address). Read once. A failed read says so: it is not "none".
   const [repairsRead] = useRead<QsysSlugRepair[]>("qsys:panelRepairs", "qsys", "the panel repairs for /qsys/manage");
@@ -224,13 +231,73 @@ function PanelsSection({ views, panels, bindings }: { views: View[]; panels: Vie
   // Not Home: it has its own page, cannot be a panel, and draws no Q-SYS panel.
   const unmade = views.filter((v) => !isQsysPanel(v) && canBeQsysPanel(v) && hasQsysObjects(v));
   const gaps = panels.map((panel) => ({ panel, missing: siblingsOf(panel, views).missing })).filter((g) => g.missing.length > 0);
+  async function exportPanels(ids: string[]) {
+    setExportError(null);
+    try {
+      const file = await invoke<unknown>("qsys:exportPanels", { panelIds: ids });
+      const first = panels.find((p) => p.id === ids[0]);
+      const name = ids.length === 1 ? `${first!.qsys!.slug}-panel.json` : "stage-utility-panels.json";
+      downloadJson(name, file);
+      toast.success(ids.length === 1 ? `Exported ${name}` : `Exported ${ids.length} panels in ${name}`);
+      setSelecting(false);
+      setPicked(new Set());
+    } catch (err) {
+      logToServer("qsys", `exporting panels was refused: ${errorMessage(err)}`);
+      setExportError(`Couldn't export: ${errorMessage(err)}`);
+    }
+  }
+  /** Close the import and take the operator to the binding check, which flashes so it is found. */
+  function toBindingCheck() {
+    setImporting(false);
+    requestAnimationFrame(() => {
+      const el = document.getElementById("qsys-binding-check");
+      el?.scrollIntoView({ block: "start" });
+      const ring = ["outline-2", "outline-offset-8", "outline-accent", "outline", "rounded-xl"];
+      el?.classList.add(...ring);
+      setTimeout(() => el?.classList.remove(...ring), 1900);
+    });
+  }
   const problemsOf = (id: string) => (bindings.state === "ok" ? bindings.problems.filter((p) => p.panelId === id).length : 0);
   return (
     <Section
       title="Panels"
       hint="Each panel opens full screen at its own address, for an iPad's home screen. Open one here to see it with the app around it and edit it in place."
-      action={<Button size="small" onClick={() => setCreating(true)}>New panel</Button>}
+      action={
+        selecting ? undefined : (
+          <span className="flex flex-wrap items-center justify-end gap-2">
+            <Button size="small" disabled={panels.length === 0} onClick={() => { setSelecting(true); setPicked(new Set()); }}>
+              Select panels
+            </Button>
+            <Button size="small" aria-label="Import panels" onClick={() => setImporting(true)}>
+              <UploadIcon className="size-3.5" />
+              Import
+            </Button>
+            <Button size="small" onClick={() => setCreating(true)}>New panel</Button>
+          </span>
+        )
+      }
     >
+      {selecting && (
+        <>
+          <div role="region" aria-label="Export panels" className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-xl border border-accent-soft-line bg-accent-soft px-3 py-2" data-qsys-export-bar>
+            <span className="flex flex-wrap items-center gap-3 text-footnote">
+              <b className="font-semibold">{picked.size === 0 ? "Pick the panels to export" : <><span className="font-mono">{picked.size}</span> selected</>}</b>
+              <Button size="small" onClick={() => setPicked(picked.size === panels.length ? new Set() : new Set(panels.map((p) => p.id)))}>
+                {picked.size === panels.length ? "Clear" : "Select all"}
+              </Button>
+            </span>
+            <span className="flex items-center gap-2">
+              <Button onClick={() => { setSelecting(false); setPicked(new Set()); }}>Cancel</Button>
+              <Button variant="accent" disabled={picked.size === 0} onClick={() => void exportPanels([...picked])}>
+                <DownloadIcon className="size-4" />
+                {picked.size === 0 ? "Export panels" : <>Export <span className="font-mono">{picked.size}</span> {picked.size === 1 ? "panel" : "panels"}</>}
+              </Button>
+            </span>
+          </div>
+          <p className="text-caption1 text-fg-muted">One file holds every panel you pick. The allowlist stays here; it never travels in a file.</p>
+        </>
+      )}
+      {exportError && <Callout tone="warn" role="alert" data-qsys-export-error>{exportError}</Callout>}
       {repairsRead.state === "failed" && (
         <Callout tone="warn" data-qsys-repairs-failed>
           Couldn&rsquo;t read whether loading the saved views changed any panel&rsquo;s address; see /log.
@@ -250,12 +317,30 @@ function PanelsSection({ views, panels, bindings }: { views: View[]; panels: Vie
       ) : (
         <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3" data-qsys-panels>
           {panels.map((p) => (
-            <li key={p.id} className="relative flex min-h-[120px] flex-col justify-between gap-3 rounded-[14px] border border-line bg-surface p-4 hover:bg-fill" data-qsys-panel-card={p.qsys!.slug}>
+            <li key={p.id} className={cn("relative flex min-h-[120px] flex-col justify-between gap-3 rounded-[14px] border bg-surface p-4 hover:bg-fill", selecting && picked.has(p.id) ? "border-accent bg-accent-soft" : "border-line")} data-qsys-panel-card={p.qsys!.slug}>
+              {selecting && (
+                <span aria-hidden="true" className={cn("pointer-events-none absolute right-3.5 top-3.5 z-10 grid size-5 place-items-center rounded-[5px] border-[1.5px]", picked.has(p.id) ? "border-accent bg-accent text-on-accent" : "border-line-strong bg-field text-transparent")}>
+                  <CheckIcon className="size-3" strokeWidth={3} />
+                </span>
+              )}
               <div className="flex flex-col gap-1">
-                {/* The whole card opens the panel (the link's box covers it); Settings sits above. */}
+                {/* The whole card opens the panel (the link's box covers it); Settings sits above. In select mode it toggles instead. */}
+                {selecting ? (
+                  <button
+                    type="button"
+                    role="checkbox"
+                    aria-checked={picked.has(p.id)}
+                    aria-label={`Select ${p.name}`}
+                    onClick={() => setPicked((cur) => { const next = new Set(cur); if (!next.delete(p.id)) next.add(p.id); return next; })}
+                    className="text-left text-callout font-semibold text-fg after:absolute after:inset-0 after:rounded-[14px] after:content-['']"
+                  >
+                    {p.name}
+                  </button>
+                ) : (
                 <AppLink to={qsysManagePanelPath(p.qsys!.slug)} className="text-callout font-semibold text-fg after:absolute after:inset-0 after:rounded-[14px] after:content-['']">
                   {p.name}
                 </AppLink>
+                )}
                 <span className="font-mono text-caption1 text-fg-subtle">{qsysPanelPath(p.qsys!.slug)}</span>
               </div>
               <div className="flex items-center justify-between gap-2">
@@ -267,9 +352,17 @@ function PanelsSection({ views, panels, bindings }: { views: View[]; panels: Vie
                     </span>
                   )}
                 </span>
-                <Button size="small" variant="transparent" className="relative z-10" onClick={() => setEditing(p)} aria-label={`Settings for ${p.name}`}>
-                  Settings
-                </Button>
+                {!selecting && (
+                  <span className="relative z-10 flex gap-0.5">
+                    <Button size="small" variant="transparent" onClick={() => void exportPanels([p.id])} aria-label={`Export ${p.name}`}>
+                      <DownloadIcon className="size-3.5" />
+                      Export
+                    </Button>
+                    <Button size="small" variant="transparent" onClick={() => setEditing(p)} aria-label={`Settings for ${p.name}`}>
+                      Settings
+                    </Button>
+                  </span>
+                )}
               </div>
             </li>
           ))}
@@ -301,6 +394,7 @@ function PanelsSection({ views, panels, bindings }: { views: View[]; panels: Vie
       )}
       {editing && <PanelSettingsDialog view={editing} views={views} onClose={() => setEditing(null)} />}
       {creating && <NewPanelDialog views={views} onClose={() => setCreating(false)} />}
+      {importing && <ImportPanelsDialog onClose={() => setImporting(false)} onToBindingCheck={toBindingCheck} />}
     </Section>
   );
 }
@@ -1199,7 +1293,7 @@ function TapersSection({ views, read }: { views: View[]; read: Tapers }) {
 function BindingsSection({ bindings, views }: { bindings: Bindings; views: View[] }) {
   const nameOf = (id: string) => views.find((v) => v.id === id)?.name ?? id;
   return (
-    <Section title="Binding check" hint="Every Q-SYS object checked against the Core's design and the allowlist. It runs again when a panel, the list or the Core's design changes.">
+    <Section id="qsys-binding-check" title="Binding check" hint="Every Q-SYS object checked against the Core's design and the allowlist. It runs again when a panel, the list or the Core's design changes.">
       <div data-qsys-bindings={bindings.state}>
         {bindings.state === "loading" && <p className="text-footnote text-fg-muted">Checking…</p>}
         {bindings.state === "offline" && <p className="text-footnote text-fg-muted">Connect a Core to check the bindings.</p>}

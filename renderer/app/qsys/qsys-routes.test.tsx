@@ -45,7 +45,7 @@ const teardown = installDom();
   x: 0, y: 0, top: 0, left: 0, right: 200, bottom: 200, width: 200, height: 200,
 });
 
-const { render, cleanup, fireEvent, act, screen } = await import("@testing-library/react");
+const { render, cleanup, fireEvent, act, screen, within } = await import("@testing-library/react");
 const React = (await import("react")).default;
 const { createRootRoute, createRoute, createRouter, createMemoryHistory, RouterProvider } = await import("@tanstack/react-router");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
@@ -96,6 +96,10 @@ interface Server {
   allowRefusal: { status: number; body: unknown } | null;
   /** How many more entries the fake's list says it holds. */
   allowRoom: number;
+  /** Panel export asks (panel ids), the preview's answer, and the view imports sent (/api/views/import). */
+  exportAsks: string[][];
+  preview: { status: number; body: unknown };
+  viewImports: Record<string, unknown>[];
   /** Imports sent, and how the next one is answered. */
   imports: Record<string, unknown>[];
   importAnswer: { status: number; body: unknown } | null;
@@ -125,6 +129,9 @@ function freshServer(): Server {
     patchAnswer: { status: 200, body: {} },
     puts: [],
     removed: [],
+    exportAsks: [],
+    preview: { status: 200, body: PREVIEW },
+    viewImports: [],
     allows: [],
     allowRefusal: null,
     allowRoom: 1000,
@@ -167,8 +174,40 @@ const CATALOG = {
   ],
 };
 
+/** What the server's preview says of a two-panel file: one panel lands at a new address, three components are missing. */
+const PREVIEW = {
+  panels: [
+    { id: "a", name: "Sanctuary mixer", slug: "sanctuary", landsAt: "sanctuary", kind: "staff", objects: 24 },
+    { id: "b", name: "Lobby volume", slug: "zone-1", landsAt: "zone-1-2", kind: "volunteer", objects: 17 },
+  ],
+  objects: 41,
+  coreConnected: true,
+  missing: [
+    { component: "Sanctuary_Mixer", type: "mixer", objects: 14, perPanel: [{ id: "a", objects: 9 }, { id: "b", objects: 5 }], controls: ["gain", "mute"], candidates: ["Main_Mixer", "Stage_Mixer"] },
+    { component: "Lobby_Gain", type: "gain", objects: 6, perPanel: [{ id: "b", objects: 6 }], controls: ["gain"], candidates: [] },
+  ],
+  missingSiblings: [],
+};
+const IMPORT_REPORT = {
+  qsysPanels: [
+    { id: "n1", name: "Sanctuary mixer", slug: "sanctuary", missingSiblings: [], kind: "volunteer", fileKind: "staff" },
+    { id: "n2", name: "Lobby volume", slug: "zone-1-2", renamedFrom: "zone-1", missingSiblings: ["greenroom"], kind: "volunteer", fileKind: "volunteer" },
+  ],
+  qsysImport: { remaps: [{ from: "Sanctuary_Mixer", to: "Main_Mixer", objects: 14 }], unbound: 6 },
+};
+
 const f = stubFetchWithLog((url, init) => {
   if (server.failReads.includes(url)) return reply(500, { error: "boom" });
+  if (url === "/api/qsys/panels/export") {
+    const ids = (JSON.parse(String(init?.body ?? "{}")) as { panelIds: string[] }).panelIds;
+    server.exportAsks.push(ids);
+    return ok({ kind: "stage-utility-view", version: 1, views: ids.map((id) => ({ id })) });
+  }
+  if (url === "/api/qsys/panels/import-preview") return reply(server.preview.status, server.preview.body);
+  if (url === "/api/views/import") {
+    server.viewImports.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+    return ok(IMPORT_REPORT);
+  }
   if (url.includes("/api/state")) return ok({ views: server.views, outputs: [], appName: "Stage Utility" });
   if (url.endsWith("/qsys-inactive/dismiss")) {
     server.dismissed.push({ url, body: JSON.parse(String(init?.body ?? "{}")) as unknown });
@@ -314,6 +353,7 @@ describe("Q-SYS panel pages", () => {
       "qsys-cog-menu.tsx",
       "qsys-manage-route.tsx",
       "qsys-objects.tsx",
+      "qsys-panel-import.tsx",
       "qsys-panel-route.tsx",
       "qsys-paths.ts",
       "qsys-timing.ts",
@@ -968,6 +1008,157 @@ describe("/qsys/manage", () => {
     assert.deepEqual(server.allows.at(-1), { scope: "all", rev: "allowed1" });
   });
 
+  test("Export on a card downloads that panel as <address>-panel.json; Select panels exports several in one file", async () => {
+    const names: string[] = [];
+    const anchor = Object.getPrototypeOf(document.createElement("a")) as { click: () => void };
+    const click = anchor.click;
+    anchor.click = function (this: HTMLAnchorElement) {
+      names.push(this.download);
+    };
+    const urlApi = URL as unknown as { createObjectURL?: (b: Blob) => string; revokeObjectURL?: (u: string) => void };
+    const before = { c: urlApi.createObjectURL, r: urlApi.revokeObjectURL };
+    urlApi.createObjectURL = () => "#blob";
+    urlApi.revokeObjectURL = () => {};
+    try {
+      await open("/qsys/manage");
+      await wait(60);
+      act(() => {
+        fireEvent.click(screen.getByRole("button", { name: "Export Zone 1" }));
+      });
+      await wait(40);
+      assert.deepEqual(server.exportAsks, [["v-zone"]]);
+      assert.deepEqual(names, ["zone-1-panel.json"]);
+      // The mode: cards become checkboxes, nothing exports until one is picked.
+      act(() => {
+        fireEvent.click(screen.getByRole("button", { name: "Select panels" }));
+      });
+      assert.match(document.querySelector("[data-qsys-export-bar]")?.textContent ?? "", /Pick the panels to export/);
+      const go = () => within(document.querySelector("[data-qsys-export-bar]") as HTMLElement).getByRole("button", { name: /^Export/ }) as HTMLButtonElement;
+      assert.equal(go().disabled, true, "export was on with nothing picked");
+      assert.equal(screen.queryByRole("button", { name: "Export Zone 1" }), null, "a card's own Export stayed in select mode");
+      act(() => {
+        fireEvent.click(screen.getByRole("checkbox", { name: "Select Zone 1" }));
+        fireEvent.click(screen.getByRole("checkbox", { name: "Select Booth" }));
+      });
+      assert.equal(go().textContent, "Export 2 panels");
+      act(() => {
+        fireEvent.click(go());
+      });
+      await wait(40);
+      assert.deepEqual(server.exportAsks.at(-1)?.sort(), ["v-booth", "v-zone"]);
+      assert.equal(names.at(-1), "stage-utility-panels.json");
+      assert.equal(document.querySelector("[data-qsys-export-bar]"), null, "select mode stayed on after an export");
+    } finally {
+      anchor.click = click;
+      urlApi.createObjectURL = before.c;
+      urlApi.revokeObjectURL = before.r;
+    }
+  });
+
+  const chooseFile = async (text = "{}") => {
+    const input = screen.getByLabelText("Panel file to import") as HTMLInputElement;
+    act(() => {
+      fireEvent.change(input, { target: { files: [new File([text], "sanctuary-panels.json", { type: "application/json" })] } });
+    });
+    await wait(60);
+  };
+  const next = async () => {
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    });
+    await wait(20);
+  };
+  const openImport = async () => {
+    await open("/qsys/manage");
+    await wait(60);
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Import panels" }));
+    });
+    await wait(20);
+  };
+  const dialogText = () => document.querySelector("[data-qsys-import]")?.textContent ?? "";
+
+  test("Import: four steps from the server's preview, a kind per panel, a component match, then nothing is written until the last button", async () => {
+    await openImport();
+    assert.match(dialogText(), /Choose a file you exported from Stage Utility/);
+    assert.equal((screen.getByRole("button", { name: "Next" }) as HTMLButtonElement).disabled, true, "Next was on with no file");
+    await chooseFile();
+    // Step one lists what the server's preview says the file holds.
+    assert.match(dialogText(), /sanctuary-panels\.json\s*2 panels, 41 objects/);
+    assert.match(dialogText(), /Sanctuary mixer\s*\/qsys\/sanctuary\s*Staff · 24 objects/);
+    await next();
+    // Kind: keep by default; one panel's own choice makes the all-panels switch say mixed.
+    assert.match(dialogText(), /Each panel keeps the kind it was exported with/);
+    act(() => {
+      fireEvent.change(screen.getByLabelText("Kind for Sanctuary mixer"), { target: { value: "volunteer" } });
+    });
+    assert.match(dialogText(), /Mixed\. Each panel below has its own choice/);
+    await next();
+    // Components: every picker starts at Leave unbound, same-type candidates only; a type with no match is not blocking.
+    const pick = screen.getByLabelText("Component for Sanctuary_Mixer") as HTMLSelectElement;
+    assert.equal(pick.value, "", "a picker did not start at Leave unbound");
+    assert.deepEqual([...pick.options].map((o) => o.value), ["", "Main_Mixer", "Stage_Mixer"]);
+    assert.match(document.querySelector('[data-qsys-import-missing="Lobby_Gain"]')?.textContent ?? "", /No Gain components in this design; stays unbound/);
+    assert.match(dialogText(), /0 of 2 matched.*0 objects rebound.*20 stay unbound/);
+    act(() => {
+      fireEvent.change(pick, { target: { value: "Main_Mixer" } });
+    });
+    assert.match(dialogText(), /Rebinds 14 objects to Main_Mixer/);
+    assert.match(dialogText(), /1 of 2 matched.*14 objects rebound.*6 stay unbound/);
+    await next();
+    // Review: where each panel lands, and what is sent only on the last button.
+    assert.match(dialogText(), /Lobby volume\s*Opens at \/qsys\/zone-1-2, since \/qsys\/zone-1 is taken here\s*Volunteer/);
+    assert.match(dialogText(), /Sanctuary_Mixer → Main_Mixer, 14 objects/);
+    assert.match(dialogText(), /6 objects will stay unbound until you bind them in the editor/);
+    assert.deepEqual(server.viewImports, [], "something was imported before the last button");
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Import 2 panels" }));
+    });
+    await wait(60);
+    assert.deepEqual((server.viewImports as Record<string, unknown>[]).map((b) => [b.qsysKinds, b.qsysRemap]), [[{ a: "volunteer" }, { Sanctuary_Mixer: "Main_Mixer" }]]);
+    // The result is a view in the same dialog.
+    assert.match(dialogText(), /Imported 2 panels/);
+    assert.match(dialogText(), /Lobby volume\s*Opens at \/qsys\/zone-1-2\. \/qsys\/zone-1 is taken here; that panel is untouched/);
+    assert.match(dialogText(), /Sanctuary mixer.*Volunteer \(file: staff\)/);
+    assert.match(dialogText(), /Sanctuary_Mixer → Main_Mixer, 14 objects rebound/);
+    assert.match(dialogText(), /6 objects stay unbound\. They are on the binding check/);
+    assert.match(dialogText(), /Lobby volume names greenroom for its cog menu/);
+    assert.match(dialogText(), /The allowlist does not travel in a file/);
+  });
+
+  test("Import with no Core: the Components step is skipped, the review says so, and the result says the bindings were not checked", async () => {
+    server.preview = { status: 200, body: { ...PREVIEW, coreConnected: false, missing: [] } };
+    await openImport();
+    await chooseFile();
+    await next();
+    await next();
+    assert.match(dialogText(), /Ready to import/, "the Components step was shown with nothing to match against");
+    assert.match(dialogText(), /No Q-SYS Core is connected, so components are not matched and the bindings are not checked/);
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    });
+    assert.match(dialogText(), /Staff or volunteer decides/, "Back did not skip the Components step too");
+    await next();
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Import 2 panels" }));
+    });
+    await wait(60);
+    assert.deepEqual(server.viewImports[0]?.qsysRemap, {});
+  });
+
+  test("Import: a file the server refuses shows the server's message on step one, and cannot go on", async () => {
+    const message = "import — view \"Lobby volume\" has Q-SYS panel settings that are refused: an address is lowercase letters, digits and single hyphens";
+    server.preview = { status: 400, body: { error: message } };
+    await openImport();
+    await chooseFile();
+    assert.equal(document.querySelector("[data-qsys-import-refused]")?.textContent, message);
+    assert.equal((screen.getByRole("button", { name: "Next" }) as HTMLButtonElement).disabled, true);
+    assert.deepEqual(server.viewImports, []);
+    // A file that is not JSON never reaches the server.
+    await chooseFile("not json {");
+    assert.match(document.querySelector("[data-qsys-import-refused]")?.textContent ?? "", /not JSON/);
+  });
+
   test("a listed control the Core says is not a number shows what it is in place of empty limit boxes", async () => {
     await open("/qsys/manage");
     await wait(60);
@@ -990,7 +1181,8 @@ describe("/qsys/manage", () => {
   test("Export is off, with its reason, while the table holds unsaved edits", async () => {
     await open("/qsys/manage");
     await wait(60);
-    const exp = () => screen.getByText("Export").closest("button") as HTMLButtonElement;
+    // The allowlist's own Export: each panel card has an Export of its own too.
+    const exp = () => within(document.querySelector("[data-qsys-allowlist-actions]") as HTMLElement).getByText("Export").closest("button") as HTMLButtonElement;
     assert.equal(exp().disabled, false);
     act(() => {
       fireEvent.change(screen.getByLabelText(`Max for ${MIX} gain`), { target: { value: "0" } });
@@ -1012,7 +1204,7 @@ describe("/qsys/manage", () => {
       await open("/qsys/manage");
       await wait(60);
       act(() => {
-        fireEvent.click(screen.getByText("Export"));
+        fireEvent.click(within(document.querySelector("[data-qsys-allowlist-actions]") as HTMLElement).getByText("Export"));
       });
       await wait(40);
       const file = JSON.parse(await saved[0]!.text()) as { format: string; entries: unknown[] };
