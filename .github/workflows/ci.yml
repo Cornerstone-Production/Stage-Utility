@@ -10,10 +10,10 @@ on:
   # The release PR (head beta, base main) is skipped below: its head is a beta
   # commit that release.yml verifies and marks after the hour turns, and the merge to
   # main is verified again by release.yml before the stable tag is cut.
+  #
+  # Every pull request, documentation included: the `scope` job below decides which
+  # jobs a change needs.
   pull_request:
-    paths-ignore:
-      - "docs/**"
-      - "**/*.md"
   # Lets a specific commit be verified on demand.
   workflow_dispatch:
 
@@ -34,10 +34,53 @@ permissions:
 # `build` keeps the single name release.yml writes as a commit status, so a PR
 # and the release PR read the same check. release.yml does not run the Worker's
 # job: nothing in a release builds or deploys it.
+#
+# Which of them a pull request needs is decided once, by scripts/ci-scope.ts in the
+# `scope` job, from the files the change touches (.github/actions/changed-files).
+# A change to documentation only runs none of them. A scope job that fails, or a
+# listing it cannot trust, runs everything. Tested by scripts/ci-scope.test.ts.
 jobs:
+  scope:
+    name: Which checks does the change need?
+    if: ${{ !(github.event_name == 'pull_request' && github.head_ref == 'beta' && github.base_ref == 'main') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read # the changed-files action lists the pull request's files
+    outputs:
+      kind: ${{ steps.scope.outputs.kind }}
+      checks: ${{ steps.scope.outputs.checks }}
+      test: ${{ steps.scope.outputs.test }}
+      worker: ${{ steps.scope.outputs.worker }}
+    steps:
+      # The composite action and the script, not the code or its dependencies.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github/actions
+            scripts
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: List the changed files
+        id: files
+        uses: $/.github/actions/changed-files
+        with:
+          token: ${{ github.token }}
+      - name: Decide which checks run
+        id: scope
+        env:
+          ALL: ${{ steps.files.outputs.all }}
+          FILES: ${{ steps.files.outputs.file }}
+        run: node scripts/ci-scope.ts
+
   checks:
     name: lint, type-check, build
-    if: ${{ !(github.event_name == 'pull_request' && github.head_ref == 'beta' && github.base_ref == 'main') }}
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.result != 'skipped' && (needs.scope.result != 'success' || needs.scope.outputs.checks == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -88,7 +131,8 @@ jobs:
 
   test:
     name: test (${{ matrix.shard }}/4)
-    if: ${{ !(github.event_name == 'pull_request' && github.head_ref == 'beta' && github.base_ref == 'main') }}
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.result != 'skipped' && (needs.scope.result != 'success' || needs.scope.outputs.test == 'true') }}
     runs-on: ubuntu-latest
     strategy:
       # Every shard runs to the end, so one PR shows every failing test, not the
@@ -140,7 +184,8 @@ jobs:
   # the update scripts run whole.
   worker:
     name: worker (install, type-check, audit, test)
-    if: ${{ !(github.event_name == 'pull_request' && github.head_ref == 'beta' && github.base_ref == 'main') }}
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.result != 'skipped' && (needs.scope.result != 'success' || needs.scope.outputs.worker == 'true') }}
     runs-on: ubuntu-latest
     # The one job that starts a long-lived process (workerd). The test kills it when it
     # ends; this is for the day it does not, so a hang costs fifteen minutes and not
@@ -193,24 +238,34 @@ jobs:
           UPDATE_REQUIRE_PWSH: "1"
 
   # The one check that says the whole gate passed. It runs whatever the others
-  # did, so a failed shard turns it red rather than leaving it skipped; a
-  # cancelled run stays cancelled rather than reading as a failure; and a skipped
-  # gate (the release PR) skips it too.
+  # did, so a failed shard turns it red rather than leaving it skipped, and a
+  # skipped scope job (the release PR) skips it too. A job passes it when it
+  # succeeded, or when it was skipped and the scope job succeeded and did not ask
+  # for it; a failed or cancelled job, and a skip nobody asked for, fail it.
   build:
-    needs: [checks, test, worker]
-    if: ${{ !cancelled() && !(github.event_name == 'pull_request' && github.head_ref == 'beta' && github.base_ref == 'main') }}
+    needs: [scope, checks, test, worker]
+    if: ${{ !cancelled() && needs.scope.result != 'skipped' }}
     runs-on: ubuntu-latest
     steps:
-      - name: Every check, every test shard and the Worker package passed
+      - name: Every check the change needs passed
         env:
+          SCOPE: ${{ needs.scope.result }}
+          KIND: ${{ needs.scope.outputs.kind }}
           CHECKS: ${{ needs.checks.result }}
+          CHECKS_WANTED: ${{ needs.scope.outputs.checks }}
           TESTS: ${{ needs.test.result }}
+          TESTS_WANTED: ${{ needs.scope.outputs.test }}
           WORKER: ${{ needs.worker.result }}
+          WORKER_WANTED: ${{ needs.scope.outputs.worker }}
         run: |
-          echo "lint, type-check, build: $CHECKS"
-          echo "tests: $TESTS"
-          echo "worker: $WORKER"
-          if [ "$CHECKS" != success ] || [ "$TESTS" != success ] || [ "$WORKER" != success ]; then
-            echo "::error::the gate did not pass"
-            exit 1
-          fi
+          echo "scope: $SCOPE ${KIND:-}"
+          failed=0
+          verdict() {
+            if [ "$2" = success ]; then echo "$1: passed"
+            elif [ "$2" = skipped ] && [ "$SCOPE" = success ] && [ "$3" = false ]; then echo "$1: skipped, not needed for a $KIND change"
+            else echo "::error::$1: $2"; failed=1; fi
+          }
+          verdict "lint, type-check, build" "$CHECKS" "$CHECKS_WANTED"
+          verdict "tests" "$TESTS" "$TESTS_WANTED"
+          verdict "worker" "$WORKER" "$WORKER_WANTED"
+          exit "$failed"

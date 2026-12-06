@@ -330,7 +330,9 @@ and the audit in one job, the test suite split across four more with
 `npm test -- --test-shard=N/4`, and the public ServiceCue Worker package
 (`publish/servicecue/`, which has its own dependencies) in one of its own: install,
 type-check, audit, and a test that runs the Worker in workerd. A PR shows each, plus
-one `build` check that passes only when all of them did. The release workflow
+one `build` check that passes only when every job the change needs did: a job passes
+it when it succeeded, or when it was skipped because the change did not need it, and
+any job that failed or was cancelled fails it. The release workflow
 verifies a push with the same split, minus the audit, the action-pin check and the
 Worker package's job. Coverage is not part of the PR gate: `coverage.yml` reports it
 for `beta` weekly, and on demand from the Actions tab once the workflow is on `main`.
@@ -370,12 +372,21 @@ no steps and no log, so a `runner-check` job names it and says to rerun (ignore 
 when a newer push replaced the run). A pull request from a fork whose branch is named `beta`,
 and an opened or reopened release pull request, are judged by all their files. Any
 listing that cannot be read, comes back empty or may be cut off runs everything.
-`.github/actions/changed-files` does the listing for both this and the helper's build.
+`.github/actions/changed-files` does the listing for this, the helper's build and the CI workflow's `scope` job (below).
 What the scanner flags, and what is dismissed, is in
 [Code scanning](reference/code-scanning.md). No check is a required status check on
 `beta` or `main`: the release workflow pushes its version bump to both directly,
 which a required check would refuse, so a merge is gated by review of a green PR.
-The build and tests skip a PR that touches only `docs/` and Markdown; dependency
+Which of the CI workflow's jobs a pull request needs is decided by one script,
+`scripts/ci-scope.ts`, in a `scope` job on the files `.github/actions/changed-files`
+lists. A PR that touches only documentation (Markdown anywhere, anything under
+`docs/`) runs none of them, and `build` passes. Documentation the test suite reads is
+not documentation for this: the release notes and their overrides, the integration
+pages, `docs/contributing.md` and `docs/reference/widgets.md` (`TEST_INPUTS` in the
+script). `npm test` keeps that list true: it watches every file the suite reads and
+fails, naming the test and the file, when a test reads one the script would skip.
+Anything else, a listing that cannot be read, comes back empty or may be cut off, and
+a manual run, runs everything. Dependency
 review runs only when `package.json` or the lockfile changes; the updater
 survival matrix runs only for the updater, the installers and its own scripts,
 and its macOS job only on a push to `beta`, the release pull request and a manual

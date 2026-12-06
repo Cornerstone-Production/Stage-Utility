@@ -9,8 +9,15 @@
 // The patterns used to be written out in package.json and nowhere else. A CI job
 // running a shard needs them too, and a second copy is how a new test directory
 // ends up run locally and silently skipped in CI.
+//
+// Every test file's process preloads test-reads.ts, and the run fails when a test reads
+// a file scripts/ci-scope.ts would let a pull request skip the tests for.
 
 import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 
 const TEST_PATTERNS = [
   "main/**/*.test.ts",
@@ -30,14 +37,23 @@ const TEST_PATTERNS = [
  */
 const TEST_TIMEOUT_MS = 120_000;
 
+// Where test-reads.ts writes what it finds, one file per process.
+const reads = fs.mkdtempSync(path.join(os.tmpdir(), "su-test-reads-"));
+const preload = pathToFileURL(path.join(import.meta.dirname, "test-reads.ts")).href;
+
 const result = spawnSync(
   process.execPath,
-  ["--import", "tsx", "--test", `--test-timeout=${TEST_TIMEOUT_MS}`, ...process.argv.slice(2), ...TEST_PATTERNS],
-  { stdio: "inherit" },
+  // The runner passes its flags on to each test file's process. The preload comes after tsx:
+  // a TypeScript module Node loads on its own ahead of tsx breaks the router tests.
+  ["--import", "tsx", "--import", preload, "--test", `--test-timeout=${TEST_TIMEOUT_MS}`, ...process.argv.slice(2), ...TEST_PATTERNS],
+  { stdio: "inherit", env: { ...process.env, STAGE_UTILITY_TEST_READS: reads } },
 );
+const violations = [...new Set(fs.readdirSync(reads).flatMap((f) => fs.readFileSync(path.join(reads, f), "utf8").split("\n").filter(Boolean)))].sort();
+fs.rmSync(reads, { recursive: true, force: true });
 if (result.error) {
   console.error(`could not start the test runner: ${result.error.message}`);
   process.exit(1);
 }
+for (const v of violations) console.error(`test-reads: ${v}`);
 // A runner killed by a signal has no exit status; that is a failure, not a pass.
-process.exit(result.status ?? 1);
+process.exit(violations.length > 0 ? 1 : (result.status ?? 1));
