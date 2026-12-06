@@ -394,7 +394,11 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
 
         <div className="flex-1 min-w-0 max-sm:hidden" />
 
-        <ConnectionBadge connection={conn.connection} message={conn.certificateChange ? "Certificate changed" : conn.message} />
+        <ConnectionBadge
+          connection={conn.connection}
+          message={conn.certificateChange ? "Certificate changed" : conn.message}
+          cause={conn.certificateChange ? null : conn.cause}
+        />
         <Switch
           checked={conn.enabled}
           onCheckedChange={handleEnabledChange}

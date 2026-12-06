@@ -253,3 +253,11 @@ minutes, and a different failure is logged when it starts. Once the device has
 answered steadily for two minutes, `[<driver>] working again after N failed
 attempts` closes the run. Raw protocol traffic is logged only with
 `SHURE_DEBUG=1`, `SENNHEISER_DEBUG=1` or `SPECTERA_DEBUG=1` set.
+
+The card's badge says the same failure in a few words (*No API password*, *API
+password refused*, *Subscription refused*, *Can't reach it*, *Stopped answering*,
+*No address set*, *Certificate changed*), and drops them when the link recovers.
+Hovering the badge shows the whole sentence, with where to fix it (*No API
+password is set · add it under Wireless Gear*), and a screen reader reads that
+sentence. Both are fixed copy, never the raw error text; that is on the `/log`
+line.

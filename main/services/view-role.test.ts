@@ -242,7 +242,7 @@ describe("setViewRole — a write that fails is taken back", () => {
     await warm();
     const diskBefore = JSON.stringify(await viewsOnDisk());
     const before = everything();
-    const restore = breakDiskOnCall("setViewSurface", "views.json", 1);
+    const restore = breakDiskOnCall("setViewSurfaceNow", "views.json", 1);
     try {
       await assert.rejects(
         () => stageController.setViewRole("wall-a", "console"),
@@ -266,7 +266,7 @@ describe("setViewRole — a write that fails is taken back", () => {
   it("to a wall view, the same", async () => {
     await warm();
     const diskBefore = JSON.stringify(await viewsOnDisk());
-    const restore = breakDiskOnCall("setViewSurface", "views.json", 1);
+    const restore = breakDiskOnCall("setViewSurfaceNow", "views.json", 1);
     try {
       await assert.rejects(() => stageController.setViewRole("ctl-a", "display"), ScreenWriteError);
     } finally {
