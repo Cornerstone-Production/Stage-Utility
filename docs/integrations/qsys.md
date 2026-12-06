@@ -15,9 +15,17 @@ its [allowlist](#allowlist-and-limits).
   same way. A failure is logged once per outage, and the recovery once it has held
   ([Connection outages](../ops/updates-and-logs.md#connection-outages)); the
   retries are not.
-- When the Core reports a new design (a different design code, as after a redeploy
-  or a Core restart), the catalog is read again. A second change reported while
-  that read runs is read after it.
+- The catalog (the list of components and controls the browser and the ranges come
+  from) is read again only when one of these happens: the service connects, which
+  includes every reconnect after a drop and the reconnect after a change to the
+  integration's settings; the Core reports a different design code, as after a
+  redeploy or a Core restart (a second change reported while that read runs is read
+  after it); or something calls `POST /api/qsys/catalog/refresh`, which nothing in the
+  app does. There is no timer, and no button on `/qsys/manage` or in the editor. A
+  redeploy that leaves the design code unchanged is not noticed until the next
+  reconnect. Opening the control browser or loading `/qsys/manage` reads the catalog
+  the server already holds, not the Core: a control added in Designer shows up once
+  the server has read the new design.
 - The integration never calls a method that changes the design. It writes control
   values only, and only to allowlisted controls.
 
