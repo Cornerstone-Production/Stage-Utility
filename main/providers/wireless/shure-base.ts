@@ -5,7 +5,7 @@
 
 import * as net from "net";
 import type { DeviceChannel, DeviceProvider } from "../../types/devices.js";
-import { DeviceProviderBase, blankChannel, type ChannelState } from "./device-provider-base.js";
+import { DeviceProviderBase, NO_ADDRESS, blankChannel, unreachable, type ChannelState } from "./device-provider-base.js";
 import { scrubCause, scrubError } from "../../services/scrub.js";
 
 // Per-channel mutable runtime state.
@@ -337,7 +337,7 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
 
   private async openSocket(): Promise<void> {
     if (!this.cfg.host) {
-      console.error(`[shure:${this.id}] no host configured`);
+      this.reportFailure("no host", "no address is set; not connecting until one is", NO_ADDRESS);
       this.setState("error");
       return;
     }
@@ -371,12 +371,12 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
     });
 
     socket.on("timeout", () => {
-      this.reportFailure("timeout", "socket timeout");
+      this.reportFailure("timeout", "socket timeout", unreachable("receiver"));
       socket.destroy();
     });
 
     socket.on("error", (err) => {
-      this.reportFailure(`error ${(err as NodeJS.ErrnoException).code ?? err.message}`, `socket error: ${scrubCause(err.message)}`);
+      this.reportFailure(`error ${(err as NodeJS.ErrnoException).code ?? err.message}`, `socket error: ${scrubCause(err.message)}`, unreachable("receiver"));
       this.setState("error");
       // Tear down so 'close' fires and we reconnect with back-off, rather than
       // leaving a half-open socket lingering.
