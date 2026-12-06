@@ -45,7 +45,7 @@
 
 import type * as http from "node:http";
 import { errorMessage } from "../errors.js";
-import { oneLine, scrub, scrubCause, scrubList } from "../scrub.js";
+import { oneLine, scrub, scrubCause } from "../scrub.js";
 import { AllowlistEntryNotFound, AllowlistRefused, MAX_ALLOW_ENTRIES, isAddressPart, AllowlistRevChanged, AllowlistStoredInvalid, type ChangeOptions, type Saved, isLine, qsysAllowlist, type AllowEntry } from "../qsys/qsys-allowlist-store.js";
 import { stageController } from "../stage-controller.js";
 import { qsysSlugRepairs } from "../qsys/qsys-slug-repair.js";
@@ -256,7 +256,7 @@ export async function qsysRoutes(c: RouteCtx): Promise<void> {
     try {
       const bundle = await buildViewsBundle(panelIds);
       const types = componentTypesOf(bundle.views, designTypesOf(qsysService.getCatalog()));
-      console.log(`[qsys] exported ${scrub(panelIds.length)} panel(s): ${scrubList(panelIds.map((id) => `"${scrub(views.get(id)!.name, 80)}"`), 200)}`);
+      console.log(`[qsys] exported ${scrub(panelIds.length)} panel(s): ${scrubCause(panelIds.map((id) => `"${scrub(views.get(id)!.name, 80)}"`).join(", "))}`);
       json(res, Object.keys(types).length > 0 ? { ...bundle, qsysComponents: types } : bundle);
     } catch (err) {
       console.warn(`[qsys] panel export failed: ${scrubCause(errorMessage(err))}`);

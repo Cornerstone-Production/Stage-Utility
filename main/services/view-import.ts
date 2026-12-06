@@ -20,7 +20,7 @@ import { slotsStore, type NewBoard } from "./slots-store.js";
 import { stripResolvedFields } from "./slot-resolver.js";
 import { PatchLinksNotUpdated, patchStore } from "./patch-store.js";
 import { presetsStore } from "./presets-store.js";
-import { scrub, scrubCause, scrubList } from "./scrub.js";
+import { scrub, scrubCause } from "./scrub.js";
 import { notesStore } from "./notes-store.js";
 import { adoptLegacyViewFields, bundledServiceCueLayouts } from "./servicecue-legacy-names.js";
 import { serviceCueLayoutsStore } from "./servicecue-layouts-store.js";
@@ -487,7 +487,7 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
     const remaps = qsysChoices.remaps.map((r) => `${scrub(r.from, 80)} -> ${scrub(r.to, 80)} (${scrub(r.objects)} objects)`);
     const remapText = remaps.length > 0 ? `remapped ${remaps.join(", ")}` : "no components remapped";
     const boundText = qsysChoices.unbound === null ? "no Core connected, bindings not checked" : `${qsysChoices.unbound} object(s) left unbound`;
-    console.log(`[qsys] imported ${scrub(qsys.panels.length)} panel(s): ${scrubList(named, 200)}; ${scrub(remapText, 4_000)}; ${scrub(boundText)}`);
+    console.log(`[qsys] imported ${scrub(qsys.panels.length)} panel(s): ${scrubCause(named.join(", "))}; ${scrubCause(remapText)}; ${scrub(boundText)}`);
   }
   // Likewise after the save: a refused import renamed nothing.
   for (const p of qsys.panels) {
