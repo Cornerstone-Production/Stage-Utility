@@ -568,6 +568,7 @@ describe("/api/qsys", () => {
   });
 
   test("POST /api/qsys/allowlist/remove takes one entry off, says so on /log, and refuses an unlisted address and a bad body", async () => {
+    await quietly(connect);
     await quietly(() => put([GAIN, MUTE]));
     const remove = (body: unknown) => quietly(() => callRoute(qsysRoutes, "/api/qsys/allowlist/remove", { method: "POST", body }));
     const unlisted = await remove({ component: "Lobby_Mixer", control: "nope" });
@@ -575,6 +576,7 @@ describe("/api/qsys", () => {
     const bad = await remove({ component: "Lobby_Mixer", control: 7 });
     assert.equal(bad.status, 400);
     assert.deepEqual(await listed(), [GAIN, MUTE], "a refused removal changed the list");
+    const rev = qsysService.getStatus().rev ?? 0;
     const log = mock.method(console, "log", () => {});
     try {
       const ok = await callRoute(qsysRoutes, "/api/qsys/allowlist/remove", { method: "POST", body: { component: GAIN.component, control: GAIN.control } });
@@ -588,6 +590,8 @@ describe("/api/qsys", () => {
       log.mock.restore();
     }
     assert.deepEqual(await listed(), [MUTE]);
+    // Open panels read the allowlist again on a connected status push, so a removal pushes one.
+    await until(() => (qsysService.getStatus().rev ?? 0) > rev, "a status push after the removal");
     const again = await remove({ component: GAIN.component, control: GAIN.control });
     assert.equal(again.status, 404, "a second removal of the same entry was taken");
   });
