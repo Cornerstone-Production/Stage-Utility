@@ -10,9 +10,6 @@ const after = (p: Partial<Pending>): Pending => ({
   tag: "v1.29.1-beta.5",
   headInTag: false,
   commits: 3,
-  level: "patch",
-  build: "",
-  dispatch: false,
   ...p,
 });
 
@@ -35,28 +32,5 @@ describe("decide", () => {
 
   it("releases when there is no beta tag yet", () => {
     assert.deepEqual(decide(after({ tag: "", commits: 0 })), { release: true, line: `[release] releasing ${SHA}: no beta tag yet` });
-  });
-
-  it("gates a head with nothing releasable once, then stops", () => {
-    assert.equal(decide(after({ level: "none" })).release, true, "a chore-only head that was never gated is gated");
-    const again = decide(after({ level: "none", build: "success" }));
-    assert.equal(again.release, false, "the gate ran again on a head it already passed");
-    assert.match(again.line, /already passed the gate and carries nothing releasable/);
-  });
-
-  it("retries a releasable head that passed the gate but did not tag", () => {
-    assert.equal(decide(after({ build: "success" })).release, true);
-  });
-
-  it("does not re-run a failed gate every hour, but a dispatch does", () => {
-    const hourly = decide(after({ build: "failure" }));
-    assert.equal(hourly.release, false);
-    assert.match(hourly.line, /^\[release\] nothing new since v1\.29\.1-beta\.5: the gate already failed on /);
-    assert.equal(decide(after({ build: "failure", dispatch: true })).release, true);
-    assert.equal(decide(after({ build: "success", level: "none", dispatch: true })).release, true);
-  });
-
-  it("a dispatch still skips when nothing is new", () => {
-    assert.equal(decide(after({ dispatch: true, headInTag: true })).release, false);
   });
 });

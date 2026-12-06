@@ -248,7 +248,6 @@ describe("a workflow job that runs a TypeScript script", () => {
       "public-hygiene.yml hygiene",
       "release.yml archives",
       "release.yml artifacts",
-      "release.yml hourly",
       "release.yml release",
       "release.yml target",
       "release.yml verify-checks",
