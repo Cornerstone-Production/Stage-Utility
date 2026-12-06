@@ -485,9 +485,9 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
       return `"${scrub(p.name)}" /qsys/${scrub(p.slug)} (${scrub(k?.kind)}${k && k.kind !== k.fileKind ? `, file said ${scrub(k.fileKind)}` : ""})`;
     });
     const remaps = qsysChoices.remaps.map((r) => `${scrub(r.from)} -> ${scrub(r.to)} (${scrub(r.objects)} objects)`);
-    console.log(
-      `[qsys] imported ${scrub(qsys.panels.length)} panel(s): ${named.join(", ")}; ${remaps.length > 0 ? `remapped ${remaps.join(", ")}` : "no components remapped"}; ${qsysChoices.unbound === null ? "no Core connected, bindings not checked" : `${scrub(qsysChoices.unbound)} object(s) left unbound`}`,
-    );
+    const remapText = remaps.length > 0 ? `remapped ${remaps.join(", ")}` : "no components remapped";
+    const boundText = qsysChoices.unbound === null ? "no Core connected, bindings not checked" : `${qsysChoices.unbound} object(s) left unbound`;
+    console.log(`[qsys] imported ${scrub(qsys.panels.length)} panel(s): ${scrub(named.join(", "))}; ${scrub(remapText)}; ${scrub(boundText)}`);
   }
   // Likewise after the save: a refused import renamed nothing.
   for (const p of qsys.panels) {
