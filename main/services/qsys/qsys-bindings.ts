@@ -23,7 +23,7 @@
 // (types/qsys-taper.ts): such a fader moves linearly in dB, not as the Core's own
 // fader does. /qsys/manage lists them from the same rule.
 
-import { scrub } from "../scrub.js";
+import { scrub, scrubCause } from "../scrub.js";
 import { viewsStore } from "../views-store.js";
 import type { LayoutObject, View } from "../../types/views.js";
 import { walkLayoutObjects } from "../layout-walk.js";
@@ -232,7 +232,7 @@ export class QsysBindings {
         // until a run succeeds. The watch keeps the panels it last had.
         this.failed = true;
         this.report = [];
-        console.warn(`[qsys] binding check could not run: ${scrub(err instanceof Error ? err.message : err)}`);
+        console.warn(`[qsys] binding check could not run: ${scrubCause(err instanceof Error ? err.message : err)}`);
       }
     }
   }

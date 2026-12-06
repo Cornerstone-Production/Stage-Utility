@@ -15,7 +15,7 @@ import { MAX_IMAGE_BYTES, imageDir, mimeOfStoredName, saveImage, storedImageProb
 import { atomicWrite } from "./write-queue.js";
 import { errorMessage, isNotFound } from "./errors.js";
 import { fileExists } from "./file-exists.js";
-import { scrub } from "./scrub.js";
+import { scrubCause } from "./scrub.js";
 import { walkLayoutObjects } from "./layout-walk.js";
 
 /** The folder under the data directory the images live in. */
@@ -93,7 +93,7 @@ export async function pruneLayoutImages(): Promise<number> {
   } catch (err) {
     // Never risk deleting a referenced image. Said, because a prune that never
     // runs is otherwise invisible.
-    console.warn("[layout-images] prune skipped, a layout store could not be read:", scrub(errorMessage(err)));
+    console.warn("[layout-images] prune skipped, a layout store could not be read:", scrubCause(errorMessage(err)));
     return 0;
   }
   let files: string[];
@@ -102,7 +102,7 @@ export async function pruneLayoutImages(): Promise<number> {
   } catch (err) {
     // No directory yet is nothing to prune; one that cannot be listed is said.
     if (!isNotFound(err)) {
-      console.warn("[layout-images] prune skipped, the image directory could not be read:", scrub(errorMessage(err)));
+      console.warn("[layout-images] prune skipped, the image directory could not be read:", scrubCause(errorMessage(err)));
     }
     return 0;
   }

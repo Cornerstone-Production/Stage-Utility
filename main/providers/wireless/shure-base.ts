@@ -6,7 +6,7 @@
 import * as net from "net";
 import type { DeviceChannel, DeviceProvider } from "../../types/devices.js";
 import { DeviceProviderBase, NO_ADDRESS, blankChannel, unreachable, type ChannelState } from "./device-provider-base.js";
-import { scrub, scrubError } from "../../services/scrub.js";
+import { scrubCause, scrubError } from "../../services/scrub.js";
 
 // Per-channel mutable runtime state.
 export interface ShureConfig {
@@ -376,7 +376,7 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
     });
 
     socket.on("error", (err) => {
-      this.reportFailure(`error ${(err as NodeJS.ErrnoException).code ?? err.message}`, `socket error: ${scrub(err.message)}`, unreachable("receiver"));
+      this.reportFailure(`error ${(err as NodeJS.ErrnoException).code ?? err.message}`, `socket error: ${scrubCause(err.message)}`, unreachable("receiver"));
       this.setState("error");
       // Tear down so 'close' fires and we reconnect with back-off, rather than
       // leaving a half-open socket lingering.

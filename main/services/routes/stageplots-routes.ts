@@ -109,7 +109,7 @@ import { patchStore } from "../patch-store.js";
 import { keepNewerLinks } from "../stageplots-patch-link.js";
 import { errorMessage } from "../errors.js";
 import { contentName } from "../image-files.js";
-import { scrub } from "../scrub.js";
+import { scrub, scrubCause } from "../scrub.js";
 import { hostNames } from "../host-names.js";
 import { CONVERTED_MAX_BYTES, convertBackground, prepareBackground, sniffUpload } from "../stageplots-convert.js";
 import { overridesOfPlot, plotHeight, plotsUsing } from "../stageplots-doc.js";
@@ -196,7 +196,7 @@ async function mutate(
       answer(res, err);
       return null;
     }
-    console.error(`[stageplots] save failed: ${scrub(errorMessage(err))}`);
+    console.error(`[stageplots] save failed: ${scrubCause(errorMessage(err))}`);
     throw err;
   }
   if (changed) broadcastStagePlots(doc);
@@ -216,7 +216,7 @@ async function readBodyOrSay(c: RouteCtx, refused: string): Promise<Record<strin
   try {
     body = await readObjectBody(c.req, c.res);
   } catch (err) {
-    if (err instanceof BodyTooLargeError) console.warn(`[stageplots] ${scrub(refused)}: ${scrub(err.message)}`);
+    if (err instanceof BodyTooLargeError) console.warn(`[stageplots] ${scrub(refused)}: ${scrubCause(err.message)}`);
     throw err;
   }
   if (!body) console.warn(`[stageplots] ${scrub(refused)}: the body is not a JSON object`);
@@ -538,7 +538,7 @@ async function saveItems(c: RouteCtx, id: string): Promise<void> {
   const read = await patchStore.loadStrict().then(
     (file) => file,
     (err: unknown) => {
-      console.warn(`[stageplots] plot ${scrub(id)} saved without checking its linked points against the patch, which could not be read: ${scrub(errorMessage(err))}; the points keep the names stored`);
+      console.warn(`[stageplots] plot ${scrub(id)} saved without checking its linked points against the patch, which could not be read: ${scrubCause(errorMessage(err))}; the points keep the names stored`);
       return null;
     },
   );
@@ -632,7 +632,7 @@ async function changeDrafts(fn: (drafts: PlotDraft[]) => PlotDraft[]): Promise<P
       return next;
     });
   } catch (err) {
-    console.error(`[stageplots] a draft could not be written: ${scrub(errorMessage(err))}`);
+    console.error(`[stageplots] a draft could not be written: ${scrubCause(errorMessage(err))}`);
     throw err;
   }
   if (changed && channelHasSubscribers(STAGEPLOT_DRAFTS_CHANNEL)) broadcast(STAGEPLOT_DRAFTS_CHANNEL, draftNotes(saved));
@@ -806,7 +806,7 @@ async function sniffOrSay(bytes: Buffer): ReturnType<typeof sniffUpload> {
     return await sniffUpload(bytes);
   } catch (err) {
     const cause = (err as { cause?: unknown }).cause;
-    console.error(`[stageplots] ${scrub(errorMessage(err))}${cause ? `: ${scrub(errorMessage(cause), 600)}` : ""}`);
+    console.error(`[stageplots] ${scrubCause(errorMessage(err))}${cause ? `: ${scrub(errorMessage(cause), 600)}` : ""}`);
     throw err;
   }
 }
@@ -880,7 +880,7 @@ async function uploadImage(c: RouteCtx): Promise<void> {
     try {
       prepared = await prepareBackground(bytes, { kind: sniffed.kind, cleanup: true });
     } catch (err) {
-      console.warn(`[stageplots] conversion failed for "${scrub(name)}": ${scrub(errorMessage(err))}`);
+      console.warn(`[stageplots] conversion failed for "${scrub(name)}": ${scrubCause(errorMessage(err))}`);
       throw new Refused(400, errorMessage(err));
     }
     const { source, converted } = prepared;
@@ -945,7 +945,7 @@ async function updateBackground(c: RouteCtx, id: string): Promise<void> {
         const out = await convertBackground(source, { cleanup: body.cleanup });
         converted = { hash: await storeStagePlotImage(out.webp, "webp"), width: out.width, height: out.height, bytes: out.webp.length };
       } catch (err) {
-        console.warn(`[stageplots] re-conversion failed for background ${scrub(id)}: ${scrub(errorMessage(err))}`);
+        console.warn(`[stageplots] re-conversion failed for background ${scrub(id)}: ${scrubCause(errorMessage(err))}`);
         throw err;
       }
     }

@@ -14,7 +14,7 @@ import { logShortened, replyMessage, replyStatus, replyText } from "../reply-err
 import { isRecord } from "../../types/is-record.js";
 import { PcoUrlRefused } from "../pco-path.js";
 import { isCrossOrigin } from "../http-origin.js";
-import { scrub } from "../scrub.js";
+import { scrub, scrubCause } from "../scrub.js";
 
 /** Everything a route handler needs about the request in flight. */
 export interface RouteCtx {
@@ -183,11 +183,11 @@ export function pcoReadFailed(res: http.ServerResponse, what: string, err: unkno
   // The caller named something that is not a Planning Center id: its mistake, not
   // an outage, and PCO was never asked. 400, and the message names the parameter.
   if (err instanceof PcoUrlRefused) {
-    console.warn(`[pco] ${scrub(what)} read refused: ${scrub(message)}`);
+    console.warn(`[pco] ${scrub(what)} read refused: ${scrubCause(message)}`);
     error(res, message, 400);
     return;
   }
-  console.warn(`[pco] ${scrub(what)} read failed: ${scrub(message)}`);
+  console.warn(`[pco] ${scrub(what)} read failed: ${scrubCause(message)}`);
   error(res, message, 502);
 }
 

@@ -33,7 +33,7 @@
 import { backoffMs } from "../timers.js";
 import { addSubscriptionListener, broadcast, channelNamedByClient } from "../broadcaster.js";
 import { errorMessage } from "../errors.js";
-import { scrub } from "../scrub.js";
+import { scrub, scrubCause } from "../scrub.js";
 import { addressKey, isMeterControl, parseAddressKey, type PanelKind, type QsysAddress } from "../../types/qsys.js";
 import { QrcError, type QrcTransport } from "./qrc-client.js";
 import type { QrcChange } from "./qrc-types.js";
@@ -240,7 +240,7 @@ export class QsysWatch {
       try {
         cb();
       } catch (err) {
-        console.error(`[qsys] ready listener failed: ${scrub(errorMessage(err))}`);
+        console.error(`[qsys] ready listener failed: ${scrubCause(errorMessage(err))}`);
       }
     }
   }
@@ -371,7 +371,7 @@ export class QsysWatch {
   private scheduleRetry(err: unknown): void {
     this.cancelRetry();
     const delay = backoffMs(++this.failures, RETRY_FIRST_MS, RETRY_MAX_MS);
-    console.warn(`[qsys] change group update failed: ${scrub(errorMessage(err))}; retrying in ${scrub(delay / 1000)} s`);
+    console.warn(`[qsys] change group update failed: ${scrubCause(errorMessage(err))}; retrying in ${scrub(delay / 1000)} s`);
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
       this.kick();
@@ -393,7 +393,7 @@ export class QsysWatch {
       await t.send("ChangeGroup.Destroy", { Id: id });
     } catch (err) {
       if (!(err instanceof QrcError)) throw err;
-      console.log(`[qsys] change group ${scrub(id)} was not on the Core (${scrub(err.message)})`);
+      console.log(`[qsys] change group ${scrub(id)} was not on the Core (${scrubCause(err.message)})`);
     }
   }
 
@@ -507,7 +507,7 @@ export class QsysWatch {
         await t.send("ChangeGroup.AddComponentControl", { Id: id, Component: { Name, Controls: ks.map((k) => ({ Name: parseAddressKey(k).control })) } });
       } catch (err) {
         if (!(err instanceof QrcError)) throw err;
-        console.warn(`[qsys] the Core would not watch ${scrub(Name)} (${scrub(ks.map((k) => parseAddressKey(k).control).join(", "))}): ${scrub(err.message)}; not watched`);
+        console.warn(`[qsys] the Core would not watch ${scrub(Name)} (${scrub(ks.map((k) => parseAddressKey(k).control).join(", "))}): ${scrubCause(err.message)}; not watched`);
         for (const k of ks) {
           group.keys.delete(k);
           this.refused.add(k);

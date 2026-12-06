@@ -20,7 +20,7 @@
 
 import { DataStore } from "../data-store.js";
 import { errorMessage } from "../errors.js";
-import { scrub } from "../scrub.js";
+import { scrubCause } from "../scrub.js";
 import type { WriteRefusal } from "./qsys-write.js";
 
 export interface WriteLogEntry {
@@ -107,7 +107,7 @@ async function loaded(): Promise<WriteLogEntry[]> {
     (err: unknown) => {
       // A write must not fail for its log: keep entries in memory and say so,
       // here and in list(). DataStore refuses to save over a file it could not read.
-      console.error(`[qsys] could not read the write log; entries are in memory only: ${scrub(errorMessage(err))}`);
+      console.error(`[qsys] could not read the write log; entries are in memory only: ${scrubCause(errorMessage(err))}`);
       failing = true;
       entries = [];
       return entries;
@@ -130,7 +130,7 @@ function persist(): void {
       },
       (err: unknown) => {
         // Not swallowed: list() hands it to the page. Logged once per run of failures.
-        if (!failing) console.error(`[qsys] could not save the write log; entries since are in memory only: ${scrub(errorMessage(err))}`);
+        if (!failing) console.error(`[qsys] could not save the write log; entries since are in memory only: ${scrubCause(errorMessage(err))}`);
         failing = true;
       },
     )

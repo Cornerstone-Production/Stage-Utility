@@ -12,7 +12,7 @@
 
 import { AUTOMATION_ACTIONS } from "./automation-actions.js";
 import { errorMessage } from "./errors.js";
-import { scrub } from "./scrub.js";
+import { scrub, scrubCause } from "./scrub.js";
 import type { ActionResult } from "../types/automation.js";
 
 /**
@@ -51,6 +51,6 @@ export async function invokeAction(
       result = { ok: false, detail: errorMessage(e) };
     }
   }
-  if (!result.ok) console.warn(`[action] ${scrub(id)} refused: ${scrub(result.detail)}`);
+  if (!result.ok) console.warn(`[action] ${scrub(id)} refused: ${scrubCause(result.detail)}`);
   return result;
 }

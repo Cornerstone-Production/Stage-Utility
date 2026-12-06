@@ -7,13 +7,12 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, mock, test } from "node:test";
+import { captureConsole } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stageplots-restore-drive-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stageplots-restore-drive-", { home: true });
 
 const { FakeReceiver } = await import("./fixtures/publish-receiver.js");
 const { parsePublishUrl } = await import("./servicecue-publish-rules.js");
@@ -200,7 +199,7 @@ describe("a restore never revives a revoked link, and never strands a live one",
 });
 
 describe("a live stageplots.json that cannot be read", () => {
-  test("one that does not parse is never a fresh install: the backup's link is not revived, and is taken down", async () => {
+  test("one that does not parse is never a fresh install: the backup's link is not revived, and is taken down", async (t) => {
     await box(OWN);
     const { p } = publisher();
     assert.ok((await p.publish("v-1")).ok);
@@ -209,13 +208,8 @@ describe("a live stageplots.json that cannot be read", () => {
     for (const x of publishers.splice(0)) await x.stop();
     // Cut short mid-write: it does not parse, though the page its link was on can still be read.
     await fs.writeFile(path.join(TMP, "stageplots.json"), `{"venues":[{"id":"v-1","publish":{"secret":"${s}","origin":"${origin}"`, "utf8");
-    const lines: string[] = [];
-    const warn = mock.method(console, "warn", (...a: unknown[]) => void lines.push(a.map(String).join(" ")));
-    try {
-      await restoreAndRestart(b);
-    } finally {
-      warn.mock.restore();
-    }
+    const lines = captureConsole(t, "warn");
+    await restoreAndRestart(b);
     const said = lines.find((l) => l.startsWith("[config-snapshot] the live stageplots.json does not parse")) ?? "";
     assert.ok(said.includes(`any stage plots links in it (on ${new URL(origin).host}) cannot be removed from here and are lost to this box`), said || lines.join(" / "));
     assert.equal(said.includes(s), false, "the warning names a secret");
@@ -224,7 +218,7 @@ describe("a live stageplots.json that cannot be read", () => {
     await noUnknownLinks();
   });
 
-  test("one that fails its check carries only well-formed links, so the restored file passes the store's own check", async () => {
+  test("one that fails its check carries only well-formed links, so the restored file passes the store's own check", async (t) => {
     await box(OWN);
     const { p } = publisher();
     assert.ok((await p.publish("v-1")).ok);
@@ -238,13 +232,8 @@ describe("a live stageplots.json that cannot be read", () => {
     live.venues.push({ id: "v-9", publish: { secret: "not-a-secret", origin } }, { id: "v-8", publish: { secret: `${"Z".repeat(42)}E`, origin: "nowhere" } });
     live.pendingRemovals = [{ secret: "short", origin, since: "2026-11-13T10:00:00.000Z", reason: "regenerated" }];
     await fs.writeFile(path.join(TMP, "stageplots.json"), JSON.stringify(live), "utf8");
-    const lines: string[] = [];
-    const warn = mock.method(console, "warn", (...a: unknown[]) => void lines.push(a.map(String).join(" ")));
-    try {
-      await configSnapshot.apply(b, { replacesOriginal: false });
-    } finally {
-      warn.mock.restore();
-    }
+    const lines = captureConsole(t, "warn");
+    await configSnapshot.apply(b, { replacesOriginal: false });
     quiet();
     const written = JSON.parse(await fs.readFile(path.join(TMP, "stageplots.json"), "utf8"));
     const checked = checkStagePlotsDoc(written);

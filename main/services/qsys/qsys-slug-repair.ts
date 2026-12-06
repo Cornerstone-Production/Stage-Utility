@@ -29,7 +29,7 @@
 // file is not written here: the next save of the views writes it repaired (the
 // inert blocks with it), and a load after that finds nothing to say.
 
-import { scrub } from "../scrub.js";
+import { scrub, scrubCause } from "../scrub.js";
 import { canBeQsysPanel, parseQsysPanelBlock, uniqueQsysSlug, type QsysPanelBlock, type QsysSlugRepair } from "../../types/qsys.js";
 import type { View } from "../../types/views.js";
 
@@ -105,7 +105,7 @@ export function repairQsysBlocks<V>(raw: V): V {
     if (!("block" in p)) {
       changed = true;
       repairs.push({ viewId: String(v.id), name: String(v.name), from: null, to: null, why: "malformed" });
-      console.warn(`[qsys] views.json: "${scrub(v.name)}" (${scrub(v.id)}) has panel settings this app cannot read (${scrub(p.error)}); kept aside, not a panel: ${scrub(JSON.stringify(v.qsys), KEPT_BLOCK_LOG_MAX)}`);
+      console.warn(`[qsys] views.json: "${scrub(v.name)}" (${scrub(v.id)}) has panel settings this app cannot read (${scrubCause(p.error)}); kept aside, not a panel: ${scrub(JSON.stringify(v.qsys), KEPT_BLOCK_LOG_MAX)}`);
       return setAside(view, view.qsys);
     }
     if (!canBeQsysPanel(v)) {

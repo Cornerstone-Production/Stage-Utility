@@ -14,7 +14,7 @@
 // arrives on every poll until the operator finishes on their phone, and
 // treating it as one would end the attempt the moment it started.
 
-import { scrub } from "./scrub.js";
+import { scrub, scrubCause } from "./scrub.js";
 import { errorMessage } from "./errors.js";
 import { replyText } from "./reply-error.js";
 import { integrationManager } from "./integration-manager.js";
@@ -191,7 +191,7 @@ async function finishSuccess(a: Attempt, accessToken: string, refreshToken: stri
     // /log — an operator wondering why the row never learned a channel name
     // deserves a line to read, not a silent gap.
     channelTitle = null;
-    console.warn(`[youtube] connect: channel name unavailable: ${scrub(errorMessage(err))}`);
+    console.warn(`[youtube] connect: channel name unavailable: ${scrubCause(errorMessage(err))}`);
   }
 
   if (attempt !== a) return; // cancelled or disconnected while fetching the channel title
@@ -203,7 +203,7 @@ async function finishSuccess(a: Attempt, accessToken: string, refreshToken: stri
     const message = `The token could not be saved: ${replyText(errorMessage(err))}`;
     attempt = null;
     lastError = message;
-    console.warn(`[youtube] connect: ${scrub(message)}`);
+    console.warn(`[youtube] connect: ${scrubCause(message)}`);
     return;
   }
 
