@@ -94,6 +94,8 @@ interface Server {
   /** Bodies sent to /api/qsys/allowlist/allow, and a refusal to answer the next with. */
   allows: Record<string, unknown>[];
   allowRefusal: { status: number; body: unknown } | null;
+  /** How many more entries the fake's list says it holds. */
+  allowRoom: number;
   /** Imports sent, and how the next one is answered. */
   imports: Record<string, unknown>[];
   importAnswer: { status: number; body: unknown } | null;
@@ -125,6 +127,7 @@ function freshServer(): Server {
     removed: [],
     allows: [],
     allowRefusal: null,
+    allowRoom: 1000,
     imports: [],
     importAnswer: null,
     posts: [],
@@ -197,7 +200,7 @@ const f = stubFetchWithLog((url, init) => {
     if (server.allowRefusal) return reply(server.allowRefusal.status, server.allowRefusal.body);
     // What the real route would add on this catalog: the two ranged, writable gains the list lacks.
     const added = [-10, -20].map((_, i) => ({ component: MIX, control: `output.${i + 1}.gain`, label: "", min: -100, max: i === 0 ? 10 : 20, confirm: "none" }));
-    if (body.dryRun === true) return ok({ count: added.length, components: 1 });
+    if (body.dryRun === true) return ok({ count: added.length, components: 1, room: server.allowRoom });
     const entries = [...(server.allow.entries as unknown[]), ...added];
     server.allow = { entries, invalid: null, rev: `allowed${server.allows.length}` };
     return ok({ entries, rev: server.allow.rev, added });
@@ -928,6 +931,16 @@ describe("/qsys/manage", () => {
     assert.equal(rowsNow(), 4);
     assert.equal(server.puts.length, 0, "an allow went through a whole-list save");
     assert.match(document.body.textContent ?? "", /Allowed 2 writable controls of Lobby_Mixer/);
+    // (c) over the room the list has: said before asking, nothing sent but the preview.
+    server.allowRoom = 1;
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Allow every writable control" }));
+    });
+    await wait(40);
+    assert.match(document.body.textContent ?? "", /room for 1 more, so nothing was allowed/);
+    assert.equal(document.querySelector('[role="alertdialog"], [role="dialog"]'), null, "a confirmation promised what would be refused");
+    assert.deepEqual(server.allows.slice(1), [{ scope: "all", dryRun: true }], "more than the preview was sent");
+    server.allowRoom = 1000;
     // (c) names how many controls and components, and that the list then protects nothing; Cancel adds nothing.
     server.allows.length = 0;
     act(() => {

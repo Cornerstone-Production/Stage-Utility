@@ -18,7 +18,7 @@
 //                                      404 unknown view, 409 over an invalid stored file
 //   POST /api/qsys/allowlist/allow     { scope: "control" | "component" | "all", component?, control?, rev?, dryRun? } -> { entries, rev, added }:
 //                                      every writable control in that scope the list lacks, at the Core's range; never read-only,
-//                                      meters or a number with no range. dryRun answers { count, components } and saves nothing.
+//                                      meters or a number with no range. dryRun answers { count, components, room } and saves nothing.
 //                                      503 while not connected, 404 unknown component or control, 400 a control that cannot be
 //                                      allowed, 409 over an invalid stored file or (code "rev-changed") a stale rev
 //   POST /api/qsys/write               { component, control, value, panelId?, final?, lease?, cid? } -> WriteResult;
@@ -42,7 +42,7 @@
 import type * as http from "node:http";
 import { errorMessage } from "../errors.js";
 import { oneLine, scrubCause } from "../scrub.js";
-import { AllowlistEntryNotFound, AllowlistRefused, isAddressPart, AllowlistRevChanged, AllowlistStoredInvalid, type ChangeOptions, type Saved, isLine, qsysAllowlist, type AllowEntry } from "../qsys/qsys-allowlist-store.js";
+import { AllowlistEntryNotFound, AllowlistRefused, MAX_ALLOW_ENTRIES, isAddressPart, AllowlistRevChanged, AllowlistStoredInvalid, type ChangeOptions, type Saved, isLine, qsysAllowlist, type AllowEntry } from "../qsys/qsys-allowlist-store.js";
 import { stageController } from "../stage-controller.js";
 import { qsysSlugRepairs } from "../qsys/qsys-slug-repair.js";
 import { addressKey, isReadOnlyDirection } from "../../types/qsys.js";
@@ -209,7 +209,8 @@ export async function qsysRoutes(c: RouteCtx): Promise<void> {
     if (body.dryRun === true) {
       const listed = new Set((await qsysAllowlist.list()).map(addressKey));
       const would = candidates.filter((e) => !listed.has(addressKey(e)));
-      return json(res, { count: would.length, components: new Set(would.map((e) => e.component)).size });
+      // room: how many more entries the list can hold, so a page can say it will not fit before asking.
+      return json(res, { count: would.length, components: new Set(would.map((e) => e.component)).size, room: MAX_ALLOW_ENTRIES - listed.size });
     }
     const what = scope === "control" ? `named ${component as string}/${control as string}` : scope === "component" ? `writable on ${component as string}` : "writable on the Core";
     try {

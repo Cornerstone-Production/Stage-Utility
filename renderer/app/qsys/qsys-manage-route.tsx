@@ -916,8 +916,11 @@ function AllowlistSection({
     setBusy(true);
     setMessage(null);
     try {
-      const { count, components } = await invoke<{ count: number; components: number }>("qsys:allowControls", { scope: "all", dryRun: true });
+      const { count, components, room } = await invoke<{ count: number; components: number; room: number }>("qsys:allowControls", { scope: "all", dryRun: true });
       if (count === 0) return setMessage({ tone: "ok", text: "Every writable control on the Core was already on the list." });
+      if (count > room) {
+        return setMessage({ tone: "error", text: `That is ${plural(count, "control")} on ${plural(components, "component")}, and the allowlist has room for ${room} more, so nothing was allowed. Allow components one at a time, or remove entries first.` });
+      }
       const ok = await confirm({
         title: "Allow every writable control on the Core?",
         message: `This adds ${plural(count, "control")} on ${plural(components, "component")}, each at the Core's own limits. After it the allowlist protects nothing: any panel can change any of them.`,
