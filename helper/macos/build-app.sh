@@ -46,7 +46,7 @@ EXE=StageUtilityOutput
 BUNDLE_ID=com.stageutility.output
 VERSION="$(node -p "require('../../package.json').version")"
 BUNDLE_VERSION="$(printf '%s' "$VERSION" | sed -E 's/^([0-9]+(\.[0-9]+){0,2}).*/\1/')"
-if ! printf '%s' "$BUNDLE_VERSION" | grep -Eq '^[0-9]+(\.[0-9]+){0,2}$'; then
+if ! grep -Eq '^[0-9]+(\.[0-9]+){0,2}$' <<<"$BUNDLE_VERSION"; then
   echo "build-app.sh: cannot make dotted integers of the version \"$VERSION\"" >&2
   exit 1
 fi

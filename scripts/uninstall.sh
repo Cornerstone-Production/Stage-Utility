@@ -176,7 +176,9 @@ remove_tree() {
 # ── Linux: systemd ────────────────────────────────────────────────────────────
 remove_systemd() {
   command -v systemctl >/dev/null 2>&1 || return 0
-  systemctl list-unit-files 2>/dev/null | grep -q "^${SERVICE_NAME}.service" || [ -f "$UNIT_PATH" ] || return 0
+  # Not a pipe: under pipefail, grep -q quitting at its first match can SIGPIPE
+  # systemctl, and the pipeline would read as "not installed" when it is.
+  grep -q "^${SERVICE_NAME}.service" < <(systemctl list-unit-files 2>/dev/null) || [ -f "$UNIT_PATH" ] || return 0
   FOUND=1
   need_root "Removing the systemd service"
 
