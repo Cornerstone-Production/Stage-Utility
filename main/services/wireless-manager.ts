@@ -9,13 +9,13 @@ import { errorMessage } from "./errors.js";
 import { SavedList } from "./saved-list.js";
 import { newTargetName, requireTarget } from "./target-list.js";
 
-import type { CertificateEvent, TlsPin, WirelessConnection, WirelessConnectionView } from "../types/devices.js";
+import type { CertificateEvent, Failure, TlsPin, WirelessConnection, WirelessConnectionView } from "../types/devices.js";
 import type { ConnectedWith } from "./device-manager.js";
 import { pinFromStored, toStoredPin } from "../providers/wireless/tls-certificate.js";
 import type { ConnectionState, IntegrationDescriptor } from "../types/integrations.js";
 import { providerRegistry } from "../providers/registry.js";
 import { broadcast } from "./broadcaster.js";
-import { deviceManager } from "./device-manager.js";
+import { deviceManager, failureFields } from "./device-manager.js";
 import { secretsStore } from "./secrets.js";
 import { settingsStore } from "./settings-store.js";
 import { clampMeterRate } from "./settings-rules.js";
@@ -65,8 +65,8 @@ class WirelessManager {
       this.connections = list.map((c) => {
         const was = live.get(c.id);
         if (!was) return c;
-        const { connection, message, certificateChange } = was;
-        return { ...c, connection, message, ...(certificateChange !== undefined ? { certificateChange } : {}) };
+        const { connection, message, cause, certificateChange } = was;
+        return { ...c, connection, message, ...(cause !== undefined ? { cause } : {}), ...(certificateChange !== undefined ? { certificateChange } : {}) };
       });
     },
     save: (next, current) => this.persist(next, current),
@@ -131,8 +131,8 @@ class WirelessManager {
     await this.reconcile();
 
     // Wire async state-change notifications from the device layer.
-    deviceManager.setConnectionStateListener((connId, state) => {
-      this.patchRuntimeState(connId, state);
+    deviceManager.setConnectionStateListener((connId, state, failure) => {
+      this.patchRuntimeState(connId, state, failure);
       this.broadcast();
     });
     deviceManager.setCertificateListener((connId, event, from) => void this.onCertificate(connId, event, from));
@@ -420,12 +420,11 @@ class WirelessManager {
   }
 
   /** Update a single connection's runtime state without reloading from disk. */
-  private patchRuntimeState(connId: string, state: ConnectionState): void {
+  private patchRuntimeState(connId: string, state: ConnectionState, failure: Failure | null): void {
     const conn = this.connections.find((c) => c.id === connId);
     if (!conn) return;
     conn.connection = state;
-    // Clear transient error message once the connection recovers.
-    if (state === "connected" || state === "disconnected") conn.message = null;
+    Object.assign(conn, failureFields(failure));
   }
 
   /**
