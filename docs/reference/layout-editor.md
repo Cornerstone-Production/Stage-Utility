@@ -18,7 +18,7 @@ and the panel never scrolls sideways.
 | | |
 |---|---|
 | **Content** | what this widget shows — the channel a mic tile reads, the mode OBS status watches, the text of a text object. Different for every widget type, and absent for the ones that have nothing to choose |
-| **Look** | how it is drawn — surface, tint, font size and weight, color, alignment, corner radius, border. The same controls for every widget |
+| **Look** | how it is drawn — surface, tint, font size and weight, color, alignment, corner radius, border. The same controls for most widgets; a widget that draws no text, or sets its own type, is not offered the text rows it would ignore (see [Q-SYS](widgets.md#q-sys)) |
 | **Place** | where it sits — position, size, and how it behaves when the window is not the shape it was designed for |
 
 The split tells you where to look: anything that changes the NUMBER is in
@@ -462,6 +462,10 @@ suit: below about 248px each row puts its label above its control and the
 controls wrap, so a swatch row or a set of stepper fields takes two lines instead
 of running off the edge. Nothing is hidden at any width, and the panel never
 scrolls sideways.
+
+When the window is narrow enough that the editor stacks (the canvas on top, the
+widget shelf and inspector below), the inspector takes the full width of the page
+rather than keeping its dragged width, and the drag edge is not offered.
 
 ## Checking object types at extreme sizes
 

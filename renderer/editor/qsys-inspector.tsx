@@ -335,8 +335,9 @@ function SelectorInspector({ c, onConfig }: { c: Of<"qsys-selector">; onConfig: 
   const coreHasChoices = useCoreHasChoices();
   return (
     <div className="flex flex-col gap-2.5">
-      {/* The choice-list mode only where the Core reports choices (or one is already bound, so it can be seen and cleared). */}
-      {(coreHasChoices || c.binding) && (
+      {/* The choice-list mode only where the Core reports choices and there are no buttons: the panel draws the
+          buttons when it has any, so a list beside them does nothing. One already bound stays, so it can be seen and cleared. */}
+      {(c.binding || (coreHasChoices && c.items.length === 0)) && (
         <Bind
           label="Choice list"
           hint="A control with a list of choices. Used when there are no buttons below."

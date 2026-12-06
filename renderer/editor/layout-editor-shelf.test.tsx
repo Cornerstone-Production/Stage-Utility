@@ -124,6 +124,25 @@ test("the shelf sits under the canvas, and nothing opens over it", async () => {
   }
 });
 
+// Layout, so only half of this is unit-testable. When the window is narrow the editor
+// stacks and the inspector is meant to take the row (`@max-4xl/editor:w-full`); an inline
+// `width` beat that class, and the dragged 320px sat in a corner of a full-width row.
+// jsdom loads no stylesheet, so which width wins is checked in a browser (the editor at
+// 1300 and 1000px); what this pins is the cause: the dragged width reaches the panel
+// as a variable a class can override, never as an inline width one cannot.
+test("the inspector's dragged width is not an inline width, so the stacked layout can widen it", async () => {
+  const f = await mount();
+  try {
+    const panel = screen.getByRole("separator", { name: "Resize the inspector" }).parentElement!;
+    assert.equal(panel.style.width, "", `an inline width beats the stacked layout's w-full: ${panel.getAttribute("style")}`);
+    assert.match(panel.getAttribute("style") ?? "", /--insp-w: \d+px/);
+    assert.ok(panel.className.includes("w-(--insp-w)"), "nothing reads the variable, so the dragged width reaches nothing");
+  } finally {
+    cleanup();
+    f.restore();
+  }
+});
+
 test("clicking a tile adds that widget to the layout", async () => {
   const f = await mount();
   try {

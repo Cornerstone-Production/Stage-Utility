@@ -315,6 +315,19 @@ describe("the Q-SYS inspector", () => {
     assert.ok(r.getByRole("button", { name: "Choice list" }), "an existing choice binding stays visible so it can be cleared");
   });
 
+  test("with buttons the choice list does nothing, so it is offered only to clear one that is bound", async () => {
+    // The panel draws a selector's buttons when it has any, and its choice list only when it has none.
+    const item = { label: "Lectern", binding: b("Button 2") };
+    withChoices = true;
+    let r = mount({ type: "qsys-selector", items: [item] });
+    await wait();
+    assert.equal(!!r.queryByRole("button", { name: "Choice list" }), false, "buttons are drawn, so a choice list would be a setting that does nothing");
+    cleanup();
+    r = mount({ type: "qsys-selector", binding: b("source"), items: [item] });
+    await wait();
+    assert.ok(r.getByRole("button", { name: "Choice list" }), "a choice binding left under buttons stays visible so it can be cleared");
+  });
+
   test("Bind a channel fills the strip from one component's names, allowlisted writes only, and says why a slot is empty", async () => {
     const r = mount({ type: "qsys-strip", name: null, label: "", gain: null, mute: null, meter: null });
     fireEvent.click(r.getByRole("button", { name: "Bind a channel" }));
