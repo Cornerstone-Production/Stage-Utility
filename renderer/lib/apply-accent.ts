@@ -17,6 +17,9 @@ import { contrastRatio } from "./icon-ink";
 // the choice is made here. `--brand-on-accent-set` is its twin of --brand-accent-set,
 // for the surface that falls back to the light default's own white.
 
+// Hover and press move the accent away from that text (--su-accent-shift is the mix
+// target), so every state reads at least as well as rest.
+
 /** The accents Branding offers as swatches; any #rrggbb can be picked as well. */
 export const ACCENT_PRESETS = ["#2e6691", "#3b82a6", "#5b9bd8", "#6e56cf", "#0d9488", "#c2410c"];
 
@@ -32,11 +35,13 @@ export function applyAccentVar(accentColor: string | null | undefined): void {
     el.style.setProperty("--brand-accent", accentColor);
     el.style.setProperty("--brand-accent-set", accentColor);
     el.style.setProperty("--su-on-accent", on);
+    el.style.setProperty("--su-accent-shift", on === "#ffffff" ? "black" : "white");
     el.style.setProperty("--brand-on-accent-set", on);
   } else {
     el.style.removeProperty("--brand-accent");
     el.style.removeProperty("--brand-accent-set");
     el.style.removeProperty("--su-on-accent");
+    el.style.removeProperty("--su-accent-shift");
     el.style.removeProperty("--brand-on-accent-set");
   }
 }

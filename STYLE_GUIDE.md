@@ -128,7 +128,7 @@ theme and fails on any such name.
 
 **Theming per world:**
 - `:root` — the settings light defaults (slate + Radix scales).
-- `.dark` on `<html>` — flips the Radix slate scale; accent hover/active *lighten*
+- `.dark` on `<html>` — flips the Radix slate scale; accent hover/active *lighten* (the default; they follow the text colour, see 2.4)
   (`color-mix … white`) rather than darken; the elevation ramp switches to
   inset-highlight + soft drop shadow.
 - `.kiosk` on `<html>` — always-dark near-black stage. `--su-bg` = `--kiosk-bg`
@@ -149,9 +149,9 @@ ramp derives from it via `color-mix()`:
 
 ```css
 --su-accent:        var(--brand-accent);
---su-accent-hover:  color-mix(in srgb, var(--brand-accent), black 12%);  /* light */
---su-accent-active: color-mix(in srgb, var(--brand-accent), black 22%);
-/* .dark / .kiosk lighten instead: color-mix(… white 14% / 26%) */
+--su-accent-hover:  color-mix(in srgb, var(--brand-accent), var(--su-accent-shift) 12%);  /* light; 14% in dark */
+--su-accent-active: color-mix(in srgb, var(--brand-accent), var(--su-accent-shift) 22%);  /* 26% in dark */
+/* --su-accent-shift: black by default (white text darkens), white in .dark / .kiosk; a picked accent sets it */
 ```
 
 So one picked color works legibly in both themes. It is set per-org in **Branding →
@@ -160,9 +160,9 @@ Accent color** (`renderer/settings/sections/branding-section.tsx`): preset swatc
 picker, and a **Default** button that clears the override. The chosen hex is injected
 into `--brand-accent` on the root at runtime; empty falls back to the built-in default.
 `applyAccentVar` sets `--su-on-accent` beside it, because no one colour reads on every
-accent (white on the dark default is 2.6:1). Hover and active states are not re-checked
-against it: they move 12–26% toward black or white, so a picked mid-tone accent can fall
-below 4.5:1 on hover.
+accent (white on the dark default is 2.6:1). Hover and press move the accent *away* from that
+text: `--su-accent-shift` is the mix target, black when the text is white and white when it is
+black, so a state never reads worse than rest.
 The accent appears sparingly — primary action, active nav, focus ring, on-toggle.
 
 **Semantic status colors are sacred and separate from brand:** green = live/on-pace,
