@@ -21,6 +21,10 @@
 //                                      meters or a number with no range. dryRun answers { count, components, room } and saves nothing.
 //                                      503 while not connected, 404 unknown component or control, 400 a control that cannot be
 //                                      allowed, 409 over an invalid stored file (a dryRun too) or (code "rev-changed") a stale rev
+//   POST /api/qsys/panels/export       { panelIds } -> the view bundle of those panels, plus qsysComponents (each used component's
+//                                      Type, while a Core is connected); 404 unknown id, 400 a view that is not a panel
+//   POST /api/qsys/panels/import-preview  a view file (as exported) -> { panels, objects, coreConnected, missing, missingSiblings };
+//                                      writes nothing; 400 with the importer's own message for a file it would refuse, or one with no panel
 //   POST /api/qsys/write               { component, control, value, panelId?, final?, lease?, cid? } -> WriteResult;
 //                                      body capped at 16 KB (413)
 //   POST /api/qsys/lease               { component, control, cid? } -> { held }: renew a held momentary
@@ -41,11 +45,15 @@
 
 import type * as http from "node:http";
 import { errorMessage } from "../errors.js";
-import { oneLine, scrubCause } from "../scrub.js";
+import { oneLine, scrub, scrubCause } from "../scrub.js";
 import { AllowlistEntryNotFound, AllowlistRefused, MAX_ALLOW_ENTRIES, isAddressPart, AllowlistRevChanged, AllowlistStoredInvalid, type ChangeOptions, type Saved, isLine, qsysAllowlist, type AllowEntry } from "../qsys/qsys-allowlist-store.js";
 import { stageController } from "../stage-controller.js";
 import { qsysSlugRepairs } from "../qsys/qsys-slug-repair.js";
 import { addressKey } from "../../types/qsys.js";
+import { designTypesOf, componentTypesOf, fileTypesOf, previewQsysImport } from "../qsys/qsys-panel-import.js";
+import { buildViewsBundle } from "../view-export.js";
+import { readBundleViews } from "../view-import.js";
+import { viewsStore } from "../views-store.js";
 import { qsysBindings, writeAddressesOf } from "../qsys/qsys-bindings.js";
 import { qsysService } from "../qsys/qsys-service.js";
 import { qsysWatch } from "../qsys/qsys-watch.js";
@@ -54,12 +62,13 @@ import { usableCid } from "../channel-reports.js";
 import { qsysWriteLog } from "../qsys/qsys-write-log.js";
 import { allowEntryFor, allowableEntry, unallowableReason } from "../../types/qsys-allow-entry.js";
 import { PIN_DIGITS, checkPin, isPin, pinState, setPin } from "../qsys/qsys-pin.js";
-import { type RouteCtx, error, json, readObjectBody, remoteAddressOf } from "./context.js";
+import { BodyTooLargeError, MAX_CONFIG_BODY_BYTES, type RouteCtx, error, json, readJsonObject, readObjectBody, remoteAddressOf } from "./context.js";
 
 const MAX_DEVICE = 200;
 /** A write body is a few hundred bytes; anything past this is answered 413. */
 export const MAX_WRITE_BODY_BYTES = 16 * 1024;
 const MAX_PANEL_ID = 200;
+const MAX_EXPORT_PANELS = 200;
 
 /** The request's remote address, bounded, on one line. */
 export function remoteOf(req: http.IncomingMessage): string {
@@ -224,6 +233,54 @@ export async function qsysRoutes(c: RouteCtx): Promise<void> {
       json(res, await qsysAllowlist.addMissing(candidates, what, typeof body.rev === "string" ? body.rev : undefined));
     } catch (err) {
       answerAllowlistRefusal(res, err);
+    }
+    return;
+  }
+
+  if (method === "POST" && pathname === "/api/qsys/panels/export") {
+    // One file for the panels asked for, in the view bundle format, plus the Type of each component
+    // they use as this Core reports it, so an import elsewhere can offer a stand-in of the same Type.
+    const body = await readObjectBody(req, res);
+    if (!body) return;
+    const ids = body.panelIds;
+    if (!Array.isArray(ids) || ids.length === 0 || ids.length > MAX_EXPORT_PANELS || ids.some((id) => !isLine(id, MAX_PANEL_ID))) {
+      return error(res, `panelIds must be a list of 1 to ${MAX_EXPORT_PANELS} panel ids`);
+    }
+    const panelIds = [...new Set(ids as string[])];
+    const views = new Map((await viewsStore.load()).map((v) => [v.id, v]));
+    for (const id of panelIds) {
+      const v = views.get(id);
+      if (!v) return error(res, "no panel has that id", 404);
+      if (!v.qsys) return error(res, `"${oneLine(v.name)}" is not a Q-SYS panel`);
+    }
+    try {
+      const bundle = await buildViewsBundle(panelIds);
+      const types = componentTypesOf(bundle.views, designTypesOf(qsysService.getCatalog()));
+      console.log(`[qsys] exported ${scrub(panelIds.length)} panel(s): ${scrubCause(panelIds.map((id) => `"${scrub(views.get(id)!.name, 80)}"`).join(", "))}`);
+      json(res, Object.keys(types).length > 0 ? { ...bundle, qsysComponents: types } : bundle);
+    } catch (err) {
+      console.warn(`[qsys] panel export failed: ${scrubCause(errorMessage(err))}`);
+      error(res, "the panels could not be exported; see /log", 500);
+    }
+    return;
+  }
+
+  if (method === "POST" && pathname === "/api/qsys/panels/import-preview") {
+    // What importing the file posted here would do: reads it as the import does, writes nothing.
+    let file: Record<string, unknown>;
+    try {
+      file = await readJsonObject(req, MAX_CONFIG_BODY_BYTES);
+    } catch (err) {
+      if (err instanceof BodyTooLargeError) throw err;
+      return error(res, "the file is not a JSON object");
+    }
+    try {
+      const { views, raw } = readBundleViews(file);
+      json(res, previewQsysImport(views, fileTypesOf(raw.qsysComponents), await viewsStore.load(), designTypesOf(qsysService.getCatalog())));
+    } catch (err) {
+      // The importer's own message: a file it would refuse is refused here, the same way.
+      console.warn(`[qsys] import preview refused: ${scrubCause(errorMessage(err))}`);
+      error(res, errorMessage(err));
     }
     return;
   }
