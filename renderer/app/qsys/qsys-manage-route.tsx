@@ -290,7 +290,7 @@ function PanelsSection({ views, panels, bindings }: { views: View[]; panels: Vie
               <Button onClick={() => { setSelecting(false); setPicked(new Set()); }}>Cancel</Button>
               <Button variant="accent" disabled={picked.size === 0} onClick={() => void exportPanels([...picked])}>
                 <DownloadIcon className="size-4" />
-                {picked.size === 0 ? "Export panels" : <>Export <span className="font-mono">{picked.size}</span> {picked.size === 1 ? "panel" : "panels"}</>}
+                <span>{picked.size === 0 ? "Export panels" : <>Export <span className="font-mono">{picked.size}</span> {picked.size === 1 ? "panel" : "panels"}</>}</span>
               </Button>
             </span>
           </div>

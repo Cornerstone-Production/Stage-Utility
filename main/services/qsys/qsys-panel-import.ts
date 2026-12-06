@@ -157,7 +157,6 @@ export function previewQsysImport(views: readonly View[], fileTypes: ReadonlyMap
         candidates: type === null ? [] : [...design].filter(([, t]) => t === type).map(([name]) => name).sort(),
       });
     }
-    missing.sort((a, b) => a.component.localeCompare(b.component));
   }
 
   // The addresses each panel lands under, so a sibling the file names follows a rename.

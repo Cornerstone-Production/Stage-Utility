@@ -152,7 +152,9 @@ export function ImportPanelsDialog({ onClose, onToBindingCheck }: { onClose: () 
                 </Button>
               ) : (
                 <Button variant="accent" onClick={() => void doImport()} disabled={busy}>
-                  Import <Count k={preview?.panels.length ?? 0} one="panel" many="panels" />
+                  <span>
+                    Import <Count k={preview?.panels.length ?? 0} one="panel" many="panels" />
+                  </span>
                 </Button>
               )}
             </div>
@@ -361,7 +363,7 @@ function ComponentStep({ preview, remap, setRemap }: { preview: QsysImportPrevie
                       </>
                     ) : (
                       <>
-                        Stays unbound. <Count k={m.objects} one="object" many="objects" /> show on the binding check.
+                        Stays unbound. <Count k={m.objects} one="object" many="objects" /> {m.objects === 1 ? "shows" : "show"} on the binding check.
                       </>
                     )}
                   </p>

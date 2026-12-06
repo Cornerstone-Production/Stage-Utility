@@ -260,9 +260,10 @@ describe("Q-SYS panel export and import", async () => {
     assert.deepEqual(p.panels.map((x) => [x.id, x.slug, x.landsAt, x.kind, x.objects]), [["a", "sanctuary", "sanctuary-2", "staff", 6]]);
     assert.equal(p.coreConnected, true);
     // Candidates are the design's components of the file's recorded Type, and no others.
+    // In the order the file's objects first use them.
     assert.deepEqual(p.missing.map((m) => [m.component, m.type, m.objects, m.controls, m.candidates]), [
-      ["Lobby_Gain", "gain", 1, ["gain"], ["Hall_Gain"]],
       ["Sanctuary_Mixer", "mixer", 3, ["gain", "mute"], ["Main_Mixer", "Stage_Mixer"]],
+      ["Lobby_Gain", "gain", 1, ["gain"], ["Hall_Gain"]],
     ]);
     assert.equal(JSON.stringify(await have()), before, "a preview wrote");
   });
@@ -271,7 +272,7 @@ describe("Q-SYS panel export and import", async () => {
     await seedViews([]);
     const r = await post("/api/qsys/panels/import-preview", file([sanctuary()]));
     const m = (r.json as { missing: { component: string; type: string | null; candidates: string[] }[] }).missing;
-    assert.deepEqual(m.map((x) => [x.component, x.type, x.candidates]), [["Lobby_Gain", null, []], ["Sanctuary_Mixer", null, []]]);
+    assert.deepEqual(m.map((x) => [x.component, x.type, x.candidates]), [["Sanctuary_Mixer", null, []], ["Lobby_Gain", null, []]]);
   });
 
   it("the preview refuses a file the import would refuse, with the importer's message, and a file with no panel", async () => {
