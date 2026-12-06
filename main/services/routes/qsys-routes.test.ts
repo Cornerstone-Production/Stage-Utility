@@ -488,7 +488,7 @@ describe("/api/qsys", () => {
       const names = async () => (await listed()).map((e) => `${e.component}/${e.control}`);
       // The count a confirmation shows: the writable controls on the Core, nothing saved.
       const dry = await allow({ scope: "all", dryRun: true });
-      assert.deepEqual(dry.json, { count: 4, components: 2, room: 1000 }, "the preview counted a read-only, a meter, a meter component's setting or an unranged number");
+      assert.deepEqual(dry.json, { count: 4, components: 2, room: 5000 }, "the preview counted a read-only, a meter, a meter component's setting or an unranged number");
       assert.deepEqual(await listed(), [], "a preview saved");
       // A control the writer would refuse is refused by name, never added.
       for (const [component, control] of [["Zone_Amp", "level"], ["Zone_Amp", "trim"], ["Meters", "meter.1"], ["Meters", "hold.time"]]) {
@@ -522,14 +522,14 @@ describe("/api/qsys", () => {
       }
       assert.deepEqual((await names()).sort(), ["Lobby_Mixer/output.1.gain", "Lobby_Mixer/output.1.mute", "Zone_Amp/gain", "Zone_Amp/mute"]);
       // More than the list can hold: the preview says how much room there is, and the save is refused whole.
-      fake.components.set("Big", Array.from({ length: 1001 }, (_, i) => ctl(`b.${i}`, "Boolean")));
+      fake.components.set("Big", Array.from({ length: 5001 }, (_, i) => ctl(`b.${i}`, "Boolean")));
       assert.equal((await quietly(() => callRoute(qsysRoutes, "/api/qsys/catalog/refresh", { method: "POST" }))).status, 200);
       const before = await listed();
       const over = await allow({ scope: "all", dryRun: true });
-      assert.deepEqual(over.json, { count: 1001, components: 1, room: 996 });
+      assert.deepEqual(over.json, { count: 5001, components: 1, room: 4996 });
       const refused = await allow({ scope: "component", component: "Big" });
       assert.equal(refused.status, 400);
-      assert.match((refused.json as { error: string }).error, /at most 1000 entries/);
+      assert.match((refused.json as { error: string }).error, /at most 5000 entries/);
       assert.deepEqual(await listed(), before, "a save over the cap changed the list");
     } finally {
       fake.components.delete("Zone_Amp");

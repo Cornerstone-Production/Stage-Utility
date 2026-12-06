@@ -44,7 +44,7 @@ export interface AllowlistFile {
   entries: AllowEntry[];
 }
 
-export const MAX_ALLOW_ENTRIES = 1000;
+export const MAX_ALLOW_ENTRIES = 5000;
 const MAX_NAME = 256;
 
 /** A list, or a single entry, that breaks a rule. The message says which and why. */
