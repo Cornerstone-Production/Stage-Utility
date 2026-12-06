@@ -65,7 +65,7 @@ Orientation for working in the codebase.
 | `npm run servicecue:deploy` | Build it and deploy its Worker to the Cloudflare account Wrangler is signed in to |
 | `npm --prefix publish/servicecue run typecheck` | The Worker package's own `tsc`, which covers the files that import `cloudflare:workers` |
 | `npm --prefix publish/servicecue test` | Runs the Worker in workerd with `wrangler dev` and drives it over HTTP and a real WebSocket; nothing is sent to Cloudflare |
-| `npm test` | The whole suite, on Node's test runner. Arguments pass through: `npm test -- --test-shard=2/4` runs the second quarter, as CI does |
+| `npm test` | The whole suite, on Node's test runner. Flags pass through: `npm test -- --test-shard=2/4` runs the second quarter, as CI does. Test file paths replace the suite: `npm test -- scripts/ci-scope.test.ts` runs that file alone. It fails, naming the test and the file, when a test reads documentation or a ServiceCue Worker file that `scripts/ci-scope.ts` would let a pull request skip it for |
 | `npm run type-check` | `tsc --noEmit` |
 | `npm run lint` | ESLint (flat config + react-hooks) |
 | `npm run format` | Format with `oxfmt` |

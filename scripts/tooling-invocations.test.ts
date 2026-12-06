@@ -109,6 +109,9 @@ describe("how the scripts are started", () => {
     assert.deepEqual(collect(), [
       ".github/workflows/ci.yml: node --import tsx --test scripts/servicecue-bundle-wrangler.test.ts",
       ".github/workflows/ci.yml: node --import tsx --test scripts/update-scripts.test.ts",
+      ".github/workflows/ci.yml: node scripts/ci-scope.ts",
+      ".github/workflows/ci.yml: node scripts/ci-scope.ts",
+      ".github/workflows/ci.yml: node scripts/run-tests.ts",
       ".github/workflows/commit-lint.yml: node scripts/check-beta-only.ts",
       ".github/workflows/commit-lint.yml: node scripts/check-commit-subjects.ts",
       ".github/workflows/coverage.yml: node --no-warnings scripts/run-tests.ts",
@@ -241,6 +244,7 @@ describe("a workflow job that runs a TypeScript script", () => {
   it("is one of exactly these, so a scan that finds none cannot pass", () => {
     assert.deepEqual(jobs, [
       "ci.yml checks",
+      "ci.yml scope",
       "ci.yml test",
       "ci.yml worker",
       "commit-lint.yml conventional-commits",
