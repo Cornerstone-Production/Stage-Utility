@@ -525,7 +525,8 @@ type QsysConfig = Extract<LayoutObjectConfig, { type: `qsys-${string}` }>;
  * Exhaustive over the Q-SYS types, so a new one cannot be added without saying.
  */
 const QSYS_TEXT_ROWS: { [T in QsysConfig["type"]]: (c: Extract<QsysConfig, { type: T }>) => readonly TextRow[] } = {
-  "qsys-fader": (c) => (c.showDb ? ["size", "weight"] : ["size"]),
+  // Size reaches the step buttons, and the dB readout unless Dense fixes it at 12 px.
+  "qsys-fader": (c) => [...(c.steps || (c.showDb && c.density !== "dense") ? (["size"] as const) : []), ...(c.showDb ? (["weight"] as const) : [])],
   "qsys-meter": (c) => (c.form === "number" ? ["size", "weight", "color", "uppercase"] : []),
   "qsys-mute": () => ["size"],
   "qsys-button": () => ["size"],
@@ -533,7 +534,8 @@ const QSYS_TEXT_ROWS: { [T in QsysConfig["type"]]: (c: Extract<QsysConfig, { typ
   "qsys-presets": () => ["size"],
   "qsys-selector": () => ["size"],
   "qsys-label": () => ["size", "color", "uppercase"],
-  "qsys-strip": (c) => (c.gain ? ["size", "weight", "color", "uppercase"] : ["size", "color", "uppercase"]),
+  // Dense fixes the name, readout and M at 12 and 13 px, so only the standard strip takes a size.
+  "qsys-strip": (c) => [...(c.density === "dense" ? [] : (["size"] as const)), ...(c.gain ? (["weight"] as const) : []), "color", "uppercase"],
   "qsys-status": () => ["size", "weight", "color", "uppercase"],
 };
 

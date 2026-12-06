@@ -136,6 +136,7 @@ test("the inspector's dragged width is not an inline width, so the stacked layou
     const panel = screen.getByRole("separator", { name: "Resize the inspector" }).parentElement!;
     assert.equal(panel.style.width, "", `an inline width beats the stacked layout's w-full: ${panel.getAttribute("style")}`);
     assert.match(panel.getAttribute("style") ?? "", /--insp-w: \d+px/);
+    assert.ok(panel.className.includes("w-(--insp-w)"), "nothing reads the variable, so the dragged width reaches nothing");
   } finally {
     cleanup();
     f.restore();

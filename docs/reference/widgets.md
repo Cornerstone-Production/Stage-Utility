@@ -771,7 +771,7 @@ surface that accepts input.
 The inspector's **Look** section offers a Q-SYS object only the text settings that
 reach what it draws. A meter's bar draws no text, so it has none; a button, mute,
 presets or selector takes a **Font size** and nothing else (their color and weight
-are their own); a fader's **Weight** reaches only its dB readout. No Q-SYS object is
+are their own); a fader's **Weight** reaches only its dB readout, and a **Dense** fader or strip, whose type is fixed, takes no **Font size**. No Q-SYS object is
 offered **Align**: each lays out its own contents.
 
 | Widget | What it shows or does | Binds to |

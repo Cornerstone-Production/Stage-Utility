@@ -137,8 +137,10 @@ describe("the text rows a Q-SYS object is offered", () => {
     assert.deepEqual(
       [
         `qsys-button: ${rows(q("qsys-button"))}`,
-        `qsys-fader, dB readout off: ${rows(q("qsys-fader", { showDb: false }))}`,
-        `qsys-fader, dB readout on: ${rows(q("qsys-fader", { showDb: true }))}`,
+        `qsys-fader, dB readout off, no steps: ${rows(q("qsys-fader", { showDb: false, steps: false }))}`,
+        `qsys-fader, dB readout off, steps: ${rows(q("qsys-fader", { showDb: false, steps: true }))}`,
+        `qsys-fader, dB readout on: ${rows(q("qsys-fader", { showDb: true, steps: false }))}`,
+        `qsys-fader, dense, dB readout on, no steps: ${rows(q("qsys-fader", { showDb: true, steps: false, density: "dense" }))}`,
         `qsys-label: ${rows(q("qsys-label"))}`,
         `qsys-meter, bar: ${rows(q("qsys-meter", { form: "bar" }))}`,
         `qsys-meter, number: ${rows(q("qsys-meter", { form: "number" }))}`,
@@ -146,14 +148,17 @@ describe("the text rows a Q-SYS object is offered", () => {
         `qsys-presets: ${rows(q("qsys-presets"))}`,
         `qsys-selector: ${rows(q("qsys-selector"))}`,
         `qsys-status: ${rows(q("qsys-status"))}`,
+        `qsys-strip, dense, with level: ${rows(q("qsys-strip", { gain: { component: "c", control: "g" }, density: "dense" }))}`,
         `qsys-strip, no level: ${rows(q("qsys-strip", { gain: null }))}`,
         `qsys-strip, with level: ${rows(q("qsys-strip", { gain: { component: "c", control: "g" } }))}`,
         `qsys-switch: ${rows(q("qsys-switch"))}`,
       ],
       [
         "qsys-button: size",
-        "qsys-fader, dB readout off: size",
+        "qsys-fader, dB readout off, no steps: ",
+        "qsys-fader, dB readout off, steps: size",
         "qsys-fader, dB readout on: size, weight",
+        "qsys-fader, dense, dB readout on, no steps: weight",
         "qsys-label: size, color, uppercase",
         "qsys-meter, bar: ",
         "qsys-meter, number: size, weight, color, uppercase",
@@ -161,11 +166,21 @@ describe("the text rows a Q-SYS object is offered", () => {
         "qsys-presets: size",
         "qsys-selector: size",
         "qsys-status: size, weight, color, uppercase",
+        "qsys-strip, dense, with level: weight, color, uppercase",
         "qsys-strip, no level: size, color, uppercase",
         "qsys-strip, with level: size, weight, color, uppercase",
         "qsys-switch: size, color, uppercase",
       ],
     );
+  });
+
+  test("the other objects keep theirs: Lyrics a colour, a readout colour and align, Text all five", () => {
+    const of = (t: LayoutObjectType) => [...textRowsOf(LAYOUT_OBJECTS[t].config())].join(", ");
+    assert.deepEqual([`lyrics: ${of("lyrics")}`, `spl-meter: ${of("spl-meter")}`, `text: ${of("text")}`], [
+      "lyrics: color",
+      "spl-meter: color, align",
+      "text: size, weight, color, align, uppercase",
+    ]);
   });
 
   test("a meter's bar form shows no text rows at all, and its number form shows its own", () => {
