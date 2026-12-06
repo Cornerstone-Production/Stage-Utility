@@ -1011,7 +1011,7 @@ describe("DELETE /api/views/:id?ifUnshown=1 — delete a view only if no screen 
       const status = handlerErrorStatus(err);
       return { status, code: handlerErrorCode(err, status), message: replyMessage(err) };
     };
-    const asked = [{ layout }, { name: "x" }, { hideChrome: true }, { showInSidebar: false }, { ndiSource: "a" }, { kind: "custom" }, { surface: "display" }, { slotsLayout: null }, { serviceCueLayoutId: null }];
+    const asked = [{ layout }, { name: "x" }, { hideChrome: true }, { showInSidebar: false }, { ndiSource: "a" }, { kind: "custom" }, { surface: "display" }, { slotsLayout: null }, { serviceCueLayoutId: null }, { qsys: null }];
     for (const patch of asked) {
       const r = await answered({ method: "PATCH", body: patch });
       assert.deepEqual([r.status, r.code], [404, "view-not-found"], Object.keys(patch)[0]);
@@ -1031,11 +1031,14 @@ describe("DELETE /api/views/:id?ifUnshown=1 — delete a view only if no screen 
 // setViewSlotsLayout, setViewServiceCueLayout and deleteView are held by the delete-race rows
 // above, createScreen by its own, and bindButtonCue in one-button-server.test.ts.
 describe("reloadViews while a view write's save is still waiting", () => {
+  // A panel's settings a load kept aside, for dismissQsysInactive's row.
+  const KEPT = { kind: "staff", slug: "kept-aside", siblings: [], returnAfterMin: 5 };
   const find = (l: View[], id: string) => l.find((v) => v.id === id);
   const ROWS: [string, () => Promise<unknown>, (list: View[]) => boolean][] = [
-    ["addViews", () => stageController.addViews([{ id: "imported-a", name: "Imported", kind: "custom", surface: "display", createdAt: NOW, layout } as unknown as View]), (l) => !!find(l, "imported-a")],
+    ["addViews", () => stageController.addViews(() => [{ id: "imported-a", name: "Imported", kind: "custom", surface: "display", createdAt: NOW, layout } as unknown as View]), (l) => !!find(l, "imported-a")],
     ["createView", () => stageController.createView("Made here", "custom"), (l) => l.some((v) => v.name === "Made here")],
     ["deleteBoard", () => stageController.deleteBoard("b-one", "b-two"), (l) => find(l, "slots-a")?.boardId === "b-two"],
+    ["dismissQsysInactive", () => stageController.dismissQsysInactive("slots-a", KEPT), (l) => find(l, "slots-a")?.qsysInactive === undefined],
     ["duplicateView", () => stageController.duplicateView("wall-a", "Copied here", { copyBoards: false }), (l) => l.some((v) => v.name === "Copied here")],
     ["renameView", () => stageController.renameView("wall-a", "Renamed"), (l) => find(l, "wall-a")?.name === "Renamed"],
     ["reorderViews", () => stageController.reorderViews(["ctl-a", "wall-a"]), (l) => l[0]?.id === "ctl-a"],
@@ -1045,6 +1048,7 @@ describe("reloadViews while a view write's save is still waiting", () => {
     ["setViewHideChrome", () => stageController.setViewHideChrome("wall-a", true), (l) => find(l, "wall-a")?.hideChrome === true],
     ["setViewLayout", () => stageController.setViewLayout("wall-a", { ...layout, objects: [] } as never), (l) => find(l, "wall-a")?.layoutRev === 1],
     ["setViewNdiSource", () => stageController.setViewNdiSource("wall-a", "Camera 2"), (l) => find(l, "wall-a")?.ndiSource === "Camera 2"],
+    ["setViewQsys", () => stageController.setViewQsys("ctl-a", { kind: "volunteer", slug: "lobby", siblings: [], returnAfterMin: 5 }), (l) => find(l, "ctl-a")?.qsys?.slug === "lobby"],
     ["setViewRole", () => stageController.setViewRole("ctl-a", "display"), (l) => find(l, "ctl-a")?.surface === "display"],
     ["setViewShowInSidebar", () => stageController.setViewShowInSidebar("ctl-a", false), (l) => find(l, "ctl-a")?.showInSidebar === false],
     ["setViewSurface", () => stageController.setViewSurface("wall-a", "console", { screensConfirmed: true }), (l) => find(l, "wall-a")?.surface === "console"],
@@ -1054,7 +1058,7 @@ describe("reloadViews while a view write's save is still waiting", () => {
       const internals = ctl as unknown as { boards: Map<string, unknown> };
       internals.boards.set("b-one", { id: "b-one", name: "One", columnWidthIn: 5 });
       internals.boards.set("b-two", { id: "b-two", name: "Two", columnWidthIn: 5 });
-      const slotsA = { id: "slots-a", name: "Mics", kind: "slots", surface: "display", boardId: "b-one", serviceCueLayoutId: "sc-gone", createdAt: NOW };
+      const slotsA = { id: "slots-a", name: "Mics", kind: "slots", surface: "display", boardId: "b-one", serviceCueLayoutId: "sc-gone", qsysInactive: [KEPT], createdAt: NOW };
       ctl.state = { ...ctl.state, views: [...views(), slotsA] as unknown as View[] };
       await viewsStore.save(views());
       let release!: () => void;

@@ -177,6 +177,7 @@ const STORED_PLOT_LINK = "the server's own StagePlots link secrets, matched agai
 const ALLOWED: readonly (readonly [site: string, reason: string])[] = [
   ["main/services/integration-manager.ts:setConfig: clearedSecrets.includes(k)", "a list of credential key names, not their values"],
   ["main/services/pco-path.ts:constructor: token !== CHECKED", "a private brand symbol proving a path part was checked, not a credential"],
+  ["main/services/qsys/fake-qrc-server.ts:answer: p.Password !== want.Password", "the test fake Core's logon check, against the password its test set; only tests run it"],
   ["main/services/resi-service.ts:configure: nextPass !== this.password", "the saved password against the one the running client holds; both are the server's own"],
   ["main/services/resi-service.ts:isAccount: password === this.password", "whether a fetched login token still belongs to the configured account; both sides are stored"],
   ["main/services/servicecue-publisher.ts:already: run.refused.get(doc) === hash", CONTENT_HASH],
