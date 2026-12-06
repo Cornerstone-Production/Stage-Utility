@@ -967,7 +967,7 @@ function AllowlistSection({
         </div>
       )}
       <div className="flex flex-wrap items-center gap-2" data-qsys-allowlist-actions>
-        <div className="w-56" data-qsys-add-control>
+        <div className="w-80" data-qsys-add-control>
           <QsysCoreBrowser kind="any" writable={false} value={null} onChange={addControl} label="Add a control" placeholder="Add a control" clearable={false} disabled={busy || !connected} exclude={onList} onAllowComponent={dirty ? undefined : (name) => void allowComponent(name)} />
         </div>
         <Button size="small" variant="transparent" disabled={busy || dirty || !connected} onClick={() => void allowEverything()}>

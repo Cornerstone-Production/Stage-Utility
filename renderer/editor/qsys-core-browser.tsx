@@ -207,7 +207,7 @@ export function QsysCoreBrowser({
   exclude?: ReadonlySet<string>;
   /**
    * When set, a component that has controls the writer would accept (and not yet
-   * taken) offers "Allow all writable", which calls this with its Code Name and
+   * taken) offers "Allow all", which calls this with its Code Name and
    * closes the browser. The allowlist page's Add a control passes it.
    */
   onAllowComponent?: (component: string) => void;
@@ -422,7 +422,7 @@ export function QsysCoreBrowser({
                             onAllowComponent(comp.name);
                           }}
                         >
-                          Allow all writable
+                          Allow all
                         </Button>
                       )}
                     </li>

@@ -494,7 +494,7 @@ A panel's settings travel in its view bundle (see
   Core's own range (none when the Core reports none, which a number needs before it can
   be written). A text, on-off or trigger control shows its kind in place of limit boxes.
   Tighten the limits, then **Save the allowlist**. It needs the Core connected.
-  **Allow all writable** on a component's row in **Add a control** adds every
+  **Allow all** on a component's row in **Add a control** adds every
   writable control of that component the list lacks, and **Allow every writable
   control** adds every one on the Core, after a confirmation that says how many
   controls on how many components it adds and that the allowlist then protects nothing.
@@ -713,7 +713,7 @@ Look at `/log` and filter for `[qsys]`.
 | `Q-SYS panel "<name>" names panels that do not exist here: <slugs>` | An imported panel's sibling list names panels no panel has. Tagged `[view-import]`. |
 | `Q-SYS panel "<name>" no longer keeps its old address(es) /qsys/<a>: a panel here has them` | An imported panel's old addresses clashed with this install's; it keeps the rest. Tagged `[view-import]`. |
 | `allowlist: added <n> control(s) a panel uses, at the Core's own ranges` | **Add all controls … uses** on `/qsys/manage` added entries. |
-| `allowlist: added <n> control(s) named <component>/<control>`, `… writable on <component>`, `… writable on the Core`, each followed by `, at the Core's own ranges` | **Allow it**, **Allow all of its writable controls** or **Allow every writable control** added entries. |
+| `allowlist: added <n> control(s) named <component>/<control>`, `… writable on <component>`, `… writable on the Core`, each followed by `, at the Core's own ranges` | **Allow it**, **Allow all** on a component or **Allow every writable control** added entries. |
 | `allowlist add refused: <why>` | **Add all controls … uses** saved nothing: the stored list is invalid, or the result broke a rule. |
 | `panel settings for <view> were refused: <why>`, `a new panel was refused: <why>` | From the page: a panel's settings or a new panel were refused, as for an address another panel has. The server's own line is `[stage-controller] setViewQsys … refused` or `createView refused`. |
 | `the allowlist save was refused: <why>`, `adding a panel's controls to the allowlist was refused: <why>`, `removing <component> <control> from the allowlist was refused: <why>`, `replacing the invalid allowlist was refused: <why>` | From `/qsys/manage`: the server refused the change; the page shows the same reason. |
