@@ -34,7 +34,7 @@
 
 import type * as http from "node:http";
 import { errorMessage } from "../errors.js";
-import { oneLine, scrub } from "../scrub.js";
+import { oneLine, scrubCause } from "../scrub.js";
 import { AllowlistRefused, AllowlistRevChanged, AllowlistStoredInvalid, type ChangeOptions, type Saved, isLine, qsysAllowlist, type AllowEntry } from "../qsys/qsys-allowlist-store.js";
 import { stageController } from "../stage-controller.js";
 import { qsysSlugRepairs } from "../qsys/qsys-slug-repair.js";
@@ -111,7 +111,7 @@ export async function qsysRoutes(c: RouteCtx): Promise<void> {
       json(res, await qsysService.refreshCatalog());
     } catch (err) {
       // The reason can name the Core's address: /log gets it, the page a fixed phrase.
-      console.warn(`[qsys] catalog refresh failed: ${scrub(errorMessage(err))}`);
+      console.warn(`[qsys] catalog refresh failed: ${scrubCause(errorMessage(err))}`);
       error(res, "the catalog could not be read from the Core; see /log", 502);
     }
     return;
@@ -247,7 +247,7 @@ export async function qsysRoutes(c: RouteCtx): Promise<void> {
       await setPin(body.pin, remoteOf(req));
     } catch (err) {
       // The reason (a disk error) goes to /log; the page gets a sentence it can show.
-      console.warn(`[qsys] the staff PIN could not be saved: ${scrub(errorMessage(err))}`);
+      console.warn(`[qsys] the staff PIN could not be saved: ${scrubCause(errorMessage(err))}`);
       return error(res, "the staff PIN could not be saved, so it is unchanged; see /log", 500);
     }
     json(res, await pinState());

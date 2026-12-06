@@ -27,7 +27,7 @@ import { DataStore } from "../data-store.js";
 import { errorMessage } from "../errors.js";
 import { isRecord } from "../../types/is-record.js";
 import { asObject, checked } from "../restore-check.js";
-import { hasControlChars, scrub } from "../scrub.js";
+import { hasControlChars, scrub, scrubCause } from "../scrub.js";
 import { WriteQueue } from "../write-queue.js";
 import { addressKey, type AllowEntry } from "../../types/qsys.js";
 import { MAX_LABEL } from "../../types/qsys-allow-entry.js";
@@ -137,7 +137,7 @@ function normalize(parsed: { entries: AllowEntry[] }): { entries: AllowEntry[] }
     return { entries: parseAllowEntries(isRecord(parsed) ? parsed.entries : undefined) };
   } catch (err) {
     const reason = errorMessage(err);
-    console.warn(`[qsys] qsys-allowlist.json is not a valid allowlist (${scrub(reason)}); nothing is writable, and it is kept until a save says it replaces it`);
+    console.warn(`[qsys] qsys-allowlist.json is not a valid allowlist (${scrubCause(reason)}); nothing is writable, and it is kept until a save says it replaces it`);
     const empty = { entries: [] };
     invalidReason.set(empty, reason);
     return empty;
@@ -210,7 +210,7 @@ function accept(how: "save" | "import", parse: () => AllowEntry[], { replaceInva
       // The revision of what was saved, read inside the step: the one a page sends next.
       return { entries, rev: revOf(await store.load()) };
     } catch (err) {
-      console.warn(`[qsys] allowlist ${scrub(how)} refused: ${scrub(errorMessage(err))}`);
+      console.warn(`[qsys] allowlist ${scrub(how)} refused: ${scrubCause(errorMessage(err))}`);
       throw err;
     }
   });
@@ -237,7 +237,7 @@ async function addMissingNow(candidates: AllowEntry[]): Promise<Saved & { added:
     if (added.length > 0) console.log(`[qsys] allowlist: added ${scrub(added.length)} control(s) a panel uses, at the Core's own ranges`);
     return { entries: next.entries, added, rev: revOf(next) };
   } catch (err) {
-    console.warn(`[qsys] allowlist add refused: ${scrub(errorMessage(err))}`);
+    console.warn(`[qsys] allowlist add refused: ${scrubCause(errorMessage(err))}`);
     throw err;
   }
 }

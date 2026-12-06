@@ -8,7 +8,7 @@
 
 import { errorMessage } from "../errors.js";
 import { StatusIntegration } from "../integration-base.js";
-import { scrub } from "../scrub.js";
+import { scrub, scrubCause } from "../scrub.js";
 import { QrcClient, QrcError, type QrcTransport } from "./qrc-client.js";
 import type { QrcComponent, QrcControl, QrcStatus } from "./qrc-types.js";
 import { QSYS_DEFAULT_RATES, type QsysMeterRates, type QsysSettings } from "./qsys-settings.js";
@@ -53,7 +53,7 @@ async function withLegends(t: QrcTransport, name: string, controls: QrcControl[]
     reply = await t.send("Component.Get", { Name: name, Controls: buttons.map((c) => ({ Name: c.Name })) });
   } catch (err) {
     if (!(err instanceof QrcError)) throw err;
-    console.warn(`[qsys] could not read the button names of ${scrub(name)}: ${scrub(err.message)}; the editor lists its buttons by number`);
+    console.warn(`[qsys] could not read the button names of ${scrub(name)}: ${scrubCause(err.message)}; the editor lists its buttons by number`);
     return { controls, legendError: err.message };
   }
   const got = (reply as { Controls?: unknown } | null)?.Controls;
@@ -188,7 +188,7 @@ export class QsysService extends StatusIntegration<QsysStatusDto> {
       try {
         cb();
       } catch (err) {
-        console.error(`[qsys] disconnect listener failed: ${scrub(errorMessage(err))}`);
+        console.error(`[qsys] disconnect listener failed: ${scrubCause(errorMessage(err))}`);
       }
     }
     this.generation++;
@@ -397,7 +397,7 @@ export class QsysService extends StatusIntegration<QsysStatusDto> {
       try {
         cb(catalog);
       } catch (err) {
-        console.warn(`[qsys] catalog listener threw: ${scrub(errorMessage(err))}`);
+        console.warn(`[qsys] catalog listener threw: ${scrubCause(errorMessage(err))}`);
       }
     }
   }
@@ -446,7 +446,7 @@ export class QsysService extends StatusIntegration<QsysStatusDto> {
 
   /** A live connection failed: say so (once per outage), drop it, and try again. */
   private lost(err: unknown): void {
-    this.noteOutage(`connection lost: ${scrub(errorMessage(err))}`);
+    this.noteOutage(`connection lost: ${scrubCause(errorMessage(err))}`);
     this.failed(err, true);
   }
 
@@ -458,7 +458,7 @@ export class QsysService extends StatusIntegration<QsysStatusDto> {
       if (!alreadyLogged) this.noteOutage(user ? "logon refused" : "logon required, and no user is set");
       this.report("error", logonMessage(user));
     } else {
-      if (!alreadyLogged) this.noteOutage(`${scrub(this.settings?.host)} connection failed: ${scrub(errorMessage(err))}`);
+      if (!alreadyLogged) this.noteOutage(`${scrub(this.settings?.host)} connection failed: ${scrubCause(errorMessage(err))}`);
       this.report("error", err instanceof QrcError ? `The Core answered with an error: ${err.message}` : `Can't reach the Core: ${errorMessage(err)}`);
     }
     this.teardown();

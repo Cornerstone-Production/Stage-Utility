@@ -23,7 +23,7 @@ import { addStreamClosedListener, connectionOf } from "../broadcaster.js";
 import { viewsStore } from "../views-store.js";
 import { errorMessage } from "../errors.js";
 import { OutageLog } from "../repeat-log.js";
-import { scrub } from "../scrub.js";
+import { scrub, scrubCause } from "../scrub.js";
 import { addressKey, choicesOf, isOn, isWritable, kindOf, panelHasMomentary, panelHasSelectorOn, type QsysControlKind, unwritableReason } from "../../types/qsys.js";
 import type { View } from "../../types/views.js";
 
@@ -385,7 +385,7 @@ export class QsysWriter {
     if (o.retry) clearTimeout(o.retry);
     this.owed.delete(k);
     const where = `${o.lease.component}/${o.lease.control}`;
-    console.warn(`[qsys] owed release of ${scrub(where)} dropped: ${scrub(why)}; it may still be on at the Core`);
+    console.warn(`[qsys] owed release of ${scrub(where)} dropped: ${scrubCause(why)}; it may still be on at the Core`);
   }
 
   /** A try that did not settle it: try again (shortly, if writes are possible), or give up after OWED_MAX_ATTEMPTS. */
@@ -396,7 +396,7 @@ export class QsysWriter {
       return;
     }
     const where = `${o.lease.component}/${o.lease.control}`;
-    console.warn(`[qsys] owed release of ${scrub(where)} not settled: ${scrub(why)}; trying again`);
+    console.warn(`[qsys] owed release of ${scrub(where)} not settled: ${scrubCause(why)}; trying again`);
     if (this.watch.ready()) this.retryLater(k, o);
   }
 
@@ -556,7 +556,7 @@ export class QsysWriter {
       const line = PRE_SEND_REFUSALS.has(reason)
         ? this.refusals.fail(reason, reason === "offline" ? this.connectionKind(this.source.transport) : req.remote, this.now())
         : { log: true, note: "" };
-      if (line.log) console.warn(`[qsys] write refused (${scrub(reason)}): ${scrub(detail)}${scrub(line.note)}`);
+      if (line.log) console.warn(`[qsys] write refused (${scrub(reason)}): ${scrubCause(detail)}${scrub(line.note)}`);
       return finish({ ok: false, reason, message }, reason);
     };
 
