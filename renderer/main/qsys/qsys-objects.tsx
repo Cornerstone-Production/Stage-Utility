@@ -881,7 +881,7 @@ function bandColour(level: number): string {
  * its colour only when it crosses into another band. On a Pi with a full staff
  * panel this loop is most of the page's work.
  */
-function MeterBar({ binding, vertical, thin = false, scale = null }: { binding: QsysBinding; vertical: boolean; thin?: boolean; scale?: FaderScale | null }) {
+function MeterBar({ binding, vertical, thin = false, fill = false, scale = null }: { binding: QsysBinding; vertical: boolean; thin?: boolean; fill?: boolean; scale?: FaderScale | null }) {
   const panel = useQsysPanelContext();
   const { component, control } = binding;
   const bar = useRef<HTMLDivElement | null>(null);
@@ -915,12 +915,13 @@ function MeterBar({ binding, vertical, thin = false, scale = null }: { binding: 
       data-meter
       style={{
         position: "relative",
-        flex: "0 0 auto",
-        // Main draws 6 px meters, Staff 5 px.
+        // A meter object is its box (the mockup's track runs left 0 to right 0), so widening it
+        // widens the bar. Beside a fader the bar is Main's 6 px, Staff's 5.
+        ...(fill ? { flex: "1 1 0", minWidth: 0 } : { flex: "0 0 auto", [vertical ? "width" : "height"]: thin ? 5 : 6 }),
         borderRadius: thin ? 0 : 3,
         background: "var(--color-fill-active)",
         overflow: "hidden",
-        ...(vertical ? { width: thin ? 5 : 6, alignSelf: "stretch" } : { height: thin ? 5 : 6, alignSelf: "stretch" }),
+        alignSelf: "stretch",
       }}
     >
       <div data-meter-bar ref={bar} style={{ position: "absolute", inset: 0, transformOrigin: vertical ? "bottom" : "left", transform: vertical ? "scaleY(0)" : "scaleX(0)", willChange: "transform" }} />
@@ -979,8 +980,8 @@ function MeterObject({ c, ts }: { c: Of<"qsys-meter">; ts: CSSProperties }) {
         <MeterNumber binding={c.binding} unit={c.unit} />
       ) : (
         <>
-          <MeterBar binding={c.binding} vertical />
-          {c.binding2 && <MeterBar binding={c.binding2} vertical />}
+          <MeterBar binding={c.binding} vertical fill />
+          {c.binding2 && <MeterBar binding={c.binding2} vertical fill />}
         </>
       )}
     </Frame>
