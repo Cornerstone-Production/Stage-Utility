@@ -319,7 +319,7 @@ function PanelsSection({ views, panels, bindings }: { views: View[]; panels: Vie
       ) : (
         <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3" data-qsys-panels>
           {panels.map((p) => (
-            <li key={p.id} className={cn("relative flex min-h-[120px] flex-col justify-between gap-3 rounded-[14px] border bg-surface p-4 hover:bg-fill", selecting && picked.has(p.id) ? "border-accent bg-accent-soft" : "border-line", "transition-shadow duration-700", fresh.has(p.id) && "shadow-[0_0_0_3px_var(--su-accent-soft-line)]")} data-qsys-panel-card={p.qsys!.slug}>
+            <li key={p.id} className={cn("relative flex min-h-[120px] flex-col justify-between gap-3 rounded-[14px] border bg-surface p-4 hover:bg-fill", selecting && picked.has(p.id) ? "border-accent bg-accent-soft" : "border-line", "transition-shadow duration-(--motion-settled)", fresh.has(p.id) && "shadow-[0_0_0_3px_var(--su-accent-soft-line)]")} data-qsys-panel-card={p.qsys!.slug}>
               {selecting && (
                 <span aria-hidden="true" className={cn("pointer-events-none absolute right-3.5 top-3.5 z-10 grid size-5 place-items-center rounded-[5px] border-[1.5px]", picked.has(p.id) ? "border-accent bg-accent text-on-accent" : "border-line-strong bg-field text-transparent")}>
                   <CheckIcon className="size-3" strokeWidth={3} />
