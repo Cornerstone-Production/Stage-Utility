@@ -18,8 +18,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { parse } from "yaml";
 
-import { TEST_INPUTS, isDocs, readListing, scope } from "./ci-scope.ts";
+import { TEST_INPUTS, WORKER_TESTS, isDocs, readListing, scope, workerTests } from "./ci-scope.ts";
 import { type Entry, type Event, listChanged } from "./changed-files-test-helpers.js";
+import { TEST_PATTERNS, runnerArgs } from "./run-tests.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, "..");
@@ -80,8 +81,11 @@ function decide(c: Event): Record<string, string> {
 }
 const pr = (...files: Entry[]) => decide({ event: "pull_request", via: "pr", files });
 
-const NOTHING = { checks: "false", test: "false", worker: "false" };
-const EVERYTHING = { checks: "true", test: "true", worker: "true" };
+const NOTHING = { checks: "false", "app-build": "false", test: "false", worker: "false", "worker-root": "false" };
+/** Every job; the worker job's root steps stay off, since the shards and checks run them. */
+const EVERYTHING = { checks: "true", "app-build": "true", test: "true", worker: "true", "worker-root": "false" };
+const TESTS = { ...EVERYTHING, "app-build": "false" };
+const WORKER = { ...NOTHING, worker: "true", "worker-root": "true" };
 
 describe("ci-scope.ts", () => {
   it("runs nothing for a change to documentation only", () => {
@@ -102,6 +106,33 @@ describe("ci-scope.ts", () => {
     }
   });
 
+  it("skips only the app build for a change to test files", () => {
+    assert.deepEqual(pr("main/services/changelog.test.ts"), { kind: "test", ...TESTS });
+    assert.deepEqual(pr("renderer/app/a.test.tsx", "scripts/b.test.ts", "scripts/kiosk/c.test.mjs", "README.md"), { kind: "test", ...TESTS });
+    // Support code a test imports is code: it may be imported by the app too.
+    for (const f of ["main/services/fixtures/publish-receiver.ts", "scripts/changed-files-test-helpers.ts", "main/a.test.ts.bak", "main/test.ts"]) {
+      assert.deepEqual(pr("main/services/changelog.test.ts", f), { kind: "full", ...EVERYTHING }, f);
+    }
+  });
+
+  it("runs only the Worker's job, with the root checks that read it, for a change to the Worker", () => {
+    assert.deepEqual(pr("publish/servicecue/src/handle.ts"), { kind: "worker", ...WORKER });
+    assert.deepEqual(
+      pr("publish/servicecue/src/handle.ts", "publish/servicecue/src/handle.test.ts", "publish/servicecue/test/worker.integration.test.ts", "publish/servicecue/package-lock.json", "publish/servicecue/README.md", "docs/ops/servicecue-on-the-web.md"),
+      { kind: "worker", ...WORKER },
+    );
+    // The Worker's README alone is documentation.
+    assert.equal(pr("publish/servicecue/README.md").kind, "docs");
+    // Look-alikes, and the contract the Worker builds against, are not the Worker.
+    for (const f of ["publish/servicecue", "publish/servicecue-notes.ts", "publish/other/x.ts", "main/types/servicecue-publish.ts"]) {
+      assert.deepEqual(pr("publish/servicecue/src/handle.ts", f), { kind: "full", ...EVERYTHING }, f);
+    }
+  });
+
+  it("runs everything for tests and the Worker together", () => {
+    assert.deepEqual(pr("publish/servicecue/src/handle.ts", "main/services/servicecue-publisher.test.ts"), { kind: "full", ...EVERYTHING });
+  });
+
   it("counts the path a renamed file came from", () => {
     assert.equal(pr({ filename: "docs/moved.md", previous_filename: "main/moved.ts" }).kind, "full");
   });
@@ -117,6 +148,25 @@ describe("ci-scope.ts", () => {
     assert.equal(scope(null).kind, "full");
   });
 
+  it("keeps WORKER_TESTS sorted, one to a line, each a root test that exists", () => {
+    assert.deepEqual([...WORKER_TESTS], [...WORKER_TESTS].sort());
+    for (const t of WORKER_TESTS) {
+      assert.match(t, /\.test\.tsx?$/, t);
+      assert.ok(!t.startsWith("publish/servicecue/"), t);
+      assert.ok(fs.existsSync(path.join(ROOT, t)), t);
+    }
+  });
+
+  it("hands the worker job WORKER_TESTS and every one of the Worker's own unit tests", () => {
+    const listed = workerTests(ROOT);
+    const own = fs.readdirSync(path.join(ROOT, "publish/servicecue/src")).filter((f) => f.endsWith(".test.ts"));
+    assert.ok(own.length > 0);
+    assert.deepEqual(listed, [...WORKER_TESTS, ...own.map((f) => `publish/servicecue/src/${f}`)].sort());
+    const r = spawnSync(process.execPath, [SCRIPT, "--worker-tests"], { encoding: "utf8", cwd: ROOT });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.stdout.trim().split("\n"), listed);
+  });
+
   it("keeps TEST_INPUTS sorted, one to a line, each naming something in docs/ that exists", () => {
     assert.deepEqual([...TEST_INPUTS], [...TEST_INPUTS].sort());
     for (const entry of TEST_INPUTS) {
@@ -128,8 +178,12 @@ describe("ci-scope.ts", () => {
 });
 
 describe("test-reads.ts", () => {
-  /** What the preload reports for a test whose process reads `files`. */
-  function reads(files: string[]): string[] {
+  /**
+   * What the preload reports for a test whose process reads `files`: the first with
+   * readFileSync, the second with existsSync, the third with the promise API, the fourth
+   * by importing it. `owner` is a test the process was started by.
+   */
+  function reads(files: string[], owner?: string): string[] {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "su-test-reads-"));
     try {
       const out = path.join(tmp, "out");
@@ -138,12 +192,13 @@ describe("test-reads.ts", () => {
       // Both ways a test reads: a named import, and the promise API.
       fs.writeFileSync(
         probe,
-        `import { readFileSync, existsSync } from "node:fs";\nimport { readFile } from "node:fs/promises";\nconst [a, b, c] = ${JSON.stringify(files.map((f) => path.join(ROOT, f)))};\nif (a) readFileSync(a);\nif (b) existsSync(b);\nif (c) await readFile(c);\n`,
+        `import { readFileSync, existsSync } from "node:fs";\nimport { readFile } from "node:fs/promises";\nimport { pathToFileURL } from "node:url";\nconst [a, b, c, d] = ${JSON.stringify(files.map((f) => (f ? path.join(ROOT, f) : "")))};\nif (a) readFileSync(a);\nif (b) existsSync(b);\nif (c) await readFile(c);\nif (d) await import(pathToFileURL(d).href, { with: { type: "json" } });\n`,
       );
       const preload = pathToFileURL(path.join(HERE, "test-reads.ts")).href;
       // As the test runner starts a test file: run-tests.ts's flags, and NODE_TEST_CONTEXT.
       const env: NodeJS.ProcessEnv = { ...process.env, NODE_TEST_CONTEXT: "child-v8", STAGE_UTILITY_TEST_READS: out };
-      delete env["STAGE_UTILITY_TEST_FILE"];
+      if (owner === undefined) delete env["STAGE_UTILITY_TEST_FILE"];
+      else env["STAGE_UTILITY_TEST_FILE"] = owner;
       const r = spawnSync(process.execPath, ["--import", preload, probe], { encoding: "utf8", env });
       assert.equal(r.status, 0, r.stderr);
       return fs.readdirSync(out).flatMap((f) => fs.readFileSync(path.join(out, f), "utf8").split("\n").filter(Boolean));
@@ -159,7 +214,61 @@ describe("test-reads.ts", () => {
   });
 
   it("says nothing of a test input or of code", () => {
-    assert.deepEqual(reads(["docs/release-notes/overrides/1.29.1.json", "docs/integrations", "package.json"]), []);
+    assert.deepEqual(reads(["docs/release-notes/overrides/1.29.1.json", "docs/integrations", "package.json", "package.json"]), []);
+  });
+
+  it("reports a root test that reads or imports the Worker and is not in WORKER_TESTS", () => {
+    const lines = reads(["publish/servicecue/wrangler.jsonc", "", "", "publish/servicecue/package.json"]);
+    assert.equal(lines.length, 2, lines.join("\n"));
+    assert.match(lines[0] ?? "", /probe\.mjs reads publish\/servicecue\/wrangler\.jsonc, in the ServiceCue Worker, so a Worker-only change must run it; add it to WORKER_TESTS/);
+    assert.match(lines[1] ?? "", /reads publish\/servicecue\/package\.json/);
+  });
+
+  it("says nothing of a test in WORKER_TESTS, or of the Worker's own, reading it", () => {
+    for (const owner of [WORKER_TESTS[0]!, "publish/servicecue/src/handle.test.ts"]) {
+      assert.deepEqual(reads(["publish/servicecue/wrangler.jsonc", "", "", "publish/servicecue/package.json"], owner), [], owner);
+    }
+  });
+});
+
+describe("run-tests.ts", () => {
+  /** `npm test` on one temporary test file whose body is `body`. */
+  function runTests(body: string, ...extra: string[]): { status: number | null; out: string } {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "su-run-tests-"));
+    try {
+      const file = path.join(tmp, "probe.test.ts");
+      fs.writeFileSync(file, `import { it } from "node:test";\nimport * as fs from "node:fs";\nit("reads", () => { ${body} });\n`);
+      // A runner of its own, not a test file of this one.
+      const env: NodeJS.ProcessEnv = { ...process.env };
+      for (const k of ["NODE_TEST_CONTEXT", "STAGE_UTILITY_TEST_FILE", "STAGE_UTILITY_TEST_READS"]) delete env[k];
+      const r = spawnSync(process.execPath, [path.join(HERE, "run-tests.ts"), ...extra, file], { encoding: "utf8", cwd: ROOT, env });
+      return { status: r.status, out: r.stdout + r.stderr };
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+
+  it("fails a run whose tests all pass when one of them reads documentation, and names it", () => {
+    const r = runTests(`fs.readFileSync(${JSON.stringify(path.join(ROOT, "README.md"))});`);
+    assert.match(r.out, /ℹ pass 1\b/);
+    assert.match(r.out, /test-reads: \S*probe\.test\.ts reads README\.md, which scripts\/ci-scope\.ts calls documentation/);
+    assert.equal(r.status, 1);
+  });
+
+  it("runs the patterns unless a test file is named, keeping every other argument in order", () => {
+    const tail = (args: string[]) => runnerArgs(args, "P").slice(6);
+    assert.deepEqual(tail([]), TEST_PATTERNS);
+    assert.deepEqual(tail(["--test-shard=2/4"]), ["--test-shard=2/4", ...TEST_PATTERNS]);
+    assert.deepEqual(tail(["--test-name-pattern", "reads"]), ["--test-name-pattern", "reads", ...TEST_PATTERNS]);
+    assert.deepEqual(tail(["a.test.ts", "--test-reporter", "spec", "b/c.test.tsx"]), ["--test-reporter", "spec", "a.test.ts", "b/c.test.tsx"]);
+    assert.deepEqual(runnerArgs([], "P").slice(0, 6), ["--import", "tsx", "--import", "P", "--test", "--test-timeout=120000"]);
+  });
+
+  it("passes a run that reads nothing it should not, and runs only the file it is given", () => {
+    const r = runTests(`fs.readFileSync(${JSON.stringify(path.join(ROOT, "package.json"))});`, "--test-reporter", "spec");
+    assert.match(r.out, /ℹ tests 1\b/);
+    assert.doesNotMatch(r.out, /test-reads:/);
+    assert.equal(r.status, 0, r.out);
   });
 });
 
@@ -197,7 +306,16 @@ describe("ci.yml", () => {
       for (const m of (job.if ?? "").matchAll(/needs\.scope\.outputs\.([\w-]+)/g)) gates.push(`${id}: ${m[1]}`);
       for (const step of job.steps) for (const m of (step.if ?? "").matchAll(/needs\.scope\.outputs\.([\w-]+)/g)) gates.push(`${id} / ${step.name}: ${m[1]}`);
     }
-    assert.deepEqual(gates.sort(), ["checks: checks", "test: test", "worker: worker"]);
+    assert.deepEqual(gates.sort(), [
+      "checks / Build: app-build",
+      "checks: checks",
+      "test: test",
+      "worker / Build the public page's bundle: worker-root",
+      "worker / Lint the Worker: worker-root",
+      "worker / The root tests that read the Worker: worker-root",
+      "worker / Type-check the root: worker-root",
+      "worker: worker",
+    ]);
     for (const id of ["checks", "test", "worker"]) {
       const job = jobs[id]!;
       assert.deepEqual(job.needs, "scope", id);
@@ -205,6 +323,14 @@ describe("ci.yml", () => {
       assert.equal(job.if, `\${{ !cancelled() && needs.scope.result != 'skipped' && (needs.scope.result != 'success' || needs.scope.outputs.${id} == 'true') }}`, id);
     }
     assert.deepEqual(Object.keys(jobs).sort(), ["build", "checks", "scope", "test", "worker"]);
+  });
+
+  it("runs the root tests that read the Worker through run-tests.ts, on the script's list", () => {
+    const step = jobs["worker"]!.steps.find((x) => x.name === "The root tests that read the Worker");
+    assert.match(step?.run ?? "", /^set -euo pipefail\nnode scripts\/ci-scope\.ts --worker-tests \| xargs node scripts\/run-tests\.ts\n$/);
+    // After the root dependencies it needs are installed.
+    const steps = jobs["worker"]!.steps.map((x) => x.name);
+    assert.ok(steps.indexOf("Install the root dependencies") < steps.indexOf("Lint the Worker"));
   });
 
   describe("the build summary", () => {

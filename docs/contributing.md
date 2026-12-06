@@ -383,10 +383,20 @@ lists. A PR that touches only documentation (Markdown anywhere, anything under
 `docs/`) runs none of them, and `build` passes. Documentation the test suite reads is
 not documentation for this: the release notes and their overrides, the integration
 pages, `docs/contributing.md` and `docs/reference/widgets.md` (`TEST_INPUTS` in the
-script). `npm test` keeps that list true: it watches every file the suite reads and
-fails, naming the test and the file, when a test reads one the script would skip.
-Anything else, a listing that cannot be read, comes back empty or may be cut off, and
-a manual run, runs everything. Dependency
+script). A PR that touches only test files (`*.test.ts`, `.tsx`, `.mjs`) and
+documentation skips the app build, and runs lint, type-check, the audit, every test
+shard and the Worker's job. A PR that touches only `publish/servicecue/` and
+documentation runs the Worker's job alone, which then also lints the package, runs the
+root type-check, builds the public page's bundle, and runs the root tests that read or
+import the Worker
+(`WORKER_TESTS`, plus the Worker's own tests under `src/`). `npm test` keeps both lists
+true: it watches every file each test file's process reads or imports and fails,
+naming the test and the file, when a test reads documentation the script would skip
+it for, or a root test outside `WORKER_TESTS` reads the Worker. Anything else (tests
+and the Worker together, support code a test imports, a listing that cannot be read,
+comes back empty or may be cut off, a manual run) runs everything. The secret scan,
+commit-lint and public-hygiene workflows are separate and run on every PR, whatever
+the scope. Dependency
 review runs only when `package.json` or the lockfile changes; the updater
 survival matrix runs only for the updater, the installers and its own scripts,
 and its macOS job only on a push to `beta`, the release pull request and a manual

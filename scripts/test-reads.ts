@@ -9,6 +9,8 @@
 //   - a read of a file ci-scope.ts calls documentation. A docs-only pull request runs
 //     no tests, so the next change to that file could break this test unseen; add it
 //     to TEST_INPUTS in ci-scope.ts.
+//   - a read or import of a file in the ServiceCue Worker's package by a root test not
+//     in WORKER_TESTS. A Worker-only pull request runs only those, in the worker job.
 //
 // Listing a directory and a stat are not reads: a test that walks the tree for one
 // kind of file stats every file it passes, and reads only the ones it wants.
@@ -21,7 +23,7 @@ import module from "node:module";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { isDocs } from "./ci-scope.ts";
+import { WORKER_TESTS, isDocs, isWorker } from "./ci-scope.ts";
 
 // The modules themselves, not an ESM namespace, whose properties cannot be replaced.
 const require = module.createRequire(import.meta.url);
@@ -57,9 +59,12 @@ function repoPath(target: unknown): string | undefined {
   return name.split("/").includes("node_modules") ? undefined : name;
 }
 
-/** What is wrong with a test reading `file`, or undefined. */
-export function violation(file: string): string | undefined {
+/** What is wrong with `test` reading `file`, or undefined. */
+export function violation(test: string, file: string): string | undefined {
   if (isDocs(file)) return `reads ${file}, which scripts/ci-scope.ts calls documentation, so a docs-only change to it runs no tests; add it to TEST_INPUTS`;
+  if (isWorker(file) && !test.startsWith("publish/servicecue/") && !WORKER_TESTS.includes(test)) {
+    return `reads ${file}, in the ServiceCue Worker, so a Worker-only change must run it; add it to WORKER_TESTS in scripts/ci-scope.ts`;
+  }
   return undefined;
 }
 
@@ -69,7 +74,7 @@ function record(test: string, target: unknown): void {
   const file = repoPath(target);
   if (file === undefined || seen.has(file)) return;
   seen.add(file);
-  const why = violation(file);
+  const why = violation(test, file);
   if (why !== undefined) fs.appendFileSync(path.join(OUT!, `${process.pid}.txt`), `${test} ${why}\n`);
 }
 
@@ -91,6 +96,14 @@ function watch(test: string): void {
   }
   // `import { readFileSync } from "node:fs"` binds to a copy of the exports; this updates it.
   module.syncBuiltinESMExports();
+  // An import is a read too, whoever's loader reads the file.
+  module.registerHooks({
+    resolve(specifier, context, next) {
+      const resolved = next(specifier, context);
+      record(test, resolved.url);
+      return resolved;
+    },
+  });
 }
 
 const test = OUT ? owner() : undefined;

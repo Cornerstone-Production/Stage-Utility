@@ -37,8 +37,10 @@ permissions:
 #
 # Which of them a pull request needs is decided once, by scripts/ci-scope.ts in the
 # `scope` job, from the files the change touches (.github/actions/changed-files).
-# A change to documentation only runs none of them. A scope job that fails, or a
-# listing it cannot trust, runs everything. Tested by scripts/ci-scope.test.ts.
+# A change to documentation only runs none of them; one to test files only skips the
+# app build; one to the Worker only runs the Worker's job, with the root checks that
+# read the Worker. A scope job that fails, or a listing it cannot trust, runs
+# everything. Tested by scripts/ci-scope.test.ts.
 jobs:
   scope:
     name: Which checks does the change need?
@@ -51,8 +53,10 @@ jobs:
     outputs:
       kind: ${{ steps.scope.outputs.kind }}
       checks: ${{ steps.scope.outputs.checks }}
+      app-build: ${{ steps.scope.outputs.app-build }}
       test: ${{ steps.scope.outputs.test }}
       worker: ${{ steps.scope.outputs.worker }}
+      worker-root: ${{ steps.scope.outputs.worker-root }}
     steps:
       # The composite action and the script, not the code or its dependencies.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -118,8 +122,9 @@ jobs:
 
       # The interface, then the public ServiceCue page's bundle on its own: `npm run build`
       # runs that soft, so an update on a server never stops on it, and a PR that breaks it
-      # would pass. Here it fails.
+      # would pass. Here it fails. A change to test files alone builds nothing that ships.
       - name: Build
+        if: ${{ needs.scope.result != 'success' || needs.scope.outputs.app-build == 'true' }}
         run: npx vite build && npm run servicecue:bundle
 
       # Fails the PR that introduces a known-vulnerable dependency, rather than
@@ -236,6 +241,29 @@ jobs:
         run: node --import tsx --test scripts/update-scripts.test.ts
         env:
           UPDATE_REQUIRE_PWSH: "1"
+
+      # A change to the Worker alone skips the root checks and the four shards, so the
+      # parts of them that read the Worker run here: the package's lint, the root
+      # type-check (which holds src/'s tests, scripts/ and test/), the public page's
+      # bundle, which imports src/headers.ts, and the root tests that read or import
+      # the Worker (scripts/ci-scope.ts --worker-tests).
+      - name: Lint the Worker
+        if: ${{ needs.scope.outputs.worker-root == 'true' }}
+        run: npx eslint publish/servicecue
+
+      - name: Type-check the root
+        if: ${{ needs.scope.outputs.worker-root == 'true' }}
+        run: npm run type-check
+
+      - name: Build the public page's bundle
+        if: ${{ needs.scope.outputs.worker-root == 'true' }}
+        run: npm run servicecue:bundle
+
+      - name: The root tests that read the Worker
+        if: ${{ needs.scope.outputs.worker-root == 'true' }}
+        run: |
+          set -euo pipefail
+          node scripts/ci-scope.ts --worker-tests | xargs node scripts/run-tests.ts
 
   # The one check that says the whole gate passed. It runs whatever the others
   # did, so a failed shard turns it red rather than leaving it skipped, and a
