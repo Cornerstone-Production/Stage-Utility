@@ -1017,7 +1017,7 @@ function AllowlistSection({
                 <th className="px-3 py-2 font-medium">Min</th>
                 <th className="px-3 py-2 font-medium">Max</th>
                 <th className="px-3 py-2 font-medium">Hold</th>
-                <th className="px-3 py-2" />
+                <th className="sticky right-0 bg-surface px-3 py-2" />
               </tr>
             </thead>
             <tbody>
@@ -1043,7 +1043,8 @@ function AllowlistSection({
                   <td className="px-3 py-2">
                     <Switch aria-label={`Hold to confirm ${e.component} ${e.control}`} checked={e.confirm === "hold"} onCheckedChange={(on) => edit(i, { confirm: on ? "hold" : "none" })} />
                   </td>
-                  <td className="px-3 py-2 text-right">
+                  {/* Sticky: on a narrow window the table scrolls sideways and Remove must not scroll out of reach. */}
+                  <td className="sticky right-0 bg-surface px-3 py-2 text-right">
                     <Button
                       size="small"
                       variant="transparent"

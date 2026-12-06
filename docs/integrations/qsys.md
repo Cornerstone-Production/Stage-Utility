@@ -78,7 +78,10 @@ status reports `emulator` so it is not mistaken for a live Core.
 Writes go through [`POST /api/qsys/write`](../reference/api.md#q-sys) and reach only
 the controls on the allowlist. Nothing is on it by default. The list is edited on
 [`/qsys/manage`](#the-q-sys-page), set over the API with `PUT /api/qsys/allowlist`, or
-imported as an allowlist file. Every write is checked by the server.
+imported as an allowlist file. Single entries come and go without replacing the list:
+**Allow it** in the editor's control browser, **Allow all** and **Allow every writable
+control** on the page (`POST /api/qsys/allowlist/allow`), and **Remove**
+(`POST /api/qsys/allowlist/remove`). Every write is checked by the server.
 
 | Field | Meaning |
 |---|---|
@@ -505,9 +508,11 @@ A panel's settings travel in its view bundle (see
   (`POST /api/qsys/allowlist/allow`).
   **Remove** on a listed control asks, then takes it off the list at once, with no
   save to find (`POST /api/qsys/allowlist/remove`); it is off while edits are unsaved.
-  Objects bound to it stay on their panels and read Unavailable, and the
-  [binding check](#binding-check) lists them as `not-allowed`. A panel that is open
-  keeps drawing the object live until it reloads, but the server refuses its write.
+  Objects bound to it stay on their panels and read Unavailable, on an open panel
+  within seconds (the server pushes its status when the allowlist changes, and a panel
+  reads the list again on each push), as an object whose control the Core dropped does.
+  The [binding check](#binding-check) lists them as `not-allowed`. The Remove column
+  stays in view when the table scrolls sideways on a narrow window.
   **Export** downloads the saved list as the allowlist file; **Import** reads one,
   asks, and replaces the list with it (over the revision the page last read). A file the
   server refuses is shown as the server said it and the list stays; a refusal is also
