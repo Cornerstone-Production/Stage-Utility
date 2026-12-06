@@ -46,7 +46,7 @@ export const Checkbox = React.forwardRef<
     )}
     {...props}
   >
-    <CheckboxPrimitive.Indicator className="flex items-center justify-center text-white">
+    <CheckboxPrimitive.Indicator className="flex items-center justify-center text-on-accent">
       {props.checked === "indeterminate" ? (
         <MinusIcon className="size-3" strokeWidth={3.5} />
       ) : (

@@ -144,7 +144,7 @@ export function ListenControl({
           title={view.disabled ? view.text : undefined}
           onClick={tap}
           className={`flex items-center justify-center rounded-[10px] ${
-            view.disabled ? "cursor-not-allowed bg-transparent text-fg-faint" : view.on ? "bg-accent text-white" : "bg-white/10 text-fg"
+            view.disabled ? "cursor-not-allowed bg-transparent text-fg-faint" : view.on ? "bg-accent text-on-accent" : "bg-white/10 text-fg"
           }`}
           style={{ width: SIZE, height: SIZE, border: 0 }}
         >

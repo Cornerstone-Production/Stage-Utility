@@ -182,7 +182,7 @@ export function OptionGrid<T extends string>({ label, options, value, onChange }
           className={cn(
             "rounded-[7px] bg-fill px-1.5 py-2 text-center text-footnote text-fg transition-colors hover:bg-fill-hover",
             "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus",
-            "data-[state=checked]:bg-accent data-[state=checked]:font-medium data-[state=checked]:text-white",
+            "data-[state=checked]:bg-accent data-[state=checked]:font-medium data-[state=checked]:text-on-accent",
           )}
         >
           {o.label}
