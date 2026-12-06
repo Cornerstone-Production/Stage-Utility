@@ -43,7 +43,11 @@ export function allowEntryFor(component: string, c: CatalogRange): AllowEntry {
  * offers them.
  */
 export function allowableEntry(componentType: string, component: string, c: CatalogRange & QsysControlFacts & { Type?: string }): AllowEntry | null {
-  if (isMeterComponent(componentType) || isMeterControl(componentType, { Name: c.Name, Type: String(c.Type ?? "") })) return null;
-  const entry = allowEntryFor(component, c);
-  return unwritableReason(c, entry) === null ? entry : null;
+  return unallowableReason(componentType, c) === null ? allowEntryFor(component, c) : null;
+}
+
+/** Why `allowableEntry` refuses a control, or null when it does not. */
+export function unallowableReason(componentType: string, c: CatalogRange & QsysControlFacts & { Type?: string }): "read-only" | "meter" | "no-range" | null {
+  if (isMeterComponent(componentType) || isMeterControl(componentType, { Name: c.Name, Type: String(c.Type ?? "") })) return "meter";
+  return unwritableReason(c, allowEntryFor("", c));
 }

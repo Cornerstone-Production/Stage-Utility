@@ -45,14 +45,14 @@ import { oneLine, scrubCause } from "../scrub.js";
 import { AllowlistEntryNotFound, AllowlistRefused, MAX_ALLOW_ENTRIES, isAddressPart, AllowlistRevChanged, AllowlistStoredInvalid, type ChangeOptions, type Saved, isLine, qsysAllowlist, type AllowEntry } from "../qsys/qsys-allowlist-store.js";
 import { stageController } from "../stage-controller.js";
 import { qsysSlugRepairs } from "../qsys/qsys-slug-repair.js";
-import { addressKey, isReadOnlyDirection } from "../../types/qsys.js";
+import { addressKey } from "../../types/qsys.js";
 import { qsysBindings, writeAddressesOf } from "../qsys/qsys-bindings.js";
 import { qsysService } from "../qsys/qsys-service.js";
 import { qsysWatch } from "../qsys/qsys-watch.js";
 import { qsysWriter, writeControl } from "../qsys/qsys-write.js";
 import { usableCid } from "../channel-reports.js";
 import { qsysWriteLog } from "../qsys/qsys-write-log.js";
-import { allowEntryFor, allowableEntry } from "../../types/qsys-allow-entry.js";
+import { allowEntryFor, allowableEntry, unallowableReason } from "../../types/qsys-allow-entry.js";
 import { PIN_DIGITS, checkPin, isPin, pinState, setPin } from "../qsys/qsys-pin.js";
 import { type RouteCtx, error, json, readObjectBody, remoteAddressOf } from "./context.js";
 
@@ -163,14 +163,19 @@ export async function qsysRoutes(c: RouteCtx): Promise<void> {
     if (!catalog) return error(res, "the Q-SYS Core is not connected, so its ranges are not known", 503);
     // No such view throws ViewNotFoundError: the dispatcher's 404, as on every view route.
     const view = stageController.requireView(body.panelId, "qsys:allowlist add-panel");
-    const components = new Map(catalog.components.map((c) => [c.name, new Map(c.controls.map((x) => [x.Name, x]))]));
+    const components = new Map(catalog.components.map((c) => [c.name, { type: c.type, controls: new Map(c.controls.map((x) => [x.Name, x])) }]));
     const candidates: AllowEntry[] = [];
-    const skipped: { component: string; control: string; reason: "not-in-design" | "read-only" }[] = [];
+    const skipped: { component: string; control: string; reason: "not-in-design" | "read-only" | "meter" | "no-range" }[] = [];
     for (const a of writeAddressesOf(view)) {
-      const control = components.get(a.component)?.get(a.control);
-      if (!control) skipped.push({ ...a, reason: "not-in-design" });
-      else if (isReadOnlyDirection(control.Direction)) skipped.push({ ...a, reason: "read-only" });
-      else candidates.push(allowEntryFor(a.component, control));
+      const comp = components.get(a.component);
+      const control = comp?.controls.get(a.control);
+      if (!comp || !control) skipped.push({ ...a, reason: "not-in-design" });
+      else {
+        // The one rule for what may enter the allowlist from the catalog (allowableEntry).
+        const reason = unallowableReason(comp.type, control);
+        if (reason) skipped.push({ ...a, reason });
+        else candidates.push(allowEntryFor(a.component, control));
+      }
     }
     try {
       json(res, { ...(await qsysAllowlist.addMissing(candidates, "a panel uses")), skipped });

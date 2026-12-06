@@ -411,6 +411,11 @@ describe("/api/qsys", () => {
 
   test("POST /api/qsys/allowlist/add-panel adds every control the panel writes at the Core's range, and touches no existing entry", async () => {
     await quietly(connect);
+    // Writable by direction, but one is a meter and one a number the Core gives no range: neither may be added.
+    const rw = (Name: string, extra: object = {}) => ({ Name, Type: "Float", Value: 0, String: "0", Position: 0, Direction: "Read/Write", ...extra });
+    fake.components.set("Aux", [rw("meter.1", { ValueMin: -100, ValueMax: 20 }), rw("trim")]);
+    fake.componentTypes.set("Aux", "mixer");
+    await quietly(() => callRoute(qsysRoutes, "/api/qsys/catalog/refresh", { method: "POST" }));
     const { viewsStore } = await import("../views-store.js");
     const o = (id: string, config: unknown) => ({ id, x: 0, y: 0, w: 0.1, h: 0.1, z: 0, config });
     await viewsStore.save([
@@ -429,6 +434,8 @@ describe("/api/qsys", () => {
             o("x", { type: "qsys-mute", binding: { component: "Lobby_Mixer", control: "nope" } }),
             // Read only: a meter is never added.
             o("r", { type: "qsys-meter", binding: { component: "Lobby_Mixer", control: "output.1.gain" }, form: "bar" }),
+            o("am", { type: "qsys-fader", binding: { component: "Aux", control: "meter.1" }, orientation: "vertical", showDb: true, steps: false, stepDb: 1 }),
+            o("at", { type: "qsys-fader", binding: { component: "Aux", control: "trim" }, orientation: "vertical", showDb: true, steps: false, stepDb: 1 }),
           ],
         },
       },
@@ -441,7 +448,11 @@ describe("/api/qsys", () => {
     assert.equal(r.status, 200, JSON.stringify(r.json));
     const body = r.json as { entries: AllowEntry[]; added: AllowEntry[]; skipped: unknown[] };
     assert.deepEqual(body.added, [{ component: "Lobby_Mixer", control: "output.1.gain", label: "Lobby_Mixer output.1.gain", min: -100, max: 20, confirm: "none" }]);
-    assert.deepEqual(body.skipped, [{ component: "Lobby_Mixer", control: "nope", reason: "not-in-design" }]);
+    assert.deepEqual(body.skipped, [
+      { component: "Lobby_Mixer", control: "nope", reason: "not-in-design" },
+      { component: "Aux", control: "meter.1", reason: "meter" },
+      { component: "Aux", control: "trim", reason: "no-range" },
+    ]);
     assert.deepEqual(await listed(), [tight, body.added[0]], "the hand-set entry changed, or the list was not saved");
     // Again: nothing more to add.
     const again = await quietly(() => callRoute(qsysRoutes, "/api/qsys/allowlist/add-panel", { method: "POST", body: { panelId: "p1" } }));
@@ -454,6 +465,8 @@ describe("/api/qsys", () => {
     );
     assert.deepEqual([handlerErrorStatus(gone), handlerErrorCode(gone, handlerErrorStatus(gone))], [404, "view-not-found"]);
     assert.equal((await callRoute(qsysRoutes, "/api/qsys/allowlist/add-panel", { method: "POST", body: { panelId: 7 } })).status, 400);
+    fake.components.delete("Aux");
+    await quietly(() => callRoute(qsysRoutes, "/api/qsys/catalog/refresh", { method: "POST" }));
   });
   test("POST /api/qsys/allowlist/allow adds only what the writer would accept, at the Core's range, under the revision check, and says so on /log", async () => {
     await quietly(connect);

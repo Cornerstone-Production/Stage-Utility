@@ -524,7 +524,8 @@ A panel's settings travel in its view bundle (see
   and mute; never a meter, a label or an indicator) that the list lacks, at the
   Core's own range, and leaves every entry already there as it is. It needs the
   Core connected, since the ranges come from it, and says which controls it left
-  off (not in the design, or read-only). An invalid stored list is shown with
+  off and why (not in the design, read-only, a meter, or a number the Core gives no
+  range): the same rule as **Allow it**. An invalid stored list is shown with
   **Start a new, empty list**, which keeps the old file beside the new one.
 - **Binding check**: each problem with its panel and control, "Every binding
   resolves", "Connect a Core to check the bindings", or why the check could not run.

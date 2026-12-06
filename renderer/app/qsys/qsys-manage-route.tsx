@@ -696,6 +696,9 @@ const CHANGE_TEXT: Record<Change["what"], string> = { added: "added", removed: "
 /** A list's limits, as the review shows them. */
 const limitsText = (e: AllowEntry) => (e.min === null ? "no limits" : `${e.min} to ${e.max}`) + (e.confirm === "hold" ? ", hold" : "");
 
+/** Why a control a panel uses was not added, as add-panel says it. */
+const SKIP_TEXT: Record<string, string> = { "not-in-design": "not in the design", "read-only": "read-only", meter: "a meter", "no-range": "a number with no range" };
+
 function AllowlistSection({
   allow,
   took,
@@ -959,7 +962,7 @@ function AllowlistSection({
     try {
       const r = await invoke<{ entries: AllowEntry[]; rev: string; added: AllowEntry[]; skipped: { component: string; control: string; reason: string }[] }>("qsys:addPanelControls", { panelId: p.id });
       took(r);
-      const skipped = r.skipped.length > 0 ? ` ${r.skipped.length} not added: ${r.skipped.map((x) => `${x.component} ${x.control} (${x.reason === "read-only" ? "read-only" : "not in the design"})`).join(", ")}.` : "";
+      const skipped = r.skipped.length > 0 ? ` ${r.skipped.length} not added: ${r.skipped.map((x) => `${x.component} ${x.control} (${SKIP_TEXT[x.reason] ?? x.reason})`).join(", ")}.` : "";
       setMessage({ tone: "ok", text: `${r.added.length === 0 ? `Every control "${p.name}" changes was already on the list.` : `Added ${r.added.length} control${r.added.length === 1 ? "" : "s"} "${p.name}" uses, at the Core's own limits.`}${skipped}` });
     } catch (err) {
       logToServer("qsys", `adding a panel's controls to the allowlist was refused: ${errorMessage(err)}`);
