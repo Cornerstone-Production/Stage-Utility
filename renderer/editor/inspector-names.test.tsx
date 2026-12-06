@@ -26,7 +26,7 @@ const teardown = installRenderDom();
 const { render, cleanup, fireEvent, within, queryAllByRole } = await import("@testing-library/react");
 const React = await import("react");
 const { Inspector } = await import("./inspector.js");
-const { RowSwitch, RowText, RowNumber, RowSelect, RowToggle, choiceLayout, PixelField, TypeSizeRows, NumberField, NumberInput } =
+const { RowSwitch, RowText, RowNumber, RowSelect, RowToggle, choiceLayout, PixelField, TextLookRows, NumberField, NumberInput } =
   await import("./inspector-rows.js");
 const { CuePicker } = await import("./cue-picker.js");
 const { PlanAttachmentConfig } = await import("./inspector.js");
@@ -148,8 +148,8 @@ describe("the Row helpers name their control after their label", () => {
 
   test("the Font size and Weight rows", () => {
     const { getByRole } = render(
-      React.createElement(TypeSizeRows as never, {
-        type: "text" as LayoutObjectType,
+      React.createElement(TextLookRows as never, {
+        config: LAYOUT_OBJECTS.text.config(),
         style: {},
         canvasHeight: 1080,
         onStyle: () => {},
@@ -286,6 +286,24 @@ describe("the whole Inspector, for every object type", () => {
     assert.ok(within(container).getByRole("combobox", { name: "Board" }));
     assert.ok(within(container).getByRole("link", { name: "Edit in Mic slots" }));
     assert.deepEqual(unnamed(container), []);
+  });
+
+  // The Look block offers a Q-SYS object only the text rows it draws (textRowsOf, pinned
+  // exactly in type-size-rows.test.tsx); this is the whole Inspector wired to it: a meter
+  // in Bar form has no text, so none of Font size, Weight, Color, Align or Uppercase.
+  test("qsys-meter: no text rows in Bar form, its own in Number form", async () => {
+    const textRows = (el: HTMLElement) => ({
+      size: !!within(el).queryByRole("textbox", { name: "Font size" }),
+      weight: !!within(el).queryByRole("combobox", { name: "Weight" }),
+      color: !!within(el).queryByRole("button", { name: "Text color" }),
+      align: !!within(el).queryByRole("group", { name: "Alignment" }),
+      uppercase: !!within(el).queryByRole("switch", { name: "Uppercase" }),
+    });
+    const bar = await mountInspector("qsys-meter", { form: "bar" } as Partial<LayoutObjectConfig>);
+    assert.deepEqual(textRows(bar.container), { size: false, weight: false, color: false, align: false, uppercase: false });
+    bar.unmount();
+    const number = await mountInspector("qsys-meter", { form: "number" } as Partial<LayoutObjectConfig>);
+    assert.deepEqual(textRows(number.container), { size: true, weight: true, color: true, align: false, uppercase: true });
   });
 
   test("osc-button, with arguments and feedback", async () => {

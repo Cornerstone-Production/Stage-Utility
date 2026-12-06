@@ -18,7 +18,7 @@ and the panel never scrolls sideways.
 | | |
 |---|---|
 | **Content** | what this widget shows — the channel a mic tile reads, the mode OBS status watches, the text of a text object. Different for every widget type, and absent for the ones that have nothing to choose |
-| **Look** | how it is drawn — surface, tint, font size and weight, color, alignment, corner radius, border. The same controls for every widget |
+| **Look** | how it is drawn — surface, tint, font size and weight, color, alignment, corner radius, border. The same controls for most widgets; a widget that draws no text, or sets its own type, is not offered the text rows it would ignore (see [Q-SYS](widgets.md#q-sys)) |
 | **Place** | where it sits — position, size, and how it behaves when the window is not the shape it was designed for |
 
 The split tells you where to look: anything that changes the NUMBER is in
