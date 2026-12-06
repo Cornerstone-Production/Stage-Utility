@@ -17,7 +17,7 @@
 import { useEffect, useState } from "react";
 import { ChevronLeftIcon, XIcon } from "lucide-react";
 
-import { choicesOf, isMeterComponent, isReadOnlyDirection, isMeterControl, isSelectorButton, isWritable, kindOf, type QsysBinding } from "@main/types/qsys";
+import { choicesOf, componentTypeText, isMeterComponent, isReadOnlyDirection, isMeterControl, isSelectorButton, isWritable, kindOf, type QsysBinding } from "@main/types/qsys";
 import { rangeOf } from "@main/types/qsys-taper";
 import { Button, Input } from "../components/ui";
 import { invoke, type ApiError } from "../lib/api";
@@ -260,7 +260,12 @@ export function QsysCoreBrowser({
               <span data-qsys-legend>{legendOf(c)}</span>
             </>
           )}
-          {showComponent && <span className="text-fg-muted"> in {comp.name}</span>}
+          {showComponent && (
+            <span className="text-fg-muted">
+              {" "}
+              in {comp.name} <span data-qsys-component-type>{componentTypeText(comp.type)}</span>
+            </span>
+          )}
         </span>
         {/* A space for the accessible name; a flex container draws none. */}
         {" "}
@@ -336,7 +341,12 @@ export function QsysCoreBrowser({
                   withControls.map(({ comp, list }) => (
                     <li key={comp.name}>
                       <button type="button" data-qsys-component={comp.name} className={row} onClick={() => setComponent(comp.name)}>
-                        <span className="min-w-0 truncate font-mono">{comp.name}</span>
+                        <span className="min-w-0 truncate">
+                          <span className="font-mono">{comp.name}</span>{" "}
+                          <span className="text-caption2 text-fg-muted" data-qsys-component-type>
+                            {componentTypeText(comp.type)}
+                          </span>
+                        </span>
                         <span className="shrink-0 font-mono text-caption2 text-fg-muted">{list.length}</span>
                       </button>
                     </li>

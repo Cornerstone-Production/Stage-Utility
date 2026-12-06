@@ -168,6 +168,16 @@ describe("the Core browser", () => {
     assert.equal(fitsKind("gain", "mixer", numeric("output.1.gain")), true);
   });
 
+  test("each component shows its type in plain words beside its Code Name, in the list and in a search", async () => {
+    const r = await open({ kind: "boolean", writable: false });
+    const typeOf = (name: string) => r.container.querySelector(`[data-qsys-component="${name}"] [data-qsys-component-type]`)?.textContent;
+    assert.equal(typeOf(MIX), "Mixer", "a raw Type string, or nothing, was shown");
+    assert.equal(typeOf(AMP), "Amplifier", "a Type no table names was not made readable");
+    fireEvent.change(r.getByLabelText("Search controls"), { target: { value: "standby" } });
+    await wait(10);
+    assert.match(r.container.querySelector("[data-qsys-control]")?.textContent ?? "", /in Zone_Amp Amplifier/, "a search result did not say what kind of component it is in");
+  });
+
   test("a writable object only offers allowlisted controls; read-only objects offer all", async () => {
     const w = await open({ kind: "gain", writable: true });
     await into(w, MIX);

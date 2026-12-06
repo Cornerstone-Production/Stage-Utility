@@ -170,6 +170,13 @@ as its own kind: a mute or a switch on a Boolean sends true and false, and a fad
 a numeric control still needs a range. While the saved views cannot be read the
 choices hold for anything but a Boolean.
 
+Each component is listed by its Code Name with its type beside it in plain words
+(`Mixer`, `Meter`, `Plugin`). Q-SYS reports only a component's Type string over QRC,
+never the name Designer shows for it, so the words are this app's: a few are
+renamed, a plugin's GUID reads as `Plugin`, and any other Type is its own string made
+readable (`router_with_output` is `Router with output`). The Fader tapers list on
+`/qsys/manage` keeps the raw Type, since that is what a measured taper is keyed on.
+
 Controls are listed in number order (`Button 2` before `Button 10`). A selector
 plugin lists `Button 1` to `Button 100` whatever its button count, so each `Button N`
 shows the name the Core draws on it beside it, read with one `Component.Get` per such
