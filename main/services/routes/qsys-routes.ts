@@ -16,6 +16,11 @@
 //   POST /api/qsys/allowlist/add-panel { panelId } -> { entries, added, skipped }: every control the panel writes
 //                                      and the list lacks, at the Core's range; 503 while not connected,
 //                                      404 unknown view, 409 over an invalid stored file
+//   POST /api/qsys/allowlist/allow     { scope: "control" | "component" | "all", component?, control?, rev?, dryRun? } -> { entries, rev, added }:
+//                                      every writable control in that scope the list lacks, at the Core's range; never read-only,
+//                                      meters or a number with no range. dryRun answers { count, components } and saves nothing.
+//                                      503 while not connected, 404 unknown component or control, 400 a control that cannot be
+//                                      allowed, 409 over an invalid stored file or (code "rev-changed") a stale rev
 //   POST /api/qsys/write               { component, control, value, panelId?, final?, lease?, cid? } -> WriteResult;
 //                                      body capped at 16 KB (413)
 //   POST /api/qsys/lease               { component, control, cid? } -> { held }: renew a held momentary
@@ -37,17 +42,17 @@
 import type * as http from "node:http";
 import { errorMessage } from "../errors.js";
 import { oneLine, scrubCause } from "../scrub.js";
-import { AllowlistEntryNotFound, AllowlistRefused, AllowlistRevChanged, AllowlistStoredInvalid, type ChangeOptions, type Saved, isLine, qsysAllowlist, type AllowEntry } from "../qsys/qsys-allowlist-store.js";
+import { AllowlistEntryNotFound, AllowlistRefused, isAddressPart, AllowlistRevChanged, AllowlistStoredInvalid, type ChangeOptions, type Saved, isLine, qsysAllowlist, type AllowEntry } from "../qsys/qsys-allowlist-store.js";
 import { stageController } from "../stage-controller.js";
 import { qsysSlugRepairs } from "../qsys/qsys-slug-repair.js";
-import { isReadOnlyDirection } from "../../types/qsys.js";
+import { addressKey, isReadOnlyDirection } from "../../types/qsys.js";
 import { qsysBindings, writeAddressesOf } from "../qsys/qsys-bindings.js";
 import { qsysService } from "../qsys/qsys-service.js";
 import { qsysWatch } from "../qsys/qsys-watch.js";
 import { qsysWriter, writeControl } from "../qsys/qsys-write.js";
 import { usableCid } from "../channel-reports.js";
 import { qsysWriteLog } from "../qsys/qsys-write-log.js";
-import { allowEntryFor } from "../../types/qsys-allow-entry.js";
+import { allowEntryFor, allowableEntry } from "../../types/qsys-allow-entry.js";
 import { PIN_DIGITS, checkPin, isPin, pinState, setPin } from "../qsys/qsys-pin.js";
 import { type RouteCtx, error, json, readObjectBody, remoteAddressOf } from "./context.js";
 
@@ -168,7 +173,47 @@ export async function qsysRoutes(c: RouteCtx): Promise<void> {
       else candidates.push(allowEntryFor(a.component, control));
     }
     try {
-      json(res, { ...(await qsysAllowlist.addMissing(candidates)), skipped });
+      json(res, { ...(await qsysAllowlist.addMissing(candidates, "a panel uses")), skipped });
+    } catch (err) {
+      answerAllowlistRefusal(res, err);
+    }
+    return;
+  }
+
+  if (method === "POST" && pathname === "/api/qsys/allowlist/allow") {
+    // "Allow it", "Allow all of a component", "Allow every writable control": the Core's
+    // controls the writer would accept (allowableEntry), at the Core's own ranges.
+    const body = await readObjectBody(req, res);
+    if (!body) return;
+    const { scope, component, control } = body;
+    if (scope !== "control" && scope !== "component" && scope !== "all") return error(res, 'scope must be "control", "component" or "all"');
+    if (scope !== "all" && !isAddressPart(component)) return error(res, "component must be the Code Name of a component on the Core");
+    if (scope === "control" && !isAddressPart(control)) return error(res, "control must be the name of a control on the component");
+    if (body.rev !== undefined && !isLine(body.rev, 64)) return error(res, "rev must be the revision GET /api/qsys/allowlist answered");
+    if (body.dryRun !== undefined && typeof body.dryRun !== "boolean") return error(res, "dryRun must be true or false");
+    const catalog = qsysService.getCatalog();
+    if (!catalog) return error(res, "the Q-SYS Core is not connected, so its controls and ranges are not known", 503);
+    const byName = new Map(catalog.components.map((x) => [x.name, x]));
+    const comps = scope === "all" ? catalog.components : [byName.get(component as string)];
+    if (comps.some((x) => !x)) return error(res, `the Core has no component ${scrubCause(component)}`, 404);
+    const candidates: AllowEntry[] = [];
+    for (const comp of comps as NonNullable<(typeof comps)[number]>[]) {
+      const controls = scope === "control" ? comp.controls.filter((x) => x.Name === control) : comp.controls;
+      if (scope === "control" && controls.length === 0) return error(res, `${scrubCause(component)} has no control ${scrubCause(control)}`, 404);
+      for (const x of controls) {
+        const entry = allowableEntry(comp.type, comp.name, x);
+        if (entry) candidates.push(entry);
+        else if (scope === "control") return error(res, `${comp.name} ${x.Name} cannot be allowed: it is read-only, a meter, or a number the Core gives no range`);
+      }
+    }
+    if (body.dryRun === true) {
+      const listed = new Set((await qsysAllowlist.list()).map(addressKey));
+      const would = candidates.filter((e) => !listed.has(addressKey(e)));
+      return json(res, { count: would.length, components: new Set(would.map((e) => e.component)).size });
+    }
+    const what = scope === "control" ? `named ${component as string}/${control as string}` : scope === "component" ? `writable on ${component as string}` : "writable on the Core";
+    try {
+      json(res, await qsysAllowlist.addMissing(candidates, what, typeof body.rev === "string" ? body.rev : undefined));
     } catch (err) {
       answerAllowlistRefusal(res, err);
     }

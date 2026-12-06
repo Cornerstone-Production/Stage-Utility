@@ -168,6 +168,7 @@ export type Saved = { entries: AllowEntry[]; rev: string };
 
 /** A save that named the revision it read, when the list has moved on since. 409. */
 export class AllowlistRevChanged extends Error {}
+const REV_CHANGED = "the allowlist was changed since this list was read; read it again and make the change on that";
 
 /**
  * The stored list's revision: a hash of what is enforced (the entries, and whether
@@ -201,7 +202,7 @@ function accept(how: "save" | "import", parse: () => AllowEntry[], { replaceInva
       const entries = parse();
       const current = await store.load();
       if (expectRev !== undefined && expectRev !== revOf(current)) {
-        throw new AllowlistRevChanged("the allowlist was changed since this list was read; read it again and make the change on that");
+        throw new AllowlistRevChanged(REV_CHANGED);
       }
       const reason = invalidReason.get(current);
       if (reason !== undefined) {
@@ -246,12 +247,13 @@ async function removeNow(component: string, control: string): Promise<Saved> {
 }
 
 /** addMissing's work, inside the serial step. */
-async function addMissingNow(candidates: AllowEntry[]): Promise<Saved & { added: AllowEntry[] }> {
+async function addMissingNow(candidates: AllowEntry[], what: string, expectRev: string | undefined): Promise<Saved & { added: AllowEntry[] }> {
   let added: AllowEntry[] = [];
   try {
     const next = await store.update((current) => {
       const reason = invalidReason.get(current);
       if (reason !== undefined) throw new AllowlistStoredInvalid(`${invalidPhrase(reason)}. Replace it with a save or an import first`);
+      if (expectRev !== undefined && expectRev !== revOf(current)) throw new AllowlistRevChanged(REV_CHANGED);
       const have = new Set(current.entries.map(addressKey));
       added = candidates.filter((c) => {
         const k = addressKey(c);
@@ -262,7 +264,7 @@ async function addMissingNow(candidates: AllowEntry[]): Promise<Saved & { added:
       // The same object back: nothing to add, and nothing written.
       return added.length === 0 ? current : { entries: parseAllowEntries([...current.entries, ...added]) };
     });
-    if (added.length > 0) console.log(`[qsys] allowlist: added ${scrub(added.length)} control(s) a panel uses, at the Core's own ranges`);
+    if (added.length > 0) console.log(`[qsys] allowlist: added ${scrub(added.length)} control(s) ${scrub(what)}, at the Core's own ranges`);
     return { entries: next.entries, added, rev: revOf(next) };
   } catch (err) {
     console.warn(`[qsys] allowlist add refused: ${scrubCause(errorMessage(err))}`);
@@ -307,10 +309,12 @@ export const qsysAllowlist = {
    * read-modify-write. An entry already listed is never touched, so limits set by
    * hand stay as they are. Over an invalid stored file it is refused
    * (AllowlistStoredInvalid), and a list that would break a rule is refused whole
-   * (AllowlistRefused); either saves nothing. Returns the list and what was added.
+   * (AllowlistRefused); either saves nothing. With `expectRev`, refused
+   * (AllowlistRevChanged) unless the list is still at that revision. `what` finishes the
+   * log line ("a panel uses"). Returns the list and what was added.
    */
-  addMissing(candidates: AllowEntry[]): Promise<Saved & { added: AllowEntry[] }> {
-    return queue.enqueue(() => addMissingNow(candidates));
+  addMissing(candidates: AllowEntry[], what: string, expectRev?: string): Promise<Saved & { added: AllowEntry[] }> {
+    return queue.enqueue(() => addMissingNow(candidates, what, expectRev));
   },
 
   /**

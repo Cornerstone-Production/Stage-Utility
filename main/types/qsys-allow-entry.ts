@@ -3,7 +3,7 @@
 // controls") and by /qsys/manage (Add a control), so a control added either way
 // lands identically.
 
-import type { AllowEntry } from "./qsys";
+import { isMeterComponent, isMeterControl, unwritableReason, type AllowEntry, type QsysControlFacts } from "./qsys";
 
 /** The longest label an allowlist entry may carry. */
 export const MAX_LABEL = 120;
@@ -30,4 +30,20 @@ export function allowEntryFor(component: string, c: CatalogRange): AllowEntry {
     max: ranged ? c.ValueMax! : null,
     confirm: "none",
   };
+}
+
+/**
+ * The entry a control would get if allowed from the catalog, or null when the writer
+ * would not accept it under that entry: read-only (the writer's own rule,
+ * unwritableReason), a number the Core gives no range (an entry's range is the Core's
+ * own, and a number is unwritable without one), or a meter. A meter is a level, not a
+ * setting a panel drives, and so is everything on a meter component (its `hold.time`
+ * included). The one rule "Allow it", "Allow all of a component" and "Allow every
+ * writable control" share, on the server that adds them and in the browser that
+ * offers them.
+ */
+export function allowableEntry(componentType: string, component: string, c: CatalogRange & QsysControlFacts & { Type?: string }): AllowEntry | null {
+  if (isMeterComponent(componentType) || isMeterControl(componentType, { Name: c.Name, Type: String(c.Type ?? "") })) return null;
+  const entry = allowEntryFor(component, c);
+  return unwritableReason(c, entry) === null ? entry : null;
 }
