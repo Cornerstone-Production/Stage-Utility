@@ -100,6 +100,7 @@ interface Server {
   exportAsks: string[][];
   preview: { status: number; body: unknown };
   viewImports: Record<string, unknown>[];
+  importReport: Record<string, unknown>;
   /** Imports sent, and how the next one is answered. */
   imports: Record<string, unknown>[];
   importAnswer: { status: number; body: unknown } | null;
@@ -132,6 +133,7 @@ function freshServer(): Server {
     exportAsks: [],
     preview: { status: 200, body: PREVIEW },
     viewImports: [],
+    importReport: IMPORT_REPORT,
     allows: [],
     allowRefusal: null,
     allowRoom: 1000,
@@ -189,6 +191,8 @@ const PREVIEW = {
   missingSiblings: [],
 };
 const IMPORT_REPORT = {
+  skipped: [] as string[],
+  images: { written: 0, shared: 0, failed: [] as string[] },
   qsysPanels: [
     { id: "n1", name: "Sanctuary mixer", slug: "sanctuary", missingSiblings: [], kind: "volunteer", fileKind: "staff" },
     { id: "n2", name: "Lobby volume", slug: "zone-1-2", renamedFrom: "zone-1", missingSiblings: ["greenroom"], kind: "volunteer", fileKind: "volunteer" },
@@ -206,7 +210,7 @@ const f = stubFetchWithLog((url, init) => {
   if (url === "/api/qsys/panels/import-preview") return reply(server.preview.status, server.preview.body);
   if (url === "/api/views/import") {
     server.viewImports.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
-    return ok(IMPORT_REPORT);
+    return ok(server.importReport);
   }
   if (url.includes("/api/state")) return ok({ views: server.views, outputs: [], appName: "Stage Utility" });
   if (url.endsWith("/qsys-inactive/dismiss")) {
@@ -1124,6 +1128,45 @@ describe("/qsys/manage", () => {
     assert.match(dialogText(), /6 objects stay unbound\. They are on the binding check/);
     assert.match(dialogText(), /Lobby volume names greenroom for its cog menu/);
     assert.match(dialogText(), /The allowlist does not travel in a file/);
+  });
+
+  test("Import: what the import itself reports as not done is on the result, and every panel with a missing sibling is named", async () => {
+    server.importReport = {
+      ...IMPORT_REPORT,
+      skipped: ["The running server did not pick the views up. Restart it before editing them."],
+      images: { written: 0, shared: 0, failed: ["layout-images/logo.png"] },
+      qsysPanels: [
+        { id: "n1", name: "Sanctuary mixer", slug: "sanctuary", missingSiblings: ["greenroom"], kind: "staff", fileKind: "staff" },
+        { id: "n2", name: "Lobby volume", slug: "lobby-2", missingSiblings: ["foyer"], kind: "volunteer", fileKind: "volunteer" },
+      ],
+    };
+    await openImport();
+    await chooseFile();
+    await next();
+    await next();
+    await next();
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Import 2 panels" }));
+    });
+    await wait(60);
+    const notes = document.querySelector("[data-qsys-import-notes]")?.textContent ?? "";
+    assert.match(notes, /did not pick the views up/, "a 200 carrying a restart notice read as a clean success");
+    assert.match(notes, /logo\.png could not be written/);
+    assert.match(dialogText(), /Sanctuary mixer names greenroom/);
+    assert.match(dialogText(), /Lobby volume names foyer/, "only the first panel with a missing sibling was named");
+  });
+
+  test("Import: a clean result carries no notes box", async () => {
+    await openImport();
+    await chooseFile();
+    await next();
+    await next();
+    await next();
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Import 2 panels" }));
+    });
+    await wait(60);
+    assert.equal(document.querySelector("[data-qsys-import-notes]"), null);
   });
 
   test("Import with no Core: the Components step is skipped, the review says so, and the result says the bindings were not checked", async () => {

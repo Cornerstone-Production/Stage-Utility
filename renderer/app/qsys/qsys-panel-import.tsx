@@ -48,7 +48,7 @@ function kindOf(choice: Choice | undefined, fileKind: PanelKind): PanelKind {
   return choice && choice !== "keep" ? choice : fileKind;
 }
 
-export function ImportPanelsDialog({ onClose, onToBindingCheck }: { onClose: () => void; onToBindingCheck: () => void }) {
+export function ImportPanelsDialog({ onClose, onToBindingCheck, onImported }: { onClose: () => void; onToBindingCheck: () => void; onImported: (panelIds: string[]) => void }) {
   const [step, setStep] = useState(0);
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [refused, setRefused] = useState<string | null>(null);
@@ -96,7 +96,9 @@ export function ImportPanelsDialog({ onClose, onToBindingCheck }: { onClose: () 
     try {
       const qsysKinds = Object.fromEntries(Object.entries(kinds).filter(([, c]) => c !== "keep"));
       const qsysRemap = Object.fromEntries(Object.entries(remap).filter(([, to]) => to));
-      setResult(await invoke<ImportReport>("views:import", { bundle: loaded.bundle, qsysKinds, qsysRemap }));
+      const report = await invoke<ImportReport>("views:import", { bundle: loaded.bundle, qsysKinds, qsysRemap });
+      setResult(report);
+      onImported(report.qsysPanels.map((p) => p.id));
     } catch (err) {
       // Back on the review step, with the server's reason: nothing was written.
       logToServer("qsys", `a panel import was refused: ${errorMessage(err)}`);
@@ -113,7 +115,12 @@ export function ImportPanelsDialog({ onClose, onToBindingCheck }: { onClose: () 
 
   return (
     <DialogRoot open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="flex max-h-[calc(100dvh-2rem)] max-w-[560px] flex-col gap-0 p-0 @container" data-qsys-import>
+      <DialogContent
+        className="flex max-h-[calc(100dvh-2rem)] max-w-[560px] flex-col gap-0 p-0 @container"
+        data-qsys-import
+        // The mockup ignores a click on the scrim: a wizard holding a chosen file and its matches is not lost to a stray tap. Esc and Close still leave.
+        onInteractOutside={(e) => e.preventDefault()}
+      >
         {result && preview ? (
           <ResultView report={result} fileName={loaded!.name} onClose={onClose} onToBindingCheck={onToBindingCheck} />
         ) : (
@@ -334,7 +341,7 @@ function ComponentStep({ preview, remap, setRemap }: { preview: QsysImportPrevie
           return (
             <div key={m.component} className="flex flex-col gap-2 border-t border-line p-3 first:border-t-0" data-qsys-import-missing={m.component}>
               <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-                <span className="font-mono font-medium">{m.component}</span>
+                <span className="font-mono text-footnote font-medium">{m.component}</span>
                 {type && <span className="inline-block rounded-full bg-fill px-2 text-caption1 leading-[18px] text-fg-muted">{type}</span>}
                 <span className="text-caption1 text-fg-muted">
                   <Count k={m.objects} one="object" many="objects" /> on <Count k={m.perPanel.length} one="panel" many="panels" />
@@ -454,7 +461,10 @@ function ResultView({ report, fileName, onClose, onToBindingCheck }: { report: I
   const panels = report.qsysPanels;
   const remaps = report.qsysImport?.remaps ?? [];
   const unbound = report.qsysImport?.unbound ?? null;
-  const gap = panels.find((p) => p.missingSiblings.length > 0);
+  const gaps = panels.filter((p) => p.missingSiblings.length > 0);
+  // What the import itself reported as not done: a file's keys it could not use, a server that did not pick the views up,
+  // a picture that did not come across. A 200 with any of these is not a clean success.
+  const notes = [...report.skipped, ...report.images.failed.map((f) => `The picture ${f} could not be written`)];
   const link = (
     <button type="button" className="font-medium underline" onClick={onToBindingCheck}>
       binding check
@@ -517,10 +527,17 @@ function ResultView({ report, fileName, onClose, onToBindingCheck }: { report: I
             Every object is bound to a component in this design.
           </p>
         )}
-        {gap && (
-          <p className="rounded-lg bg-fill px-2.5 py-2 text-caption1 text-fg-muted">
+        {gaps.map((gap) => (
+          <p key={gap.id} className="rounded-lg bg-fill px-2.5 py-2 text-caption1 text-fg-muted">
             {gap.name} names <Mono>{gap.missingSiblings.join(", ")}</Mono> for its cog menu, and no panel has that address. It is kept, the cog menu leaves it out, and the Panels list names it.
           </p>
+        ))}
+        {notes.length > 0 && (
+          <div role="alert" className="flex flex-col gap-1 rounded-lg bg-warn-9/14 px-2.5 py-2 text-caption1 text-warn-11" data-qsys-import-notes>
+            {notes.map((n, i) => (
+              <span key={i}>{n}</span>
+            ))}
+          </div>
         )}
         <p className="text-caption1 text-fg-muted">The allowlist does not travel in a file. Add the controls these panels use under Allowlist, or they stay read-only.</p>
       </div>

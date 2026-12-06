@@ -731,6 +731,9 @@ Look at `/log` and filter for `[qsys]`.
 | `imported <n> panel(s): "<name>" /qsys/<slug> (<kind>[, file said <kind>]), …; `, then either `no components remapped` or `remapped <from> -> <to>`, and `<n> object(s) left unbound` (or `no Core connected, bindings not checked`) | An import from `/qsys/manage` landed: the panels, the kind each landed as, the component matches made, and what stays unbound. |
 | `exported <n> panel(s): "<name>", …` | **Export** wrote a file. |
 | `import preview refused: <why>` | The Import dialog's file was refused when it was read; nothing was written. |
+| `panel export failed: <why>` | **Export** could not build the file (a store could not be read); the page says to see `/log`. |
+| `panel import refused: <why>` | An import from `/qsys/manage` was refused whole, with nothing written: a remap or kind the file or the design cannot take, or a file the importer refuses. The dialog shows the same reason. |
+| `exporting panels was refused: <why>`, `a panel import file was refused by the preview: <why>`, `a panel import was refused: <why>` | From the page: the server refused the export, the file on the Import dialog's first step, or the import; the page shows the same reason. |
 | `allowlist save refused: <why>`, `allowlist import refused: <why>` | An allowlist broke a rule, or the stored file is invalid and the request did not say `replaceInvalid`; the saved list is unchanged. |
 | `qsys-allowlist.json is not a valid allowlist (<why>); nothing is writable, and it is kept until a save says it replaces it` | The stored file breaks a rule, so every write is refused `not-allowed`. Fix the file and restart, or save a list with `replaceInvalid: true`. |
 | `kept the invalid allowlist as qsys-allowlist.json.invalid-<time> before replacing it` | A save replaced an invalid stored file; the old file is beside it in the data directory. |
