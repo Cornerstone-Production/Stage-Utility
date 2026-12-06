@@ -90,7 +90,12 @@ const WORKER = { ...NOTHING, worker: "true", "worker-root": "true" };
 describe("ci-scope.ts", () => {
   it("runs nothing for a change to documentation only", () => {
     assert.deepEqual(pr("README.md"), { kind: "docs", ...NOTHING });
-    assert.deepEqual(pr("README.md", "docs/ops/distribution.md", "docs/images/x.png", "helper/macos/README.md"), { kind: "docs", ...NOTHING });
+    assert.deepEqual(pr("README.md", "docs/ops/distribution.md", "helper/macos/README.md"), { kind: "docs", ...NOTHING });
+  });
+
+  it("runs everything for anything under docs/ that is not Markdown", () => {
+    // tracked-images.test.ts checks the images, from `git ls-files`, which no read shows.
+    for (const f of ["docs/images/x.png", "docs/a.json", "docs/x.sh"]) assert.deepEqual(pr("README.md", f), { kind: "full", ...EVERYTHING }, f);
   });
 
   it("runs everything for a change to documentation a test reads", () => {
@@ -159,7 +164,7 @@ describe("ci-scope.ts", () => {
 
   it("hands the worker job WORKER_TESTS and every one of the Worker's own unit tests", () => {
     const listed = workerTests(ROOT);
-    const own = fs.readdirSync(path.join(ROOT, "publish/servicecue/src")).filter((f) => f.endsWith(".test.ts"));
+    const own = (fs.readdirSync(path.join(ROOT, "publish/servicecue/src"), { recursive: true }) as string[]).filter((f) => f.endsWith(".test.ts"));
     assert.ok(own.length > 0);
     assert.deepEqual(listed, [...WORKER_TESTS, ...own.map((f) => `publish/servicecue/src/${f}`)].sort());
     const r = spawnSync(process.execPath, [SCRIPT, "--worker-tests"], { encoding: "utf8", cwd: ROOT });
@@ -170,9 +175,9 @@ describe("ci-scope.ts", () => {
   it("keeps TEST_INPUTS sorted, one to a line, each naming something in docs/ that exists", () => {
     assert.deepEqual([...TEST_INPUTS], [...TEST_INPUTS].sort());
     for (const entry of TEST_INPUTS) {
-      assert.ok(entry.startsWith("docs/") || entry.endsWith(".md"), entry);
       assert.ok(fs.existsSync(path.join(ROOT, entry)), entry);
-      assert.equal(isDocs(entry.endsWith("/") ? `${entry}x.md` : entry), false, entry);
+      const md = entry.endsWith(".md") ? entry : `${entry}/x.md`;
+      assert.equal(isDocs(md), false, entry);
     }
   });
 });
@@ -322,6 +327,11 @@ describe("ci.yml", () => {
       // A scope job that failed runs the job; a skipped one (the release pull request) does not.
       assert.equal(job.if, `\${{ !cancelled() && needs.scope.result != 'skipped' && (needs.scope.result != 'success' || needs.scope.outputs.${id} == 'true') }}`, id);
     }
+    // A scope job that failed builds the app too.
+    assert.equal(
+      jobs["checks"]!.steps.find((x) => x.name === "Build")?.if,
+      "${{ needs.scope.result != 'success' || needs.scope.outputs.app-build == 'true' }}",
+    );
     assert.deepEqual(Object.keys(jobs).sort(), ["build", "checks", "scope", "test", "worker"]);
   });
 

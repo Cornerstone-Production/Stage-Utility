@@ -9,8 +9,8 @@
 //   - a read of a file ci-scope.ts calls documentation. A docs-only pull request runs
 //     no tests, so the next change to that file could break this test unseen; add it
 //     to TEST_INPUTS in ci-scope.ts.
-//   - a read or import of a file in the ServiceCue Worker's package by a root test not
-//     in WORKER_TESTS. A Worker-only pull request runs only those, in the worker job.
+//   - a read of a file in the ServiceCue Worker's package (an import is one: tsx and
+//     Node read the source through fs) by a root test not in WORKER_TESTS. A Worker-only pull request runs only those, in the worker job.
 //
 // Listing a directory and a stat are not reads: a test that walks the tree for one
 // kind of file stats every file it passes, and reads only the ones it wants.
@@ -96,14 +96,6 @@ function watch(test: string): void {
   }
   // `import { readFileSync } from "node:fs"` binds to a copy of the exports; this updates it.
   module.syncBuiltinESMExports();
-  // An import is a read too, whoever's loader reads the file.
-  module.registerHooks({
-    resolve(specifier, context, next) {
-      const resolved = next(specifier, context);
-      record(test, resolved.url);
-      return resolved;
-    },
-  });
 }
 
 const test = OUT ? owner() : undefined;

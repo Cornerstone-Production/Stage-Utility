@@ -379,8 +379,8 @@ What the scanner flags, and what is dismissed, is in
 which a required check would refuse, so a merge is gated by review of a green PR.
 Which of the CI workflow's jobs a pull request needs is decided by one script,
 `scripts/ci-scope.ts`, in a `scope` job on the files `.github/actions/changed-files`
-lists. A PR that touches only documentation (Markdown anywhere, anything under
-`docs/`) runs none of them, and `build` passes. Documentation the test suite reads is
+lists. A PR that touches only documentation (Markdown, anywhere; an image or any other
+file under `docs/` is not) runs none of them, and `build` passes. Documentation the test suite reads is
 not documentation for this: the release notes and their overrides, the integration
 pages, `docs/contributing.md` and `docs/reference/widgets.md` (`TEST_INPUTS` in the
 script). A PR that touches only test files (`*.test.ts`, `.tsx`, `.mjs`) and
@@ -390,7 +390,9 @@ documentation runs the Worker's job alone, which then also lints the package, ru
 root type-check, builds the public page's bundle, and runs the root tests that read or
 import the Worker
 (`WORKER_TESTS`, plus the Worker's own tests under `src/`). `npm test` keeps both lists
-true: it watches every file each test file's process reads or imports and fails,
+true: it watches the files each test file's process reads or imports through Node's
+`fs` (not a directory listing, a `git` query or a process started without the
+test's flags) and fails,
 naming the test and the file, when a test reads documentation the script would skip
 it for, or a root test outside `WORKER_TESTS` reads the Worker. Anything else (tests
 and the Worker together, support code a test imports, a listing that cannot be read,

@@ -17,11 +17,12 @@
 //           Worker (lint of the package, the root type-check, WORKER_TESTS)
 //   full    anything else, or tests and Worker files together: every job
 //
-// Documentation is Markdown anywhere and everything under docs/, except TEST_INPUTS:
-// the documentation files the test suite itself reads. A change to one of those can
-// fail a test, so it is not a docs-only change. That list is not trusted to stay
-// complete by hand: scripts/test-reads.ts watches every file the suite opens during
-// `npm test`, and the run fails when a test reads a file this script calls docs.
+// Documentation is Markdown, anywhere, except TEST_INPUTS. Anything else under docs/
+// is not: an image there is what tracked-images.test.ts checks (from `git ls-files`,
+// which test-reads.ts cannot see). TEST_INPUTS are the Markdown files the test suite
+// itself reads: a change to one can fail a test. The list is not trusted to stay
+// complete by hand: scripts/test-reads.ts watches the files each test opens during
+// `npm test`, and the run fails when a test reads one this script calls docs.
 //
 // When in doubt it runs everything: a listing that could not be read, one that is
 // empty and one the action could not finish (`all=true`) are all `full`.
@@ -69,15 +70,15 @@ export const WORKER_TESTS = [
 ];
 
 /**
- * The documentation the test suite reads, as a path or a directory ending in "/".
+ * The documentation the test suite reads, as a file or a directory of them.
  * Sorted, one to a line. scripts/test-reads.ts fails the suite when a test reads a
  * docs file outside it.
  */
 export const TEST_INPUTS = [
   "docs/contributing.md",
-  "docs/integrations/",
+  "docs/integrations",
   "docs/reference/widgets.md",
-  "docs/release-notes/",
+  "docs/release-notes",
 ];
 
 export type Kind = "docs" | "test" | "worker" | "full";
@@ -104,12 +105,11 @@ export interface Scope {
   runs: Runs;
 }
 
-/** A test input, or a directory of them (which a test may ask about without its "/"). */
-const isTestInput = (file: string) => TEST_INPUTS.some((entry) => (entry.endsWith("/") ? file.startsWith(entry) || `${file}/` === entry : file === entry));
+const isTestInput = (file: string) => TEST_INPUTS.some((entry) => file === entry || file.startsWith(`${entry}/`));
 
-/** A file only people read: Markdown anywhere, anything under docs/, and not one the tests read. */
+/** A file only people read: Markdown, and not one the tests read. */
 export function isDocs(file: string): boolean {
-  return (file.endsWith(".md") || file.startsWith("docs/")) && !isTestInput(file);
+  return file.endsWith(".md") && !isTestInput(file);
 }
 
 /** A file of the ServiceCue Worker's package that is not documentation. */
