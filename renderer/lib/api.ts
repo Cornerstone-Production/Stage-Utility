@@ -643,6 +643,7 @@ export type IpcChannel =
   | "propresenter:getStatus"
   | "pvp:getStatus"
   | "qsys:addPanelControls"
+  | "qsys:allowControls"
   | "qsys:allowlist"
   | "qsys:bindings"
   | "qsys:catalog"
@@ -653,6 +654,7 @@ export type IpcChannel =
   | "qsys:panelRepairs"
   | "qsys:panelValues"
   | "qsys:pin"
+  | "qsys:removeAllowEntry"
   | "qsys:setAllowlist"
   | "qsys:setPin"
   | "qsys:status"
@@ -1099,10 +1101,20 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
     // changes); a write is one control, checked again on the server.
     case "qsys:addPanelControls":
       return post<T>("/api/qsys/allowlist/add-panel", { panelId: p.panelId });
+    case "qsys:allowControls":
+      return post<T>("/api/qsys/allowlist/allow", {
+        scope: p.scope,
+        ...(typeof p.component === "string" ? { component: p.component } : {}),
+        ...(typeof p.control === "string" ? { control: p.control } : {}),
+        ...(typeof p.rev === "string" ? { rev: p.rev } : {}),
+        ...(p.dryRun === true ? { dryRun: true } : {}),
+      });
     case "qsys:allowlist":
       return apiFetch<T>("/api/qsys/allowlist");
     case "qsys:bindings":
       return apiFetch<T>("/api/qsys/bindings");
+    case "qsys:removeAllowEntry":
+      return post<T>("/api/qsys/allowlist/remove", { component: p.component, control: p.control });
     case "qsys:setAllowlist":
       return put<T>("/api/qsys/allowlist", { entries: p.entries, ...(typeof p.rev === "string" ? { rev: p.rev } : {}), ...(p.replaceInvalid === true ? { replaceInvalid: true } : {}) });
     case "qsys:catalog":

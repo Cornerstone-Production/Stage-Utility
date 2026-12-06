@@ -89,6 +89,13 @@ interface Server {
   patches: { url: string; body: Record<string, unknown> }[];
   patchAnswer: { status: number; body: unknown };
   puts: Record<string, unknown>[];
+  /** Entries sent to /api/qsys/allowlist/remove. */
+  removed: { component: string; control: string }[];
+  /** Bodies sent to /api/qsys/allowlist/allow, and a refusal to answer the next with. */
+  allows: Record<string, unknown>[];
+  allowRefusal: { status: number; body: unknown } | null;
+  /** How many more entries the fake's list says it holds. */
+  allowRoom: number;
   /** Imports sent, and how the next one is answered. */
   imports: Record<string, unknown>[];
   importAnswer: { status: number; body: unknown } | null;
@@ -117,6 +124,10 @@ function freshServer(): Server {
     patches: [],
     patchAnswer: { status: 200, body: {} },
     puts: [],
+    removed: [],
+    allows: [],
+    allowRefusal: null,
+    allowRoom: 1000,
     imports: [],
     importAnswer: null,
     posts: [],
@@ -182,6 +193,24 @@ const f = stubFetchWithLog((url, init) => {
     server.puts.push(body);
     server.allow = { entries: body.entries, invalid: null, rev: `r${server.puts.length + 1}` };
     return ok({ entries: body.entries, rev: server.allow.rev });
+  }
+  if (url === "/api/qsys/allowlist/allow") {
+    const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+    server.allows.push(body);
+    if (server.allowRefusal) return reply(server.allowRefusal.status, server.allowRefusal.body);
+    // What the real route would add on this catalog: the two ranged, writable gains the list lacks.
+    const added = [-10, -20].map((_, i) => ({ component: MIX, control: `output.${i + 1}.gain`, label: "", min: -100, max: i === 0 ? 10 : 20, confirm: "none" }));
+    if (body.dryRun === true) return ok({ count: added.length, components: 1, room: server.allowRoom });
+    const entries = [...(server.allow.entries as unknown[]), ...added];
+    server.allow = { entries, invalid: null, rev: `allowed${server.allows.length}` };
+    return ok({ entries, rev: server.allow.rev, added });
+  }
+  if (url === "/api/qsys/allowlist/remove") {
+    const body = JSON.parse(String(init?.body ?? "{}")) as { component: string; control: string };
+    server.removed.push(body);
+    const entries = (server.allow.entries as { component: string; control: string }[]).filter((e) => !(e.component === body.component && e.control === body.control));
+    server.allow = { entries, invalid: null, rev: `removed${server.removed.length}` };
+    return ok({ entries, rev: server.allow.rev });
   }
   if (url === "/api/qsys/allowlist/export") return ok({ format: "stage-utility-qsys-allowlist", version: 1, entries: server.allow.entries });
   if (url === "/api/qsys/allowlist/import") {
@@ -757,8 +786,9 @@ describe("/qsys/manage", () => {
     assert.ok(screen.getByLabelText("Address"), "the dialog closed on a refused save");
   });
 
-  test("the allowlist: a limit edited and saved, a row removed and saved; an empty box touched marks nothing edited", async () => {
+  test("the allowlist: a limit edited and saved, a row removed at once; an empty box touched marks nothing edited", async () => {
     // A numeric control with no limits yet, beside the gain and the (non-numeric) mute.
+    render(React.createElement(ConfirmHost));
     (server.allow.entries as unknown[]).push({ component: MIX, control: "output.2.gain", label: "", min: null, max: null, confirm: "none" });
     await open("/qsys/manage");
     await wait(60);
@@ -788,16 +818,41 @@ describe("/qsys/manage", () => {
     await wait(40);
     assert.deepEqual((server.puts.at(-1)!.entries as { max: unknown }[]).map((e) => e.max), [0, null, null]);
     assert.equal(screen.queryByText("Save the allowlist") !== null, false, "still edited after a save");
-    // Remove the mute and save.
+    // Remove the mute: its own action, once confirmed, with no Save to find.
     act(() => {
       fireEvent.click(screen.getByLabelText(`Remove ${MIX} mute`));
     });
+    await wait(10);
+    assert.deepEqual(server.removed, [], "the entry went before it was confirmed");
     act(() => {
-      fireEvent.click(screen.getByText("Save the allowlist"));
+      fireEvent.click(screen.getByRole("button", { name: "Remove" }));
     });
     await wait(40);
-    assert.deepEqual((server.puts.at(-1)!.entries as { control: string }[]).map((e) => e.control), ["gain", "output.2.gain"]);
+    assert.deepEqual(server.removed, [{ component: MIX, control: "mute" }]);
+    assert.equal(server.puts.length, 1, "removing went through a whole-list save");
     assert.equal(rows().length, 2);
+    assert.equal(screen.queryByText("Save the allowlist") !== null, false, "a removal left an unsaved edit");
+    // Over unsaved limits a saved row cannot be removed (the page would reload under the edits); a row only the edits hold can.
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Add a control" }));
+    });
+    await wait(40);
+    act(() => {
+      fireEvent.click(document.querySelector(`[data-qsys-component="${MIX}"]`)!);
+    });
+    await wait(10);
+    act(() => {
+      fireEvent.click(document.querySelector('[data-qsys-control="output.1.gain"]')!);
+    });
+    await wait(10);
+    assert.equal(rows().length, 3);
+    assert.equal((screen.getByLabelText(`Remove ${MIX} gain`) as HTMLButtonElement).disabled, true, "a saved row was removable over unsaved edits");
+    act(() => {
+      fireEvent.click(screen.getByLabelText(`Remove ${MIX} output.1.gain`));
+    });
+    await wait(10);
+    assert.equal(rows().length, 2, "a row only the edits held could not be dropped");
+    assert.equal(server.removed.length, 1, "dropping an unsaved row asked the server");
   });
 
   test("Add a control picks from the Core's writable controls, lands as an unsaved row at the Core's range, and saves", async () => {
@@ -841,6 +896,76 @@ describe("/qsys/manage", () => {
     });
     await wait(10);
     assert.equal(document.querySelector('[data-qsys-browser] [data-qsys-control="output.1.gain"]'), null);
+  });
+
+  test("Allow all writable on a component, and Allow every writable control behind a confirmation that counts, add at once; a refusal leaves the list as it was", async () => {
+    render(React.createElement(ConfirmHost));
+    await open("/qsys/manage");
+    await wait(60);
+    const rowsNow = () => document.querySelectorAll("[data-qsys-allowlist] tbody tr").length;
+    assert.equal(rowsNow(), 2);
+    // A refusal says why and leaves the list as it is.
+    server.allowRefusal = { status: 409, body: { error: "the allowlist was changed since this list was read", code: "rev-changed" } };
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Add a control" }));
+    });
+    await wait(40);
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: `Allow all writable controls of ${MIX}` }));
+    });
+    await wait(40);
+    assert.equal(rowsNow(), 2, "a refused allow changed the list");
+    assert.match(document.querySelector('[role="alert"]')?.textContent ?? "", /changed since this list was read\. The list is shown as it is now/, "a stale revision did not say the list was read again");
+    server.allowRefusal = null;
+    server.allows.length = 0;
+    // (b) from the component's row in Add a control.
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Add a control" }));
+    });
+    await wait(40);
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: `Allow all writable controls of ${MIX}` }));
+    });
+    await wait(40);
+    assert.deepEqual(server.allows, [{ scope: "component", component: MIX, rev: "r1" }], "the component allow did not name the component and the revision it read");
+    assert.equal(rowsNow(), 4);
+    assert.equal(server.puts.length, 0, "an allow went through a whole-list save");
+    assert.match(document.body.textContent ?? "", /Allowed 2 writable controls of Lobby_Mixer/);
+    // (c) over the room the list has: said before asking, nothing sent but the preview.
+    server.allowRoom = 1;
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Allow every writable control" }));
+    });
+    await wait(40);
+    assert.match(document.body.textContent ?? "", /room for 1 more, so nothing was allowed/);
+    assert.equal(document.querySelector('[role="alertdialog"], [role="dialog"]'), null, "a confirmation promised what would be refused");
+    assert.deepEqual(server.allows.slice(1), [{ scope: "all", dryRun: true }], "more than the preview was sent");
+    server.allowRoom = 1000;
+    // (c) names how many controls and components, and that the list then protects nothing; Cancel adds nothing.
+    server.allows.length = 0;
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Allow every writable control" }));
+    });
+    await wait(40);
+    assert.deepEqual(server.allows, [{ scope: "all", dryRun: true }], "the count was not asked of the server");
+    const dialog = document.querySelector('[role="alertdialog"], [role="dialog"]')?.textContent ?? "";
+    assert.match(dialog, /adds 2 controls on 1 component/);
+    assert.match(dialog, /protects nothing/);
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    });
+    await wait(40);
+    assert.equal(server.allows.length, 1, "cancelling still allowed");
+    assert.equal(rowsNow(), 4);
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Allow every writable control" }));
+    });
+    await wait(40);
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Allow 2" }));
+    });
+    await wait(40);
+    assert.deepEqual(server.allows.at(-1), { scope: "all", rev: "allowed1" });
   });
 
   test("a listed control the Core says is not a number shows what it is in place of empty limit boxes", async () => {

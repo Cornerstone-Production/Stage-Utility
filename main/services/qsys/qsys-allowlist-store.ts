@@ -44,7 +44,7 @@ export interface AllowlistFile {
   entries: AllowEntry[];
 }
 
-export const MAX_ALLOW_ENTRIES = 1000;
+export const MAX_ALLOW_ENTRIES = 5000;
 const MAX_NAME = 256;
 
 /** A list, or a single entry, that breaks a rule. The message says which and why. */
@@ -52,6 +52,14 @@ export class AllowlistRefused extends Error {
   constructor(message: string) {
     super(message);
     this.name = "AllowlistRefused";
+  }
+}
+
+/** A removal that names an entry the list does not hold. 404. */
+export class AllowlistEntryNotFound extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AllowlistEntryNotFound";
   }
 }
 
@@ -160,6 +168,7 @@ export type Saved = { entries: AllowEntry[]; rev: string };
 
 /** A save that named the revision it read, when the list has moved on since. 409. */
 export class AllowlistRevChanged extends Error {}
+const REV_CHANGED = "the allowlist was changed since this list was read; read it again and make the change on that";
 
 /**
  * The stored list's revision: a hash of what is enforced (the entries, and whether
@@ -193,7 +202,7 @@ function accept(how: "save" | "import", parse: () => AllowEntry[], { replaceInva
       const entries = parse();
       const current = await store.load();
       if (expectRev !== undefined && expectRev !== revOf(current)) {
-        throw new AllowlistRevChanged("the allowlist was changed since this list was read; read it again and make the change on that");
+        throw new AllowlistRevChanged(REV_CHANGED);
       }
       const reason = invalidReason.get(current);
       if (reason !== undefined) {
@@ -217,13 +226,34 @@ function accept(how: "save" | "import", parse: () => AllowEntry[], { replaceInva
 }
 
 
+/** remove's work, inside the serial step. */
+async function removeNow(component: string, control: string): Promise<Saved> {
+  const at = `${component}/${control}`;
+  try {
+    const next = await store.update((current) => {
+      const reason = invalidReason.get(current);
+      if (reason !== undefined) throw new AllowlistStoredInvalid(`${invalidPhrase(reason)}. Replace it with a save or an import first`);
+      const key = addressKey({ component, control });
+      const entries = current.entries.filter((e) => addressKey(e) !== key);
+      if (entries.length === current.entries.length) throw new AllowlistEntryNotFound(`${at} is not on the allowlist`);
+      return { entries };
+    });
+    console.log(`[qsys] allowlist: removed ${scrub(at)}; ${scrub(next.entries.length)} entries left`);
+    return { entries: next.entries, rev: revOf(next) };
+  } catch (err) {
+    console.warn(`[qsys] allowlist remove of ${scrub(at)} refused: ${scrubCause(errorMessage(err))}`);
+    throw err;
+  }
+}
+
 /** addMissing's work, inside the serial step. */
-async function addMissingNow(candidates: AllowEntry[]): Promise<Saved & { added: AllowEntry[] }> {
+async function addMissingNow(candidates: AllowEntry[], what: string, expectRev: string | undefined): Promise<Saved & { added: AllowEntry[] }> {
   let added: AllowEntry[] = [];
   try {
     const next = await store.update((current) => {
       const reason = invalidReason.get(current);
       if (reason !== undefined) throw new AllowlistStoredInvalid(`${invalidPhrase(reason)}. Replace it with a save or an import first`);
+      if (expectRev !== undefined && expectRev !== revOf(current)) throw new AllowlistRevChanged(REV_CHANGED);
       const have = new Set(current.entries.map(addressKey));
       added = candidates.filter((c) => {
         const k = addressKey(c);
@@ -234,7 +264,7 @@ async function addMissingNow(candidates: AllowEntry[]): Promise<Saved & { added:
       // The same object back: nothing to add, and nothing written.
       return added.length === 0 ? current : { entries: parseAllowEntries([...current.entries, ...added]) };
     });
-    if (added.length > 0) console.log(`[qsys] allowlist: added ${scrub(added.length)} control(s) a panel uses, at the Core's own ranges`);
+    if (added.length > 0) console.log(`[qsys] allowlist: added ${scrub(added.length)} control(s) ${scrub(what)}, at the Core's own ranges`);
     return { entries: next.entries, added, rev: revOf(next) };
   } catch (err) {
     console.warn(`[qsys] allowlist add refused: ${scrubCause(errorMessage(err))}`);
@@ -279,10 +309,26 @@ export const qsysAllowlist = {
    * read-modify-write. An entry already listed is never touched, so limits set by
    * hand stay as they are. Over an invalid stored file it is refused
    * (AllowlistStoredInvalid), and a list that would break a rule is refused whole
-   * (AllowlistRefused); either saves nothing. Returns the list and what was added.
+   * (AllowlistRefused); either saves nothing. With `expectRev`, refused
+   * (AllowlistRevChanged) unless the list is still at that revision. `what` finishes the
+   * log line ("a panel uses"). Returns the list and what was added.
    */
-  addMissing(candidates: AllowEntry[]): Promise<Saved & { added: AllowEntry[] }> {
-    return queue.enqueue(() => addMissingNow(candidates));
+  addMissing(candidates: AllowEntry[], what: string, expectRev?: string): Promise<Saved & { added: AllowEntry[] }> {
+    return queue.enqueue(() => addMissingNow(candidates, what, expectRev));
+  },
+
+  /**
+   * Take one entry off the list, as one atomic read-modify-write; answers the list
+   * as saved. Throws AllowlistRefused for an address that is not text,
+   * AllowlistEntryNotFound for one the list does not hold, and AllowlistStoredInvalid
+   * over an invalid stored file; each saves nothing. It names one entry, so it needs
+   * no revision: whatever else moved, that entry is what the caller means to drop. A panel object bound to the control
+   * is not touched: the binding check reports it `not-allowed` and the panel draws it
+   * Unavailable, as it does for a control the Core no longer has.
+   */
+  remove(component: unknown, control: unknown): Promise<Saved> {
+    if (!isAddressPart(component) || !isAddressPart(control)) return Promise.reject(new AllowlistRefused("component and control must be 1 to 256 characters with no control characters"));
+    return queue.enqueue(() => removeNow(component, control));
   },
 
   /** Told after every save that landed (a save, an import, a restore). */

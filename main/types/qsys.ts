@@ -131,6 +131,30 @@ export function isWritable(c: QsysControlFacts, entry: { min: number | null; max
   return unwritableReason(c, entry, viaChoices) === null;
 }
 
+/**
+ * Words for the component Types whose raw string reads worse than the generic
+ * rewrite below. Q-SYS sends only a Type (`mixer`, `meter2`), never Designer's own
+ * label for a component, so this is the app's wording, not the Core's.
+ */
+const COMPONENT_TYPE_WORDS = new Map([
+  ["lcqln_line_in", "Line input"],
+  ["meter2", "Meter"],
+]);
+
+/**
+ * A component's Type in plain words, for the operator beside its Code Name. A Type in
+ * the table above gets its word; a plugin (`%PLUGIN%_<guid>_%FP%_<hash>`) is "Plugin";
+ * any other is its own string made readable (`router_with_output` is "Router with
+ * output"), so a Type this app has never seen still says something.
+ */
+export function componentTypeText(type: string): string {
+  const word = COMPONENT_TYPE_WORDS.get(type);
+  if (word) return word;
+  if (type.startsWith("%PLUGIN%")) return "Plugin";
+  const spaced = type.replace(/[_\-\s]+/g, " ").trim().toLowerCase();
+  return spaced ? spaced[0]!.toUpperCase() + spaced.slice(1) : "Unknown";
+}
+
 /** The levels on a meter component: meter2's `meter.N`, `peak.N` and `rms.N` (Float, read-only). */
 const METER_LEVEL_NAME = /^(meter|peak|rms)\.\d+$/i;
 
