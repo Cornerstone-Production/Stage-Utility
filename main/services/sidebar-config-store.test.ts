@@ -6,23 +6,18 @@
 
 import { strict as assert } from "node:assert";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, describe, test } from "node:test";
+import { describe, test } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 // Set before the module graph loads, so the stores this route reaches read an
 // empty tree instead of the operator's real config.
-const DIR = fs.mkdtempSync(path.join(os.tmpdir(), "sidebar-config-"));
-process.env.STAGE_UTILITY_DATA = DIR;
+const DIR = tempDataDir("sidebar-config-");
 
 const { displaySettingsRoutes } = await import("./routes/display-settings-routes.js");
 const { callRoute } = await import("./routes/route-harness.js");
 const { sidebarConfigStore } = await import("./sidebar-config-store.js");
 const { DEFAULT_SIDEBAR } = await import("./sidebar-arrangement.js");
-
-after(() => {
-  fs.rmSync(DIR, { recursive: true, force: true });
-});
 
 const save = (body: unknown) => callRoute(displaySettingsRoutes, "/api/sidebar", { method: "POST", body: body as never });
 const onDisk = () => JSON.parse(fs.readFileSync(path.join(DIR, "sidebar-config.json"), "utf8")) as unknown;

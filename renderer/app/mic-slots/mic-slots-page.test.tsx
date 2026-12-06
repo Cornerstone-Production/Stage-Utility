@@ -22,7 +22,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { installRenderDom, isPlumbing, mountInAct } from "../../test-dom.js";
+import { installRenderDom, isPlumbing, mountInAct, settle as sharedSettle, resetClientCaches } from "../../test-dom.js";
 
 const teardown = installRenderDom();
 
@@ -85,16 +85,6 @@ function board(spec: string): Slot[] {
   return out;
 }
 
-/** What GET /api/photo-themes answers: the page reads it for Theme photos. */
-let photoState: Record<string, unknown> = {};
-const PHOTO_STATE = (): Record<string, unknown> => ({
-  themes: [],
-  plans: [],
-  connection: { method: "api-key", hint: "sk-…3f2a", state: "connected", reason: null, checkedAt: null },
-  running: 0,
-  queued: 0,
-});
-
 let layouts: Record<string, Slot[]> = {};
 /** A plan's own layout per board, returned when the target names a plan. */
 let overrides: Record<string, Slot[]> = {};
@@ -129,6 +119,8 @@ let holdSave: Promise<void> | null = null;
 /** While set, Save all WRITES (the revisions move) and then answers only once it resolves:
  *  the server's boards:changed frame can reach the page before the answer does. */
 let holdAfterWrite: Promise<void> | null = null;
+/** While set, a board PATCH answers (with the list as it was when the write arrived) only once it resolves. */
+let holdBoardWrite: Promise<void> | null = null;
 /** A custom view with two slots widgets on Left wall, and its layout revision. */
 let withWidgets = false;
 let padRev = 0;
@@ -156,7 +148,8 @@ const STATE = () =>
     views: [
       { id: "v-left", name: "Left Display", kind: "slots", boardId: "b-left", createdAt: "", ...(leftDisplayWidth ? { slotsLayout: { displayWidthIn: leftDisplayWidth } } : {}) },
       { id: "v-right", name: "Right Display", kind: "slots", boardId: "b-right", createdAt: "" },
-      ...(withWidgets ? [{ id: "v-pad", name: "Stage Pad", kind: "custom", createdAt: "", layoutRev: padRev, layout: padLayout ?? PAD_LAYOUT() }] : []),
+      // No `layoutRev` until its first save, as the server sends a view never saved.
+      ...(withWidgets ? [{ id: "v-pad", name: "Stage Pad", kind: "custom", createdAt: "", ...(padRev ? { layoutRev: padRev } : {}), layout: padLayout ?? PAD_LAYOUT() }] : []),
     ],
   }) as unknown as StageState;
 
@@ -192,7 +185,6 @@ const STATE = () =>
       overrideRev: revOf(targets[1]!, "plan"),
     };
   } else if (path === "/api/plans/upcoming") out = { plans: upcomingPlans, cacheAgeMs: 0 };
-  else if (path === "/api/photo-themes" && method === "GET") out = photoState;
   else if (path === "/api/presets" && method === "GET") out = presets;
   else if (path === "/api/integrations/wireless/channels") out = [];
   else if (path === "/api/integrations/wireless/statuses") out = wirelessStatuses;
@@ -230,7 +222,15 @@ const STATE = () =>
     }
   } else if (/^\/api\/boards\/[^/]+$/.test(path) && method === "DELETE") out = STATE();
   else if (/\/copy-from$|\/promote$|\/override\/[^/]+$/.test(path)) out = STATE();
-  else if (/^\/api\/boards\/[^/]+$/.test(path) && method === "PATCH") out = boards;
+  else if (/^\/api\/boards\/[^/]+\/duplicate$/.test(path) && method === "POST") {
+    boards = [...boards, { id: "b-copy", name: "Left wall copy", columnWidthIn: null, createdAt: "", shownOn: [] } as unknown as SlotBoardDTO];
+    out = { id: "b-copy", boards };
+  } else if (/^\/api\/boards\/[^/]+$/.test(path) && method === "PATCH") {
+    const id = path.split("/")[3];
+    const answer = boards.map((b) => (b.id === id ? { ...b, ...JSON.parse(body ?? "{}") } : { ...b }));
+    if (holdBoardWrite) await holdBoardWrite;
+    out = answer;
+  }
   else if (path === "/api/views/v-pad" && method === "PATCH") {
     const sent = JSON.parse(body ?? "{}") as { layout: unknown; layoutRev?: number };
     if (sent.layoutRev !== undefined && sent.layoutRev !== padRev) {
@@ -256,20 +256,12 @@ const React = (await import("react")).default;
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { MicSlotsPage } = await import("./mic-slots-page.js");
 const { registerTargetGuard, __setEditingTargetForTests } = await import("../../settings/sections/editing-target.js");
-const { __resetForTests } = await import("../../main/use-stage-state.js");
-const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
 const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
 const { Toaster } = await import("../../components/ui/toast.js");
 const { PageActionsProvider, PageActionsSlot } = await import("../page-actions.js");
 
-const settle = async () => {
-  for (let i = 0; i < 8; i++) {
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 0));
-    });
-  }
-};
+const settle = () => sharedSettle({ turns: 8 });
 
 let client: InstanceType<typeof QueryClient> | null = null;
 async function mount() {
@@ -278,14 +270,12 @@ async function mount() {
   await settle();
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   cleanup();
-  __resetForTests();
-  __resetReplayCacheForTests();
+  await resetClientCaches();
   __setEditingTargetForTests(null);
   registerTargetGuard("mic-slots", null);
   boards = BOARDS();
-  photoState = PHOTO_STATE();
   layouts = { "b-left": board("a | b+c | ~s | d"), "b-right": board("x | y") };
   overrides = {};
   typeLayouts = {};
@@ -296,6 +286,7 @@ beforeEach(() => {
   revs = {};
   holdSave = null;
   holdAfterWrite = null;
+  holdBoardWrite = null;
   wirelessStatuses = [];
   chargerBays = [];
   withWidgets = false;
@@ -1585,6 +1576,33 @@ describe("boards:changed", () => {
     assert.ok(!unsaved(), "saved");
     assert.equal(!!within(section("b-left")).queryByRole("alert"), false);
   });
+
+  // Save all's answer is the whole stage state, and the server pushes that state before it answers. This page
+  // renders from the shared stream's copy, so the answer's write to the query cache is the
+  // evidence: it happens when nothing newer arrived while the save was out, and not otherwise.
+  for (const [what, pushed] of [
+    ["is installed when nothing newer arrived while it was out", false],
+    ["is not installed over a state push that arrived while it was out", true],
+  ] as const) {
+    test(what, async () => {
+      await mount();
+      // Watched as it happens: this client keeps nothing nobody observes (gcTime 0).
+      let installed = 0;
+      const off = client!.getQueryCache().subscribe((e) => {
+        if (e.type === "updated" && e.action.type === "success" && e.query.queryKey[0] === "stage:getState") installed++;
+      });
+      await frame(changed(1, "b-right"));
+      await click(leftSlot());
+      let release!: () => void;
+      holdAfterWrite = new Promise<void>((r) => (release = r));
+      await click(screen.getByRole("button", { name: "Save all" }));
+      if (pushed) await act(async () => emit("stage:state-changed", STATE()));
+      release();
+      await settle();
+      off();
+      assert.equal(installed, pushed ? 0 : 1);
+    });
+  }
 });
 
 describe("live readings on the previews", () => {
@@ -1754,6 +1772,77 @@ describe("a dialog whose write failed", () => {
   });
 });
 
+// A board write answers the whole list as the write left it. The server announces the change on
+// boards:changed before it answers, and the frame only triggers a re-read, so a re-read that lands
+// first used to be overwritten by the older list. Each case holds the write, has another window
+// rename the board, lets the page re-read, and then lets the old answer through.
+describe("a board write answered after a newer boards:changed frame", () => {
+  const elsewhere = () => {
+    boards = boards.map((b) => (b.id === "b-left" ? { ...b, name: "Renamed elsewhere" } : b));
+  };
+  /** `named`: what the board is called once the write's own answer is installed. */
+  const sites: [string, string, () => Promise<void>][] = [
+    [
+      "rename",
+      "Sanctuary",
+      async () => {
+        await openMenu(screen.getByRole("button", { name: "Board actions for Left wall" }));
+        await choose(screen.getByRole("menuitem", { name: "Rename" }));
+        const field = screen.getByLabelText("Rename Left wall") as HTMLInputElement;
+        await act(async () => {
+          fireEvent.change(field, { target: { value: "Sanctuary" } });
+          fireEvent.blur(field);
+        });
+        await settle();
+      },
+    ],
+    [
+      "charger layout",
+      "Left wall",
+      async () => {
+        await openMenu(screen.getByRole("button", { name: "Board actions for Left wall" }));
+        await choose(screen.getByRole("menuitem", { name: "Charger layout…" }));
+        await click(screen.getByRole("switch", { name: "Align to chargers" }));
+        await click(within(screen.getByRole("dialog")).getByRole("button", { name: "Apply" }));
+      },
+    ],
+  ];
+  for (const [what, named, write] of sites) {
+    for (const [when, pushed] of [
+      ["does not paint over the list that frame re-read", true],
+      ["control: is installed when no frame arrived while it was out", false],
+    ] as const) {
+      test(`${what} ${when}`, async () => {
+        await mount();
+        let release!: () => void;
+        holdBoardWrite = new Promise<void>((r) => (release = r));
+        await write();
+        if (pushed) {
+          elsewhere();
+          await act(async () => emit("boards:changed", { epoch: "e1", seq: 1, boards: [{ id: "b-left", meta: true, targets: [] }] }));
+          await settle();
+          assert.ok(screen.queryByLabelText("Renamed elsewhere"), "the re-read never landed");
+        }
+        release();
+        await settle();
+        assert.equal(!!screen.queryByLabelText("Renamed elsewhere"), pushed, "the write's older list replaced the re-read");
+        if (!pushed) assert.ok(screen.queryByLabelText(named), `the answer was not installed (no board called ${named})`);
+      });
+    }
+  }
+});
+
+describe("duplicating a board", () => {
+  // The copy is in the list because the page re-reads it after the answer, not because the answer is installed.
+  test("the copy appears", async () => {
+    await mount();
+    await openMenu(screen.getByRole("button", { name: "Board actions for Left wall" }));
+    await choose(screen.getByRole("menuitem", { name: "Duplicate board" }));
+    await settle();
+    assert.ok(screen.queryByLabelText("Left wall copy"), "the copy never showed");
+  });
+});
+
 describe("duplicating a board with unsaved changes", () => {
   test("says the copy is of the saved layout, and Cancel duplicates nothing", async () => {
     await mount();
@@ -1763,156 +1852,5 @@ describe("duplicating a board with unsaved changes", () => {
     assert.ok((alertDialog().textContent ?? "").includes("unsaved"), "it says the unsaved changes are not in the copy");
     await click(within(alertDialog()).getByRole("button", { name: "Cancel" }));
     assert.equal(requests.filter((r) => r.method === "POST" && r.url.endsWith("/duplicate")).length, 0);
-  });
-});
-
-// ── Theme photos, in the top bar ────────────────────────────────────────────
-
-describe("Theme photos in the top bar", () => {
-  const button = () => screen.getByRole("button", { name: "Theme photos" }) as HTMLButtonElement;
-
-  test("a Default says why it is off, in the line under the bar, and offers the plan", async () => {
-    await mount();
-    assert.equal(button().disabled, true);
-    assert.match(document.querySelector("[data-theme-photos-reason]")?.textContent ?? "", /Theme photos is off\. Theme photos is per service: pick a plan\./);
-  });
-
-  test("on a plan with a working key it is on, and there is no reason line", async () => {
-    planId = "p1";
-    await mount();
-    assert.equal(button().disabled, false);
-    assert.equal(document.querySelector("[data-theme-photos-reason]"), null);
-  });
-
-  test("on a plan with no key, or one OpenAI rejected, it still opens, and the switch stays in the bar", async () => {
-    planId = "p1";
-    const approved = { personId: "9001", name: "Alex", status: "approved", approved: { url: "u", fromPlanId: null, fromDate: null, approvedAt: "", stale: false }, pending: null };
-    const theme = { id: "th-aaaaaaaaaaaa", name: "Christmas", prompt: "p", promptChanged: false, createdAt: "", lastUsedDate: null, keptUntil: "2027-03-20", plans: [], people: [approved] };
-    const choice = { planId: "p1", serviceTypeId: "st-1", sortDate: null, themeId: "th-aaaaaaaaaaaa", show: "themed" };
-    for (const connection of [
-      { method: null, hint: null, state: "not-connected", reason: null, checkedAt: null },
-      { method: "api-key", hint: "sk-…3f2a", state: "invalid-key", reason: "OpenAI rejected the API key", checkedAt: "" },
-    ]) {
-      cleanup();
-      photoState = { ...PHOTO_STATE(), themes: [theme], plans: [choice], connection };
-      await mount();
-      assert.equal(button().disabled, false, connection.state);
-      assert.equal(document.querySelector("[data-theme-photos-reason]") === null, true, connection.state);
-      assert.ok(screen.getByRole("group", { name: /Photos shown on screens/ }), `${connection.state}: themed photos can still be taken off the screens`);
-      await click(button());
-      assert.ok(document.querySelector("[data-photo-themes-panel]"), connection.state);
-    }
-  });
-
-  test("pressing it opens the sheet for this plan, and pressing it again puts it away", async () => {
-    planId = "p1";
-    await mount();
-    await click(button());
-    assert.ok(document.querySelector("[data-photo-themes-panel]"));
-    assert.equal(button().getAttribute("aria-pressed"), "true");
-    await click(button());
-    assert.equal(document.querySelector("[data-photo-themes-panel]"), null);
-  });
-
-  test("the Original | Themed switch is in the bar only when the plan's theme has an approved photo", async () => {
-    planId = "p1";
-    const person = { personId: "9001", name: "Alex", status: "approved", approved: { url: "u", fromPlanId: null, fromDate: null, approvedAt: "", stale: false }, pending: null };
-    const theme = (people: unknown[]) => ({ id: "th-aaaaaaaaaaaa", name: "Christmas", prompt: "p", promptChanged: false, createdAt: "", lastUsedDate: null, keptUntil: "2027-03-20", plans: [], people });
-    const choice = { planId: "p1", serviceTypeId: "st-1", sortDate: null, themeId: "th-aaaaaaaaaaaa", show: "themed" };
-    photoState = { ...PHOTO_STATE(), themes: [theme([])], plans: [choice] };
-    await mount();
-    assert.equal(screen.queryByRole("group", { name: /Photos shown on screens/ }), null);
-    cleanup();
-    photoState = { ...PHOTO_STATE(), themes: [theme([person])], plans: [choice] };
-    await mount();
-    assert.ok(screen.getByRole("group", { name: /Photos shown on screens/ }));
-  });
-
-  const inspectorState = () => document.querySelector("[data-mic-inspector]")?.getAttribute("data-mic-inspector");
-  /** What a real click does: down (focus lands here, and selects), then up, then click. */
-  const press = async (el: Element) => {
-    await act(async () => {
-      fireEvent.pointerDown(el, { button: 0 });
-      fireEvent.mouseDown(el, { button: 0 });
-      act(() => { (el as HTMLElement).focus(); });
-      fireEvent.pointerUp(el, { button: 0 });
-      fireEvent.mouseUp(el, { button: 0 });
-      fireEvent.click(el);
-    });
-    await settle();
-  };
-  const sheet = () => document.querySelector("[data-photo-themes-panel]");
-
-  test("a slot is selected, then Theme photos opens: the inspector gives way", async () => {
-    planId = "p1";
-    await mount();
-    await press(card("a"));
-    assert.equal(inspectorState(), "open", "selecting a slot opens the inspector");
-    await click(button());
-    assert.ok(sheet());
-    assert.equal(inspectorState(), "closed", "one sheet at a time on the right");
-  });
-
-  test("Theme photos is open, then a slot is selected: the sheet gives way to the inspector", async () => {
-    planId = "p1";
-    await mount();
-    await click(button());
-    assert.ok(sheet());
-    await press(card("a"));
-    assert.equal(sheet(), null, "selecting a slot puts Theme photos away");
-    assert.equal(inspectorState(), "open");
-  });
-
-  test("with a plan present, switching to its Default turns Theme photos off and offers the plan", async () => {
-    planId = "p1";
-    await mount();
-    assert.equal(button().disabled, false);
-    await click(screen.getByRole("button", { name: /default$/ }));
-    assert.equal(button().disabled, true);
-    const line = document.querySelector("[data-theme-photos-reason]")!;
-    assert.match(line.textContent ?? "", /per service: pick a plan/);
-    await click(within(line as HTMLElement).getByRole("button", { name: "Switch to this plan" }));
-    assert.equal(button().disabled, false, "and the offered switch goes back to the plan");
-  });
-
-  test("a key rejected while the sheet is open leaves it open", async () => {
-    planId = "p1";
-    await mount();
-    await click(button());
-    assert.ok(sheet());
-    photoState = { ...PHOTO_STATE(), connection: { method: "api-key", hint: "sk-…3f2a", state: "invalid-key", reason: "x", checkedAt: "" } };
-    await act(async () => emit("photo-themes:changed", { epoch: "e", seq: 1, running: 0, queued: 0, active: [] }));
-    await settle();
-    assert.ok(sheet(), "losing the key is no reason to take the sheet away");
-    assert.equal(button().disabled, false);
-  });
-
-  test("a reason that appears while the sheet is open closes it, and it does not reopen when the reason clears", async () => {
-    planId = "p1";
-    await mount();
-    await click(button());
-    assert.ok(sheet());
-    await click(screen.getByRole("button", { name: /default$/ }));
-    assert.equal(sheet(), null);
-    assert.equal(button().disabled, true);
-    await click(within(document.querySelector("[data-theme-photos-reason]") as HTMLElement).getByRole("button", { name: "Switch to this plan" }));
-    assert.equal(button().disabled, false);
-    assert.equal(sheet(), null, "it stays shut until the operator opens it");
-  });
-
-  test("Escape in a board's rename box ends the rename and leaves Theme photos open", async () => {
-    planId = "p1";
-    await mount();
-    await click(button());
-    await openMenu(screen.getByRole("button", { name: "Board actions for Left wall" }));
-    await choose(screen.getByRole("menuitem", { name: "Rename" }));
-    const input = screen.getByLabelText("Rename Left wall");
-    // jsdom leaves the closed menu's Radix layer registered, and it eats one Escape on the way: spend it
-    // on the body (the sheet and the rename must both survive that), so the next one reaches the input.
-    await act(async () => void fireEvent.keyDown(document.body, { key: "Escape" }));
-    assert.ok(sheet());
-    await act(async () => void fireEvent.keyDown(input, { key: "Escape" }));
-    assert.equal(screen.queryByLabelText("Rename Left wall"), null, "the rename ended");
-    assert.ok(sheet(), "the sheet did not");
   });
 });

@@ -9,6 +9,7 @@ import { adoptLegacyStoreFile } from "./store-file-adoption.js";
 import type { RestoreCheck } from "./restore-check.js";
 import { registerStore, type RenamedFrom, type StoreClass } from "./store-registry.js";
 import { WriteQueue, atomicWrite } from "./write-queue.js";
+import { scrub, scrubError } from "./scrub.js";
 
 /**
  * A store file that is there but could not be read: EACCES, EIO, EMFILE, a
@@ -46,6 +47,19 @@ interface StoreOptions<T> {
  */
 interface ConfigStoreOptions<T> extends StoreOptions<T> {
   restoreCheck: RestoreCheck;
+}
+
+/** Told after any store's write lands. See onAnyStoreSaved(). */
+const anySavedListeners: (() => void)[] = [];
+
+/**
+ * Call `listener` after any store's write lands: the disk takes writes again.
+ * For a holder of a change whose own save failed (saved-list.ts), which has
+ * nothing else to tell it when the disk has room. Runs synchronously after the
+ * write, like onSaved(), so it may queue I/O but must not do any before returning.
+ */
+export function onAnyStoreSaved(listener: () => void): void {
+  anySavedListeners.push(listener);
 }
 
 export class DataStore<T> {
@@ -161,14 +175,15 @@ export class DataStore<T> {
       if (this.cache === data) this.cache = previous;
       throw err;
     }
-    for (const listener of this.savedListeners) {
+    const listeners = [...this.savedListeners.map((l) => () => l(previous, data)), ...anySavedListeners];
+    for (const listener of listeners) {
       // The write LANDED. A listener that throws must not turn it into a failed
       // save: the operator would retry, or read their work as lost, with the file
       // already correct. So it is said, once, here, on the store's own tag.
       try {
-        listener(previous, data);
+        listener();
       } catch (err) {
-        console.error("[data-store] a listener to a store's saves threw; the save itself landed:", this.filename, errorMessage(err));
+        console.error("[data-store] a listener to a store's saves threw; the save itself landed:", this.filename, scrub(errorMessage(err), 1000));
       }
     }
   }
@@ -244,7 +259,7 @@ export class DataStore<T> {
         movedAside
           ? `[data-store] ${this.filename} could not be parsed (corrupt). Backed up to ${this.filename}.corrupt-* and starting fresh — recover history from that copy.`
           : `[data-store] ${this.filename} could not be parsed (corrupt) and could not be moved aside; starting fresh — copy ${this.filename} somewhere safe before the next save replaces it.`,
-        err,
+        scrubError(err),
       );
       // A save's whole write-plus-rename can complete between the defaults being
       // installed above and the quarantine rename actually running: it is the
@@ -262,7 +277,7 @@ export class DataStore<T> {
           console.error(
             "[data-store] could not rewrite the save that landed during the corrupt-file quarantine; it is still correct in memory but missing on disk until the next save:",
             this.filename,
-            rescueErr,
+            scrubError(rescueErr),
           );
         });
       }
@@ -282,7 +297,7 @@ export class DataStore<T> {
     const failure = new StoreReadError(this.filename, err);
     if (!this.readFailure) {
       console.error(
-        `[data-store] ${failure.message}: ${errorMessage(err)}. ` +
+        `[data-store] ${scrub(failure.message, 1000)}: ${scrub(errorMessage(err), 1000)}. ` +
           "Running on its defaults without saving them, and refusing saves to it until the server restarts. Fix the permissions or the disk, then restart.",
       );
     }
@@ -331,6 +346,15 @@ export class DataStore<T> {
 
   async save(data: T): Promise<void> {
     await this.enqueue(() => this.writeRaw(data));
+  }
+
+  /**
+   * Resolves once every write queued before this call has landed or failed. A save sits in the
+   * queue while an earlier one is written and only then moves the cache, so a load() before
+   * that returns a list older than one a writer has already put in memory.
+   */
+  settled(): Promise<void> {
+    return this.enqueue(async () => {});
   }
 
   /**

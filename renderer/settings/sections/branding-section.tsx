@@ -1,12 +1,13 @@
 import { useState, useRef, useEffect, type ChangeEvent } from "react";
 import { Tooltip } from "../../components/ui/tooltip";
 import { FieldLabel, Button, Input, Switch, toast } from "../../components/ui";
-import { invoke } from "../../lib/api";
+import { invoke, pageIsLeaving } from "../../lib/api";
 import type { SectionProps } from "../types";
 import { cn } from "../../lib/cn";
 import { ColorField } from "../../components/ui/color-field";
 import { useResyncOn } from "@renderer/lib/use-resync-on";
 import { useTrailingCommit } from "../../lib/use-trailing-commit";
+import { useNameDraft } from "../../lib/use-name-draft";
 import { errorMessage } from "@main/services/errors";
 import { DEFAULT_ICON_BACKGROUND, NO_TAB_BACKGROUND } from "@main/services/install-metadata";
 import { logToServer } from "../../lib/client-log";
@@ -16,16 +17,15 @@ import { AvatarDialog, EmptySlotDialog, IconDialog, LogoDialog, type EditorSlot,
 import { LogoCropper } from "./logo-cropper";
 import { useSearchParam } from "../../lib/use-search-param";
 import { MAX_APP_NAME } from "@main/services/app-name";
+import { LOGO_LIMIT_LABEL, MAX_LOGO_BYTES } from "@main/types/limits";
 import { LOGO_REQUEST_PARAM, LOGO_REQUEST_VALUE } from "./branding-links";
+import { useLatestRef } from "../../lib/use-latest-ref";
 
 // Convenience presets for the brand accent (any org can also pick a custom hex).
 // Kept non-generic: a considered blue plus a few distinct hues. Semantic status
 // colors (green/red/amber) are separate and never themed.
 const ACCENT_PRESETS = ["#2e6691", "#3b82a6", "#5b9bd8", "#6e56cf", "#0d9488", "#c2410c"];
 
-// Keep in sync with the server-side cap in remote-server.ts (~1.5 MB decoded
-// leaves headroom under the 2 MB data-URL limit).
-const MAX_LOGO_BYTES = 1_500_000;
 const ACCEPTED = "image/png,image/jpeg,image/svg+xml,image/webp";
 const ACCEPTED_TYPES = ACCEPTED.split(",");
 
@@ -47,7 +47,8 @@ export function BrandingSection({
   stageState,
   handlers,
 }: Pick<SectionProps, "stageState" | "handlers">) {
-  const [name, setName] = useState(stageState.appName);
+  // A refused save puts the saved name back (useNameDraft), as the sidebar's field does.
+  const name = useNameDraft(stageState.appName, (renamed) => handlers.handleSetBranding({ name: renamed }));
   /** Which asset's dialog is open. */
   const [dialog, setDialog] = useState<Target | null>(null);
   /** The open dialog's crop editor. */
@@ -79,10 +80,7 @@ export function BrandingSection({
   // depend on `handlers` through this ref, not through their dependency lists: a
   // page that hands down a new `handlers` on a render would otherwise flush the
   // pending save early and defeat the debounce.
-  const handlersRef = useRef(handlers);
-  useEffect(() => {
-    handlersRef.current = handlers;
-  }, [handlers]);
+  const handlersRef = useLatestRef(handlers);
   const commitAccent = useTrailingCommit<string>((next) => {
     handlersRef.current.handleSetBranding({ accentColor: next });
   }, 250);
@@ -118,19 +116,6 @@ export function BrandingSection({
     setAccentDraft(stageState.accentColor ?? "#2e6691");
   });
 
-  useResyncOn([stageState.appName], () => {
-    setName(stageState.appName);
-  });
-
-  function commitName() {
-    const trimmed = name.trim();
-    if (!trimmed || trimmed === stageState.appName) {
-      setName(stageState.appName);
-      return;
-    }
-    handlers.handleSetBranding({ name: trimmed });
-  }
-
   function openPicker(target: Target) {
     pickTarget.current = target;
     fileRef.current?.click();
@@ -144,7 +129,7 @@ export function BrandingSection({
       return;
     }
     if (file.size > MAX_LOGO_BYTES) {
-      toast.error("Image is too large — please use one under 1.5 MB.");
+      toast.error(`Image is too large — please use one under ${LOGO_LIMIT_LABEL}.`);
       return;
     }
     const seq = ++editSeq.current;
@@ -247,6 +232,8 @@ export function BrandingSection({
     /** Recolor, when this save changes it too: both go in one request, so the
      *  setting and the icon drawn with it never disagree. */
     monochrome?: boolean;
+    /** No success toast: for the redraw Branding makes on opening, which the operator did not ask for. */
+    quiet?: boolean;
   }
 
   /**
@@ -259,21 +246,37 @@ export function BrandingSection({
    * two overlapping ones would land in whichever order their image decodes finished.
    */
   async function makeIcon(build: () => Promise<IconSpec>): Promise<boolean> {
-    if (iconRunning.current) return false;
+    return holdIcon(async () => {
+      try {
+        const { monochrome, quiet, ...spec } = await build();
+        const art = await toIconArt(spec.art);
+        const sizes = await renderIconSizes(art, spec.background, monochrome ?? stageState.appLogoMonochrome);
+        return await handlers.handleSetBranding(
+          {
+            icon: { ...spec, art, ...sizes },
+            ...(monochrome === undefined ? {} : { monochrome }),
+          },
+          quiet,
+        );
+      } catch (err) {
+        logToServer("branding", `the tab and home-screen icon could not be made: ${errorMessage(err)}`);
+        toast.error(`Could not make the icon: ${errorMessage(err)}`);
+        return false;
+      }
+    });
+  }
+
+  /**
+   * Run an icon write with the icon's controls waiting, and drop a second one that starts
+   * while it runs, from the moment of the click. A page that is closing does not wait: a
+   * write that has to leave with it cannot queue behind one that will never land.
+   */
+  async function holdIcon(write: () => Promise<boolean>): Promise<boolean> {
+    if (iconRunning.current && !pageIsLeaving()) return false;
     iconRunning.current = true;
     setIconBusy(true);
     try {
-      const { monochrome, ...spec } = await build();
-      const art = await toIconArt(spec.art);
-      const sizes = await renderIconSizes(art, spec.background, monochrome ?? stageState.appLogoMonochrome);
-      return await handlers.handleSetBranding({
-        icon: { ...spec, art, ...sizes },
-        ...(monochrome === undefined ? {} : { monochrome }),
-      });
-    } catch (err) {
-      logToServer("branding", `the tab and home-screen icon could not be made: ${errorMessage(err)}`);
-      toast.error(`Could not make the icon: ${errorMessage(err)}`);
-      return false;
+      return await write();
     } finally {
       iconRunning.current = false;
       setIconBusy(false);
@@ -299,7 +302,7 @@ export function BrandingSection({
 
   /** Redraw the saved icon from its own art with `change` applied, or, with no icon
    *  yet, just remember the pick for the one about to be made. */
-  async function redrawIcon(change: Partial<Pick<IconSpec, "background" | "tabBackground" | "monochrome">>) {
+  async function redrawIcon(change: Partial<Pick<IconSpec, "background" | "tabBackground" | "monochrome" | "quiet">>) {
     await makeIcon(async () => {
       const source = await sourceOf("icon");
       if (!source.art) throw new Error("the saved icon has no art to redraw; replace the icon instead");
@@ -325,24 +328,46 @@ export function BrandingSection({
 
   /** A home-screen swatch. */
   async function pickBackground(hex: string, options?: PickOptions) {
-    if (options?.whenFree && iconRunning.current) {
+    if (options?.whenFree && iconRunning.current && !pageIsLeaving()) {
       queuedPick.current = () => pickBackground(hex);
       return;
     }
     if (!stageState.appIcon192) return setDraftBackground(hex);
     if (hex === stageState.appIconBackground) return;
-    await redrawIcon({ background: hex });
+    // The home-screen colour is baked into four PNGs the browser draws (it decodes the art first),
+    // which cannot finish as the page goes, and five images are over what a keepalive request may
+    // carry. So a page that is leaving saves the colour alone, and the effect below redraws the
+    // images to match the next time Branding opens.
+    if (pageIsLeaving()) await holdIcon(() => handlers.handleSetBranding({ iconBackground: hex }));
+    else await redrawIcon({ background: hex });
   }
 
-  /** A tab swatch: a colour, or "none" for the logo alone. */
+  // The saved colour and the colour the stored images were drawn in differ only after a colour was
+  // saved alone as a page closed. Redraw them, once per such pair per visit: a redraw that fails
+  // (no art to draw from) is logged by makeIcon and tried again the next time Branding opens.
+  const redrawn = useRef("");
+  useEffect(() => {
+    const { appIcon192, appIconBackground, appIconDrawnBackground } = stageState;
+    const pair = `${appIconBackground}/${appIconDrawnBackground}`;
+    if (!appIcon192 || appIconBackground === appIconDrawnBackground || pageIsLeaving() || redrawn.current === pair) return;
+    redrawn.current = pair;
+    void redrawIcon({ background: appIconBackground, quiet: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stageState.appIcon192, stageState.appIconBackground, stageState.appIconDrawnBackground]);
+
+  /**
+   * A tab swatch: a colour, or "none" for the logo alone. The browser draws the tab icon from
+   * the stored art and this colour, so it is a small write of its own and no icon is redrawn:
+   * which is also what lets one still pending as the page closes leave with it.
+   */
   async function pickTabBackground(value: string, options?: PickOptions) {
-    if (options?.whenFree && iconRunning.current) {
+    if (options?.whenFree && iconRunning.current && !pageIsLeaving()) {
       queuedPick.current = () => pickTabBackground(value);
       return;
     }
     if (!stageState.appIcon192) return setDraftTabBackground(value);
     if (value === stageState.appIconTabBackground) return;
-    await redrawIcon({ tabBackground: value });
+    await holdIcon(() => handlers.handleSetBranding({ iconTabBackground: value }));
   }
 
   /**
@@ -452,9 +477,9 @@ export function BrandingSection({
             <FieldLabel>App name</FieldLabel>
             <Describe>Shown in the sidebar, on every display&apos;s top bar and in the browser tab.</Describe>
             <Input
-              value={name}
-              onChange={(e: ChangeEvent<HTMLInputElement>) => setName(e.target.value)}
-              onBlur={commitName}
+              value={name.draft}
+              onChange={(e: ChangeEvent<HTMLInputElement>) => name.setDraft(e.target.value)}
+              onBlur={name.commit}
               onKeyDown={(e) => {
                 if (e.key === "Enter") (e.target as HTMLInputElement).blur();
               }}

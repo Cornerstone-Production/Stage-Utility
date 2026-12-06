@@ -16,21 +16,10 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { eventually, installRenderDom } from "../../test-dom.js";
+import { eventually, installRenderDom, settle } from "../../test-dom.js";
 import { ok, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
 
 const teardown = installRenderDom();
-
-class StubEventSource {
-  static readonly CONNECTING = 0;
-  readyState = 0;
-  onmessage: unknown = null;
-  onerror: unknown = null;
-  addEventListener(): void {}
-  removeEventListener(): void {}
-  close(): void {}
-}
-(globalThis as unknown as { EventSource: unknown }).EventSource = StubEventSource;
 
 const { render, screen, cleanup, act, fireEvent, within } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -49,7 +38,6 @@ type SeenDevice = import("@main/types/kiosk").SeenDevice;
 type Output = import("@main/types/views").Output;
 
 const NOW = "2026-01-01T00:00:00.000Z";
-const settle = () => new Promise((r) => setTimeout(r, 0));
 
 const PI: SeenDevice = { id: "kiosk-aaaa", macs: [], hostname: "lobby-pi", os: "Linux", ip: "192.0.2.10", firstSeen: 1, lastSeen: 2 };
 const SDI: SeenDevice = {
@@ -180,6 +168,18 @@ describe("the gap under the cards", () => {
     assert.ok(section, "the cards' section never drew");
     assert.equal(section.classList.contains("pb-[50vh]"), false, "half a screen of padding sits under the cards again");
     assert.ok(withRunway[0].contains(section), "the runway is not around the cards: the page would end at its last row");
+  });
+});
+
+describe("the flash targets other pages point at", () => {
+  test("A view of your own: Home's readiness check and Getting Started land on the New view row", async () => {
+    // Both flash "views-list". It named the Views tab's list until the views were
+    // folded into this page; nothing carried the id after that, so the flash gave
+    // up quietly. The target is the row holding the control that fixes it.
+    await mountScreens();
+    const target = document.querySelector('[data-flash-id="views-list"]');
+    assert.ok(target, "nothing on the Screens page carries data-flash-id=views-list");
+    assert.ok(within(target as HTMLElement).getByRole("button", { name: "New view" }), "the target does not hold the New view button");
   });
 });
 

@@ -12,7 +12,9 @@ its [allowlist](#allowlist-and-limits).
   request; the Core drops a connection after 60 seconds of silence.
 - If the connection drops, the service reconnects with exponential backoff, capped
   by the PCO-time-aware service window. A logon the Core refuses is retried the
-  same way. The first failure in a run of them is logged; the retries are not.
+  same way. A failure is logged once per outage, and the recovery once it has held
+  ([Connection outages](../ops/updates-and-logs.md#connection-outages)); the
+  retries are not.
 - When the Core reports a new design (a different design code, as after a redeploy
   or a Core restart), the catalog is read again. A second change reported while
   that read runs is read after it.
@@ -46,7 +48,7 @@ the reason it could not connect. `/log` shows the decisions, tagged `[qsys]`; se
 | Port | QRC port. Default 1710. |
 | User, Password | Only if the Core requires a QRC logon. The password is stored encrypted on this machine and is never sent to a browser. |
 | Volunteer meter rate | Meter updates per second for volunteer panels. Whole number, 1 to 30, default 10. |
-| Staff meter rate | Meter updates per second for staff panels. Whole number, 1 to 30, default 20. |
+| Staff meter rate | Meter updates per second for staff panels. Whole number, 1 to 30, default 20. A meter shown on both a staff and a volunteer panel updates at this rate. |
 
 A [volunteer panel](#panels) moves its meters at the volunteer rate, and a staff panel,
 or a console with Q-SYS objects that is not a panel, at the staff rate.
@@ -627,10 +629,11 @@ Look at `/log` and filter for `[qsys]`.
 |---|---|
 | `connecting to <host>:<port>` | The service is dialling. If nothing follows, the address or port is wrong, or the machine is not reachable. |
 | `<host> connection failed: <reason>` | The Core did not answer. `ECONNREFUSED` usually means nothing listens on that port; a timeout means a network path problem. |
-| `logon refused` | The user or password is wrong, or the user lacks access. Test connection reports "The Core refused the user name or password". Logged once; the retries are quiet until it connects. |
+| `logon refused` | The user or password is wrong, or the user lacks access. Test connection reports "The Core refused the user name or password". Logged once per outage; the retries are quiet until it connects. |
 | `logon required, and no user is set` | The Core has Access Control on and the card has no User. Test connection reports "The Core requires a logon: set User and Password". |
-| `connection lost: <reason>` | The connection dropped. The service reconnects with backoff. |
-| `connected to <design> (<n> components, emulator=<bool>)` | Connected and the catalog is read. Few or no components usually means Script Access is not set where it is needed, or no design is running. |
+| `connection lost: <reason>` | The connection dropped. The service reconnects with backoff. Once per outage: a Core that drops and comes back in turn writes one line, not one per drop. |
+| `reachable again after <n> failed attempts (<m> min)` | The Core has answered for two minutes since the outage the lines above began. |
+| `connected to <design> (<n> components, emulator=<bool>)` | Connected and the catalog is read. Written on the first connection after a start or a settings save; a reconnect after a drop is reported by `reachable again` instead. Few or no components usually means Script Access is not set where it is needed, or no design is running. |
 | `design changed, refreshing catalog` | The Core reports a new design code, as after a redeploy or a Core restart. |
 | `a QRC message passed <n> bytes without a terminator, dropping the connection` | One message from the Core ran past 32 MiB without ending. Real designs stay far under that; the service reconnects, and if this repeats, the address is probably not a Q-SYS Core. |
 | `ignoring QRC message with no matching request (id <n>)` | A reply arrived for a request that had already given up after 5 seconds. Occasional lines mean a busy Core or network; a steady stream means replies are consistently slow. Each id is logged once, then every 15 minutes with a count; past eight ids they share one line. |

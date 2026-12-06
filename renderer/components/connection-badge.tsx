@@ -25,29 +25,57 @@
 
 import { Tooltip } from "./ui/tooltip";
 import { Status } from "./ui";
-import type { ReactNode } from "react";
 import { Loader2Icon, CheckCircle2Icon, XCircleIcon } from "lucide-react";
 import { cn } from "../lib/cn";
 
-export type BadgeTone = "ok" | "warn" | "bad" | "off";
+/** Whether `message` begins with `word` as a whole word, in any case. */
+function repeatsWord(message: string, word: string): boolean {
+  if (!message.toLowerCase().startsWith(word.toLowerCase())) return false;
+  return !/\w/.test(message.charAt(word.length));
+}
 
-/** How each tone is dressed: the icon and the word's colour. ConnectionBadge draws its
- *  states from this, and so does anything that has to look like it (OpenAI's tile), so
- *  a change here reaches both. */
-export const TONE_FACE: Record<BadgeTone, { icon: ReactNode; tone: string }> = {
-  ok: { icon: <CheckCircle2Icon className="size-3.5 text-green-10 shrink-0" />, tone: "text-green-10" },
-  bad: { icon: <XCircleIcon className="size-3.5 text-red-10 shrink-0" />, tone: "text-red-10" },
-  warn: { icon: <Status variant="warning" />, tone: "text-fg-muted" },
-  off: { icon: <Status variant="neutral" />, tone: "text-fg-muted" },
-};
+/** The words a row says in place of "Connected" and "Disconnected". Only the two
+ *  states whose word is a matter of what the row IS; an error says its message
+ *  and connecting says it is connecting, whatever the row. */
+export interface ConnectionLabels {
+  connected?: string;
+  disconnected?: string;
+}
+
+/**
+ * The badge on a target card whose thing is switched on or off rather than dialled:
+ * an OSC target is "Active" when it is sending, a RossTalk one is "Connected", and
+ * either is "Disabled" when it is off. Only an error carries its message here: the
+ * card's own fields already say where it points, so a message beside "Connected"
+ * would repeat them.
+ */
+export function TargetBadge({
+  connection,
+  message,
+  connectedWord,
+}: {
+  connection: ConnectionState;
+  message: string | null;
+  connectedWord: string;
+}) {
+  return (
+    <ConnectionBadge
+      connection={connection}
+      message={connection === "error" ? message : null}
+      labels={{ connected: connectedWord, disconnected: "Disabled" }}
+    />
+  );
+}
 
 export function ConnectionBadge({
   connection,
   message,
   inbound,
+  labels,
 }: {
   connection: ConnectionState;
   message?: string | null;
+  labels?: ConnectionLabels;
   /** Nothing dials out, so "disconnected" would name a fault where there is
    *  only an empty room. A listener with no client yet is waiting, not down. */
   inbound?: boolean;
@@ -60,7 +88,11 @@ export function ConnectionBadge({
 
   const face =
     connection === "connected"
-      ? { ...TONE_FACE.ok, word: "Connected" }
+      ? {
+          icon: <CheckCircle2Icon className="size-3.5 text-green-10 shrink-0" />,
+          word: labels?.connected ?? "Connected",
+          tone: "text-green-10",
+        }
       : connection === "connecting"
         ? {
             icon: <Loader2Icon className="size-3.5 text-accent animate-spin shrink-0" />,
@@ -68,16 +100,28 @@ export function ConnectionBadge({
             tone: "text-accent",
           }
         : connection === "error"
-          ? { ...TONE_FACE.bad, word: text ?? "Error" }
+          ? {
+              icon: <XCircleIcon className="size-3.5 text-red-10 shrink-0" />,
+              word: text ?? "Error",
+              tone: "text-red-10",
+            }
           : {
-              ...TONE_FACE[inbound ? "off" : "warn"],
-              word: inbound ? "No clients yet" : "Disconnected",
+              icon: <Status variant={inbound ? "neutral" : "warning"} />,
+              word: inbound ? "No clients yet" : (labels?.disconnected ?? "Disconnected"),
+              tone: "text-fg-muted",
             };
 
-  const full = detail ? `${face.word} — ${detail}` : face.word;
+  // A message that opens with the state word already says it: Test connection
+  // stores the server's own answer here, and those open "Connected to OBS 30.0"
+  // or "Connected — found 3 service type(s)". Beside the word that read
+  // "Connected Connected to OBS 30.0". The word stays and the message loses its
+  // copy of it; a bare "Connected" then adds nothing at all.
+  const repeated = detail !== null && repeatsWord(detail, face.word);
+  const shown = repeated ? detail.slice(face.word.length).replace(/^[\s.!]+/, "") || null : detail;
+  const full = repeated ? (shown ? detail : face.word) : detail ? `${face.word} — ${detail}` : face.word;
   // Only when something can actually be cut off. A tooltip that repeats the two
   // words already on screen is a floating box on every hover over every tile.
-  const tooltip = connection === "error" || detail ? full : null;
+  const tooltip = connection === "error" || shown ? full : null;
 
   return (
     <Tooltip label={tooltip}>
@@ -102,7 +146,7 @@ export function ConnectionBadge({
         >
           {face.word}
         </span>
-        {detail && <span className="text-caption1 text-fg-muted truncate min-w-0">{detail}</span>}
+        {shown && <span className="text-caption1 text-fg-muted truncate min-w-0">{shown}</span>}
       </span>
     </Tooltip>
   );

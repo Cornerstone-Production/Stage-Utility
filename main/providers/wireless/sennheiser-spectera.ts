@@ -4,8 +4,9 @@
 // Transport differs from EW-DX/EW-G4 (which are UDP/45): Spectera's API is REST over
 // HTTPS on port 443 with HTTP Basic Auth — username is the fixed `controlSennheiser`,
 // the password is set on the base station via its WebUI / LinkDesk (API access is
-// disabled until a password exists). Pure-LAN; the base station's cert is typically
-// self-signed, so TLS verification is relaxed. Live updates arrive on an SSE stream:
+// disabled until a password exists). Pure-LAN. Its certificate is remembered on first
+// use and required, by its key, of every request carrying the password: tls-certificate.ts.
+// Live updates arrive on an SSE stream:
 //   GET  /api/ssc/state/subscriptions          → text/event-stream, yields a sessionUUID
 //   PUT  /api/ssc/state/subscriptions/{uuid}    → the resource paths we want pushed
 //
@@ -18,18 +19,38 @@
 
 import { clamp } from "../../services/clamp.js";
 import * as https from "node:https";
+import { sameJson } from "../../services/canonical-json.js";
+import { errorMessage } from "../../services/errors.js";
 import { scrub } from "../../services/scrub.js";
-import { createSseReader, SSE_MAX_BUFFER, type SseEvent, type SseReader } from "../../services/sse-reader.js";
+import { createSseReader, keepSocketAlive, SSE_MAX_BUFFER, type SseEvent, type SseReader } from "../../services/sse-reader.js";
 
-import type { DeviceChannel, DeviceProvider } from "../../types/devices.js";
-import type { ConfigField } from "../../types/integrations.js";
+import type { CertificateChange, DeviceChannel, DeviceProvider, TlsPin, TrustOutcome } from "../../types/devices.js";
 import { DeviceProviderBase, blankChannel, type ChannelState } from "./device-provider-base.js";
+import { PinnedAgent, pinFromStored, pinOf, presentedInstead, readPresentedCertificate, type PresentedCertificate } from "./tls-certificate.js";
 
 const DEBUG = !!process.env.SPECTERA_DEBUG;
 const DEFAULT_PORT = 443;
 const USERNAME = "controlSennheiser"; // fixed per Sennheiser SSCv2 auth
 const RECONNECT_BASE_MS = 3_000;
 const RECONNECT_MAX_MS = 3_600_000; // internal ceiling; the service-window scheduler applies the real cap
+/**
+ * How long the stream may carry nothing before the base station is checked.
+ *
+ * The stream is receive-only: nothing is written to its socket, so a base
+ * station that loses power or network without closing it produces no 'end' and
+ * no 'error', ever. Its event cadence when nothing changes is NOT known (no
+ * hardware to measure, nothing in the public SSCv2 docs), so silence alone does
+ * not mark it offline: a quiet stream gets one request, and only a base station
+ * that answers neither is declared gone. Also bounds a stream request that is
+ * accepted and never answered, which used to sit at "connecting" for ever.
+ */
+const STREAM_IDLE_MS = 20_000;
+/** TCP keep-alive on the stream: the slow backstop, see keepSocketAlive. */
+const STREAM_KEEPALIVE_MS = 10_000;
+/** How long the base station may take: to connect and finish the handshake (the
+ *  agent's and the reader's bound, the TCP connect included), and then to answer
+ *  the check on a quiet stream. */
+const TIMEOUT_MS = 10_000;
 // Resource branches we ask the base station to push.
 const SUBSCRIBE_PATHS = ["/api/mts/paired/all", "/api/rf/channels", "/api/audio/links"];
 
@@ -46,55 +67,112 @@ export function specteraTarget(cfg: Record<string, unknown>): { host: string | n
 export class SennheiserSpectera extends DeviceProviderBase implements DeviceProvider {
   readonly id = "sennheiser-spectera";
   readonly label = "Sennheiser Spectera";
-  readonly configSchema: ConfigField[] = [
-    {
-      key: "host",
-      label: "Base Station IP / Hostname",
-      type: "text",
-      placeholder: "192.168.1.130",
-    },
-    {
-      key: "port",
-      label: "HTTPS Port",
-      type: "number",
-      placeholder: "443",
-    },
-    {
-      key: "password",
-      label: "API Password",
-      type: "password",
-    },
-  ];
 
   private host: string | null = null;
   private port = DEFAULT_PORT;
   private password = "";
   private running = false;
+  /** The certificate every credentialed request requires, and the agent that
+   *  requires it. Null until the first connection remembers one. */
+  private pin: TlsPin | null = null;
+  private agent: PinnedAgent | null = null;
+  /** Handed a remembered certificate that cannot be read (a damaged file): no
+   *  first-use trust, nothing sent, until the operator trusts one. */
+  private pinUnreadable = false;
+  /** The certificate for another key presented in its place, while it is. */
+  private change: CertificateChange | null = null;
+  /** Bumped by every attempt to open the stream, and by disconnect(): a
+   *  certificate read that finds it moved belongs to an attempt that is over. */
+  private attempt = 0;
 
   private req: ReturnType<typeof https.request> | null = null;
+  /** The check sent on a quiet stream, while one is in flight. */
+  private probe: ReturnType<typeof https.request> | null = null;
+  /** The subscription sent on this stream, while it is in flight. */
+  private subscription: ReturnType<typeof https.request> | null = null;
+  /** When the stream last carried a byte. A check that fails after the stream
+   *  has spoken again is stale, not a verdict. */
+  private lastByteAt = 0;
+  /** Instance fields, not constants, so a test can shorten them. */
+  private idleMs = STREAM_IDLE_MS;
+  private timeoutMs = TIMEOUT_MS;
   private sse: SseReader = newSseReader();
   private sessionUuid: string | null = null;
   private reconnectMs = RECONNECT_BASE_MS;
   private channels = new Map<string, ChannelState>();
 
-  // ── DeviceProvider interface ──────────────────────────────────────────────
+  protected logTag(): string {
+    return "[spectera]";
+  }
 
+  /** The base station as a log line names it: two of them must be told apart. */
+  private where(): string {
+    return `${scrub(this.host ?? "?")}:${this.port}`;
+  }
+
+  // ── DeviceProvider interface ──────────────────────────────────────────────
 
   async connect(cfg: Record<string, unknown>): Promise<void> {
     const target = specteraTarget(cfg);
     this.host = target.host;
     this.port = target.port;
     this.password = typeof cfg.password === "string" ? cfg.password : "";
+    // Anything still open belongs to the old settings, and a request it makes
+    // must not go out under the new ones.
+    this.abortStream();
+    // Handed over by the device manager from the connection, never from the
+    // form; its fingerprints are worked out from the certificate again.
+    this.setPin(pinFromStored(cfg.tlsPin));
+    this.pinUnreadable = cfg.tlsPin != null && this.pin === null;
+    this.forgetFailures();
     this.running = true;
     this.openStream();
   }
 
   async disconnect(): Promise<void> {
     this.running = false;
+    this.attempt++;
     this.clearReconnect();
     this.abortStream();
     this.markOffline();
+    this.setChange(null);
     this.setState("disconnected");
+  }
+
+  /**
+   * The operator trusts the certificate the panel showed them, `sha256`. It is
+   * read again, and remembered only if it is still the one presented: what they
+   * confirmed is what the password goes to. The stream then reconnects at once.
+   */
+  async trustPresented(sha256: string): Promise<TrustOutcome> {
+    const host = this.host;
+    if (!this.running || !host) return { ok: false, reason: "The connection is not running." };
+    let cert: PresentedCertificate;
+    try {
+      cert = await this.presented(host);
+    } catch (err) {
+      console.warn(`[spectera] ${this.where()} could not be reached to trust its certificate: ${scrub(errorMessage(err))}`);
+      return { ok: false, reason: `The base station could not be reached: ${errorMessage(err)}` };
+    }
+    if (!this.running) return { ok: false, reason: "The connection was turned off." };
+    if (cert.certSha256 !== sha256) {
+      console.warn(
+        `[spectera] ${this.where()} now presents ${short(cert.certSha256)}, not the ${short(sha256)} the operator trusted; nothing changed`,
+      );
+      // So the dialog's next open shows what is there now.
+      const pin = this.pin;
+      if (this.pinUnreadable || (pin && cert.spkiSha256 !== pin.spkiSha256)) this.setChange(changeFrom(cert, pin));
+      return { ok: false, reason: "The base station is now showing a different certificate." };
+    }
+    this.abortStream();
+    this.remember(cert, new Date().toISOString());
+    this.pinUnreadable = false;
+    this.setChange(null);
+    console.log(`[spectera] ${this.where()} new certificate trusted by the operator (${short(cert.certSha256)})`);
+    this.clearReconnect();
+    this.reconnectMs = RECONNECT_BASE_MS;
+    this.openStream();
+    return { ok: true };
   }
 
   async listChannels(): Promise<DeviceChannel[]> {
@@ -107,51 +185,261 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
     return "Basic " + Buffer.from(`${USERNAME}:${this.password}`).toString("base64");
   }
 
+  /**
+   * Every request this driver makes, all of them carrying the password: the
+   * stream, the subscription, the check. `agent` requires the remembered key
+   * before a byte of the request is written; see PinnedAgent.
+   */
+  private requestOptions(agent: PinnedAgent, path: string, method: string, headers: Record<string, string | number> = {}): https.RequestOptions {
+    return {
+      host: this.host ?? undefined,
+      port: this.port,
+      path,
+      method,
+      headers: { Authorization: this.authHeader(), ...headers },
+      agent,
+    };
+  }
+
   private openStream(): void {
     if (!this.running || !this.host) {
       if (!this.host) this.setState("error");
       return;
     }
+    this.attempt++;
     this.setState("connecting");
+    const agent = this.agent;
+    if (!agent) {
+      // The read sends nothing, so the certificate is remembered even without a password.
+      void this.rememberPresented();
+      return;
+    }
+    if (!this.password) {
+      // The base station keeps its API off until a password is set there, so a
+      // request without one can only be refused. Nothing is sent and nothing is
+      // retried: the save that sets the password reconnects.
+      this.reportFailure("no password", `${this.where()} has no API password; not connecting until one is set`);
+      this.setState("error");
+      return;
+    }
     this.sse = newSseReader();
     this.sessionUuid = null;
 
     const req = https.request(
-      {
-        host: this.host,
-        port: this.port,
-        path: "/api/ssc/state/subscriptions",
-        method: "GET",
-        headers: { Authorization: this.authHeader(), Accept: "text/event-stream" },
-        rejectUnauthorized: false, // base station uses a self-signed cert
-        agent: false,
-      },
+      this.requestOptions(agent, "/api/ssc/state/subscriptions", "GET", { Accept: "text/event-stream" }),
       (res) => {
+        // Past the handshake: the remembered certificate answered.
+        this.setChange(null);
         if (res.statusCode === 401 || res.statusCode === 403) {
-          if (DEBUG) console.log(`[spectera] auth failed (${res.statusCode})`);
+          this.reportFailure(
+            "auth",
+            `${this.where()} refused the API password (HTTP ${res.statusCode}). ` +
+              "Check the password under Wireless Gear, and that API access is enabled on the base station.",
+          );
           res.resume();
+          // Done with this request: its watchdog would otherwise fire while the
+          // retry waits and add a "did not open" line pointing at the network.
+          this.abortStream();
           this.setState("error");
           this.scheduleReconnect();
           return;
         }
         if (res.statusCode !== 200) {
-          if (DEBUG) console.log(`[spectera] unexpected status ${res.statusCode}`);
+          this.reportFailure(`status ${res.statusCode}`, `${this.where()} answered the telemetry stream with HTTP ${res.statusCode}`);
           res.resume();
+          this.abortStream();
+          this.setState("error");
           this.scheduleReconnect();
           return;
         }
         res.setEncoding("utf8");
-        res.on("data", (chunk: string) => this.onSse(chunk));
+        // Raw bytes feed the watchdog, not parsed events: a keep-alive comment
+        // or a half-delivered event is still the base station talking.
+        res.on("data", (chunk: string) => {
+          this.lastByteAt = Date.now();
+          this.armStreamWatchdog();
+          this.onSse(chunk);
+        });
         res.on("end", () => this.onStreamClosed());
         res.on("close", () => this.onStreamClosed());
       },
     );
     this.req = req;
-    req.on("error", (err) => {
-      if (DEBUG) console.log(`[spectera] request error: ${scrub(err.message)}`);
+    req.on("error", (err: NodeJS.ErrnoException) => {
+      const presented = presentedInstead(err);
+      if (presented) {
+        this.onAnotherKey(presented);
+        return;
+      }
+      this.reportFailure(`error ${err.code ?? err.message}`, `${this.where()} stream failed: ${scrub(err.message)}`);
       this.onStreamClosed();
     });
+    keepSocketAlive(req, STREAM_KEEPALIVE_MS);
+    // Armed before the request is answered, so a base station that accepts the
+    // connection and never replies is bounded too.
+    this.armStreamWatchdog();
     req.end();
+  }
+
+  // ── The remembered certificate ──────────────────────────────────────────────
+
+  /**
+   * The certificate presented now, or null when this attempt is over or the
+   * read failed. A failed read is an ordinary connection failure: reported,
+   * and the stream retried.
+   */
+  private async readPresented(): Promise<PresentedCertificate | null> {
+    const host = this.host;
+    if (!host) return null;
+    const attempt = this.attempt;
+    const current = () => this.running && attempt === this.attempt;
+    try {
+      const cert = await this.presented(host);
+      return current() ? cert : null;
+    } catch (err) {
+      if (!current()) return null;
+      const e = err as NodeJS.ErrnoException;
+      this.reportFailure(`error ${e.code ?? e.message}`, `${this.where()} stream failed: ${scrub(errorMessage(err))}`);
+      this.onStreamClosed();
+      return null;
+    }
+  }
+
+  /** The certificate `host` presents now. Each caller handles a failure its own way. */
+  private presented(host: string): Promise<PresentedCertificate> {
+    return readPresentedCertificate(host, this.port, this.timeoutMs);
+  }
+
+  /** Remember `cert` as the one every credentialed request requires, and tell the manager. */
+  private remember(cert: PresentedCertificate, trustedAt: string): void {
+    const pin = pinOf(cert, trustedAt);
+    this.setPin(pin);
+    this.emitCertificate({ pin });
+  }
+
+  /** The agent follows the key: a re-issue keeps it, and the requests in its handshakes. */
+  private setPin(pin: TlsPin | null): void {
+    this.pin = pin;
+    if (!pin) this.agent = null;
+    else if (this.agent?.spkiSha256 !== pin.spkiSha256) this.agent = new PinnedAgent(pin.spkiSha256, this.timeoutMs, (cert) => this.onRememberedKey(cert));
+  }
+
+  /** The remembered key answered. A certificate re-issued for it is remembered
+   *  in place of the old one, keeping when the key was trusted, and said once. */
+  private onRememberedKey(cert: PresentedCertificate): void {
+    const pin = this.pin;
+    if (!pin || cert.spkiSha256 !== pin.spkiSha256 || cert.certSha256 === pin.certSha256) return;
+    this.remember(cert, pin.trustedAt);
+    console.log(`[spectera] ${this.where()} certificate re-issued with the same key (now ${short(cert.certSha256)}); still trusted`);
+  }
+
+  private setChange(next: CertificateChange | null): void {
+    if (sameJson(next, this.change)) return;
+    this.change = next;
+    this.emitCertificate({ change: next });
+  }
+
+  /** No certificate remembered yet: the first connection, or one saved before
+   *  this driver remembered any. Read it, remember it, then open the stream. */
+  private async rememberPresented(): Promise<void> {
+    const cert = await this.readPresented();
+    if (!cert) return;
+    if (this.pinUnreadable) {
+      // Not a first connection: one was remembered and cannot be read. Shown as a
+      // change, and retried on the backoff, until the operator trusts a certificate.
+      this.setChange(changeFrom(cert, null));
+      this.reportFailure(
+        `certificate unreadable ${cert.certSha256}`,
+        `${this.where()} its remembered certificate cannot be read, so nothing is sent until one is trusted (presented ${short(cert.certSha256)})`,
+      );
+      this.onStreamClosed();
+      return;
+    }
+    this.remember(cert, new Date().toISOString());
+    console.log(`[spectera] ${this.where()} certificate remembered (SHA-256 ${short(cert.certSha256)})`);
+    this.openStream();
+  }
+
+  /**
+   * The stream was refused at the handshake: the base station presented a
+   * certificate for another key. Nothing was sent; the connection stays down and
+   * retries on the backoff until the remembered key answers or the operator
+   * trusts the new one.
+   */
+  private onAnotherKey(cert: PresentedCertificate): void {
+    const pin = this.pin;
+    if (pin) this.setChange(changeFrom(cert, pin));
+    // Per certificate, so a third one presented later is news.
+    this.reportFailure(
+      `certificate ${cert.certSha256}`,
+      `${this.where()} presented a different certificate (${short(cert.certSha256)}, remembered ${short(pin?.certSha256 ?? "?")}); ` +
+        "refused before sending the password",
+    );
+    this.onStreamClosed();
+  }
+
+  private armStreamWatchdog(): void {
+    this.armWatchdog(this.idleMs, () => this.onStreamQuiet());
+  }
+
+  /** The stream has carried nothing for `idleMs`. */
+  private onStreamQuiet(): void {
+    if (!this.running || !this.req) return;
+    if (!this.sessionUuid) {
+      // Nothing to check against yet: the stream itself never got going.
+      this.reportFailure(
+        "no answer",
+        `${this.where()} did not open the telemetry stream within ${this.idleMs / 1000}s; marking its packs offline`,
+      );
+      this.onStreamClosed();
+      return;
+    }
+    this.checkBaseStation(this.sessionUuid);
+  }
+
+  /**
+   * Ask a quiet base station whether it is still there. Any HTTP answer, of
+   * any status, proves it is up and the stream is simply quiet; no answer
+   * within `timeoutMs` means it is gone. A base station that rebooted
+   * answers this but resets the old stream's socket on the next TCP keep-alive.
+   */
+  private checkBaseStation(uuid: string): void {
+    const agent = this.agent;
+    if (!this.host || !agent || this.probe) return;
+    const stream = this.req;
+    const sentAt = Date.now();
+    const probe = https.request(
+      // The agent bounds the connect and the handshake (timeoutMs); this
+      // `timeout` starts once it hands the request a connection, and bounds the wait for an answer.
+      { ...this.requestOptions(agent, `/api/ssc/state/subscriptions/${encodeURIComponent(uuid)}`, "GET"), timeout: this.timeoutMs },
+      (res) => {
+        res.resume();
+        if (this.probe !== probe) return;
+        this.probe = null;
+        if (this.running && this.req === stream) this.armStreamWatchdog();
+      },
+    );
+    this.probe = probe;
+    probe.on("timeout", () => probe.destroy(new Error(`no answer within ${this.timeoutMs / 1000}s`)));
+    probe.on("error", (err: Error) => {
+      if (this.probe !== probe) return;
+      this.probe = null;
+      if (!this.running || this.req !== stream) return;
+      // The stream spoke while the check was out: alive after all. Its bytes
+      // re-armed the watchdog, but re-arm here too so a quiet stream is never
+      // left with neither a watchdog nor a check.
+      if (this.lastByteAt > sentAt) {
+        this.armStreamWatchdog();
+        return;
+      }
+      this.reportFailure(
+        "silent",
+        `${this.where()} sent nothing for ${this.idleMs / 1000}s and did not answer a check (${scrub(err.message)}); ` +
+          "marking its packs offline",
+      );
+      this.onStreamClosed();
+    });
+    probe.end();
   }
 
   private onStreamClosed(): void {
@@ -171,46 +459,22 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
   }
 
   private abortStream(): void {
-    if (this.req) {
-      const req = this.req;
-      this.req = null;
-      // BY NAME — these two are the ones openStream() attaches to the REQUEST,
-      // 'response' being the callback passed to https.request(). 'error' is the
-      // one that matters: it calls onStreamClosed(), so destroying a request on
-      // purpose would otherwise schedule a reconnect for a stream we hung up on.
-      // A bare removeAllListeners() would take Node's own listeners with them.
-      //
-      // The data/end/close handlers live on the RESPONSE, which is a different
-      // emitter and was never reachable from here; destroy() below closes it, and
-      // onStreamClosed() is idempotent and gated on `running`.
-      for (const event of ["error", "response"] as const) req.removeAllListeners(event);
-      // An 'error' still arrives AFTER the listeners come off, and it arrives
-      // asynchronously, so the try/catch below cannot see it: Node's HTTP client
-      // manufactures "socket hang up" when a socket closes with a response still
-      // outstanding, which is exactly what destroying a half-open SSE request
-      // does. With nothing listening that is an uncaughtException, and it takes
-      // the whole server down — an operator disabling this integration while it
-      // was mid-reconnect was one keystroke from doing it.
-      //
-      // Absorbed rather than reported: this request was hung up on deliberately,
-      // there is no caller left to hand a failure to, and `running` is already
-      // false. Kept on DEBUG so it is still visible when somebody is pinning the
-      // schema against a real base station.
-      req.on("error", (err: Error) => {
-        if (DEBUG) console.log(`[spectera] discarded stream error after abort: ${scrub(err.message)}`);
-      });
-      try {
-        req.destroy();
-      } catch {
-        /* already gone */
-      }
-    }
+    // The watchdog, and any check or subscription in flight, belong to this
+    // stream: a subscription left running would reach the base station after a
+    // disconnect.
+    this.stopLinkTimers();
+    const open = [this.probe, this.subscription, this.req];
+    this.probe = this.subscription = this.req = null;
+    for (const req of open) if (req) discardRequest(req);
+    // A request hung up on mid-handshake has no socket yet to close with it.
+    this.agent?.abortHandshakes();
   }
 
   // Parse the text/event-stream: events separated by a blank line; each has
   // optional `event:` and one or more `data:` lines. Framing lives in the shared
   // reader (services/sse-reader.ts).
   private onSse(chunk: string): void {
+    this.reportWorking();
     for (const event of this.sse.push(chunk)) this.handleEvent(event);
   }
 
@@ -235,33 +499,47 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
       return;
     }
     this.setState("connected");
+    // Telemetry flowing is what proves the subscription worked: the PUT goes
+    // out once per stream, so its own 2xx can land inside the outage log's
+    // settle window and leave a refusal's run open.
+    this.reportWorking("subscribe");
     this.applyData(data);
   }
 
   private sendSubscription(uuid: string): void {
-    if (!this.host) return;
+    const agent = this.agent;
+    if (!this.host || !agent) return;
     const body = JSON.stringify({ subscribe: SUBSCRIBE_PATHS, requested: SUBSCRIBE_PATHS });
     const put = https.request(
-      {
-        host: this.host,
-        port: this.port,
-        path: `/api/ssc/state/subscriptions/${encodeURIComponent(uuid)}`,
-        method: "PUT",
-        headers: {
-          Authorization: this.authHeader(),
-          "Content-Type": "application/json",
-          "Content-Length": Buffer.byteLength(body),
-        },
-        rejectUnauthorized: false,
-        agent: false,
-      },
+      this.requestOptions(agent, `/api/ssc/state/subscriptions/${encodeURIComponent(uuid)}`, "PUT", {
+        "Content-Type": "application/json",
+        "Content-Length": Buffer.byteLength(body),
+      }),
       (res) => {
+        if (this.subscription === put) this.subscription = null;
         if (DEBUG) console.log(`[spectera] subscribe → status ${res.statusCode}`);
+        // A refused subscription leaves the stream open and "connected" with no
+        // telemetry on it, which nothing else would ever explain.
+        const code = res.statusCode ?? 0;
+        if (code >= 200 && code < 300) this.reportWorking("subscribe");
+        else {
+          this.reportFailure(
+            `subscribe ${code}`,
+            `${this.where()} refused the telemetry subscription (HTTP ${code}); the stream is open but no readings will arrive`,
+            "subscribe",
+          );
+        }
         res.resume();
       },
     );
-    put.on("error", (err) => {
-      if (DEBUG) console.log(`[spectera] subscribe error: ${scrub(err.message)}`);
+    this.subscription = put;
+    put.on("error", (err: NodeJS.ErrnoException) => {
+      if (this.subscription === put) this.subscription = null;
+      this.reportFailure(
+        `subscribe ${err.code ?? err.message}`,
+        `${this.where()} telemetry subscription failed: ${scrub(err.message)}`,
+        "subscribe",
+      );
     });
     put.write(body);
     put.end();
@@ -390,12 +668,59 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
+/** A fingerprint as a log line gives it: its first four bytes. */
+function short(sha256: string): string {
+  return `${sha256.slice(0, 11)}…`;
+}
+
+/** The change a certificate presented in place of `pin` is; "" for a remembered one that cannot be read. */
+function changeFrom(cert: PresentedCertificate, pin: TlsPin | null): CertificateChange {
+  return { presentedSha256: cert.certSha256, presentedValidFrom: cert.validFrom, rememberedSha256: pin?.certSha256 ?? "", rememberedAt: pin?.trustedAt ?? "" };
+}
+
+/**
+ * Hang up on a request this driver no longer wants: the stream, or a check on it.
+ *
+ * BY NAME — 'error', 'response' and the check's 'timeout' are the ones this file
+ * attaches to a request ('response' being the callback passed to
+ * https.request()), and 'socket' is keepSocketAlive's. 'error' is the one that matters: on the stream it calls
+ * onStreamClosed(), so destroying a request on purpose would otherwise schedule
+ * a reconnect for a stream we hung up on. A bare removeAllListeners() would take
+ * Node's own listeners with them.
+ *
+ * The data/end/close handlers live on the RESPONSE, which is a different emitter
+ * and was never reachable from here; destroy() below closes it, and
+ * onStreamClosed() is idempotent and gated on `running`.
+ */
+function discardRequest(req: ReturnType<typeof https.request>): void {
+  for (const event of ["error", "response", "socket", "timeout"] as const) req.removeAllListeners(event);
+  // An 'error' still arrives AFTER the listeners come off, and it arrives
+  // asynchronously, so the try/catch below cannot see it: Node's HTTP client
+  // manufactures "socket hang up" when a socket closes with a response still
+  // outstanding, which is exactly what destroying a half-open SSE request does.
+  // With nothing listening that is an uncaughtException, and it takes the whole
+  // server down — an operator disabling this integration while it was
+  // mid-reconnect was one keystroke from doing it.
+  //
+  // Absorbed rather than reported: this request was hung up on deliberately,
+  // there is no caller left to hand a failure to. Kept on DEBUG so it is still
+  // visible when somebody is pinning the schema against a real base station.
+  req.on("error", (err: Error) => {
+    if (DEBUG) console.log(`[spectera] discarded request error after abort: ${scrub(err.message)}`);
+  });
+  try {
+    req.destroy();
+  } catch {
+    /* already gone */
+  }
+}
+
 /**
  * A fresh reader per connection — a partial event does not survive the stream,
  * and carrying one over would splice the tail of the old stream onto the head of
  * the new one.
  *
- * The overflow line is not DEBUG-gated, unlike the rest of this file's logging.
+ * The overflow line is not DEBUG-gated, unlike the raw-event trace.
  * Everything else here is a successful exchange; this one says telemetry was
  * dropped, and the old runaway guard cleared the buffer in total silence, so a
  * base station flooding the stream left nothing at all to read.

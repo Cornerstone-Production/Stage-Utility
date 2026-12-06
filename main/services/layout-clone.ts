@@ -12,18 +12,10 @@ import { randomUUID } from "node:crypto";
 
 import type { LayoutDTO, LayoutObject, ViewKind } from "../types/stage.js";
 import { externKeyed } from "../types/extern-keyed.js";
+import { cloneWithFreshIds, walkLayoutObjects } from "./layout-walk.js";
 
-// Deep-clone an object and its whole subtree, minting a fresh id at every depth.
-// Nested children must be cloned too, or duplicated Views/templates would share
-// child object references and collide on child ids.
 export function cloneLayoutObject(o: LayoutObject): LayoutObject {
-  return {
-    ...o,
-    id: randomUUID(),
-    style: o.style ? { ...o.style } : undefined,
-    config: { ...o.config },
-    children: o.children?.map(cloneLayoutObject),
-  };
+  return cloneWithFreshIds(o, () => randomUUID());
 }
 
 export function cloneLayout(l: LayoutDTO): LayoutDTO {
@@ -34,24 +26,16 @@ export function cloneLayout(l: LayoutDTO): LayoutDTO {
   };
 }
 
-// Like cloneLayoutObject, but records each old→new id so callers can carry
+// Like cloneLayout, but records each old→new id so callers can carry
 // per-object side data (notes, a widget's board pointer) to the copy.
-function cloneLayoutObjectMapped(o: LayoutObject, idMap: Map<string, string>): LayoutObject {
-  const id = randomUUID();
-  idMap.set(o.id, id);
-  return {
-    ...o,
-    id,
-    style: o.style ? { ...o.style } : undefined,
-    config: { ...o.config },
-    children: o.children?.map((c) => cloneLayoutObjectMapped(c, idMap)),
-  };
-}
-
 export function cloneLayoutWithMap(l: LayoutDTO): { layout: LayoutDTO; idMap: Map<string, string> } {
-  const idMap = new Map<string, string>();
-  const layout: LayoutDTO = { version: 1, canvas: { ...l.canvas }, objects: l.objects.map((o) => cloneLayoutObjectMapped(o, idMap)) };
-  return { layout, idMap };
+  const layout = cloneLayout(l);
+  // The copy has the source's shape, so both walks list the objects in the same order.
+  const before: string[] = [];
+  const after: string[] = [];
+  walkLayoutObjects(l.objects, (o) => before.push(o.id));
+  walkLayoutObjects(layout.objects, (o) => after.push(o.id));
+  return { layout, idMap: new Map(before.map((id, i) => [id, after[i]])) };
 }
 
 /**

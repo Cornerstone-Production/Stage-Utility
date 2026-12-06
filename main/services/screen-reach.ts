@@ -8,7 +8,7 @@
 
 import type { Output, View } from "../types/views.js";
 import { scrub } from "./scrub.js";
-import { walkLayoutObjects } from "./view-refs.js";
+import { walkLayoutObjects } from "./layout-walk.js";
 
 /**
  * The most views one walk will visit. A real wall nests a handful; past this it is

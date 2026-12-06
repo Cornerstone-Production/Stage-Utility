@@ -19,6 +19,7 @@ import { confirm } from "../../components/ui/confirm-dialog";
 import { ContextMenu, type ContextMenuItem } from "../../components/ui/context-menu";
 import { useContextMenuState, useContextMenuTrigger } from "../../components/ui/context-menu-trigger";
 import { useCopyFeedback } from "../../lib/use-copy-feedback";
+import { useAppBaseUrl } from "../../lib/app-base-url";
 import { useRouterHandle } from "../../lib/use-search-param";
 import { cn } from "../../lib/cn";
 import { useResyncOn } from "../../lib/use-resync-on";
@@ -51,7 +52,7 @@ export function VenuesCard({
 }) {
   const [error, setError] = useState<string | null>(null);
   // The status is for reading once, so it stays up longer than a button label: it goes after a few seconds.
-  const { state: copyState, copiedText, copy: copyToClipboard } = useCopyFeedback(COPIED_MS);
+  const { state: copyState, copiedText, copy: copyToClipboard } = useCopyFeedback({ fail: "Couldn't copy the address — it is shown under the header to copy by hand", tag: "stageplots" }, COPIED_MS);
   const copied =
     copyState === "copied" ? `Copied ${copiedText}` : copyState === "failed" ? `Copy this address by hand: ${copiedText}` : null;
   const { menu, open: openMenu, close: closeMenu } = useContextMenuState();
@@ -96,7 +97,9 @@ export function VenuesCard({
     if (ok) await run(() => stageplotsApi.deleteVenue(venue.id));
   };
 
-  const address = (v: VenueView) => `${window.location.origin}${venuePath(v)}`;
+  // The Public address when one is set, as every screen link does (app-base-url.ts).
+  const base = useAppBaseUrl();
+  const address = (v: VenueView) => `${base}${venuePath(v)}`;
   const copyAddress = (v: VenueView) => {
     void copyToClipboard(address(v));
   };

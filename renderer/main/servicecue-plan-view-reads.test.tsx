@@ -18,7 +18,7 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
-import { eventually, installRenderDom, settle, unmountAndTeardown } from "../test-dom.js";
+import { eventually, installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
 import { alerts, ok, reply, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
 
 const teardown = installRenderDom();
@@ -30,8 +30,6 @@ const React = await import("react");
 const { ServiceCuePlan } = await import("./servicecue-plan-view.js");
 const { TooltipProvider } = await import("../components/ui/index.js");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { __resetForTests: resetStageState } = await import("./use-stage-state.js");
-const { __resetReplayCacheForTests: resetReplayCache } = await import("../lib/api.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
 // The stage state is one cache for the whole page, and the stream replays its
@@ -41,11 +39,10 @@ after(() => unmountAndTeardown(cleanup, teardown));
 // app's provider allows. A fresh client per case so one case's cached list is not
 // the next one's starting state.
 let queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-afterEach(() => {
+afterEach(async () => {
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   cleanup();
-  resetStageState();
-  resetReplayCache();
+  await resetClientCaches();
 });
 
 const RUNDOWN: ServiceCueRundownDTO = {
@@ -321,6 +318,21 @@ test("control: every read loads, the plan's own empty state shows, nothing alert
     await eventually(() => assert.equal(!!screen.queryByText(/No items in this plan/i), true));
     assert.equal(alerts(), "");
     assert.deepEqual(f.logs, []);
+  } finally {
+    f.restore();
+  }
+});
+
+test("a saved layout or role list is read again when the server says so, with no timer", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const f = stubFetch(null);
+  const count = (part: string) => f.asked.filter((u) => u.includes(part)).length;
+  try {
+    await mount();
+    await eventually(() => assert.deepEqual([count("/api/servicecue/layouts"), count("/api/servicecue/roles")], [1, 1]));
+    await act(async () => FakeEventSource.last?.push("servicecue:lists", { epoch: "e1", seq: 1 }));
+    await settle();
+    await eventually(() => assert.deepEqual([count("/api/servicecue/layouts"), count("/api/servicecue/roles")], [2, 2]));
   } finally {
     f.restore();
   }

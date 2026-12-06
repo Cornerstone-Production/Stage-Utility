@@ -19,18 +19,18 @@ import {
 } from "../layout-library.js";
 import type { NotesContent } from "../notes-store.js";
 import { errorMessage } from "../errors.js";
+import { replyMessage, replyStatus } from "../reply-error.js";
+import { scrub } from "../scrub.js";
 import { isStringList } from "../../types/is-record.js";
-import { type RouteCtx, json, error, readBody, readObjectBody, isDisplayKind, MAX_CONFIG_BODY_BYTES } from "./context.js";
+import { type RouteCtx, json, error, BodyTooLargeError, isDisplayKind, MAX_CONFIG_BODY_BYTES, readJsonObject, replyFailure } from "./context.js";
 import { isLayoutShape, isSlotsLayoutValue, type ViewSurface } from "../../types/views.js";
-import { oscManager } from "../osc-manager.js";
-import { rosstalkManager } from "../rosstalk-manager.js";
 import type { ViewKind, LayoutDTO, LayoutObject, Slot, ViewSlotsLayout, SlotsPreviewTarget, SlotsScope } from "../../types/stage.js";
 import { readSlotsTarget, INVALID_TARGET, TARGET_ERROR } from "../slots-target-body.js";
-import { LayoutConflictError, QsysPanelRefused, SlotsNotFoundError, stageController, ViewScreensChangedError, ViewShownError } from "../stage-controller.js";
+import { LayoutConflictError, SlotsNotFoundError, stageController, ViewScreensChangedError, ViewShownError } from "../stage-controller.js";
 import { parseQsysPanelBlock, type QsysPanelBlock } from "../../types/qsys.js";
 import { isSelectionList } from "../../types/calendar.js";
 import { calendarBroadcaster } from "../calendar-broadcaster.js";
-import { datedExportFilename } from "../export-filename.js";
+import { attachmentDisposition, datedExportFilename } from "../export-filename.js";
 import { answerScreenWriteFailure, readCreateScreenBody, refuseMode } from "./screen-write.js";
 
 /** `stage-utility-view-left-mic-display-2026-08-17.json`. */
@@ -52,6 +52,12 @@ export function exportFilename(name: string, now: Date): string {
 function slotsFailure(res: RouteCtx["res"], err: unknown): void {
   if (!(err instanceof SlotsNotFoundError)) throw err;
   error(res, err.message, err.status);
+}
+
+/** What a failed re-read of the imported views tells the operator, and the log. */
+function reloadFailureNotice(err: unknown): string {
+  console.warn(`[view-import] the running server could not re-read the views: ${scrub(replyMessage(err))}`);
+  return `The running server did not pick the views up: ${replyMessage(err)} — restart it before editing them.`;
 }
 
 export async function viewRoutes(c: RouteCtx): Promise<void> {
@@ -76,7 +82,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     // What an operator typed into a notes/checklist object. Awaited before the
     // response, so a failed write is a failed request rather than a silent loss.
     if (method === "POST" && pathname === "/api/notes") {
-      const body = await readBody(req) as Record<string, unknown>;
+      const body = await readJsonObject(req);
       if (typeof body.objectId !== "string" || typeof body.content !== "object" || body.content === null) {
         error(res, "body.objectId (string) and body.content (object) required");
         return;
@@ -84,13 +90,13 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
       try {
         json(res, await stageController.setNotes(body.objectId, body.content as NotesContent));
       } catch (err) {
-        error(res, errorMessage(err));
+        replyFailure(res, err);
       }
       return;
     }
 
     if (method === "POST" && pathname === "/api/views") {
-      const body = await readBody(req) as Record<string, unknown>;
+      const body = await readJsonObject(req);
       const name = typeof body.name === "string" ? body.name : undefined;
       const kind = isDisplayKind(body.kind) ? body.kind : "slots";
       const surface = body.surface === "console" ? "console" : "display";
@@ -101,19 +107,14 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         error(res, qsys.error);
         return;
       }
-      try {
-        const state = await stageController.createView(name ?? "", kind, surface, qsys?.block ?? null);
-        json(res, state, 201);
-      } catch (err) {
-        if (!(err instanceof QsysPanelRefused)) throw err;
-        error(res, err.message, err.status);
-      }
+      // A refusal (QsysPanelRefused, a taken slug) declares its status: the dispatcher answers it.
+      json(res, await stageController.createView(name ?? "", kind, surface, qsys?.block ?? null), 201);
       return;
     }
 
     // POST /api/views/reorder — { ids: string[] }
     if (method === "POST" && pathname === "/api/views/reorder") {
-      const body = await readBody(req) as Record<string, unknown>;
+      const body = await readJsonObject(req);
       if (!Array.isArray(body.ids)) {
         error(res, "body.ids (string[]) required");
         return;
@@ -130,7 +131,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     // week; absent, it is the plan the screens are following. Must precede the
     // /api/views/:id/slots matcher.
     if (method === "POST" && pathname === "/api/views/resolve-slots") {
-      const body = await readBody(req) as Record<string, unknown>;
+      const body = await readJsonObject(req);
       if (!Array.isArray(body.slots)) {
         error(res, "body.slots (array) required");
         return;
@@ -210,7 +211,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     // plan's board onto the service type's default and drop the override.
     const promoteMatch = pathname.match(/^\/api\/(views|layout-objects)\/([^/]+)\/slots\/promote$/);
     if (method === "POST" && promoteMatch) {
-      const body = await readBody(req) as Record<string, unknown>;
+      const body = await readJsonObject(req);
       if (typeof body.planId !== "string") {
         error(res, "body.planId (string) required");
         return;
@@ -231,7 +232,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     // POST /api/views/:id/slots — { slots, target? }
     const viewSlotsMatch = pathname.match(/^\/api\/views\/([^/]+)\/slots$/);
     if (method === "POST" && viewSlotsMatch) {
-      const body = await readBody(req) as Record<string, unknown>;
+      const body = await readJsonObject(req);
       if (!Array.isArray(body.slots)) {
         error(res, "body.slots (array) required");
         return;
@@ -252,7 +253,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     // POST /api/layout-objects/:objectId/slots — { slots, target? } (inline grid)
     const objectSlotsMatch = pathname.match(/^\/api\/layout-objects\/([^/]+)\/slots$/);
     if (method === "POST" && objectSlotsMatch) {
-      const body = await readBody(req) as Record<string, unknown>;
+      const body = await readJsonObject(req);
       if (!Array.isArray(body.slots)) {
         error(res, "body.slots (array) required");
         return;
@@ -281,7 +282,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         // wraps it to carry the chosen service type and the clash choice.
         // Detected by the ABSENCE of `kind`, which every bundle has and no
         // wrapper does.
-        const body = await readBody(req, MAX_CONFIG_BODY_BYTES) as Record<string, unknown>;
+        const body = await readJsonObject(req, MAX_CONFIG_BODY_BYTES);
         const wrapped = body?.kind === undefined && !!body?.bundle;
         const opts: ImportOptions = wrapped
           ? {
@@ -291,58 +292,31 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
           : {};
         const report = await applyViewBundle(wrapped ? body.bundle : body, opts);
 
-        // Telling the managers is the ROUTE's job, not the merge service's.
-        // Both hold their targets in memory and write that array back on the
-        // next edit, so a store written without telling them leaves the imported
-        // target not live AND erased the first time any target is touched.
-        //
-        // It lives here because reloadTargets opens sockets, and a service whose
-        // job is "merge this data" must not: doing it inside applyViewBundle
-        // left three UDP handles open in every unit test that imported a target,
-        // which hung the whole suite on CI while passing locally, where
-        // something already held the port.
-        //
-        // A reload that fails does not fail the import — the data is already
-        // correct on disk — but it is reported rather than logged.
-        for (const [kind, reload] of [
-          ["osc", () => oscManager.reloadTargets()],
-          ["rosstalk", () => rosstalkManager.reloadTargets()],
-        ] as const) {
-          if (!report.targetsAdded.some((t) => t.kind === kind)) continue;
-          try {
-            await reload();
-          } catch (reloadErr) {
-            report.skipped.push(
-              `${kind.toUpperCase()} targets were saved but are not live until a restart: ` +
-              `${errorMessage(reloadErr)}`,
-            );
-          }
-        }
-
-        // BEFORE the reply, not in a finally after it. The importer writes to
-        // several stores directly, so the controller's in-memory views are stale
-        // either way — and a stale list is not merely wrong on screen, it is what
-        // the next rename or delete writes back, erasing whatever did land.
+        // BEFORE the reply, not in a finally after it. The import writes to stores
+        // the controller also holds in memory (views, slot boards, notes), so the
+        // controller is behind the files — and a stale list is not merely wrong on
+        // screen, it is what the next rename or delete writes back, erasing whatever
+        // did land.
         //
         // It used to be `finally { await reloadViews() }`, which ran after the
         // response was already written. A rejection there escaped to the catch
         // below, which called error() → json() → writeHead() on a finished
         // response: ERR_HTTP_HEADERS_SENT thrown from inside an async catch, an
         // unhandled rejection, and the process gone. Doing it here means a
-        // failure is something the operator READS, in the same shape
-        // reloadTargets uses twelve lines above.
+        // failure is something the operator READS, in the import's own
+        // skipped list.
         await stageController.reloadViews().catch((reloadErr: unknown) => {
-          report.skipped.push(
-            `Everything was imported, but the running server did not pick the views up: ` +
-            `${errorMessage(reloadErr)} — restart it before editing them.`,
-          );
+          report.skipped.push(reloadFailureNotice(reloadErr));
         });
         json(res, report);
       } catch (err) {
         // Still always, even on the failure path, and still unable to take the
-        // process down: the reply has not been sent yet here.
-        await stageController.reloadViews().catch(() => {});
-        error(res, errorMessage(err));
+        // process down: the reply has not been sent yet here. A part-written
+        // import is what most needs the reload, so its failure is in the reply too.
+        const reloadFailure = await stageController.reloadViews().then(() => null, reloadFailureNotice);
+        // Too large to read is a 413 from the server, not a bad bundle.
+        if (err instanceof BodyTooLargeError) throw err;
+        error(res, [replyMessage(err), reloadFailure].filter(Boolean).join(" "), replyStatus(err, 400));
       }
       return;
     }
@@ -355,7 +329,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         const filename = exportFilename(bundle.views[0].name, new Date());
         res.writeHead(200, {
           "content-type": "application/json; charset=utf-8",
-          "content-disposition": `attachment; filename="${filename}"`,
+          "content-disposition": attachmentDisposition(filename),
           "cache-control": "no-store",
         });
         res.end(JSON.stringify(bundle, null, 2));
@@ -371,7 +345,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     // POST /api/views/:id/duplicate — { name? }
     const viewDuplicateMatch = pathname.match(/^\/api\/views\/([^/]+)\/duplicate$/);
     if (method === "POST" && viewDuplicateMatch) {
-      const body = await readBody(req) as Record<string, unknown>;
+      const body = await readJsonObject(req);
       const name = typeof body.name === "string" ? body.name : undefined;
       // By default the copy gets boards of its own; `copyBoards: false` shows
       // the same boards as the original.
@@ -383,19 +357,13 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
 
     // POST /api/views/:id/qsys-inactive/dismiss — { entry }: forget one of the panel
     // settings a load kept aside on this view, as the operator chose to. `entry` is
-    // the kept value itself, matched whole; 404 when the view keeps nothing like it.
+    // the kept value itself, matched whole; 404 when the view keeps nothing like it,
+    // or is not there.
     const dismissMatch = pathname.match(/^\/api\/views\/([^/]+)\/qsys-inactive\/dismiss$/);
     if (method === "POST" && dismissMatch) {
-      const body = await readObjectBody(req, res);
-      if (!body) return;
+      const body = await readJsonObject(req);
       if (!("entry" in body)) return error(res, "entry (the kept-aside settings, as GET /api/state lists them) is required");
-      if (!stageController.getState().views.some((v) => v.id === dismissMatch[1])) return error(res, "no view has that id", 404);
-      try {
-        json(res, await stageController.dismissQsysInactive(dismissMatch[1], body.entry));
-      } catch (err) {
-        if (!(err instanceof QsysPanelRefused)) throw err;
-        error(res, err.message, err.status);
-      }
+      json(res, await stageController.dismissQsysInactive(dismissMatch[1], body.entry));
       return;
     }
 
@@ -403,7 +371,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     // at a board, or at none.
     const viewBoardMatch = pathname.match(/^\/api\/views\/([^/]+)\/board$/);
     if (method === "PUT" && viewBoardMatch) {
-      const body = await readBody(req) as Record<string, unknown>;
+      const body = await readJsonObject(req);
       const boardId = body?.boardId;
       if (boardId !== null && (typeof boardId !== "string" || !boardId)) {
         error(res, "body.boardId (a board id, or null for none) required");
@@ -426,7 +394,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     // plan on the way past.
     const viewCopySlotsMatch = pathname.match(/^\/api\/views\/([^/]+)\/copy-slots$/);
     if (method === "POST" && viewCopySlotsMatch) {
-      const body = await readBody(req) as Record<string, unknown>;
+      const body = await readJsonObject(req);
       if (typeof body.fromViewId !== "string") {
         error(res, "body.fromViewId (string) required");
         return;
@@ -454,7 +422,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     // that screens are showing, naming them. The checks here are the body's shape.
     const viewSurfaceMatch = pathname.match(/^\/api\/views\/([^/]+)\/surface$/);
     if (method === "POST" && viewSurfaceMatch) {
-      const body = await readBody(req) as Record<string, unknown>;
+      const body = await readJsonObject(req);
       if (body.surface !== "display" && body.surface !== "console") {
         error(res, 'body.surface ("display"|"console") required');
         return;
@@ -480,7 +448,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     const viewPatchMatch = pathname.match(/^\/api\/views\/([^/]+)$/);
     if (method === "PATCH" && viewPatchMatch) {
       const id = viewPatchMatch[1];
-      const body = await readBody(req) as Record<string, unknown>;
+      const body = await readJsonObject(req);
       const hasName = typeof body.name === "string";
       const hasKind = isDisplayKind(body.kind);
       const hasNdiSource = "ndiSource" in body
@@ -601,20 +569,13 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
       if (hasServiceCueLayout) state = await stageController.setViewServiceCueLayout(id, serviceCueLayoutId as string | null);
       if (hasHideChrome) state = await stageController.setViewHideChrome(id, body.hideChrome as boolean);
       if (hasShowInSidebar) state = await stageController.setViewShowInSidebar(id, body.showInSidebar as boolean);
-      if (qsys) {
-        try {
-          state = await stageController.setViewQsys(id, qsys);
-        } catch (err) {
-          // Taken between the check above and here: another save landed during this
-          // body's awaits. Accepted, and narrow (two operators claiming one address in
-          // the same moment): the fields applied above this have landed, and the 400
-          // says the address did not. Holding the slug across the awaits would need a
-          // reservation the controller does not keep for any other field.
-          if (!(err instanceof QsysPanelRefused)) throw err;
-          error(res, err.message, err.status);
-          return;
-        }
-      }
+      // A slug taken between the check above and here (another save landed during this
+      // body's awaits) throws QsysPanelRefused, a 400 the dispatcher answers. Accepted,
+      // and narrow (two operators claiming one address in the same moment): the fields
+      // applied above this have landed, and the 400 says the address did not. Holding the
+      // slug across the awaits would need a reservation the controller does not keep for
+      // any other field.
+      if (qsys) state = await stageController.setViewQsys(id, qsys);
       if (calendarFilters) {
         state = await stageController.setViewCalendarFilters(id, calendarFilters.sources, calendarFilters.tags);
         // Forced past the subscriber gate and NOT awaited. The operator who just
@@ -652,7 +613,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     }
 
     if (method === "POST" && pathname === "/api/layout-templates") {
-      const body = await readBody(req) as Record<string, unknown>;
+      const body = await readJsonObject(req);
       if (typeof body.name !== "string" || !isLayoutShape(body.layout)) {
         error(res, "body.name (string) and body.layout (objects array + numeric canvas) required");
         return;
@@ -666,7 +627,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
 
     const tplPatchMatch = pathname.match(/^\/api\/layout-templates\/([^/]+)$/);
     if (method === "PATCH" && tplPatchMatch) {
-      const body = await readBody(req) as Record<string, unknown>;
+      const body = await readJsonObject(req);
       const patch: { name?: string; layout?: LayoutDTO } = {};
       if (typeof body.name === "string") patch.name = body.name;
       if ("layout" in body) {
@@ -699,7 +660,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     }
 
     if (method === "POST" && pathname === "/api/layout-groups") {
-      const body = await readBody(req) as Record<string, unknown>;
+      const body = await readJsonObject(req);
       if (typeof body.name !== "string" || body.object == null || typeof body.object !== "object") {
         error(res, "body.name (string) and body.object (object) required");
         return;
@@ -729,7 +690,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     // it goes through stageController.createScreen, which validates before it
     // writes. A `mode` is refused: the view decides.
     if (method === "POST" && pathname === "/api/outputs") {
-      const body = await readBody(req) as Record<string, unknown>;
+      const body = await readJsonObject(req);
       if (refuseMode(res, body)) return;
       const input = readCreateScreenBody(body);
       if ("error" in input) {
@@ -749,7 +710,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
 
     // POST /api/outputs/reorder — { ids: string[] }
     if (method === "POST" && pathname === "/api/outputs/reorder") {
-      const body = await readBody(req) as Record<string, unknown>;
+      const body = await readJsonObject(req);
       if (!Array.isArray(body.ids)) {
         error(res, "body.ids (string[]) required");
         return;
@@ -771,7 +732,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     const outputPatchMatch = pathname.match(/^\/api\/outputs\/([^/]+)$/);
     if (method === "PATCH" && outputPatchMatch) {
       const id = outputPatchMatch[1];
-      const body = await readBody(req) as Record<string, unknown>;
+      const body = await readJsonObject(req);
       const hasName = typeof body.name === "string";
       const hasViewId = "viewId" in body
         && (typeof body.viewId === "string" || body.viewId === null);
@@ -850,7 +811,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     // How the editor's plan switcher steps. Beside the allowlist because they are
     // edited together on the Plan page and neither changes what the screens show.
     if (method === "POST" && pathname === "/api/plan-switcher-mode") {
-      const body = await readBody(req) as Record<string, unknown>;
+      const body = await readJsonObject(req);
       if (body.mode !== "within-type" && body.mode !== "upcoming") {
         error(res, 'body.mode must be "within-type" or "upcoming"');
         return;
@@ -860,7 +821,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     }
 
     if (method === "POST" && pathname === "/api/allowed-service-types") {
-      const body = await readBody(req) as Record<string, unknown>;
+      const body = await readJsonObject(req);
       if (!Array.isArray(body.ids)) {
         error(res, "body.ids (string[]) required");
         return;

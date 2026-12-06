@@ -2,9 +2,8 @@
 //
 // Every route must finish responding before it returns (see RouteCtx).
 
-import { type RouteCtx, json, error, readBody, queryFlag, MAX_CONFIG_BODY_BYTES } from "./context.js";
-import { datedExportFilename } from "../export-filename.js";
-import { isCrossOrigin } from "../http-origin.js";
+import { type RouteCtx, json, error, readJsonObject, queryFlag, refuseCrossOrigin, MAX_CONFIG_BODY_BYTES } from "./context.js";
+import { attachmentDisposition, datedExportFilename } from "../export-filename.js";
 import { scrub } from "../scrub.js";
 import { loadFfmpegPath } from "../video/ffmpeg-path-store.js";
 import { findFfmpeg, publicFfmpegStatus, setFfmpegPath } from "../video/ffmpeg-system.js";
@@ -42,10 +41,7 @@ export async function videoRoutes(c: RouteCtx): Promise<void> {
     }
     // With passwords this GET answers live secrets, like the push address
     // route below: a browser cross-site request is refused the same way.
-    if (passwords && isCrossOrigin(req.headers.origin, req.headers.host)) {
-      error(res, "cross-origin request rejected", 403);
-      return;
-    }
+    if (passwords && refuseCrossOrigin(c)) return;
     const r = await videoService.exportBundle(url.searchParams.get("feeds"), ports, passwords);
     if (!r.ok) {
       error(res, r.error);
@@ -57,7 +53,7 @@ export async function videoRoutes(c: RouteCtx): Promise<void> {
     console.log(`[video-export] ${scrub(summary)}`);
     res.writeHead(200, {
       "content-type": "application/json; charset=utf-8",
-      "content-disposition": `attachment; filename="${datedExportFilename("stage-utility-video-feeds", "", new Date())}"`,
+      "content-disposition": attachmentDisposition(datedExportFilename("stage-utility-video-feeds", "", new Date())),
       "cache-control": "no-store",
     });
     res.end(JSON.stringify(r.bundle, null, 2));
@@ -66,13 +62,13 @@ export async function videoRoutes(c: RouteCtx): Promise<void> {
   // The file's own size is small, but it is the config ceiling every import
   // route here shares, and a file can be edited by hand.
   if (method === "POST" && pathname === "/api/video/import/preview") {
-    const r = await videoService.previewImport(await readBody(req, MAX_CONFIG_BODY_BYTES));
+    const r = await videoService.previewImport(await readJsonObject(req, MAX_CONFIG_BODY_BYTES));
     if (r.ok) json(res, r.preview);
     else error(res, r.error);
     return;
   }
   if (method === "POST" && pathname === "/api/video/import") {
-    const r = await videoService.importFeeds(await readBody(req, MAX_CONFIG_BODY_BYTES));
+    const r = await videoService.importFeeds(await readJsonObject(req, MAX_CONFIG_BODY_BYTES));
     if (r.ok) json(res, r.report);
     else error(res, r.error);
     return;
@@ -85,7 +81,7 @@ export async function videoRoutes(c: RouteCtx): Promise<void> {
   // Saves the path (empty finds it automatically) and checks again; the same
   // value saved twice is "check again".
   if (method === "PATCH" && pathname === "/api/video/ffmpeg") {
-    const r = await setFfmpegPath(await readBody(req));
+    const r = await setFfmpegPath(await readJsonObject(req));
     if (r.ok) {
       // A `-listen` path appears or goes with ffmpeg, and the relay's RTSP
       // listener with it.
@@ -95,13 +91,13 @@ export async function videoRoutes(c: RouteCtx): Promise<void> {
     return;
   }
   if (method === "PATCH" && pathname === "/api/video/ports") {
-    const r = await videoService.setPorts(await readBody(req));
+    const r = await videoService.setPorts(await readJsonObject(req));
     if (r.ok) json(res, { ports: r.ports });
     else error(res, r.error);
     return;
   }
   if (method === "POST" && pathname === "/api/video/feeds") {
-    const r = await videoService.addFeed(await readBody(req));
+    const r = await videoService.addFeed(await readJsonObject(req));
     if (r.ok) json(res, { feed: r.feed }, 201);
     else error(res, r.error);
     return;
@@ -120,10 +116,7 @@ export async function videoRoutes(c: RouteCtx): Promise<void> {
     // must be refused the same way a mutating one already is
     // (remote-server.ts's own gate only covers POST/PATCH/PUT/DELETE; reads
     // stay open by design for LAN peers, which this one route cannot be).
-    if (isCrossOrigin(req.headers.origin, req.headers.host)) {
-      error(res, "cross-origin request rejected", 403);
-      return;
-    }
+    if (refuseCrossOrigin(c)) return;
     // The editor's protocol segmented control previews another
     // protocol's address (same feed, same password) before Save — an
     // invalid or absent value just falls back to the feed's own saved one.
@@ -151,7 +144,7 @@ export async function videoRoutes(c: RouteCtx): Promise<void> {
       else error(res, "No such feed", 404);
       return;
     }
-    const r = await videoService.updateFeed(id, await readBody(req));
+    const r = await videoService.updateFeed(id, await readJsonObject(req));
     if (r.ok) json(res, { feed: r.feed });
     else if (r.error === "not-found") error(res, "No such feed", 404);
     else error(res, r.error);

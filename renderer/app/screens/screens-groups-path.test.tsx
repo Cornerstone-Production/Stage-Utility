@@ -20,21 +20,10 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { eventually, installRenderDom } from "../../test-dom.js";
+import { eventually, installRenderDom, settle } from "../../test-dom.js";
 import { ok, reply, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
 
 const teardown = installRenderDom();
-
-class StubEventSource {
-  static readonly CONNECTING = 0;
-  readyState = 0;
-  onmessage: unknown = null;
-  onerror: unknown = null;
-  addEventListener(): void {}
-  removeEventListener(): void {}
-  close(): void {}
-}
-(globalThis as unknown as { EventSource: unknown }).EventSource = StubEventSource;
 
 const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -43,6 +32,7 @@ const { RouterProvider, createRootRoute, createRoute, createRouter, createMemory
 const { TooltipProvider, Toaster } = await import("../../components/ui/index.js");
 const { DEFAULT_STAGE_STATE } = await import("../../main/test-render-ctx.js");
 const { __resetReplayCacheForTests } = await import("../../lib/api.js");
+const { shareStageState, __resetForTests: resetStageState } = await import("../../main/use-stage-state.js");
 const { ScreensRoute } = await import("./screens-route.js");
 const { ALL_DESTINATIONS, NESTED_ROUTES } = await import("../destinations.js");
 
@@ -51,7 +41,6 @@ type Output = import("@main/types/views").Output;
 const GREEN = { id: "g-11111111", name: "Green room" };
 const STAGE = { id: "g-22222222", name: "Stage" };
 
-const settle = () => new Promise((r) => setTimeout(r, 0));
 after(async () => {
   cleanup();
   await settle();
@@ -60,6 +49,7 @@ after(async () => {
 afterEach(async () => {
   cleanup();
   fetchStub.restore();
+  resetStageState();
   __resetReplayCacheForTests();
   await settle();
 });
@@ -117,6 +107,8 @@ async function mountScreens() {
     history: createMemoryHistory({ initialEntries: ["/screens"] }),
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  // The client the app keeps its stage state in, as router.tsx hands over its own.
+  shareStageState(client);
   render(
     React.createElement(
       QueryClientProvider,

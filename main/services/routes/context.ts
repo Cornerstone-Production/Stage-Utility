@@ -5,12 +5,15 @@
 // helpers below moved out of remote-server.ts unchanged so nothing imports the
 // server back (route modules stay a leaf of the dependency graph).
 
+import { formatBytes } from "../bytes-format.js";
 import * as http from "http";
 import * as zlib from "node:zlib";
 
 import { errorMessage } from "../errors.js";
+import { logShortened, replyMessage, replyStatus, replyText } from "../reply-error.js";
 import { isRecord } from "../../types/is-record.js";
 import { PcoUrlRefused } from "../pco-path.js";
+import { isCrossOrigin } from "../http-origin.js";
 import { scrub } from "../scrub.js";
 
 /** Everything a route handler needs about the request in flight. */
@@ -112,8 +115,58 @@ export function queryFlag(url: URL, name: string, fallback: boolean): boolean | 
   return null;
 }
 
+/** A numeric query parameter, or null when it is absent, empty, only
+ *  whitespace, or not a finite number. `Number("")` is 0, so a bare `?since=`
+ *  read with Number alone is a position rather than "not given"; every route
+ *  reads a number through this so that means the same thing everywhere. The
+ *  caller applies its own range, rounding and default. */
+export function queryNumber(url: URL, name: string): number | null {
+  const raw = url.searchParams.get(name);
+  if (raw === null || raw.trim() === "") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * `message` as a reply may say it: no file path, no stack frame (reply-error.ts).
+ * The full text goes to the log when anything was taken out, so a route that
+ * answers with a caught error's message and logs nothing of its own still leaves
+ * the cause where an operator can read it.
+ */
+export function replyShown(message: string): string {
+  const shown = replyText(message);
+  logShortened(message, shown);
+  return shown;
+}
+
 export function error(res: http.ServerResponse, message: string, status = 400, code?: string): void {
-  json(res, code ? { error: message, code } : { error: message }, status);
+  const shown = replyShown(message);
+  json(res, code ? { error: shown, code } : { error: shown }, status);
+}
+
+/**
+ * Answer a caught error: its message as a reply may say it (replyMessage), at the
+ * status it deserves. `fallback` is what the route refusing a body answers (400);
+ * a failed write is a 500 and an unreadable store a 503 whatever `fallback` is
+ * (replyStatus, the dispatcher's rule), so a disk failure never reads as the caller's
+ * own bad request.
+ */
+export function replyFailure(res: http.ServerResponse, err: unknown, fallback = 400): void {
+  error(res, replyMessage(err), replyStatus(err, fallback));
+}
+
+/**
+ * Refuse a browser request that comes from another site: a 403 and a
+ * `[remote-server] rejected cross-origin` line, the same line the mutating-method
+ * gate in remote-server.ts writes for the same refusal. True when it refused, so
+ * the route returns. For a read that answers a live secret, which the gate leaves
+ * open by design for LAN peers.
+ */
+export function refuseCrossOrigin(c: Pick<RouteCtx, "req" | "res" | "method" | "pathname">): boolean {
+  if (!isCrossOrigin(c.req.headers.origin, c.req.headers.host)) return false;
+  console.warn(`[remote-server] rejected cross-origin ${scrub(c.method)} ${scrub(c.pathname)} from ${scrub(c.req.headers.origin)}`);
+  error(c.res, "cross-origin request rejected", 403);
+  return true;
 }
 
 /**
@@ -188,7 +241,7 @@ export const MAX_CONFIG_BODY_BYTES = 64 * 1024 * 1024;
 export class BodyTooLargeError extends Error {
   readonly status = 413;
   constructor(limit: number) {
-    super(`Request body exceeds ${Math.round(limit / (1024 * 1024))} MB`);
+    super(`Request body exceeds ${formatBytes(limit, { whole: true })}`);
     this.name = "BodyTooLargeError";
   }
 }
@@ -224,43 +277,59 @@ export async function readRawBody(
   return new Uint8Array(Buffer.concat(chunks, total));
 }
 
+/** A body that is not JSON. Declares 400, which handlerErrorStatus passes through,
+ *  so a route that reads its body with a bare `await readBody(req)` answers 400
+ *  rather than the 500 a status-less Error becomes. */
+export class BadJsonBodyError extends Error {
+  readonly status = 400;
+  constructor(message = "Invalid JSON body") {
+    super(message);
+    this.name = "BadJsonBodyError";
+  }
+}
+
+/** The request body parsed as JSON; `{}` for an empty body. Throws
+ *  BodyTooLargeError (413) over `limit` and BadJsonBodyError (400) for text that
+ *  is not JSON. Any JSON value comes back as it is — a route that needs an
+ *  object uses readJsonObject. */
 export async function readBody(
   req: http.IncomingMessage,
   limit = MAX_JSON_BODY_BYTES,
 ): Promise<unknown> {
-  refuseDeclared(req, limit);
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    let total = 0;
-    req.on("data", (chunk: Buffer) => {
-      total += chunk.byteLength;
-      if (total > limit) {
-        // Pause rather than destroy — see readRawBody.
-        req.pause();
-        reject(new BodyTooLargeError(limit));
-        return;
-      }
-      chunks.push(chunk);
-    });
-    req.on("end", () => {
-      try {
-        // Decoded once, at the end. Decoding each chunk as it arrived split any
-        // multi-byte character that straddled a chunk boundary into two halves,
-        // each of which decodes to U+FFFD — so a curly apostrophe in a song
-        // title or an accent in a name came back as replacement characters,
-        // depending only on where TCP happened to cut the stream.
-        const body = Buffer.concat(chunks, total).toString("utf8");
-        resolve(body ? JSON.parse(body) : {});
-      } catch {
-        reject(new Error("Invalid JSON body"));
-      }
-    });
-    req.on("error", reject);
-  });
+  // Decoded once, from the whole body. Decoding each chunk as it arrived split any
+  // multi-byte character that straddled a chunk boundary into two halves, each of
+  // which decodes to U+FFFD — so a curly apostrophe in a song title or an accent
+  // in a name came back as replacement characters, depending only on where TCP
+  // happened to cut the stream.
+  const text = Buffer.from(await readRawBody(req, limit)).toString("utf8");
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new BadJsonBodyError();
+  }
 }
 
 /**
- * Read a JSON body, tolerating junk but NOT an oversized one.
+ * A JSON body that must be an object. Throws BadJsonBodyError (400) for text that
+ * is not JSON and for JSON that is not an object (an array, a string, `null`),
+ * BodyTooLargeError (413) over `limit`. A route with no handling of its own
+ * writes `const body = await readJsonObject(req)` and the dispatcher answers.
+ */
+export async function readJsonObject(
+  req: http.IncomingMessage,
+  limit = MAX_JSON_BODY_BYTES,
+): Promise<Record<string, unknown>> {
+  const body = await readBody(req, limit);
+  if (!isRecord(body)) throw new BadJsonBodyError("the body must be a JSON object");
+  return body;
+}
+
+/**
+ * Read a JSON body, tolerating junk but NOT an oversized one. Any JSON value
+ * comes back as it is, an array or a string included; a body that is not JSON,
+ * or is `null`, reads as `{}`. A caller that needs to tell an array from an
+ * object uses this; one that only reads fields uses readBodyOrEmpty.
  *
  * Replaces `readBody(req).catch(() => ({}))`, which was written to shrug off an
  * unparseable body and also swallowed the size limit — so an over-cap request
@@ -268,16 +337,26 @@ export async function readBody(
  * anyone. A body too large to read is a different thing from a body we chose not
  * to parse.
  */
-export async function readBodyOrEmpty(
+export async function readBodyTolerant(
   req: http.IncomingMessage,
   limit = MAX_JSON_BODY_BYTES,
-): Promise<Record<string, unknown>> {
+): Promise<unknown> {
   try {
-    return ((await readBody(req, limit)) ?? {}) as Record<string, unknown>;
+    return (await readBody(req, limit)) ?? {};
   } catch (err) {
     if (err instanceof BodyTooLargeError) throw err;
     return {};
   }
+}
+
+/** readBodyTolerant, narrowed: a body that is not a JSON object (an array, a
+ *  string, a number) reads as `{}`, so a caller can read fields off it. */
+export async function readBodyOrEmpty(
+  req: http.IncomingMessage,
+  limit = MAX_JSON_BODY_BYTES,
+): Promise<Record<string, unknown>> {
+  const body = await readBodyTolerant(req, limit);
+  return isRecord(body) ? body : {};
 }
 
 /**
@@ -291,19 +370,13 @@ export async function readObjectBody(
   res: http.ServerResponse,
   limit = MAX_JSON_BODY_BYTES,
 ): Promise<Record<string, unknown> | null> {
-  let body: unknown;
   try {
-    body = await readBody(req, limit);
+    return await readJsonObject(req, limit);
   } catch (err) {
-    if (err instanceof BodyTooLargeError) throw err;
-    error(res, errorMessage(err));
+    if (!(err instanceof BadJsonBodyError)) throw err;
+    error(res, err.message);
     return null;
   }
-  if (!isRecord(body)) {
-    error(res, "the body must be a JSON object");
-    return null;
-  }
-  return body;
 }
 
 /** Narrow an untrusted body value to a ViewKind. Lives with the type, so a

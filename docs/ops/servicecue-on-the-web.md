@@ -13,16 +13,18 @@ How it works is in [ServiceCue publishing protocol](../reference/servicecue-publ
 
 - Everything ServiceCue shows is public: the service types, the layouts, the plans in
   the plan switcher (from the last 7 days through the next 60 days, so last week's
-  rundowns stay public for up to 7 days), the live item, the countdown and the clock, and the whole rundown
+  rundowns stay public for up to 7 days), the live item, whether the service has passed its
+  SERVICE END header, the countdown and the clock, and the whole rundown
   of every plan that is published. **Every note on a published plan is public**, in
   every column: audio and band notes, lighting and video cues, and whatever else is
   written in a plan's item notes. Do not publish a plan whose notes you would not put
   on a poster in the lobby.
+- A [published stage plots venue](../features/stageplots.md#publishing) is the exception to the open link: it is at `/stageplots/<secret>`, seen only by whoever was sent that link, and nothing lists the links.
 - The address is `servicecue.<your-subdomain>.workers.dev`, a name that can be
   guessed. The page tells search engines to leave it out (`noindex`), which asks them
   and hides nothing from a person or a script that finds or guesses the address.
 - The Worker holds no Planning Center access, no settings and no network addresses: of
-  the app's state it keeps six fields (accent color, logo, logo recoloring, hour cycle,
+  the app's state it keeps seven fields (accent color, logo, logo recoloring, empty slot image, hour cycle,
   whether Planning Center is connected, time zone) and drops the rest on arrival.
 
 To stop sharing, delete the Worker (see [Taking it down](#rotating-the-token-and-taking-it-down)).
@@ -78,7 +80,15 @@ the LAN.
    an update yet.
 
 4. **Set the publishing token.** It is the one thing that lets anyone write to the
-   Worker, so make it long and keep it out of the repository:
+   Worker. With a Cloudflare API token for it ([how to make one](#keeping-it-up-to-date)),
+   Stage Utility makes it: in **Settings → Advanced → Public link**, enter the Worker's
+   address, choose **Or make one here** under the token field, enter the account ID and
+   the API token, and press **Generate token**. The server makes 32 random bytes, sets
+   them as the Worker's `PUBLISH_TOKEN`, checks the Worker takes them and saves them; the
+   token is never shown, and the same API token then keeps the page up to date. Go on
+   to step 6.
+
+   Without an API token, make it yourself, long, and keep it out of the repository:
 
    ```bash
    openssl rand -base64 32
@@ -97,7 +107,7 @@ the LAN.
 
    curl -H "Authorization: Bearer <the token>" \
      https://servicecue.<your-subdomain>.workers.dev/_publish/v1/status
-   # {"protocol":1,"docs":[],"assets":[],"lastHeartbeat":null,"viewers":0}
+   # {"protocol":1,"docs":[],"assets":[],"lastHeartbeat":null,"viewers":0,"build":"0123456789ab"}
    ```
 
    `"protocol":1` with your token, and a 401 without it, mean the Worker is running
@@ -105,7 +115,8 @@ the LAN.
 
 6. **Turn it on in Stage Utility.** Open **Settings → Advanced → Public link**
    (`/settings/advanced/public-link`) and enter the Worker's address and the
-   token from step 4. Switch it on: Stage Utility asks the Worker first, so a wrong
+   token from step 4. When Stage Utility made the token, both are already saved, so
+   only the switch is left. Switch it on: Stage Utility asks the Worker first, so a wrong
    address or token is said on the card and nothing is switched on. The card then shows
    the link to give out (with **Copy** and a **QR code**) and how long ago the Worker last
    accepted something. The token is kept encrypted on the server, belongs to the address
@@ -118,6 +129,7 @@ the LAN.
 | `/servicecue` | the ServiceCue index, as a stage tablet sees it, without the **Edit layouts** link |
 | `/servicecue/<service type>/<layout>` | a rundown. The same links as the app's: `weekend/audio`, a layout by id, `all-columns`, `?plan=`, `?text=` |
 | `/` | the [landing page](#the-landing-page) while a stage plots venue is listed on it; otherwise sends the visitor on to `/servicecue` |
+| `/stageplots/<secret>` | a published [stage plots venue](../features/stageplots.md#publishing), for whoever was sent its link; nothing lists the secrets |
 | anything else | `404`. There is no `/servicecue/presets` and no settings of any kind |
 
 Give people the `/servicecue` link; every rundown they open from it works like the
@@ -167,6 +179,8 @@ A domain whose DNS is on Cloudflare, in the same account, can stand in for the
    `workersDev: false` turns the `workers.dev` address off; leave it out to keep both.
 3. In **Settings → Advanced → Public link**, change the page address and enter the publishing token
    again in the same save: a token is kept only for the address it was saved with.
+   Emptying the address field clears it with no token: the saved token goes too and publishing
+   switches off.
 4. Harden the zone, in the domain's own settings:
    - **SSL/TLS → Edge Certificates**: **Always Use HTTPS** on, **HSTS** on (6 months,
      subdomains included, preload off), **Minimum TLS Version** 1.2. The Worker
@@ -219,9 +233,9 @@ Cloudflare dashboard (`dash.cloudflare.com/<account id>/...`), and on the **Work
 Pages** overview, on the right.
 
 **Give them to the server.** The credentials are saved for the page's address, so the address has
-to be set first. In **Settings → Advanced → Public link**, open **Cloudflare
-connection** on the card (it shows once the card has been switched on, as in the
-steps above) and find **Keep the page up to date**:
+to be set first. Before publishing is on, **Or make one here** in setup takes them with the
+publishing token (step 4 above). Once it is on, open **Cloudflare connection** on the card and
+find **Keep the page up to date**:
 
 1. Paste the account ID into **Cloudflare account ID**.
 2. Paste the token into **API token**, and leave the field. Both are saved together, and
@@ -248,14 +262,15 @@ the build it carries. When they differ:
 
 | If | The server |
 |---|---|
-| Planning Center reports a service live: any live mode, the countdown before the first item and a service parked between items included (the test the app's own updates use) | waits, looking again every 30 seconds, and deploys when it ends. Nothing goes ahead of it, "Update the page now" included: a deploy reloads every open page and can drop viewers' connections |
+| a service is under way: Planning Center is in one of the plan's items, or a recorder (SPL, attendance, service history) still has its record open. The check the app's own updates use, [the update lock](updates-and-logs.md#the-update-lock); the countdown before a service is not one | waits, looking again every 30 seconds, and deploys when it ends: a deploy reloads every open page and can drop viewers' connections. Only "Update the page now", overridden in its confirm, goes ahead of it |
 | the window around a rehearsal or service is open (the window integration reconnects use, [Winding down between services](reliability.md#winding-down-between-services), which the Mac helpers' updates also wait out) | waits the same way until the window closes. "Update the page now" goes ahead of it |
 | the live state is not known: the server has just started and not yet read Planning Center, or Planning Center cannot be reached | waits the same way, counting unknown as live. Only an explicit "Update the page now" goes ahead of it |
 
-The check is made again just before the upload, so a service that goes live while the
-server is asking Cloudflare what the page holds (up to a minute) is waited out too.
 | the page was deployed from a **newer** version than this server runs, or from this server's own version by **another build** | leaves it |
 | otherwise | deploys, and logs the files uploaded and the files Cloudflare already held |
+
+The check is made again just before the upload, so a service that goes live while the
+server is asking Cloudflare what the page holds (up to a minute) is waited out too.
 
 **A page of another protocol.** A release that changes the [publishing protocol](../reference/servicecue-publishing.md)
 finds the page still running the old Worker, which does not answer the new status path
@@ -283,7 +298,11 @@ below, with a confirmation.
 **Update the page now** is the button under the status line, and `POST /api/servicecue/publish/deploy`.
 When the page was left alone because it is newer, or another build of this server's version,
 the card asks first, naming both versions, and **Replace the page** sends the request again
-with `confirmDowngrade`. A request made within a minute of a deploy says "Try again in N s", a page
+with `confirmDowngrade`. While a service is under way the button reads **Update anyway** with a
+lock, as the app's own **Update now** does, and asks first in a dialog naming what it would
+interrupt (*A PCO service is live*, *SPL is recording*); **Override & update anyway** sends the
+request with `override`. A page already on this build is not guarded, since nothing is uploaded.
+Each override that goes ahead is logged on `[servicecue-deploy]`. A request made within a minute of a deploy says "Try again in N s", a page
 already on this build says "Already up to date", and a deploy that went ahead while Planning
 Center had not said whether a service is live says so. The button waits while an update is under way,
 for up to six minutes; past that the card says the update is still going, and the status line
@@ -292,8 +311,8 @@ The route deploys when the
 page is older or another build; answers `200` with `already: "current"` and uploads nothing
 when the page is already this build; refuses with `409` and `code: "newer"` or
 `"other-build"` when the page was left alone, unless the body says
-`{"confirmDowngrade": true}`; refuses with `409` and `code: "service-live"` while a
-service is live, always; goes ahead when the live state is merely unknown (just after a
+`{"confirmDowngrade": true}`; refuses with `409`, `code: "service-live"` and the update lock's
+`reasons` while a service is under way, unless the body says `{"override": true}`; goes ahead when the live state is merely unknown (just after a
 restart, or with Planning Center unreachable), and then the answer carries
 `serviceState: "unknown"`; and answers `429` with a `Retry-After` when it has deployed in
 the last minute.
@@ -331,9 +350,9 @@ changed the page and is not asked about.
 |---|---|
 | Up to date: build X (version), deployed *time* | the page is the build this server carries; the time is in the app's time zone |
 | Updating the page… N files to upload, M already on Cloudflare | a deploy is under way |
-| Waiting for the service to end, then updating to build X (version) | a service is live in Planning Center (its countdown included); the page is left alone until it ends |
-| Waiting for the service window to close at *time*, then updating to build X (version) | the window around a service is open; the time is in the app's time zone, and Update the page now goes ahead |
-| Waiting to hear whether a service is live, then updating | the live state is not known yet (the server has just started, or Planning Center cannot be reached); Update the page now goes ahead when the state is merely unknown, never through a live service |
+| Waiting for the service to end, then updating to build X (version) | a service is under way (Planning Center in an item, or a recorder open); the page is left alone until it ends, and the line below names what updating now would interrupt. **Update anyway** overrides it after a confirm |
+| Waiting for the service window to close at *time*, then updating to build X (version) | the window around a service is open; the time is in the app's time zone, followed by its day when that is not today (*1:15 PM Sunday*), and Update the page now goes ahead |
+| Waiting to hear whether a service is live, then updating | the live state is not known yet (the server has just started, or Planning Center cannot be reached); Update the page now goes ahead when the state is merely unknown |
 | Couldn't update the page: *reason*. The page is unchanged. | the last attempt, or a read of what is deployed, failed |
 | Couldn't update the page: *reason*. Whether the page took it is not known. | the last attempt got no answer, and what Cloudflare holds could not be read to see whether it went through |
 | The page runs build X (version), newer than this server's Y | the page is left alone (no-downgrade rule) |
@@ -483,9 +502,29 @@ when it may have been seen or the person who made it leaves, and clear it from t
 server by clearing the **API token** field under **Keep the page up to date** (or by sending
 `{"token": ""}` to `/api/servicecue/publish/deploy-credentials`).
 
-To rotate the publishing token, set a new one with the two commands in step 4 and update Stage Utility;
-the old one stops working at once, and the **Public link** card shows it as the problem until the new one is entered under **Cloudflare connection**. Do it when someone who had it leaves, and whenever it
-may have been seen.
+To rotate the publishing token, press **Generate new token** under the token field in **Cloudflare
+connection**. It needs the API token of [Keeping it up to date](#keeping-it-up-to-date), and asks
+first. The server makes a new token, sets it on the Worker, asks the Worker for up to about 30
+seconds whether it takes it, then saves it; the old one stops working at once, and ServiceCue and
+StagePlots publish with the new one from the next send. The card shows each step, and each way it
+can end:
+
+- Cloudflare refuses: nothing changed, and the old token still works.
+- The Worker does not take the new token in time: it is not saved, and publishing stops until
+  **Generate again** succeeds.
+- Cloudflare gives no clear answer, or a 5xx: whether the page holds the new token is not
+  known. If it does, publishing stops until **Generate again** succeeds.
+- It is refused before Cloudflare is asked, changing nothing, with no page address, no
+  Cloudflare connection, a build with no copy of the page, a generate already under way, or a
+  config restore landing.
+- Saving it fails twice: publishing stops until **Generate again** succeeds.
+
+The new token is never shown, so a second server publishing to the same page stops at a generate
+and needs its own Cloudflare connection and its own generate, which stops the first. Each step
+and failure is a `[servicecue]` line on `/log`. Without an API token, set a new one with the two
+commands in step 4 and enter it under **Cloudflare connection**; the card shows the old one as
+the problem until then. Rotate it when someone who had it leaves, and whenever it may have been
+seen.
 
 To take the Worker down, Wrangler asks before it deletes:
 

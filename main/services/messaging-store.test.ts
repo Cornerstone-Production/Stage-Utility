@@ -7,12 +7,11 @@
 
 import { strict as assert } from "node:assert";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { beforeEach, describe, test } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const DATA = fs.mkdtempSync(path.join(os.tmpdir(), "messaging-store-"));
-process.env.STAGE_UTILITY_DATA = DATA;
+const DATA = tempDataDir("messaging-store-");
 
 const { messagingStore, MessagingConflict } = await import("./messaging-store.js");
 const { MessageRefused } = await import("./message-rules.js");

@@ -4,15 +4,11 @@
 
 import assert from "node:assert/strict";
 import { describe, it, before, beforeEach } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 
 import type { TeamMemberDTO } from "../types/stage.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-signal-action-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-signal-action-", { home: true });
 
 const { AUTOMATION_ACTIONS } = await import("./automation-actions.js");
 const { signalStore } = await import("./signal-store.js");

@@ -86,9 +86,13 @@ export interface ConditionDef {
 /** The current-state snapshot conditions are evaluated against. */
 export interface ConditionCtx {
   /** The live snapshot, or null when Planning Center has not been read.
-   *  `startsAtMs` is the countdown target ("preservice") or the service time —
-   *  what `service.is-not-live` needs to tell "an hour before" from "next week". */
-  pcoLive: { mode: string; serviceTimeId: string | null; startsAtMs: number | null } | null;
+   *  `startsAtMs` is when a countdown ("preservice") counts down to, null in any
+   *  other mode — what `service.is-not-live` needs to tell "an hour before" from
+   *  "next week" (live-service-gate.ts countdownStartMs). `running` is the
+   *  gate's serviceRunning, the reading the recorders close on: in an item and
+   *  not parked past SERVICE END. Worked out by the engine, so this file
+   *  imports nothing but types. */
+  pcoLive: { mode: string; running: boolean; serviceTimeId: string | null; startsAtMs: number | null } | null;
   /** Whether the Planning Center integration is set up at all. A null `pcoLive`
    *  means "cannot be read" only if it is; otherwise there is nothing to read and
    *  a cue must not be refused forever. */
@@ -137,7 +141,8 @@ export interface Rule {
   action: { id: string; params: Record<string, string | number> };
   /** Seconds since this rule last fired before it may fire again. */
   cooldownSec: number;
-  /** Fire at most once per PCO service occurrence (keyed on serviceTimeId). */
+  /** Fire at most once per service occurrence, the one History records the
+   *  service under (see serviceOccurrence in service-key.ts). */
   oncePerService: boolean;
   /**
    * A CALLED cue must be asked twice.

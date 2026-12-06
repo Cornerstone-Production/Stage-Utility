@@ -12,13 +12,9 @@
 
 import assert from "node:assert/strict";
 import { after, describe, it } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-spl-event-row-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-spl-event-row-", { home: true });
 
 const { splRecorder } = await import("./spl-recorder.js");
 const { sampleArchive } = await import("./archive/sample-archive.js");
@@ -33,7 +29,6 @@ const held = splRecorder as unknown as Held;
 
 after(async () => {
   splRecorder.forget(SERVICE_KEY); // cancels the 60 s persist timer
-  await fs.rm(TMP, { recursive: true, force: true }).catch(() => {});
 });
 
 describe("spl-recorder: the plan-item event row", () => {

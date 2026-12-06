@@ -7,6 +7,7 @@
 import { useServerClock } from "@renderer/lib/server-clock";
 import { useDashboardState } from "../main/use-dashboard-state";
 import { computePcoTimer, fmtDuration } from "../main/pco-timer";
+import { serviceRunning } from "@main/services/live-service-gate";
 import { cn } from "../lib/cn";
 import type { ReactNode } from "react";
 import {
@@ -100,8 +101,9 @@ export function contextBarState(pcoLive: PcoLiveDTO | null, now: number): Contex
     // This was `true` for any timer at all, so a service two days away — which
     // produces a perfectly good pre-service countdown — lit the green LIVE badge
     // above every page. The bar was simultaneously saying "starts in 2d 0h" and
-    // "live", and only one of those can be true.
-    isLive: timer.mode === "item",
+    // "live", and only one of those can be true. Running is the recorders' own
+    // reading: an item parked past SERVICE END is a service that has ended.
+    isLive: pcoLive !== null && serviceRunning(pcoLive),
     isOver: timer.over,
     itemTitle: timer.label,
     timerText: fmtDuration(timer.seconds),

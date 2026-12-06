@@ -7,6 +7,7 @@
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { captureConsole } from "./fixtures/capture-console.js";
 
 import { decide, describe as sentence, MachineUpdates, MAX_MACHINES, parseCheck, REPORT_TTL_MS, type CheckInput, type Gate } from "./machine-updates.js";
 import { setAppTimeZone } from "./app-timezone.js";
@@ -91,19 +92,16 @@ describe("MachineUpdates", () => {
   let lines: string[];
   let changes: number;
   let updates: MachineUpdates;
-  const realLog = console.log;
   const check = (over: Partial<CheckInput> = {}): CheckInput => ({ machine: "5f1c09ab-7e22-4c1d", platform: "macos", host: "booth-mini", have: "1.26.0", state: "idle", ...over });
   const gate = { want: "1.27.0", auto: true, live: false, windowCloses: null, serviceTimesKnown: true };
 
-  beforeEach(() => {
-    lines = [];
+  beforeEach((t) => {
+    lines = captureConsole(t, "log");
     changes = 0;
-    console.log = (...a: unknown[]) => void lines.push(a.join(" "));
     updates = new MachineUpdates(() => changes++);
     setAppTimeZone("America/Chicago");
   });
   afterEach(() => {
-    console.log = realLog;
     setAppTimeZone(null);
   });
 
@@ -126,6 +124,15 @@ describe("MachineUpdates", () => {
     const m = updates.check(check(), { ...gate, windowCloses: closes }, closes - 3_600_000);
     assert.equal(m.reason, "Helper 1.26.0. Updates to 1.27.0 after the service window closes at 23:00");
     assert.match(lines[0], /waiting, a service window is open until 23:00$/);
+  });
+
+  it("names the close's day when it is not today, in the app's zone", () => {
+    setAppTimeZone("Asia/Kolkata");
+    // 23:00 on Sunday 18 Oct 2026 in Kolkata, asked on the Friday before.
+    const closes = Date.UTC(2026, 9, 18, 17, 30);
+    const m = updates.check(check(), { ...gate, windowCloses: closes }, closes - 2 * 86_400_000);
+    assert.equal(m.reason, "Helper 1.26.0. Updates to 1.27.0 after the service window closes at 23:00 Sunday");
+    assert.match(lines[0], /waiting, a service window is open until 23:00 Sunday$/);
   });
 
   it("logs what the Mac says it did, once", () => {

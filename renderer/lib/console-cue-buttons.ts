@@ -15,8 +15,11 @@
 // this runs, and it is not rolled back because a console refused: the caller gets
 // one result per console and says which failed. See addCueButtonToConsoles.
 
+import { cueKey } from "@main/services/cue-aliases";
 import { errorMessage } from "@main/services/errors";
+import { mapLayoutObjects } from "@main/services/layout-walk";
 import { screensListViews } from "@main/services/home-view";
+import { plural } from "@main/services/plural";
 import { viewIsConsole, type LayoutDTO, type LayoutObject, type View } from "@main/types/views";
 
 import { uid } from "../editor/layout-templates";
@@ -234,8 +237,6 @@ export async function addCueButtonToConsoles(
 /** One view's outcome. `count` is the Buttons that were repointed in it. */
 export type RepointResult = ConsoleResult & { count: number };
 
-const norm = (a: unknown): string => (typeof a === "string" ? a.trim().toLowerCase() : "");
-
 /**
  * `layout` with every cue Button in `objectIds` that names any of `from` pointed at
  * `to`, and how many that was. Immutable: a layout that changes nothing comes back
@@ -247,21 +248,17 @@ export function withCueRepointed(
   from: readonly string[],
   to: string,
 ): { layout: LayoutDTO; count: number } {
-  const names = new Set(from.map(norm));
+  const names = new Set(from.map(cueKey));
   let count = 0;
-  const walk = (objects: readonly LayoutObject[]): LayoutObject[] =>
-    objects.map((o) => {
-      const before = count;
-      const children = o.children?.length ? walk(o.children) : o.children;
-      const hit =
-        objectIds.has(o.id) &&
-        (o.config as { type?: string }).type === "cue-button" &&
-        names.has(norm((o.config as { cue?: unknown }).cue));
-      if (hit) count++;
-      if (!hit && count === before) return o;
-      return { ...o, ...(children ? { children } : {}), ...(hit ? { config: { ...o.config, cue: to } } : {}) };
-    });
-  const objects = walk(layout.objects);
+  const objects = mapLayoutObjects(layout.objects, (o) => {
+    const hit =
+      objectIds.has(o.id) &&
+      (o.config as { type?: string }).type === "cue-button" &&
+      names.has(cueKey((o.config as { cue?: unknown }).cue));
+    if (!hit) return o;
+    count++;
+    return { ...o, config: { ...o.config, cue: to } };
+  });
   return count === 0 ? { layout, count } : { layout: { ...layout, objects }, count };
 }
 
@@ -326,7 +323,7 @@ export function repointLogLines(from: string, to: string, results: readonly Repo
   const names = done.slice(0, LOG_NAMES).map((r) => cut(r.name, 30));
   if (done.length > LOG_NAMES) names.push(`${done.length - LOG_NAMES} more`);
   const head =
-    `renamed ${was} to ${now}; repointed ${buttons} button${buttons === 1 ? "" : "s"}` +
+    `renamed ${was} to ${now}; repointed ${plural(buttons, "button")}` +
     (names.length > 0 ? ` on ${names.join(", ")}` : "") +
     (refused.length > 0 ? `; ${refused.length} refused` : "");
   const lines = [head];

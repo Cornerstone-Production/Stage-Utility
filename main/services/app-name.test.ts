@@ -2,21 +2,16 @@
 // sidebar's name field save with, and through a config restore.
 
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
+import { test } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const DATA = fs.mkdtempSync(path.join(os.tmpdir(), "app-name-"));
-process.env.STAGE_UTILITY_DATA = DATA;
+tempDataDir("app-name-");
 
 const { brandingRoutes } = await import("./routes/branding-routes.js");
 const { callRoute } = await import("./routes/route-harness.js");
 const { stageController } = await import("./stage-controller.js");
 const { settingsRestoreCheck } = await import("./settings-restore-check.js");
 const { MAX_APP_NAME } = await import("./app-name.js");
-
-after(() => fs.rmSync(DATA, { recursive: true, force: true }));
 
 const post = (name: string) => callRoute(brandingRoutes, "/api/branding", { method: "POST", body: { name } });
 

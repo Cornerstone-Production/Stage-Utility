@@ -5,8 +5,9 @@
 
 
 import { errorMessage } from "./errors.js";
+import { replyMessage, replyStatus } from "./reply-error.js";
 import * as fs from "fs/promises";
-import { scrub } from "./scrub.js";
+import { scrub, scrubError } from "./scrub.js";
 import * as http from "http";
 import * as net from "net";
 import * as path from "path";
@@ -35,7 +36,6 @@ import { serverPort } from "./server-port.js";
 import { buildVersionPayload, describePortHolder, rawPortHolder } from "./port-holder.js";
 import { getUserDataPath } from "./app-paths.js";
 import { getLanIp } from "./lan-ip.js";
-import { isCrossOrigin } from "./http-origin.js";
 import { hostNames } from "./host-names.js";
 import { escapeHtml } from "./html-escape.js";
 import { hostNameRoutes } from "./routes/host-name-routes.js";
@@ -75,7 +75,7 @@ import { CHARGER_BAYS_CHANNEL, WIRELESS_STATUS_CHANNEL } from "../types/devices.
 import { updater } from "./updater.js";
 import { SERVER_VERSION } from "./server-version.js";
 
-import { type RouteCtx, json, error, readBodyOrEmpty, MAX_IMAGE_BODY_BYTES } from "./routes/context.js";
+import { type RouteCtx, json, error, queryNumber, readBodyOrEmpty, refuseCrossOrigin, replyFailure, MAX_IMAGE_BODY_BYTES } from "./routes/context.js";
 import { statusRoutes } from "./routes/status-routes.js";
 import { clientLogRoutes } from "./routes/client-log-routes.js";
 import { historyRoutes } from "./routes/history-routes.js";
@@ -105,10 +105,7 @@ import { videoRoutes } from "./routes/video-routes.js";
 import { videoProxyRoutes } from "./routes/video-proxy-routes.js";
 import { messagesRoutes } from "./routes/messages-routes.js";
 import { homeRoutes } from "./routes/home-routes.js";
-import { photoThemeRoutes } from "./routes/photo-theme-routes.js";
 import { qsysRoutes } from "./routes/qsys-routes.js";
-import { photoThemes } from "./photo-themes/service.js";
-import { PHOTO_THEMES_CHANNEL } from "../types/photo-themes.js";
 import { messagesService } from "./messages-service.js";
 import { MESSAGES_CHANNEL } from "../types/messages.js";
 import { HOME_SNOOZES_CHANNEL } from "../types/home-snoozes.js";
@@ -117,9 +114,12 @@ import { boardsChangedState } from "./boards-changed.js";
 import { homeSnoozes } from "./home-snoozes.js";
 import { TRENDS_PREFS_CHANNEL } from "../types/trends-prefs.js";
 import { trendsPrefs } from "./trends-prefs.js";
+import { SERVICECUE_LISTS_CHANNEL } from "../types/servicecue-lists.js";
+import { serviceCueListsState } from "./servicecue-lists-changed.js";
 import { calendarBroadcaster, CALENDAR_CHANNEL } from "./calendar-broadcaster.js";
 import { plural } from "./plural.js";
 import { SSE_HEARTBEAT_FRAME, SSE_HEARTBEAT_MS } from "../types/sse.js";
+import { cleared, clearedInterval } from "./timers.js";
 
 /**
  * The folders of uploads served as they are stored, each with its reader. A
@@ -172,7 +172,6 @@ export const ROUTE_MODULES: readonly ((c: RouteCtx) => Promise<void>)[] = [
   homeRoutes,
   hostNameRoutes,
   stageplotsRoutes,
-  photoThemeRoutes,
   qsysRoutes,
 ] as const;
 
@@ -246,29 +245,8 @@ export { hostnameOf, isCrossOrigin } from "./http-origin.js";
 /** Methods that change server state, and so must be same-origin. */
 const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
-/**
- * What an unhandled throw out of a route module answers.
- *
- * Some failures are the caller's situation, not a broken server, and the
- * difference matters to the UI: an oversized body is 413, editing a service that
- * is recording right now is 409, and a correction the record itself refuses —
- * an item end before its start — is 400. Anything a route did not deliberately
- * label stays a 500 — a status is opt-in so a stray `status` field on some
- * unrelated error cannot turn a real fault into a 2xx-ish answer the caller
- * shrugs off.
- *
- * EXPORTED so a route test can assert the status a throw becomes without
- * writing a second copy of this rule. callRoute stops at the route, so the only
- * alternative is a test that restates the mapping and then agrees with itself.
- */
-export function handlerErrorStatus(err: unknown): number {
-  // decodeURIComponent on a path segment is the one thing that throws a
-  // URIError, and it means the request's own % escape is malformed. Routes
-  // decode ids in some twenty places; answered here once rather than in each.
-  if (err instanceof URIError) return 400;
-  const declared = (err as { status?: number } | null)?.status;
-  return declared === 413 || declared === 409 || declared === 400 || declared === 503 ? declared : 500;
-}
+/** What an unhandled throw out of a route module answers: replyStatus's rule, 500 unless the error says otherwise. */
+export const handlerErrorStatus = (err: unknown): number => replyStatus(err);
 
 /**
  * The machine-readable `code` a thrown error's response carries, alongside
@@ -326,7 +304,7 @@ export function handlePresenceHeartbeat(
   // display that could not record its size is still a display showing the
   // right thing. Nothing reads the size to decide anything.
   void deps.recordScreen(outputId, body.deviceId, body.screen).then((failed) => {
-    if (failed) console.warn("[displays] could not record screen size:", failed);
+    if (failed) console.warn("[displays] could not record screen size:", scrubError(failed));
   });
   const reports = parseVideoReports(body.video);
   if (reports && reports.length > 0) deps.recordVideo(outputId, reports);
@@ -632,10 +610,11 @@ export function writeHelloBurst(res: EventSink): void {
   // default until somebody chose again.
   // The LITERAL with `satisfies`, as above.
   sseWrite(res, "trends:prefs" satisfies typeof TRENDS_PREFS_CHANNEL, trendsPrefs.state());
-  // Theme photos being made and waiting: a Mic slots page opened mid-run shows
-  // the progress at once, and compares the sequence to know when to re-read.
+  // The last save of the ServiceCue layouts or roles. A screen re-reads both when a
+  // frame reaches it, and this one is what tells a screen that lost its stream across
+  // a save (a reconnect, a restart, which a restore always is) to read them again.
   // The LITERAL with `satisfies`, as above.
-  sseWrite(res, "photo-themes:changed" satisfies typeof PHOTO_THEMES_CHANNEL, photoThemes.changed());
+  sseWrite(res, "servicecue:lists" satisfies typeof SERVICECUE_LISTS_CHANNEL, serviceCueListsState());
 }
 
 /** The hello burst as frames, for a client on the polling transport. */
@@ -843,7 +822,7 @@ export class RemoteServer {
     } catch (err) {
       // Reported, never fatal: a server that cannot answer discovery still runs
       // every display already bound to it.
-      console.warn("[remote-server] kiosk discovery did not start:", err);
+      console.warn("[remote-server] kiosk discovery did not start:", scrubError(err));
     }
   }
 
@@ -994,7 +973,7 @@ export class RemoteServer {
           : err.code === "EADDRINUSE"
             ? `port ${FRIENDLY_PORT} still in use (likely a restart releasing it)`
             : err.message;
-        console.warn(`[remote-server] port ${FRIENDLY_PORT} not bound yet — ${why}. Serving :${PORT} and retrying in the background.`);
+        console.warn(`[remote-server] port ${FRIENDLY_PORT} not bound yet — ${scrub(why)}. Serving :${PORT} and retrying in the background.`);
       }
       // Fast retries first (covers the restart-release race), then back off — but
       // never give up, so 80 is reclaimed the moment it frees up.
@@ -1005,7 +984,7 @@ export class RemoteServer {
     });
     friendly.listen(FRIENDLY_PORT, "0.0.0.0", () => {
       this.friendlyServer = friendly;
-      if (this.friendlyRetryTimer) { clearTimeout(this.friendlyRetryTimer); this.friendlyRetryTimer = null; }
+      this.friendlyRetryTimer = cleared(this.friendlyRetryTimer);
       console.log(`[remote-server] also listening on 0.0.0.0:${FRIENDLY_PORT} (port-free URL)${attempt > 0 ? ` — bound after ${plural(attempt, "retry", "retries")}` : ""}`);
     });
   }
@@ -1013,10 +992,7 @@ export class RemoteServer {
   async stop(): Promise<void> {
     console.log("[remote-server] stopping");
     stopKioskResponder();
-    if (this.heartbeatTimer) {
-      clearInterval(this.heartbeatTimer);
-      this.heartbeatTimer = null;
-    }
+    this.heartbeatTimer = clearedInterval(this.heartbeatTimer);
     eventPoll.reset();
     channelReports.reset();
     pollConnections.clear();
@@ -1028,10 +1004,7 @@ export class RemoteServer {
     }
     this.sockets.clear();
 
-    if (this.friendlyRetryTimer) {
-      clearTimeout(this.friendlyRetryTimer);
-      this.friendlyRetryTimer = null;
-    }
+    this.friendlyRetryTimer = cleared(this.friendlyRetryTimer);
     if (this.friendlyServer) {
       await new Promise<void>((resolve) => this.friendlyServer!.close(() => resolve()));
       this.friendlyServer = null;
@@ -1100,11 +1073,7 @@ export class RemoteServer {
     // Enforcement, independent of the preflight: writes must be same-origin. A
     // request with no Origin is not a browser's cross-site request (Companion,
     // curl, a script), so it passes — see isCrossOrigin.
-    if (MUTATING_METHODS.has(req.method ?? "") && isCrossOrigin(req.headers.origin, req.headers.host)) {
-      console.warn(`[remote-server] rejected cross-origin ${scrub(req.method)} ${scrub(pathname)} from ${scrub(req.headers.origin)}`);
-      error(res, "cross-origin request rejected", 403);
-      return;
-    }
+    if (MUTATING_METHODS.has(req.method ?? "") && refuseCrossOrigin({ req, res, method: req.method ?? "", pathname })) return;
 
     try {
       await this.handleRequest(req, res, pathname, url, req.method ?? "GET");
@@ -1116,7 +1085,7 @@ export class RemoteServer {
       // The reader paused an over-limit body rather than destroying the socket,
       // so the response reaches the client; closing after it releases the rest.
       if (status === 413) res.setHeader("Connection", "close");
-      error(res, msg, status, code);
+      error(res, replyMessage(err), status, code);
     }
   };
 
@@ -1156,7 +1125,7 @@ export class RemoteServer {
       try {
         json(res, { url: await saveLayoutImage(body.dataUrl) });
       } catch (err) {
-        error(res, errorMessage(err));
+        replyFailure(res, err);
       }
       return;
     }
@@ -1279,9 +1248,7 @@ export class RemoteServer {
         error(res, `cid is required, at most ${MAX_CID_LENGTH} characters`, 400);
         return;
       }
-      const sinceRaw = _url.searchParams.get("since");
-      const sinceNum = sinceRaw === null ? null : Number(sinceRaw);
-      const since = sinceNum !== null && Number.isFinite(sinceNum) ? sinceNum : null;
+      const since = queryNumber(_url, "since");
       // Held while this client keeps polling; the hub's expiry releases it.
       channelReports.claim(cid, POLL_CLAIM);
       if (!pollConnections.has(cid)) {

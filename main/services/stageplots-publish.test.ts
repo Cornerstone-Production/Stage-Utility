@@ -23,6 +23,7 @@ const { PUBLISH_MAX_BODY_BYTES, isStagePlotsSecret } = await import("../types/se
 import type { FakeReceiver as Receiver, Received } from "./fixtures/publish-receiver.js";
 import type { PlotItem, PublishedPlot, PublishedVenue, StagePlotsDoc, Venue } from "../types/stageplots.js";
 import type { PatchFile } from "../types/patch.js";
+import { until } from "./fixtures/within.js";
 
 const TOKEN = "k".repeat(40);
 const SP = /^\/_publish\/v1\/stageplots\/([^/]+)(?:\/(.+))?$/;
@@ -413,6 +414,36 @@ describe("a send whose answer is lost", () => {
     assert.match(await shown(), /Wedge/, "the page still shows the change whose answer was lost");
   });
 
+  test("a lost answer says it is not known whether the page took it, on the card and in the log; a refusal says the page keeps what it had", async () => {
+    const h = await harness(venueDoc(1, 0));
+    assert.ok((await h.publisher.publish("v-1")).ok);
+    const lines: string[] = [];
+    const spies = (["log", "warn", "error"] as const).map((level) => mock.method(console, level, (...a: unknown[]) => void lines.push(a.map(String).join(" "))));
+    try {
+      applyThenLose(h.page, { status: 500, body: "" }, (req) => req.method === "PUT" && SP.exec(req.path)?.[2] === "plot/p-0");
+      await h.edit(labelled("Monitor"));
+      await h.publisher.settle();
+      const unsure = (await h.venue()).publish!.lastError?.message ?? "";
+      assert.match(unsure, /Whether the page took it is not known\.$/);
+      const said = lines.filter((l) => l.startsWith("[stageplots]") && l.includes("could not be republished"));
+      assert.equal(said.length, 1, lines.join(" / "));
+      assert.match(said[0]!, /Whether the page took it is not known\./);
+      assert.ok(!said[0]!.includes("keeps what it had"), said[0]);
+
+      lines.length = 0;
+      h.page.respond = (req) => (req.method === "PUT" && SP.exec(req.path)?.[2] === "plot/p-0" ? { status: 429, body: "" } : h.page.worker(req));
+      await h.edit(labelled("Wedge"));
+      await h.publisher.settle();
+      const refused = lines.filter((l) => l.startsWith("[stageplots]") && l.includes("could not be republished"));
+      assert.equal(refused.length, 1, lines.join(" / "));
+      assert.match(refused[0]!, /the page keeps what it had/);
+      assert.ok(!refused[0]!.includes("not known"), refused[0]);
+      assert.ok(!((await h.venue()).publish!.lastError?.message ?? "").includes("not known"));
+    } finally {
+      for (const sp of spies) sp.mock.restore();
+    }
+  });
+
   test("a keep whose answer was lost is sent again when the venue goes back to the keys before it", async () => {
     const h = await harness(venueDoc(1, 0));
     assert.ok((await h.publisher.publish("v-1")).ok);
@@ -636,6 +667,88 @@ describe("publishing a venue", () => {
     assert.equal(r.ok, false);
     assert.match(r.ok ? "" : r.error, /503/);
     assert.equal((await h.venue()).publish, undefined);
+  });
+});
+
+describe("a page whose settings cannot be read", () => {
+  // The saved address or token cannot be read (the store or the secrets file): neither "no page is
+  // set up" nor a bad token. Every action meets it the same way, as a 503 that changed nothing,
+  // and never as a rejection that reaches the route as a 500.
+  const unreadable = (h: Harness) => {
+    (h.publisher as unknown as { deps: { target: () => Promise<unknown> } }).deps.target = async () => {
+      throw new Error("secrets store unreadable");
+    };
+  };
+  const CAUSE = /^The page settings could not be read: secrets store unreadable/;
+
+  test("Publish is refused with the cause, and sends nothing", async () => {
+    const h = await harness(venueDoc(), { target: async () => { throw new Error("secrets store unreadable"); } });
+    const r = await h.publisher.publish("v-1");
+    assert.equal(r.ok, false);
+    assert.equal(r.ok ? 0 : r.status, 503);
+    assert.match(r.ok ? "" : r.error, CAUSE);
+    assert.equal(h.page.requests.length, 0);
+    assert.equal((await h.venue()).publish, undefined);
+  });
+
+  test("Regenerate, Publish now and Unpublish are each refused, and the venue stays published", async () => {
+    const h = await harness();
+    const first = await h.publisher.publish("v-1");
+    assert.ok(first.ok);
+    const secret = (await h.venue()).publish?.secret;
+    const mark = h.page.requests.length;
+    unreadable(h);
+    const quiet = mock.method(console, "warn", () => undefined);
+    try {
+      for (const [name, run] of [
+        ["Regenerate", () => h.publisher.regenerate("v-1")],
+        ["Publish now", () => h.publisher.publishNow("v-1")],
+        ["Unpublish", () => h.publisher.unpublish("v-1")],
+      ] as const) {
+        const r = await run();
+        assert.equal(r.ok, false, name);
+        assert.equal(r.ok ? 0 : r.status, 503, name);
+        assert.match(r.ok ? "" : r.error, /The page settings could not be read: secrets store unreadable/, name);
+      }
+    } finally {
+      quiet.mock.restore();
+    }
+    assert.equal(h.page.requests.length, mark, "nothing was sent");
+    assert.equal((await h.venue()).publish?.secret, secret);
+  });
+
+  test("a delete is refused with the cause, so the link is not queued as if no page were set up", async () => {
+    const h = await harness();
+    assert.ok((await h.publisher.publish("v-1")).ok);
+    unreadable(h);
+    const r = await h.publisher.retireForDelete("v-1");
+    assert.equal(r.ok, false);
+    assert.equal(r.ok ? 0 : r.status, 503);
+    assert.match(r.ok ? "" : r.error, CAUSE);
+    assert.ok((await h.venue()).publish, "still published");
+    assert.deepEqual((await stageplotsStore.get()).pendingRemovals, []);
+  });
+
+  test("Remove now answers the cause, and keeps the queue", async () => {
+    const h = await harness();
+    assert.ok((await h.publisher.publish("v-1")).ok);
+    const parsed = parsePublishUrl(h.page.origin);
+    assert.ok(parsed.ok);
+    await stageplotsStore.update((d) => ({
+      ...d,
+      pendingRemovals: [{ secret: "A".repeat(43), origin: parsed.ok ? parsed.origin : "", since: "2026-01-01T00:00:00.000Z", reason: "unpublished" }] as never,
+    }));
+    unreadable(h);
+    const quiet = mock.method(console, "error", () => undefined);
+    try {
+      const r = await h.publisher.removePending();
+      assert.ok("error" in r);
+      assert.equal("error" in r ? r.status : 0, 503);
+      assert.match("error" in r ? r.error : "", /secrets store unreadable/);
+    } finally {
+      quiet.mock.restore();
+    }
+    assert.equal((await stageplotsStore.get()).pendingRemovals.length, 1);
   });
 });
 
@@ -1294,14 +1407,14 @@ describe("the write that lands a send failing", () => {
   // The page took everything; the write that puts the new link on the venue then fails. Without a
   // take-back the new secret stays live under a "publishing" entry the card hides until a restart.
   /** The publisher's store, with the next write that moves a publishing secret onto a venue failing. */
-  function failLanding(h: Harness) {
+  function failLanding(h: Harness, message = "disk full") {
     (h.publisher as unknown as { deps: { store: unknown } }).deps.store = {
       get: () => stageplotsStore.get(),
       update: (fn: (d: StagePlotsDoc) => StagePlotsDoc) =>
         stageplotsStore.update((d) => {
           const next = fn(d);
           const inFlight = new Set(d.pendingRemovals.filter((e) => e.reason === "publishing").map((e) => e.secret));
-          if (next.venues.some((v) => v.publish && inFlight.has(v.publish.secret))) throw new Error("disk full");
+          if (next.venues.some((v) => v.publish && inFlight.has(v.publish.secret))) throw new Error(message);
           return next;
         }),
     };
@@ -1340,6 +1453,24 @@ describe("the write that lands a send failing", () => {
     assert.equal(pub.secret, old);
     assert.match(pub.lastError?.message ?? "", /^The link was not changed: What went up could not be saved here \(disk full\)/);
     assert.equal((await visit(h.page, old, "index")).status, 200);
+  });
+
+  test("a failure that names a file on the server leaves no path on the venue, and the log keeps the full text", async () => {
+    const h = await harness();
+    assert.ok((await h.publisher.publish("v-1")).ok);
+    const dataFile = "/home/x/.stage-utility/stageplots.json.123.tmp";
+    failLanding(h, `ENOSPC: no space left on device, open '${dataFile}'`);
+    const logged: string[] = [];
+    const q = [mock.method(console, "error", (m: string) => void logged.push(m)), mock.method(console, "warn", (m: string) => void logged.push(m))];
+    try {
+      await h.publisher.regenerate("v-1");
+    } finally {
+      for (const m of q) m.mock.restore();
+    }
+    const saved = (await h.venue()).publish!.lastError?.message ?? "";
+    assert.match(saved, /^The link was not changed: /);
+    assert.ok(!saved.includes("/home/x"), `a path was saved on the venue: ${saved}`);
+    assert.ok(logged.some((l) => l.includes(dataFile)), "the log does not name the file");
   });
 
   test("a move takes the new link back from the new page, and the venue stays where it was", async () => {
@@ -2444,14 +2575,6 @@ describe("a patch that could not be read, read again", () => {
     return (JSON.parse((await visit(h.page, secret, "plot/p-0")).body) as PublishedPlot).items.find((it) => it.id === "c-sb1")!;
   };
   const RETRY = { firstMs: 20, maxMs: 80 };
-  /** Until `check` holds, or a failure naming `what` after five seconds. */
-  async function until(check: () => Promise<boolean>, what: string): Promise<void> {
-    const deadline = Date.now() + 5000;
-    while (!(await check())) {
-      if (Date.now() > deadline) throw new Error(`still waiting after 5000 ms for ${what}`);
-      await new Promise((r) => setTimeout(r, 15));
-    }
-  }
 
   test("is retried on a backoff with no event at all; once it reads, said once, and the venue that links it is sent again", async () => {
     const lines: string[] = [];

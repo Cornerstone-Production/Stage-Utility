@@ -8,17 +8,14 @@
 // whose new stream opens before the old one closes keeps its report.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
 import * as http from "node:http";
-import * as os from "node:os";
-import * as path from "node:path";
 import { after, before, mock, test } from "node:test";
 
 import { serveOnSocket, type SocketServer } from "./fixtures/socket-server.js";
+import { until } from "./fixtures/within.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-subscribe-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-subscribe-", { home: true });
 
 const { RemoteServer, channelReports } = await import("./remote-server.js");
 const { channelNamedByClient } = await import("./broadcaster.js");
@@ -28,17 +25,6 @@ let server: SocketServer;
 
 const post = (pathname: string, body: string) => server.send("POST", pathname, { headers: { "Content-Type": "application/json" }, body });
 const subscribe = (cid: unknown, channels: unknown) => post("/api/events/subscribe", JSON.stringify({ cid, channels }));
-
-/** Resolves once `done()` holds, checking every few milliseconds; fails after `ms`.
- *  A closed socket reaches the server's close handler a moment after the client
- *  sees it go, and nothing the client can observe marks that moment. */
-async function waitFor(done: () => boolean, what: string, ms = 2000): Promise<void> {
-  const until = Date.now() + ms;
-  while (!done()) {
-    if (Date.now() > until) assert.fail(what);
-    await new Promise((r) => setTimeout(r, 5));
-  }
-}
 
 /** An event stream held open until `close`, resolved once the server has it. */
 function openStream(query: string): Promise<{ close(): Promise<void> }> {
@@ -64,7 +50,6 @@ before(async () => {
 
 after(async () => {
   await server.close();
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 test("reports with made-up cids land in the bounded store, so they cannot pile up", async () => {
@@ -109,7 +94,7 @@ test("a stream claims a report that arrived before it, and takes it away when it
   } finally {
     await stream.close();
   }
-  await waitFor(() => channelReports.get("worker-1") === undefined, "the report outlived its stream");
+  await until(() => channelReports.get("worker-1") === undefined, "the report outlived its stream");
   assert.equal(channelNamedByClient("video:probe"), false);
 });
 
@@ -130,7 +115,7 @@ test("a reconnect whose new stream opens before the old one's close keeps its re
   };
   try {
     await first.close();
-    await waitFor(() => closed === 1, "the server never saw the first stream close");
+    await until(() => closed === 1, "the server never saw the first stream close");
   } finally {
     console.log = realLog;
   }
@@ -143,7 +128,7 @@ test("a reconnect whose new stream opens before the old one's close keeps its re
   } finally {
     await second.close();
   }
-  await waitFor(() => channelReports.get("reconnecting") === undefined, "the report outlived its last stream");
+  await until(() => channelReports.get("reconnecting") === undefined, "the report outlived its last stream");
 });
 
 test("a poll client holds its report past the wait an unclaimed one gets", async () => {
@@ -176,4 +161,22 @@ test("a stream claims its cid only when it is one a client could have minted", a
   } finally {
     claim.mock.restore();
   }
+});
+
+test("a poll with an empty since is a poll with none, and not a position at zero", async () => {
+  // Number("") is 0, so `?since=` read bare is "I have everything up to #0": an
+  // empty answer from a buffer with nothing in it, where no since at all is "I have
+  // nothing" and gets the snapshot. queryNumber, which every other route reads a
+  // number through, says an empty value is not given.
+  // One cid, so every poll after the first is a returning client with a position, not a stranger.
+  const framesFor = async (query: string) => {
+    const r = await server.send("GET", `/api/events/poll?cid=since-reader${query}`);
+    assert.equal(r.status, 200);
+    return (JSON.parse(r.body) as { frames: unknown[] }).frames.length;
+  };
+  const snapshot = await framesFor("");
+  assert.ok(snapshot > 0, "control: a first poll with no since is answered with the snapshot");
+  assert.equal(await framesFor("&since="), snapshot, "an empty since was read as position 0");
+  assert.equal(await framesFor("&since=%20"), snapshot, "a blank since was read as position 0");
+  assert.equal(await framesFor("&since=0"), 0, "control: an explicit 0 is still a position");
 });

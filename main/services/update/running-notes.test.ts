@@ -9,20 +9,18 @@
 // Every version and change line below is INVENTED. This is a public repository.
 
 import assert from "node:assert/strict";
-import { after, beforeEach, describe, test } from "node:test";
+import { beforeEach, describe, test } from "node:test";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "su-running-notes-"));
-process.env.STAGE_UTILITY_DATA = TMP;
+const TMP = tempDataDir("su-running-notes-");
 
 const { updateNoticesStore } = await import("../update-notices-store.js");
 const { runningReleaseNotes, dismissJustUpdated, sameVersion } = await import("./running-notes.js");
 import type { JustUpdated, UpdateNotices } from "../update-notices-store.js";
 import type { ReleaseInfo } from "./release-check.js";
 
-after(() => fs.rm(TMP, { recursive: true, force: true }).catch(() => {}));
 
 const FILE = path.join(TMP, "update-notices.json");
 
@@ -405,5 +403,24 @@ describe("the stored file, as older builds wrote it", () => {
     await fs.writeFile(FILE, JSON.stringify(["not", "a", "store"]));
     await updateNoticesStore.reload();
     assert.deepEqual(await updateNoticesStore.load(), { announcedTag: null, justUpdated: null, releaseNotes: null });
+  });
+});
+
+describe("notes that could not be kept", () => {
+  test("the answer says so without naming the file it could not write; the log keeps the whole cause", {
+    skip: process.getuid?.() === 0 ? "root can write to a read-only folder" : false,
+  }, async (t) => {
+    // The store's file is a directory with something in it, so the atomic rename onto it fails.
+    await fs.rm(FILE, { force: true });
+    await fs.mkdir(FILE);
+    await fs.writeFile(path.join(FILE, "keep"), "");
+    t.after(async () => {
+      await fs.rm(FILE, { recursive: true, force: true });
+    });
+    const r = await runningReleaseNotes(deps({ byTag: new Map([["v9.8.1", rel("v9.8.1", "a line")]]) }));
+    assert.ok(r.ok && r.source === "fetched", "the notes in hand are still shown");
+    assert.ok(r.ok && r.keepFailed, "the answer does not say they were not kept");
+    assert.ok(!r.keepFailed.includes(TMP), `the answer names the data folder: ${r.keepFailed}`);
+    assert.ok(logged.some((l) => l.includes(TMP)), `the log lost the cause: ${logged.join("\n")}`);
   });
 });

@@ -30,7 +30,9 @@ import type { Rule } from "../types/automation.js";
 import type { View } from "../types/stage.js";
 import type { LayoutObject } from "../types/views.js";
 import { calledCueName } from "./cue-aliases.js";
-import { buttonCueRule, chosenLabel, cueNameFor, cueSlug, namesTakenForNewCue, ruleParams } from "./cue-naming.js";
+import { deriveCueName } from "./cue-name.js";
+import { BUTTON_CUE, buttonCueRule, chosenLabel, namesTakenForNewCue, ruleParams } from "./cue-naming.js";
+import { slugForNewCue } from "./cue-slug.js";
 import { migrateViews } from "./never-chosen-defaults.js";
 import { automationStore } from "./automation-store.js";
 import { errorMessage } from "./errors.js";
@@ -94,8 +96,9 @@ export function planActionButtonMigration(
   let count = 0;
   let unconfigured = 0;
 
-  // Returns `o` itself when nothing under it changed, which is what migrateViews
-  // reads as "this view is untouched".
+  // Returns `o` itself when it is not converted, which is what migrateViews reads
+  // as "this view is untouched". Embedded views are separate entries in the store,
+  // reached by its loop over views; objects nested in a container by its walk.
   const convert = (o: LayoutObject, view: View): LayoutObject => {
     let next = o;
     const cfg: unknown = o.config;
@@ -116,7 +119,7 @@ export function planActionButtonMigration(
       const ruleName = label ?? registryName;
       let cueName = known;
       if (cueName === undefined) {
-        cueName = cueNameFor(cueSlug(ruleName) ? ruleName : registryName, taken, "btn_");
+        cueName = deriveCueName(slugForNewCue(ruleName) ? ruleName : registryName, taken, BUTTON_CUE);
         taken.add(cueName);
         rules.push({
           ...buttonCueRule({
@@ -136,12 +139,6 @@ export function planActionButtonMigration(
       const entry = perView.get(view.id);
       if (entry) entry.count++;
       else perView.set(view.id, { viewName: view.name, count: 1 });
-    }
-    if (o.children?.length) {
-      // Embedded views are separate entries in the store, reached by the outer
-      // loop; this recursion is for objects nested inside a container.
-      const kids = o.children.map((c) => convert(c, view));
-      if (kids.some((k, i) => k !== o.children![i])) next = { ...next, children: kids };
     }
     return next;
   };

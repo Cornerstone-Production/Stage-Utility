@@ -43,6 +43,16 @@ nothing planned — the schedule counts as unknown, so reconnects keep the 2-min
 cap and the Planning Center poll stays at 4 seconds rather than going quiet. The
 switch into and out of that mode is logged on the `[reconnect]` tag.
 
+A window, or a run of windows that overlap, is held to four days: a Thursday rehearsal
+through Sunday's last service is about three, and anything longer is taken as wrong plan
+times. It is cut back to its last four days, keeping the end, which is the service, and
+dropping the early part, which is the earliest rehearsal's lead: a Tuesday rehearsal
+before a Sunday service still holds the Sunday morning. The cut, and the part dropped, is
+logged once on `[reconnect]`. What waits out a window (the scheduled auto-update, the Mac helpers'
+updates and the public page's deploy) would otherwise wait for as long as the bad times
+said. A plan whose times fail to read on a refresh keeps the window its last good read
+gave, while that window is still to come.
+
 Tunable under **Settings → Advanced → Schedule**, where switching **Wake around service
 times** off gives every integration a fixed 2-minute retry instead.
 
@@ -81,12 +91,12 @@ the running server reports its own path as `dataDir` at `/api/version`:
 | `views.json`, `slots.json` | view definitions and slot sets |
 | `presets.json`, `layout-templates.json`, `layout-groups.json` | saved slot presets and layout libraries |
 | `notes.json` | what an operator typed into a notes object |
-| `servicecue-config.json`, `servicecue-layouts.json`, `servicecue-roles.json` | ServiceCue columns and category roles. An install that has them as `scriptview-*.json` has them renamed on the next start; a backup taken before that restores into the new names. A release older than 1.25.0 reads only the old names, so a server switched back to one (for example from the beta track to an older stable) shows ServiceCue with no layouts until it runs 1.25.0 or later again; the files are not touched |
+| `servicecue-config.json`, `servicecue-layouts.json`, `servicecue-roles.json` | ServiceCue layouts and category roles. An install that has them as `scriptview-*.json` has them renamed on the next start; a backup taken before that restores into the new names. A release older than 1.25.0 reads only the old names, so a server switched back to one (for example from the beta track to an older stable) shows ServiceCue with no layouts until it runs 1.25.0 or later again; the files are not touched |
 | `servicecue-publish.json` | whether ServiceCue is published to the web, and the address of its page. Restored switched on, it has no token until one is entered again: the card then says so |
 | `patch.json` | the stage patch sheet |
 | `automation-rules.json`, `automation-settings.json` | rules, and simulate/disarm |
 | `osc-targets.json`, `rosstalk-targets.json`, `rosstalk-settings.json` | control targets |
-| `wireless-connections.json` | receivers and chargers (never their passwords) |
+| `wireless-connections.json` | receivers and chargers (never their passwords), and the certificate each Spectera base station is [remembered by](../integrations/wireless.md#specteras-certificate) |
 | `kiosk-devices.json` | which machine drives which screen |
 | `bar-config.json`, `sidebar-config.json`, `saved-colors.json` | the context bar's and the sidebar's arrangements, and your colors |
 | `baptism-triggers.json`, `scores-favourites.json` | per-plan baptism items, followed teams |
@@ -94,10 +104,9 @@ the running server reports its own path as `dataDir` at `/api/version`:
 | `video-feeds.json` | the [video feeds](../integrations/video-feeds.md) and the relay's ports, never a camera or publish password |
 | `messaging.json` | the stage-message groups, quick messages and quick replies |
 | `host-names.json` | the host names the server has been told to accept or ignore, on the Host names card |
-| `stageplots.json` | [stage plot](../features/stageplots.md) venues, plots, backgrounds and per-plan overrides |
+| `stageplots.json` | [stage plot](../features/stageplots.md) venues, plots, backgrounds, per-plan overrides, each published venue's secret link and the old links waiting to be removed |
 | `stageplot-drafts.json` | the [stage plot](../features/stageplots.md#save-and-discard) editor's unsaved drafts |
-| `photo-themes.json` | [photo themes](../features/photo-themes.md): prompts, approvals and each plan's theme. The OpenAI key is in `secrets.bin`, never here |
-| `branding-images/`, `layout-images/`, `stageplot-images/`, `photo-theme-images/` | uploaded images and themed photos, named by content hash |
+| `branding-images/`, `layout-images/`, `stageplot-images/` | uploaded images, named by content hash |
 | `stageplot-originals/` | uploaded stage-plot PDFs, kept but never served |
 
 **What it observed** — deliberately not restored, because it describes this
@@ -128,7 +137,7 @@ machine's history rather than how you set it up:
 | `video-relay/` | the video relay's pinned MediaMTX download and its generated config, fetched again on a fresh machine. See [Video feeds](../integrations/video-feeds.md#the-relay-and-its-switch) |
 | `update-track`, `update-progress.json`, `update-result.json`, `update-live.log`, `update-restart-pending` | the updater's own state: the track this install follows, and the files an update in flight and one waiting for its restart leave |
 | `server.log`, `update.log` | log history, replayed into `/log` on boot |
-| `secrets.bin` | integration and wireless credentials, the ServiceCue publishing token and the [photo themes](../features/photo-themes.md) OpenAI API key, AES-256-GCM encrypted |
+| `secrets.bin` | integration and wireless credentials and the ServiceCue publishing token, AES-256-GCM encrypted |
 | `encryption.key` | 32-byte key, generated on first run, mode `600` |
 | `snapshots/`, `backups/` | saved config snapshots, and what the scheduler wrote |
 
@@ -158,6 +167,16 @@ and restart** and everything comes back in place. Re-entering credentials instea
 writes a new file and sets the old one aside as `secrets.bin.unreadable-*` — still
 recoverable with the right key, but only from that copy. Check `/log` first: the
 reason is logged at startup.
+
+A file that decrypts but holds something other than text where a credential
+belongs (a hand edit, a damaged write) reads that one credential as not set, and
+`/log` names it once under `[secrets]`, for example `[secrets] planning-center.secret
+(number) in secrets.bin is not text`. The value is never logged and the file is left
+as it is until a save replaces the slot it sits in. That save drops the entry and
+logs it, once the write lands, naming the key (`[secrets] dropped
+planning-center.secret (number) from secrets.bin: the save replaced its slot`);
+saving a different integration's credential keeps it. A file that is not a JSON object at all is damaged whatever the
+key, is logged as that, and is treated like an unreadable one.
 
 ### When a credential will not save
 
@@ -311,6 +330,59 @@ before it lands loses that service.
 
 The "still could not save" line repeats every ten minutes while it fails.
 
+### When a setting, view or screen will not save
+
+A change to a setting, a view or a screen stays in memory only once it is on disk.
+If the write fails (a read-only data directory, a full disk, a store refusing saves
+after a failed read), the request fails, and the change is taken back out of
+memory and sent to every page again, so one that loaded while the save was in
+flight does not keep it. When saves of one field overlap (a second click before
+the first save finished), the latest one decides: if it lands, the field keeps
+its value, and if it fails too, the field goes back to whatever last landed on
+disk.
+
+The reason is on `/log`, naming the fields and the errno:
+
+```
+[stage-controller] a save failed, so views went back to what is saved: ENOSPC: no
+space left on device, rename '…/.views.json.….tmp' -> '…/views.json'
+```
+
+A plan change is the exception: the screens follow the new plan even when
+`settings.json` could not record it, and auto mode chooses again on its next refresh.
+
+### When a target or rule will not save
+
+An OSC, RossTalk or wireless target, or an automation rule, is added, changed or
+removed in memory only once its save lands. If the write fails, the request fails
+and the list stays as the file has it. Edits to one list are saved one at a time,
+in the order they were made, so a second edit made before the first was saved
+cannot write over it.
+
+Taking something out of service is the exception: removing or switching off a
+RossTalk target, an OSC target or a rule applies at once and stays applied if its
+save fails. A full disk cannot keep a rule firing,
+or a switcher reachable, after the operator stopped it. The change is saved with
+the next edit to that list, or on its own as soon as any other store's save
+lands, since that is the disk taking writes again. Until one lands, a
+restart brings the target or rule back. RossTalk's simulate switch works the same
+way: turning it on applies at once, turning it off waits for its save. Each says
+so under its own tag:
+
+```
+[rosstalk] RossTalk target "Switcher" is removed but that was not saved, so it stays
+removed until a restart, unless it is saved once the disk takes a write: ENOSPC: no space left on device
+[rosstalk] RossTalk target(s) taken out of service earlier are saved now
+```
+
+If that later save fails as well, `… are still not saved: <reason>` is said once,
+not again until a save lands.
+
+A wireless connection's password is saved to `secrets.bin` along with the
+connection. If the connection does not save, the password is put back as it was,
+so the two never disagree about which address it belongs to. If that fails too,
+`[wireless]` says so.
+
 ### When a credential could not be moved out of `settings.json`
 
 A box upgrading from a build that stored a credential as ordinary config moves it
@@ -356,8 +428,10 @@ a layout upload checks, which has never included its contents. If any file or
 image breaks a rule, the whole restore is refused with each one and the reason,
 and nothing on the machine changes: nothing is written, no stored credential is
 cleared, and nothing that runs in the background is paused. Once the files pass, the
-live poller, the stage controller's timers and the stage plots publisher are paused
-before anything is written; if any of them cannot be, the restore is refused, the
+live poller, the stage controller's timers, the stage plots publisher, writes to the
+screen bindings and the late save of a removed or switched-off target or rule
+([When a target or rule will not save](#when-a-target-or-rule-will-not-save)) are
+paused before anything is written; if any of them cannot be, the restore is refused, the
 others are resumed, nothing is written, and `[config-snapshot]` names which.
 
 - A restore never writes `secrets.bin` or `encryption.key`. A credential found
@@ -430,7 +504,9 @@ others are resumed, nothing is written, and `[config-snapshot]` names which.
   this build does not keep, and an image outside the two image folders, is
   skipped and logged.
 - A public URL that is not an http or https address, which builds before 1.27.0
-  saved without checking, is restored as none and logged rather than refused.
+  saved without checking, or that has an `@` in it (a user name or password), is
+  restored as none and logged rather than refused. The line does not show an
+  address with an `@` in it.
 - A snapshot listing more than 500 files, or more than 2000 images, is refused
   outright. No backup the app writes comes near either.
 

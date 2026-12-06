@@ -24,7 +24,7 @@ const { render, screen, cleanup, fireEvent, act, within } = await import("@testi
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const React = await import("react");
 const { PublicLinkCard } = await import("./servicecue-public-link.js");
-const { setDisplayHourCycle } = await import("../../lib/clock-format.js");
+const { setDisplayHourCycle, setDisplayTimeZone } = await import("../../lib/clock-format.js");
 const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
 const { TooltipProvider } = await import("../../components/ui/index.js");
 const { RouterContextProvider } = await import("@tanstack/react-router");
@@ -56,6 +56,7 @@ const deployOf = (over: Partial<DeployStatus> = {}): DeployStatus => ({
   files: { uploaded: 2, held: 21 },
   waitingFor: null,
   waitingUntil: null,
+  liveReasons: null,
   error: null,
   now: NOW,
   ...over,
@@ -77,6 +78,7 @@ const dtoOf = (deploy: DeployStatus): PublishSettingsDTO => ({
     now: NOW,
   },
   deploy,
+  generating: null,
 });
 
 interface Server {
@@ -94,6 +96,9 @@ interface Server {
   /** How many reads of the settings have been made, and how long each takes to answer. */
   reads: number;
   slowRead: number;
+  /** What the next "Generate new token" answers, in order; the last is kept. Answers once `generateHeld` resolves. */
+  generateAnswers: { status: number; json: unknown }[];
+  generateHeld: Promise<void> | null;
 }
 
 let server: Server;
@@ -114,8 +119,10 @@ beforeEach(() => {
     save: (body) => ({ ...server.dto, ...(typeof body.url === "string" ? { url: body.url } : {}) }),
     reads: 0,
     slowRead: 0,
+    generateAnswers: [],
+    generateHeld: null,
   };
-  const f = stubFetchWithLog((url, init) => {
+  const f = stubFetchWithLog(async (url, init) => {
     if (init?.method === "POST") {
       const body = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
       if (url === "/api/servicecue/publish/deploy-credentials") {
@@ -127,6 +134,12 @@ beforeEach(() => {
         server.posts.push(["save", body]);
         server.dto = server.save(body);
         return ok(server.dto);
+      }
+      if (url === "/api/servicecue/publish/generate-token") {
+        server.posts.push(["generate", body]);
+        await server.generateHeld;
+        const answer = server.generateAnswers.length > 1 ? server.generateAnswers.shift()! : (server.generateAnswers[0] ?? { status: 200, json: { ...server.dto, generate: { kind: "ok", at: DEPLOYED_AT } } });
+        return reply(answer.status, answer.json);
       }
       if (url === "/api/servicecue/publish/deploy") {
         server.posts.push(["deploy", body]);
@@ -151,6 +164,7 @@ beforeEach(() => {
 afterEach(() => {
   restore();
   setDisplayHourCycle(null);
+  setDisplayTimeZone(null);
 });
 
 const NAMES = { typeNames: ["Weekend"], layoutNames: ["Audio"] };
@@ -187,6 +201,8 @@ const status = () => (screen.getByRole("status").textContent ?? "").replace(/\s+
 const section = () => screen.getByRole("heading", { name: "Keep the page up to date" }).parentElement!.parentElement!;
 const sectionText = () => (section().textContent ?? "").replace(/\s+/g, " ").trim();
 const updateButton = () => screen.queryByRole("button", { name: "Update the page now" }) as HTMLButtonElement | null;
+/** The same button while a service is under way: the update lock's look and words. */
+const lockedButton = () => screen.queryByRole("button", { name: "Update anyway" }) as HTMLButtonElement | null;
 const acctField = () => screen.getByLabelText("Cloudflare account ID") as HTMLInputElement;
 const tokField = () => screen.getByLabelText("API token") as HTMLInputElement;
 const type = (el: HTMLInputElement, value: string) => fireEvent.change(el, { target: { value } });
@@ -202,13 +218,158 @@ async function with_(deploy: DeployStatus, over: Partial<React.ComponentProps<ty
   await mount(over);
 }
 
+describe("Generate new token", () => {
+  const button = () => screen.queryByRole("button", { name: /^Generate new token$|^Generating$/ }) as HTMLButtonElement | null;
+  const press = async () => {
+    await act(async () => {
+      fireEvent.click(button()!);
+      await settle();
+    });
+  };
+  const choose = async (name: string) => {
+    const d = await screen.findByRole("alertdialog");
+    await act(async () => {
+      fireEvent.click(within(d).getByRole("button", { name }));
+      await settle();
+    });
+  };
+  const block = () => button()?.closest("[aria-live]") ?? screen.getByText(/You never copy it|Needs the Cloudflare connection/).closest("[aria-live]")!;
+  /** The block's words as a person reads them: one space between pieces of markup, none before punctuation. */
+  const blockText = () => {
+    const walker = document.createTreeWalker(block(), NodeFilter.SHOW_TEXT);
+    const words: string[] = [];
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) words.push(n.textContent ?? "");
+    return words.join(" ").replace(/\s+/g, " ").replace(/ ([:.,;)])/g, "$1").replace(/\( /g, "(").trim();
+  };
+  const pill = () => (screen.getByRole("switch").parentElement!.firstElementChild!.textContent ?? "").trim();
+  const refusal = (status: number, generate: Record<string, unknown>) => ({ status, json: { ...server.dto, generate, error: "refused", code: generate.kind } });
+
+  test("sits under the publishing token, and without a Cloudflare connection is disabled and says why", async () => {
+    await with_(NO_TOKEN());
+    assert.equal(button()!.disabled, true);
+    assert.equal(
+      blockText(),
+      "Generate new token Needs the Cloudflare connection: enter the account ID and API token under Keep the page up to date below.",
+    );
+    assert.equal(button()!.getAttribute("aria-describedby"), "pl-gen-why");
+    // Under the token field: the field comes first in reading order.
+    assert.ok(screen.getByLabelText(/^Publishing token/).compareDocumentPosition(button()!) & Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+
+  test("with a connection, says what it does, and asks first while a token is saved; keeping it sends nothing", async () => {
+    await with_(deployOf());
+    assert.equal(button()!.disabled, false);
+    assert.equal(blockText(), "Generate new token Makes a new token, sets it on the page with your Cloudflare token and saves it here. You never copy it.");
+    await press();
+    const d = await screen.findByRole("alertdialog");
+    assert.match(d.textContent ?? "", /Replace the publishing token\?/);
+    assert.match(
+      d.textContent ?? "",
+      /The current token stops working as soon as the page has the new one\. Anything else publishing to this page with it, such as another server, stops too\. The new token is never shown, so another server needs its own Cloudflare connection to publish again\./,
+    );
+    await choose("Keep the current token");
+    assert.deepEqual(server.posts, []);
+  });
+
+  test("on Replace, follows the server's steps, then says when the new token was set", async () => {
+    await with_(deployOf());
+    let release!: () => void;
+    server.generateHeld = new Promise((resolve) => (release = resolve));
+    await press();
+    await choose("Replace the token");
+    assert.equal(button()!.disabled, true);
+    assert.match(blockText(), /^Generating /);
+    // The server's own word on where it is, read on the next poll.
+    server.dto = { ...server.dto, generating: { step: "check", tries: 2 } };
+    await eventually(() => assert.match(blockText(), /Set on the Worker The page takes it \(try 2 of 5\) Saved here$/), 4_000);
+    assert.equal(screen.getByLabelText(/^Publishing token/).hasAttribute("disabled"), true, "the token field can be typed in while a token is made");
+    server.dto = { ...server.dto, generating: null };
+    await act(async () => {
+      release();
+      await settle();
+    });
+    await eventually(() =>
+      assert.ok(blockText().endsWith("Set on the Worker The page takes it Saved here New token set at 8:14 AM. The old one stopped working; ServiceCue and StagePlots publish with the new one."), blockText()),
+    );
+    assert.deepEqual(server.posts, [["generate", {}]]);
+    assert.equal(pill(), "Publishing");
+  });
+
+  test("a refusal from Cloudflare changes nothing, says so with the step and code, and Try again asks again", async () => {
+    await with_(deployOf());
+    server.generateAnswers = [refusal(502, { kind: "refused", message: "Authentication error", step: "set the secret", code: 10000, unsure: false })];
+    await press();
+    await choose("Replace the token");
+    await eventually(() =>
+      assert.ok(
+        blockText().endsWith(
+          "Cloudflare refused the API token, so nothing changed: the current token still works and publishing carries on. Check the token has the Workers Editor role on the servicecue Worker. (set the secret, Cloudflare code 10000) Try again",
+        ),
+        blockText(),
+      ),
+    );
+    assert.equal(button(), null, "the button stays beside the note's own");
+    assert.equal(pill(), "Publishing");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await settle();
+    });
+    await choose("Replace the token");
+    await eventually(() => assert.equal(server.posts.length, 2));
+  });
+
+  test("a page that never takes it, and a save that fails, say publishing is stopped, and the pill says so too", async () => {
+    const cases: [{ status: number; json: unknown }, string][] = [
+      [
+        refusal(502, { kind: "not-accepted", tries: 5, afterSec: 30, reached: true }),
+        "Cloudflare set the new token, but the page still refused it after 30 s, so it was not saved here. Publishing is stopped: the page no longer takes the old token. Generate again to set and check a fresh one. Generate again",
+      ],
+      [
+        refusal(500, { kind: "save-failed", reason: "The server's disk is full. The log page has the cause." }),
+        "The page took the new token, but saving it here failed twice: The server's disk is full. The log page has the cause. Publishing is stopped until a token is saved. Generate again once it can be saved. Generate again",
+      ],
+    ];
+    for (const [answer, words] of cases) {
+      server.generateAnswers = [answer];
+      await with_(deployOf());
+      await press();
+      await choose("Replace the token");
+      await eventually(() => assert.ok(blockText().endsWith(words), blockText()));
+      assert.equal(pill(), "Not reaching the page");
+      cleanup();
+    }
+  });
+
+  test("what the last press came to goes with the Cloudflare connection it was made with", async () => {
+    await with_(deployOf());
+    await press();
+    await choose("Replace the token");
+    await eventually(() => assert.match(blockText(), /New token set at/));
+    type(tokField(), "");
+    await leave(tokField());
+    await choose("Delete the token");
+    await eventually(() =>
+      assert.equal(blockText(), "Generate new token Needs the Cloudflare connection: enter the account ID and API token under Keep the page up to date below."),
+    );
+  });
+
+  test("a refusal with no note of its own is said, and the button stays", async () => {
+    await with_(deployOf());
+    server.generateAnswers = [{ status: 409, json: { ...server.dto, generate: { kind: "busy" }, error: "A new token is being made already.", code: "busy" } }];
+    await press();
+    await choose("Replace the token");
+    await eventually(() => assert.ok(alerts().includes("A new token is being made already."), alerts()));
+    assert.equal(button()!.disabled, false);
+  });
+});
+
 describe("the section", () => {
   test("is the mockup's: its title, description, fields, help and the link to the guide", async () => {
     await with_(deployOf());
     assert.ok(sectionText().includes("Keep the page up to date"));
     assert.ok(
       sectionText().includes(
-        "This server is linked to the page, so after each update it puts its own copy of the page on Cloudflare, and the public page always matches what is here. Never during a live service. Clear the API token to stop.",
+        "This server is linked to the page, so after each update it puts its own copy of the page on Cloudflare, and the public page always matches what is here. Never while a service is under way, unless you override it. Clear the API token to stop.",
       ),
     );
     assert.ok(sectionText().includes("A token with the Workers Editor role on the servicecue Worker only. It cannot touch DNS, domains or anything else."));
@@ -255,26 +416,33 @@ describe("the status line, by state", () => {
     assert.equal(status(), "Updating the page…");
   });
 
-  test("waiting for a live service: says so, and what the build is", async () => {
-    await with_(deployOf({ state: "waiting", waitingFor: "live", page: { build: "9c41e07", version: "1.27.0", at: DEPLOYED_AT } }));
+  test("waiting for a live service: says so, what the build is, and what a deploy now would interrupt; the button is an override", async () => {
+    await with_(deployOf({ state: "waiting", waitingFor: "live", liveReasons: ["A PCO service is live", "SPL is recording"], page: { build: "9c41e07", version: "1.27.0", at: DEPLOYED_AT } }));
     assert.equal(status(), "Waiting for the service to end, then updating to build 3f2a91c (1.28.0)");
-    assert.ok(sectionText().includes("Planning Center has a service live (the countdown before it included), so the page is left alone until it ends."));
-    // A request now could only be refused: the status line says why.
-    assert.equal(updateButton()?.disabled, true);
+    assert.ok(sectionText().includes("Updating the page now would interrupt: A PCO service is live, SPL is recording. It is left alone until the service ends."), sectionText());
+    // Guarded, not disabled: the app's own Update now is the same.
+    assert.equal(updateButton() === null, true, "the button reads as an ordinary update during a service");
+    assert.equal(lockedButton()?.disabled, false);
   });
 
   test("waiting for the service window: says when it closes, in the app's zone, and Update the page now can be pressed", async () => {
-    await with_(deployOf({ state: "waiting", waitingFor: "window", waitingUntil: DEPLOYED_AT }));
-    assert.equal(status(), "Waiting for the service window to close at 8:14 AM, then updating to build 3f2a91c (1.28.0)");
+    // NOW is 2:00 AM on a Friday in Chicago. Later the same day: the time alone.
+    await with_(deployOf({ state: "waiting", waitingFor: "window", waitingUntil: NOW + 3 * 60 * 60_000 }));
+    assert.equal(status(), "Waiting for the service window to close at 5:00 AM, then updating to build 3f2a91c (1.28.0)");
     assert.ok(sectionText().includes("it waits out the time around a service, as the app's own updates do"));
     assert.equal(updateButton()?.disabled, false);
+  });
+
+  test("waiting for the service window to close on another day: names the day, in the app's zone", async () => {
+    await with_(deployOf({ state: "waiting", waitingFor: "window", waitingUntil: NOW + 2 * 86_400_000 + 3 * 60 * 60_000 }));
+    assert.equal(status(), "Waiting for the service window to close at 5:00 AM Sunday, then updating to build 3f2a91c (1.28.0)");
   });
 
   test("waiting to hear whether one is live: says that, and that Update the page now goes ahead when it is merely unknown", async () => {
     await with_(deployOf({ state: "waiting", waitingFor: "unknown" }));
     assert.equal(status(), "Waiting to hear whether a service is live, then updating");
-    assert.ok(sectionText().includes("Update the page now goes ahead when the state is merely unknown, never through a live service."));
-    assert.ok(!sectionText().includes("Planning Center has a service live"));
+    assert.ok(sectionText().includes("Update the page now goes ahead when the state is merely unknown."));
+    assert.ok(!sectionText().includes("would interrupt"));
     // Allowed when the state is merely unknown, so it can be pressed.
     assert.equal(updateButton()?.disabled, false);
   });
@@ -375,6 +543,18 @@ describe("the status line, by state", () => {
     await with_(deployOf(), { timeZone: "Mars/Olympus_Mons" });
     assert.ok(status().startsWith("Up to date: build 3f2a91c (1.28.0), deployed 21 Oct"));
   });
+});
+
+describe("a zone the card is not given is the app's, for the date as well as the time", () => {
+  // The date half used a bare Intl.DateTimeFormat (the browser's zone) while the time
+  // half took the app's: the browser's day beside the app's hour. Opposite sides of UTC.
+  for (const [zone, said] of [["Pacific/Auckland", "22 Oct, 2:14 AM"], ["America/Los_Angeles", "21 Oct, 6:14 AM"]] as const) {
+    test(zone, async () => {
+      setDisplayTimeZone({ timezone: zone });
+      await with_(deployOf(), { timeZone: "Mars/Olympus_Mons" });
+      assert.equal(status(), `Up to date: build 3f2a91c (1.28.0), deployed ${said}`);
+    });
+  }
 });
 
 describe("the Cloudflare connection disclosure", () => {
@@ -775,6 +955,83 @@ describe("Update the page now", () => {
     assert.equal(updateButton()?.disabled, true);
   });
 
+  describe("while a service is under way", () => {
+    const LIVE = ["A PCO service is live", "SPL is recording"];
+    const pressLocked = async () => {
+      const locked = lockedButton();
+      assert.equal(locked !== null, true, "the button does not read as an override during a service");
+      await act(async () => {
+        fireEvent.click(locked!);
+        await settle();
+      });
+    };
+    const SERVICE_LIVE = (reasons: string[]) => ({
+      status: 409,
+      json: { error: `Updating the page now would interrupt: ${reasons.join(", ")}.`, code: "service-live", reasons, deploy: deployOf({ state: "waiting", waitingFor: "live", liveReasons: reasons }) },
+    });
+
+    test("the button is locked, asks first naming what it would interrupt, and sends override only after yes", async () => {
+      await with_(deployOf({ state: "waiting", waitingFor: "live", liveReasons: LIVE }));
+      server.deployAnswers = [{ status: 200, json: dtoOf(deployOf()) }];
+      await pressLocked();
+      const d = await dialog();
+      assert.ok((d.textContent ?? "").includes("Service in progress"));
+      assert.ok((d.textContent ?? "").includes("would interrupt: A PCO service is live, SPL is recording"), d.textContent ?? "");
+      assert.deepEqual(server.posts, [], "a request went before the operator said yes");
+      await press("Override & update anyway");
+      await eventually(() => assert.deepEqual(server.posts, [["deploy", { override: true }]]));
+      await eventually(() => assert.ok(status().startsWith("Up to date:")));
+    });
+
+    test("saying no sends nothing", async () => {
+      await with_(deployOf({ state: "unchecked", liveReasons: LIVE }));
+      await pressLocked();
+      await press("Cancel");
+      await settle();
+      assert.deepEqual(server.posts, []);
+      assert.equal(lockedButton() !== null, true, "a page not yet read is still guarded");
+    });
+
+    test("a page already on this build is not guarded: there is nothing to upload", async () => {
+      await with_(deployOf({ liveReasons: LIVE }));
+      assert.equal(lockedButton() === null, true, "a page already on this build is guarded");
+      assert.equal(updateButton()?.disabled, false);
+    });
+
+    test("a service the status had not seen yet: the server's refusal asks the same question, with its reasons, then overrides", async () => {
+      await with_(deployOf({ page: { build: "0ldbuild", version: "1.27.0", at: DEPLOYED_AT }, state: "failed", error: null }));
+      server.deployAnswers = [SERVICE_LIVE(["Attendance is recording"]), { status: 200, json: dtoOf(deployOf()) }];
+      await click();
+      const d = await dialog();
+      assert.ok((d.textContent ?? "").includes("would interrupt: Attendance is recording"), d.textContent ?? "");
+      assert.deepEqual(server.posts, [["deploy", {}]]);
+      await press("Override & update anyway");
+      await eventually(() => assert.deepEqual(server.posts, [["deploy", {}], ["deploy", { override: true }]]));
+    });
+
+    test("refused again after the override, the refusal is shown rather than asked in a loop", async () => {
+      await with_(deployOf({ state: "waiting", waitingFor: "live", liveReasons: LIVE }));
+      server.deployAnswers = [SERVICE_LIVE(LIVE)];
+      await pressLocked();
+      await press("Override & update anyway");
+      await eventually(() => assert.equal(server.posts.length, 1));
+      await settle();
+      assert.equal(server.posts.length, 1);
+      assert.equal(screen.queryByRole("alertdialog") === null, true);
+      assert.ok(sectionText().includes("Updating the page now would interrupt"));
+    });
+
+    test("composes with the downgrade question: a newer page during a service needs both, and the second request carries both", async () => {
+      await with_(deployOf({ state: "newer", liveReasons: LIVE, page: { build: "9c41e07", version: "1.29.0-beta.2", at: DEPLOYED_AT } }));
+      server.deployAnswers = [NEWER, { status: 200, json: dtoOf(deployOf()) }];
+      await pressLocked();
+      await press("Override & update anyway");
+      await eventually(() => assert.deepEqual(server.posts, [["deploy", { override: true }]]));
+      await press("Replace the page");
+      await eventually(() => assert.deepEqual(server.posts, [["deploy", { override: true }], ["deploy", { confirmDowngrade: true, override: true }]]));
+    });
+  });
+
   test("already current: says so", async () => {
     await with_(deployOf());
     server.deployAnswers = [{ status: 200, json: { ...dtoOf(deployOf()), already: "current" } }];
@@ -791,13 +1048,16 @@ describe("Update the page now", () => {
     );
   });
 
-  test("a live service (409) and a failed deploy (502) say the server's words, and the status is the one the refusal carried", async () => {
+  test("a live service (409) refused past the override and a failed deploy (502) say the server's words, and the status is the one the refusal carried", async () => {
     await with_(deployOf({ state: "waiting" }));
+    const words = "Updating the page now would interrupt: A PCO service is live. It updates when the service ends, or send override: true to update it anyway.";
     server.deployAnswers = [
-      { status: 409, json: { error: "A service is live. The page is not updated during one: it updates when the service ends.", code: "service-live", deploy: deployOf({ state: "waiting" }) } },
+      { status: 409, json: { error: words, code: "service-live", reasons: ["A PCO service is live"], deploy: deployOf({ state: "waiting", waitingFor: "live", liveReasons: ["A PCO service is live"] }) } },
     ];
     await click();
-    await eventually(() => assert.ok(sectionText().includes("A service is live. The page is not updated during one: it updates when the service ends.")));
+    await press("Override & update anyway");
+    await eventually(() => assert.ok(sectionText().includes(words), sectionText()));
+    assert.equal(status(), "Waiting for the service to end, then updating to build 3f2a91c (1.28.0)", "the status is not the one the refusal carried");
 
     server.deployAnswers = [
       {
@@ -812,7 +1072,12 @@ describe("Update the page now", () => {
         },
       },
     ];
-    await click();
+    // The refusal's status says a service is under way: the button is now the override, and asks again.
+    await act(async () => {
+      fireEvent.click(lockedButton()!);
+      await settle();
+    });
+    await press("Override & update anyway");
     await eventually(() => assert.ok(status().startsWith("Couldn't update the page: Service unavailable")));
     assert.ok(sectionText().includes("The page could not be updated: Service unavailable. It is unchanged."));
   });

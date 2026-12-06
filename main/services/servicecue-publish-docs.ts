@@ -9,8 +9,8 @@
 // LAN address, every screen and view, and the live position carries every item's title
 // and due time. A field that is not named here cannot leave by being forgotten.
 
-import { createHash } from "node:crypto";
 
+import { hash16 } from "./image-files.js";
 import { startOfZonedDay, zonedDateKey } from "./app-timezone.js";
 import { sortUpcoming } from "./upcoming-plans.js";
 import type { PcoLiveDTO, ServiceCueConfig, ServiceSplHistory, ServiceTypeDTO, StageState, UpcomingPlan, UpcomingPlansDTO } from "../types/stage.js";
@@ -28,17 +28,34 @@ export function publicState(state: StageState, effectiveTimeZone: string): Publi
   const out: Record<string, unknown> = {};
   for (const field of PUBLIC_STATE_FIELDS) out[field] = state[field];
   out.timezone = effectiveTimeZone;
+  // An image is sent only as the address of a stored file, which the page can hold. Anything
+  // else (a data URL from an install that has not migrated yet) the Worker refuses, and with it
+  // the whole state, so it goes as null: the page draws no image rather than stopping updates.
+  for (const field of ["appLogo", "emptySlotLogo"] as const) {
+    if (Object.hasOwn(out, field) && brandingAssetName(out[field]) === null) out[field] = null;
+  }
   return out as unknown as PublicState;
 }
 
 /**
- * What the public ServiceCue pages read of the live position. Sorted. The countdown
- * (renderer/main/pco-timer.ts computePcoTimer), the live highlight (servicecue-body.tsx
- * useServiceCueRender: `mode`, `currentItemId`) and the clock (useServerClock: `serverNow`)
- * read exactly these. `itemSchedule`, `planTimes`, the item titles and the service time are
- * the rundown's and the automation engine's, and stay in the building.
+ * What the public ServiceCue pages read of the live position. Sorted, one to a line. The
+ * countdown (renderer/main/pco-timer.ts computePcoTimer), the Live pill and the live row
+ * (servicecue-body.tsx serviceCueLive: `mode`, `currentItemId`, and `serviceEnded`, whether
+ * Live is parked past the plan's SERVICE END header, which ends the service) and the clock
+ * (useServerClock: `serverNow`) read exactly these. `itemSchedule`, `planTimes`, the item
+ * titles and the service time are the rundown's and the automation engine's, and stay in
+ * the building.
  */
-export const PUBLIC_LIVE_FIELDS = ["currentItemId", "label", "lengthSec", "liveStartAt", "mode", "serverNow", "targetAt"] as const satisfies readonly (keyof PcoLiveDTO)[];
+export const PUBLIC_LIVE_FIELDS = [
+  "currentItemId",
+  "label",
+  "lengthSec",
+  "liveStartAt",
+  "mode",
+  "serverNow",
+  "serviceEnded",
+  "targetAt",
+] as const satisfies readonly (keyof PcoLiveDTO)[];
 
 export type PublicLive = Pick<PcoLiveDTO, (typeof PUBLIC_LIVE_FIELDS)[number]>;
 
@@ -188,5 +205,5 @@ export function brandingAssetName(appLogo: unknown): string | null {
 
 /** A short stable fingerprint of a document's text. */
 export function docHash(text: string): string {
-  return createHash("sha256").update(text).digest("hex").slice(0, 16);
+  return hash16(text);
 }

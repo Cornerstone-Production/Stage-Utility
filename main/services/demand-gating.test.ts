@@ -23,16 +23,13 @@
 import assert from "node:assert/strict";
 import { describe, it, before, after, beforeEach } from "node:test";
 import * as http from "node:http";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 
 import type { DeviceStatus } from "../types/devices.js";
 import type { Rule } from "../types/automation.js";
+import { sleep } from "./fixtures/within.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-demand-gate-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-demand-gate-", { home: true });
 
 const { automationEngine } = await import("./automation-engine.js");
 const { automationStore } = await import("./automation-store.js");
@@ -48,8 +45,6 @@ const { addBroadcastListener, channelDemandSourceCount, channelInDemand, setSubs
 // behaviour before the transport registers a check — which is the opposite of
 // the state every one of these bugs lived in.
 setSubscriberCheck(() => false);
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Rules are what create in-process demand, so each case installs its own. */
 async function setRules(rules: Partial<Rule>[]): Promise<void> {

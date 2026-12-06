@@ -21,11 +21,13 @@
 // resuming one means (SPL rebuilds from the raw archive; the others do not), and
 // everything about sampling. The base owns only the lifecycle.
 
-import type { PcoLiveDTO } from "../types/stage.js";
+import type { PcoLiveDTO, ServiceTimelineItem } from "../types/stage.js";
 import { clockOf } from "./app-timezone.js";
-import { serviceDateKey } from "./live-service-gate.js";
+import { runLengthSec } from "./history-item-times.js";
+import { inLiveItem, serviceDateKey, serviceRunning, shouldRecordLive } from "./live-service-gate.js";
 import { scrub, scrubError } from "./scrub.js";
 import { stageController } from "./stage-controller.js";
+import { cleared } from "./timers.js";
 
 /**
  * A gap between live-item ticks shorter than this = still the SAME service.
@@ -49,6 +51,44 @@ import { stageController } from "./stage-controller.js";
  * see openItem in service-timeline-recorder.ts.
  */
 export const SERVICE_GAP_MS = 10 * 60_000;
+
+/**
+ * The occurrence segment of a service key: PCO's service-time id for this
+ * occurrence, or the service's date when PCO names none. The segment that tells
+ * the 9am from the 11am (see service-key.ts).
+ */
+export function liveOccurrence(live: PcoLiveDTO): string {
+  return live.serviceTimeId ?? serviceDateKey(live);
+}
+
+/** The same segment, read back off a record keyed with it. */
+export function recordOccurrence(record: Pick<ServiceRecord, "serviceTimeId" | "serviceDate">): string {
+  return record.serviceTimeId ?? record.serviceDate;
+}
+
+/** What shouldHoldThroughServiceTimeChange decided, and what announceHold needs to say it. */
+type HoldVerdict =
+  | { hold: true; why: "no-occurrence" }
+  | { hold: boolean; why: "gap" }
+  | { hold: false; why: "opening-item" }
+  | { hold: false; why: "ended"; untilMs: number }
+  | { hold: false; why: "ramp"; untilMs: number | null; gapSinceLive: number; lastRanMs: number }
+  | { hold: boolean; why: "clock"; untilMs: number; startsAtMs: number };
+
+/** Where a tick lands — see placeTick. */
+type TickPlacement =
+  | { kind: "unkeyed" }
+  | { kind: "same" }
+  | { kind: "held"; verdict: HoldVerdict }
+  | {
+      kind: "new";
+      key: string;
+      st: ReturnType<typeof stageController.getState>;
+      serviceTypeId: string;
+      planId: string;
+      date: string;
+      verdict: HoldVerdict | null;
+    };
 
 /** How often a closed record that still cannot be saved is mentioned again. */
 const STILL_FAILING_LOG_MS = 10 * 60_000;
@@ -131,6 +171,103 @@ export function itemLiveSinceMs(live: { liveStartAt: string | null }): number {
   return Number.isFinite(parsed) ? parsed : Date.now();
 }
 
+/** A live tick with a plan item on air. */
+export type LiveItemTick = PcoLiveDTO & { currentItemId: string };
+
+/**
+ * The live item's name, as both item-shaped records write it. `live.label` alone
+ * is not it: PCO reports an item live with no label often enough, and the SPL
+ * recorder then wrote the numeric ITEM ID into the archive row as the title —
+ * two records naming the same item two different things.
+ */
+export function liveItemTitle(live: PcoLiveDTO): string {
+  return live.label ?? live.currentItemTitle ?? "";
+}
+
+/** The live item's planned length in seconds, or null when the plan gives none. */
+export function plannedLengthSec(live: PcoLiveDTO): number | null {
+  return typeof live.lengthSec === "number" && live.lengthSec > 0 ? live.lengthSec : null;
+}
+
+/**
+ * Close every item still open at `endIso`: the SPL record's whole item close.
+ *
+ * Also the timeline's when nothing measured how long its last item ran — see
+ * reconcile-records.ts, the one caller that can be in that position.
+ */
+export function stampItemEnds(items: { endedAt: string | null }[], endIso: string): number {
+  let stamped = 0;
+  for (const it of items) {
+    if (it.endedAt) continue;
+    it.endedAt = endIso;
+    stamped += 1;
+  }
+  return stamped;
+}
+
+/** Close one timeline run at `endIso` and measure it. Whole seconds, never
+ *  negative: PCO's `live_start_at` can sit a moment ahead of this host's clock. */
+export function closeTimelineItem(item: ServiceTimelineItem, endIso: string): void {
+  item.endedAt = endIso;
+  item.actualDurationSec = runLengthSec(item.startedAt, endIso);
+}
+
+/**
+ * Close every timeline item still open at `endIso`, each with its length.
+ *
+ * Shared by the timeline recorder's own close and the boot-time close of a
+ * record a crash left open. That second one had a copy that stamped the end
+ * and left `actualDurationSec` null, and nothing computes a length on read, so
+ * History's Actual total, the row and the overrun stats all skipped the item.
+ */
+export function closeTimelineItems(items: ServiceTimelineItem[], endIso: string): void {
+  for (const it of items) if (!it.endedAt) closeTimelineItem(it, endIso);
+}
+
+/**
+ * Fit a record's items to a window that now ends at `endMs`, the same way for
+ * every kind of record: an item that started after the end is dropped, and one
+ * still running at it (or never closed) is closed there by `close`.
+ *
+ * A window edit used to clamp the timeline's items and only drop the SPL
+ * record's, so the SPL twin of a clamped item kept running past the service.
+ * Closing an SPL item moves its end and nothing else: its levels were taken
+ * over every sample it had and are not re-derived, since the stored record
+ * keeps no samples to take them from (Rebuild from raw does, from the rows).
+ *
+ * Returns how many items were dropped; the clamp itself deletes nothing.
+ */
+export function clampItemsToWindow<T extends { startedAt: string; endedAt: string | null }>(
+  items: T[],
+  endMs: number,
+  close: (item: T, endIso: string) => void,
+): { kept: T[]; dropped: number } {
+  const kept = items.filter((it) => Date.parse(it.startedAt) <= endMs);
+  const endIso = new Date(endMs).toISOString();
+  for (const it of kept) {
+    if (it.endedAt == null || Date.parse(it.endedAt) > endMs) close(it, endIso);
+  }
+  return { kept, dropped: items.length - kept.length };
+}
+
+/**
+ * The later of two record ends, as stored: the end a record merged from both
+ * should carry. An end that will not parse counts as absent; when neither
+ * parses, the first one stands.
+ *
+ * One rule for every kind. History's merge took the timeline's end from its
+ * latest ITEM end and the other two from the later record end, so a target
+ * whose window outlasted its last item had its timeline cut back to that item
+ * while its attendance and sound kept their window.
+ */
+export function laterEnd(a: string | null, b: string | null): string | null {
+  const ta = a == null ? Number.NaN : Date.parse(a);
+  const tb = b == null ? Number.NaN : Date.parse(b);
+  if (!Number.isFinite(tb)) return a;
+  if (!Number.isFinite(ta)) return b;
+  return tb > ta ? b : a;
+}
+
 /** The identity every service record carries. */
 export interface ServiceRecord {
   serviceKey: string;
@@ -160,6 +297,8 @@ export interface ServiceRecord {
 export interface RecorderStore<T> {
   get(serviceKey: string): Promise<T | null>;
   upsert(record: T): Promise<void>;
+  /** Remove one record; true when it was there. */
+  delete(serviceKey: string): Promise<boolean>;
   /** Throws when this key's record is on disk and could not be read. */
   assertReadable(serviceKey: string): Promise<void>;
 }
@@ -185,6 +324,31 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
   protected currentKey: string | null = null;
   /** Last live-item tick, for measuring the gap between services. */
   protected lastLiveAt = 0;
+  /** The first tick that saw the service NOT running (Planning Center left
+   *  item mode, or sat past SERVICE END) after the last running tick, or an
+   *  older stop. Later than the last running tick means the service stopped
+   *  there, which silence alone (no ticks at all) does not. */
+  private stoppedAt = 0;
+  /** The record attendance split off when the next service's arrival ramp
+   *  began, and when its service last ran, until the next item goes live: if
+   *  that item is the airing the service stopped on, it goes back there. See
+   *  ensureRecord for when a split arms it. */
+  private splitOnRamp: {
+    key: string;
+    lastRanMs: number;
+    openingItemId: string | null;
+    /** Where the lull began: the stop. Going back returns only what the ramp
+     *  record took from here on, so a record the split resumed keeps what it
+     *  already held. */
+    lullFrom: string;
+    /** The last record opened while armed, when it was created. */
+    createdKey?: string;
+    /** The last record opened while armed, when it was resumed: a shallow copy
+     *  taken before it reopened, so its own fields are as stored but its
+     *  arrays are the live record's (restoreAfterGoBack reads no array).
+     *  Going back puts back what the lull changed in it. */
+    resumedAs?: T;
+  } | null = null;
   /** Re-entrancy latch: the poller fires every tick and onLiveTick awaits I/O. */
   protected busy = false;
   private dirty = false;
@@ -234,14 +398,14 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
    * in the same shape a live push already uses (broadcastTimeline for the
    * timeline recorder; `broadcast("…:history", record)` for the other two).
    *
-   * Exists for exactly one caller: ensureRecord's split path below. Every other
-   * close a recorder produces (onLiveTick leaving "item"/service mode) already
-   * broadcasts inline right after it persists, but the split finalizes and
-   * persists the OUTGOING record and then moves straight on to the incoming
-   * one — the new record's first push was the only broadcast a split ever
-   * produced, so a History page open at the moment of a split never heard the
-   * old occurrence close and kept showing it "recording" until the page was
-   * reloaded (24 Sep 2026, all three recorders).
+   * Called by both closes: ensureRecord's split path below and closeIfOpen
+   * (Planning Center left the service). The split finalizes and persists the
+   * OUTGOING record and then moves straight on to the incoming one; before it
+   * called this, the new record's first push was the only broadcast a split
+   * ever produced, so a History page open at the moment of a split never heard
+   * the old occurrence close and kept showing it "recording" until the page
+   * was reloaded (24 Sep 2026, all three recorders). Neither publishes a record
+   * deleted in History while its save was out: the page would show it again.
    */
   protected abstract publishClosed(record: T): void;
 
@@ -265,6 +429,17 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
   }
 
   /**
+   * The record this recorder is writing, or null once it has closed.
+   *
+   * `current` alone is not that: it is kept after the close, on purpose (the
+   * attendance taper and every resume read it), so a test for its presence
+   * answered with Sunday's record for the rest of the week.
+   */
+  getOpenRecord(): T | null {
+    return this.current != null && this.current.endedAt == null ? this.current : null;
+  }
+
+  /**
    * One service's record: this recorder's own in-memory copy while that
    * service is still recording, else the store's. The store lags an open
    * record by up to one debounced persist (schedulePersist), so a service
@@ -282,8 +457,8 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
    * does not come through here, so a recording is never stopped by it.
    */
   async getRecord(serviceKey: string): Promise<T | null> {
-    const live = this.current;
-    if (live?.serviceKey === serviceKey && live.endedAt == null) return live;
+    const live = this.getOpenRecord();
+    if (live?.serviceKey === serviceKey) return live;
     const unsaved = this.unsaved.get(serviceKey);
     if (unsaved) return unsaved;
     await this.store.assertReadable(serviceKey);
@@ -306,8 +481,7 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
    * routes refuse instead, so there is nothing to lose.
    */
   isRecording(serviceKey: string): boolean {
-    if (this.currentKey !== serviceKey || !this.current) return false;
-    if (this.current.endedAt) return false;
+    if (this.currentKey !== serviceKey || !this.getOpenRecord()) return false;
     return this.lastLiveAt !== 0 && Date.now() - this.lastLiveAt < SERVICE_GAP_MS;
   }
 
@@ -351,7 +525,43 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
    * Sunday the 9am's end became the moment the 11am began.
    */
   protected finalizeRecord(iso = new Date().toISOString()): void {
-    if (this.current && !this.current.endedAt) this.current.endedAt = iso;
+    const open = this.getOpenRecord();
+    if (open) open.endedAt = iso;
+  }
+
+  /**
+   * The gap since the last tick of a running service (Infinity before the
+   * first), and this tick counted when `running`.
+   *
+   * The gap is what tells the same service from the next one when the new
+   * occurrence has no start time (shouldHoldThroughServiceTimeChange), so all
+   * three recorders must count the same ticks: those of a running service,
+   * never the ticks parked past SERVICE END.
+   */
+  protected noteLiveTick(running: boolean): number {
+    const now = Date.now();
+    const gap = this.lastLiveAt === 0 ? Infinity : now - this.lastLiveAt;
+    if (running) this.lastLiveAt = now;
+    else if (this.stoppedAt <= this.lastLiveAt) this.stoppedAt = now;
+    return gap;
+  }
+
+  /**
+   * Close the open record because the service stopped: finalize, save, publish.
+   * Returns false when nothing was open.
+   *
+   * The one close for "Planning Center left the service" — the mode dropped out
+   * of item, or the plan went past SERVICE END. Self-healing: an item going live
+   * again reopens the record.
+   */
+  protected async closeIfOpen(): Promise<boolean> {
+    const open = this.getOpenRecord();
+    if (!open) return false;
+    const gen = this.generation;
+    this.finalizeRecord();
+    await this.saveClosed(open);
+    if (gen === this.generation) this.publishClosed(open); // not a record deleted while it saved
+    return true;
   }
 
   protected schedulePersist(): void {
@@ -366,7 +576,7 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
       // would cost the server.
       void this.store
         .upsert(this.current)
-        .catch((err) => console.error(`[${this.label}] persist failed:`, err));
+        .catch((err) => console.error(`[${this.label}] persist failed: ${scrubError(err)}`));
     }, this.persistDebounceMs);
   }
 
@@ -380,13 +590,15 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
    * before it lands loses it, and the log says so.
    */
   protected async saveClosed(record: T): Promise<void> {
-    // `record` is `current` at both callers, so forget() of it bumps this.
+    // forget() of `current` bumps this. A record that is no longer current (the
+    // outgoing one, saved again after takeAfterStop) is told by `forgotten`,
+    // which every establish clears, so an entry there is a delete or an edit.
     const gen = this.generation;
     try {
       await this.store.upsert(record);
       this.unsaved.delete(record.serviceKey);
     } catch (err) {
-      if (gen !== this.generation) {
+      if (gen !== this.generation || this.forgotten.has(record.serviceKey)) {
         // Deleted or edited in History while the write was out. Holding it
         // would write it back over the operator's change once the disk recovers.
         console.error(
@@ -439,8 +651,7 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
   }
 
   private cancelPersist(): void {
-    if (this.persistTimer) clearTimeout(this.persistTimer);
-    this.persistTimer = null;
+    this.persistTimer = cleared(this.persistTimer);
     this.dirty = false;
   }
 
@@ -478,32 +689,120 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
    * service's first item mid-overrun, but the next service always starts with
    * one. A reprise of any OTHER item (a song, a step back) is not evidence of
    * that and keeps holding. See openingItemId / captureOpeningItem.
+   *
+   * And a service that has ENDED is held only for itself. Once Planning Center
+   * has left the service (the record closed, or a tick saw it not running) and
+   * nothing has run for SERVICE_GAP_MS, an item put on air after the service
+   * last ran (a walk-in loop half an hour before the next service, a slide
+   * check) is the next service's, however far away that starts: holding
+   * reopened the finished record and filed the item there. What still holds is
+   * a brief lull (a mode drop mid-service, back within the gap, on any item),
+   * the airing the service stopped on coming back (it went live before the
+   * service stopped), and silence: no ticks at all, a Planning Center outage
+   * mid-overrun, is no evidence the service ended.
+   *
+   * Judged by the ticks rather than by the record's end alone, because
+   * attendance can still hold the record open on the next service's arrival
+   * ramp. Judged by Planning Center's live_start_at rather than the item id,
+   * because back-to-back services share a plan, so the next service's items
+   * carry the same ids.
+   *
+   * Pure: it decides and says nothing. announceHold logs the decision, and only
+   * ensureRecord calls that, so occurrenceFor can ask the same question of a tick
+   * the recorder has not acted on yet without logging a split that never happens.
    */
   private shouldHoldThroughServiceTimeChange(
     live: PcoLiveDTO,
     serviceTimeId: string | null,
     gapSinceLive: number,
-  ): boolean {
+  ): HoldVerdict {
     const from = this.current?.serviceTimeId ?? null;
-    if (serviceTimeId == null || from == null) return true; // no two occurrences to compare
     const startsAtMs = live.serviceTimeStartsAt ? Date.parse(live.serviceTimeStartsAt) : NaN;
-    if (!Number.isFinite(startsAtMs)) return gapSinceLive < SERVICE_GAP_MS;
+
+    // An ended service is held only for itself. Only once a running tick has
+    // been seen: with none since this process started, there is nothing to
+    // say the service stopped.
+    const lastRanMs = Date.now() - gapSinceLive;
+    const ran = Number.isFinite(gapSinceLive);
+    const stopped = this.current?.endedAt != null || this.stoppedAt > lastRanMs;
+    const endedLongEnough = ran && stopped && gapSinceLive >= SERVICE_GAP_MS;
+
+    if (serviceTimeId == null || from == null) {
+      // No two occurrences to compare: the record opened before Planning Center
+      // knew its occurrence, and this is that cache miss resolving. Except with no
+      // item live, once the service this record covered has stopped and had its
+      // gap: that is the next occurrence's arrival ramp, the same as below, and
+      // holding there kept sampling its arrivals into the finished record.
+      const coveredARun = this.current != null && lastRanMs >= Date.parse(this.current.startedAt);
+      if (serviceTimeId != null && endedLongEnough && coveredARun && live.currentItemId == null) {
+        return { hold: false, why: "ramp", untilMs: Number.isFinite(startsAtMs) ? startsAtMs - Date.now() : null, gapSinceLive, lastRanMs };
+      }
+      return { hold: true, why: "no-occurrence" };
+    }
+    // An Infinity gap is no running tick in this process: no evidence of one.
+    if (!Number.isFinite(startsAtMs)) return { hold: !Number.isFinite(gapSinceLive) || gapSinceLive < SERVICE_GAP_MS, why: "gap" };
 
     const untilMs = startsAtMs - Date.now();
     const hold = untilMs > SERVICE_GAP_MS;
 
-    // The opening item overrides a hold outright. Logged unconditionally, not
-    // through loggedServiceTimeChange: the split below changes currentKey on
-    // THIS tick, so this transition is never asked about again and nothing can
-    // double-log it.
-    const openingItemId = this.current?.openingItemId ?? null;
-    if (hold && openingItemId != null && live.currentItemId === openingItemId) {
-      console.log(
-        `[service-recorder] ${this.label}: "${scrub(live.label ?? live.currentItemTitle ?? openingItemId)}" went live again during the hold — the next service has begun, closing ${this.current?.serviceKey ?? "the open record"} and opening a new record`,
-      );
-      return false;
+    const airedSinceItRan = live.currentItemId != null && itemLiveSinceMs(live) > lastRanMs;
+    if (hold && endedLongEnough && airedSinceItRan) return { hold: false, why: "ended", untilMs };
+    // No item at all (attendance on the next service's arrival ramp): the
+    // stopped service has had its gap, so this is the next one's ramp.
+    // ensureRecord remembers the record it splits off (splitOnRamp).
+    if (hold && endedLongEnough && live.currentItemId == null) {
+      return { hold: false, why: "ramp", untilMs, gapSinceLive, lastRanMs };
     }
 
+    // The opening item overrides a hold outright.
+    const openingItemId = this.current?.openingItemId ?? null;
+    if (hold && openingItemId != null && live.currentItemId === openingItemId) {
+      return { hold: false, why: "opening-item" };
+    }
+    return { hold, why: "clock", untilMs, startsAtMs };
+  }
+
+  /**
+   * Say what shouldHoldThroughServiceTimeChange decided, once per transition.
+   * `stopped` is the record of the service that stopped: the armed go-back's when
+   * a ramp record is being split again, else the open record. What is closed is
+   * always the open record.
+   */
+  private announceHold(verdict: HoldVerdict, live: PcoLiveDTO, stopped: string): void {
+    // Logged unconditionally, not through loggedServiceTimeChange: the split
+    // this announces changes currentKey on THIS tick, so this transition is
+    // never asked about again and nothing can double-log it.
+    if (verdict.why === "opening-item") {
+      console.log(
+        `[service-recorder] ${this.label}: "${scrub(live.label ?? live.currentItemTitle ?? live.currentItemId ?? "")}" went live again during the hold — the next service has begun, closing ${scrub(this.current?.serviceKey ?? "the open record")} and opening a new record`,
+      );
+      return;
+    }
+    if (verdict.why === "ended") {
+      console.log(
+        `[service-recorder] ${this.label}: "${scrub(live.label ?? live.currentItemTitle ?? live.currentItemId ?? "")}" went live after the service in ${scrub(stopped)} stopped, ${Math.round(verdict.untilMs / 60_000)} min before service time ${live.serviceTimeId} — the next service's, closing ${this.current?.serviceKey ?? "the open record"} and opening a new record`,
+      );
+      return;
+    }
+    if (verdict.why === "ramp") {
+      const closing = this.current?.serviceKey ?? "the open record";
+      // Two calls, not one with a ternary: the log-injection scan reads each
+      // call's argument and cannot follow a ternary.
+      if (verdict.untilMs == null) {
+        console.log(
+          `[service-recorder] ${this.label}: the service in ${scrub(stopped)} stopped ${Math.round(verdict.gapSinceLive / 60_000)} min ago, and service time ${live.serviceTimeId} has no start time — its arrivals are the next service's, closing ${scrub(closing)} and opening a new record`,
+        );
+      } else {
+        console.log(
+          `[service-recorder] ${this.label}: the service in ${scrub(stopped)} stopped ${Math.round(verdict.gapSinceLive / 60_000)} min ago, and service time ${live.serviceTimeId} starts in ${Math.round(verdict.untilMs / 60_000)} min — its arrivals are the next service's, closing ${scrub(closing)} and opening a new record`,
+        );
+      }
+      return;
+    }
+    if (verdict.why !== "clock") return;
+    const { hold, untilMs, startsAtMs } = verdict;
+    const from = this.current?.serviceTimeId ?? null;
+    const serviceTimeId = live.serviceTimeId;
     // Keyed on the decision as well as the transition: a hold announced 35
     // minutes out is followed, ten minutes out, by the split it was holding
     // for, and that split is news too. Keyed on the transition alone, it was
@@ -520,7 +819,6 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
             : `[service-recorder] ${this.label}: service time ${from} → ${serviceTimeId} began at ${clockOf(startsAtMs)}, ${closing}`,
       );
     }
-    return hold;
   }
 
   /**
@@ -566,6 +864,61 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
   }
 
   /**
+   * Which record this tick belongs to: ensureRecord's decision, made without
+   * acting on it, so occurrenceFor can ask it of a tick the recorder has not
+   * reached yet and get the answer ensureRecord will act on.
+   *
+   *   - "unkeyed": PCO has no service type or plan selected, so no key can be
+   *     made; `current`, if any, carries on.
+   *   - "same": the tick's key is the current record's.
+   *   - "held": a different key, held in the current record — see below.
+   *   - "new": a different key that gets its own record.
+   *
+   * `st` is the stage state the caller captured, and `backKey` the stopped
+   * service's record when attendance goes back to it (ensureRecord): that key,
+   * and no hold. occurrenceFor passes neither.
+   */
+  protected placeTick(
+    live: PcoLiveDTO,
+    gapSinceLive: number,
+    st: ReturnType<typeof stageController.getState> = stageController.getState(),
+    backKey: string | null = null,
+  ): TickPlacement {
+    const serviceTypeId = st.serviceTypeId;
+    const planId = st.planId;
+    if (!serviceTypeId || !planId) return { kind: "unkeyed" };
+    const date = serviceDateKey(live);
+    // Separate back-to-back services sharing one plan by the PCO service-time
+    // occurrence (9am vs 11am). Fall back to the date when none is known.
+    const serviceTimeId = live.serviceTimeId;
+    // Going back (see ensureRecord): the stopped service's record, never held.
+    const key = backKey ?? `${serviceTypeId}:${planId}:${liveOccurrence(live)}`;
+    if (this.currentKey === key && this.current) return { kind: "same" };
+
+    // Hold the open record through a serviceTimeId change WITHIN one live service
+    // — see SERVICE_GAP_MS.
+    //
+    // Only while there is a service to hold for: the record is still open, or a
+    // plan item is live (an item coming back after a mode drop resumes the
+    // closed record, as SPL and the timeline do). A closed record and no item
+    // live is a service that has ended, and the tick is the attendance ramp for
+    // the NEXT occurrence; holding there appended its arrivals to the finished
+    // record, after its end, until the hold released ten minutes before the
+    // next start.
+    const verdict =
+      backKey == null &&
+      this.current &&
+      (this.current.endedAt == null || inLiveItem(live)) &&
+      this.current.serviceTypeId === serviceTypeId &&
+      this.current.planId === planId &&
+      this.current.serviceDate === date
+        ? this.shouldHoldThroughServiceTimeChange(live, serviceTimeId, gapSinceLive)
+        : null;
+    if (verdict?.hold) return { kind: "held", verdict };
+    return { kind: "new", key, st, serviceTypeId, planId, date, verdict };
+  }
+
+  /**
    * Make sure `current` is the record for the occurrence this tick belongs to.
    *
    * Returns nothing on purpose. An earlier version returned a boolean described
@@ -583,44 +936,116 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
     const priorAiring = this.lastAiring;
     this.lastAiring = live.currentItemId ? { itemId: live.currentItemId, liveStartAt: live.liveStartAt } : null;
 
+    // Captured, not re-read: the go-back lookup below awaits, and the operator
+    // could switch plans mid-tick — this record belongs to the plan that was
+    // selected when the tick began. placeTick is handed the same state.
     const st = stageController.getState();
-    const serviceTypeId = st.serviceTypeId;
-    const planId = st.planId;
-    if (!serviceTypeId || !planId) return; // can't key a record yet
-    // Captured, not re-read: narrowing does not survive the awaits below, and the
-    // operator could switch plans mid-tick — this record belongs to the plan that
-    // was selected when the tick began.
-    const date = serviceDateKey(live);
-    // Separate back-to-back services sharing one plan by the PCO service-time
-    // occurrence (9am vs 11am). Fall back to the date when none is known.
-    const serviceTimeId = live.serviceTimeId;
-    const key = `${serviceTypeId}:${planId}:${serviceTimeId ?? date}`;
-    if (this.currentKey === key && this.current) {
+    const tickTypeId = st.serviceTypeId;
+    const tickPlanId = st.planId;
+    if (!tickTypeId || !tickPlanId) return; // can't key a record yet
+
+    // The airing the service stopped on, back after attendance split onto the
+    // next service's ramp (see shouldHoldThroughServiceTimeChange): the item
+    // recorders hold it for that service, so attendance goes back to it. Any
+    // other item is the next service starting. Only to a record of this plan
+    // that is there.
+    //
+    // Only where the item recorders would hold too: the next start still more
+    // than SERVICE_GAP_MS away, and not the record's opening item (both split
+    // there; see shouldHoldThroughServiceTimeChange).
+    const back = live.currentItemId ? this.splitOnRamp : null;
+    if (live.currentItemId) this.splitOnRamp = null;
+    const startsAtMs = live.serviceTimeStartsAt ? Date.parse(live.serviceTimeStartsAt) : NaN;
+    let goingBack = false;
+    let lookedBack = false;
+    if (
+      back &&
+      back.key !== this.currentKey &&
+      back.key.startsWith(`${tickTypeId}:${tickPlanId}:`) &&
+      itemLiveSinceMs(live) <= back.lastRanMs &&
+      live.currentItemId !== back.openingItemId &&
+      startsAtMs - Date.now() > SERVICE_GAP_MS
+    ) {
+      // Cleared here rather than below, so a History delete of that record
+      // during the lookup is still seen after the resume (see forgotten).
+      this.forgotten.clear();
+      lookedBack = true;
+      const there = this.unsaved.has(back.key) || (await this.store.get(back.key)) != null;
+      if (gen !== this.generation) return; // forgotten while we waited
+      if (there) {
+        goingBack = true;
+        console.log(
+          `[service-recorder] ${this.label}: "${scrub(live.label ?? live.currentItemTitle ?? live.currentItemId ?? "")}" came back on the airing ${scrub(back.key)} stopped on — back to that record`,
+        );
+      }
+    }
+
+    const place = this.placeTick(live, gapSinceLive, st, goingBack ? back!.key : null);
+    if (place.kind === "unkeyed") return; // can't key a record yet
+    if (place.kind === "same") {
       this.captureOpeningItem(live); // backfill for a record that opened before any item was live
       return;
     }
-
-    // Hold the open record through a serviceTimeId change WITHIN one live service
-    // — see SERVICE_GAP_MS.
-    if (
-      this.current &&
-      this.current.serviceTypeId === serviceTypeId &&
-      this.current.planId === planId &&
-      this.current.serviceDate === date &&
-      this.shouldHoldThroughServiceTimeChange(live, serviceTimeId, gapSinceLive)
-    ) {
-      return;
-    }
+    // The service that stopped is the armed go-back's, when a ramp record is being split again.
+    const stopped = (back ?? this.splitOnRamp)?.key ?? this.current?.serviceKey ?? "the open record";
+    if (place.verdict) this.announceHold(place.verdict, live, stopped);
+    if (place.kind === "held") return;
+    const { key, serviceTypeId, planId, date } = place;
+    const serviceTimeId = live.serviceTimeId;
 
     // Only one establish runs at a time (each recorder's busy latch), so what
     // was forgotten before this one began cannot matter to it.
-    this.forgotten.clear();
+    if (!lookedBack) this.forgotten.clear();
 
     // Key changed → finalize + persist the outgoing record, then publish it on
-    // this recorder's own channel — see publishClosed's doc above.
+    // this recorder's own channel — see publishClosed's doc above. Closed where
+    // the service stopped, when a tick saw it stop after it last ran: attendance
+    // can hold a record open on the arrival ramp after Planning Center left the
+    // service, and the split that ends that hold comes later.
+    let moveFrom: { outgoing: T; stopIso: string; back?: boolean } | null = null;
     if (this.current) {
-      this.finalizeRecord();
+      // Not going back (the stop belongs to the record being returned to, even
+      // when the ramp record resumed one that opened earlier), not a ramp
+      // record split off while a go-back is armed (the stop is the armed
+      // record's, whatever start a resumed one was stored with), and not a stop
+      // from before this record opened.
+      const armed = this.splitOnRamp != null; // cleared above on any tick with an item live
+      const stoppedSinceItRan =
+        !goingBack &&
+        !armed &&
+        Number.isFinite(gapSinceLive) &&
+        this.stoppedAt > Date.now() - gapSinceLive &&
+        this.stoppedAt >= Date.parse(this.current.startedAt); // a stop before this record opened is another's
+      const stopIso = stoppedSinceItRan ? new Date(this.stoppedAt).toISOString() : undefined;
+      // A go-back is armed only by the record that stopped. A ramp record split
+      // again while one is armed (onto a later service time's ramp, or that
+      // service starting) is part of the same lull: the airing that would come
+      // back is the stopped service's, so the armed go-back is kept. The counts
+      // that ramp record took stay in it, and that is logged.
+      if (armed) {
+        console.log(
+          `[service-recorder] ${this.label}: ${scrub(this.current.serviceKey)} split off while ${scrub(this.splitOnRamp!.key)} could still come back; if it does, the counts ${scrub(this.current.serviceKey)} took stay in it`,
+        );
+      } else if (place.verdict?.why === "ramp" && stopIso) {
+        this.splitOnRamp = {
+          key: this.current.serviceKey,
+          lastRanMs: place.verdict.lastRanMs,
+          openingItemId: this.current.openingItemId ?? null,
+          lullFrom: stopIso,
+        };
+      }
+      this.finalizeRecord(stopIso);
       const outgoing = this.current;
+      if (stopIso) moveFrom = { outgoing, stopIso };
+      // Going back: what the ramp record took from where the lull began is the
+      // stopped service's, as the item recorders keep it. What it held before
+      // (a record the split resumed) stays its own.
+      else if (goingBack) moveFrom = { outgoing, stopIso: back!.lullFrom, back: true };
+      // A record the split resumed, split off again while armed: the arm moves
+      // on to the next record, so what the lull changed in this one is put
+      // back now, as going back would. Only if the lull left it no counts.
+      const resumedAs = this.splitOnRamp?.resumedAs;
+      if (resumedAs?.serviceKey === outgoing.serviceKey) this.restoreAfterGoBack(outgoing, resumedAs, this.splitOnRamp!.lullFrom);
       await this.saveClosed(outgoing);
       if (gen !== this.generation) return; // forgotten while we waited
       this.publishClosed(outgoing);
@@ -645,7 +1070,9 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
     // back so the next tick does not take this one's opener as inherited.
     // Asked of `forgotten`, not of `unsaved`: a retry that saves a held copy
     // meanwhile takes it out of `unsaved` too.
-    if (this.forgotten.has(key)) {
+    // Going back with nothing to resume would create the stopped service's key
+    // with the next occurrence's identity: dropped the same way.
+    if (this.forgotten.has(key) || (goingBack && !resumed)) {
       console.log(`[${this.label}] ${scrub(key)} was changed in History while it was being resumed; read again on the next tick`);
       this.cancelPersist();
       this.current = null;
@@ -653,7 +1080,18 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
       this.lastAiring = priorAiring;
       return;
     }
+    // What the armed go-back knows of the record opening now, and only of it
+    // (the one a go-back would leave): created, or as it was stored when
+    // resumed. So a record deleted in History and opened again is not
+    // restored from its deleted copy.
+    const arm = this.splitOnRamp && this.splitOnRamp.key !== key ? this.splitOnRamp : null;
+    if (arm) {
+      delete arm.createdKey;
+      delete arm.resumedAs;
+    }
     if (resumed) {
+      // As stored, before reopening: a go-back puts back what the lull changes.
+      if (arm) arm.resumedAs = { ...resumed };
       this.unsaved.delete(key); // open again: saved by the debounced persist from here
       this.current = resumed;
       this.current.endedAt = null; // reopened
@@ -674,11 +1112,217 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
         live,
       );
     }
+    if (!resumed && arm) arm.createdKey = key;
     this.currentKey = key;
     this.loggedServiceTimeChange = null; // the next transition out of THIS record is news again
     this.loggedSkippedOpener = null;
     this.inheritedAiring = priorAiring;
     this.captureOpeningItem(live);
     this.onRecordEstablished();
+
+    // What the outgoing record took after its service stopped belongs to this
+    // one (attendance's arrival counts while it held the stopped service, see
+    // takeAfterStop); going back, what the record left took belongs to the
+    // service it goes back to. The outgoing record is saved and published
+    // again without them, unless History deleted or edited it meanwhile.
+    if (!moveFrom || !this.current) return;
+    const outgoing = moveFrom.outgoing;
+    const moved = this.takeAfterStop(outgoing, this.current, moveFrom.stopIso, moveFrom.back === true);
+    if (moved) this.schedulePersist();
+    // A record the split resumed, going back: what the lull changed in it
+    // beyond its counts is the stopped service's too. Asked even when nothing
+    // moved (no counts were taken in the lull), since the lull still reopened it.
+    const resumedAs = moveFrom.back && back?.resumedAs?.serviceKey === outgoing.serviceKey ? back.resumedAs : null;
+    const restored = resumedAs != null && this.restoreAfterGoBack(outgoing, resumedAs, moveFrom.stopIso);
+    if (!moved && !restored) return;
+    // A ramp record the split itself created, emptied by going back, is no
+    // service and nobody's data: dropped rather than left as an empty row.
+    if (moved && moveFrom.back && back?.createdKey === outgoing.serviceKey && this.isEmptyRecord(outgoing)) {
+      if (await this.dropEmptyRamp(outgoing)) return;
+    }
+    await this.saveClosed(outgoing);
+    if (!this.forgotten.has(outgoing.serviceKey)) this.publishClosed(outgoing);
+  }
+
+  /**
+   * Going back, put back in a record the split resumed what the lull changed
+   * beyond its counts, from `before` (the record as it was stored), once the
+   * lull's counts have left it (from `lullFrom` on). Answers whether it changed
+   * the record. Only attendance records anything on the ramp.
+   */
+  protected restoreAfterGoBack(_record: T, _before: T, _lullFrom: string): boolean {
+    return false;
+  }
+
+  /** Tell open History pages a record this recorder deleted is gone (see
+   *  dropEmptyRamp). */
+  protected publishRemoved(_record: T): void {}
+
+  /** Does this record hold nothing it recorded? Only attendance can say so. */
+  protected isEmptyRecord(_record: T): boolean {
+    return false;
+  }
+
+  /**
+   * Remove a ramp record the split created and going back emptied. Answers
+   * whether it is gone; when the delete fails it is kept (saved, empty) and
+   * that is logged, since a closed empty record is harmless.
+   */
+  private async dropEmptyRamp(record: T): Promise<boolean> {
+    if (this.forgotten.has(record.serviceKey)) return true; // History removed it already
+    this.unsaved.delete(record.serviceKey);
+    try {
+      await this.store.delete(record.serviceKey);
+    } catch (err) {
+      console.error(
+        `[service-recorder] ${this.label}: could not remove the emptied ${scrub(record.serviceKey)} (${scrubError(err)}); kept as an empty closed record`,
+      );
+      return false;
+    }
+    this.publishRemoved(record);
+    console.log(
+      `[service-recorder] ${this.label}: ${scrub(record.serviceKey)} held only the counts it gave back, so it is removed rather than kept as an empty record`,
+    );
+    return true;
+  }
+
+  /**
+   * Move into `into` what `from` recorded after its service stopped at
+   * `stopIso`, when the split that closed `from` came later than the stop (or,
+   * going back, what `from` took from where the lull began). Answers whether it
+   * moved anything. Only attendance records anything there.
+   */
+  protected takeAfterStop(_from: T, _into: T, _stopIso: string, _back = false): boolean {
+    return false;
+  }
+}
+
+/** An item-shaped record's entries, as ItemRecorder needs to see them. */
+interface SequencedItem extends RecordedItem {
+  sequence: number;
+}
+
+/**
+ * The two recorders that keep one entry per plan item run: SPL and the timeline.
+ *
+ * They had the same tick, character for character: the gate, the gap, the
+ * establish, the reopen after a lull, the close on leaving the service, the
+ * sequence seed and the close of the outgoing item. What differs is what a tick
+ * records, and how an item closes, which is the same closer the boot-time close
+ * in reconcile-records.ts uses for that kind of record.
+ */
+export abstract class ItemRecorder<T extends ServiceRecord & { items: SequencedItem[] }> extends ServiceRecorder<T> {
+  /** The item on air at the last recorded tick; its entry is closed when it changes. */
+  protected lastItemId: string | null = null;
+  protected nextSequence = 0;
+
+  /** Close these entries at `endIso`. */
+  protected abstract closeItems(items: T["items"][number][], endIso: string): void;
+
+  /** Record one tick of a running service into the open record. */
+  protected abstract recordTick(live: LiveItemTick, record: T): void;
+
+  /**
+   * May this tick be recorded? Two rules from live-service-gate.ts, not one:
+   * serviceRunning (on an item, and not parked past SERVICE END) and
+   * shouldRecordLive (the latch, then the start window). The `currentItemId`
+   * test is serviceRunning's own; repeated so the type narrows.
+   */
+  protected recordsLiveItem(live: PcoLiveDTO): live is LiveItemTick {
+    return !!live.currentItemId && serviceRunning(live) && shouldRecordLive(live, this.getOpenRecord() != null);
+  }
+
+  /**
+   * The occurrence this tick is recorded against (liveOccurrence's segment of
+   * the key), asked BEFORE this recorder has seen the tick.
+   *
+   * For the automation engine, which hears a pco:live broadcast before the
+   * live-poller hands the same snapshot to the recorders. Reading the record as
+   * it stood would answer a tick late: the 9am's record is still open on the
+   * tick the 11am's opening item goes live, so a once-per-service cue on that
+   * item would be suppressed as already run. So this asks placeTick, which is
+   * the decision ensureRecord acts on, and answers with the occurrence the tick
+   * will land in:
+   *
+   *   - a tick this recorder will record into the record it holds (the same
+   *     key, a key held through an overrun, or PCO with no plan selected): that
+   *     record's occurrence, however far the live id has rolled on
+   *   - a tick it will not record (the mode dropped, SERVICE END passed): the
+   *     open record's occurrence, since this is the tick that closes it
+   *   - anything else: the tick's own
+   *
+   * Agreeing with the recorder includes its limits: an item that goes live early
+   * for the next service, more than SERVICE_GAP_MS before its start, within
+   * SERVICE_GAP_MS of the previous service stopping (or the airing it stopped on
+   * coming back), reopens that record (see shouldHoldThroughServiceTimeChange),
+   * and this answers that record's occurrence too. docs/automation.md says so.
+   */
+  occurrenceFor(live: PcoLiveDTO): string {
+    const current = this.current;
+    if (current) {
+      if (this.recordsLiveItem(live)) {
+        const gapSinceLive = this.lastLiveAt === 0 ? Infinity : Date.now() - this.lastLiveAt;
+        if (this.placeTick(live, gapSinceLive).kind !== "new") return recordOccurrence(current);
+      } else if (current.endedAt == null) {
+        return recordOccurrence(current);
+      }
+    }
+    return liveOccurrence(live);
+  }
+
+  /** Called by the live-poller after each pco:live broadcast. */
+  async onLiveTick(live: PcoLiveDTO | null): Promise<void> {
+    if (!live || this.busy) return;
+    this.busy = true;
+    try {
+      if (this.recordsLiveItem(live)) {
+        await this.ensureRecord(live, this.noteLiveTick(true));
+        if (!this.current) return;
+        if (this.current.endedAt) this.current.endedAt = null; // resumed after a lull
+        this.recordTick(live, this.current);
+      } else if (await this.closeIfOpen()) {
+        this.lastItemId = null;
+      }
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  protected override onRecordEstablished(): void {
+    // Continue the sequence of the record as resumed, not as stored: SPL's
+    // rebuild can hold items the stored copy never got, and seeding from the
+    // short list would reissue sequences already in use.
+    this.nextSequence = (this.current?.items ?? []).reduce((m, it) => Math.max(m, it.sequence), -1) + 1;
+    this.lastItemId = null; // re-detect the live item on the next tick
+  }
+
+  /**
+   * Has the item on air changed since the last recorded tick? When it has, the
+   * outgoing entry is closed and `lastItemId` moves on; what a recorder does
+   * about the incoming one is its own.
+   */
+  protected advanceItem(live: LiveItemTick): boolean {
+    if (live.currentItemId === this.lastItemId) return false;
+    this.finalizePrevItem();
+    this.lastItemId = live.currentItemId;
+    return true;
+  }
+
+  /**
+   * Close the outgoing item (lastItemId). The LAST entry for the id — the run
+   * that was actually on air. `find` would close an earlier run of the same
+   * item and leave the live one open forever.
+   */
+  protected finalizePrevItem(): void {
+    if (!this.current || !this.lastItemId) return;
+    const prev = lastItemEntry(this.current.items, this.lastItemId);
+    if (prev && !prev.endedAt) this.closeItems([prev], new Date().toISOString());
+  }
+
+  /** Close every open item, then let the base stamp the record's end once —
+   *  one clock read for both. */
+  protected override finalizeRecord(iso = new Date().toISOString()): void {
+    if (this.current) this.closeItems(this.current.items, iso);
+    super.finalizeRecord(iso);
   }
 }

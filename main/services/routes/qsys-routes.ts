@@ -36,7 +36,7 @@ import type * as http from "node:http";
 import { errorMessage } from "../errors.js";
 import { oneLine, scrub } from "../scrub.js";
 import { AllowlistRefused, AllowlistRevChanged, AllowlistStoredInvalid, type ChangeOptions, type Saved, isLine, qsysAllowlist, type AllowEntry } from "../qsys/qsys-allowlist-store.js";
-import { viewsStore } from "../views-store.js";
+import { stageController } from "../stage-controller.js";
 import { qsysSlugRepairs } from "../qsys/qsys-slug-repair.js";
 import { isReadOnlyDirection } from "../../types/qsys.js";
 import { qsysBindings, writeAddressesOf } from "../qsys/qsys-bindings.js";
@@ -142,8 +142,8 @@ export async function qsysRoutes(c: RouteCtx): Promise<void> {
     if (!isLine(body.panelId, MAX_PANEL_ID)) return error(res, `panelId must be text of up to ${MAX_PANEL_ID} characters on one line`);
     const catalog = qsysService.getCatalog();
     if (!catalog) return error(res, "the Q-SYS Core is not connected, so its ranges are not known", 503);
-    const view = (await viewsStore.loadStrict()).find((v) => v.id === body.panelId);
-    if (!view) return error(res, "no view has that id", 404);
+    // No such view throws ViewNotFoundError: the dispatcher's 404, as on every view route.
+    const view = stageController.requireView(body.panelId, "qsys:allowlist add-panel");
     const components = new Map(catalog.components.map((c) => [c.name, new Map(c.controls.map((x) => [x.Name, x]))]));
     const candidates: AllowEntry[] = [];
     const skipped: { component: string; control: string; reason: "not-in-design" | "read-only" }[] = [];

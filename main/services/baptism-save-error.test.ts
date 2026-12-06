@@ -22,12 +22,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-baptism-save-error-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-baptism-save-error-", { home: true });
 
 import { baptismSessionId, type BaptismSaveError, type BaptismState } from "../types/stage.js";
 import { interceptAddSession, sleep, type AddSession } from "./baptism-save-harness.js";
@@ -130,7 +128,9 @@ describe("a session save that fails reaches the operator", () => {
       assert.equal(failed.phase, "idle", "and it is the finished session's push, the one on the operator's screen");
       assert.equal(errorEntry(timer.getState(), sessionId)?.reason, REASON);
       assert.equal(log.lines.length, 1, "the [baptism-timer] session save failed: line is still written");
-      assert.equal(log.lines[0]![1], FS_ERROR, "and the log line keeps the whole error, path and all");
+      const logged = String(log.lines[0]![1]);
+      assert.ok(logged.includes((FS_ERROR as Error).message), "and the log line keeps the whole error, path and all");
+      assert.doesNotMatch(logged, /\n/, "as one line: it is scrubbed, so a newline in the error cannot forge another");
 
       // The next press must not wipe a failure the operator may not have seen.
       const beforeUndo = pushes.length;

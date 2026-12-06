@@ -4,17 +4,15 @@
 // and supervisor; the one real ffmpeg is in audio-listen-integration.test.ts.
 
 import { strict as assert } from "node:assert";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, test } from "node:test";
 
 import { captureConsole } from "../fixtures/capture-console.js";
 import { within } from "../fixtures/within.js";
 import { FakeSupervisor } from "../fixtures/fake-supervisor.js";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-video-listen-"));
-process.env.STAGE_UTILITY_DATA = TMP;
+tempDataDir("stage-video-listen-");
 const { videoService, videoPollDeps } = await import("./video-service.js");
 const { fakeRelay } = await import("../fixtures/fake-relay.js");
 const { DEFAULT_VIDEO_PORTS } = await import("../../types/video.js");
@@ -23,7 +21,6 @@ type RelayRtsp = import("./video-service.js").RelayRtsp;
 type RelayFeed = import("./relay.js").RelayFeed;
 type FfmpegResult = import("./ffmpeg-system.js").FfmpegResult;
 type FfmpegFinder = import("./ffmpeg-system.js").FfmpegFinder;
-
 
 const FFMPEG_OK: FfmpegResult = { ok: true, path: "/usr/bin/ffmpeg", resolvedPath: "/usr/bin/ffmpeg", version: "7.1", source: "automatic" };
 const FFMPEG_MISSING: FfmpegResult = {
@@ -289,6 +286,21 @@ test("an ffmpeg file that has gone since it was found is looked for again before
   const command = reconciled.at(-1)!.find((x) => x.id === id)!.listenCommand ?? "";
   assert.ok(command.startsWith(`'${process.execPath}' `), command);
   assert.ok(f.resets >= 1, "the kept answer was never reset");
+});
+
+test("an ffmpeg file that cannot be looked at is reported, not taken for one that has moved", async (t) => {
+  // A path under a file is ENOTDIR: neither there nor gone, so finding it again would not help.
+  const unreadable: FfmpegResult = { ...FFMPEG_OK, resolvedPath: path.join(process.execPath, "ffmpeg") } as FfmpegResult;
+  const f = useFfmpeg(unreadable, FFMPEG_OK);
+  captureConsole(t, "warn");
+  const id = await addFeed({ name: "Unreadable ffmpeg" });
+  const reconciled: RelayFeed[][] = [];
+  await attachWith(() => [ready(id, MPEG4)], reconciled);
+  await videoService.reconcileRelay();
+  const audio = await audioOf(id);
+  assert.equal(audio?.state, "unavailable");
+  assert.match(audio && "reason" in audio ? String(audio.reason) : "", /cannot be checked: .*ENOTDIR/);
+  assert.equal(f.resets, 0, "an ffmpeg that could not be looked at was treated as moved and looked for again");
 });
 
 test("a converter that cannot launch makes the server look for ffmpeg again, at most once a minute", async (t) => {

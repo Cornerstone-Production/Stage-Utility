@@ -7,13 +7,10 @@
 // thing this server cannot answer offline.
 
 import assert from "node:assert/strict";
-import { describe, test, beforeEach } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { describe, test, beforeEach, afterEach } from "node:test";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-const dir = await fs.mkdtemp(path.join(os.tmpdir(), "su-plan-routes-"));
-process.env.STAGE_UTILITY_DATA = dir;
+tempDataDir("su-plan-routes-");
 
 const { callRoute } = await import("./route-harness.js");
 const { setAppTimeZone } = await import("../app-timezone.js");
@@ -206,6 +203,36 @@ describe("POST /api/views/import takes both body shapes", () => {
     const report = r.json as Record<string, unknown>;
     assert.equal((report.plan as Record<string, unknown>).serviceTypeId, "st-1");
     assert.equal((report.plan as Record<string, unknown>).retypedFrom, undefined);
+  });
+
+  describe("when the running server cannot re-read the views it was just given", () => {
+    const real = stageController.reloadViews.bind(stageController);
+    const warned: string[] = [];
+    const realWarn = console.warn;
+    beforeEach(() => {
+      warned.length = 0;
+      console.warn = (...a: unknown[]) => { warned.push(a.join(" ")); };
+      stageController.reloadViews = async () => { throw new Error("views.json is unreadable"); };
+    });
+    afterEach(() => {
+      console.warn = realWarn;
+      stageController.reloadViews = real;
+    });
+
+    test("a good import says so in its reply and in the log", async () => {
+      const r = await callRoute(viewRoutes, "/api/views/import", { method: "POST", body: planFile() });
+      assert.equal(r.status, 200);
+      assert.match(((r.json as { skipped: string[] }).skipped).join("\n"), /did not pick the views up: views\.json is unreadable/);
+      assert.ok(warned.some((l) => /^\[view-import\] .*views\.json is unreadable/.test(l)), `no tagged line: ${warned.join(" | ")}`);
+    });
+
+    test("a refused import says so too, not only why it was refused", async () => {
+      const r = await callRoute(viewRoutes, "/api/views/import", { method: "POST", body: { kind: "stage-utility-view", version: 99 } });
+      assert.equal(r.status, 400, JSON.stringify(r.json));
+      const message = (r.json as { error: string }).error;
+      assert.match(message, /did not pick the views up: views\.json is unreadable/, "the failed reload was swallowed");
+      assert.ok(warned.some((l) => /^\[view-import\] /.test(l)), "no tagged line");
+    });
   });
 
   test("and wrapped, carrying the chosen type and the clash choice", async () => {

@@ -110,3 +110,26 @@ test("going back onto the worker stops the closed stream's silence clock", async
   mock.timers.tick(SSE_SILENCE_MS);
   assert.equal(getStreamStatus().up, true, "a closed stream's silence clock marked the worker's healthy stream down");
 });
+
+// On the direct stream this tab caches every hydrated channel, read or not.
+// Back on the worker, only the channels it asks for are forwarded, so a frame
+// it holds for no reader goes stale there; the next reader was handed it before
+// the worker's own replay. Recovering drops it, as the last reader leaving does.
+test("going back onto the worker drops a cached frame nobody in the tab reads", async () => {
+  onNotification("pco:live", () => {});
+  __sseFallback.abandon("no pong");
+  const direct = sources.at(-1)!;
+  direct.onopen?.();
+  for (const [type, fn] of direct.listeners) {
+    if (type === "attendance:history") (fn as (e: { data: string }) => void)({ data: JSON.stringify({ serviceKey: "st:before" }) });
+  }
+  mock.timers.tick(FIRST_RETRY_MS);
+  assert.equal(direct.readyState, FakeEventSource.CLOSED, "precondition: the tab did not go back onto the worker");
+  ports.at(-1)?.onmessage?.({ data: { type: "stream", delivering: true } });
+
+  const late: unknown[] = [];
+  const off = onNotification("attendance:history", (p) => late.push(p));
+  await new Promise<void>((resolve) => queueMicrotask(resolve));
+  assert.deepEqual(late, [], "a reader joining after the tab went back onto the worker was handed the direct stream's stale frame");
+  off();
+});

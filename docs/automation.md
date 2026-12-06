@@ -39,6 +39,20 @@ between tabs.
 | **Cooldown** | seconds before this rule may fire again (default 30) |
 | **Once per service** | fire at most once per service occurrence |
 
+A service occurrence is the one History records: the Planning Center service time
+(two services on one plan are two occurrences), or the service's date when Planning
+Center names no service time. A service that runs past its planned end stays the
+same occurrence until History closes it, although Planning Center has already moved
+its current service time on to the next service, so a rule that fires in the
+overrun can still fire in the next service. One limit comes with that, shared
+with History: for ten minutes after a service ends, a plan item that goes live
+more than ten minutes before the next service's start reopens the service that
+ended, unless it is the item that service opened with, and a rule firing then
+counts against the service that ended. So does the item the service stopped on,
+coming back on the same airing. An item put live after those ten minutes is the
+next service's (see
+[Back-to-back services on one plan](features/attendance-and-history.md#back-to-back-services-on-one-plan)).
+
 ![The Automation page: Simulate and Disarm above the tabs, and the Commands tab listing each command with its badges, the screens it is used on and a Run button](images/automation-rules.png)
 
 A rule is made with **New command** (Commands tab) or **New rule** (Rules tab),
@@ -109,8 +123,8 @@ stage message's groups are required, so a blank one needs setup.
 
 | | Fires when |
 |---|---|
-| Service goes live | the plan moves from pre-service into the rundown |
-| Service ends | the plan finishes |
+| Service goes live | the plan moves from pre-service into the rundown. Not when Live steps back above the plan's **SERVICE END** header, and so not when it goes straight from one service parked past SERVICE END to the next service on the same plan either: stop Live, or let it fall back to the countdown, between the two |
+| Service ends | the plan reaches its **SERVICE END** header, or Live leaves the plan while the service runs. Leaving Live after SERVICE END does not fire it again, but stepping back above SERVICE END and past it again does: tick **Once per service** to fire it once |
 | Plan reaches an item | the live item's title starts matching your text |
 | Plan item is due | an item's scheduled moment passes — see [Firing an item on time](#firing-an-item-on-time) |
 | People count rises above | attendance or occupancy crosses a threshold upward |
@@ -221,8 +235,12 @@ Conditions cannot be negated — the list is a plain AND — which is why **a se
 is live** and **no service is live** are two separate entries rather than one with
 a switch. They are not opposites. **No service is live** fails closed: it holds only
 when Planning Center says nothing is on, so it refuses while a service is running or
-about to start (within the hour before it), and when Planning Center is configured
-and cannot be read at all. With no Planning Center configured there is nothing to
+about to start (within the hour before it, or up to half an hour past a start nobody
+has begun in Live), and when Planning Center is configured and cannot be read at all.
+A service is running while a plan item is live above the plan's **SERVICE END**
+header, the moment the recorders close on: Live parked on a trailing item past it is
+a service that has ended, so **a service is live** stops holding and **no service is
+live** lets teardown through. With no Planning Center configured there is nothing to
 check and it holds. It is what a command carries so it cannot be run during setup or
 mid-service.
 
@@ -236,7 +254,9 @@ condition holds rather than blocking, so a half-built rule does not silently nev
 fire — with one deliberate exception: a ProVideoPlayer layer condition with no
 layer named does **not** hold, because "some layer, I did not say which" would
 qualify a rule against a layer nobody chose. That question is **ProVideoPlayer has
-something on screen**, which exists separately. None of them hold while PVP has
+something on screen**, which exists separately. For the same reason a layer name
+two PVP layers share does not hold either (see
+[ProVideoPlayer](integrations/provideoplayer.md#rules)). None of them hold while PVP has
 never connected, either: unreachable is unknown, not empty. "Baptism phase is" does not hold at all until the timer has run — including
 for "idle", because before it runs we do not know that it is idle.
 
@@ -443,7 +463,8 @@ name it. A pair shows whenever either half matches.
 |---|---|
 | **Command name** | `lower_snake_case`, unique across rules — and across every command's former names. This is the URL |
 | **Former names** | names this command still answers to, kept when its Companion button was relabelled and the command renamed to match. Up to five, oldest dropped first. Remove one and that URL stops resolving |
-| **Spoken as** | what you say to the assistant. Becomes the friendly name in the generated Home Assistant config |
+| **Spoken as** | what you say to the assistant. Becomes the name the Home Assistant integration shows and the friendly name in the generated Home Assistant config. A trailing "on" is taken off, because Home Assistant supplies the verb. Left blank, the integration calls the command by its command name with capitals (`foyer_tvs` is *Foyer Tvs*). The generated config keeps the naming it has always had, so a regenerated file renames nothing already in Home Assistant: blank falls back to the rule's name, then the command name as typed, and the trailing "on" comes off a switch's name only, never a script's |
+| **Name** | a rule's name cannot be blank or only spaces; the server refuses one with a `400` |
 | **Room** | where the thing is. Recorded in the log; nothing routes on it |
 | **Home Assistant** | on by default for a command imported from Companion, and off for one made with [New command](#creating-a-command). Off keeps the command out of Home Assistant and Apple Home entirely, leaving it callable by voice and by HTTP. A pair's two halves share one setting, stored on the `_on` half |
 | **State variable** | in **This pair**, for an ON/OFF pair only, and required for a [toggle](integrations/companion.md#toggle-buttons) pair whose halves press one button. Saved on the `_on` rule. Either a Companion **custom variable** your own buttons set — `projectors_state`, or `custom:projectors_state` — or a **module variable** a connection publishes for itself, `<connection label>:<name>` as in `Booth-Overhead-Light:power_state`. The generated Home Assistant switch then reports what the device is doing rather than what it was asked to do, and a call asking for the state it is already in presses nothing. A button that drives a smart plug, television, projector or OBS has its module variable offered here already, marked `(inferred)`. Blank leaves the switch optimistic. See [Real state](integrations/companion.md#real-state) and [State from Stage Utility](#state-from-stage-utility) |
@@ -539,7 +560,7 @@ not move on until it is filled, by the same check the editor's
 A manual command is made with **Home Assistant off** and **Allowed during a service
 on**: it is voice-only and console-only until you switch Home Assistant on, and it
 carries no [service guard](#commands) unless you switch that off. The command name is
-derived from the name you type, `lower_snake_case`, and shown read-only on
+derived from the name you type, `lower_snake_case` with accents folded to their letter ("Café" is `cafe`) and at most 60 characters, and shown read-only on
 Review. It is never one that another command, a former name or a
 [built-in](#built-in-commands) holds — a clash gets `_2`, `_3` — and a name that would
 end in `_on` or `_off` gets `_cue` after it: "Projectors on" is `projectors_on_cue`.
@@ -723,7 +744,8 @@ the second colon, so a layer called `Lower Thirds: Speaker` is written
 the reading, exactly as it stops the action: the state then reads unknown with
 `No PVP layer called "<name>"` rather than reporting the layer as shown. Two
 layers of one name read unknown too — PVP allows the duplicate, and a switch
-that silently picked one of them would report a layer nobody chose.
+that silently picked one of them would report a layer nobody chose. The action
+refuses the same name, so the switch and the command fail together.
 
 `app:youtube.live` and `app:resi.live` are read-only: there is no action here that
 starts or stops a broadcast on either platform. Bind a pair to one when the command
@@ -823,6 +845,8 @@ outcome is recorded, including skips and the reason for them.
 
 **Simulate mode** (on by default) — rules evaluate fully and the resolved action is
 logged, but nothing reaches a device. Leave it on while you build.
+
+**A failed save** — removing a rule or switching it off applies at once and stays in effect if its save fails; it is saved again when the disk takes a write ([When a target or rule will not save](ops/reliability.md#when-a-target-or-rule-will-not-save)).
 
 **Per-rule enable and Run by hand** — the enable switch is on the row, beside a
 **Run** button. See [Run by hand](#run-by-hand).

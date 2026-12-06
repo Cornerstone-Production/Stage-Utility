@@ -245,7 +245,7 @@ describe("release.yml", () => {
     assert.ok(signStep?.run);
     const download = sign.findIndex((s) => s.uses?.startsWith("actions/download-artifact@"));
     assert.ok(download >= 0 && sign.indexOf(signStep) > download, "signed after the helper's zips are downloaded");
-    assert.equal(sign[download].if, "${{ needs.helper.result == 'success' }}");
+    assert.equal(sign[download].if, undefined, "signs every architecture that built, whether or not the other did");
     tagged(LAUNCHER);
     // The workspace differs from the tag: what is signed must be the tag's.
     fs.writeFileSync(path.join(tree, "scripts", "kiosk", "kiosk-windows.ps1"), "Write-Output 'changed after the tag'\r\n");

@@ -17,8 +17,12 @@ import { isIP } from "node:net";
 import type { OscArg, OscFeedbackDTO, OscTarget, OscTargetConfig } from "../types/osc.js";
 import { broadcast } from "./broadcaster.js";
 import { decodePacket, encodeMessage } from "./osc-codec.js";
-import { oscStore } from "./osc-store.js";
-import { settingsStore } from "./settings-store.js";
+import { logSwitchedOn, oscStore, takeSwitchedOnByRead } from "./osc-store.js";
+import { trailing } from "./timers.js";
+import { settingsStore, type SettingsData } from "./settings-store.js";
+import { SavedList } from "./saved-list.js";
+import { configOf, idleTarget, newTargetName, requireTarget } from "./target-list.js";
+import { scrub, scrubError } from "./scrub.js";
 
 const FEEDBACK_THROTTLE_MS = 200;
 
@@ -44,13 +48,29 @@ const MAX_ARGS = 8;
 
 class OscManager {
   private targets: OscTarget[] = [];
+  /** Every change to `targets` after init goes through here: see saved-list.ts. */
+  private readonly saved = new SavedList<OscTarget>({
+    tag: "osc",
+    noun: "OSC target",
+    read: () => this.targets,
+    // No live state to carry over: reapply(), run after every edit, sets every row's.
+    write: (list) => {
+      this.targets = list;
+    },
+    save: (next) => oscStore.save(next.map((t) => ({ ...configOf(t), offMeansOff: true }))),
+    switchOff: (t) => ({ ...t, enabled: false }),
+  });
   private sendSocket: dgram.Socket | null = null;
   private recvSocket: dgram.Socket | null = null;
   private feedbackPort = 9000;
   private feedback: Record<string, number | string | boolean> = {};
   private subTimers = new Map<string, ReturnType<typeof setInterval>>();
-  private dirty = false;
-  private throttleTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly feedbackThrottle = trailing(FEEDBACK_THROTTLE_MS, () => {
+    const settle = this.settleBroadcast; // before the broadcast: a re-entrant schedule makes a new one
+    broadcast("osc:feedback", this.getFeedback());
+    settle();
+  });
+  private settleBroadcast: () => void = () => {};
   /** The throttled `osc:feedback` broadcast in flight, if any. See
    *  whenBroadcastSettled(). Never rejects, same reasoning as `resolving` and
    *  `listening` below. */
@@ -92,29 +112,58 @@ class OscManager {
     console.log("[osc] init");
     const settings = await settingsStore.load();
     this.feedbackPort = settings.oscFeedbackPort ?? 9000;
-    const cfgs = await oscStore.load();
-    this.targets = cfgs.map((c) => ({ ...c, connection: "disconnected" as const, message: null }));
+    const cfgs = await this.bridgeBeta4(settings, await oscStore.load(), takeSwitchedOnByRead());
+    this.targets = cfgs.map(idleTarget);
     this.ensureSendSocket();
     this.reapply();
     this.bindFeedback();
     console.log(`[osc] init complete — ${this.targets.length} target(s), feedback port ${this.feedbackPort}`);
   }
 
+  /**
+   * 1.29.1-beta.4 switched every stored target on once and recorded that in
+   * settings.json, without marking the targets. A target off there was off on
+   * purpose, so it stays off and is saved with the mark; then the flag goes. A
+   * step that fails is said and left for the next start, which runs it again, and
+   * the targets are off in memory meanwhile, the store's list included: a boot
+   * step has nobody above it to throw to.
+   */
+  private async bridgeBeta4(settings: SettingsData, cfgs: OscTargetConfig[], switchedOn: OscTargetConfig[]): Promise<OscTargetConfig[]> {
+    if (settings.oscTargetsSwitchedOn !== true) {
+      logSwitchedOn("osc-targets.json", switchedOn);
+      return cfgs;
+    }
+    // An unreadable file served no targets: the flag waits for a start that reads them.
+    if (oscStore.refusingSaves() || oscStore.loadedFromCorrupt) {
+      console.warn("[osc] keeping 1.29.1-beta.4's switched-off targets off waits for a start that can read osc-targets.json");
+      return cfgs;
+    }
+    const off = new Set(switchedOn.map((t) => t.id));
+    // Off in the store's own list first (cfgs IS its cache), so a save that fails
+    // and is rolled back to it leaves the same answer an export would read.
+    for (const c of cfgs) if (off.has(c.id)) c.enabled = false;
+    if (off.size > 0) {
+      try {
+        await oscStore.save(cfgs);
+      } catch (err) {
+        console.warn(`[osc] the targets switched off on 1.29.1-beta.4 are kept off, but that was not saved, so it runs again at the next start: ${scrub(errorMessage(err))}`);
+        return cfgs;
+      }
+      console.log(`[osc] kept ${scrub(off.size)} target(s) switched off on 1.29.1-beta.4 off: ${scrub(switchedOn.map((t) => t.name).join(", "))}`);
+    }
+    await settingsStore.patch({ oscTargetsSwitchedOn: undefined }).catch((err: unknown) => {
+      console.warn(`[osc] could not remove oscTargetsSwitchedOn from settings.json; the next start finds nothing left to keep off: ${scrub(errorMessage(err))}`);
+    });
+    return cfgs;
+  }
+
   // ── Public API ─────────────────────────────────────────────────────────
 
-  /**
-   * Re-read targets from disk and reapply.
-   *
-   * For a writer that legitimately bypasses this manager — the view importer
-   * merges targets in as part of a bundle. Without this the manager keeps its
-   * stale in-memory array, so an imported target is not live AND the next
-   * persist() writes that array back over the file, erasing it.
-   */
-  async reloadTargets(): Promise<void> {
-    const cfgs = await oscStore.load();
-    this.targets = cfgs.map((c) => ({ ...c, connection: "disconnected" as const, message: null }));
-    this.reapply();
-    this.bindFeedback();
+  /** Add the targets a view import carries that are not here: see SavedList.addMissing. */
+  async importTargets(incoming: readonly OscTargetConfig[]): Promise<{ added: OscTarget[]; kept: OscTarget[] }> {
+    const result = await this.saved.addMissing(incoming.map(idleTarget));
+    if (result.added.length > 0) this.reapply();
+    return result;
   }
 
   listTargets(): OscTarget[] {
@@ -136,8 +185,9 @@ class OscManager {
 
   async setFeedbackPort(port: number): Promise<{ port: number }> {
     const next = clampOscFeedbackPort(port);
-    this.feedbackPort = next;
     await settingsStore.patch({ oscFeedbackPort: next });
+    // After the save, so a failed one leaves the port the disk has (see wireless-manager setMeterRate).
+    this.feedbackPort = next;
     this.bindFeedback();
     return { port: next };
   }
@@ -193,10 +243,8 @@ class OscManager {
       clearInterval(this.resolveTimer);
       this.resolveTimer = null;
     }
-    if (this.throttleTimer) {
-      clearTimeout(this.throttleTimer);
-      this.throttleTimer = null;
-    }
+    this.feedbackThrottle.cancel();
+    this.settleBroadcast();
     this.closeRecv();
     if (this.sendSocket) {
       try {
@@ -211,45 +259,59 @@ class OscManager {
   }
 
   async addTarget(params: { name?: string }): Promise<OscTarget[]> {
-    const index = this.targets.length + 1;
-    const target: OscTarget = {
-      id: randomUUID(),
-      name: params.name?.trim() || `OSC target ${index}`,
-      enabled: false,
-      connection: "disconnected",
-      message: null,
-      config: { port: 8000 },
-    };
-    this.targets.push(target);
-    await this.persist();
+    await this.saved.edit((list) => [
+      ...list,
+      {
+        id: randomUUID(),
+        name: newTargetName(params.name, "OSC target", list),
+        enabled: true,
+        connection: "disconnected",
+        message: null,
+        config: { port: 8000 },
+      },
+    ]);
     this.reapply();
     return this.listTargets();
   }
 
+  /**
+   * Switching a target off is taking it out of service, so it applies at once and
+   * stays off if its save fails (see saved-list.ts). Every other change, switching
+   * one on included, waits for its save.
+   */
   async updateTarget(params: {
     id: string;
     patch: Partial<Pick<OscTargetConfig, "name" | "enabled" | "config">>;
   }): Promise<OscTarget[]> {
-    const t = this.targets.find((c) => c.id === params.id);
-    if (!t) throw new Error(`osc:updateTarget — unknown id: ${params.id}`);
+    requireTarget(this.targets, params.id, "OSC");
     const p = params.patch;
-    if (p.name !== undefined) t.name = p.name.trim() || t.name;
-    if (p.enabled !== undefined) t.enabled = p.enabled;
-    if (p.config !== undefined) t.config = { ...t.config, ...p.config };
-    await this.persist();
+    const change = (list: readonly OscTarget[]): readonly OscTarget[] => {
+      // Gone by its turn only if a newer removal took it, which wins.
+      const t = list.find((x) => x.id === params.id);
+      if (!t) return list;
+      const next: OscTarget = { ...t };
+      if (p.name !== undefined) next.name = p.name.trim() || t.name;
+      if (p.enabled !== undefined) next.enabled = p.enabled;
+      if (p.config !== undefined) next.config = { ...t.config, ...p.config };
+      return list.map((x) => (x.id === t.id ? next : x));
+    };
+    await this.saved.update(params.id, p.enabled === false, change, () => this.reapply());
     this.reapply();
     return this.listTargets();
   }
 
+  /**
+   * Out of service at once, like switching it off: nothing sends to it from the
+   * moment it is removed, and it stays removed if its save fails (see saved-list.ts).
+   */
   async removeTarget(params: { id: string }): Promise<OscTarget[]> {
-    const idx = this.targets.findIndex((c) => c.id === params.id);
-    if (idx === -1) throw new Error(`osc:removeTarget — unknown id: ${params.id}`);
-    this.targets.splice(idx, 1);
+    requireTarget(this.targets, params.id, "OSC");
+    const saving = this.saved.withdraw(params.id, "remove");
     // Drop any feedback values held for the removed target.
     const prefix = `${params.id}::`;
     for (const k of Object.keys(this.feedback)) if (k.startsWith(prefix)) delete this.feedback[k];
-    await this.persist();
     this.reapply();
+    await saving;
     return this.listTargets();
   }
 
@@ -272,6 +334,7 @@ class OscManager {
   async send(targetId: string, address: string, args: OscArg[] = []): Promise<{ ok: boolean }> {
     const t = this.targets.find((c) => c.id === targetId);
     if (!t) throw new Error(`osc:send — unknown target: ${targetId}`);
+    if (!t.enabled) throw new Error(`osc:send — target "${t.name}" is switched off`);
     const { host, port } = this.addrOf(t);
     if (!host || !port) throw new Error(`osc:send — target "${t.name}" has no host/port`);
     if (!address.startsWith("/")) throw new Error("OSC address must start with '/'");
@@ -292,7 +355,7 @@ class OscManager {
   private ensureSendSocket(): void {
     if (this.sendSocket) return;
     const s = dgram.createSocket("udp4");
-    s.on("error", (e) => console.error("[osc] send socket error:", e));
+    s.on("error", (e) => console.error("[osc] send socket error:", scrubError(e)));
     s.bind(); // ephemeral local port
     this.sendSocket = s;
   }
@@ -354,7 +417,7 @@ class OscManager {
     try {
       await this.reportResolve();
     } catch (err) {
-      console.error(`[osc] the hostname resolve pass failed outright: ${errorMessage(err)}`);
+      console.error(`[osc] the hostname resolve pass failed outright: ${scrub(errorMessage(err))}`);
     }
   }
 
@@ -484,7 +547,7 @@ class OscManager {
     // enabled target's card reporting "connected" with feedback silently gone
     // for good.
     s.on("error", (e) => {
-      console.error(`[osc] feedback socket error (port ${this.feedbackPort}):`, e);
+      console.error(`[osc] feedback socket error (port ${this.feedbackPort}):`, scrubError(e));
       this.reportFeedbackBind(errorMessage(e));
       settle();
     });
@@ -498,7 +561,7 @@ class OscManager {
       });
       this.recvSocket = s;
     } catch (err) {
-      console.error("[osc] could not bind feedback port:", err);
+      console.error("[osc] could not bind feedback port:", scrubError(err));
       this.reportFeedbackBind(errorMessage(err));
       settle();
     }
@@ -643,20 +706,10 @@ class OscManager {
   }
 
   private scheduleBroadcast(): void {
-    this.dirty = true;
-    if (this.throttleTimer) return;
-    let settle = (): void => {};
+    if (!this.feedbackThrottle.schedule()) return;
     this.broadcastSettled = new Promise((resolve) => {
-      settle = resolve;
+      this.settleBroadcast = resolve;
     });
-    this.throttleTimer = setTimeout(() => {
-      this.throttleTimer = null;
-      if (this.dirty) {
-        this.dirty = false;
-        broadcast("osc:feedback", this.getFeedback());
-      }
-      settle();
-    }, FEEDBACK_THROTTLE_MS);
   }
 
   /**
@@ -681,11 +734,6 @@ class OscManager {
     broadcast("osc:targets-changed", this.listTargets());
   }
 
-  private async persist(): Promise<void> {
-    await oscStore.save(
-      this.targets.map(({ id, name, enabled, config }) => ({ id, name, enabled, config })),
-    );
-  }
 }
 
 export const oscManager = new OscManager();

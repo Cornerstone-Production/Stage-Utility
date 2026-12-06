@@ -15,6 +15,7 @@ import { scrub } from "./scrub.js";
 import { displaySignature, FRESH_TREND, HEALTH_TTL_MS, judge, type HealthTrend } from "./output-health.js";
 import type { DeviceOutputKind, SeenDevice } from "../types/kiosk.js";
 import type { OutputHealth, OutputHealthReport } from "../types/output-health.js";
+import { clearedInterval } from "./timers.js";
 
 /** Longest gap before a device is considered gone. The agent probes every 2s and
  *  backs off to 30s once it has been ignored a while, so this must clear the
@@ -414,8 +415,7 @@ function ensureSweep(): void {
     }
     announce(now);
     if (seen.size === 0 && scans.size === 0 && health.size === 0) {
-      if (sweepTimer) clearInterval(sweepTimer);
-      sweepTimer = null;
+      sweepTimer = clearedInterval(sweepTimer);
     }
   }, SWEEP_MS);
   // Never hold the process open for a sweep alone.
@@ -434,6 +434,5 @@ export function resetKioskPresence(): void {
   scans.clear();
   fullWarned = false;
   lastSig = "";
-  if (sweepTimer) clearInterval(sweepTimer);
-  sweepTimer = null;
+  sweepTimer = clearedInterval(sweepTimer);
 }

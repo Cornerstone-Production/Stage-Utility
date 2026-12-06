@@ -5,12 +5,10 @@
 // Import uses the same walk for its rebind list, so what the review screen
 // promises and what import does cannot drift apart.
 
-import { walkLayoutObjects, type View } from "../types/views.js";
+import type { View } from "../types/views.js";
 import type { ViewRefs, UnresolvableRef } from "../types/view-bundle.js";
+import { walkLayoutObjects } from "./layout-walk.js";
 import { gridBoardId, viewBoardId } from "./slot-boards.js";
-
-// The walk lives beside the type, so the page shares it; re-exported for the services that import it from here.
-export { walkLayoutObjects };
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 

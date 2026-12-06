@@ -60,7 +60,6 @@ import {
   forEachWithRect,
   composeRect,
   localizeRect,
-  deepCloneFreshIds,
   isLockedInTree,
   type FracRect,
 } from "../main/layout-tree";
@@ -89,11 +88,13 @@ import { displayType, readTimerObject } from "../main/timer-config";
 import { invoke } from "../lib/api";
 import { fitFor } from "../main/console-fit";
 import { HOME_VIEW_ID } from "@main/services/home-view";
+import { cloneWithFreshIds, walkLayoutObjects } from "@main/services/layout-walk";
 import { useInspectorWidth } from "../lib/use-sidebar-width";
 import { cn } from "../lib/cn";
 import { bindGesture, TOUCH_SLOP_PX, type GestureHandle } from "../lib/pointer-gesture";
 import { useContextMenuState, useContextMenuTrigger } from "../components/ui/context-menu-trigger";
 import { useCoarsePointer } from "../lib/use-media-query";
+import { isMod, isTypingTarget, modalOpen } from "../lib/keyboard-target";
 import { viewSurface } from "@main/types/views";
 import { alignRect, type Guide } from "./alignment";
 import { adoptSavedGridPointers } from "./slots-grid-source";
@@ -112,6 +113,7 @@ const ALIGN_TOLERANCE_PX = 8;
 
 import { uid, dashboardTemplate, confidenceMonitorTemplate, ultritouchTemplate, ultritouchCanvas, type UltritouchModel, CANVAS_PRESETS, isUltritouchCanvas, canvasAfterPreset } from "./layout-templates";
 import type { PressSettle } from "./button-presses";
+import { VisualScale } from "../lib/visual-scale";
 import { Inspector } from "./inspector";
 import { SavedGroupsLibrary, useSavedGroups } from "./saved-groups";
 import {
@@ -134,8 +136,6 @@ const CANVAS_FRAC: FracRect = { x: 0, y: 0, w: 1, h: 1 };
  * `defaultSize` arrives centred at it; a container a card-sized box; everything
  * else the old default, to the digit.
  */
-/** A Button's command write failed, so the layout was not saved: its reason is the message. */
-class PressWriteFailed extends Error {}
 
 function startingRect(type: LayoutObjectType): FracRect {
   const own = LAYOUT_OBJECTS[type].defaultSize;
@@ -921,8 +921,7 @@ export function EditorCanvas({
     // container (so nothing can be dropped INTO a locked container either).
     const excluded = new Set<string>();
     const dragged = findById(objects, o.id);
-    const collect = (n: LayoutObject) => { excluded.add(n.id); n.children?.forEach(collect); };
-    if (dragged) collect(dragged);
+    if (dragged) walkLayoutObjects([dragged], (n) => excluded.add(n.id));
     const targets: DropTarget[] = [];
     forEachWithRect(objects, (n) => {
       if (n.o.config.type === "container" && !excluded.has(n.o.id) && !isLockedInTree(objects, n.o.id)) targets.push({ id: n.o.id, abs: n.abs, depth: n.depth });
@@ -1162,10 +1161,12 @@ export function EditorCanvas({
               position: "absolute", top: 0, left: 0, pointerEvents: "none",
             }}
           >
-            {gridOn && <div style={gridLayer} />}
-            {sorted.map((o) => (
-              <EditorObject key={o.id} o={o} ctx={fullCtx} />
-            ))}
+            <VisualScale scale={scale}>
+              {gridOn && <div style={gridLayer} />}
+              {sorted.map((o) => (
+                <EditorObject key={o.id} o={o} ctx={fullCtx} />
+              ))}
+            </VisualScale>
           </div>
 
           {/* Interaction overlay (rendered px) — edit mode only. Recursive so a
@@ -1250,9 +1251,11 @@ export function LayoutEditor({
   onDeleteTemplate,
   startEditing = false,
   onExit,
+  onServerBound,
 }: {
   view: View;
   templates: LayoutTemplate[];
+  /** Tells the operator, and logs, when it fails, then rejects: the Save pill reports nothing itself. */
   onSave: (layout: LayoutDTO) => Promise<void>;
   onSaveTemplate: (name: string, layout: LayoutDTO) => Promise<void>;
   onUpdateTemplate: (id: string, patch: { name?: string; layout?: LayoutDTO }) => Promise<void>;
@@ -1270,6 +1273,8 @@ export function LayoutEditor({
    */
   onExit?: () => void;
   onDeleteTemplate: (id: string) => Promise<void>;
+  /** The server moved the layout's revision by binding a Button this editor picked for. */
+  onServerBound?: (layoutRev: number) => void;
 }) {
   const data = useLayoutData();
   // background: null → inherits the shared kiosk surface (matches every other view).
@@ -1538,7 +1543,7 @@ export function LayoutEditor({
   }
   function loadTemplate(t: LayoutTemplate) {
     pushHistory();
-    setObjects(t.layout.objects.map((o) => deepCloneFreshIds(o, uid)));
+    setObjects(t.layout.objects.map((o) => cloneWithFreshIds(o, uid)));
     setSelectedIds(new Set());
     setDirty(true);
   }
@@ -1634,7 +1639,7 @@ export function LayoutEditor({
   }
   function insertGroup(g: LayoutGroup) {
     pushHistory();
-    const copy = { ...deepCloneFreshIds(g.object, uid), z: zTop + 1 };
+    const copy = { ...cloneWithFreshIds(g.object, uid), z: zTop + 1 };
     setObjects((prev) => [...prev, copy]);
     setSelectedIds(new Set([copy.id]));
     setDirty(true);
@@ -1681,6 +1686,19 @@ export function LayoutEditor({
    */
   function resetLook(id: string) {
     setObjects((prev) => mapById(prev, id, (o) => ({ ...o, style: defaultStyleFor(displayType(o.config), { hostDrawsFrame: view.id === HOME_VIEW_ID }) })));
+  }
+  /**
+   * A pick's command, which the server has also bound in the stored layout. Not an edit of
+   * this draft (nothing to mark unsaved, no Undo step): every snapshot takes it, so an Undo
+   * cannot put the old command back and have the next Save unbind the Button.
+   */
+  function bindButton(id: string, cue: string | null, layoutRev: number | undefined) {
+    if (cue !== null) {
+      const bind = (list: LayoutObject[]) => mapById(list, id, (o) => ({ ...o, config: { ...o.config, cue } as LayoutObjectConfig }));
+      setObjects(bind);
+      setHistory((h) => h.map(bind));
+    }
+    if (layoutRev !== undefined) onServerBound?.(layoutRev);
   }
   function updateConfig(id: string, config: LayoutObjectConfig) {
     // A retired timer is written as a Timer, with the Home slot it held pinned.
@@ -1799,7 +1817,7 @@ export function LayoutEditor({
       const siblings = keepParent ? getSiblings(out, s.id) : out;
       const z = siblings.reduce((m, o) => Math.max(m, o.z), 0) + 1;
       const copy: LayoutObject = {
-        ...deepCloneFreshIds(s, uid),
+        ...cloneWithFreshIds(s, uid),
         x: clamp(s.x + 0.03, 0, 1 - s.w),
         y: clamp(s.y + 0.03, 0, 1 - s.h),
         z,
@@ -1854,7 +1872,7 @@ export function LayoutEditor({
   }
   function copyIds(selection: Set<string>) {
     const srcs = [...selection].map((id) => findById(objects, id)).filter((o): o is LayoutObject => !!o);
-    if (srcs.length) clipboard.current = srcs.map((o) => deepCloneFreshIds(o, uid));
+    if (srcs.length) clipboard.current = srcs.map((o) => cloneWithFreshIds(o, uid));
   }
   function pasteClipboard() {
     if (clipboard.current.length === 0) return;
@@ -1920,15 +1938,14 @@ export function LayoutEditor({
     const onKey = (e: KeyboardEvent) => {
       // A dialog, or an open list or menu, over the editor owns the keyboard: Backspace in
       // the Companion pane's large grid must not delete the Button selected behind it.
-      if (document.querySelector('[role="dialog"], [role="listbox"], [role="menu"]')) return;
+      if (modalOpen({ listbox: true })) return;
       if (opensShelfSearch(e, shelfSearchRef.current)) {
         e.preventDefault();
         openShelfSearch();
         return;
       }
-      const t = e.target as HTMLElement | null;
-      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
-      const mod = e.metaKey || e.ctrlKey;
+      if (isTypingTarget(e.target)) return;
+      const mod = isMod(e);
       if ((e.key === "Delete" || e.key === "Backspace") && selectedIds.size > 0) { e.preventDefault(); removeSelected(); }
       else if (mod && (e.key === "d" || e.key === "D")) { e.preventDefault(); duplicateSelected(); }
       else if (mod && (e.key === "c" || e.key === "C") && selectedIds.size > 0) { e.preventDefault(); copySelected(); }
@@ -2017,40 +2034,48 @@ export function LayoutEditor({
     });
   }
 
-  async function save() {
+  /**
+   * Save. False when it failed, and the operator has been told: onSave reports its
+   * own failure (handleSetViewLayout toasts and logs, and asks about a conflict), and
+   * a refused press write is toasted and logged here, where it is decided. Nothing
+   * above this tells the operator again, and nothing that waited on the save may go
+   * ahead on a false: closing the editor or navigating away would throw the work
+   * away while appearing to keep it.
+   */
+  async function save(): Promise<boolean> {
     setSaving(true);
     try {
       // A Button pick, or an action field still waiting out its typing delay, is written and
       // bound first: a Save that raced it stored the Button unbound, and the command's own
       // onConfig then landed on an editor that had left edit mode.
       const failed = await pressSettle.current?.();
-      if (failed) throw new PressWriteFailed(failed);
+      if (failed) {
+        // A Button's command write failed, so the layout is not saved: its reason is the message.
+        toast.error(failed);
+        logToServer("layout-editor", `couldn't save the layout: ${failed}`);
+        return false;
+      }
       // That bind is a state update that has not rendered yet, so `objects` here is the layout
       // from before it. An updater reads the state after every update queued ahead of it.
       const latest = await new Promise<LayoutObject[]>((resolve) => setObjects((prev) => { resolve(prev); return prev; }));
       setAdoptAfterRev(view.layoutRev ?? 0);
-      await onSave({ version: 1, canvas, objects: latest });
+      try {
+        await onSave({ version: 1, canvas, objects: latest });
+      } catch {
+        // onSave has told the operator (see above); the editor stays as it is.
+        return false;
+      }
       setDirty(false);
       setHistory([]);
+      return true;
     } finally {
       setSaving(false);
     }
   }
 
-  /**
-   * Save, and only then do the thing that was waiting on it.
-   *
-   * A save that fails must not close the editor or navigate away — that would
-   * throw the work away while appearing to keep it. The dialog stays open with
-   * the reason, which is the only way the operator can act on it.
-   */
+  /** Save, and only then do the thing that was waiting on it. */
   async function saveThen(after: () => void): Promise<void> {
-    try {
-      await save();
-      after();
-    } catch (err) {
-      toast.error(errorMessage(err));
-    }
+    if (await save()) after();
   }
 
   // commit-before-edit wrapper for inspector edits
@@ -2072,13 +2097,7 @@ export function LayoutEditor({
             <UnsavedBanner
               compact
               saving={saving}
-              onSave={() =>
-                void save().catch((err: unknown) => {
-                  // The save itself has told the operator when it failed; a refused press write has not.
-                  if (!(err instanceof PressWriteFailed)) throw err;
-                  toast.error(err.message);
-                })
-              }
+              onSave={() => void save()}
               onDiscard={discardChanges}
             />
           </div>
@@ -2614,6 +2633,7 @@ export function LayoutEditor({
                 viewName={view.name}
                 draftObjects={objects}
                 pressSettleRef={pressSettle}
+                onBound={(cue, rev) => bindButton(selected.id, cue, rev)}
                 canvas={canvas}
                 parentW={selParentAbs.w * canvas.width}
                 parentH={selParentAbs.h * canvas.height}

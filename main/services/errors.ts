@@ -53,12 +53,15 @@ export function toError(err: unknown): Error {
   return err instanceof Error ? err : new Error(errorMessage(err));
 }
 
-/** Node's codes for a certificate it would not trust: what a firewall that intercepts TLS, swapping in its own, causes. */
+/** Node's codes for a certificate it would not trust: self-signed, an unknown issuer, expired or not yet valid,
+ *  issued for another name, or swapped in by a firewall that intercepts TLS. */
 const UNTRUSTED_CERTIFICATE_CODES: ReadonlySet<string> = new Set([
   "CERT_HAS_EXPIRED",
+  "CERT_NOT_YET_VALID",
   "DEPTH_ZERO_SELF_SIGNED_CERT",
   "ERR_TLS_CERT_ALTNAME_INVALID",
   "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_GET_ISSUER_CERT",
   "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
   "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
 ]);

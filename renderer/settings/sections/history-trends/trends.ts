@@ -6,7 +6,8 @@
 // arithmetic rather than through a render jsdom cannot lay out.
 
 import { isCalendarDate } from "@main/services/calendar-date";
-import { zonedDateKey, type TimeZone } from "@main/services/app-timezone";
+import { startOfZonedDay, zonedDateKey, type TimeZone } from "@main/services/app-timezone";
+import { displayTimeZone } from "../../../lib/clock-format";
 
 /** One recording, reduced to what a trend is drawn from. Built from the same
  *  `rows` the day list and the calendar are built from; nothing here is fetched
@@ -765,18 +766,20 @@ export interface TrendMilestone {
 }
 
 /**
- * Local midnight of a `YYYY-MM-DD`, as epoch ms, or NaN for anything that is not
- * a real day.
+ * Midnight of a `YYYY-MM-DD` in the app's zone, as epoch ms, or NaN for anything
+ * that is not a real day.
  *
- * Local, because a milestone is a calendar day where the church is and a UTC
- * midnight lands on the previous evening in Chicago. `isCalendarDate` rather
- * than a bare parse, and it is the SERVER'S rule imported rather than a second
- * copy: "2026-02-31" parses and lands on the 2nd of March, which would draw a
- * mark under a date nothing happened on.
+ * The app's zone, because a milestone is a calendar day where the church is: a
+ * UTC midnight lands on the previous evening in Chicago, and the BROWSER's
+ * midnight is wherever the laptop is (a UTC kiosk drew the marks five or six
+ * hours off the services they sit under). `isCalendarDate` rather than a bare
+ * parse, and it is the SERVER'S rule imported rather than a second copy:
+ * "2026-02-31" parses and lands on the 2nd of March, which would draw a mark
+ * under a date nothing happened on.
  */
-export function dayStartMs(date: string): number {
+export function dayStartMs(date: string, tz: TimeZone = displayTimeZone()): number {
   if (!isCalendarDate(date)) return NaN;
-  return new Date(`${date}T00:00:00`).getTime();
+  return startOfZonedDay(date, tz);
 }
 
 /**

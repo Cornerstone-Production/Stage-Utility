@@ -1,8 +1,11 @@
 import { FORM_MASK, isMask } from "@main/services/mask";
+import { sameJson } from "@main/services/canonical-json";
 import { errorMessage } from "@main/services/errors";
-import { invoke as ipc, onNotification } from "../lib/api";
+import { applyReplyUnlessPushed, invoke as ipc, onNotification } from "../lib/api";
+import type { ConfigField } from "@main/types/integrations";
 import { useResyncOn } from "@renderer/lib/use-resync-on";
-import { useState, useEffect, type ChangeEvent, type ReactNode } from "react";
+import { useNameDraft } from "@renderer/lib/use-name-draft";
+import { useState, useEffect, useRef, type ChangeEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
@@ -19,28 +22,27 @@ import {
   SelectItem,
   SelectValue,
   Switch,
-  Separator,
   NumberInput,
   InfoHint,
   toast,
 } from "../components/ui";
-import {
-  PlusIcon,
-  TrashIcon,
-  Loader2Icon,
-  CheckCircle2Icon,
-  XCircleIcon,
-  ChevronRightIcon,
-  ChevronDownIcon,
-} from "lucide-react";
+import { TrashIcon, Loader2Icon, ChevronRightIcon, ChevronDownIcon } from "lucide-react";
 import { cn } from "../lib/cn";
 import { WIDE_PANEL_ATTR } from "./integration-dialog-size";
 import { ConnectionBadge } from "./connection-badge";
+import { IntegrationRowList, ListSettingRow } from "./integration-row-list";
+import { TestResult, useConnectionTest, type TestOutcome } from "./test-result";
 import { IpListField } from "./ip-list-field";
-import { numberFieldValue } from "./integration-number-fields";
+import { isSecretField, numberFieldValue } from "./integration-number-fields";
 import { droppedCredentialNotice } from "../lib/dropped-credentials";
+import { logFailure } from "../lib/report-failure";
+import type { CertificateChange } from "@main/types/devices";
+import { CertificateNotice, CertificateValue, TrustCertificateDialog } from "./spectera-certificate";
 
 // ---- single connection card -------------------------------------------------
+
+/** Where the server pushes the list each save also answers with. */
+const CHANGED = "wireless:connections-changed";
 
 interface ConnectionCardProps {
   conn: WirelessConnection;
@@ -52,25 +54,46 @@ interface ConnectionCardProps {
 function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardProps) {
   const provider = providers.find((p) => p.id === conn.providerId) ?? null;
 
-  // Local config mirrors conn.config but tracks in-progress edits for password masking
-  const [localConfig, setLocalConfig] = useState<Record<string, unknown>>(() => {
-    if (!provider) return { ...conn.config };
-    const out: Record<string, unknown> = {};
-    for (const field of provider.configSchema) {
-      const raw = conn.config[field.key];
-      if (field.type === "password" && typeof raw === "string" && raw !== "") {
-        out[field.key] = FORM_MASK;
-      } else {
-        out[field.key] = raw ?? "";
-      }
-    }
-    return out;
-  });
+  // What the operator has typed and not yet seen saved, by field key. A field shows its draft while it
+  // has one and the saved value otherwise, so a save answering never overwrites a field being edited.
+  const [drafts, setDrafts] = useState<Record<string, unknown>>({});
+  // Another provider is another form: nothing typed for the old one carries over.
+  useResyncOn([conn.providerId], () => setDrafts({}));
+  const savedValue = (field: ConfigField) => {
+    const raw = conn.config[field.key];
+    return isSecretField(field) && typeof raw === "string" && raw !== "" ? FORM_MASK : (raw ?? "");
+  };
+  const shownValue = (field: ConfigField) => (field.key in drafts ? drafts[field.key] : savedValue(field));
+  const edit = (key: string, value: unknown) => setDrafts((prev) => ({ ...prev, [key]: value }));
+  /** Once a field's save has answered, or failed, show the saved value again, unless more was typed meanwhile. */
+  const settled = (key: string, sent: unknown) =>
+    setDrafts((prev) => {
+      if (!(key in prev) || !sameJson(prev[key], sent)) return prev;
+      const { [key]: _sent, ...rest } = prev;
+      return rest;
+    });
 
-  const [localName, setLocalName] = useState(conn.name);
-  const [testResult, setTestResult] = useState<{ ok: boolean; message?: string } | null>(null);
-  const [isTesting, setIsTesting] = useState(false);
+  // A refused rename puts the saved name back, and so does an emptied field (useNameDraft).
+  const name = useNameDraft(conn.name, renameConnection);
+  const test = useConnectionTest(
+    () => ipc<TestOutcome>("wireless:testConnection", { id: conn.id }),
+    (err) => logFailure("wireless", "test the connection", err, conn.id),
+  );
   const [isRemoving, setIsRemoving] = useState(false);
+  const [trustOpen, setTrustOpen] = useState(false);
+  // A trust the server took toasts once the connection it reconnects is up,
+  // which can be before or after the trust's own reply arrives. Only within a
+  // minute of it: a reconnect that failed (a refused password) and came up much
+  // later is not the trust's to claim.
+  const toastReconnectUntil = useRef(0);
+  const connection = useRef(conn.connection);
+  useEffect(() => {
+    connection.current = conn.connection;
+    if (conn.connection !== "connected" || Date.now() > toastReconnectUntil.current) return;
+    toastReconnectUntil.current = 0;
+    toast.success(`${conn.name}: new certificate trusted. Reconnected.`);
+  }, [conn.connection, conn.name]);
+  const host = typeof conn.config.host === "string" ? conn.config.host : "";
 
   // Collapse configured connections by default so the list stays compact — a
   // freshly-added one (no config yet) starts expanded so it's ready to edit.
@@ -84,60 +107,36 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
     .map((f) => conn.config[f.key])
     .find((v) => typeof v === "string" && v.trim()) as string | undefined;
 
-  // Sync local name if the connection updates from outside (e.g. broadcast)
-  useResyncOn([conn.name], () => {
-    setLocalName(conn.name);
-  });
+  /** Save a patch to this connection, and show the list it answers with. */
+  const save = (patch: Record<string, unknown>) =>
+    applyReplyUnlessPushed(CHANGED, () => ipc<WirelessConnection[]>("wireless:updateConnection", { id: conn.id, patch }), onUpdate);
 
-  // Sync localConfig when provider changes (new schema) or connection data updates
-  useResyncOn([conn.providerId, conn.config, provider], () => {
-    if (!provider) {
-      setLocalConfig({ ...conn.config });
-      return;
-    }
-    const out: Record<string, unknown> = {};
-    for (const field of provider.configSchema) {
-      const raw = conn.config[field.key];
-      if (field.type === "password" && typeof raw === "string" && raw !== "") {
-        out[field.key] = FORM_MASK;
-      } else {
-        out[field.key] = raw ?? "";
-      }
-    }
-    setLocalConfig(out);
-  });
-
-  async function handleNameBlur() {
-    const trimmed = localName.trim();
-    if (trimmed === conn.name) return;
+  /** Resolves false when the rename was refused, after saying so. */
+  async function renameConnection(renamed: string): Promise<boolean> {
     try {
-      const next = await ipc<WirelessConnection[]>("wireless:updateConnection", {
-        id: conn.id,
-        patch: { name: trimmed || conn.name },
-      });
-      onUpdate(next);
+      await save({ name: renamed });
+      return true;
     } catch (err) {
-      console.error("[WirelessConnectionsPanel:updateName]", err);
       toast.error(`Failed to rename: ${errorMessage(err)}`);
-      setLocalName(conn.name);
+      logFailure("wireless", "rename connection", err, conn.id);
+      return false;
     }
   }
 
   async function handleProviderChange(providerId: string) {
+    // A Test answers for the device it ran against; a different provider is a different device.
+    test.invalidate();
     try {
-      const next = await ipc<WirelessConnection[]>("wireless:updateConnection", {
-        id: conn.id,
-        patch: { providerId, config: {} },
-      });
-      onUpdate(next);
+      const next = await save({ providerId, config: {} });
       // The password was entered for the old device, so the server clears it:
       // see dropped-credentials.ts. Read off the OLD provider's fields, which
       // the new one may not have.
-      const dropped = droppedCredentialNotice(conn.name, provider?.configSchema ?? [], conn.config, {}, next.find((c) => c.id === conn.id)?.config);
+      const after = next.find((c) => c.id === conn.id);
+      const dropped = droppedCredentialNotice(conn.name, provider?.configSchema ?? [], conn.config, {}, after?.config, forgotCertificate(after));
       if (dropped) toast.info(dropped);
     } catch (err) {
-      console.error("[WirelessConnectionsPanel:updateProvider]", err);
       toast.error(`Failed to change provider: ${errorMessage(err)}`);
+      logFailure("wireless", "change provider", err, conn.id);
     }
   }
 
@@ -146,24 +145,28 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
     const field = provider.configSchema.find((f) => f.key === key);
     if (!field) return;
 
-    const v = localConfig[key];
+    const v = shownValue(field);
     // Skip if password is still masked
-    if (field.type === "password" && typeof v === "string" && isMask(v)) return;
+    if (isSecretField(field) && typeof v === "string" && isMask(v)) return;
 
+    // A blur on a field left as it was is saved all the same, and is no edit: only a
+    // changed one takes down the answer of a Test that ran against the old value.
+    if (!sameJson(conn.config[key] ?? "", v)) test.invalidate();
     try {
-      const sent = { ...conn.config, [key]: v };
-      const next = await ipc<WirelessConnection[]>("wireless:updateConnection", {
-        id: conn.id,
-        patch: { config: sent },
-      });
-      onUpdate(next);
+      // Only this field: the rest of `conn.config` may be from before a save still
+      // out, and sending it would put that save's field back as it was.
+      const sent = { [key]: v };
+      const next = await save({ config: sent });
       // A password left unchanged that comes back empty was cleared by the
       // server because the address moved: see dropped-credentials.ts.
-      const dropped = droppedCredentialNotice(conn.name, provider.configSchema, conn.config, sent, next.find((c) => c.id === conn.id)?.config);
+      const after = next.find((c) => c.id === conn.id);
+      const dropped = droppedCredentialNotice(conn.name, provider.configSchema, conn.config, sent, after?.config, forgotCertificate(after));
       if (dropped) toast.info(dropped);
     } catch (err) {
-      console.error("[WirelessConnectionsPanel:updateConfig]", err);
       toast.error(`Failed to save: ${errorMessage(err)}`);
+      logFailure("wireless", "save a setting", err, `${conn.id} ${key}`);
+    } finally {
+      settled(key, v);
     }
   }
 
@@ -177,61 +180,56 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
    * blur through handleConfigFieldBlur, because a keystroke is not a decision.
    */
   async function handleConfigValueChange(key: string, value: unknown) {
-    setLocalConfig((prev) => ({ ...prev, [key]: value }));
+    if (!sameJson(conn.config[key] ?? "", value)) test.invalidate();
+    edit(key, value);
     try {
-      const next = await ipc<WirelessConnection[]>("wireless:updateConnection", {
-        id: conn.id,
-        patch: { config: { ...conn.config, [key]: value } },
-      });
-      onUpdate(next);
+      await save({ config: { [key]: value } });
     } catch (err) {
-      console.error("[WirelessConnectionsPanel:updateConfigValue]", key, err);
       toast.error(`Failed to save: ${errorMessage(err)}`);
+      logFailure("wireless", "save a setting", err, `${conn.id} ${key}`);
+    } finally {
+      settled(key, value);
+    }
+  }
+
+  /** Whether a save forgot the certificate this connection remembered: the
+   *  server drops it by the rule that drops the password. */
+  function forgotCertificate(after: WirelessConnection | undefined): boolean {
+    return conn.certificate != null && after?.certificate == null;
+  }
+
+  /** Trust the certificate the dialog showed: its fingerprint goes back with
+   *  the request, and the server trusts nothing else. */
+  async function trustCertificate(change: CertificateChange) {
+    setTrustOpen(false);
+    try {
+      await ipc("wireless:trustCertificate", { id: conn.id, sha256: change.presentedSha256 });
+      if (connection.current === "connected") toast.success(`${conn.name}: new certificate trusted. Reconnected.`);
+      else toastReconnectUntil.current = Date.now() + 60_000;
+    } catch (err) {
+      toast.error(`${conn.name}: ${errorMessage(err)}`);
+      logFailure("wireless", "trust the certificate", err, conn.id);
     }
   }
 
   async function handleEnabledChange(enabled: boolean) {
     try {
-      const next = await ipc<WirelessConnection[]>("wireless:updateConnection", {
-        id: conn.id,
-        patch: { enabled },
-      });
-      onUpdate(next);
+      await save({ enabled });
     } catch (err) {
       toast.error(`Failed to ${enabled ? "enable" : "disable"}: ${errorMessage(err)}`);
-    }
-  }
-
-  async function handleTest() {
-    setIsTesting(true);
-    setTestResult(null);
-    try {
-      const result = await ipc<{ ok: boolean; message?: string }>("wireless:testConnection", {
-        id: conn.id,
-      });
-      setTestResult(result);
-    } catch (err) {
-      setTestResult({ ok: false, message: errorMessage(err) });
-    } finally {
-      setIsTesting(false);
+      logFailure("wireless", enabled ? "enable" : "disable", err, conn.id);
     }
   }
 
   async function handleRemove() {
     setIsRemoving(true);
     try {
-      const next = await ipc<WirelessConnection[]>("wireless:removeConnection", { id: conn.id });
-      onRemove(next);
+      await applyReplyUnlessPushed(CHANGED, () => ipc<WirelessConnection[]>("wireless:removeConnection", { id: conn.id }), onRemove);
     } catch (err) {
       toast.error(`Failed to remove: ${errorMessage(err)}`);
+      logFailure("wireless", "remove", err, conn.id);
       setIsRemoving(false);
     }
-  }
-
-  // Build a config-change handler that routes select/ip-list immediately and
-  // text/password/number on blur
-  function handleConfigChange(key: string, value: unknown) {
-    setLocalConfig((prev) => ({ ...prev, [key]: value }));
   }
 
   // Render schema but intercept select and ip-list with immediate-save handlers
@@ -242,7 +240,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
       <FieldSet>
         <FieldGroup>
           {provider.configSchema.map((field) => {
-            const value = localConfig[field.key];
+            const value = shownValue(field);
 
             return (
               <Field key={field.key} orientation="horizontal">
@@ -303,7 +301,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
                     // press from the displayed 0 DOES commit `min` in one click,
                     // because a stepper is a real gesture and 0 is a real value
                     // to step from. And `onCommit` below ignores the number it
-                    // is handed and re-reads `localConfig[key]`, which React has
+                    // is handed and re-reads the shown value, which React has
                     // not updated yet inside the same event — so the write that
                     // press triggers carries the PREVIOUS value, not the stepped
                     // one. Give the field an `unsetHint` path instead if blank
@@ -312,7 +310,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
                     // The number, not String(n): the next blur writes this
                     // straight into the connection's config, and a stringified
                     // port is not what the provider is typed to read.
-                    onChange={(n) => handleConfigChange(field.key, n)}
+                    onChange={(n) => edit(field.key, n)}
                     onCommit={() => handleConfigFieldBlur(field.key)}
                     min={field.min}
                     max={field.max}
@@ -326,7 +324,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
                       typeof value === "string" || typeof value === "number" ? String(value) : ""
                     }
                     onChange={(e: ChangeEvent<HTMLInputElement>) =>
-                      handleConfigChange(field.key, e.target.value)
+                      edit(field.key, e.target.value)
                     }
                     onBlur={() => handleConfigFieldBlur(field.key)}
                     placeholder={field.placeholder ?? ""}
@@ -336,6 +334,16 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
               </Field>
             );
           })}
+          {/* Spectera only: the server sends `certificate` for a provider that remembers one. */}
+          {conn.certificate !== undefined && (
+            <Field orientation="horizontal">
+              <FieldContent>
+                <FieldLabel>Certificate</FieldLabel>
+                <FieldDescription>Remembered on the first connection. A different one is refused before the password is sent.</FieldDescription>
+              </FieldContent>
+              <CertificateValue certificate={conn.certificate} change={conn.certificateChange ?? null} />
+            </Field>
+          )}
         </FieldGroup>
       </FieldSet>
     );
@@ -363,9 +371,9 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
           )}
         </Button>
         <Input
-          value={localName}
-          onChange={(e: ChangeEvent<HTMLInputElement>) => setLocalName(e.target.value)}
-          onBlur={handleNameBlur}
+          value={name.draft}
+          onChange={(e: ChangeEvent<HTMLInputElement>) => name.setDraft(e.target.value)}
+          onBlur={name.commit}
           placeholder="Connection name"
           className="w-36 min-w-0"
           aria-label="Connection name"
@@ -386,7 +394,7 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
 
         <div className="flex-1 min-w-0 max-sm:hidden" />
 
-        <ConnectionBadge connection={conn.connection} message={conn.message} />
+        <ConnectionBadge connection={conn.connection} message={conn.certificateChange ? "Certificate changed" : conn.message} />
         <Switch
           checked={conn.enabled}
           onCheckedChange={handleEnabledChange}
@@ -409,6 +417,16 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
         </Button>
       </div>
 
+      {/* Shown collapsed too: the connection is down until someone acts on it. */}
+      {conn.certificateChange && <CertificateNotice host={host} onTrust={() => setTrustOpen(true)} />}
+      <TrustCertificateDialog
+        change={conn.certificateChange ?? null}
+        host={host}
+        open={trustOpen}
+        onCancel={() => setTrustOpen(false)}
+        onTrust={trustCertificate}
+      />
+
       {expanded ? (
         <>
           {/* Type-specific config */}
@@ -416,28 +434,12 @@ function ConnectionCard({ conn, providers, onUpdate, onRemove }: ConnectionCardP
 
           {/* Test row */}
           <div className="flex items-center gap-2">
-            <Button variant="transparent" size="small" onClick={handleTest} disabled={isTesting}>
-              {isTesting ? <Loader2Icon className="size-3.5 text-gray-9 animate-spin" /> : null}
+            <Button variant="transparent" size="small" onClick={test.test} disabled={test.testing}>
+              {test.testing ? <Loader2Icon className="size-3.5 text-gray-9 animate-spin" /> : null}
               Test
             </Button>
-            {testResult !== null && (
-              <span
-                className={cn(
-                  "text-caption1 flex items-center gap-1",
-                  testResult.ok ? "text-green-10" : "text-red-10",
-                )}
-              >
-                {testResult.ok ? (
-                  <CheckCircle2Icon className="size-3.5 text-green-10 shrink-0" />
-                ) : (
-                  <XCircleIcon className="size-3.5 text-red-10 shrink-0" />
-                )}
-                {testResult.ok
-                  ? (testResult.message ?? "OK")
-                  : (testResult.message ?? "Failed")}
-              </span>
-            )}
-            {conn.message && !testResult && (
+            {test.result !== null && <TestResult result={test.result} />}
+            {conn.message && !test.result && (
               <span className="text-caption1 text-gray-9">{conn.message}</span>
             )}
           </div>
@@ -504,6 +506,7 @@ export function WirelessConnectionsPanel({ className }: WirelessConnectionsPanel
       toast.success(`Polling interval set to ${next.ms} ms`);
     } catch (err) {
       toast.error(`Failed to set polling interval: ${errorMessage(err)}`);
+      logFailure("wireless", "set polling interval", err);
       setMeterInput(meterData?.ms ?? 1000);
     }
   }
@@ -511,7 +514,7 @@ export function WirelessConnectionsPanel({ className }: WirelessConnectionsPanel
   // Live updates from backend
   useEffect(() => {
     const unsub = onNotification(
-      "wireless:connections-changed",
+      CHANGED,
       (payload: unknown) => {
         queryClient.setQueryData(["wireless:listConnections"], payload as WirelessConnection[]);
         // Also invalidate the channels list so slot editor stays in sync
@@ -528,22 +531,16 @@ export function WirelessConnectionsPanel({ className }: WirelessConnectionsPanel
 
   async function handleAdd() {
     try {
-      const next = await ipc<WirelessConnection[]>("wireless:addConnection", {});
-      applyUpdate(next);
+      await applyReplyUnlessPushed(CHANGED, () => ipc<WirelessConnection[]>("wireless:addConnection", {}), applyUpdate);
     } catch (err) {
       toast.error(`Failed to add connection: ${errorMessage(err)}`);
+      logFailure("wireless", "add connection", err);
     }
   }
 
   // Polling-interval control — shown above the connection list regardless of state.
   const meterRateField = (
-    <div className="flex items-center gap-2 pb-3 mb-1 border-b border-gray-a3">
-      <div className="flex flex-col flex-1 min-w-0">
-        <span className="text-body text-gray-12">Polling interval</span>
-        <span className="text-caption1 text-gray-9">
-          How often all wireless gear is queried for status.
-        </span>
-      </div>
+    <ListSettingRow title="Polling interval" hint="How often all wireless gear is queried for status.">
       <NumberInput
         value={meterInput}
         onChange={setMeterInput}
@@ -554,66 +551,24 @@ export function WirelessConnectionsPanel({ className }: WirelessConnectionsPanel
         className="w-44"
         aria-label="Polling interval in milliseconds"
       />
-    </div>
+    </ListSettingRow>
   );
 
-  let body: ReactNode;
-  if (loadError && !isLoading) {
-    body = (
-      <div className="flex flex-col items-start gap-2 py-3">
-        <span className="flex items-center gap-1.5 text-body text-red-10">
-          <XCircleIcon className="size-4 shrink-0" />
-          Couldn’t load wireless connections.
-        </span>
-        <span className="text-caption1 text-gray-9">
-          {errorMessage(loadError)}
-        </span>
-        <Button variant="filled" size="small" onClick={retryLoad} className="mt-1">
-          Retry
-        </Button>
-      </div>
-    );
-  } else if (isLoading) {
-    body = (
-      <div className="flex items-center justify-center py-6">
-        <Loader2Icon className="size-5 text-gray-9 animate-spin" />
-      </div>
-    );
-  } else if (connections.length === 0) {
-    body = (
-      <div className="flex flex-col items-start gap-2 py-1">
-        <span className="text-body text-gray-11">No wireless connections</span>
-        <span className="text-caption1 text-gray-9">
-          Add a connection to monitor wireless microphone status.
-        </span>
-        <Button variant="filled" size="small" onClick={handleAdd} className="mt-1">
-          <PlusIcon className="size-3.5 text-gray-9" />
-          Add connection
-        </Button>
-      </div>
-    );
-  } else {
-    body = (
-      <div className="flex flex-col gap-0">
-        {connections.map((conn, idx) => (
-          <div key={conn.id}>
-            {idx > 0 && <Separator className="my-4" />}
-            <ConnectionCard
-              conn={conn}
-              providers={providers}
-              onUpdate={applyUpdate}
-              onRemove={applyUpdate}
-            />
-          </div>
-        ))}
-        <Separator className="my-4" />
-        <Button variant="filled" size="small" onClick={handleAdd} className="self-start">
-          <PlusIcon className="size-3.5 text-gray-9" />
-          Add connection
-        </Button>
-      </div>
-    );
-  }
+  const body = (
+    <IntegrationRowList
+      rows={connections}
+      rowKey={(c) => c.id}
+      renderRow={(conn) => <ConnectionCard conn={conn} providers={providers} onUpdate={applyUpdate} onRemove={applyUpdate} />}
+      loading={isLoading}
+      error={loadError}
+      onRetry={retryLoad}
+      noun="wireless connections"
+      logTag="wireless"
+      empty={{ title: "No wireless connections", hint: "Add a connection to monitor wireless microphone status." }}
+      addLabel="Add connection"
+      onAdd={handleAdd}
+    />
+  );
 
   return (
     // Name + provider + host + status + switch + delete is ~560px of row that

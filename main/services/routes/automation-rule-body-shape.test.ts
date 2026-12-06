@@ -9,22 +9,15 @@
 // judges whichever of them it carries.
 
 import assert from "node:assert/strict";
-import { after, before, beforeEach, describe, test } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { before, beforeEach, describe, test } from "node:test";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "automation-rule-body-shape-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("automation-rule-body-shape-", { home: true });
 
 const { automationRoutes } = await import("./automation-routes.js");
 const { callRoute } = await import("./route-harness.js");
 const { automationEngine } = await import("../automation-engine.js");
 
-after(async () => {
-  await fs.rm(TMP, { recursive: true, force: true });
-});
 before(async () => {
   await automationEngine.init();
 });
@@ -80,6 +73,7 @@ describe("POST /api/automation/rules body shape", () => {
       ["a string", "x"],
       ["an array", []],
       ["a step with a non-string id", { id: 5, params: {} }],
+      ["a step whose id is only spaces", { id: "  ", params: {} }],
       ["a step whose params is an array", { id: "x", params: [] }],
     ] as const) {
       test(`${key} as ${label} is 400 and creates nothing`, async () => {
@@ -89,6 +83,15 @@ describe("POST /api/automation/rules body shape", () => {
         assert.equal(automationEngine.listRules().length, 0);
       });
     }
+  }
+
+  for (const [label, name] of [["missing", undefined], ["blank", ""], ["only spaces", "   "], ["not text", 5]] as const) {
+    test(`a name that is ${label} is 400 and creates nothing`, async () => {
+      const res = await post(rule({ name }));
+      assert.equal(res.status, 400);
+      assert.match(errorOf(res), /body\.name/);
+      assert.equal(automationEngine.listRules().length, 0);
+    });
   }
 
   test("a step with no params is saved with params {}", async () => {
@@ -123,6 +126,21 @@ describe("PATCH /api/automation/rules/:id body shape", () => {
     });
   }
 
+  test("a name of only spaces is 400 and leaves the rule alone", async () => {
+    const id = await existing();
+    const res = await patch(id, { name: "   " });
+    assert.equal(res.status, 400);
+    assert.match(errorOf(res), /body\.name/);
+    assert.equal(automationEngine.listRules()[0].name, "SPL alarm cue");
+  });
+
+  test("a patch that carries no name saves, even on a rule stored with a blank one", async () => {
+    // A restored or hand-edited file can hold one; only what a patch carries is judged.
+    const made = await automationEngine.addRule({ ...rule(), name: " " } as never);
+    const res = await patch(made.id, { cooldownSec: 5 });
+    assert.equal(res.status, 200);
+  });
+
   test("a patch that carries no steps is unaffected", async () => {
     const id = await existing();
     const res = await patch(id, { cooldownSec: 5 });
@@ -135,14 +153,14 @@ describe("a body that is not a JSON object", () => {
     test(`POST with ${label} is 400 and creates nothing`, async () => {
       const res = await post(body);
       assert.equal(res.status, 400);
-      assert.equal(errorOf(res), "body must be a JSON object");
+      assert.equal(errorOf(res), "the body must be a JSON object");
       assert.equal(automationEngine.listRules().length, 0);
     });
     test(`PATCH with ${label} is 400 and leaves the rule alone`, async () => {
       const made = await post(rule());
       const res = await patch((made.json as { id: string }).id, body);
       assert.equal(res.status, 400);
-      assert.equal(errorOf(res), "body must be a JSON object");
+      assert.equal(errorOf(res), "the body must be a JSON object");
     });
   }
 });

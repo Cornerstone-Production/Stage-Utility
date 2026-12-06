@@ -14,7 +14,7 @@ original's. See
 
 ## The Mic slots page
 
-**Mic slots**, in the Screens group of the sidebar, edits every board at once.
+**Mic slots**, in the sidebar's Screens section by default, edits every board at once.
 A Mic Slots screen's **Edit** on the Screens page opens it on that screen's board
 (`/mic-slots?board=<id>`), scrolled to and selected.
 
@@ -35,7 +35,6 @@ until they are: what it would show is not what is saved.
 | **Plan switcher** | `‹ name ▾ ›` and **Now**: which plan's layouts every board on the page shows and saves to. See [Switching plans](#switching-plans-in-the-editor) |
 | **Default** and **<plan> only** | Which side of the plan is being edited, for every board at once. **EDITED** marks a plan that has a layout of its own on some board. See [Defaults and this week](#defaults-and-this-week) |
 | **⋯** (plan actions) | **Revert** this plan to the default, **Set** this plan **as the default** (both on the plan side only), and **Copy every board from another plan or service type…**. Each acts on every board with a layout for the plan and says which boards it could not do. Copying names the boards and the target it replaces, and leaves alone, naming them, any board whose source has no layout |
-| **Theme photos** | Beside **⋯**: opens the sheet that themes this plan's mic slot photos with OpenAI. Off on a Default and without a working OpenAI key, and says why. An **Original \| Themed** switch appears beside it once the plan's theme has an approved photo. See [Photo themes](features/photo-themes.md#using-it-from-the-mic-slots-page) |
 | **Saved layouts** | [Saved layouts](#saved-layouts) |
 | **Save all** | Writes every board with changes in one request |
 

@@ -7,7 +7,7 @@
 // means "handled, stop" (see RouteCtx). Ordering within this module is preserved.
 
 import { errorMessage } from "../errors.js";
-import { type RouteCtx, error, json, readBody, pcoReadFailed } from "./context.js";
+import { type RouteCtx, error, json, pcoReadFailed, queryNumber, readJsonObject } from "./context.js";
 import { scrub } from "../scrub.js";
 import { stageController } from "../stage-controller.js";
 import { integrationManager } from "../integration-manager.js";
@@ -79,7 +79,7 @@ export async function statusRoutes(c: RouteCtx): Promise<void> {
       return;
     }
     if (method === "POST" && pathname === "/api/scores/favourites") {
-      const body = (await readBody(req)) as Record<string, unknown>;
+      const body = await readJsonObject(req);
       if (!Array.isArray(body.favourites)) {
         error(res, "body.favourites (array) required");
         return;
@@ -172,7 +172,7 @@ export async function statusRoutes(c: RouteCtx): Promise<void> {
       return;
     }
     if (method === "POST" && pathname === "/api/spl/visible-metrics") {
-      const body = (await readBody(req)) as Record<string, unknown>;
+      const body = await readJsonObject(req);
       const metrics = Array.isArray(body.metrics) ? (body.metrics as unknown[]) : [];
       json(res, { metrics: await splHistoryStore.setVisibleMetrics(metrics as string[]) });
       return;
@@ -185,10 +185,11 @@ export async function statusRoutes(c: RouteCtx): Promise<void> {
       if (seriesMatch && method === "GET") {
         const key = decodeURIComponent(seriesMatch[1]);
         const metric = c.url.searchParams.get("metric") ?? "";
-        const bucketSec = c.url.searchParams.get("bucketSec");
+        // Absent or unusable is the 5 s default; clampBucketSec bounds the rest.
+        const bucketSec = queryNumber(c.url, "bucketSec") ?? 5;
         let out: SplSeriesResponse | null;
         try {
-          out = await splSeriesFor(key, metric, bucketSec == null ? 5 : Number(bucketSec));
+          out = await splSeriesFor(key, metric, bucketSec);
         } catch (err) {
           // A real read failure, not an absence: an unreadable directory, a
           // half-written file, a disk that went away. The chart is required to

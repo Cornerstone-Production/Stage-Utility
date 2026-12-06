@@ -56,11 +56,15 @@ export const baptismTriggersStore = {
     // planId arrives from a request; "__proto__" would write through to the
     // prototype rather than into the map.
     assertSafeKey(planId, "planId");
-    const all = await this.all();
-    // An entry with neither trigger set is the same as none — drop it rather than
-    // accumulating an entry for every plan the panel was merely opened on.
-    if (!triggers.testimonyItemId && !triggers.baptismItemId) delete all[planId];
-    else all[planId] = triggers;
-    await store.save(all);
+    // A copy, not the store's own object: changed in place, the store kept the
+    // change when its save failed (what it puts back is that same object).
+    await store.update((current) => {
+      const all = { ...(current && typeof current === "object" ? current : {}) };
+      // An entry with neither trigger set is the same as none — drop it rather than
+      // accumulating an entry for every plan the panel was merely opened on.
+      if (!triggers.testimonyItemId && !triggers.baptismItemId) delete all[planId];
+      else all[planId] = triggers;
+      return all;
+    });
   },
 };

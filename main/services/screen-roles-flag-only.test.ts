@@ -12,13 +12,11 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-screen-roles-flag-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-screen-roles-flag-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
 const { screenIsControlSurface } = await import("../types/views.js");
@@ -38,10 +36,6 @@ const pad = { id: "ctl-a", name: "Booth controls", kind: "custom", surface: "con
 const readSettings = async () => JSON.parse(await fs.readFile(path.join(TMP, "settings.json"), "utf8")) as Record<string, unknown>;
 
 describe("a boot that finds no screen to change", () => {
-  after(async () => {
-    await fs.rm(TMP, { recursive: true, force: true });
-  });
-
   it("still records that the roles come from the view, so a console added later stays live", async () => {
     await fs.writeFile(
       path.join(TMP, "settings.json"),

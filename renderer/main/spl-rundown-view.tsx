@@ -9,7 +9,8 @@ import { usePlanItemsStatus } from "./use-plan-items";
 import { resolveSplValue, useSplHistory, useSplState } from "./use-spl-state";
 
 interface SplRundownViewProps {
-  displayId: string;
+  /** Only the source of the display NAME, so an embed with no screen passes null. */
+  displayId: string | null;
 }
 
 function splColor(db: number | null): string {
@@ -101,7 +102,7 @@ export function SplRundownView({ displayId }: SplRundownViewProps) {
           )}
           <div className="flex flex-col items-end leading-none">
             <span className="text-caption2 uppercase tracking-wider text-fg-subtle">Clock</span>
-            <span className="text-title3 font-mono font-medium text-fg">{formatClock(now, { timeZone: state.timezone })}</span>
+            <span className="text-title3 font-mono font-medium text-fg">{formatClock(now)}</span>
           </div>
         </div>
       </div>

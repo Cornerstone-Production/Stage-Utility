@@ -5,18 +5,12 @@
 // counted would refuse every claim, release and probe write until the next restart.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "su-bindings-pause-"));
-process.env.STAGE_UTILITY_DATA = dataDir;
-process.env.HOME = path.join(dataDir, "home");
+tempDataDir("su-bindings-pause-", { home: true });
 
 const { kioskDevicesStore, pauseBindingWrites, bindingWritesHeld } = await import("./kiosk-devices-store.js");
-
-after(() => fs.rm(dataDir, { recursive: true, force: true }));
 
 describe("pauseBindingWrites", () => {
   it("takes its hold back when waiting for the write in flight fails", async () => {

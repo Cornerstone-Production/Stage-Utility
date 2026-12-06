@@ -4,12 +4,13 @@
 // did, though the category shows under All columns and is missing from every
 // department's layout. Counted with the functions the Category roles section's
 // "Categories in no role" list uses (servicecue-layouts-model): over the landing page's
-// service types, each name once. The page's notice lists a name once per type instead,
-// so a name in two types is counted once here and listed twice there. Not shown on a first run
+// service types, each name once; the page's notice names each once too, under every
+// type it is in (noticeGroups). Not shown on a first run
 // with no roles, where the page says nothing either.
 
 import { ROLES_FLASH_ID } from "../../../flash";
-import { listOf, unassignedByType, unassignedDistinct } from "../../../../settings/sections/servicecue-layouts-model";
+import { joinWithAnd } from "../../../../lib/join-with-and";
+import { unassignedByType, unassignedDistinct } from "../../../../settings/sections/servicecue-layouts-model";
 import { attentionKey, type AttentionInput, type AttentionItem, type AttentionSource } from "../types";
 
 export const noteCategories: AttentionSource = {
@@ -26,7 +27,7 @@ export const noteCategories: AttentionSource = {
         key: attentionKey("note-categories", [...names].sort((a, b) => a.localeCompare(b)).join("+")),
         severity: "warn",
         title: `${names.length} note ${one ? "category is" : "categories are"} in no column`,
-        detail: `${listOf(names)} ${one ? "shows" : "show"} only under All columns.`,
+        detail: `${joinWithAnd(names)} ${one ? "shows" : "show"} only under All columns.`,
         fix: { label: "Open roles", route: "/servicecue/presets", flash: ROLES_FLASH_ID },
       },
     ];

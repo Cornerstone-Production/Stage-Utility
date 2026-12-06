@@ -8,7 +8,7 @@
 //
 // A bare `return` means "handled, stop" (see RouteCtx).
 
-import { type RouteCtx, json, error, readBody } from "./context.js";
+import { type RouteCtx, json, error, readJsonObject } from "./context.js";
 import { isRecord } from "../../types/is-record.js";
 import { scrub } from "../scrub.js";
 import { readSlotsTarget, INVALID_TARGET, TARGET_ERROR } from "../slots-target-body.js";
@@ -22,13 +22,6 @@ function boardFailure(res: RouteCtx["res"], err: unknown): void {
   if (!(err instanceof SlotsNotFoundError)) throw err;
   if (err.body) json(res, { error: err.message, ...err.body }, err.status);
   else error(res, err.message, err.status);
-}
-
-/** The body as an object; anything else (null, a list) reads as empty, which
- *  every route below then refuses for what it lacks. */
-async function bodyOf(req: RouteCtx["req"]): Promise<Record<string, unknown>> {
-  const body = await readBody(req);
-  return isRecord(body) ? body : {};
 }
 
 /** A list of slot objects, or null. */
@@ -48,7 +41,7 @@ export async function boardRoutes(c: RouteCtx): Promise<void> {
 
   // POST /api/boards — { name, from?: { boardId } | { presetId }, target? }
   if (method === "POST" && pathname === "/api/boards") {
-    const body = await bodyOf(req);
+    const body = await readJsonObject(req);
     const from = body.from;
     let start: { boardId: string } | { presetId: string } | undefined;
     if (from !== undefined && from !== null) {
@@ -77,7 +70,7 @@ export async function boardRoutes(c: RouteCtx): Promise<void> {
   // POST /api/boards/slots — save all: { boards: [{ boardId, slots, target?, rev? }] }.
   // Validated together and written together; one bad entry writes nothing.
   if (method === "POST" && pathname === "/api/boards/slots") {
-    const body = await bodyOf(req);
+    const body = await readJsonObject(req);
     if (!Array.isArray(body.boards)) {
       error(res, "body.boards (array) required");
       return;
@@ -156,7 +149,7 @@ export async function boardRoutes(c: RouteCtx): Promise<void> {
   // POST /api/boards/:id/promote — { planId } — set a plan's layout as the default.
   const promoteMatch = pathname.match(/^\/api\/boards\/([^/]+)\/promote$/);
   if (method === "POST" && promoteMatch) {
-    const body = await bodyOf(req);
+    const body = await readJsonObject(req);
     if (typeof body.planId !== "string" || !body.planId) {
       error(res, "body.planId (string) required");
       return;
@@ -172,7 +165,7 @@ export async function boardRoutes(c: RouteCtx): Promise<void> {
   // POST /api/boards/:id/duplicate — { name? }
   const duplicateMatch = pathname.match(/^\/api\/boards\/([^/]+)\/duplicate$/);
   if (method === "POST" && duplicateMatch) {
-    const body = await bodyOf(req);
+    const body = await readJsonObject(req);
     try {
       const id = await stageController.duplicateBoard(decodeURIComponent(duplicateMatch[1]!), body.name);
       json(res, { id, boards: stageController.listBoards() }, 201);
@@ -185,7 +178,7 @@ export async function boardRoutes(c: RouteCtx): Promise<void> {
   // POST /api/boards/:id/copy-from — { fromBoardId?, fromServiceTypeId?, fromPlanId?, target? }
   const copyMatch = pathname.match(/^\/api\/boards\/([^/]+)\/copy-from$/);
   if (method === "POST" && copyMatch) {
-    const body = await bodyOf(req);
+    const body = await readJsonObject(req);
     const from: { fromBoardId?: string; fromServiceTypeId?: string; fromPlanId?: string } = {};
     for (const k of ["fromBoardId", "fromServiceTypeId", "fromPlanId"] as const) {
       const v = body[k];
@@ -213,7 +206,7 @@ export async function boardRoutes(c: RouteCtx): Promise<void> {
 
   // PATCH /api/boards/:id — { name?, columnWidthIn? (number | null) }
   if (method === "PATCH" && boardMatch) {
-    const body = await bodyOf(req);
+    const body = await readJsonObject(req);
     const hasName = "name" in body;
     const hasWidth = "columnWidthIn" in body;
     if (!hasName && !hasWidth) {
@@ -239,7 +232,7 @@ export async function boardRoutes(c: RouteCtx): Promise<void> {
   // DELETE /api/boards/:id — { replacement: boardId | null }. Required, so a
   // delete always says what its screens show next.
   if (method === "DELETE" && boardMatch) {
-    const body = await bodyOf(req);
+    const body = await readJsonObject(req);
     const replacement = "replacement" in body ? body.replacement : undefined;
     if (replacement !== null && (typeof replacement !== "string" || !replacement)) {
       error(res, "body.replacement (a board id, or null for nothing) required");

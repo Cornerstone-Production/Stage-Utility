@@ -14,17 +14,19 @@
 // nothing here asks for it again, so "updating" becomes "current" without a reload.
 
 import { errorMessage } from "@main/services/errors";
-import { isValidTimeZone } from "@main/services/app-timezone";
+import { dayUnlessToday, isValidTimeZone } from "@main/services/app-timezone";
 import { FORM_MASK, isMask } from "@main/services/mask";
 import { plural } from "@main/services/plural";
 import { useState, type FocusEvent, type ReactNode } from "react";
 
-import { Button, ErrorNote, Input, confirm } from "../../components/ui";
+import { ErrorNote, Input, confirm } from "../../components/ui";
 import { ConnectionField } from "./connection-field";
+import { GuardedButton } from "./guarded-button";
 import { selectMask, typedTokenOf } from "./servicecue-token";
+import { useResyncOn } from "../../lib/use-resync-on";
 import { invoke, isTimeoutError, type ApiError } from "../../lib/api";
 import { cn } from "../../lib/cn";
-import { formatClock } from "../../lib/clock-format";
+import { displayTimeZone, formatClock } from "../../lib/clock-format";
 import type { DeployStatus, PublishSettingsDTO } from "../../../main/types/servicecue-publish-status.js";
 
 type Tone = "ok" | "busy" | "warn" | "bad" | "quiet";
@@ -55,23 +57,65 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 
 /**
  * A time in the app's zone, as the mockup writes it: "21 Oct, 8:14 AM". The one place the zone is
- * resolved: a zone that is missing or that Intl does not know is the host's.
+ * resolved: a zone that is missing or that Intl does not know is the app's.
  */
 function deployedAt(at: number, zone: string | undefined): string {
-  const timeZone = zone && isValidTimeZone(zone) ? zone : undefined;
-  const parts = new Intl.DateTimeFormat("en-US", { day: "numeric", month: "numeric", ...(timeZone ? { timeZone } : {}) }).formatToParts(at);
+  const timeZone = zone && isValidTimeZone(zone) ? zone : displayTimeZone();
+  const parts = new Intl.DateTimeFormat("en-US", { day: "numeric", month: "numeric", timeZone }).formatToParts(at);
   const num = (type: string) => Number(parts.find((p) => p.type === type)?.value);
   return `${num("day")} ${MONTHS[num("month") - 1]}, ${formatClock(at, { timeZone })}`;
 }
 
 /** What Cloudflare said, without the stop it ended with, so it can sit inside a sentence of ours. */
-function bare(text: string): string {
+export function bare(text: string): string {
   return text.trim().replace(/[.!?]+$/, "");
 }
 
-/** The cards' one note: a problem, a refusal, a write that failed. */
-export function Note({ children }: { children: ReactNode }) {
-  return <ErrorNote className="rounded-[9px] border-transparent bg-warn-9/12 px-3 py-[9px] text-caption1 text-warn-11">{children}</ErrorNote>;
+/** Where a Cloudflare failure was, as the cards name it: "(set the secret, Cloudflare code 10000)". */
+export function stepAndCode(e: { step: string; code: number | null }): string {
+  return `(${e.step}${e.code != null ? `, Cloudflare code ${e.code}` : ""})`;
+}
+
+/** The mockups' bordered button on the raised surface, which `filled` alone does not draw. */
+export const RAISED_BUTTON = "border border-line-strong bg-surface-raised hover:bg-fill-hover";
+
+/** The cards' one note: a problem, a refusal, a write that failed. `danger` for one that stopped publishing. */
+export function Note({ children, tone = "warn" }: { children: ReactNode; tone?: "warn" | "danger" }) {
+  return (
+    <ErrorNote
+      className={cn("rounded-[9px] border-transparent px-3 py-[9px] text-caption1", tone === "danger" ? "bg-danger-9/12 text-danger-11" : "bg-warn-9/12 text-warn-11")}
+    >
+      {children}
+    </ErrorNote>
+  );
+}
+
+/**
+ * The Cloudflare account ID and API token as typed over what is stored: null follows the server, and a save
+ * (anything that changes what is stored) lets go of what was typed, so a token is pasted again on purpose.
+ */
+export function useCredentialDrafts(deploy: DeployStatus | undefined) {
+  const [acctDraft, setAcctDraft] = useState<string | null>(null);
+  const [tokDraft, setTokDraft] = useState<string | null>(null);
+  const forget = () => {
+    setAcctDraft(null);
+    setTokDraft(null);
+  };
+  useResyncOn([deploy?.accountId, deploy?.token], forget);
+  const stored = isMask(deploy?.token);
+  const savedAccount = deploy?.accountId ?? "";
+  return {
+    acctDraft,
+    tokDraft,
+    setAcctDraft,
+    setTokDraft,
+    forget,
+    stored,
+    savedAccount,
+    acct: acctDraft ?? savedAccount,
+    tok: tokDraft ?? (stored ? FORM_MASK : ""),
+    typedToken: typedTokenOf(tokDraft),
+  };
 }
 
 const Code = ({ children }: { children: ReactNode }) => <code className="font-mono text-caption2">{children}</code>;
@@ -86,6 +130,12 @@ interface DeployLine {
  * What the status line and its detail say, for a state. `elapsedMs` is how long ago the answer was
  * read, so a retry time the server stamped is counted from its own clock and not the browser's.
  */
+/** When the service window closes, in the operator's clock format and the app's zone, with its day when that is not today: "1:15 PM Sunday". */
+function closesAt(at: number, nowMs: number, timeZone: string | undefined): string {
+  const day = dayUnlessToday(at, nowMs, timeZone);
+  return `${formatClock(at, { timeZone })}${day ? ` ${day}` : ""}`;
+}
+
 function deployLine(d: DeployStatus, zone: string | undefined, elapsedMs: number): DeployLine {
   const build = d.page?.build ?? d.bundle?.build ?? "unknown";
   switch (d.state) {
@@ -129,11 +179,11 @@ function deployLine(d: DeployStatus, zone: string | undefined, elapsedMs: number
     case "waiting":
       // The status says which: a live service is waited out, and the window around one, and a live state not yet known, are waited on its own account.
       if (d.waitingFor === "window") {
-        const timeZone = zone && isValidTimeZone(zone) ? zone : undefined;
+        const timeZone = zone && isValidTimeZone(zone) ? zone : displayTimeZone();
         return {
           tone: "warn",
-          text: `Waiting for the service window to close${d.waitingUntil != null ? ` at ${formatClock(d.waitingUntil, { timeZone })}` : ""}, then updating${d.bundle ? ` to build ${d.bundle.build} (${d.bundle.version})` : ""}`,
-          detail: "Updating reloads every open page, so it waits out the time around a service, as the app's own updates do. Update the page now goes ahead, never through a live service.",
+          text: `Waiting for the service window to close${d.waitingUntil != null ? ` at ${closesAt(d.waitingUntil, d.now + elapsedMs, timeZone)}` : ""}, then updating${d.bundle ? ` to build ${d.bundle.build} (${d.bundle.version})` : ""}`,
+          detail: "Updating reloads every open page, so it waits out the time around a service, as the app's own updates do. Update the page now goes ahead.",
         };
       }
       return d.waitingFor === "unknown"
@@ -141,17 +191,17 @@ function deployLine(d: DeployStatus, zone: string | undefined, elapsedMs: number
             tone: "warn",
             text: "Waiting to hear whether a service is live, then updating",
             detail:
-              "This server has just started, or Planning Center cannot be reached. Update the page now goes ahead when the state is merely unknown, never through a live service.",
+              "This server has just started, or Planning Center cannot be reached. Update the page now goes ahead when the state is merely unknown.",
           }
         : {
             tone: "warn",
             text: `Waiting for the service to end, then updating${d.bundle ? ` to build ${d.bundle.build} (${d.bundle.version})` : ""}`,
-            detail: "Planning Center has a service live (the countdown before it included), so the page is left alone until it ends.",
+            detail: `Updating the page now would interrupt: ${(d.liveReasons ?? ["a service"]).join(", ")}. It is left alone until the service ends.`,
           };
     case "failed": {
       const e = d.error;
       if (!e) return { tone: "bad", text: "Couldn't update the page. The page is unchanged.", detail: null };
-      const reason = e.refused ? "Cloudflare refused the API token" : `${bare(e.message)} (${e.step}${e.code != null ? `, Cloudflare code ${e.code}` : ""})`;
+      const reason = e.refused ? "Cloudflare refused the API token" : `${bare(e.message)} ${stepAndCode(e)}`;
       const wait = e.retryAt != null ? e.retryAt - d.now - elapsedMs : null;
       return {
         tone: "bad",
@@ -197,7 +247,7 @@ function deployLine(d: DeployStatus, zone: string | undefined, elapsedMs: number
 }
 
 /** The pieces of a refused request the card acts on. */
-function refusal(err: unknown): { status: number | undefined; code: string | undefined; body: Record<string, unknown> } {
+export function refusal(err: unknown): { status: number | undefined; code: string | undefined; body: Record<string, unknown> } {
   const e = err as Partial<ApiError>;
   return { status: e.status, code: e.code, body: e.body ?? {} };
 }
@@ -221,6 +271,72 @@ function downgradeQuestion(code: "newer" | "other-build", body: Record<string, u
     title: "Replace another server's build?",
     message: `The page runs build ${page} of version ${version}, deployed by another server. Replacing it puts this server's ${ours} on the public page.`,
   };
+}
+
+/**
+ * The Cloudflare account ID and API token. Keep the page up to date saves them when focus leaves the pair;
+ * setup's "Make the token from this server" saves them with Generate token. One of the two is drawn at a time.
+ */
+export function CloudflareCredentialFields({
+  acct,
+  tok,
+  disabled,
+  guideHref,
+  onAcct,
+  onTok,
+  onBlur,
+  autoFocus,
+}: {
+  /** The account ID takes focus as the fields appear: setup's block, opened on purpose. */
+  autoFocus?: boolean;
+  acct: string;
+  tok: string;
+  disabled: boolean;
+  guideHref: string;
+  onAcct: (v: string) => void;
+  onTok: (v: string) => void;
+  onBlur?: (e: FocusEvent<HTMLInputElement>) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-2.5">
+      <ConnectionField label="Cloudflare account ID" id={ACCOUNT_FIELD}>
+        <Input
+          id={ACCOUNT_FIELD}
+          className="font-mono"
+          value={acct}
+          disabled={disabled}
+          autoComplete="off"
+          spellCheck={false}
+          onChange={(e) => onAcct(e.target.value)}
+          onBlur={onBlur}
+          autoFocus={autoFocus}
+        />
+      </ConnectionField>
+      <ConnectionField label="API token" id={TOKEN_FIELD}>
+        <div className="flex min-w-0 flex-col gap-1">
+          <Input
+            id={TOKEN_FIELD}
+            className="font-mono"
+            type="password"
+            placeholder="Paste a token to turn updating on"
+            value={tok}
+            disabled={disabled}
+            autoComplete="off"
+            onFocus={(e) => selectMask(e, tok)}
+            onChange={(e) => onTok(e.target.value)}
+            onBlur={onBlur}
+          />
+          <p className="text-caption2 text-fg-muted">
+            A token with the Workers <b className="font-semibold">Editor</b> role on the servicecue Worker only. It cannot touch DNS, domains or
+            anything else.{" "}
+            <a href={guideHref} target="_blank" rel="noreferrer" className="text-accent underline underline-offset-2">
+              How to make one
+            </a>
+          </p>
+        </div>
+      </ConnectionField>
+    </div>
+  );
 }
 
 /** What the section does to the card's one copy of the settings. */
@@ -255,8 +371,7 @@ export function KeepPageUpToDate({
   const { quiet, setSettings: onAnswer, setDeploy: onDeploy } = cache;
   const elapsedMs = Math.max(0, clock - readAt);
   // What the operator has typed. null follows the server.
-  const [acctDraft, setAcctDraft] = useState<string | null>(null);
-  const [tokDraft, setTokDraft] = useState<string | null>(null);
+  const { acctDraft, tokDraft, setAcctDraft, setTokDraft, forget, stored, acct, tok, typedToken } = useCredentialDrafts(deploy);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   /** What the last "Update the page now" said, apart from an error: "Already up to date". */
@@ -264,12 +379,14 @@ export function KeepPageUpToDate({
   /** When a request the page refused as too soon may be made again: the browser's epoch ms, and the seconds the server said. */
   const [tooSoon, setTooSoon] = useState<{ until: number; sec: number } | null>(null);
 
-  const stored = isMask(deploy.token);
-  const acct = acctDraft ?? deploy.accountId;
-  const tok = tokDraft ?? (stored ? FORM_MASK : "");
-  const typedToken = typedTokenOf(tokDraft);
   const line = deployLine(deploy, zone, elapsedMs);
   const updating = deploy.state === "updating";
+  /**
+   * What updating the page now would interrupt, as the server read it with this status: null when no service is under way. A page
+   * already on this build is answered "Already up to date" whatever is under way, so it is not guarded; if it turns out not to be,
+   * the server refuses with the reasons and the same question is asked then.
+   */
+  const guard = deploy.state === "current" ? null : deploy.liveReasons;
   // The tick can be up to a second old, so it never reads more than the server said.
   const wait = tooSoon === null ? 0 : Math.min(tooSoon.sec, Math.ceil((tooSoon.until - clock) / 1000));
 
@@ -286,6 +403,16 @@ export function KeepPageUpToDate({
     } finally {
       setBusy(false);
     }
+  }
+
+  /** The app's own Update now asks the same, in the same words, before it overrides the update lock. */
+  function confirmOverride(reasons: string[]): Promise<boolean> {
+    return confirm({
+      title: "Service in progress",
+      message: `Updating the page reloads every open copy of it and would interrupt: ${reasons.join(", ")}. It's safest to wait until the service is over.`,
+      confirmLabel: "Override & update anyway",
+      destructive: true,
+    });
   }
 
   /** Deleting the token cannot be undone from here: it has to be made again in Cloudflare. */
@@ -340,19 +467,28 @@ export function KeepPageUpToDate({
       onAnswer(await invoke<PublishSettingsDTO>("servicecue:setDeployCredentials", body));
     });
     // Whatever was typed is let go either way: a refused save is shown with the stored values back, so a token is pasted again on purpose and never re-sent by the next blur.
-    setAcctDraft(null);
-    setTokDraft(null);
+    forget();
   }
 
-  /** "Update the page now". A page that was left alone is replaced only once the operator has said so, in a dialog that names both versions. */
+  /**
+   * "Update the page now". A page that was left alone is replaced only once the operator has said so, in a dialog that names both
+   * versions; while a service is under way, only once they have overridden it in a dialog that names what it would interrupt, as
+   * the app's own Update now asks. Either question is asked when the status says so, or when the server refuses for it.
+   */
   async function updateNow() {
     await run(async () => {
       let confirmDowngrade = false;
+      let override = false;
+      if (guard) {
+        if (!(await confirmOverride(guard))) return;
+        override = true;
+      }
       for (;;) {
         try {
+          const flags = { ...(confirmDowngrade ? { confirmDowngrade } : {}), ...(override ? { override } : {}) };
           const answer = await invoke<PublishSettingsDTO & { already?: "current"; serviceState?: "unknown" }>(
             "servicecue:deployNow",
-            confirmDowngrade ? { confirmDowngrade } : undefined,
+            confirmDowngrade || override ? flags : undefined,
           );
           onAnswer(answer);
           if (answer.already === "current") setSaid("Already up to date.");
@@ -368,6 +504,13 @@ export function KeepPageUpToDate({
           const { status, code, body } = refusal(err);
           const refused = body.deploy as DeployStatus | undefined;
           if (refused) onDeploy(refused);
+          if (status === 409 && code === "service-live") {
+            if (override) throw err;
+            const reasons = Array.isArray(body.reasons) ? body.reasons.map(String) : (refused?.liveReasons ?? ["a service"]);
+            if (!(await confirmOverride(reasons))) return;
+            override = true;
+            continue;
+          }
           if (status === 409 && (code === "newer" || code === "other-build")) {
             if (confirmDowngrade) throw err;
             const q = downgradeQuestion(code, body, refused ?? deploy);
@@ -392,47 +535,19 @@ export function KeepPageUpToDate({
         <h3 className="text-footnote font-semibold text-fg">Keep the page up to date</h3>
         <p className="max-w-[72ch] text-caption1 text-fg-muted">
           This server is linked to the page, so after each update it puts its own copy of the page on Cloudflare, and the public page always
-          matches what is here. Never during a live service. Clear the API token to stop.
+          matches what is here. Never while a service is under way, unless you override it. Clear the API token to stop.
         </p>
       </div>
 
-      <div className="flex flex-col gap-2.5">
-        <ConnectionField label="Cloudflare account ID" id={ACCOUNT_FIELD}>
-          <Input
-            id={ACCOUNT_FIELD}
-            className="font-mono"
-            value={acct}
-            disabled={busy}
-            autoComplete="off"
-            spellCheck={false}
-            onChange={(e) => setAcctDraft(e.target.value)}
-            onBlur={leaveCredentials}
-          />
-        </ConnectionField>
-        <ConnectionField label="API token" id={TOKEN_FIELD}>
-          <div className="flex min-w-0 flex-col gap-1">
-            <Input
-              id={TOKEN_FIELD}
-              className="font-mono"
-              type="password"
-              placeholder="Paste a token to turn updating on"
-              value={tok}
-              disabled={busy}
-              autoComplete="off"
-              onFocus={(e) => selectMask(e, tok)}
-              onChange={(e) => setTokDraft(e.target.value)}
-              onBlur={leaveCredentials}
-            />
-            <p className="text-caption2 text-fg-muted">
-              A token with the Workers <b className="font-semibold">Editor</b> role on the servicecue Worker only. It cannot touch DNS, domains or
-              anything else.{" "}
-              <a href={guideHref} target="_blank" rel="noreferrer" className="text-accent underline underline-offset-2">
-                How to make one
-              </a>
-            </p>
-          </div>
-        </ConnectionField>
-      </div>
+      <CloudflareCredentialFields
+        acct={acct}
+        tok={tok}
+        disabled={busy}
+        guideHref={guideHref}
+        onAcct={setAcctDraft}
+        onTok={setTokDraft}
+        onBlur={leaveCredentials}
+      />
 
       {notice && <Note>{notice}</Note>}
 
@@ -442,15 +557,16 @@ export function KeepPageUpToDate({
           <span data-deploy-state={deploy.state}>{line.text}</span>
         </div>
         {deploy.state !== "off" && (
-          <Button
+          <GuardedButton
+            guard={guard}
             variant="filled"
             size="small"
-            className="ml-auto border border-line-strong bg-surface-raised hover:bg-fill-hover"
-            disabled={busy || updating || wait > 0 || deploy.state === "no-bundle" || deploy.waitingFor === "live"}
+            className={cn("ml-auto", RAISED_BUTTON)}
+            disabled={busy || updating || wait > 0 || deploy.state === "no-bundle"}
             onClick={() => void updateNow()}
-          >
-            Update the page now
-          </Button>
+            label="Update the page now"
+            lockedLabel="Update anyway"
+          />
         )}
       </div>
       {deploy.state !== "off" && (wait > 0 || said || line.detail) && (

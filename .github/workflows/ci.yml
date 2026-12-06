@@ -1,14 +1,14 @@
 name: CI
 
 on:
-  # Pull requests only. A push to beta or main is gated by release.yml, which
-  # runs the same four steps over the merged tree before it tags, and marks the
-  # commit it pushes with a `build` status. Running this workflow on the push as
+  # Pull requests only. A push to main, and beta's head each hour, is gated by
+  # release.yml, which runs the same four steps over the merged tree before it
+  # tags, and marks the commit it tested with a `build` status. Running this workflow on the push as
   # well was the same suite over the same tree a second time (and, via the
   # dispatch release.yml used to make, a third).
   #
   # The release PR (head beta, base main) is skipped below: its head is a beta
-  # commit that release.yml has already verified and marked, and the merge to
+  # commit that release.yml verifies and marks within the hour, and the merge to
   # main is verified again by release.yml before the stable tag is cut.
   pull_request:
     paths-ignore:

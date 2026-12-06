@@ -55,13 +55,16 @@
 // GET /api/stageplots/venues/:id/link, the editor's Publish card: the document and its
 // broadcast leave it out (venueView), and pending ones never leave the server.
 
+import { formatBytes } from "./bytes-format.js";
 import { randomBytes } from "node:crypto";
 
 import { errorMessage } from "./errors.js";
+import { hideSecrets } from "./publish-target.js";
 import { plural } from "./plural.js";
+import { replyText } from "./reply-error.js";
 import { scrub } from "./scrub.js";
 import { createPushClient, mayHaveLanded, type PushClient, type PushFailure, type PushResult } from "./servicecue-publish-client.js";
-import { backoffMs } from "./servicecue-publisher.js";
+import { backoffMs, cleared } from "./timers.js";
 import { docHash } from "./servicecue-publish-docs.js";
 import type { PublishOrigin } from "./servicecue-publish-rules.js";
 import { resolvePlot } from "./stageplots-doc.js";
@@ -75,6 +78,7 @@ import {
   stagePlotsPlotKey,
 } from "../types/servicecue-publish.js";
 import type { PatchFile } from "../types/patch.js";
+import { KeyedQueue } from "./write-queue.js";
 import { STAGEPLOT_LIMITS, type Background, type PendingReason, type PendingRemoval, type Plot, type PublishedItem, type PublishedPlot, type PublishedVenue, type StagePlotsDoc, type Venue, type VenuePublish } from "../types/stageplots.js";
 
 /** A new secret: 32 random bytes, base64url, 43 characters. Made here and nowhere else. */
@@ -90,7 +94,10 @@ export interface PublishPlan {
 }
 
 /** Where to publish: the ServiceCue page's address and token, or why there is none. */
-export type PublishTarget = { ok: true; origin: PublishOrigin; token: string } | { ok: false; message: string };
+export type PublishTarget =
+  | { ok: true; origin: PublishOrigin; token: string }
+  /** `unreadable`: the settings or the token could not be read at all, which is not the same as none being set up. `message` is whole sentences; `cause` is what the read said. */
+  | { ok: false; message: string; unreadable?: { cause: string } };
 
 export interface StagePlotsStoreLike {
   get(): Promise<StagePlotsDoc>;
@@ -158,9 +165,8 @@ const retryWait = (failures: number, backoff: Backoff = RETRY) => backoffMs(fail
 /** How long a change waits for the next before it is published. */
 export const REPUBLISH_WAIT_MS = 2000;
 
-
-const MB = 1_000_000;
-const mb = (bytes: number) => (bytes / MB).toFixed(1);
+/** The publish cap is written in decimal bytes (2_000_000, servicecue-publish.ts), so its sizes read that way: a plot at the cap says 2.0 MB. */
+const DECIMAL = { decimal: true } as const;
 
 type Level = "log" | "warn" | "error";
 
@@ -173,8 +179,7 @@ const ERROR_CHARS = 600;
  * describes throw. Everything said, stored and answered goes through it.
  */
 function hide(message: string, secrets: readonly string[]): string {
-  let text = message;
-  for (const s of secrets) if (s) text = text.split(s).join("<secret>");
+  const text = hideSecrets(message, secrets);
   return text.length > ERROR_CHARS ? `${text.slice(0, ERROR_CHARS - 1)}…` : text;
 }
 
@@ -185,9 +190,11 @@ function say(level: Level, secrets: readonly string[], message: string): void {
   console[level](`[stageplots] ${scrub(hide(message, secrets), ERROR_CHARS)}`);
 }
 
-/** A venue's last error, as hide() makes it. */
+/** A venue's last error, as hide() makes it, with no file on the server named: a caught error's
+ *  text carries the data folder's path, and this is saved on the venue, shown on its card and
+ *  carried by backups. The log line beside every call has the full text. */
 function errorAt(at: string, message: string, secrets: readonly string[]): { at: string; message: string } {
-  return { at, message: hide(message, secrets) };
+  return { at, message: hide(replyText(message), secrets) };
 }
 
 // ── What is published ────────────────────────────────────────────────────────
@@ -262,7 +269,7 @@ const aboutThePage = (f: PushFailure) => f.kind !== "refused" || f.status === 40
 type SendResult =
   | { ok: true; sent: number; held: string[]; unpublished: { hash: string; why: string }[]; warnings: string[] }
   /** `sent`: how many requests went out before it failed, so a caller knows whether there is anything to take back. */
-  | { ok: false; status: 400 | 502; message: string; sent: number };
+  | { ok: false; status: 400 | 502; message: string; sent: number; unsure?: true };
 
 interface SendOptions {
   /** Send every doc, every background and the keep list, whatever this process last sent. */
@@ -323,7 +330,7 @@ export class StagePlotsPublisher {
   private readonly deps: StagePlotsPublishDeps;
   private readonly waitMs: number;
   /** Per venue (and the queue), the run in progress: each waits for the one before. */
-  private readonly chains = new Map<string, Promise<unknown>>();
+  private readonly chains = new KeyedQueue();
   /** Per secret, the hash of each key's text as last sent, so a republish sends only what changed. */
   private readonly sent = new Map<string, Map<string, string>>();
   /** Per secret, the keys last kept. */
@@ -385,13 +392,10 @@ export class StagePlotsPublisher {
   async stop(): Promise<void> {
     this.stopped = true;
     this.cancelWait();
-    if (this.republishRetryTimer) clearTimeout(this.republishRetryTimer);
-    this.republishRetryTimer = null;
-    if (this.landingRetryTimer) clearTimeout(this.landingRetryTimer);
-    this.landingRetryTimer = null;
-    if (this.patchRetryTimer) clearTimeout(this.patchRetryTimer);
-    this.patchRetryTimer = null;
-    await Promise.all([...this.chains.values()]);
+    this.republishRetryTimer = cleared(this.republishRetryTimer);
+    this.landingRetryTimer = cleared(this.landingRetryTimer);
+    this.patchRetryTimer = cleared(this.patchRetryTimer);
+    await this.chains.idle();
   }
 
   /**
@@ -402,7 +406,7 @@ export class StagePlotsPublisher {
   async pause(): Promise<() => void> {
     this.paused = true;
     this.cancelWait();
-    await Promise.all([...this.chains.values()]);
+    await this.chains.idle();
     return () => {
       this.paused = false;
       // A change heard while paused, or a retry that came due, was skipped: the list is made again
@@ -441,8 +445,8 @@ export class StagePlotsPublisher {
   async settle(): Promise<void> {
     for (;;) {
       await this.timerDone;
-      await Promise.all([...this.chains.values()]);
-      if (this.timer === null && this.chains.size === 0) return;
+      await this.chains.idle();
+      if (this.timer === null && this.chains.busy === 0) return;
     }
   }
 
@@ -501,8 +505,7 @@ export class StagePlotsPublisher {
   /** The patch reads again: said once, and every venue that links it is sent what that changes. */
   private patchHealed(): void {
     this.patchDown = false;
-    if (this.patchRetryTimer) clearTimeout(this.patchRetryTimer);
-    this.patchRetryTimer = null;
+    this.patchRetryTimer = cleared(this.patchRetryTimer);
     say("log", [], "the patch sheet can be read again; linked connection points are published with their devices");
     void this.republishLinked();
   }
@@ -570,8 +573,7 @@ export class StagePlotsPublisher {
    * resolved leaves settle() waiting for ever (and every test or drive that settles, with it).
    */
   private cancelWait(): void {
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = null;
+    this.timer = cleared(this.timer);
     this.fireTimer?.();
     this.fireTimer = null;
   }
@@ -608,16 +610,7 @@ export class StagePlotsPublisher {
 
   /** Run `fn` after whatever `key` (a venue, or the queue) is already running. */
   private serial<T>(key: string, fn: () => Promise<T>): Promise<T> {
-    const run = (this.chains.get(key) ?? Promise.resolve()).then(fn, fn);
-    const tail = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    this.chains.set(key, tail);
-    void tail.then(() => {
-      if (this.chains.get(key) === tail) this.chains.delete(key);
-    });
-    return run;
+    return this.chains.enqueue(key, fn);
   }
 
   /** An action, on the venue's chain, refused while a restore is landing. */
@@ -737,7 +730,8 @@ export class StagePlotsPublisher {
       const venue = doc.venues.find((v) => v.id === venueId);
       if (!venue?.publish) return this.refused("Unpublish", venueId, venue ?? null, venue ? 409 : 404, venue ? `${venue.name} is not published` : "no such venue");
       const pub = venue.publish;
-      const target = await this.deps.target();
+      const target = await this.readTarget();
+      if (!target.ok && target.unreadable) return this.refused("Unpublish", venueId, venue, 503, `${target.message} Nothing was unpublished, so the link still works.`);
       // The page can be asked: it must say yes, or nothing changes and the card says the link works.
       if (target.ok && target.origin === pub.origin) {
         const host = hostOf(target.origin);
@@ -774,12 +768,14 @@ export class StagePlotsPublisher {
    * the drop, since nothing would be left to remove it. The answer's notice is for the operator.
    */
   retireForDelete(venueId: string): Promise<{ ok: true; notice?: string } | Restoring> {
-    return this.action(venueId, async (): Promise<{ ok: true; notice?: string }> => {
+    return this.action(venueId, async (): Promise<{ ok: true; notice?: string } | Restoring> => {
       const doc = await this.deps.store.get();
       const venue = doc.venues.find((v) => v.id === venueId);
       const pub = venue?.publish;
       if (!venue || !pub) return { ok: true };
-      const target = await this.deps.target();
+      const target = await this.readTarget();
+      // Deleting now would queue the link as if no page were set up, when the page may be fine and only its settings unread.
+      if (!target.ok && target.unreadable) return { ok: false, status: 503, error: `${target.message} Nothing was deleted.` };
       if (target.ok && target.origin === pub.origin) {
         const r = await this.client(target).dropStagePlots(pub.secret);
         if (r.ok) {
@@ -849,7 +845,12 @@ export class StagePlotsPublisher {
     const prepared = this.prepare(doc, venue, await this.readPatch());
     const print = prepared.print;
     if (this.attempted.get(venueId) === print) return;
-    const target = await this.deps.target();
+    const target = await this.readTarget();
+    if (!target.ok && target.unreadable) {
+      // Said here, and not counted as failing: nothing was sent, and the settings read is tried again on the next change.
+      say("error", [pub.secret], `"${venue.name}" could not be republished: ${target.message}`);
+      return;
+    }
     if (!target.ok) {
       // No page to send to: nothing to try again on a timer, so not failing; a Public link save
       // follows it (pageSaved). At start nothing changed: nothing to say or record.
@@ -898,8 +899,7 @@ export class StagePlotsPublisher {
       this.failing.delete(venueId);
       if (this.failing.size > 0) return;
       this.republishFailures = 0;
-      if (this.republishRetryTimer) clearTimeout(this.republishRetryTimer);
-      this.republishRetryTimer = null;
+      this.republishRetryTimer = cleared(this.republishRetryTimer);
       return;
     }
     this.failing.add(venueId);
@@ -996,11 +996,10 @@ export class StagePlotsPublisher {
         notes.push(message);
       }
     }
-    let target: PublishTarget | null = null;
-    try {
-      target = await this.deps.target();
-    } catch (err) {
-      const why = `the page settings could not be read: ${errorMessage(err)}`;
+    let target: PublishTarget | null = await this.readTarget();
+    if (!target.ok && target.unreadable) {
+      const why = `the page settings could not be read: ${target.unreadable.cause}`;
+      target = null;
       if (away) {
         // Whether the new page has a token cannot be known, and the old one's is being replaced:
         // after this nothing here could reach the old page, so its links come down now, with it.
@@ -1046,9 +1045,13 @@ export class StagePlotsPublisher {
       let target: PublishTarget;
       let doc: StagePlotsDoc;
       try {
-        [target, doc] = await Promise.all([this.deps.target(), this.deps.store.get()]);
+        [target, doc] = await Promise.all([this.readTarget(), this.deps.store.get()]);
       } catch (err) {
         await this.landingFailed([], `The landing page could not be updated: ${errorMessage(err)}`);
+        return;
+      }
+      if (!target.ok && target.unreadable) {
+        await this.landingFailed([], `The landing page could not be updated: ${target.unreadable.cause}`);
         return;
       }
       // No page set up: there is nowhere to send a list, and no venue can be published.
@@ -1124,7 +1127,7 @@ export class StagePlotsPublisher {
    * one running this, nor the queue's.
    */
   private async venueRunsDone(): Promise<void> {
-    await Promise.all([...this.chains].filter(([k]) => k !== ADDRESS_CHAIN && k !== PENDING_CHAIN).map(([, run]) => run));
+    await this.chains.idle([ADDRESS_CHAIN, PENDING_CHAIN]);
   }
 
   /** The venues on any page but `target`'s, each moved to it on its own chain. */
@@ -1210,9 +1213,24 @@ export class StagePlotsPublisher {
   // ── The parts ──────────────────────────────────────────────────────────────
 
   /** Say a refusal and answer it. Every refusal is said, so the log answers "why did Publish do nothing" as well as the card. */
-  private refused(action: string, venueId: string, venue: Venue | null, status: 404 | 409, error: string): { ok: false; status: 404 | 409; error: string } {
+  private refused(action: string, venueId: string, venue: Venue | null, status: 404 | 409 | 503, error: string): { ok: false; status: 404 | 409 | 503; error: string } {
     say("warn", venue?.publish ? [venue.publish.secret] : [], `${action} refused for ${venue ? `"${venue.name}"` : `venue ${venueId}`}: ${error}`);
     return { ok: false, status, error };
+  }
+
+  /**
+   * The page to publish to. `deps.target()` throws when the saved settings or the token cannot be
+   * read; that comes back here as a failed target with `unreadable` set, so every caller meets it
+   * as a value: an action refuses (503, nothing changed), a background step says it and stops.
+   * Said by the caller, which knows what it was doing.
+   */
+  private async readTarget(): Promise<PublishTarget> {
+    try {
+      return await this.deps.target();
+    } catch (err) {
+      const cause = errorMessage(err);
+      return { ok: false, message: `The page settings could not be read: ${cause}`, unreadable: { cause } };
+    }
   }
 
   /** The venue, the page to publish to and a client for it, or why not. */
@@ -1220,14 +1238,14 @@ export class StagePlotsPublisher {
     venueId: string,
     published: boolean,
     action: string,
-  ): Promise<{ ok: true; doc: StagePlotsDoc; venue: Venue; target: Target; client: PushClient; host: string } | { ok: false; status: 404 | 409; error: string }> {
+  ): Promise<{ ok: true; doc: StagePlotsDoc; venue: Venue; target: Target; client: PushClient; host: string } | { ok: false; status: 404 | 409 | 503; error: string }> {
     const doc = await this.deps.store.get();
     const venue = doc.venues.find((v) => v.id === venueId) ?? null;
     if (!venue) return this.refused(action, venueId, null, 404, "no such venue");
     if (published && !venue.publish) return this.refused(action, venueId, venue, 409, `${venue.name} is not published`);
     if (!published && venue.publish) return this.refused(action, venueId, venue, 409, `${venue.name} is already published`);
-    const target = await this.deps.target();
-    if (!target.ok) return this.refused(action, venueId, venue, 409, target.message);
+    const target = await this.readTarget();
+    if (!target.ok) return this.refused(action, venueId, venue, target.unreadable ? 503 : 409, target.message);
     return { ok: true, doc, venue, target, client: this.client(target), host: hostOf(target.origin) };
   }
 
@@ -1351,7 +1369,13 @@ export class StagePlotsPublisher {
     const doc = await this.deps.store.get();
     if (!Array.isArray(doc.pendingRemovals)) throw new Error(DAMAGED_QUEUE);
     if (this.paused || doc.pendingRemovals.length === 0) return { ok: true, left: doc.pendingRemovals, removed: 0, page: null };
-    const set = via ?? (await this.deps.target().then((t) => (t.ok ? t : null)));
+    let set: Target | null = via ?? null;
+    if (!set) {
+      const found = await this.readTarget();
+      // Rethrown to drainQueued, which says it and answers the failure: an unread page is not "no page", whose queue waits.
+      if (!found.ok && found.unreadable) throw new Error(found.unreadable.cause);
+      set = found.ok ? found : null;
+    }
     const page = set?.origin ?? null;
     const gone: PendingRemoval[] = [];
     const stuckInFlight: PendingRemoval[] = [];
@@ -1425,9 +1449,11 @@ export class StagePlotsPublisher {
   private async finish(venueId: string, venue: Venue, r: SendResult, host: string, secrets: string[], what: string): Promise<PublishOutcome> {
     const at = this.at();
     if (!r.ok) {
-      say("warn", secrets, `"${venue.name}" could not be ${what}: ${r.message}; the page keeps what it had`);
-      const saved = await this.savePublish(venueId, (p) => ({ ...p, lastError: errorAt(at, r.message, secrets) }));
-      return { ok: false, status: saved ? r.status : 404, error: saved ? hide(r.message, secrets) : "no such venue" };
+      // A send whose answer was lost may have been stored: the page keeps what it had only when it refused.
+      const message = r.unsure ? `${r.message} Whether the page took it is not known.` : r.message;
+      say("warn", secrets, `"${venue.name}" could not be ${what}: ${message}${r.unsure ? "" : "; the page keeps what it had"}`);
+      const saved = await this.savePublish(venueId, (p) => ({ ...p, lastError: errorAt(at, message, secrets) }));
+      return { ok: false, status: saved ? r.status : 404, error: saved ? hide(message, secrets) : "no such venue" };
     }
     const saved = await this.savePublish(venueId, (p) => stateAfterSend(p.secret, p.origin, at, p.linkAt ?? p.publishedAt, r, secrets, p.listed));
     if (!saved) return { ok: false, status: 404, error: "no such venue" };
@@ -1496,7 +1522,7 @@ export class StagePlotsPublisher {
           ok: false,
           status: 400,
           sent: 0,
-          message: `Plot "${plot.name}" is too large to publish (${mb(bytes)} MB; the limit is ${mb(PUBLISH_MAX_BODY_BYTES)} MB). Remove items or inputs from it, or unlink connection points that list many patch channels.`,
+          message: `Plot "${plot.name}" is too large to publish (${formatBytes(bytes, DECIMAL)}; the limit is ${formatBytes(PUBLISH_MAX_BODY_BYTES, DECIMAL)}). Remove items or inputs from it, or unlink connection points that list many patch channels.`,
         };
       }
     }
@@ -1507,7 +1533,14 @@ export class StagePlotsPublisher {
     let took = 0;
     // A Worker from before StagePlots answers every path 404 and stored nothing, so there is nothing
     // to take back; a 404 after the page took something is a refusal like any other, and what went up goes back.
-    const fail = (r: PushFailure): SendResult => ({ ok: false, status: 502, message: sentence(r, host), sent: r.kind === "refused" && r.status === 404 && took === 0 ? 0 : count });
+    const fail = (r: PushFailure): SendResult => ({
+      ok: false,
+      status: 502,
+      message: sentence(r, host),
+      sent: r.kind === "refused" && r.status === 404 && took === 0 ? 0 : count,
+      // Its answer may have been lost after the page took it: said so, as the ServiceCue deploy says it.
+      ...(mayHaveLanded(r) ? { unsure: true as const } : {}),
+    });
 
     // Backgrounds first: a plot names one only once the page holds it.
     const needed = venueImages(doc, venue);
@@ -1528,7 +1561,7 @@ export class StagePlotsPublisher {
         continue;
       }
       if (bytes.byteLength > PUBLISH_MAX_BODY_BYTES) {
-        unpublished.push({ hash, why: `it is too large to publish (${mb(bytes.byteLength)} MB; the limit is ${mb(PUBLISH_MAX_BODY_BYTES)} MB)` });
+        unpublished.push({ hash, why: `it is too large to publish (${formatBytes(bytes.byteLength, DECIMAL)}; the limit is ${formatBytes(PUBLISH_MAX_BODY_BYTES, DECIMAL)})` });
         continue;
       }
       const r = await client.putStagePlot(secret, key, bytes, STAGEPLOTS_IMAGE_TYPE);

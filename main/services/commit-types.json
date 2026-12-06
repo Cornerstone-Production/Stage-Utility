@@ -1,12 +1,17 @@
 {
-  "_comment": "The conventional-commit types and what each releases. minor: a new capability. patch: a fix, a speed-up, or a user-visible refinement that adds no capability. invisible: nothing an operator can tell, so it releases nothing and is left out of the notes. legacy: carried by old history, refused by the lint, hidden like invisible. revert: accepted, releases nothing, and takes no `!`. Read by scripts/check-commit-subjects.ts, scripts/check-beta-only.ts, scripts/release-notes.ts, scripts/release-level.sh and main/services/changelog.ts, so the five cannot drift.",
+  "_comment": "The conventional-commit types and what each releases. minor: a new capability the release is about. patch: a fix, a speed-up, a user-visible refinement, or (add) a small new capability that does not change what the release is about. capability: the types that add something an operator can do, whatever their level: listed under New in the notes, never held back as beta-only, and the commits a beta-only fix is checked against. invisible: nothing an operator can tell, so it releases nothing and is left out of the notes. legacy: carried by old history, refused by the lint, hidden like invisible. revert: accepted, releases nothing, and takes no `!`. Read by scripts/check-commit-subjects.ts, scripts/check-beta-only.ts, scripts/release-notes.ts, scripts/release-level.sh and main/services/changelog.ts, so the five cannot drift.",
   "minor": [
     "feat"
   ],
   "patch": [
+    "add",
     "fix",
     "perf",
     "polish"
+  ],
+  "capability": [
+    "add",
+    "feat"
   ],
   "invisible": [
     "build",

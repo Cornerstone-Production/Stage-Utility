@@ -8,6 +8,8 @@
 
 import { firstFree } from "@main/services/first-free";
 import { layoutNameKey } from "@main/services/servicecue-slug";
+import { joinWithAnd } from "../../lib/join-with-and.js";
+import { moveTo } from "../../lib/list-move.js";
 import type { ServiceCueLayout } from "../../../main/types/pco.js";
 import type { CategoryRole } from "../../../main/types/servicecue-roles.js";
 import { norm, unassignedCategoryRoles } from "../../main/role-resolve";
@@ -46,12 +48,6 @@ export const toggleOn = (l: ServiceCueLayout, key: ToggleKey): boolean => l[key]
 /** Layouts in the landing page's order. */
 export const byOrder = <T extends { order: number }>(list: readonly T[]): T[] => [...list].sort((a, b) => a.order - b.order);
 
-/** "A", "A and B", "A, B and C". */
-export function listOf(items: readonly string[]): string {
-  if (items.length <= 1) return items.join("");
-  return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
-}
-
 /** A layout's roles in column order. An id no role has any more is left out. */
 export function layoutRoles(l: ServiceCueLayout, roles: readonly CategoryRole[]): CategoryRole[] {
   const byId = new Map(roles.map((r) => [r.id, r]));
@@ -85,13 +81,6 @@ export function trayItems(l: ServiceCueLayout, roles: readonly CategoryRole[]): 
     ...roles.filter((r) => !shown.has(r.id)).map((r): TrayItem => ({ kind: "role", id: r.id, name: r.name, empty: r.members.length === 0 })),
     ...fixed("showMaxSpl"),
   ];
-}
-
-/** `item` moved to `index` of the list without it. */
-export function moveTo<T>(list: readonly T[], item: T, index: number): T[] {
-  const out = list.filter((x) => x !== item);
-  out.splice(Math.max(0, Math.min(index, out.length)), 0, item);
-  return out;
 }
 
 /** One change to a layout's Columns row. `index` counts the role columns DRAWN (layoutRoles),
@@ -204,7 +193,7 @@ export function deleteLayoutBody(
   const users = layoutUsers(layout, views);
   if (users.length === 0) return [`No screens use this layout.${tablet}`];
   return [
-    { b: listOf(users) },
+    { b: joinWithAnd(users) },
     users.length === 1 ? " uses this layout. It will show All columns." : " use this layout. They will show All columns.",
     tablet,
   ];
@@ -223,14 +212,14 @@ export function deleteRoleBody(role: CategoryRole, layouts: readonly ServiceCueL
     : [
         { b: role.name },
         " is a column in ",
-        { b: listOf(using) },
+        { b: joinWithAnd(using) },
         `. Deleting it removes it from ${n === 1 ? "that layout" : n === 2 ? "both" : `all ${NUMBER_WORDS[n] ?? n}`}.`,
       ];
-  if (tint.length) out.push(` Rows in ${listOf(tint)} stop being tinted by it.`);
+  if (tint.length) out.push(` Rows in ${joinWithAnd(tint)} stop being tinted by it.`);
   const m = role.members.length;
   if (m) {
     out.push(
-      ` ${listOf(role.members)} ${m === 1 ? "goes" : "go"} back to Categories in no role, and still ${m === 1 ? "appears" : "appear"} under All columns.`,
+      ` ${joinWithAnd(role.members)} ${m === 1 ? "goes" : "go"} back to Categories in no role, and still ${m === 1 ? "appears" : "appear"} under All columns.`,
     );
   }
   return out;
@@ -262,14 +251,33 @@ export function unassignedDistinct(groups: readonly { typeId: string; cats: stri
   return [...byKey.values()];
 }
 
+/** What the top-of-page notice names: each category once, grouped under the service types it
+ *  is in no role on. A name two types share is one entry under both, not one line per type;
+ *  names with the same types are listed together. */
+export function noticeGroups(
+  roles: readonly CategoryRole[],
+  typeIds: readonly string[],
+  catsByType: ReadonlyMap<string, readonly string[]>,
+  typeName: (id: string) => string,
+): { typeName: string; cats: string[] }[] {
+  const byTypes = new Map<string, { typeIds: string[]; cats: string[] }>();
+  for (const c of unassignedDistinct(unassignedByType(roles, typeIds, catsByType))) {
+    const key = c.typeIds.join("\n");
+    const entry = byTypes.get(key) ?? { typeIds: c.typeIds, cats: [] };
+    entry.cats.push(c.name);
+    byTypes.set(key, entry);
+  }
+  return [...byTypes.values()].map((g) => ({ typeName: joinWithAnd(g.typeIds.map(typeName)), cats: g.cats }));
+}
+
 /** The top-of-page line naming the categories no layout can show, in three parts: the
  *  bold lead, the rest of the sentence, and the quieter reassurance after it. */
 export function noticeText(groups: readonly { typeName: string; cats: string[] }[]): { lead: string; rest: string; still: string } {
-  const parts = groups.map((g) => `${listOf(g.cats)} from ${g.typeName}`);
+  const parts = groups.map((g) => `${joinWithAnd(g.cats)} from ${g.typeName}`);
   const n = groups.reduce((sum, g) => sum + g.cats.length, 0);
   const one = n === 1;
   return {
-    lead: `${parts.join(groups.some((g) => g.cats.length > 1) ? ", and " : " and ")} ${one ? "is" : "are"} in no role`,
+    lead: `${parts.join(groups.some((g) => g.cats.length > 1 || g.typeName.includes(" and ")) ? ", and " : " and ")} ${one ? "is" : "are"} in no role`,
     rest: `, so no layout can show ${one ? "it" : "them"} as a column.`,
     still: one ? "It still appears under All columns." : "They still appear under All columns.",
   };
