@@ -4,11 +4,16 @@
 # files it analyses, and always on a push to main (the release), on the weekly
 # schedule, and by hand:
 #
-#   swift                 helper/macos/**   (built by hand on macOS, which runners are scarce)
+#   swift                 what `swift build` reads: helper/macos/Package.swift, Sources/ and
+#                         Vendor/ (built by hand on macOS, which runners are scarce)
 #   c-cpp                 helper/macos/**   (the helper's DeckLink shim, built on macOS too)
 #   ruby                  **/*.rb
 #   actions               .github/**
 #   javascript-typescript always
+#
+# Swift is narrower than c-cpp on purpose: the helper's tests, its Fixtures, scripts
+# and Markdown, and the CEF host (built by CMake, not by the package) are not in the
+# Swift database, so a change to only those scans nothing new.
 #
 # A change to this workflow, to codeql-language.yml or to the shared configuration
 # (.github/codeql/codeql-config.yml) runs every language. The model tests run when
@@ -20,6 +25,9 @@
 # still finds every configuration it has on the base branch.
 #
 # The scheduled run only ever runs on the default branch, which is main.
+#
+# A Swift or C/C++ job that macOS never gave a runner is cancelled with no steps and no
+# log; runner-check names it and says to rerun (.github/actions/runner-check).
 #
 # Tested by scripts/codeql-workflow.test.ts, which runs the gate's own shell.
 
@@ -107,8 +115,11 @@ jobs:
           # runs every language.
           if grep -qE '^\.github/(workflows/codeql(-language)?\.yml|codeql/codeql-config\.yml)$' <<<"$files"; then emit true "CodeQL workflow or configuration changed"; exit 0; fi
 
-          # The Xcode selection is part of how the helper is built for analysis.
-          flag swift '^helper/macos/|^\.github/actions/select-xcode/'
+          # The Xcode selection is part of how the helper is built for analysis. Swift is
+          # what `swift build` compiles (Package.swift, Sources/, the vendored SDK
+          # dispatch in Vendor/); the shim in Sources/ and Vendor/ is C++ the Swift build
+          # also compiles, which is why c-cpp reads all of helper/macos.
+          flag swift '^helper/macos/(Package\.(swift|resolved)$|Sources/|Vendor/)|^\.github/actions/select-xcode/'
           flag c-cpp '^helper/macos/|^\.github/actions/select-xcode/'
           flag ruby '\.rb$'
           flag actions '^\.github/'
@@ -163,6 +174,32 @@ jobs:
     with:
       language: actions
       run: ${{ needs.changes.result != 'success' || needs.changes.outputs.actions == 'true' }}
+
+  # A job GitHub cancelled before any runner took it has no steps and no log, so its
+  # red X says nothing. This names it. A newer push to a pull request cancels the
+  # older run the same way, hence the advice to look at that first.
+  runner-check:
+    needs: [swift, c-cpp]
+    if: ${{ always() && (needs.swift.result == 'cancelled' || needs.c-cpp.result == 'cancelled') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      # Only the composite action is needed from the repository, not the code.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/actions
+          persist-credentials: false
+      - uses: $/.github/actions/runner-check
+        with:
+          token: ${{ github.token }}
+          prefixes: |
+            swift / Analyze
+            c-cpp / Analyze
+          label: CodeQL
+          advice: Nothing was analysed; rerun the job. If a newer push replaced this run, ignore it.
 
   # The model pack and its tests, which only the JavaScript/TypeScript analysis uses.
   # Runs the pack's own CodeQL tests against the CLI the analysis installs, so a model

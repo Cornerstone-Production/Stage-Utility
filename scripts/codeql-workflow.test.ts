@@ -1,7 +1,8 @@
 // The CodeQL workflows (.github/workflows/codeql.yml and codeql-language.yml).
 //
 // Every language but JavaScript/TypeScript is skipped for a change that touches
-// nothing it analyses: Swift and C/C++ for anything outside helper/macos, Ruby for
+// nothing it analyses: Swift for anything the helper's Swift build does not read, C/C++
+// for anything outside helper/macos, Ruby for
 // anything but a .rb file, the workflows for anything outside .github. A skipped
 // language still hands code scanning an empty result on a pull request, so the
 // "CodeQL" check finds every configuration the base branch has, and never on a push,
@@ -67,7 +68,7 @@ const language = load("codeql-language.yml");
 
 const LANGUAGES = ["swift", "c-cpp", "ruby", "actions"] as const;
 /** Jobs that analyse nothing, so write no findings. */
-const NOT_ANALYSIS = ["changes", "models"];
+const NOT_ANALYSIS = ["changes", "models", "runner-check"];
 /** What the gate answers for: the gated languages, and the model tests. */
 const GATED = [...LANGUAGES, "models"] as const;
 const REUSABLE = "$/.github/workflows/codeql-language.yml";
@@ -102,7 +103,7 @@ describe("codeql.yml's shape", () => {
   });
 
   it("has one job per language, each calling the one workflow that does the analysis", () => {
-    assert.deepEqual(Object.keys(caller.jobs).sort(), ["actions", "c-cpp", "changes", "javascript-typescript", "models", "ruby", "swift"]);
+    assert.deepEqual(Object.keys(caller.jobs).sort(), ["actions", "c-cpp", "changes", "javascript-typescript", "models", "ruby", "runner-check", "swift"]);
     for (const [id, job] of Object.entries(caller.jobs))
       if (!NOT_ANALYSIS.includes(id)) {
         assert.equal(job.uses, REUSABLE, id);
@@ -311,9 +312,29 @@ describe("the gate decides which languages run", () => {
     assert.deepEqual(pr("main/server.ts", "renderer/App.tsx", "docs/contributing.md", "package.json"), all(false));
   });
 
-  it("runs Swift and C/C++, and nothing else, for a change under helper/macos", () => {
-    assert.deepEqual(pr("main/server.ts", "helper/macos/Sources/DeckLinkKit/CardSink.swift"), { ...all(false), swift: true, "c-cpp": true });
-    assert.deepEqual(pr("helper/macos/CEFHost/cef_host_mac.mm"), { ...all(false), swift: true, "c-cpp": true });
+  it("runs Swift and C/C++, and nothing else, for a change to what the Swift build compiles", () => {
+    const both = { ...all(false), swift: true, "c-cpp": true };
+    assert.deepEqual(pr("main/server.ts", "helper/macos/Sources/DeckLinkKit/CardSink.swift"), both);
+    assert.deepEqual(pr("helper/macos/Package.swift"), both);
+    assert.deepEqual(pr("helper/macos/Package.resolved"), both);
+    assert.deepEqual(pr("helper/macos/Sources/DeckLinkShim/output.cpp"), both);
+    assert.deepEqual(pr("helper/macos/Vendor/DeckLink/DeckLinkAPIDispatch.cpp"), both);
+  });
+
+  it("runs C/C++ but not Swift for helper files the Swift build does not read", () => {
+    // The CEF host is built by CMake; tests, fixtures, scripts and docs are not in the Swift database.
+    const cOnly = { ...all(false), "c-cpp": true };
+    for (const f of [
+      "helper/macos/CEFHost/cef_host_mac.mm",
+      "helper/macos/Tests/DeckLinkKitTests/UYVYConverterTests.swift",
+      "helper/macos/Fixtures/release-handover.json",
+      "helper/macos/README.md",
+      "helper/macos/build-app.sh",
+      "helper/macos/test.sh",
+    ])
+      assert.deepEqual(pr(f), cOnly, f);
+    // Anchored: a file named like the manifest elsewhere in the helper is not the manifest.
+    assert.deepEqual(pr("helper/macos/CEFHost/Package.swift"), cOnly);
   });
 
   it("runs Ruby, and nothing else, for a .rb file anywhere", () => {
@@ -328,6 +349,7 @@ describe("the gate decides which languages run", () => {
 
   it("runs Swift and C/C++ for a change to the Xcode selection their builds share", () => {
     assert.deepEqual(pr(".github/actions/select-xcode/action.yml"), { ...all(false), swift: true, "c-cpp": true, actions: true });
+    assert.deepEqual(pr(".github/actions/runner-check/action.yml"), { ...all(false), actions: true });
   });
 
   it("runs the model tests, and the workflows' analysis, for a change to the model pack or its tests", () => {

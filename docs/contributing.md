@@ -350,8 +350,10 @@ docs-only included. The script and workflow checks (below) run only when the fil
 they read change. CodeQL (`codeql.yml`, the extended query suite; see
 [CodeQL](#codeql)) runs on pull requests to `beta` or `main`, on pushes to them,
 weekly, and by hand. JavaScript/TypeScript is analysed every time; the other
-languages only when a change touches what they analyse: Swift and C/C++ for
-`helper/macos/` or the Xcode selection (`.github/actions/select-xcode`), Ruby for a
+languages only when a change touches what they analyse: Swift for what the
+helper's Swift build compiles (`helper/macos/Package.swift`, `Sources/` and `Vendor/`)
+or the Xcode selection (`.github/actions/select-xcode`), C/C++ for any of
+`helper/macos/` or the Xcode selection, Ruby for a
 `.rb` file, and the workflows for `.github/`. A change to either CodeQL workflow,
 or to the configuration they share, runs all of them, and so does every push to
 `main`, the weekly run and a manual one. A change under `.github/codeql/` also runs
@@ -363,7 +365,9 @@ pull request (`beta` into `main`), which always holds the helper: there a push i
 judged by the files that push changed, so a merge into `beta` that leaves the helper
 alone queues no macOS job. Its CodeQL runs are therefore never cancelled by a newer
 push, since each covers only its own; a run that fails or never gets a runner is
-re-run by hand. A pull request from a fork whose branch is named `beta`,
+re-run by hand. A Swift or C/C++ analysis cancelled before a macOS runner took it has
+no steps and no log, so a `runner-check` job names it and says to rerun (ignore it
+when a newer push replaced the run). A pull request from a fork whose branch is named `beta`,
 and an opened or reopened release pull request, are judged by all their files. Any
 listing that cannot be read, comes back empty or may be cut off runs everything.
 `.github/actions/changed-files` does the listing for both this and the helper's build.
@@ -376,7 +380,8 @@ review runs only when `package.json` or the lockfile changes; the updater
 survival matrix runs only for the updater, the installers and its own scripts,
 and its macOS job only on a push to `beta`, the release pull request and a manual
 run, since macOS runners are scarce (a survival job cancelled before any runner
-took it is named by a `runner-check` job, so the answer is a rerun);
+took it is named by a `runner-check` job, so the answer is a rerun; CodeQL's
+macOS analyses use the same check, `.github/actions/runner-check`);
 and the Mac output helper's Swift build and tests (`helper-macos.yml`, on a
 macOS runner) run only when `helper/`, the macOS kiosk installer script its tests
 read, or the Xcode selection (`.github/actions/select-xcode`) that the release
@@ -546,8 +551,11 @@ covers product code, and when a pattern matches nothing and is not a build's out
 
 Both are built by hand on macOS (`build-mode: manual`) on the runner the helper's own
 CI uses, so the tracer watches a build CI already proves. The C/C++ leg builds only
-the DeckLink shim, not the whole package. Both run only when a change touches
-`helper/macos/` or the Xcode selection.
+the DeckLink shim, not the whole package. C/C++ runs when a change touches
+`helper/macos/` or the Xcode selection. Swift runs only for what `swift build`
+reads: `Package.swift`, `Package.resolved`, `Sources/` and `Vendor/`, or the Xcode
+selection. The helper's tests, fixtures, scripts and Markdown, and the CEF host
+(built by CMake) are not in the Swift database.
 
 ### Models
 
