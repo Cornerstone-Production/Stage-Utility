@@ -55,6 +55,14 @@ export class AllowlistRefused extends Error {
   }
 }
 
+/** A removal that names an entry the list does not hold. 404. */
+export class AllowlistEntryNotFound extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AllowlistEntryNotFound";
+  }
+}
+
 /** A save refused because the stored file is invalid and the request did not say it replaces it. */
 export class AllowlistStoredInvalid extends Error {
   constructor(message: string) {
@@ -217,6 +225,26 @@ function accept(how: "save" | "import", parse: () => AllowEntry[], { replaceInva
 }
 
 
+/** remove's work, inside the serial step. */
+async function removeNow(component: string, control: string): Promise<Saved> {
+  const at = `${component}/${control}`;
+  try {
+    const next = await store.update((current) => {
+      const reason = invalidReason.get(current);
+      if (reason !== undefined) throw new AllowlistStoredInvalid(`${invalidPhrase(reason)}. Replace it with a save or an import first`);
+      const key = addressKey({ component, control });
+      const entries = current.entries.filter((e) => addressKey(e) !== key);
+      if (entries.length === current.entries.length) throw new AllowlistEntryNotFound(`${at} is not on the allowlist`);
+      return { entries };
+    });
+    console.log(`[qsys] allowlist: removed ${scrub(at)}; ${scrub(next.entries.length)} entries left`);
+    return { entries: next.entries, rev: revOf(next) };
+  } catch (err) {
+    console.warn(`[qsys] allowlist remove of ${scrub(at)} refused: ${scrubCause(errorMessage(err))}`);
+    throw err;
+  }
+}
+
 /** addMissing's work, inside the serial step. */
 async function addMissingNow(candidates: AllowEntry[]): Promise<Saved & { added: AllowEntry[] }> {
   let added: AllowEntry[] = [];
@@ -283,6 +311,20 @@ export const qsysAllowlist = {
    */
   addMissing(candidates: AllowEntry[]): Promise<Saved & { added: AllowEntry[] }> {
     return queue.enqueue(() => addMissingNow(candidates));
+  },
+
+  /**
+   * Take one entry off the list, as one atomic read-modify-write; answers the list
+   * as saved. Throws AllowlistRefused for an address that is not text,
+   * AllowlistEntryNotFound for one the list does not hold, and AllowlistStoredInvalid
+   * over an invalid stored file; each saves nothing. It names one entry, so it needs
+   * no revision: whatever else moved, that entry is what the caller means to drop. A panel object bound to the control
+   * is not touched: the binding check reports it `not-allowed` and the panel draws it
+   * Unavailable, as it does for a control the Core no longer has.
+   */
+  remove(component: unknown, control: unknown): Promise<Saved> {
+    if (!isAddressPart(component) || !isAddressPart(control)) return Promise.reject(new AllowlistRefused("component and control must be 1 to 256 characters with no control characters"));
+    return queue.enqueue(() => removeNow(component, control));
   },
 
   /** Told after every save that landed (a save, an import, a restore). */

@@ -9,6 +9,8 @@
 //   PUT  /api/qsys/allowlist           { entries, rev?, replaceInvalid? } -> { entries, rev }; 400 naming the first broken
 //                                      entry; 409 over an invalid stored file unless replaceInvalid is true;
 //                                      409 code "rev-changed" when rev is not the stored list's revision
+//   POST /api/qsys/allowlist/remove    { component, control } -> { entries, rev }; 404 when the entry is not listed,
+//                                      400 for an address that is not text, 409 over an invalid stored file
 //   POST /api/qsys/allowlist/export    the allowlist file
 //   POST /api/qsys/allowlist/import    an allowlist file (+ replaceInvalid?, rev?) -> { entries, rev }; 400 keeps the old list; 409 as PUT
 //   POST /api/qsys/allowlist/add-panel { panelId } -> { entries, added, skipped }: every control the panel writes
@@ -35,7 +37,7 @@
 import type * as http from "node:http";
 import { errorMessage } from "../errors.js";
 import { oneLine, scrubCause } from "../scrub.js";
-import { AllowlistRefused, AllowlistRevChanged, AllowlistStoredInvalid, type ChangeOptions, type Saved, isLine, qsysAllowlist, type AllowEntry } from "../qsys/qsys-allowlist-store.js";
+import { AllowlistEntryNotFound, AllowlistRefused, AllowlistRevChanged, AllowlistStoredInvalid, type ChangeOptions, type Saved, isLine, qsysAllowlist, type AllowEntry } from "../qsys/qsys-allowlist-store.js";
 import { stageController } from "../stage-controller.js";
 import { qsysSlugRepairs } from "../qsys/qsys-slug-repair.js";
 import { isReadOnlyDirection } from "../../types/qsys.js";
@@ -69,6 +71,7 @@ export function deviceOf(req: http.IncomingMessage): string {
 function answerAllowlistRefusal(res: http.ServerResponse, err: unknown): void {
   if (err instanceof AllowlistRevChanged) return error(res, err.message, 409, "rev-changed");
   if (err instanceof AllowlistStoredInvalid) return error(res, err.message, 409);
+  if (err instanceof AllowlistEntryNotFound) return error(res, err.message, 404);
   if (err instanceof AllowlistRefused) return error(res, err.message);
   throw err;
 }
@@ -124,6 +127,17 @@ export async function qsysRoutes(c: RouteCtx): Promise<void> {
 
   if (method === "PUT" && pathname === "/api/qsys/allowlist") {
     return allowlistChange(c, (body, opts) => qsysAllowlist.replace(body.entries, opts));
+  }
+
+  if (method === "POST" && pathname === "/api/qsys/allowlist/remove") {
+    const body = await readObjectBody(req, res);
+    if (!body) return;
+    try {
+      json(res, await qsysAllowlist.remove(body.component, body.control));
+    } catch (err) {
+      answerAllowlistRefusal(res, err);
+    }
+    return;
   }
 
   if (method === "POST" && pathname === "/api/qsys/allowlist/export") {

@@ -474,6 +474,11 @@ A panel's settings travel in its view bundle (see
   Core's own range (none when the Core reports none, which a number needs before it can
   be written). A text, on-off or trigger control shows its kind in place of limit boxes.
   Tighten the limits, then **Save the allowlist**. It needs the Core connected.
+  **Remove** on a listed control asks, then takes it off the list at once, with no
+  save to find (`POST /api/qsys/allowlist/remove`); it is off while edits are unsaved.
+  Objects bound to it stay on their panels and read Unavailable, and the
+  [binding check](#binding-check) lists them as `not-allowed`. A panel that is open
+  keeps drawing the object live until it reloads, but the server refuses its write.
   **Export** downloads the saved list as the allowlist file; **Import** reads one,
   asks, and replaces the list with it (over the revision the page last read). A file the
   server refuses is shown as the server said it and the list stays; a refusal is also
@@ -654,6 +659,8 @@ Look at `/log` and filter for `[qsys]`.
 | `write to <component>/<control> clamped from <a> to <b>` | A write asked for a value outside the allowlist range. |
 | `read-back mismatch on <component>/<control>: sent <a>, the Core holds <b>` | The Core holds a different value than the one written, as when a control limits or steps its own value. |
 | `allowlist saved: <n> entries`, `allowlist imported: <n> entries` | The allowlist was replaced. |
+| `allowlist: removed <component>/<control>; <n> entries left` | **Remove** took one entry off the list. |
+| `allowlist remove of <component>/<control> refused: <why>` | The entry was not on the list (`404`), or the stored file is invalid (`409`); nothing changed. |
 | `allowlist save refused: <why>`, `allowlist import refused: <why>` | An allowlist broke a rule, or the stored file is invalid and the request did not say `replaceInvalid`; the saved list is unchanged. |
 | `qsys-allowlist.json is not a valid allowlist (<why>); nothing is writable, and it is kept until a save says it replaces it` | The stored file breaks a rule, so every write is refused `not-allowed`. Fix the file and restart, or save a list with `replaceInvalid: true`. |
 | `kept the invalid allowlist as qsys-allowlist.json.invalid-<time> before replacing it` | A save replaced an invalid stored file; the old file is beside it in the data directory. |
@@ -679,7 +686,7 @@ Look at `/log` and filter for `[qsys]`.
 | `allowlist: added <n> control(s) a panel uses, at the Core's own ranges` | **Add all controls … uses** on `/qsys/manage` added entries. |
 | `allowlist add refused: <why>` | **Add all controls … uses** saved nothing: the stored list is invalid, or the result broke a rule. |
 | `panel settings for <view> were refused: <why>`, `a new panel was refused: <why>` | From the page: a panel's settings or a new panel were refused, as for an address another panel has. The server's own line is `[stage-controller] setViewQsys … refused` or `createView refused`. |
-| `the allowlist save was refused: <why>`, `adding a panel's controls to the allowlist was refused: <why>`, `replacing the invalid allowlist was refused: <why>` | From `/qsys/manage`: the server refused the change; the page shows the same reason. |
+| `the allowlist save was refused: <why>`, `adding a panel's controls to the allowlist was refused: <why>`, `removing <component> <control> from the allowlist was refused: <why>`, `replacing the invalid allowlist was refused: <why>` | From `/qsys/manage`: the server refused the change; the page shows the same reason. |
 | `could not read the allowlist for /qsys/manage`, `… the binding check for /qsys/manage`, `… the Q-SYS connection` (the sidebar's Q-SYS row reads it on every page, so this one is not specific to /qsys/manage; while it has failed, the row is drawn so the page that says so can be reached), `… the panel repairs for /qsys/manage` | A read on the Q-SYS page failed; that section says so. |
 | `views.json: "<view>" (<id>) shared /qsys/<slug> with an earlier panel; it opens at /qsys/<new> now` | The saved views (a restored backup, a hand edit) put two panels at one address. The later one was given the next free address; `/qsys/manage` lists it. Said on each load until the views are next saved. |
 | `views.json: "<view>" (<id>) had panel settings for /qsys/<slug> but is not a custom console; kept aside, not a panel: <block>` | Panel settings on a display or another kind were kept aside, whole, when the views were loaded. `/qsys/manage` lists them; make the view a custom console and **Restore as panel**. |

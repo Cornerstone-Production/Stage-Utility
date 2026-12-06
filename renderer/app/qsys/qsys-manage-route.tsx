@@ -736,6 +736,8 @@ function AllowlistSection({
     return m;
   }, [catalog]);
   const onList = useMemo(() => new Set(entries.map((e) => allowKey(e.component, e.control))), [entries]);
+  /** The listed entries the server holds. Removing one is its own action; a row only the edits hold is just dropped. */
+  const savedKeys = useMemo(() => new Set((current?.entries ?? []).map(addressKey)), [current]);
 
   const editTo = (next: AllowEntry[]) => setDraft({ entries: next, base: draft?.base ?? { entries: saved, rev: current?.rev ?? "" } });
   const edit = (i: number, change: Partial<AllowEntry>) => editTo(entries.map((e, j) => (j === i ? { ...e, ...change } : e)));
@@ -773,6 +775,29 @@ function AllowlistSection({
         return;
       }
       logToServer("qsys", `the allowlist save was refused: ${errorMessage(err)}`);
+      setMessage({ tone: "error", text: errorMessage(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** Take one saved entry off the list now, as add-panel adds now. Panels bound to it are not touched; the binding check reports them. */
+  async function removeSaved(e: AllowEntry) {
+    const at = `${e.component} ${e.control}`;
+    const ok = await confirm({
+      title: `Remove ${at} from the allowlist?`,
+      message: "No panel can change it after this. Objects bound to it stay on their panels, show as Unavailable, and the binding check lists them.",
+      confirmLabel: "Remove",
+      destructive: true,
+    });
+    if (!ok) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      took(await invoke<{ entries: AllowEntry[]; rev: string }>("qsys:removeAllowEntry", { component: e.component, control: e.control }));
+      setMessage({ tone: "ok", text: `Removed ${at}.` });
+    } catch (err) {
+      logToServer("qsys", `removing ${at} from the allowlist was refused: ${errorMessage(err)}`);
       setMessage({ tone: "error", text: errorMessage(err) });
     } finally {
       setBusy(false);
@@ -931,7 +956,7 @@ function AllowlistSection({
         </div>
       )}
       {panels.length > 0 && !connected && <p className="text-caption1 text-fg-muted">Adding a panel's controls needs the Core connected: their limits come from it.</p>}
-      {dirty && <p className="text-caption1 text-fg-muted">Save or discard your edits before adding a panel's controls, exporting or importing a file.</p>}
+      {dirty && <p className="text-caption1 text-fg-muted">Save or discard your edits before removing a listed control, adding a panel's controls, exporting or importing a file.</p>}
       {current && entries.length === 0 && <p className="text-footnote text-fg-muted">Nothing is on the list, so no panel can change anything.</p>}
       {entries.length > 0 && (
         <div className="overflow-x-auto rounded-xl border border-line bg-surface">
@@ -969,7 +994,13 @@ function AllowlistSection({
                     <Switch aria-label={`Hold to confirm ${e.component} ${e.control}`} checked={e.confirm === "hold"} onCheckedChange={(on) => edit(i, { confirm: on ? "hold" : "none" })} />
                   </td>
                   <td className="px-3 py-2 text-right">
-                    <Button size="small" variant="transparent" onClick={() => editTo(entries.filter((_, j) => j !== i))} aria-label={`Remove ${e.component} ${e.control}`}>
+                    <Button
+                      size="small"
+                      variant="transparent"
+                      disabled={busy || (dirty && savedKeys.has(addressKey(e)))}
+                      onClick={() => (savedKeys.has(addressKey(e)) ? void removeSaved(e) : editTo(entries.filter((_, j) => j !== i)))}
+                      aria-label={`Remove ${e.component} ${e.control}`}
+                    >
                       Remove
                     </Button>
                   </td>

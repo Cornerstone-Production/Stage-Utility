@@ -89,6 +89,8 @@ interface Server {
   patches: { url: string; body: Record<string, unknown> }[];
   patchAnswer: { status: number; body: unknown };
   puts: Record<string, unknown>[];
+  /** Entries sent to /api/qsys/allowlist/remove. */
+  removed: { component: string; control: string }[];
   /** Imports sent, and how the next one is answered. */
   imports: Record<string, unknown>[];
   importAnswer: { status: number; body: unknown } | null;
@@ -117,6 +119,7 @@ function freshServer(): Server {
     patches: [],
     patchAnswer: { status: 200, body: {} },
     puts: [],
+    removed: [],
     imports: [],
     importAnswer: null,
     posts: [],
@@ -182,6 +185,13 @@ const f = stubFetchWithLog((url, init) => {
     server.puts.push(body);
     server.allow = { entries: body.entries, invalid: null, rev: `r${server.puts.length + 1}` };
     return ok({ entries: body.entries, rev: server.allow.rev });
+  }
+  if (url === "/api/qsys/allowlist/remove") {
+    const body = JSON.parse(String(init?.body ?? "{}")) as { component: string; control: string };
+    server.removed.push(body);
+    const entries = (server.allow.entries as { component: string; control: string }[]).filter((e) => !(e.component === body.component && e.control === body.control));
+    server.allow = { entries, invalid: null, rev: `removed${server.removed.length}` };
+    return ok({ entries, rev: server.allow.rev });
   }
   if (url === "/api/qsys/allowlist/export") return ok({ format: "stage-utility-qsys-allowlist", version: 1, entries: server.allow.entries });
   if (url === "/api/qsys/allowlist/import") {
@@ -757,8 +767,9 @@ describe("/qsys/manage", () => {
     assert.ok(screen.getByLabelText("Address"), "the dialog closed on a refused save");
   });
 
-  test("the allowlist: a limit edited and saved, a row removed and saved; an empty box touched marks nothing edited", async () => {
+  test("the allowlist: a limit edited and saved, a row removed at once; an empty box touched marks nothing edited", async () => {
     // A numeric control with no limits yet, beside the gain and the (non-numeric) mute.
+    render(React.createElement(ConfirmHost));
     (server.allow.entries as unknown[]).push({ component: MIX, control: "output.2.gain", label: "", min: null, max: null, confirm: "none" });
     await open("/qsys/manage");
     await wait(60);
@@ -788,16 +799,41 @@ describe("/qsys/manage", () => {
     await wait(40);
     assert.deepEqual((server.puts.at(-1)!.entries as { max: unknown }[]).map((e) => e.max), [0, null, null]);
     assert.equal(screen.queryByText("Save the allowlist") !== null, false, "still edited after a save");
-    // Remove the mute and save.
+    // Remove the mute: its own action, once confirmed, with no Save to find.
     act(() => {
       fireEvent.click(screen.getByLabelText(`Remove ${MIX} mute`));
     });
+    await wait(10);
+    assert.deepEqual(server.removed, [], "the entry went before it was confirmed");
     act(() => {
-      fireEvent.click(screen.getByText("Save the allowlist"));
+      fireEvent.click(screen.getByRole("button", { name: "Remove" }));
     });
     await wait(40);
-    assert.deepEqual((server.puts.at(-1)!.entries as { control: string }[]).map((e) => e.control), ["gain", "output.2.gain"]);
+    assert.deepEqual(server.removed, [{ component: MIX, control: "mute" }]);
+    assert.equal(server.puts.length, 1, "removing went through a whole-list save");
     assert.equal(rows().length, 2);
+    assert.equal(screen.queryByText("Save the allowlist") !== null, false, "a removal left an unsaved edit");
+    // Over unsaved limits a saved row cannot be removed (the page would reload under the edits); a row only the edits hold can.
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Add a control" }));
+    });
+    await wait(40);
+    act(() => {
+      fireEvent.click(document.querySelector(`[data-qsys-component="${MIX}"]`)!);
+    });
+    await wait(10);
+    act(() => {
+      fireEvent.click(document.querySelector('[data-qsys-control="output.1.gain"]')!);
+    });
+    await wait(10);
+    assert.equal(rows().length, 3);
+    assert.equal((screen.getByLabelText(`Remove ${MIX} gain`) as HTMLButtonElement).disabled, true, "a saved row was removable over unsaved edits");
+    act(() => {
+      fireEvent.click(screen.getByLabelText(`Remove ${MIX} output.1.gain`));
+    });
+    await wait(10);
+    assert.equal(rows().length, 2, "a row only the edits held could not be dropped");
+    assert.equal(server.removed.length, 1, "dropping an unsaved row asked the server");
   });
 
   test("Add a control picks from the Core's writable controls, lands as an unsaved row at the Core's range, and saves", async () => {

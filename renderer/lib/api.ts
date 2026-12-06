@@ -653,6 +653,7 @@ export type IpcChannel =
   | "qsys:panelRepairs"
   | "qsys:panelValues"
   | "qsys:pin"
+  | "qsys:removeAllowEntry"
   | "qsys:setAllowlist"
   | "qsys:setPin"
   | "qsys:status"
@@ -1103,6 +1104,8 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
       return apiFetch<T>("/api/qsys/allowlist");
     case "qsys:bindings":
       return apiFetch<T>("/api/qsys/bindings");
+    case "qsys:removeAllowEntry":
+      return post<T>("/api/qsys/allowlist/remove", { component: p.component, control: p.control });
     case "qsys:setAllowlist":
       return put<T>("/api/qsys/allowlist", { entries: p.entries, ...(typeof p.rev === "string" ? { rev: p.rev } : {}), ...(p.replaceInvalid === true ? { replaceInvalid: true } : {}) });
     case "qsys:catalog":

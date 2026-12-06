@@ -496,6 +496,31 @@ describe("/api/qsys", () => {
     assert.equal(bad.status, 400, "a rev that is not text was taken");
   });
 
+  test("POST /api/qsys/allowlist/remove takes one entry off, says so on /log, and refuses an unlisted address and a bad body", async () => {
+    await quietly(() => put([GAIN, MUTE]));
+    const remove = (body: unknown) => quietly(() => callRoute(qsysRoutes, "/api/qsys/allowlist/remove", { method: "POST", body }));
+    const unlisted = await remove({ component: "Lobby_Mixer", control: "nope" });
+    assert.equal(unlisted.status, 404);
+    const bad = await remove({ component: "Lobby_Mixer", control: 7 });
+    assert.equal(bad.status, 400);
+    assert.deepEqual(await listed(), [GAIN, MUTE], "a refused removal changed the list");
+    const log = mock.method(console, "log", () => {});
+    try {
+      const ok = await callRoute(qsysRoutes, "/api/qsys/allowlist/remove", { method: "POST", body: { component: GAIN.component, control: GAIN.control } });
+      assert.equal(ok.status, 200, JSON.stringify(ok.json));
+      assert.deepEqual((ok.json as { entries: AllowEntry[] }).entries, [MUTE]);
+      assert.ok(
+        log.mock.calls.some((c) => String(c.arguments[0]) === "[qsys] allowlist: removed Lobby_Mixer/output.1.gain; 1 entries left"),
+        "no [qsys] line named the removed entry",
+      );
+    } finally {
+      log.mock.restore();
+    }
+    assert.deepEqual(await listed(), [MUTE]);
+    const again = await remove({ component: GAIN.component, control: GAIN.control });
+    assert.equal(again.status, 404, "a second removal of the same entry was taken");
+  });
+
   test("PUT /api/qsys/pin answers a save that failed as its own 500, says so on /log, and leaves the PIN as it was", async () => {
     const pin = (body: unknown) => callRoute(qsysRoutes, "/api/qsys/pin", { method: "PUT", body });
     await quietly(() => pin({ pin: "1357" }));
