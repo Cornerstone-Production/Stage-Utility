@@ -86,11 +86,18 @@ interface Server {
   catalog: () => ReturnType<typeof ok>;
   allowlist: () => ReturnType<typeof ok>;
   reads: string[];
+  /** Bodies sent to /api/qsys/allowlist/allow, and how it answers. */
+  allows: Record<string, unknown>[];
+  allowAnswer: () => ReturnType<typeof ok>;
 }
 let server: Server;
 
-const f = stubFetchWithLog((url) => {
+const f = stubFetchWithLog((url, init) => {
   server.reads.push(url);
+  if (url === "/api/qsys/allowlist/allow") {
+    server.allows.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+    return server.allowAnswer();
+  }
   if (url === "/api/qsys/catalog") return server.catalog();
   if (url === "/api/qsys/allowlist") return server.allowlist();
   throw new Error(`unexpected request ${url}`);
@@ -98,7 +105,7 @@ const f = stubFetchWithLog((url) => {
 after(() => f.restore());
 
 beforeEach(() => {
-  server = { catalog: () => ok(CATALOG), allowlist: () => ok(ALLOW), reads: [] };
+  server = { catalog: () => ok(CATALOG), allowlist: () => ok({ ...ALLOW, rev: "r1" }), reads: [], allows: [], allowAnswer: () => ok({ entries: [], rev: "r2", added: [] }) };
   f.logs.length = 0;
 });
 afterEach(() => cleanup());
@@ -195,6 +202,51 @@ describe("the Core browser", () => {
     const ro = await open({ kind: "gain", writable: false });
     await into(ro, MIX);
     assert.deepEqual(controls(ro.container), ["gain", "gain_free", "gain_nolimit", "gain_ro"], "a read object needs no allowlist");
+  });
+
+  test("a writing object also sees the controls the writer would accept once allowed, marked, and Allow it allows then binds", async () => {
+    // Not listed, and shaped like a fader's level: one the writer would accept, one read-only, one a meter on a mixer.
+    const SPARE = { name: "Spare", type: "mixer", controls: [
+      { Name: "level", Type: "Float", ValueMin: -10, ValueMax: 10 },
+      { Name: "level_ro", Type: "Float", Direction: "Read Only", ValueMin: -10, ValueMax: 10 },
+      { Name: "meter.9", Type: "Float", ValueMin: -10, ValueMax: 10 },
+    ] };
+    server.catalog = () => ok({ ...CATALOG, components: [...CATALOG.components, SPARE] });
+    const w = await open({ kind: "gain", writable: true });
+    await into(w, "Spare");
+    assert.deepEqual(attrs(w.container, "data-qsys-control-blocked"), ["level"], "read-only and meter controls must never carry an Allow it");
+    fireEvent.click(w.getByRole("button", { name: /^Components/ }));
+    await wait();
+    await into(w, MIX);
+    const blocked = () => attrs(w.container, "data-qsys-control-blocked");
+    assert.deepEqual(controls(w.container), ["gain"], "a not-allowed control was offered as pickable");
+    assert.deepEqual(blocked(), ["gain_free"]);
+    assert.match(w.container.querySelector("[data-qsys-control-blocked]")?.textContent ?? "", /Not allowed/);
+    fireEvent.click(w.getByRole("button", { name: `Allow ${MIX} gain_free` }));
+    await wait();
+    assert.deepEqual(server.allows, [{ scope: "control", component: MIX, control: "gain_free", rev: "r1" }], "Allow it did not name the control and the revision it read");
+    assert.deepEqual(w.changes, [{ component: MIX, control: "gain_free" }], "an allowed control was not bound");
+  });
+
+  test("an Allow it the server refuses binds nothing, says why, and logs it", async () => {
+    server.allowAnswer = () => reply(409, { error: "the allowlist was changed since this list was read", code: "rev-changed" }) as never;
+    const w = await open({ kind: "gain", writable: true });
+    await into(w, MIX);
+    fireEvent.click(w.getByRole("button", { name: `Allow ${MIX} gain_free` }));
+    await wait();
+    assert.deepEqual(w.changes, [], "a refused allow still bound the control");
+    assert.match(w.container.querySelector('[role="alert"]')?.textContent ?? "", /changed since this list was read/);
+    assert.ok(f.logs.some((l) => l.tag === "qsys" && /gain_free/.test(l.message)), "no [qsys] line");
+    server.allowAnswer = () => reply(400, { error: "cannot be allowed" }) as never;
+    fireEvent.click(w.getByRole("button", { name: `Allow ${MIX} gain_free` }));
+    await wait();
+    assert.match(w.container.querySelector('[role="alert"]')?.textContent ?? "", /was not allowed: cannot be allowed/);
+  });
+
+  test("a read-only object never carries an Allow it", async () => {
+    const r = await open({ kind: "gain", writable: false });
+    await into(r, MIX);
+    assert.equal(r.container.querySelector("[data-qsys-control-blocked]"), null);
   });
 
   test("a numeric control that lists choices and has no write limits is offered to a choice list, not to a fader", async () => {

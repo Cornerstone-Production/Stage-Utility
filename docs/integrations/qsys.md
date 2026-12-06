@@ -162,9 +162,14 @@ What is offered depends on the field:
 | Meter, strip meter | Meter controls: on a meter component (`meter2`), its levels `meter.N`, `peak.N` and `rms.N`, not its settings; elsewhere a control whose name or type starts `meter` |
 | Label text, strip name | Text controls |
 
-A field that **writes** is offered only controls that are on the allowlist and that the
-writer would accept: not read-only, and a number needs write limits. A field that only
-reads is offered every control of the right kind. A list (presets, selector buttons)
+A field that **writes** is offered the controls that are on the allowlist and that the
+writer would accept: not read-only, and a number needs write limits. It also lists the
+controls the writer would accept once allowed, marked **Not allowed**, each with an
+**Allow it** button: that adds the control to the allowlist at the Core's own range
+(over the revision the list was read at, so an allowlist saved elsewhere meanwhile
+refuses it and the browser says so), then binds it. A read-only control, a meter,
+anything on a meter component and a number the Core gives no range are never offered
+that way. A field that only reads is offered every control of the right kind. A list (presets, selector buttons)
 adds a row only once a control is chosen. A binding made in the browser is an address
 (component and control); a **Lit by** control is a second address that says whether
 the object is on, such as a snapshot's match (filled in for a snapshot's `load.N`;
@@ -489,6 +494,15 @@ A panel's settings travel in its view bundle (see
   Core's own range (none when the Core reports none, which a number needs before it can
   be written). A text, on-off or trigger control shows its kind in place of limit boxes.
   Tighten the limits, then **Save the allowlist**. It needs the Core connected.
+  **Allow all writable** on a component's row in **Add a control** adds every
+  writable control of that component the list lacks, and **Allow every writable
+  control** adds every one on the Core, after a confirmation that says how many
+  controls on how many components it adds and that the allowlist then protects nothing.
+  Each takes effect at once, over the list as the page read it, at the Core's own
+  range. They add only what the writer would accept: never a read-only control, a meter,
+  anything on a meter component, or a number the Core gives no range. A refusal changes
+  nothing and the page says why. Both are off while edits are unsaved
+  (`POST /api/qsys/allowlist/allow`).
   **Remove** on a listed control asks, then takes it off the list at once, with no
   save to find (`POST /api/qsys/allowlist/remove`); it is off while edits are unsaved.
   Objects bound to it stay on their panels and read Unavailable, and the

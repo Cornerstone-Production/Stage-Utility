@@ -18,11 +18,13 @@ import { useEffect, useState } from "react";
 import { ChevronLeftIcon, XIcon } from "lucide-react";
 
 import { choicesOf, componentTypeText, isMeterComponent, isReadOnlyDirection, isMeterControl, isSelectorButton, isWritable, kindOf, type QsysBinding } from "@main/types/qsys";
+import { allowableEntry } from "@main/types/qsys-allow-entry";
+import { errorMessage } from "@main/services/errors";
 import { rangeOf } from "@main/types/qsys-taper";
 import { Button, Input } from "../components/ui";
 import { invoke, type ApiError } from "../lib/api";
 import { cn } from "../lib/cn";
-import { logReadFailure } from "../lib/client-log";
+import { logReadFailure, logToServer } from "../lib/client-log";
 
 /**
  * What an object wants to bind: a level, an on/off, a button, a choice list, a
@@ -90,7 +92,7 @@ export type QsysCoreLoad =
   | { state: "loading" }
   | { state: "no-core" }
   | { state: "failed"; what: "catalog" | "allowlist" }
-  | { state: "ready"; components: CatalogComponent[]; allow: Map<string, AllowEntry> | null };
+  | { state: "ready"; components: CatalogComponent[]; allow: Map<string, AllowEntry> | null; rev: string | null };
 export type { CatalogComponent, CatalogControl, AllowEntry };
 export { hasChoices };
 
@@ -161,16 +163,18 @@ export async function loadQsysCore(writable: boolean): Promise<Exclude<QsysCoreL
     return { state: "failed", what: "catalog" };
   }
   let allow: Map<string, AllowEntry> | null = null;
+  let rev: string | null = null;
   if (writable) {
     try {
-      const a = await invoke<{ entries: AllowEntry[] }>("qsys:allowlist");
+      const a = await invoke<{ entries: AllowEntry[]; rev?: string }>("qsys:allowlist");
       allow = new Map(a.entries.map((e) => [keyOf(e.component, e.control), e]));
+      rev = a.rev ?? null;
     } catch (err) {
       logReadFailure("qsys", "the allowlist for the control browser", err);
       return { state: "failed", what: "allowlist" };
     }
   }
-  return { state: "ready", components: catalog.components, allow };
+  return { state: "ready", components: catalog.components, allow, rev };
 }
 
 export function QsysCoreBrowser({
@@ -183,6 +187,7 @@ export function QsysCoreBrowser({
   clearable = true,
   disabled = false,
   exclude,
+  onAllowComponent,
 }: {
   kind: QsysBrowseKind;
   /** The object WRITES this control: only allowlisted, writable ones are offered. */
@@ -200,6 +205,12 @@ export function QsysCoreBrowser({
   disabled?: boolean;
   /** Controls not offered, by allowKey(component, control): ones already taken. */
   exclude?: ReadonlySet<string>;
+  /**
+   * When set, a component that has controls the writer would accept (and not yet
+   * taken) offers "Allow all writable", which calls this with its Code Name and
+   * closes the browser. The allowlist page's Add a control passes it.
+   */
+  onAllowComponent?: (component: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   /** Bumped on each open: a fresh read each time, since the design may have been redeployed. */
@@ -207,6 +218,9 @@ export function QsysCoreBrowser({
   const load = useQsysCoreLoad(open ? opened : null, writable);
   const [component, setComponent] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  /** The control being allowed (keyOf), and why the last Allow it was refused. */
+  const [allowing, setAllowing] = useState<string | null>(null);
+  const [allowError, setAllowError] = useState<string | null>(null);
 
   // A binding filled from elsewhere (the strip's Bind a channel) leaves no picker open over it.
   // Watched by identity, not by the control's address: filling the same channel again hands
@@ -217,19 +231,47 @@ export function QsysCoreBrowser({
     setOpen(false);
   }
 
-  const offered = (comp: CatalogComponent): CatalogControl[] =>
+  /**
+   * What the browser lists of a component, each control with whether it can be picked
+   * now. An object that writes also sees the controls the writer would accept once
+   * allowed (allowableEntry, the rule the server's Allow routes use), marked, with an
+   * Allow it action instead of a pick.
+   */
+  const offered = (comp: CatalogComponent): { c: CatalogControl; needsAllow: boolean }[] =>
     load.state !== "ready"
       ? []
       : comp.controls
-          .filter((c) => {
-            if (!fitsKind(kind, comp.type, c)) return false;
-            if (exclude?.has(keyOf(comp.name, c.Name))) return false;
-            if (!writable) return true;
+          .flatMap((c) => {
+            if (!fitsKind(kind, comp.type, c)) return [];
+            if (exclude?.has(keyOf(comp.name, c.Name))) return [];
+            if (!writable) return [{ c, needsAllow: false }];
             const entry = load.allow?.get(keyOf(comp.name, c.Name));
             // A choice list is written with one of its choices, which bound it in place of a range.
-            return !!entry && isWritable(c, entry, kind === "choice");
+            if (entry) return isWritable(c, entry, kind === "choice") ? [{ c, needsAllow: false }] : [];
+            return allowableEntry(comp.type, comp.name, c) ? [{ c, needsAllow: true }] : [];
           })
-          .sort(natural);
+          .sort((a, b) => natural(a.c, b.c));
+
+  /** Allow one control the writer would accept, then bind it. A failure leaves the list as it was and says why. */
+  const allowAndPick = async (comp: CatalogComponent, c: CatalogControl) => {
+    if (load.state !== "ready") return;
+    const at = `${comp.name} ${c.Name}`;
+    setAllowing(keyOf(comp.name, c.Name));
+    setAllowError(null);
+    try {
+      await invoke("qsys:allowControls", { scope: "control", component: comp.name, control: c.Name, ...(load.rev ? { rev: load.rev } : {}) });
+      pick(comp, c);
+    } catch (err) {
+      logToServer("qsys", `allowing ${at} from the control browser was refused: ${errorMessage(err)}`);
+      setAllowError(
+        (err as { code?: string }).code === "rev-changed"
+          ? `The allowlist changed since this list was read, so ${at} was not allowed. Close the browser and open it again.`
+          : `${at} was not allowed: ${errorMessage(err)}`,
+      );
+    } finally {
+      setAllowing(null);
+    }
+  };
 
   const pick = (comp: CatalogComponent, c: CatalogControl) => {
     onChange({ component: comp.name, control: c.Name }, legendOf(c) ?? undefined, c, comp.controls);
@@ -242,41 +284,60 @@ export function QsysCoreBrowser({
   const withControls = load.state === "ready" ? load.components.map((c) => ({ comp: c, list: offered(c) })).filter((x) => x.list.length > 0) : [];
   const matches = q
     ? withControls.flatMap(({ comp, list }) =>
-        list.filter((c) => comp.name.toLowerCase().includes(q) || c.Name.toLowerCase().includes(q)).map((c) => ({ comp, c })),
+        list.filter((o) => comp.name.toLowerCase().includes(q) || o.c.Name.toLowerCase().includes(q)).map((o) => ({ comp, ...o })),
       )
     : [];
   const chosen = component ? withControls.find((x) => x.comp.name === component) : undefined;
 
   const row = "flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-footnote hover:bg-fill-hover min-h-9";
 
-  const controlRow = (comp: CatalogComponent, c: CatalogControl, showComponent: boolean) => (
-    <li key={`${comp.name}/${c.Name}`}>
-      <button type="button" data-qsys-control={c.Name} className={row} onClick={() => pick(comp, c)}>
-        <span className="min-w-0 truncate">
-          <span className="font-mono">{c.Name}</span>
-          {legendOf(c) && (
-            <>
-              {" "}
-              <span data-qsys-legend>{legendOf(c)}</span>
-            </>
-          )}
-          {showComponent && (
-            <span className="text-fg-muted">
-              {" "}
-              in {comp.name} <span data-qsys-component-type>{componentTypeText(comp.type)}</span>
-            </span>
-          )}
-        </span>
-        {/* A space for the accessible name; a flex container draws none. */}
-        {" "}
-        {kind === "gain" && hasRange(c) && (
-          <span className="shrink-0 font-mono text-caption2 text-fg-muted">
-            {c.ValueMin} to {c.ValueMax}
+  const controlRow = (comp: CatalogComponent, c: CatalogControl, showComponent: boolean, needsAllow: boolean) => {
+    const name = (
+      <span className="min-w-0 truncate">
+        <span className="font-mono">{c.Name}</span>
+        {legendOf(c) && (
+          <>
+            {" "}
+            <span data-qsys-legend>{legendOf(c)}</span>
+          </>
+        )}
+        {showComponent && (
+          <span className="text-fg-muted">
+            {" "}
+            in {comp.name} <span data-qsys-component-type>{componentTypeText(comp.type)}</span>
           </span>
         )}
-      </button>
-    </li>
-  );
+      </span>
+    );
+    if (needsAllow) {
+      return (
+        <li key={`${comp.name}/${c.Name}`}>
+          <div data-qsys-control-blocked={c.Name} className={cn(row, "hover:bg-transparent")}>
+            {name}
+            <span className="flex shrink-0 items-center gap-2">
+              <span className="text-caption2 text-fg-muted">Not allowed</span>
+              <Button size="small" variant="transparent" disabled={allowing !== null} aria-label={`Allow ${comp.name} ${c.Name}`} onClick={() => void allowAndPick(comp, c)}>
+                Allow it
+              </Button>
+            </span>
+          </div>
+        </li>
+      );
+    }
+    return (
+      <li key={`${comp.name}/${c.Name}`}>
+        <button type="button" data-qsys-control={c.Name} className={row} onClick={() => pick(comp, c)}>
+          {name}
+          {/* A space for the accessible name; a flex container draws none. */}{" "}
+          {kind === "gain" && hasRange(c) && (
+            <span className="shrink-0 font-mono text-caption2 text-fg-muted">
+              {c.ValueMin} to {c.ValueMax}
+            </span>
+          )}
+        </button>
+      </li>
+    );
+  };
 
   return (
     <div className="flex w-full min-w-0 flex-col gap-1">
@@ -292,6 +353,7 @@ export function QsysCoreBrowser({
             setOpen((o) => !o);
             setComponent(null);
             setQuery("");
+            setAllowError(null);
           }}
         >
           <span className="truncate font-mono">{value ? `${value.component} / ${value.control}` : placeholder}</span>
@@ -322,24 +384,24 @@ export function QsysCoreBrowser({
                   matches.length === 0 ? (
                     <li className="px-2 py-1.5 text-caption2 text-fg-muted">Nothing matches.</li>
                   ) : (
-                    matches.slice(0, 200).map(({ comp, c }) => controlRow(comp, c, true))
+                    matches.slice(0, 200).map(({ comp, c, needsAllow }) => controlRow(comp, c, true, needsAllow))
                   )
                 ) : chosen ? (
                   <>
-                    {chosen.comp.legendError && chosen.list.some((c) => isSelectorButton(c.Name)) && (
+                    {chosen.comp.legendError && chosen.list.some(({ c }) => isSelectorButton(c.Name)) && (
                       <li role="status" className="px-2 py-1.5 text-caption2 text-fg-muted">
                         The Core did not say these buttons&apos; names, so they are listed by number. See /log.
                       </li>
                     )}
-                    {chosen.list.map((c) => controlRow(chosen.comp, c, false))}
+                    {chosen.list.map(({ c, needsAllow }) => controlRow(chosen.comp, c, false, needsAllow))}
                   </>
                 ) : withControls.length === 0 ? (
                   <li className="px-2 py-1.5 text-caption2 text-fg-muted">
-                    {writable ? "No allowlisted control fits. Allow one on the Q-SYS manage page." : "No control on this Core fits."}
+                    No control on this Core fits.
                   </li>
                 ) : (
                   withControls.map(({ comp, list }) => (
-                    <li key={comp.name}>
+                    <li key={comp.name} className="flex items-center gap-1">
                       <button type="button" data-qsys-component={comp.name} className={row} onClick={() => setComponent(comp.name)}>
                         <span className="min-w-0 truncate">
                           <span className="font-mono">{comp.name}</span>{" "}
@@ -349,10 +411,29 @@ export function QsysCoreBrowser({
                         </span>
                         <span className="shrink-0 font-mono text-caption2 text-fg-muted">{list.length}</span>
                       </button>
+                      {onAllowComponent && comp.controls.some((c) => !exclude?.has(keyOf(comp.name, c.Name)) && allowableEntry(comp.type, comp.name, c)) && (
+                        <Button
+                          size="small"
+                          variant="transparent"
+                          className="shrink-0"
+                          aria-label={`Allow all writable controls of ${comp.name}`}
+                          onClick={() => {
+                            setOpen(false);
+                            onAllowComponent(comp.name);
+                          }}
+                        >
+                          Allow all writable
+                        </Button>
+                      )}
                     </li>
                   ))
                 )}
               </ul>
+              {allowError && (
+                <p role="alert" className="px-1 text-caption2 text-danger-11">
+                  {allowError}
+                </p>
+              )}
             </>
           )}
         </div>

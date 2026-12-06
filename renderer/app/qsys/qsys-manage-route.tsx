@@ -892,6 +892,50 @@ function AllowlistSection({
     }
   }
 
+  type Allowed = { entries: AllowEntry[]; rev: string; added: AllowEntry[] };
+  const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+
+  /** Allow every writable control of one component, now, as Add all controls a panel uses does. The server decides what is writable. */
+  async function allowComponent(component: string) {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const r = await invoke<Allowed>("qsys:allowControls", { scope: "component", component, rev: current?.rev });
+      took(r);
+      setMessage({ tone: "ok", text: r.added.length === 0 ? `Every writable control of ${component} was already on the list.` : `Allowed ${plural(r.added.length, "writable control")} of ${component}, at the Core's own limits.` });
+    } catch (err) {
+      logToServer("qsys", `allowing the writable controls of ${component} was refused: ${errorMessage(err)}`);
+      setMessage({ tone: "error", text: errorMessage(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** Allow every writable control on the Core, once confirmed with the counts the server gives for it. */
+  async function allowEverything() {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const { count, components } = await invoke<{ count: number; components: number }>("qsys:allowControls", { scope: "all", dryRun: true });
+      if (count === 0) return setMessage({ tone: "ok", text: "Every writable control on the Core was already on the list." });
+      const ok = await confirm({
+        title: "Allow every writable control on the Core?",
+        message: `This adds ${plural(count, "control")} on ${plural(components, "component")}, each at the Core's own limits. After it the allowlist protects nothing: any panel can change any of them.`,
+        confirmLabel: `Allow ${count}`,
+        destructive: true,
+      });
+      if (!ok) return;
+      const r = await invoke<Allowed>("qsys:allowControls", { scope: "all", rev: current?.rev });
+      took(r);
+      setMessage({ tone: "ok", text: `Allowed ${plural(r.added.length, "control")}, at the Core's own limits.` });
+    } catch (err) {
+      logToServer("qsys", `allowing every writable control was refused: ${errorMessage(err)}`);
+      setMessage({ tone: "error", text: errorMessage(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function addPanel(p: View) {
     setBusy(true);
     setMessage(null);
@@ -924,8 +968,11 @@ function AllowlistSection({
       )}
       <div className="flex flex-wrap items-center gap-2" data-qsys-allowlist-actions>
         <div className="w-56" data-qsys-add-control>
-          <QsysCoreBrowser kind="any" writable={false} value={null} onChange={addControl} label="Add a control" placeholder="Add a control" clearable={false} disabled={busy || !connected} exclude={onList} />
+          <QsysCoreBrowser kind="any" writable={false} value={null} onChange={addControl} label="Add a control" placeholder="Add a control" clearable={false} disabled={busy || !connected} exclude={onList} onAllowComponent={dirty ? undefined : (name) => void allowComponent(name)} />
         </div>
+        <Button size="small" variant="transparent" disabled={busy || dirty || !connected} onClick={() => void allowEverything()}>
+          Allow every writable control
+        </Button>
         <Button size="small" variant="transparent" disabled={busy || dirty} onClick={() => void exportList()}>
           Export
         </Button>
@@ -956,7 +1003,7 @@ function AllowlistSection({
         </div>
       )}
       {panels.length > 0 && !connected && <p className="text-caption1 text-fg-muted">Adding a panel's controls needs the Core connected: their limits come from it.</p>}
-      {dirty && <p className="text-caption1 text-fg-muted">Save or discard your edits before removing a listed control, adding a panel's controls, exporting or importing a file.</p>}
+      {dirty && <p className="text-caption1 text-fg-muted">Save or discard your edits before removing a listed control, allowing a component's or every writable control, adding a panel's controls, exporting or importing a file.</p>}
       {current && entries.length === 0 && <p className="text-footnote text-fg-muted">Nothing is on the list, so no panel can change anything.</p>}
       {entries.length > 0 && (
         <div className="overflow-x-auto rounded-xl border border-line bg-surface">

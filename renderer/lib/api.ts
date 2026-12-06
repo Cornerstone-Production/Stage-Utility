@@ -643,6 +643,7 @@ export type IpcChannel =
   | "propresenter:getStatus"
   | "pvp:getStatus"
   | "qsys:addPanelControls"
+  | "qsys:allowControls"
   | "qsys:allowlist"
   | "qsys:bindings"
   | "qsys:catalog"
@@ -1100,6 +1101,14 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
     // changes); a write is one control, checked again on the server.
     case "qsys:addPanelControls":
       return post<T>("/api/qsys/allowlist/add-panel", { panelId: p.panelId });
+    case "qsys:allowControls":
+      return post<T>("/api/qsys/allowlist/allow", {
+        scope: p.scope,
+        ...(typeof p.component === "string" ? { component: p.component } : {}),
+        ...(typeof p.control === "string" ? { control: p.control } : {}),
+        ...(typeof p.rev === "string" ? { rev: p.rev } : {}),
+        ...(p.dryRun === true ? { dryRun: true } : {}),
+      });
     case "qsys:allowlist":
       return apiFetch<T>("/api/qsys/allowlist");
     case "qsys:bindings":
