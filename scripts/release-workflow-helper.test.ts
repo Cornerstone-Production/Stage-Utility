@@ -42,7 +42,7 @@ interface Job {
   environment?: string;
   steps?: Step[];
 }
-const doc = parse(fs.readFileSync(WORKFLOW, "utf8")) as { on?: { push?: { branches?: string[] }; schedule?: { cron: string }[] }; jobs: Record<string, Job> };
+const doc = parse(fs.readFileSync(WORKFLOW, "utf8")) as { on?: { push?: { branches?: string[] } }; jobs: Record<string, Job> };
 const jobs = doc.jobs;
 const needsOf = (j: Job): string[] => (j.needs === undefined ? [] : Array.isArray(j.needs) ? j.needs : [j.needs]);
 
@@ -158,26 +158,15 @@ describe("the helper job is gated on the build script being in the tree", () => 
     assert.ok(steps.indexOf(cache) < steps.findIndex((s) => s.run?.includes("build-app.sh")), "restored before the build");
   });
 
-  it("saves the CEF wrapper only outside the hourly schedule, whose cache scope is main's", () => {
-    // A scheduled run has the default branch's cache scope while it builds beta's tag, so a
-    // cache it saved would be one main's own release restores (CodeQL cache-poisoning).
+  it("saves the CEF wrapper under the key it restored, after the build", () => {
     const steps = helper.steps ?? [];
     const restore = steps.find((s) => s.uses?.startsWith("actions/cache/restore@"));
     const save = steps.find((s) => s.uses?.startsWith("actions/cache/save@"));
     assert.ok(restore && save, "the cache is not split into a restore and a save");
-    assert.equal(steps.filter((s) => s.uses?.startsWith("actions/cache@")).length, 0, "a combined actions/cache step saves under every event");
     assert.match(save.uses!, /^actions\/cache\/save@[0-9a-f]{40}$/, "pinned to a commit");
-    assert.match(String(save.if), /github\.event_name != 'schedule'/, "the save runs under the schedule");
     assert.equal(String(save.with?.["key"]), `\${{ steps.${restore.id}.outputs.cache-primary-key }}`, "the save does not use the restore's key");
     assert.deepEqual(String(save.with?.["path"]).trim(), String(restore.with?.["path"]).trim(), "the save and the restore name different paths");
     assert.ok(steps.indexOf(save) > steps.findIndex((s) => s.run?.includes("build-app.sh")), "saved before the build");
-  });
-
-  it("no job in release.yml uses setup-node's npm cache, since its jobs run beta's code under the schedule", () => {
-    const cached = Object.entries(jobs).flatMap(([name, job]) =>
-      (job.steps ?? []).filter((s) => s.uses?.startsWith("actions/setup-node@") && s.with?.["cache"] !== undefined).map(() => name),
-    );
-    assert.deepEqual(cached, []);
   });
 });
 
@@ -413,8 +402,8 @@ describe("the archives are built beside the helper, not after it", () => {
 describe("the gate is not run twice for one tree", () => {
   const target = jobs["target"];
 
-  it("asks only on main, with read access to the runs and statuses and nothing else", () => {
-    assert.deepEqual(target.permissions, { contents: "read", actions: "read", statuses: "read" });
+  it("asks only on main, with read access to the runs and nothing else", () => {
+    assert.deepEqual(target.permissions, { contents: "read", actions: "read" });
     const check = target.steps?.find((st) => st.id === "check");
     assert.equal(check?.if, "github.ref_name == 'main'");
     assert.equal(check?.run, "node --no-warnings scripts/verified-tree.ts");
@@ -437,34 +426,18 @@ describe("the gate is not run twice for one tree", () => {
   });
 });
 
-describe("a scheduled run runs main's code only, and a release run releases its own ref", () => {
+describe("a release run releases its own ref", () => {
   const target = jobs["target"];
-  const hourly = jobs["hourly"];
   const TAG = "v${{ needs.release.outputs.version }}";
 
-  it("runs only the hourly job under the schedule, and every other job behind the target job", () => {
-    assert.equal(hourly.if, "${{ github.event_name == 'schedule' }}");
-    assert.equal(target.if, "${{ github.event_name != 'schedule' }}");
-    // Each other job needs the target job, directly or through another, so a
-    // schedule that skips it skips them all.
+  it("starts on a push to main or a dispatch, never a schedule, and every job waits for the target job", () => {
+    assert.deepEqual(Object.keys(doc.on ?? {}).sort(), ["push", "workflow_dispatch"]);
+    assert.deepEqual(doc.on?.push?.branches, ["main"]);
+    assert.equal(target.if, undefined);
     const reaches = (name: string, seen = new Set<string>()): boolean =>
       needsOf(jobs[name]).some((n) => n === "target" || (!seen.has(n) && (seen.add(n), reaches(n, seen))));
-    const loose = Object.keys(jobs).filter((n) => n !== "hourly" && n !== "target" && !reaches(n));
-    assert.deepEqual(loose, []);
-    assert.equal(
-      (doc as { concurrency?: { group?: string } }).concurrency?.group,
-      "release-${{ github.event_name == 'schedule' && 'hourly' || github.ref }}",
-      "the hourly job would wait behind the beta release it dispatched",
-    );
-  });
-
-  it("reads beta as refs in the hourly job, and dispatches the release rather than running it", () => {
-    const runs = (hourly.steps ?? []).map((st) => st.run ?? "").join("\n");
-    assert.match(runs, /git fetch --quiet --no-tags origin \+refs\/heads\/beta:refs\/remotes\/origin\/beta/);
-    assert.match(runs, /scripts\/release-pending\.sh refs\/remotes\/origin\/beta/);
-    assert.match(runs, /gh workflow run release\.yml --ref beta/);
-    assert.doesNotMatch(runs, /\bnpm\b|git (checkout|switch|worktree)/, "the hourly job runs beta's code");
-    assert.deepEqual(hourly.permissions, { contents: "read", statuses: "read", actions: "write" });
+    assert.deepEqual(Object.keys(jobs).filter((n) => n !== "target" && !reaches(n)), []);
+    assert.deepEqual((doc as { concurrency?: unknown }).concurrency, { group: "release-${{ github.ref }}", "cancel-in-progress": false });
   });
 
   it("refuses any branch but beta and main", () => {
@@ -501,7 +474,6 @@ describe("a scheduled run runs main's code only, and a release run releases its 
       `artifacts: ${TAG}`,
       `helper-gate: ${TAG}`,
       `helper: ${TAG}`,
-      "hourly: (default)",
       "release: (default)",
       `sign: ${TAG}`,
       "target: (default)",
@@ -530,11 +502,8 @@ describe("the release secrets live in the release environment", () => {
   });
 
   // The environment's branch policy is beta and main. A run elsewhere (workflow_dispatch from
-  // another branch) is refused at the target job, and `published` stays false. The hourly beta
-  // run is a schedule, whose ref is main, so the policy admits it too.
+  // another branch) is refused at the target job, and `published` stays false.
   it("sign and artifacts run only after the release job, which published a tag, so the branch policy cannot refuse a legitimate run", () => {
-    assert.deepEqual(doc.on?.push?.branches, ["main"]);
-    assert.deepEqual(doc.on?.schedule, [{ cron: "0 * * * *" }]);
     for (const name of ["sign", "artifacts"]) {
       assert.ok(needsOf(jobs[name]).includes("release"), `${name} does not wait for release`);
       assert.ok((jobs[name].if ?? "").includes("needs.release.outputs.published == 'true'"), `${name} can run without a published tag`);

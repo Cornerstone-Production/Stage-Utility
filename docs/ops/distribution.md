@@ -9,7 +9,7 @@ Releases are cut automatically from Conventional Commits by
 
 | Branch | Released | Produces |
 |---|---|---|
-| `beta` | on the hour, when anything merged since the last tag | a prerelease `X.Y.Z-beta.N`, tagged and published as a GitHub prerelease |
+| `beta` | at the top of the hour after a merge, when anything is new since the last tag | a prerelease `X.Y.Z-beta.N`, tagged and published as a GitHub prerelease |
 | `main` | on every push | the release `X.Y.Z`, tagged and published as the latest GitHub release |
 
 A release containing only `docs`/`chore`/`refactor`/`test`/`ci`/`build`/`revert` produces
@@ -44,54 +44,59 @@ their updater.
 
 ### Beta on the hour
 
-Merges to `beta` queue. At the top of each hour a scheduled run of the release
-workflow reads `beta`'s head as data, without checking it out or running any of its
-code, and asks `scripts/release-pending.sh` whether there is anything to release. If
-there is, it dispatches the release workflow on `beta`, so each batch appears in the
-Actions list as a `workflow_dispatch` run; that run runs the gate once and releases
-every merge since the last tag together. If not, the scheduled run ends within
-seconds. Both say which on a tagged line in the log and on the run page:
+A merge to `beta` starts a wait (`.github/workflows/beta-release-wait.yml`). At the top
+of the next hour, UTC, it dispatches the release workflow on `beta`, which runs the gate
+once and releases every merge since the last tag together. A later merge cancels the
+waiting run and starts its own for the same hour, so the hour's merges go out as one
+release. A merge less than two minutes before the hour waits for the hour after, so a
+burst of merges at :59 is one release, not two. The wait logs when it will dispatch, and
+when it has:
+
+```
+[release] merge 1a2b3c4 seen; dispatching the beta release at 15:00 UTC (in 47 min)
+[release] dispatched the beta release for 15:00 UTC
+```
+
+The wait checks out nothing and runs none of the repository's code; its one permission
+is the dispatch. The release run it starts asks `scripts/release-pending.sh` whether
+there is anything to release, and says which on a tagged line in the log and on the run
+page:
 
 ```
 [release] releasing <sha>: 3 commit(s) since v1.29.1-beta.5
 [release] nothing new since v1.29.1-beta.5
 ```
 
-Nothing new means `beta`'s head is the last release's bump commit, is already inside
-a release tag (a stable release can ship it before an hourly run tags it), or has no
-commits since the nearest tag (`main` merged back with nothing else). A head the gate has already judged is not judged again
-every hour: one that passed and holds nothing releasable (a `chore`-only merge, or
-`main` merged back after a stable release) stops, and so does one whose gate failed,
-until the next merge. A releasable head that passed but was not tagged, a failed
-signing-key check say, is tried again on the next hour.
+Nothing new means `beta`'s head is the last release's bump commit, is already inside a
+release tag (a stable release can ship it before a beta release tags it), or has no
+commits since the nearest tag (`main` merged back with nothing else). A head with
+nothing releasable, a `chore`-only merge say, still runs the gate, so it carries a
+`build` status, and then mints no version. Nothing retries on its own: a gate that failed,
+or a release that passed but did not tag, waits for the next merge or a hand dispatch.
+
+The release's own version-bump commit is pushed as `[skip ci]`, which GitHub honours for
+push-triggered workflows, so a release does not start another wait.
 
 If `beta` moves while the run is testing, the version-bump push is refused as not a
-fast-forward and the run stands down green, logging `[release] beta advanced during
-this run, skipping v…; the next hourly run releases it`. It does not test the newer
-head in the same run.
+fast-forward and the run stands down green, logging `[release] beta advanced during this
+run, skipping v…; the release at the next hour carries it`. The merge that moved it has
+started its own wait.
 
-To release `beta` now, for a fix that cannot wait for the hour, or to re-run a gate
-that failed on a flaky test:
+To release `beta` now, for a fix that cannot wait for the hour, or to re-run a gate that
+failed on a flaky test:
 
 ```bash
 gh workflow run release.yml --ref beta
 ```
 
-This is the same dispatch the hourly run makes. It releases `beta`'s head as it
-stands, and stops, the same way, when nothing is new. Beta's code only ever runs in a
-run on `beta`: a scheduled run has `main`'s token and cache, so it reads `beta`'s
-commits and tags and nothing more.
+This is the same dispatch the wait makes. It releases `beta`'s head as it stands, and
+stops, the same way, when nothing is new.
 
-GitHub runs a scheduled workflow from the default branch, `main`. So a change to the
-schedule, or to anything the hourly run does, takes effect when it reaches `main`, not
-when it merges to `beta`. Until the stable release that carries the hourly schedule
-(1.29.1) reaches `main`, nothing releases `beta` on its own: release it by hand with
-`gh workflow run release.yml --ref beta`. Scheduled runs can start some minutes after the hour when
-GitHub is busy, and GitHub turns a public repository's schedules off after 60 days with
-no activity.
+A push runs the copy of the workflow on the branch pushed to, so the wait runs from
+`beta`'s own copy and a change to it takes effect when it merges to `beta`.
 
-Until a run has gated it, `beta`'s newest merge carries no `build` status, so the
-release pull request shows none for its head for up to an hour.
+Until a run has gated it, `beta`'s newest merge carries no `build` status, so the release
+pull request shows none for its head for up to an hour.
 
 ## Tracks
 
