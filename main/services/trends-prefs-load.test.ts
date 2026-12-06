@@ -4,12 +4,11 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { it, mock } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-trends-prefs-load-"));
-process.env.STAGE_UTILITY_DATA = TMP;
+const TMP = tempDataDir("stage-trends-prefs-load-");
 const FILE = path.join(TMP, "trends-prefs.json");
 await fs.writeFile(FILE, JSON.stringify({ soundMetric: "bad\nvalue" }));
 

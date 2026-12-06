@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
+import { captureConsole } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stageplots-store-"));
-process.env.STAGE_UTILITY_DATA = TMP;
+const TMP = tempDataDir("stageplots-store-");
 
 const {
   checkStagePlotsDoc,
@@ -226,8 +226,7 @@ describe("stageplots overrides in the restore check", () => {
   });
 
   test("a stored overrides that is not a list reads as none, and says so on [stageplots]", (t) => {
-    const warned: string[] = [];
-    t.mock.method(console, "warn", (...a: unknown[]) => void warned.push(a.join(" ")));
+    const warned = captureConsole(t, "warn");
     const { overrides: _, ...old } = withOverrides([]);
     assert.deepEqual(normalizeStagePlots(old as unknown as Parameters<typeof normalizeStagePlots>[0]).overrides, []);
     assert.equal(warned.length, 0, "a document from before overrides is not a problem to report");
@@ -236,8 +235,7 @@ describe("stageplots overrides in the restore check", () => {
   });
 
   test("a venue whose address the app has since taken loads at its id, saves and restores, and says so once", (t) => {
-    const warned: string[] = [];
-    t.mock.method(console, "warn", (...a: unknown[]) => void warned.push(a.join(" ")));
+    const warned = captureConsole(t, "warn");
     const doc = { ...goodDoc(), overrides: [], pendingRemovals: [] };
     doc.venues[0] = { ...doc.venues[0], slug: "manage", oldSlugs: ["edit", "old-hall"] } as (typeof doc.venues)[number];
     const read = normalizeStagePlots(doc as unknown as Parameters<typeof normalizeStagePlots>[0]);

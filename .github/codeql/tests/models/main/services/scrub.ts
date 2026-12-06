@@ -5,6 +5,10 @@ export function scrub(value: unknown): string {
   return String(value).replace(/[^ -~]/g, "?");
 }
 
+export function scrubCause(value: unknown): string {
+  return String(value).replace(/[^ -~]/g, "?");
+}
+
 export function scrubError(value: unknown): string {
   return String(value).replace(/[^ -~]/g, "?");
 }

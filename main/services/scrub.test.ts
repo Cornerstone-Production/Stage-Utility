@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 
-import { hasControlChars, oneLine, scrub } from "./scrub.js";
+import { hasControlChars, oneLine, scrub, scrubCause } from "./scrub.js";
 
 // Control characters are written as escapes throughout. A test file containing
 // literal ones is treated as binary by git and cannot be reviewed.
@@ -97,4 +97,11 @@ test("hasControlChars answers the same every time, and oneLine keeps a value on 
   }
   assert.equal(hasControlChars("Lobby_Mixer gain"), false);
   assert.equal(oneLine("a\nb\u0007c"), "a b c");
+});
+
+test("a failure's cause keeps its reason after two long paths; a name is still cut at 200", () => {
+  const cause = `ENOTEMPTY: directory not empty, rename '/${"a".repeat(150)}/.x.tmp' -> '/${"a".repeat(150)}/settings.json'`;
+  assert.equal(scrubCause(cause), cause);
+  assert.ok(scrub(cause).endsWith("…"), "scrub's default cut is what the cause needs to escape");
+  assert.equal(scrubCause("x".repeat(3000)).length, 2001);
 });

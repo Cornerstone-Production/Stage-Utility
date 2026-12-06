@@ -10,15 +10,11 @@
 // Connections stay disabled, so nothing is dialled.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 import { beforeEach, describe, mock, test } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-wireless-credential-log-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-wireless-credential-log-", { home: true });
 
 const { wirelessManager } = await import("./wireless-manager.js");
 const { wirelessSecretSlot } = await import("./wireless-credentials.js");

@@ -17,7 +17,7 @@
 import * as http from "node:http";
 
 import { errorMessage } from "../errors.js";
-import { scrub } from "../scrub.js";
+import { scrub, scrubCause } from "../scrub.js";
 import { PULL_START_TIMEOUT_MS } from "../video/reconcile-plan.js";
 import { videoService } from "../video/video-service.js";
 import { type RouteCtx, error, readRawBody } from "./context.js";
@@ -171,7 +171,7 @@ function reportProxyFailure(feedId: string, err: unknown): void {
   const message = errorMessage(err);
   const decision = proxyOutage.fail(feedId, message, Date.now());
   if (decision.log) {
-    console.warn(`[video] proxy to relay failed for ${scrub(feedId)}: ${scrub(message)}${scrub(decision.note)}`);
+    console.warn(`[video] proxy to relay failed for ${scrub(feedId)}: ${scrubCause(message)}${scrub(decision.note)}`);
   }
 }
 

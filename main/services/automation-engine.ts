@@ -10,7 +10,7 @@
 
 import { errorMessage } from "./errors.js";
 import { randomUUID } from "node:crypto";
-import { scrub } from "./scrub.js";
+import { scrub, scrubCause } from "./scrub.js";
 import { secretsMatch } from "./secret-compare.js";
 
 import type { AutomationSettings, ConditionCtx, OwnedBy, Rule } from "../types/automation.js";
@@ -241,7 +241,7 @@ class AutomationEngine {
         // table (see extern-keyed.ts); this is the backstop for the next one.
         this.handleBroadcast(channel, payload, Date.now()).catch((e: unknown) => {
           console.error(
-            `[automation] evaluating "${scrub(channel)}" threw; rules on that channel did not run: ${scrub(errorMessage(e))}`,
+            `[automation] evaluating "${scrub(channel)}" threw; rules on that channel did not run: ${scrubCause(errorMessage(e))}`,
           );
         });
       });
@@ -964,7 +964,7 @@ class AutomationEngine {
       // alternative is a cue that cannot be run at all because a read failed,
       // which is the one thing this feature must never cause. The reason is
       // logged here because nothing downstream carries it.
-      console.warn(`[cues] state of ${scrub(base)} could not be read: ${scrub(errorMessage(err))}`);
+      console.warn(`[cues] state of ${scrub(base)} could not be read: ${scrubCause(errorMessage(err))}`);
       return { state: "unknown", value: null };
     }
   }

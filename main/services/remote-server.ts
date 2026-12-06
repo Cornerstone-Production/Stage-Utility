@@ -7,7 +7,7 @@
 import { errorMessage } from "./errors.js";
 import { replyMessage, replyStatus } from "./reply-error.js";
 import * as fs from "fs/promises";
-import { scrub, scrubError } from "./scrub.js";
+import { scrub, scrubCause, scrubError } from "./scrub.js";
 import * as http from "http";
 import * as net from "net";
 import * as path from "path";
@@ -973,7 +973,7 @@ export class RemoteServer {
           : err.code === "EADDRINUSE"
             ? `port ${FRIENDLY_PORT} still in use (likely a restart releasing it)`
             : err.message;
-        console.warn(`[remote-server] port ${FRIENDLY_PORT} not bound yet — ${scrub(why)}. Serving :${PORT} and retrying in the background.`);
+        console.warn(`[remote-server] port ${FRIENDLY_PORT} not bound yet — ${scrubCause(why)}. Serving :${PORT} and retrying in the background.`);
       }
       // Fast retries first (covers the restart-release race), then back off — but
       // never give up, so 80 is reclaimed the moment it frees up.
@@ -1081,7 +1081,7 @@ export class RemoteServer {
       const msg = errorMessage(err);
       const status = handlerErrorStatus(err);
       const code = handlerErrorCode(err, status);
-      console.error(`[remote-server] handler error ${scrub(pathname)}: ${scrub(msg)}`);
+      console.error(`[remote-server] handler error ${scrub(pathname)}: ${scrubCause(msg)}`);
       // The reader paused an over-limit body rather than destroying the socket,
       // so the response reaches the client; closing after it releases the rest.
       if (status === 413) res.setHeader("Connection", "close");

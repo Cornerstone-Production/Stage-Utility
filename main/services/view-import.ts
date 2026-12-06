@@ -20,7 +20,7 @@ import { slotsStore, type NewBoard } from "./slots-store.js";
 import { stripResolvedFields } from "./slot-resolver.js";
 import { PatchLinksNotUpdated, patchStore } from "./patch-store.js";
 import { presetsStore } from "./presets-store.js";
-import { scrub } from "./scrub.js";
+import { scrub, scrubCause } from "./scrub.js";
 import { notesStore } from "./notes-store.js";
 import { adoptLegacyViewFields, bundledServiceCueLayouts } from "./servicecue-legacy-names.js";
 import { serviceCueLayoutsStore } from "./servicecue-layouts-store.js";
@@ -669,11 +669,11 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
         if (err instanceof PatchLinksNotUpdated) {
           // Stored and announced: every outcome stands. Only the stage plot points did not follow.
           skipped.push("patch variants — saved, but the stage plot connection points could not be updated to follow the patch; saving the patch again retries it");
-          console.error(`[view-import] patch variants saved, stage plot points not updated: ${scrub(errorMessage(err.cause))}`);
+          console.error(`[view-import] patch variants saved, stage plot points not updated: ${scrubCause(errorMessage(err.cause))}`);
         } else {
           const msg = errorMessage(err);
           skipped.push(`patch variants — could not be saved: ${replyText(msg)}`);
-          console.error(`[view-import] patch variants failed: ${scrub(msg)}`);
+          console.error(`[view-import] patch variants failed: ${scrubCause(msg)}`);
           // "kept" and "no-such-sheet" wrote nothing either way, so they are still
           // true. Everything else described a write that did not happen.
           const survived = patchOutcomes.filter(
@@ -730,7 +730,7 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
       // where it was.
       const msg = errorMessage(err);
       skipped.push(`presets — could not be saved: ${replyText(msg)}`);
-      console.error(`[view-import] presets failed: ${scrub(msg)}`);
+      console.error(`[view-import] presets failed: ${scrubCause(msg)}`);
       presets.added = 0;
       presets.replaced = 0;
     }

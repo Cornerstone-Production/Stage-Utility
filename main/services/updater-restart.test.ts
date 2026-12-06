@@ -9,13 +9,10 @@
 import assert from "node:assert/strict";
 import { describe, it, beforeEach } from "node:test";
 import * as fs from "node:fs";
-import * as fsp from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fsp.mkdtemp(path.join(os.tmpdir(), "stage-updater-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-updater-", { home: true });
 
 const { updater } = await import("./updater.js");
 

@@ -15,7 +15,7 @@
 
 import { onAnyStoreSaved } from "./data-store.js";
 import { errorMessage } from "./errors.js";
-import { scrub } from "./scrub.js";
+import { scrub, scrubCause } from "./scrub.js";
 import { WriteQueue } from "./write-queue.js";
 
 /** Held while a config restore lands: see pauseOwedSaves. */
@@ -91,7 +91,7 @@ export class SavedList<T extends { id: string; name: string }> {
       (err: unknown) => {
         if (this.owedFailureSaid) return;
         this.owedFailureSaid = true;
-        console.warn(`[${scrub(this.opts.tag)}] ${scrub(this.opts.noun)}(s) taken out of service are still not saved: ${scrub(errorMessage(err))}`);
+        console.warn(`[${scrub(this.opts.tag)}] ${scrub(this.opts.noun)}(s) taken out of service are still not saved: ${scrubCause(errorMessage(err))}`);
       },
     ).finally(() => {
       this.owedSaving = false;
@@ -165,7 +165,7 @@ export class SavedList<T extends { id: string; name: string }> {
         const done = how === "remove" ? "removed" : "switched off";
         console.warn(
           `[${scrub(this.opts.tag)}] ${scrub(this.opts.noun)} "${scrub(name)}" is ${scrub(done)} but that was not saved, ` +
-            `so it stays ${scrub(done)} until a restart, unless it is saved once the disk takes a write: ${scrub(errorMessage(err))}`,
+            `so it stays ${scrub(done)} until a restart, unless it is saved once the disk takes a write: ${scrubCause(errorMessage(err))}`,
         );
       }
       throw err;

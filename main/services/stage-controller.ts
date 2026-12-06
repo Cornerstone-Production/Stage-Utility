@@ -59,7 +59,7 @@ import {
 } from "./settings-rules.js";
 import { plural } from "./plural.js";
 import { createHash, randomUUID } from "crypto";
-import { scrub, scrubError } from "./scrub.js";
+import { scrub, scrubCause, scrubError } from "./scrub.js";
 import { appTimeZone, clockWithDayOf, hostTimeZone, isValidTimeZone, setAppTimeZone, startOfZonedDay, zonedDateKey, zonedParts } from "./app-timezone.js";
 import { buildGrid, gridWindow, monthAnchor } from "./calendar-grid.js";
 import { errorMessage } from "./errors.js";
@@ -711,7 +711,7 @@ export class StageController {
     // init(), which is what slug-migration.test.ts and others already drive.
     for (const f of (await adoptLegacyStoreFiles(getUserDataPath())).failures) {
       console.error(
-        `[${scrub(f.logTag)}] could not move ${scrub(f.legacy)} to ${scrub(f.current)}: ${scrub(f.error)}. ` +
+        `[${scrub(f.logTag)}] could not move ${scrub(f.legacy)} to ${scrub(f.current)}: ${scrubCause(f.error)}. ` +
           `The old file is untouched; what it holds will not load until it is moved by hand.`,
       );
     }
@@ -731,7 +731,7 @@ export class StageController {
     if (barMigration) {
       console.error(
         "[bar-config] could not save the migrated bar; retrying next start:",
-        scrub(barMigration.message),
+        scrubCause(barMigration.message),
       );
     }
     await sidebarConfigStore.init();
@@ -907,7 +907,7 @@ export class StageController {
     const unreadable = viewsStore.refusingSaves() ?? slotsStore.refusingSaves();
     if (unreadable) {
       console.error(
-        `[slots-store] ${scrub(unreadable.message)}; the slot boards migration is skipped until a restart reads it`,
+        `[slots-store] ${scrubCause(unreadable.message)}; the slot boards migration is skipped until a restart reads it`,
       );
       return views;
     }
@@ -977,7 +977,7 @@ export class StageController {
     const unreadable = viewsStore.refusingSaves() ?? settingsStore.refusingSaves();
     if (unreadable) {
       console.error(
-        `[stage-controller] ${scrub(unreadable.message)}; start-up migrations of views and screens skipped until a restart reads it`,
+        `[stage-controller] ${scrubCause(unreadable.message)}; start-up migrations of views and screens skipped until a restart reads it`,
       );
       return { views: storedViews, outputs: storedOutputs ?? [] };
     }
@@ -1505,7 +1505,7 @@ export class StageController {
           const decision = this.plansOutage.fail(key, reason, now);
           if (decision.log) {
             console.warn(
-              `[plans] upcoming list incomplete: ${scrub(t.name)} could not be read — ${scrub(reason)}${scrub(decision.note)}`,
+              `[plans] upcoming list incomplete: ${scrub(t.name)} could not be read — ${scrubCause(reason)}${scrub(decision.note)}`,
             );
           }
           return [] as UpcomingPlan[];
@@ -1547,7 +1547,7 @@ export class StageController {
     const decision = this.plansOutage.fail("upcoming", reason, now);
     if (decision.log) {
       console.warn(
-        `[plans] upcoming list unavailable: ${scrub(reason)}; the answer is held ${scrub(UPCOMING_OUTAGE_CACHE_MS / 1000)} s before Planning Center is asked again${scrub(decision.note)}`,
+        `[plans] upcoming list unavailable: ${scrubCause(reason)}; the answer is held ${scrub(UPCOMING_OUTAGE_CACHE_MS / 1000)} s before Planning Center is asked again${scrub(decision.note)}`,
       );
     }
     return this.unavailableAnswer(reason, now);
@@ -1625,7 +1625,7 @@ export class StageController {
       }
     }
     if (failed.length > 0) {
-      console.warn(`[pco] team positions read failed for ${scrub(String(failed.length))} of ${scrub(String(types.length))} service types (${scrub(reasons.join("; "))})`);
+      console.warn(`[pco] team positions read failed for ${scrub(String(failed.length))} of ${scrub(String(types.length))} service types (${scrubCause(reasons.join("; "))})`);
     }
     return { positions, failed };
   }
@@ -1810,7 +1810,7 @@ export class StageController {
       const decision = this.plansOutage.fail(outageKey, errorMessage(err), Date.now());
       if (decision.log) {
         console.warn(
-          `[pco] ${scrub(what)}${scrub(forWhom)} could not be read (${scrub(errorMessage(err))}); rundowns still answer, ${scrub(without)}${scrub(decision.note)}`,
+          `[pco] ${scrub(what)}${scrub(forWhom)} could not be read (${scrubCause(errorMessage(err))}); rundowns still answer, ${scrub(without)}${scrub(decision.note)}`,
         );
       }
       return value;
@@ -2062,7 +2062,7 @@ export class StageController {
     try {
       layouts = await serviceCueLayoutsStore.save(layouts);
     } catch (err) {
-      if (err instanceof LayoutNameRefused) console.log(`[servicecue] refused a layout save: ${scrub(err.message)}`);
+      if (err instanceof LayoutNameRefused) console.log(`[servicecue] refused a layout save: ${scrubCause(err.message)}`);
       throw err;
     }
     const live = new Set(layouts.map((l) => l.id));
@@ -2121,7 +2121,7 @@ export class StageController {
     try {
       cats = await this.listServiceCueNoteCategories(serviceTypeId);
     } catch (err) {
-      console.log(`[servicecue] could not make roles for service type ${scrub(serviceTypeId)}: ${scrub(errorMessage(err))}`);
+      console.log(`[servicecue] could not make roles for service type ${scrub(serviceTypeId)}: ${scrubCause(errorMessage(err))}`);
       throw err;
     }
     const roles = await serviceCueRolesStore.load();
@@ -2197,7 +2197,7 @@ export class StageController {
         const decision = this.plansOutage.fail(`followed:${serviceTypeId}`, errorMessage(err), Date.now());
         if (decision.log) {
           console.warn(
-            `[plans] could not resolve the followed plan to label a rundown; comparing against the app's own plan instead: ${scrub(errorMessage(err))}${scrub(decision.note)}`,
+            `[plans] could not resolve the followed plan to label a rundown; comparing against the app's own plan instead: ${scrubCause(errorMessage(err))}${scrub(decision.note)}`,
           );
         }
       }
@@ -2421,7 +2421,7 @@ export class StageController {
     } catch (err) {
       const decision = this.plansOutage.fail(key, errorMessage(err), Date.now());
       if (decision.log) {
-        console.warn(`[plans] could not read when a plan's service ends, so it is not treated as over: ${scrub(errorMessage(err))}${scrub(decision.note)}`);
+        console.warn(`[plans] could not read when a plan's service ends, so it is not treated as over: ${scrubCause(errorMessage(err))}${scrub(decision.note)}`);
       }
       return null;
     }
@@ -2654,7 +2654,7 @@ export class StageController {
     const decision = this.plansOutage.fail(`hold:${typeId}`, `${reason}|${why}`, Date.now());
     if (decision.log) {
       console.warn(
-        `[plans] holding the followed plan ${scrub(this.state.planId)} (${scrub(this.state.planTitle)}): ${scrub(typeName)}'s plans could not be read — ${scrub(reason)}; ${scrub(why)}${scrub(decision.note)}`,
+        `[plans] holding the followed plan ${scrub(this.state.planId)} (${scrub(this.state.planTitle)}): ${scrub(typeName)}'s plans could not be read — ${scrubCause(reason)}; ${scrub(why)}${scrub(decision.note)}`,
       );
     }
     if (surface) throw new Error(`holding the followed plan: ${typeName} could not be read — ${reason}`);
@@ -3334,7 +3334,7 @@ export class StageController {
     const refuse = (boardId: string, err: unknown): never => {
       const name = this.boards.get(boardId)?.name ?? boardId;
       const msg = errorMessage(err);
-      console.warn(`[boards] save-all refused, nothing written: board "${scrub(name)}" (${scrub(boardId)}): ${scrub(msg)}`);
+      console.warn(`[boards] save-all refused, nothing written: board "${scrub(name)}" (${scrub(boardId)}): ${scrubCause(msg)}`);
       if (err instanceof SlotsNotFoundError) throw new SlotsNotFoundError(`Board "${name}": ${msg}`, err.status);
       throw err;
     };
@@ -5505,7 +5505,7 @@ export class StageController {
           }
         }
         console.warn(
-          `[stage-controller] ${scrub(what)} failed at "${scrub(step.label)}": ${scrub(errorMessage(err))}; ` +
+          `[stage-controller] ${scrub(what)} failed at "${scrub(step.label)}": ${scrubCause(errorMessage(err))}; ` +
             `rolled back: ${scrub(rolledBack.join(", ") || "nothing")}` +
             (notRolledBack.length > 0 ? `; COULD NOT roll back: ${scrub(notRolledBack.join(", "))}` : ""),
         );
@@ -5766,7 +5766,7 @@ export class StageController {
       // Everything refusable was checked above, so what reaches here is the save
       // failing, and setViewSurfaceNow has put the view back by then.
       console.warn(
-        `[stage-controller] setViewRole failed at "${scrub(step)}": ${scrub(errorMessage(err))}; rolled back: ${scrub(step)}`,
+        `[stage-controller] setViewRole failed at "${scrub(step)}": ${scrubCause(errorMessage(err))}; rolled back: ${scrub(step)}`,
       );
       throw new ScreenWriteError("setViewRole", step, errorMessage(err), [step], []);
     }
@@ -6523,7 +6523,7 @@ export class StageController {
     }
     if (back.length === 0) return;
     this.state = { ...this.state, ...(restore as Partial<StageState>) };
-    console.warn(`[stage-controller] a save failed, so ${scrub(back.join(", "))} went back to what is saved: ${scrub(errorMessage(err))}`);
+    console.warn(`[stage-controller] a save failed, so ${scrub(back.join(", "))} went back to what is saved: ${scrubCause(errorMessage(err))}`);
     if (opts.resolve) this.recomputeResolved();
     // Sent even when it matches the last broadcast, which broadcast() would skip:
     // a page that loaded while the save was in flight was served the new value

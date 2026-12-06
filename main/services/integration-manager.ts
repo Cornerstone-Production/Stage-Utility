@@ -5,7 +5,7 @@
 import { errorMessage } from "./errors.js";
 import { replyText } from "./reply-error.js";
 import type { IntegrationDescriptor, IntegrationState } from "../types/integrations.js";
-import { scrub, scrubError } from "./scrub.js";
+import { scrub, scrubCause, scrubError } from "./scrub.js";
 import type { PeopleCountDTO } from "../types/stage.js";
 import { addBroadcastListener, broadcast } from "./broadcaster.js";
 import { DEFAULT_COMPANION_PORT, companionApi } from "./companion-api.js";
@@ -2400,7 +2400,7 @@ class IntegrationManager {
         await refresh();
       } catch (err) {
         console.warn(
-          `[integration-manager] ${scrub(channel)} refresh failed: ${scrub(errorMessage(err))}`,
+          `[integration-manager] ${scrub(channel)} refresh failed: ${scrubCause(errorMessage(err))}`,
         );
       }
       this.broadcastStates();
@@ -2759,8 +2759,8 @@ class IntegrationManager {
         return false;
       }
       if (!answer.ok) {
-        console.warn(`[integration-manager] PCO credential check failed: ${scrub(answer.message)}`);
-        this.setConnectionState("planning-center", "error", answer.message);
+        console.warn(`[integration-manager] PCO credential check failed: ${scrubCause(answer.message)}`);
+        this.setConnectionState("planning-center", "error", replyText(answer.message));
         this.broadcastStates();
         return false;
       }
@@ -2778,7 +2778,7 @@ class IntegrationManager {
       } catch (err) {
         console.error("[integration-manager] could not restart the live poller:", scrubError(err));
         // Said on the tile too: the credentials work, and a tile that reads "connected" over a poller that is not running is wrong.
-        this.setConnectionState("planning-center", "error", `Credentials work, but the live poller could not start: ${scrub(errorMessage(err))}`);
+        this.setConnectionState("planning-center", "error", `Credentials work, but the live poller could not start: ${scrub(replyText(errorMessage(err)))}`);
         this.broadcastStates();
         return false;
       }
@@ -2796,8 +2796,8 @@ class IntegrationManager {
       // The queue could not run it (the saved switch would not load), and both callers `void` this:
       // the tile says so instead of staying at "connecting", and nothing is left unhandled.
       const message = errorMessage(err);
-      console.warn(`[integration-manager] Planning Center's credential check could not be applied: ${scrub(message)}`);
-      this.setConnectionState("planning-center", "error", message);
+      console.warn(`[integration-manager] Planning Center's credential check could not be applied: ${scrubCause(message)}`);
+      this.setConnectionState("planning-center", "error", replyText(message));
       this.broadcastStates();
       return false;
     }
