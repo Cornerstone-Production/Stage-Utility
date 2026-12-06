@@ -20,7 +20,7 @@ import {
 import type { NotesContent } from "../notes-store.js";
 import { errorMessage } from "../errors.js";
 import { replyMessage, replyStatus } from "../reply-error.js";
-import { scrub } from "../scrub.js";
+import { scrub, scrubCause } from "../scrub.js";
 import { isRecord, isStringList } from "../../types/is-record.js";
 import { designTypesOf } from "../qsys/qsys-panel-import.js";
 import { qsysService } from "../qsys/qsys-service.js";
@@ -293,6 +293,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
 
     // POST /api/views/import — merge a bundle in and report what happened.
     if (method === "POST" && pathname === "/api/views/import") {
+      let fromQsysPage = false;
       try {
         // A bundle carries base64 images, so the ordinary JSON ceiling would
         // refuse a file this app exported — the same reason /api/config/import
@@ -304,6 +305,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         // wrapper does.
         const body = await readJsonObject(req, MAX_CONFIG_BODY_BYTES);
         const wrapped = body?.kind === undefined && !!body?.bundle;
+        fromQsysPage = wrapped && (body.qsysKinds !== undefined || body.qsysRemap !== undefined);
         const opts: ImportOptions = wrapped
           ? {
             ...(typeof body.serviceTypeId === "string" ? { serviceTypeId: body.serviceTypeId } : {}),
@@ -337,6 +339,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         const reloadFailure = await stageController.reloadViews().then(() => null, reloadFailureNotice);
         // Too large to read is a 413 from the server, not a bad bundle.
         if (err instanceof BodyTooLargeError) throw err;
+        if (fromQsysPage) console.warn(`[qsys] panel import refused: ${scrubCause(errorMessage(err))}`);
         error(res, [replyMessage(err), reloadFailure].filter(Boolean).join(" "), replyStatus(err, 400));
       }
       return;

@@ -123,3 +123,12 @@ export function scrubError(value: unknown, max = MAX_ERROR): string {
   if (value instanceof Error && typeof value.stack === "string") return scrub(value.stack, max);
   return scrub(value, max);
 }
+
+/**
+ * A list of names for one log line: each item cut to `each` characters, so one long name
+ * cannot crowd out the rest, then the whole list to `total` (the 200 `scrub` allows one
+ * value would cut a five-panel list mid-name).
+ */
+export function scrubList(items: readonly unknown[], each = 80, total = 4_000): string {
+  return scrub(items.map((x) => scrub(x, each)).join(", "), total);
+}

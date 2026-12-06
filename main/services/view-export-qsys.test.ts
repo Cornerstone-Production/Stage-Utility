@@ -381,4 +381,102 @@ describe("Q-SYS panel export and import", async () => {
       qsysService.getCatalog = catalog;
     }
   });
+
+  const embedOf = (id: string, viewId: string) => ({ id, x: 0, y: 0, w: 0.5, h: 0.5, z: 0, config: { type: "view-embed", viewId } });
+  const ghost = (id: string, name: string, objects: unknown[]) => panel(id, "unused", name, { qsys: undefined, layout: { ...LAYOUT, objects } });
+
+  it("a binding in a view the panel embeds is counted, typed and rebound like one in the panel itself", async () => {
+    await seedViews([]);
+    const embedded = ghost("e", "Strip", [fader("g1", "Ghost_Mixer", "gain"), mute("g2", "Ghost_Mixer", "mute")]);
+    delete (embedded as { qsys?: unknown }).qsys;
+    const host = withObjects("h", "host", "Host", [embedOf("emb", "e"), fader("f", "Main_Mixer", "gain")]);
+    const fileTypes = { Ghost_Mixer: "mixer" };
+    const pv = (await post("/api/qsys/panels/import-preview", file([host, embedded], fileTypes))).json as { objects: number; missing: { component: string; objects: number; perPanel: { id: string; objects: number }[] }[] };
+    assert.deepEqual(pv.missing.map((m) => [m.component, m.objects, m.perPanel]), [["Ghost_Mixer", 2, [{ id: "h", objects: 2 }]]], "the embedded view's binding was not seen");
+    assert.equal(pv.objects, 4, "the embedded view's objects were not counted");
+    // Types recorded at export cover the embedded view too.
+    await seedViews([embedded, withObjects("h", "host", "Host", [embedOf("emb", "e")])]);
+    const out = (await post("/api/qsys/panels/export", { panelIds: ["h"] })).json as { qsysComponents?: Record<string, string> };
+    assert.equal(out.qsysComponents, undefined, "Ghost_Mixer is not in the design, so there is no Type to record");
+    await seedViews([withObjects("h2", "host2", "Host2", [embedOf("emb2", "m2")]), ghost("m2", "Embedded here", [fader("y", "Stage_Mixer", "gain")])]);
+    const typed = (await post("/api/qsys/panels/export", { panelIds: ["h2"] })).json as { qsysComponents?: Record<string, string> };
+    assert.deepEqual(typed.qsysComponents, { Stage_Mixer: "mixer" }, "a component bound only in an embedded view had no Type recorded");
+    await seedViews([]);
+    const r = await importBundle({ bundle: file([host, embedded], fileTypes), qsysRemap: { Ghost_Mixer: "Stage_Mixer" } });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    assert.deepEqual((r.json as { qsysImport: unknown }).qsysImport, { remaps: [{ from: "Ghost_Mixer", to: "Stage_Mixer", objects: 2 }], unbound: 0 });
+    const landed = (await have()).find((v) => v.name === "Strip");
+    assert.deepEqual(objectsOf(landed).map((o) => o.component), ["Stage_Mixer", "Stage_Mixer"], "a binding in the embedded view was not rebound");
+  });
+
+  it("an indicator ('Lit by') binding is rebound with its object", async () => {
+    await seedViews([]);
+    const lit = { id: "b", x: 0, y: 0, w: 0.1, h: 0.1, z: 0, config: { type: "qsys-button", binding: { component: "Sanctuary_Mixer", control: "mute", indicator: { component: "Sanctuary_Mixer", control: "gain" } } } };
+    const r = await importBundle({ bundle: file([withObjects("a", "lit", "Lit", [lit])], { Sanctuary_Mixer: "mixer" }), qsysRemap: { Sanctuary_Mixer: "Main_Mixer" } });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    const landed = (await have()).find((v) => v.name === "Lit");
+    const b = (landed?.layout?.objects[0]?.config as unknown as { binding: { component: string; indicator: { component: string } } }).binding;
+    assert.deepEqual([b.component, b.indicator.component], ["Main_Mixer", "Main_Mixer"]);
+    assert.equal((r.json as { qsysImport: { unbound: number } }).qsysImport.unbound, 0, "an object whose indicator names a missing component counted as bound");
+  });
+
+  it("a five-panel import and export log every panel name whole, not cut at the 200 characters one value gets", async () => {
+    const names = Array.from({ length: 6 }, (_, i) => `Panel number ${i + 1} with a rather long descriptive name`);
+    const panels = names.map((n, i) => withObjects(`p${i}`, `panel-${i}`, n, [mute(`m${i}`, "Main_Mixer", "mute")]));
+    await seedViews([]);
+    const lines: string[] = [];
+    const log = mock.method(console, "log", (...a: unknown[]) => void lines.push(a.map(String).join(" ")));
+    try {
+      const r = await importBundle({ bundle: file(panels), qsysKinds: {} });
+      assert.equal(r.status, 200, JSON.stringify(r.json));
+      await seedViews(panels);
+      assert.equal((await post("/api/qsys/panels/export", { panelIds: panels.map((p) => p.id) })).status, 200);
+    } finally {
+      log.mock.restore();
+    }
+    for (const prefix of ["[qsys] imported", "[qsys] exported"]) {
+      const line = lines.find((l) => l.startsWith(prefix));
+      assert.ok(line, prefix);
+      for (const n of names) assert.ok(line!.includes(n), `${prefix} line lost "${n}": ${line}`);
+    }
+  });
+
+  it("a file's odd values are refused with a sentence, not a crash: a binding that is not an address, a non-text name, a kind for no panel, a huge Type", async () => {
+    await seedViews([]);
+    const odd = (config: unknown) => withObjects("a", "odd", "Odd", [{ id: "o", x: 0, y: 0, w: 0.1, h: 0.1, z: 0, config }]);
+    const shapes: [string, unknown, RegExp][] = [
+      ["a binding that is text", { type: "qsys-mute", binding: "Main_Mixer/mute" }, /binding that is not a component name and a control name/],
+      ["a component that is a number", { type: "qsys-mute", binding: { component: 7, control: "mute" } }, /not a component name and a control name/],
+      ["a control that is a list", { type: "qsys-mute", binding: { component: "A", control: [{}] } }, /not a component name and a control name/],
+      ["presets that are not a list", { type: "qsys-presets", items: "x" }, /not a component name and a control name/],
+    ];
+    for (const [what, config, message] of shapes) {
+      const pv = await post("/api/qsys/panels/import-preview", file([odd(config)]));
+      assert.equal(pv.status, 400, `${what}: ${JSON.stringify(pv.json)}`);
+      assert.match((pv.json as { error: string }).error, message, what);
+      const lines: string[] = [];
+      const warn = mock.method(console, "warn", (...a: unknown[]) => void lines.push(a.map(String).join(" ")));
+      let r;
+      try {
+        r = await importBundle({ bundle: file([odd(config)]), qsysKinds: { a: "staff" } });
+      } finally {
+        warn.mock.restore();
+      }
+      assert.equal(r.status, 400, `${what}: ${JSON.stringify(r.json)}`);
+      assert.match((r.json as { error: string }).error, message, what);
+      assert.ok(lines.some((l) => l.startsWith("[qsys] panel import refused: ")), `${what}: a refused import left no [qsys] line`);
+      assert.deepEqual(await have(), [], `${what}: something was written`);
+    }
+    const kind = await importBundle({ bundle: file([sanctuary()], types), qsysKinds: { nobody: "staff" } });
+    assert.equal(kind.status, 400);
+    assert.match((kind.json as { error: string }).error, /"nobody" is not a panel in this file/);
+    const huge = "T".repeat(5_000_000);
+    const big = await post("/api/qsys/panels/import-preview", file([sanctuary()], { Sanctuary_Mixer: huge }));
+    assert.equal(big.status, 200);
+    assert.ok(JSON.stringify(big.json).length < 5_000, "a 5 MB Type was echoed");
+    const refused = await importBundle({ bundle: file([sanctuary()], { Sanctuary_Mixer: huge }), qsysRemap: { Sanctuary_Mixer: "Main_Mixer" } });
+    assert.equal(refused.status, 400);
+    assert.ok(JSON.stringify(refused.json).length < 1_000, "the refusal echoed the Type whole");
+    assert.deepEqual(await have(), []);
+  });
 });
