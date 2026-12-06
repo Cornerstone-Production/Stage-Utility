@@ -21,6 +21,7 @@ import * as net from "node:net";
 import type { AddressInfo } from "node:net";
 
 import type { ConnectionState } from "../../types/integrations.js";
+import { until } from "../../services/fixtures/within.js";
 import { ShureCharger } from "./shure-charger.js";
 
 const POLL_MS = 30_000;
@@ -43,8 +44,20 @@ after(async () => {
   await new Promise<void>((resolve) => server.close(() => resolve()));
 });
 
-/** Connect a charger to the loopback server and wait until onConnected ran. */
-async function connected(): Promise<{ p: ShureCharger; polls: { calls: number }; states: ConnectionState[] }> {
+/**
+ * Connect a charger to the loopback server and wait until onConnected ran AND the
+ * server has accepted the socket. The client reports "connected" when its own
+ * connect() resolves; the server's connection callback runs on a later turn, and a
+ * server-side socket from the previous case may still be in `peers` (its close event
+ * has not arrived yet). So `peer` is the one socket that was not there before.
+ */
+async function connected(): Promise<{
+  p: ShureCharger;
+  peer: net.Socket;
+  polls: { calls: number };
+  states: ConnectionState[];
+}> {
+  const known = new Set(peers);
   const p = new ShureCharger();
   const polls = { calls: 0 };
   // Counted on the instance: the interval calls `this.pollAllBays()`.
@@ -61,7 +74,9 @@ async function connected(): Promise<{ p: ShureCharger; polls: { calls: number };
   await p.connect({ host: "127.0.0.1", port, channels: 2 });
   await up;
   assert.equal(polls.calls, 1, "onConnected() did not poll the bays, so this case proves nothing");
-  return { p, polls, states };
+  let peer: net.Socket | undefined;
+  await until(() => (peer = [...peers].find((s) => !known.has(s))) !== undefined, "the server to accept the charger's socket");
+  return { p, peer: peer!, polls, states };
 }
 
 describe("a Shure charger's bay poll", () => {
@@ -97,7 +112,7 @@ describe("a Shure charger's bay poll", () => {
 
   it("stops when the charger hangs up", async () => {
     mock.timers.enable({ apis: ["setInterval"] });
-    const { p, polls, states } = await connected();
+    const { p, peer, polls, states } = await connected();
     try {
       const down = new Promise<void>((resolve) => {
         p.onConnectionStateChange((s) => {
@@ -105,7 +120,7 @@ describe("a Shure charger's bay poll", () => {
           if (s === "disconnected") resolve();
         });
       });
-      for (const s of peers) s.destroy();
+      peer.destroy();
       await down;
       polls.calls = 0;
       mock.timers.tick(POLL_MS * 4);
