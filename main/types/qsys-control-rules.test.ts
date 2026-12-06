@@ -12,7 +12,7 @@ describe("componentTypeText", () => {
       // Read from a Core in Emulate over Component.GetComponents.
       ["custom_controls", "Custom controls"],
       ["device_controller_script", "Device controller script"],
-      ["lcqln_line_in", "Lcqln line in"],
+      ["lcqln_line_in", "Line input"],
       ["meter2", "Meter"],
       ["mixer", "Mixer"],
       ["snapshot_controller", "Snapshot controller"],

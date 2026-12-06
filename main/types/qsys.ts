@@ -136,7 +136,10 @@ export function isWritable(c: QsysControlFacts, entry: { min: number | null; max
  * rewrite below. Q-SYS sends only a Type (`mixer`, `meter2`), never Designer's own
  * label for a component, so this is the app's wording, not the Core's.
  */
-const COMPONENT_TYPE_WORDS = new Map([["meter2", "Meter"]]);
+const COMPONENT_TYPE_WORDS = new Map([
+  ["lcqln_line_in", "Line input"],
+  ["meter2", "Meter"],
+]);
 
 /**
  * A component's Type in plain words, for the operator beside its Code Name. A Type in
