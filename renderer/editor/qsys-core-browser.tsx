@@ -263,11 +263,11 @@ export function QsysCoreBrowser({
       pick(comp, c);
     } catch (err) {
       logToServer("qsys", `allowing ${at} from the control browser was refused: ${errorMessage(err)}`);
-      setAllowError(
-        (err as { code?: string }).code === "rev-changed"
-          ? `The allowlist changed since this list was read, so ${at} was not allowed. Close the browser and open it again.`
-          : `${at} was not allowed: ${errorMessage(err)}`,
-      );
+      if ((err as { code?: string }).code === "rev-changed") {
+        // Read the Core and the list again, so the next Allow it names the revision that stands.
+        setOpened((n) => n + 1);
+        setAllowError(`The allowlist changed since this list was read, so ${at} was not allowed. The list is read again; try once more.`);
+      } else setAllowError(`${at} was not allowed: ${errorMessage(err)}`);
     } finally {
       setAllowing(null);
     }
@@ -398,6 +398,7 @@ export function QsysCoreBrowser({
                 ) : withControls.length === 0 ? (
                   <li className="px-2 py-1.5 text-caption2 text-fg-muted">
                     No control on this Core fits.
+                    {writable && " A read-only control, a meter, or a number the Core gives no range is never offered."}
                   </li>
                 ) : (
                   withControls.map(({ comp, list }) => (

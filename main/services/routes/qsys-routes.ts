@@ -20,7 +20,7 @@
 //                                      every writable control in that scope the list lacks, at the Core's range; never read-only,
 //                                      meters or a number with no range. dryRun answers { count, components, room } and saves nothing.
 //                                      503 while not connected, 404 unknown component or control, 400 a control that cannot be
-//                                      allowed, 409 over an invalid stored file or (code "rev-changed") a stale rev
+//                                      allowed, 409 over an invalid stored file (a dryRun too) or (code "rev-changed") a stale rev
 //   POST /api/qsys/write               { component, control, value, panelId?, final?, lease?, cid? } -> WriteResult;
 //                                      body capped at 16 KB (413)
 //   POST /api/qsys/lease               { component, control, cid? } -> { held }: renew a held momentary
@@ -207,7 +207,9 @@ export async function qsysRoutes(c: RouteCtx): Promise<void> {
       }
     }
     if (body.dryRun === true) {
-      const listed = new Set((await qsysAllowlist.list()).map(addressKey));
+      const state = await qsysAllowlist.state();
+      if (state.invalid) return error(res, `${state.invalid}. Replace it with a save or an import first`, 409);
+      const listed = new Set(state.entries.map(addressKey));
       const would = candidates.filter((e) => !listed.has(addressKey(e)));
       // room: how many more entries the list can hold, so a page can say it will not fit before asking.
       return json(res, { count: would.length, components: new Set(would.map((e) => e.component)).size, room: MAX_ALLOW_ENTRIES - listed.size });

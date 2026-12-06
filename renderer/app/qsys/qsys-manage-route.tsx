@@ -781,6 +781,23 @@ function AllowlistSection({
     }
   }
 
+  /** An immediate change the server refused: say why, and when the list moved on (409 rev-changed) or the entry was already gone (404), read it again so the next try goes through. */
+  async function refused(what: string, err: unknown) {
+    logToServer("qsys", `${what} was refused: ${errorMessage(err)}`);
+    const code = (err as { code?: string; status?: number }).code;
+    const status = (err as { status?: number }).status;
+    if (code === "rev-changed" || status === 404) {
+      try {
+        took(await invoke<AllowRead>("qsys:allowlist"));
+      } catch (readErr) {
+        logReadFailure("qsys", "the allowlist for /qsys/manage", readErr);
+      }
+      setMessage({ tone: "error", text: `${errorMessage(err)}. The list is shown as it is now.` });
+      return;
+    }
+    setMessage({ tone: "error", text: errorMessage(err) });
+  }
+
   /** Take one saved entry off the list now, as add-panel adds now. Panels bound to it are not touched; the binding check reports them. */
   async function removeSaved(e: AllowEntry) {
     const at = `${e.component} ${e.control}`;
@@ -797,8 +814,7 @@ function AllowlistSection({
       took(await invoke<{ entries: AllowEntry[]; rev: string }>("qsys:removeAllowEntry", { component: e.component, control: e.control }));
       setMessage({ tone: "ok", text: `Removed ${at}.` });
     } catch (err) {
-      logToServer("qsys", `removing ${at} from the allowlist was refused: ${errorMessage(err)}`);
-      setMessage({ tone: "error", text: errorMessage(err) });
+      await refused(`removing ${at} from the allowlist`, err);
     } finally {
       setBusy(false);
     }
@@ -904,8 +920,7 @@ function AllowlistSection({
       took(r);
       setMessage({ tone: "ok", text: r.added.length === 0 ? `Every writable control of ${component} was already on the list.` : `Allowed ${plural(r.added.length, "writable control")} of ${component}, at the Core's own limits.` });
     } catch (err) {
-      logToServer("qsys", `allowing the writable controls of ${component} was refused: ${errorMessage(err)}`);
-      setMessage({ tone: "error", text: errorMessage(err) });
+      await refused(`allowing the writable controls of ${component}`, err);
     } finally {
       setBusy(false);
     }
@@ -932,8 +947,7 @@ function AllowlistSection({
       took(r);
       setMessage({ tone: "ok", text: `Allowed ${plural(r.added.length, "control")}, at the Core's own limits.` });
     } catch (err) {
-      logToServer("qsys", `allowing every writable control was refused: ${errorMessage(err)}`);
-      setMessage({ tone: "error", text: errorMessage(err) });
+      await refused("allowing every writable control", err);
     } finally {
       setBusy(false);
     }

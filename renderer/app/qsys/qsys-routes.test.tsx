@@ -915,7 +915,7 @@ describe("/qsys/manage", () => {
     });
     await wait(40);
     assert.equal(rowsNow(), 2, "a refused allow changed the list");
-    assert.match(document.querySelector('[role="alert"]')?.textContent ?? "", /changed since this list was read/);
+    assert.match(document.querySelector('[role="alert"]')?.textContent ?? "", /changed since this list was read\. The list is shown as it is now/, "a stale revision did not say the list was read again");
     server.allowRefusal = null;
     server.allows.length = 0;
     // (b) from the component's row in Add a control.
