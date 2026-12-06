@@ -192,3 +192,192 @@ describe("Q-SYS panels in a view bundle", () => {
     assert.equal(qsysSlugsOf(views).size, 2, "two panels share an address");
   });
 });
+
+// Export and import of panels from /qsys/manage: one file for several, a kind per panel, and a
+// design component per component the file names that this design lacks, matched by Type.
+describe("Q-SYS panel export and import", async () => {
+  const { before: setup, after: teardown } = await import("node:test");
+  const { FakeQrcServer } = await import("./qsys/fake-qrc-server.js");
+  const { qsysService } = await import("./qsys/qsys-service.js");
+  const { qsysWatch } = await import("./qsys/qsys-watch.js");
+  const { setNamedSubscriberCheck } = await import("./broadcaster.js");
+
+  const fake = new FakeQrcServer();
+  const ctl = (Name: string, Type: string) => ({ Name, Type, Value: 0, String: "0", Position: 0, Direction: "Read/Write", ...(Type === "Float" ? { ValueMin: -100, ValueMax: 10 } : {}) });
+  fake.components.set("Main_Mixer", [ctl("gain", "Float"), ctl("mute", "Boolean")]);
+  fake.componentTypes.set("Main_Mixer", "mixer");
+  fake.components.set("Stage_Mixer", [ctl("gain", "Float"), ctl("mute", "Boolean")]);
+  fake.componentTypes.set("Stage_Mixer", "mixer");
+  fake.components.set("Hall_Gain", [ctl("gain", "Float")]);
+  fake.componentTypes.set("Hall_Gain", "gain");
+
+  setup(async () => {
+    const port = await fake.start();
+    setNamedSubscriberCheck(() => false);
+    qsysService.configure({ host: "127.0.0.1", port, user: "", enabled: true, volunteerMeterHz: 10, staffMeterHz: 20 }, null);
+    for (let i = 0; i < 200000 && qsysService.transport === null; i++) await new Promise((r) => setImmediate(r));
+    await qsysWatch.recompute();
+  });
+  teardown(async () => {
+    qsysService.stop();
+    await fake.stop();
+  });
+
+  const fader = (id: string, component: string, control: string, extra: Record<string, unknown> = {}) =>
+    ({ id, x: 0, y: 0, w: 0.1, h: 0.1, z: 0, config: { type: "qsys-fader", binding: { component, control, ...extra }, orientation: "vertical", showDb: true, steps: false, stepDb: 1 } });
+  const mute = (id: string, component: string, control: string) => ({ id, x: 0, y: 0, w: 0.1, h: 0.1, z: 0, config: { type: "qsys-mute", binding: { component, control } } });
+  const withObjects = (id: string, slug: string, name: string, objects: unknown[], kind = "volunteer") =>
+    panel(id, slug, name, { layout: { ...LAYOUT, objects }, qsys: { kind, slug, siblings: [], returnAfterMin: 5 } });
+  const file = (views: unknown[], qsysComponents?: Record<string, string>) => ({ ...bundle(views), ...(qsysComponents ? { qsysComponents } : {}) });
+  // Sanctuary_Mixer and Room_Presets are not in the design; Main_Mixer is.
+  const sanctuary = () => withObjects("a", "sanctuary", "Sanctuary mixer", [
+    fader("f1", "Sanctuary_Mixer", "gain"),
+    mute("m1", "Sanctuary_Mixer", "mute"),
+    { id: "c", x: 0, y: 0, w: 1, h: 1, z: 0, config: { type: "container" }, children: [fader("f2", "Sanctuary_Mixer", "gain")] },
+    fader("f3", "Main_Mixer", "gain"),
+    fader("f4", "Lobby_Gain", "gain"),
+  ], "staff");
+  const types = { Sanctuary_Mixer: "mixer", Lobby_Gain: "gain" };
+  const post = (path: string, body: unknown) => callRoute(qsysRoutes, path, { method: "POST", body });
+  const objectsOf = (v: View | undefined) => {
+    const out: { id: string; component: string }[] = [];
+    const walk = (list: { id: string; config: { binding?: { component: string } }; children?: unknown[] }[]) => {
+      for (const o of list) {
+        if (o.config.binding) out.push({ id: o.id, component: o.config.binding.component });
+        if (o.children) walk(o.children as never);
+      }
+    };
+    walk((v?.layout?.objects ?? []) as never);
+    return out;
+  };
+
+  it("the preview reads a file and writes nothing: panels, addresses, counts, missing components with same-Type candidates", async () => {
+    await seedViews([panel("p1", "sanctuary", "Local")]);
+    const before = JSON.stringify(await have());
+    const r = await post("/api/qsys/panels/import-preview", file([sanctuary()], types));
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    const p = r.json as { panels: { id: string; slug: string; landsAt: string; kind: string; objects: number }[]; objects: number; coreConnected: boolean; missing: { component: string; type: string | null; objects: number; controls: string[]; candidates: string[] }[] };
+    assert.deepEqual(p.panels.map((x) => [x.id, x.slug, x.landsAt, x.kind, x.objects]), [["a", "sanctuary", "sanctuary-2", "staff", 6]]);
+    assert.equal(p.coreConnected, true);
+    // Candidates are the design's components of the file's recorded Type, and no others.
+    assert.deepEqual(p.missing.map((m) => [m.component, m.type, m.objects, m.controls, m.candidates]), [
+      ["Lobby_Gain", "gain", 1, ["gain"], ["Hall_Gain"]],
+      ["Sanctuary_Mixer", "mixer", 3, ["gain", "mute"], ["Main_Mixer", "Stage_Mixer"]],
+    ]);
+    assert.equal(JSON.stringify(await have()), before, "a preview wrote");
+  });
+
+  it("a component the file does not say the Type of is offered no candidates", async () => {
+    await seedViews([]);
+    const r = await post("/api/qsys/panels/import-preview", file([sanctuary()]));
+    const m = (r.json as { missing: { component: string; type: string | null; candidates: string[] }[] }).missing;
+    assert.deepEqual(m.map((x) => [x.component, x.type, x.candidates]), [["Lobby_Gain", null, []], ["Sanctuary_Mixer", null, []]]);
+  });
+
+  it("the preview refuses a file the import would refuse, with the importer's message, and a file with no panel", async () => {
+    await seedViews([]);
+    const bad = await post("/api/qsys/panels/import-preview", { ...file([sanctuary()]), version: 9 });
+    assert.equal(bad.status, 400);
+    assert.match((bad.json as { error: string }).error, /unsupported version 9/);
+    const slug = await post("/api/qsys/panels/import-preview", file([panel("x", "Bad Slug", "Lobby volume")]));
+    assert.equal(slug.status, 400);
+    assert.match((slug.json as { error: string }).error, /Q-SYS panel settings that are refused/);
+    const none = await post("/api/qsys/panels/import-preview", file([panel("x", "ok", "Plain", { qsys: null })]));
+    assert.equal(none.status, 400);
+    assert.match((none.json as { error: string }).error, /no Q-SYS panels/);
+  });
+
+  it("a remap rebinds every object of the matched component, in containers too, and leaves the others unbound and reported", async () => {
+    await seedViews([]);
+    const wrapped = await importBundle({ bundle: file([sanctuary()], types), qsysRemap: { Sanctuary_Mixer: "Main_Mixer" } });
+    assert.equal(wrapped.status, 200, JSON.stringify(wrapped.json));
+    const report = wrapped.json as Report & { qsysImport: { remaps: { from: string; to: string; objects: number }[]; unbound: number } };
+    assert.deepEqual(report.qsysImport, { remaps: [{ from: "Sanctuary_Mixer", to: "Main_Mixer", objects: 3 }], unbound: 1 });
+    const landed = (await have()).find((v) => v.name === "Sanctuary mixer");
+    assert.deepEqual(objectsOf(landed).map((o) => o.component), ["Main_Mixer", "Main_Mixer", "Main_Mixer", "Main_Mixer", "Lobby_Gain"]);
+  });
+
+  it("a remap to a component of another Type, one not in the design, or of a component the file does not use is refused whole and writes nothing", async () => {
+    await seedViews([]);
+    const attempts: [string, Record<string, string>, RegExp][] = [
+      ["another Type", { Sanctuary_Mixer: "Hall_Gain" }, /is a gain component and "Sanctuary_Mixer" is a mixer/],
+      ["not in the design", { Sanctuary_Mixer: "Ghost" }, /not a component in the design/],
+      ["a component the design has", { Main_Mixer: "Stage_Mixer" }, /not a component this file uses that the design lacks/],
+      ["a component the file never names", { Nobody: "Main_Mixer" }, /not a component this file uses/],
+    ];
+    for (const [what, qsysRemap, message] of attempts) {
+      const r = await importBundle({ bundle: file([sanctuary()], types), qsysRemap });
+      assert.equal(r.status, 400, `${what}: ${JSON.stringify(r.json)}`);
+      assert.match((r.json as { error: string }).error, message, what);
+      assert.deepEqual(await have(), [], `${what}: something was written`);
+    }
+    // No Type recorded in the file: nothing can stand in for it.
+    const untyped = await importBundle({ bundle: file([sanctuary()]), qsysRemap: { Sanctuary_Mixer: "Main_Mixer" } });
+    assert.equal(untyped.status, 400);
+    assert.match((untyped.json as { error: string }).error, /does not say what "Sanctuary_Mixer" is/);
+    // Not text, or a kind that is neither: refused before the file is read.
+    assert.equal((await importBundle({ bundle: file([sanctuary()], types), qsysRemap: { Sanctuary_Mixer: 7 } })).status, 400);
+    assert.equal((await importBundle({ bundle: file([sanctuary()], types), qsysKinds: { a: "guest" } })).status, 400);
+    assert.deepEqual(await have(), []);
+  });
+
+  it("a kind chosen per panel lands, the report names both kinds, and one [qsys] line names the panels and the remaps", async () => {
+    await seedViews([]);
+    const lines: string[] = [];
+    const log = mock.method(console, "log", (...a: unknown[]) => void lines.push(a.map(String).join(" ")));
+    let r;
+    try {
+      r = await importBundle({ bundle: file([sanctuary(), withObjects("b", "lobby", "Lobby volume", [mute("m", "Main_Mixer", "mute")])], types), qsysKinds: { a: "volunteer" }, qsysRemap: { Sanctuary_Mixer: "Stage_Mixer" } });
+    } finally {
+      log.mock.restore();
+    }
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    const report = r.json as { qsysPanels: { name: string; kind: string; fileKind: string }[] };
+    assert.deepEqual(report.qsysPanels.map((p) => [p.name, p.kind, p.fileKind]), [["Sanctuary mixer", "volunteer", "staff"], ["Lobby volume", "volunteer", "volunteer"]]);
+    assert.equal((await have()).find((v) => v.name === "Sanctuary mixer")?.qsys?.kind, "volunteer");
+    const mine = lines.filter((l) => l.startsWith("[qsys] imported"));
+    assert.equal(mine.length, 1, "one line per import");
+    assert.match(mine[0]!, /imported 2 panel\(s\): "Sanctuary mixer" \/qsys\/sanctuary \(volunteer, file said staff\), "Lobby volume" \/qsys\/lobby \(volunteer\); remapped Sanctuary_Mixer -> Stage_Mixer \(3 objects\); 1 object\(s\) left unbound/);
+  });
+
+  it("export holds the panels asked for in one file with each used component's Type; an unknown id is 404 and a view that is not a panel is refused", async () => {
+    await seedViews([withObjects("a", "sanctuary", "Sanctuary mixer", [fader("f", "Main_Mixer", "gain"), fader("g", "Gone", "gain")]), withObjects("b", "lobby", "Lobby volume", [mute("m", "Hall_Gain", "gain")]), panel("plain", "x", "Plain", { qsys: null })]);
+    const one = await post("/api/qsys/panels/export", { panelIds: ["a"] });
+    assert.equal(one.status, 200);
+    const single = one.json as { roots?: string[]; views: { id: string }[]; qsysComponents?: Record<string, string> };
+    assert.equal(single.roots, undefined, "a single export is the view export it always was");
+    assert.deepEqual(single.qsysComponents, { Main_Mixer: "mixer" }, "a component the Core lacks has no Type to record");
+    const many = await post("/api/qsys/panels/export", { panelIds: ["a", "b", "a"] });
+    const multi = many.json as { roots?: string[]; views: { id: string }[]; qsysComponents?: Record<string, string> };
+    assert.deepEqual(multi.roots, ["a", "b"]);
+    assert.deepEqual(multi.qsysComponents, { Hall_Gain: "gain", Main_Mixer: "mixer" });
+    assert.equal((await post("/api/qsys/panels/export", { panelIds: ["nope"] })).status, 404);
+    assert.equal((await post("/api/qsys/panels/export", { panelIds: ["plain"] })).status, 400);
+    assert.equal((await post("/api/qsys/panels/export", { panelIds: [] })).status, 400);
+    assert.equal((await post("/api/qsys/panels/export", { panelIds: [7] })).status, 400);
+    // The exported file imports whole, both panels.
+    await seedViews([]);
+    const back = await importBundle(many.json);
+    assert.equal(back.status, 200, JSON.stringify(back.json));
+    assert.deepEqual((back.json as Report).qsysPanels.map((p) => p.name), ["Sanctuary mixer", "Lobby volume"]);
+  });
+
+  it("with no Core connected the preview matches nothing, and a remap is refused while an import without one still lands", async () => {
+    await seedViews([]);
+    const catalog = qsysService.getCatalog;
+    qsysService.getCatalog = () => null;
+    try {
+      const pv = await post("/api/qsys/panels/import-preview", file([sanctuary()], types));
+      assert.deepEqual(pv.json && { c: (pv.json as { coreConnected: boolean }).coreConnected, m: (pv.json as { missing: unknown[] }).missing }, { c: false, m: [] });
+      const remap = await importBundle({ bundle: file([sanctuary()], types), qsysRemap: { Sanctuary_Mixer: "Main_Mixer" } });
+      assert.equal(remap.status, 400);
+      assert.match((remap.json as { error: string }).error, /no Q-SYS Core is connected/);
+      assert.deepEqual(await have(), []);
+      const plain = await importBundle({ bundle: file([sanctuary()], types), qsysKinds: { a: "volunteer" } });
+      assert.equal(plain.status, 200, JSON.stringify(plain.json));
+      assert.equal((plain.json as { qsysImport: { unbound: number | null } }).qsysImport.unbound, null, "bindings were said to be checked with no Core");
+    } finally {
+      qsysService.getCatalog = catalog;
+    }
+  });
+});
