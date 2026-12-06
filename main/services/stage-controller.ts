@@ -4649,6 +4649,10 @@ export class StageController {
    *   here, and every other panel whose cog lists the old slug lists the new one.
    */
   async setViewQsys(id: string, block: QsysPanelBlock | null): Promise<StageState> {
+    return this.viewWrites.enqueue(() => this.setViewQsysNow(id, block));
+  }
+
+  private async setViewQsysNow(id: string, block: QsysPanelBlock | null): Promise<StageState> {
     const view = this.requireView(id, "views:setQsys");
     const refused = this.qsysPanelRefusal(id, block);
     if (refused) {
@@ -4706,6 +4710,10 @@ export class StageController {
    * can be dismissed too), and logged whole. 404 when the view keeps nothing like it.
    */
   async dismissQsysInactive(id: string, entry: unknown): Promise<StageState> {
+    return this.viewWrites.enqueue(() => this.dismissQsysInactiveNow(id, entry));
+  }
+
+  private async dismissQsysInactiveNow(id: string, entry: unknown): Promise<StageState> {
     const view = this.requireView(id, "views:dismissQsysInactive");
     const kept: unknown[] = Array.isArray(view.qsysInactive) ? view.qsysInactive : [];
     const want = JSON.stringify(entry);
