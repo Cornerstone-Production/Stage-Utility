@@ -52,6 +52,7 @@ afterEach(() => cleanup());
 function badgeText(props: {
   connection: string;
   message?: string | null;
+  cause?: string | null;
   inbound?: boolean;
 }): string {
   const { container } = render(
@@ -59,6 +60,7 @@ function badgeText(props: {
       <ConnectionBadge
         connection={props.connection as never}
         message={props.message ?? null}
+        cause={props.cause}
         inbound={props.inbound}
       />
     </TooltipProvider>,
@@ -145,6 +147,18 @@ describe("what the badge did before, unchanged", () => {
     const why = "Can't reach 192.0.2.50:1025 — ECONNREFUSED";
     const text = badgeText({ connection: "error", message: why });
     assert.equal(text, why, "the error branch must not grow a second label");
+  });
+
+  test("an error with a cause shows the cause, and the whole sentence is its accessible name", () => {
+    // The tooltip itself needs a hover; the accessible name is the same string.
+    const sentence = "No API password is set · add it under Wireless Gear";
+    const text = badgeText({ connection: "error", message: sentence, cause: "No API password" });
+    assert.equal(text, "No API password", "the badge must show only the cause");
+    assert.equal(document.querySelector("[aria-label]")?.getAttribute("aria-label"), sentence, "a screen reader would not hear where to fix it");
+  });
+
+  test("a cause is only for an error", () => {
+    assert.equal(badgeText({ connection: "connected", message: null, cause: "No API password" }), "Connected");
   });
 
   test("an error with no message is still labelled", () => {
