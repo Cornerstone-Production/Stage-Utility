@@ -76,21 +76,16 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       actions: read
+      contents: read
     steps:
-      - name: Name any survival job that never got a runner
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
-          ATTEMPT: ${{ github.run_attempt }}
-        run: |
-          starved=$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs" --paginate \
-            --jq '.jobs[] | select((.name | startswith("survival")) and .conclusion == "cancelled" and ((.runner_name // "") == "") and ((.steps // []) | length) == 0) | .name')
-          if [ -z "$starved" ]; then
-            echo "The cancelled survival job had a runner; read its log."
-            exit 0
-          fi
-          while IFS= read -r name; do
-            echo "::error title=No runner::$name was cancelled before any runner picked it up. Nothing in the survival scripts ran; rerun the job."
-          done <<< "$starved"
-          exit 1
+      # Only the composite action is needed from the repository, not the code.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/actions
+          persist-credentials: false
+      - uses: $/.github/actions/runner-check
+        with:
+          token: ${{ github.token }}
+          prefixes: survival
+          label: survival
+          advice: Nothing in the survival scripts ran; rerun the job.
