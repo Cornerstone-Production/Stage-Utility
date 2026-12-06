@@ -60,6 +60,7 @@ describe("the wait runs to the next top of the hour, at least two minutes away",
   const cases: Array<[string, [number, number, number], number, string]> = [
     ["14:05:00 waits 55 min to 15:00", [14, 5, 0], 3300, "15:00 UTC (in 55 min)"],
     ["14:58:00 waits 2 min to 15:00", [14, 58, 0], 120, "15:00 UTC (in 2 min)"],
+    ["14:58:01 waits past 15:00 to 16:00, the longest wait", [14, 58, 1], 3719, "16:00 UTC (in 62 min)"],
     ["14:59:30 waits past 15:00 to 16:00", [14, 59, 30], 3630, "16:00 UTC (in 61 min)"],
     ["14:00:00 exactly waits a full hour", [14, 0, 0], 3600, "15:00 UTC (in 60 min)"],
     ["23:30:00 crosses the day to 00:00", [23, 30, 0], 1800, "00:00 UTC (in 30 min)"],
@@ -81,9 +82,8 @@ describe("the wait runs to the next top of the hour, at least two minutes away",
     assert.equal(r.log.length, 1, r.log.join("\n"));
   });
 
-  it("times out only after the longest wait", () => {
-    // The longest is 3719 s, from 119 s before an hour, with five minutes for the runner.
-    assert.ok((job["timeout-minutes"] ?? 0) * 60 > 3719 + 300, `timeout-minutes: ${job["timeout-minutes"]}`);
+  it("times out only after the longest wait, 3719 s, with room for the runner", () => {
+    assert.equal(job["timeout-minutes"], 75);
   });
 });
 
@@ -101,7 +101,8 @@ describe("it only waits and dispatches", () => {
     assert.deepEqual(Object.keys(doc.jobs), ["wait"]);
     assert.deepEqual(doc.permissions, {});
     assert.deepEqual(job.permissions, { actions: "write" });
-    assert.deepEqual(job.steps?.filter((st) => st.uses !== undefined), []);
+    assert.equal(job.steps?.length, 1, "a second step can check out or run code");
+    assert.equal(step?.uses, undefined);
     assert.deepEqual(step?.env, { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" });
   });
 

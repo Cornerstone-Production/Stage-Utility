@@ -95,8 +95,9 @@ stops, the same way, when nothing is new.
 A push runs the copy of the workflow on the branch pushed to, so the wait runs from
 `beta`'s own copy and a change to it takes effect when it merges to `beta`.
 
-Until a run has gated it, `beta`'s newest merge carries no `build` status, so the release
-pull request shows none for its head for up to an hour.
+Until a run has gated it, `beta`'s newest merge carries no `build` status, and the wait
+shows as a check in progress on it, so the release pull request shows its head pending for
+up to an hour.
 
 ## Tracks
 

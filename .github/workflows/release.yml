@@ -103,7 +103,8 @@ jobs:
         run: node --no-warnings scripts/verified-tree.ts
 
   # Every new head, releasable or not: each push to main, and beta's head at
-  # the hour after a merge (or when dispatched). This is the only gate either gets (ci.yml runs on pull requests only), and it is the merged tree that
+  # the hour after a merge (or when dispatched). This is the only gate either
+  # gets (ci.yml runs on pull requests only), and it is the merged tree that
   # matters: two PRs each green on their own branch have never been tested
   # together until they meet here. A chore-only push that skipped this would
   # leave the merge unverified until the next releasable one.
@@ -465,8 +466,9 @@ jobs:
           # for the hour, is a normal hour. That is not a failure: this run's
           # version was computed against a HEAD that is now stale, and the next
           # run for the branch (on beta, the one the newer merge's wait dispatches
-          # at the next hour; on main, the run for the newer push) releases everything since the last tag, at the
-          # correct level for the combined set. So stand down green, and do not
+          # at the next hour; on main, the run for the newer push) releases
+          # everything since the last tag, at the correct level for the combined
+          # set. So stand down green, and do not
           # re-check and release again in this run, which would be a second pass
           # of the gate. Never force: deployments track beta and a rewrite breaks
           # their in-app updater.
