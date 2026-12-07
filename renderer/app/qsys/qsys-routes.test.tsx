@@ -107,8 +107,8 @@ interface Server {
   importAnswer: { status: number; body: unknown } | null;
   posts: Record<string, unknown>[];
   allow: { entries: unknown[]; invalid: string | null; rev: string };
-  /** While set, a PUT of the allowlist answers only once it resolves. */
-  holdPut: Promise<void> | null;
+  /** While set, a PUT of the allowlist, or an Allow, answers only once it resolves. */
+  holdWrite: Promise<void> | null;
   /** What /api/qsys/catalog answers. */
   catalog: typeof CATALOG;
   repairs: unknown[];
@@ -147,7 +147,7 @@ function freshServer(): Server {
     posts: [],
     allow: structuredClone(ALLOW),
     catalog: structuredClone(CATALOG),
-    holdPut: null,
+    holdWrite: null,
     repairs: [],
     pinSet: false,
     pinPuts: [],
@@ -243,7 +243,7 @@ const f = stubFetchWithLog((url, init) => {
     server.puts.push(body);
     server.allow = { entries: body.entries, invalid: null, rev: `r${server.puts.length + 1}` };
     const answer = ok({ entries: body.entries, rev: server.allow.rev });
-    return server.holdPut ? server.holdPut.then(() => answer) : answer;
+    return server.holdWrite ? server.holdWrite.then(() => answer) : answer;
   }
   if (url === "/api/qsys/allowlist/allow") {
     const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
@@ -254,7 +254,8 @@ const f = stubFetchWithLog((url, init) => {
     if (body.dryRun === true) return ok({ count: added.length, components: 1, room: server.allowRoom });
     const entries = [...(server.allow.entries as unknown[]), ...added];
     server.allow = { entries, invalid: null, rev: `allowed${server.allows.length}` };
-    return ok({ entries, rev: server.allow.rev, added });
+    const answer = ok({ entries, rev: server.allow.rev, added });
+    return server.holdWrite ? server.holdWrite.then(() => answer) : answer;
   }
   if (url === "/api/qsys/allowlist/remove") {
     const body = JSON.parse(String(init?.body ?? "{}")) as { component: string; control: string };
@@ -1622,6 +1623,17 @@ describe("/qsys/manage allowlist, grouped by component", () => {
     await click(groupButton("Interface_11"));
     assert.equal(rowControls("Interface_11").length, 0, "a click during a search did not close the group");
     assert.deepEqual(stored(), ["Interface_2"], "a search's own opening and closing was written over the operator's choice");
+    // Open all and Close all during a search act on what it shows, and leave the kept choice alone.
+    await click(button("Close all"));
+    assert.equal(document.querySelectorAll("[data-qsys-allow-row]").length, 0, "Close all during a search left rows open");
+    assert.deepEqual(stored(), ["Interface_2"], "Close all during a search wrote the kept open groups");
+    await click(button("Open all"));
+    assert.equal(rowControls("Interface_11").length, 3, "Open all during a search left a group shut");
+    assert.deepEqual(stored(), ["Interface_2"], "Open all during a search wrote the kept open groups");
+    // A new search starts with nothing closed.
+    await click(groupButton("Interface_11"));
+    await search("interface_1");
+    assert.equal(groupButton("Interface_11").getAttribute("aria-expanded"), "true", "a new search kept the last search's closed groups");
     await click(screen.getByLabelText("Clear search"));
     assert.deepEqual(groupNames(), ["Interface_2", "Interface_11", "Orphan"]);
     assert.deepEqual([...document.querySelectorAll("[data-qsys-allow-group] button[aria-expanded=true]")].map((b) => b.closest("[data-qsys-allow-group]")?.getAttribute("data-qsys-allow-group")), ["Interface_2"], "clearing the search did not restore the open groups");
@@ -1664,6 +1676,7 @@ describe("/qsys/manage allowlist, grouped by component", () => {
   test("Remove all asks, then saves the list without the component at once, naming the revision it read", async () => {
     render(React.createElement(ConfirmHost));
     seed();
+    f.logs.length = 0;
     await open("/qsys/manage");
     await click(button("Remove all controls on Interface_11"));
     const dialog = () => document.querySelector('[role="alertdialog"], [role="dialog"]')?.textContent ?? "";
@@ -1680,6 +1693,7 @@ describe("/qsys/manage allowlist, grouped by component", () => {
     assert.deepEqual(server.removed, [], "Remove all went control by control");
     assert.deepEqual(groupNames(), ["Interface_2", "Orphan"]);
     assert.match(document.body.textContent ?? "", /Removed 3 controls on Interface_11\./);
+    assert.deepEqual(f.logs, [{ tag: "qsys", message: "removed all 3 controls on Interface_11 from the allowlist" }], "the removal is not on /log");
   });
 
   test("Remove all over a list that changed elsewhere is refused, reads the list again, and keeps it", async () => {
@@ -1733,19 +1747,53 @@ describe("/qsys/manage allowlist, grouped by component", () => {
     await open("/qsys/manage");
     await openGroup("Interface_11");
     let release!: () => void;
-    server.holdPut = new Promise<void>((resolve) => {
+    server.holdWrite = new Promise<void>((resolve) => {
       release = resolve;
     });
     await click(button("Remove all controls on Interface_11"));
     await click(screen.getByRole("button", { name: "Remove 3 controls" }));
     // The save is in flight; the operator opens another group meanwhile.
     await click(groupButton("Orphan"));
-    server.holdPut = null;
+    server.holdWrite = null;
     release();
     await wait(40);
     assert.deepEqual(groupNames(), ["Interface_2", "Orphan"]);
     assert.equal(groupButton("Orphan").getAttribute("aria-expanded"), "true", "the group opened during the save was shut when it landed");
     assert.deepEqual(stored(), ["Orphan"], "the save wrote an older open set over the operator's choice");
+  });
+
+  test("adding a control during a search drops the search, so the group it lands in shows, open", async () => {
+    seed();
+    await open("/qsys/manage");
+    await search("orphan");
+    assert.deepEqual(groupNames(), ["Orphan"]);
+    await click(screen.getByRole("button", { name: "Add a control" }));
+    await wait(40);
+    await click(document.querySelector(`[data-qsys-component="${MIX}"]`)!);
+    await click(document.querySelector('[data-qsys-control="meter"]')!);
+    assert.equal((screen.getByLabelText("Find a component or control") as HTMLInputElement).value, "", "the search that hid the new control is still up");
+    assert.ok(groupNames().includes(MIX), "the group the control landed in is hidden");
+    assert.deepEqual(rowControls(MIX), ["meter"]);
+  });
+
+  test("a group opened while Allow all is in flight stays open beside the allowed one", async () => {
+    seed();
+    await open("/qsys/manage");
+    let release!: () => void;
+    server.holdWrite = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await click(screen.getByRole("button", { name: "Add a control" }));
+    await wait(40);
+    await click(screen.getByRole("button", { name: `Allow all writable controls of ${MIX}` }));
+    // The Allow is in flight; the operator opens another group meanwhile.
+    await click(groupButton("Orphan"));
+    server.holdWrite = null;
+    release();
+    await wait(40);
+    assert.equal(groupButton(MIX).getAttribute("aria-expanded"), "true", "the allowed component's group did not open");
+    assert.equal(groupButton("Orphan").getAttribute("aria-expanded"), "true", "opening the allowed group shut the one opened during the Allow");
+    assert.deepEqual(stored()?.sort(), [MIX, "Orphan"].sort());
   });
 
   test("1300 controls over 35 components draw collapsed, then open all at once", async () => {
