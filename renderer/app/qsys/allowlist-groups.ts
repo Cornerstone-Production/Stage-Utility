@@ -48,10 +48,10 @@ export function viewOf(g: AllowGroup, needle: string): { items: AllowItem[]; par
   return items.length > 0 ? { items, partial: items.length < g.items.length } : null;
 }
 
-/** `text` cut into runs, those that match the needle marked. */
+/** `text` cut into runs, those that match the needle marked. Nothing is marked when lower-casing changes the text's length ("İ"): a hit's place in the lower-cased text would be off in the original. */
 export function matchRuns(text: string, needle: string): { text: string; hit: boolean }[] {
-  if (!needle) return [{ text, hit: false }];
   const low = text.toLowerCase();
+  if (!needle || low.length !== text.length) return [{ text, hit: false }];
   const runs: { text: string; hit: boolean }[] = [];
   let at = 0;
   for (let j = low.indexOf(needle, at); j >= 0; j = low.indexOf(needle, at)) {

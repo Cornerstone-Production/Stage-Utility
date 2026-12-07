@@ -65,6 +65,10 @@ describe("matchRuns", () => {
     assert.deepEqual(matchRuns("Gain.gain", "gain"), [{ text: "Gain", hit: true }, { text: ".", hit: false }, { text: "gain", hit: true }]);
     assert.deepEqual(matchRuns("abc", ""), [{ text: "abc", hit: false }]);
   });
+  test("marks nothing when lower-casing changes the length, rather than a shifted run", () => {
+    // "İ" lower-cases to two code units, so every index after it is one off in the original.
+    assert.deepEqual(matchRuns("İ_gain", "gain"), [{ text: "İ_gain", hit: false }]);
+  });
 });
 
 describe("editedKeys", () => {
