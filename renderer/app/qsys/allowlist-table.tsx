@@ -1,14 +1,11 @@
-// The allowlist as the manage page draws it: a toolbar (search, Open all, Close all) over one
-// collapsible group per component, each holding its controls' rows.
-//
-// The grouping, search and edit tracking are allowlist-groups.ts; what a row's controls and the
-// group buttons DO (edit, remove, save) stays in AllowlistSection, which owns the list.
+// The allowlist drawn as one collapsible group per component. The pure grouping and search are
+// allowlist-groups.ts; what an edit or a removal does stays with AllowlistSection, which owns the list.
 //
 // NOT unit-tested, and checked in a browser instead (qsys-routes.test.tsx says the same of the
 // page): the layout. jsdom loads no stylesheet and measures nothing, so the sideways scroll at
-// a phone's width, the column header and Remove / Remove all staying put while it scrolls,
-// the opaque backing under them, the Save bar sticking to the window and the
-// chevron's turn are all invisible to a test.
+// a phone's width, the steppers hidden in a narrow table, the column header and Remove /
+// Remove all staying put while it scrolls, the opaque backing under them, the Save bar
+// sticking to the window and the chevron's turn are all invisible to a test.
 
 import { memo, useCallback, useState } from "react";
 import { ChevronRightIcon, SearchIcon, XIcon } from "lucide-react";
@@ -31,7 +28,7 @@ const ROW = cn(
   "*:min-w-0 *:py-1 *:pr-3 @max-[560px]/tbl:*:pr-2",
 );
 // A narrow column has no room for the steppers: the number itself is the field.
-const NARROW_NUMBER = "w-36 @max-[560px]/tbl:w-19 @max-[560px]/tbl:[&>div]:hidden";
+const NARROW_NUMBER = "w-36 @max-[560px]/tbl:w-19 @max-[560px]/tbl:[&_[data-number-steppers]]:hidden";
 const STICKY_END = cn("sticky right-0 pl-2! pr-0! text-right", OPAQUE_SURFACE);
 
 /** Where a name may wrap: after a dot, underscore or slash. */
@@ -198,7 +195,6 @@ export function AllowlistTable({ groups, view, nonNumeric, edited, savedKeys, bu
     const v = viewOf(g, needle);
     return v ? [{ g, ...v }] : [];
   });
-  const allNames = groups.map((g) => g.component);
   const shownNames = shown.map((s) => s.g.component);
 
   return (
@@ -229,17 +225,17 @@ export function AllowlistTable({ groups, view, nonNumeric, edited, savedKeys, bu
           <Num n={total} /> {total === 1 ? "control" : "controls"} on <Num n={groups.length} /> {groups.length === 1 ? "component" : "components"}
         </span>
         <span className="flex">
-          <Button size="small" variant="transparent" onClick={() => view.openAll(needle ? shownNames : allNames)}>
+          <Button size="small" variant="transparent" onClick={() => view.openAll(shownNames)}>
             Open all
           </Button>
-          <Button size="small" variant="transparent" onClick={() => view.closeAll(needle ? shownNames : allNames)}>
+          <Button size="small" variant="transparent" onClick={() => view.closeAll(shownNames)}>
             Close all
           </Button>
         </span>
       </div>
       <div className="@container/tbl overflow-x-auto rounded-xl border border-line bg-surface" data-qsys-allowlist-scroller>
         <div className="w-max min-w-full text-footnote" data-qsys-allowlist>
-          <div className={cn(ROW, "min-h-8 border-t-0 text-caption1 font-medium text-fg-muted @max-[560px]/tbl:pl-8")} data-qsys-allowlist-head>
+          <div className={cn(ROW, "min-h-8 border-t-0 text-caption1 font-medium text-fg-muted")} data-qsys-allowlist-head>
             <div>Control</div>
             <div>Min</div>
             <div>Max</div>
@@ -259,6 +255,7 @@ export function AllowlistTable({ groups, view, nonNumeric, edited, savedKeys, bu
               <div key={g.component} data-qsys-allow-group={g.component}>
                 {/* Sticky and as wide as the scroller, so the group's name and Remove all stay in view while the rows beyond scroll. */}
                 <div className="sticky left-0 flex w-[100cqw] items-stretch border-t border-line pr-2">
+                  {/* The {" "} between its spans keep the button's accessible name in separate words. */}
                   <button
                     type="button"
                     aria-expanded={open}
