@@ -529,7 +529,8 @@ On import:
   and whether it asks for a hold; closed groups draw no rows, so a large list stays
   quick. Which groups are open is kept in this browser (`localStorage`, key
   `qsys-allowlist-open`); the page works the same where storage is blocked, and
-  the choice then lasts only for the visit. **Open all** and **Close all** act on every
+  the choice then lasts only for the visit. A component taken off the list is no
+  longer kept as open, so allowed again later its group starts closed. **Open all** and **Close all** act on every
   group. **Find a component or control** filters as you type, over Code Names, type
   words and control names, ignoring case, and marks what matched. A group that
   matches by name or type shows all its controls; one that matches only by control

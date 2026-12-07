@@ -8,7 +8,7 @@
 // sticking to the window and the chevron's turn are all invisible to a test. So is the
 // deferred search: act() flushes the deferred render with the keystroke's own.
 
-import { memo, useCallback, useDeferredValue, useState } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useState } from "react";
 import { ChevronRightIcon, SearchIcon, XIcon } from "lucide-react";
 
 import type { AllowEntry } from "@main/types/qsys";
@@ -53,22 +53,16 @@ function Hl({ text, needle }: { text: string; needle: string }) {
 
 // ── Open state and search ────────────────────────────────────────────────────
 
-/** What the operator is looking at: which groups are open, and the search over them. */
+/** Which groups are open, and the search over them; `needle` is the search as matched, deferred so typing stays quick. */
 export interface AllowView {
   query: string;
-  /** The search as matched: trimmed, lower-case, and deferred, so typing stays quick on a long list. Empty is no search. */
   needle: string;
   setQuery: (query: string) => void;
   isOpen: (component: string) => boolean;
   toggle: (component: string) => void;
-  /** Every group in the list, or, during a search, every group the search shows. */
   openAll: (components: readonly string[]) => void;
-  /** Every group, or, during a search, every group the search shows. */
   closeAll: (components: readonly string[]) => void;
-  /** Open one group and drop a search that could hide what was just added to it. */
   reveal: (component: string) => void;
-  /** The group has gone from the list. */
-  forget: (component: string) => void;
 }
 
 /**
@@ -76,21 +70,28 @@ export interface AllowView {
  * search opens what it finds and, while it runs, its own opening and closing are kept apart
  * from that, so clearing it puts the groups back as they were. The page works without
  * storage: a choice that cannot be kept still holds for the visit.
+ *
+ * `read` is the saved list as last read, and `groups` the list as shown: each time the list
+ * is read, a kept name that is no longer a group on it goes, so a component removed and
+ * allowed again later does not open on its own.
  */
-export function useAllowView(): AllowView {
+export function useAllowView(read: object | null, groups: readonly AllowGroup[]): AllowView {
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set(readStored(OPEN_KEY, (raw) => parseOpen(raw), [])));
-  /** The groups open now, for what is called after an await (reveal, forget): the render that made the call is stale by then. */
-  const openedNow = useLatestRef(opened);
-  const [query, setQueryNow] = useState("");
+  const [query, setQuery] = useState("");
+  const needle = useDeferredValue(needleOf(query));
   /** Groups the operator closed during the current search. A new search starts with none. */
   const [shut, setShut] = useState<ReadonlySet<string>>(new Set());
-  const needle = useDeferredValue(needleOf(query));
-  useResyncOn([needle], () => setShut(new Set()));
 
-  const keep = (next: ReadonlySet<string>) => {
-    setOpened(next);
-    writeStored(OPEN_KEY, JSON.stringify([...next]));
-  };
+  useResyncOn([needle], () => setShut(new Set()));
+  useResyncOn([read], () => {
+    if (!read) return;
+    const listed = new Set(groups.map((g) => g.component));
+    setOpened((was) => ([...was].every((name) => listed.has(name)) ? was : new Set([...was].filter((name) => listed.has(name)))));
+  });
+  useEffect(() => {
+    writeStored(OPEN_KEY, JSON.stringify([...opened]));
+  }, [opened]);
+
   const flip = (set: ReadonlySet<string>, name: string) => {
     const next = new Set(set);
     if (!next.delete(name)) next.add(name);
@@ -100,18 +101,15 @@ export function useAllowView(): AllowView {
   return {
     query,
     needle,
-    setQuery: setQueryNow,
+    setQuery,
     isOpen: (name) => (needle ? !shut.has(name) : opened.has(name)),
-    toggle: (name) => (needle ? setShut(flip(shut, name)) : keep(flip(opened, name))),
-    openAll: (names) => (needle ? setShut(new Set()) : keep(new Set(names))),
-    closeAll: (names) => (needle ? setShut(new Set(names)) : keep(new Set())),
+    toggle: (name) => (needle ? setShut(flip(shut, name)) : setOpened(flip(opened, name))),
+    openAll: (names) => (needle ? setShut(new Set()) : setOpened(new Set(names))),
+    closeAll: (names) => (needle ? setShut(new Set(names)) : setOpened(new Set())),
+    // Called after an await (allowComponent), so it adds to the open set as it is then, not as this render saw it.
     reveal: (name) => {
-      keep(new Set(openedNow.current).add(name));
-      setQueryNow("");
-    },
-    forget: (name) => {
-      const next = new Set(openedNow.current);
-      if (next.delete(name)) keep(next);
+      setOpened((was) => new Set(was).add(name));
+      setQuery("");
     },
   };
 }

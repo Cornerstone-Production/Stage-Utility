@@ -849,7 +849,7 @@ function AllowlistSection({
   const typeOf = useMemo(() => new Map(catalog.state === "ok" ? catalog.catalog.components.map((c) => [c.name, c.type]) : []), [catalog]);
   const groups = useMemo(() => groupEntries(entries, typeOf), [entries, typeOf]);
   const edited = useMemo(() => (draft ? editedKeys(entries, saved) : new Set<string>()), [draft, entries, saved]);
-  const view = useAllowView();
+  const view = useAllowView(current, groups);
   const onList = useMemo(() => new Set(entries.map((e) => allowKey(e.component, e.control))), [entries]);
   /** The listed entries the server holds. Removing one is its own action; a row only the edits hold is just dropped. */
   const savedKeys = useMemo(() => new Set((current?.entries ?? []).map(addressKey)), [current]);
@@ -918,50 +918,50 @@ function AllowlistSection({
     setMessage({ tone: "error", text: errorMessage(err) });
   }
 
-  /** Take one saved entry off the list now, as add-panel adds now. Panels bound to it are not touched; the binding check reports them. */
-  async function removeSaved(e: AllowEntry) {
-    const at = `${e.component} ${e.control}`;
-    const ok = await confirm({
-      title: `Remove ${at} from the allowlist?`,
-      message: "No panel can change it until it is allowed again. This saves at once.",
-      confirmLabel: "Remove",
-      destructive: true,
-    });
-    if (!ok) return;
+  /**
+   * Take saved controls off the list now, once confirmed, as add-panel adds now. Panels bound
+   * to them are not touched; the binding check reports them. A refusal reads the list again.
+   */
+  async function removeNow(ask: { title: string; message: string; confirmLabel: string }, what: string, send: () => Promise<AllowRead>, done: string, log?: string) {
+    if (!(await confirm({ ...ask, destructive: true }))) return;
     setBusy(true);
     setMessage(null);
     try {
-      took(await invoke<{ entries: AllowEntry[]; rev: string }>("qsys:removeAllowEntry", { component: e.component, control: e.control }));
-      setMessage({ tone: "ok", text: `Removed ${at}.` });
+      took(await send());
+      if (log) logToServer("qsys", log);
+      setMessage({ tone: "ok", text: done });
     } catch (err) {
-      await refused(`removing ${at} from the allowlist`, err);
+      await refused(what, err);
     } finally {
       setBusy(false);
     }
   }
 
-  /** Take every control of one component off the list now, in one save that names the revision the page read, so a list that moved on is refused (409) and read again rather than overwritten. */
-  async function removeGroup(g: AllowGroup) {
+  function removeSaved(e: AllowEntry) {
+    const at = `${e.component} ${e.control}`;
+    return removeNow(
+      { title: `Remove ${at} from the allowlist?`, message: "No panel can change it until it is allowed again. This saves at once.", confirmLabel: "Remove" },
+      `removing ${at} from the allowlist`,
+      () => invoke<AllowRead>("qsys:removeAllowEntry", { component: e.component, control: e.control }),
+      `Removed ${at}.`,
+    );
+  }
+
+  /** Every control of one component, in one save that names the revision the page read, so a list that moved on is refused (409) and read again rather than overwritten. */
+  function removeGroup(g: AllowGroup) {
     const n = g.items.length;
-    const ok = await confirm({
-      title: n === 1 ? `Remove the control on ${g.component}?` : `Remove all ${n} controls on ${g.component}?`,
-      message: n === 1 ? "No panel can change it until it is allowed again. This saves at once." : "No panel can change any of them until they are allowed again. This saves at once.",
-      confirmLabel: n === 1 ? "Remove 1 control" : `Remove ${n} controls`,
-      destructive: true,
-    });
-    if (!ok) return;
-    setBusy(true);
-    setMessage(null);
-    try {
-      took(await invoke<{ entries: AllowEntry[]; rev: string }>("qsys:setAllowlist", { entries: saved.filter((e) => e.component !== g.component), rev: current?.rev || undefined }));
-      view.forget(g.component);
-      logToServer("qsys", `removed all ${n} controls on ${g.component} from the allowlist`);
-      setMessage({ tone: "ok", text: `Removed ${n === 1 ? "1 control" : `${n} controls`} on ${g.component}.` });
-    } catch (err) {
-      await refused(`removing the controls on ${g.component} from the allowlist`, err);
-    } finally {
-      setBusy(false);
-    }
+    const one = n === 1;
+    return removeNow(
+      {
+        title: one ? `Remove the control on ${g.component}?` : `Remove all ${n} controls on ${g.component}?`,
+        message: one ? "No panel can change it until it is allowed again. This saves at once." : "No panel can change any of them until they are allowed again. This saves at once.",
+        confirmLabel: one ? "Remove 1 control" : `Remove ${n} controls`,
+      },
+      `removing the controls on ${g.component} from the allowlist`,
+      () => invoke<AllowRead>("qsys:setAllowlist", { entries: saved.filter((e) => e.component !== g.component), rev: current?.rev || undefined }),
+      `Removed ${one ? "1 control" : `${n} controls`} on ${g.component}.`,
+      `removed all ${n} controls on ${g.component} from the allowlist`,
+    );
   }
 
   /** The operator has seen what changed: their edits now stand on the list as it is. */

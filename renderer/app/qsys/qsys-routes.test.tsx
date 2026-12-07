@@ -1796,6 +1796,25 @@ describe("/qsys/manage allowlist, grouped by component", () => {
     assert.deepEqual(stored()?.sort(), [MIX, "Orphan"].sort());
   });
 
+  test("a component taken off the list is forgotten as open, so allowed again later it starts closed", async () => {
+    render(React.createElement(ConfirmHost));
+    seed();
+    await open("/qsys/manage");
+    await openGroup("Orphan");
+    assert.deepEqual(stored(), ["Orphan"]);
+    // Its only control, removed on its own (not Remove all).
+    await click(screen.getByLabelText("Remove Orphan mute"));
+    await click(screen.getByRole("button", { name: "Remove" }));
+    await wait(40);
+    assert.deepEqual(groupNames(), ["Interface_2", "Interface_11"]);
+    assert.deepEqual(stored(), [], "a group gone from the list is still kept as open");
+    // Allowed again elsewhere, and the page read afresh: it does not open on its own.
+    server.allow = { rev: "again", invalid: null, entries: [...(server.allow.entries as unknown[]), entry("Orphan", "mute")] };
+    cleanup();
+    await open("/qsys/manage");
+    assert.equal(groupButton("Orphan").getAttribute("aria-expanded"), "false", "a component allowed again opened on its own");
+  });
+
   test("1300 controls over 35 components draw collapsed, then open all at once", async () => {
     const entries: unknown[] = [];
     for (let c = 0; c < 35; c++) for (let k = 0; k < (c < 25 ? 40 : 30); k++) entries.push(entry(`Component_${c + 1}`, `output.${k + 1}.${k % 2 ? "mute" : "gain"}`, k % 2 ? {} : { min: -100, max: 10 }));
