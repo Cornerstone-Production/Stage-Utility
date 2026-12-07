@@ -42,8 +42,8 @@ export const needleOf = (query: string): string => query.trim().toLowerCase();
 
 /** The controls a group shows for a search, or null when it is hidden. A hit on the Code Name or the type shows every control; a hit only on control names shows just those (`partial`, unless that is all of them). */
 export function viewOf(g: AllowGroup, needle: string): { items: AllowItem[]; partial: boolean } | null {
-  if (!needle) return { items: g.items, partial: false };
-  if (g.component.toLowerCase().includes(needle) || (g.type ?? "").toLowerCase().includes(needle)) return { items: g.items, partial: false };
+  const whole = !needle || g.component.toLowerCase().includes(needle) || (g.type ?? "").toLowerCase().includes(needle);
+  if (whole) return { items: g.items, partial: false };
   const items = g.items.filter((i) => i.entry.control.toLowerCase().includes(needle));
   return items.length > 0 ? { items, partial: items.length < g.items.length } : null;
 }
@@ -67,7 +67,10 @@ export function matchRuns(text: string, needle: string): { text: string; hit: bo
 export function editedKeys(entries: readonly AllowEntry[], saved: readonly AllowEntry[]): Set<string> {
   const before = new Map(saved.map((e) => [addressKey(e), JSON.stringify(e)]));
   const out = new Set<string>();
-  for (const e of entries) if (before.get(addressKey(e)) !== JSON.stringify(e)) out.add(addressKey(e));
+  for (const e of entries) {
+    const key = addressKey(e);
+    if (before.get(key) !== JSON.stringify(e)) out.add(key);
+  }
   return out;
 }
 
