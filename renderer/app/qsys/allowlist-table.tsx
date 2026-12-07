@@ -5,9 +5,10 @@
 // page): the layout. jsdom loads no stylesheet and measures nothing, so the sideways scroll at
 // a phone's width, the steppers hidden in a narrow table, the column header and Remove /
 // Remove all staying put while it scrolls, the opaque backing under them, the Save bar
-// sticking to the window and the chevron's turn are all invisible to a test.
+// sticking to the window and the chevron's turn are all invisible to a test. So is the
+// deferred search: act() flushes the deferred render with the keystroke's own.
 
-import { memo, useCallback, useState } from "react";
+import { memo, useCallback, useDeferredValue, useState } from "react";
 import { ChevronRightIcon, SearchIcon, XIcon } from "lucide-react";
 
 import type { AllowEntry } from "@main/types/qsys";
@@ -15,7 +16,8 @@ import { Button, NumberInput, Switch } from "../../components/ui";
 import { cn } from "../../lib/cn";
 import { readStored, writeStored } from "../../lib/safe-storage";
 import { useLatestRef } from "../../lib/use-latest-ref";
-import { OPEN_KEY, matchRuns, needleOf, parseOpen, viewOf, type AllowGroup, type AllowItem } from "./allowlist-groups";
+import { useResyncOn } from "../../lib/use-resync-on";
+import { OPEN_KEY, matchRuns, needleOf, parseOpen, viewOf, type AllowGroup } from "./allowlist-groups";
 
 /** The translucent surface laid over the page's own, so a sticky cell hides what scrolls under it. */
 export const OPAQUE_SURFACE = "[background:linear-gradient(var(--su-surface),var(--su-surface)),var(--su-bg)]";
@@ -54,7 +56,7 @@ function Hl({ text, needle }: { text: string; needle: string }) {
 /** What the operator is looking at: which groups are open, and the search over them. */
 export interface AllowView {
   query: string;
-  /** The search as matched: trimmed, lower-case. Empty is no search. */
+  /** The search as matched: trimmed, lower-case, and deferred, so typing stays quick on a long list. Empty is no search. */
   needle: string;
   setQuery: (query: string) => void;
   isOpen: (component: string) => boolean;
@@ -82,7 +84,8 @@ export function useAllowView(): AllowView {
   const [query, setQueryNow] = useState("");
   /** Groups the operator closed during the current search. A new search starts with none. */
   const [shut, setShut] = useState<ReadonlySet<string>>(new Set());
-  const needle = needleOf(query);
+  const needle = useDeferredValue(needleOf(query));
+  useResyncOn([needle], () => setShut(new Set()));
 
   const keep = (next: ReadonlySet<string>) => {
     setOpened(next);
@@ -97,10 +100,7 @@ export function useAllowView(): AllowView {
   return {
     query,
     needle,
-    setQuery: (q) => {
-      setQueryNow(q);
-      setShut(new Set());
-    },
+    setQuery: setQueryNow,
     isOpen: (name) => (needle ? !shut.has(name) : opened.has(name)),
     toggle: (name) => (needle ? setShut(flip(shut, name)) : keep(flip(opened, name))),
     openAll: (names) => (needle ? setShut(new Set()) : keep(new Set(names))),
@@ -108,7 +108,6 @@ export function useAllowView(): AllowView {
     reveal: (name) => {
       keep(new Set(openedNow.current).add(name));
       setQueryNow("");
-      setShut(new Set());
     },
     forget: (name) => {
       const next = new Set(openedNow.current);
@@ -122,7 +121,9 @@ export function useAllowView(): AllowView {
 const Num = ({ n }: { n: number }) => <span className="font-mono">{n.toLocaleString("en-US")}</span>;
 
 interface RowProps {
-  item: AllowItem;
+  entry: AllowEntry;
+  /** addressKey of the entry. */
+  rowKey: string;
   /** What the Core says the control is when it is not a number: a limit means nothing on it. */
   kind: string | undefined;
   needle: string;
@@ -132,8 +133,8 @@ interface RowProps {
   onRemove: (key: string) => void;
 }
 
-/** One control: name, limits, Hold, Remove. Memoised, so editing one control draws one row. */
-const AllowRow = memo(function AllowRow({ item: { entry: e, key }, kind, needle, removeOff, onEdit, onRemove }: RowProps) {
+/** One control: name, limits, Hold, Remove. Memoised on the entry itself, which an edit replaces only for the control it changed, so once the list is dirty one edit draws one row. */
+const AllowRow = memo(function AllowRow({ entry: e, rowKey: key, kind, needle, removeOff, onEdit, onRemove }: RowProps) {
   const at = `${e.component} ${e.control}`;
   return (
     <div className={ROW} data-qsys-allow-row={key}>
@@ -306,7 +307,8 @@ export function AllowlistTable({ groups, view, nonNumeric, edited, savedKeys, bu
                   items.map((item) => (
                     <AllowRow
                       key={item.key}
-                      item={item}
+                      entry={item.entry}
+                      rowKey={item.key}
                       kind={nonNumeric.get(item.key)}
                       needle={needle}
                       removeOff={busy || (dirty && savedKeys.has(item.key))}

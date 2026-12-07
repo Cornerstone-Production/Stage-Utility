@@ -1810,6 +1810,19 @@ describe("/qsys/manage allowlist, grouped by component", () => {
     await click(button("Open all"));
     const openAll = performance.now() - t1;
     assert.equal(document.querySelectorAll("[data-qsys-allow-row]").length, 1300);
-    console.info(`[allowlist perf, jsdom] first render collapsed incl. page load and 100 ms of waits: ${firstRender.toFixed(0)} ms; Open all on 1300 rows incl. a 20 ms wait: ${openAll.toFixed(0)} ms`);
+    // Typed a letter at a time with every group closed: a search opens what it finds. jsdom cannot show
+    // that the deferred needle keeps the box responsive (act() flushes the deferred render with the
+    // keystroke's), so this times the whole of each letter; the browser check measures the box itself.
+    await click(button("Close all"));
+    const perLetter: number[] = [];
+    for (let i = 1; i <= "mute".length; i++) {
+      const t = performance.now();
+      await search("mute".slice(0, i));
+      perLetter.push(performance.now() - t);
+    }
+    assert.equal(groupNames().length, 35);
+    assert.equal(document.querySelectorAll("[data-qsys-allow-row]").length, 650, "a search did not open the groups it found");
+    assert.match(head("Component_1"), /20 of 40 controls/);
+    console.info(`[allowlist perf, jsdom] first render collapsed incl. page load and 100 ms of waits: ${firstRender.toFixed(0)} ms; Open all on 1300 rows incl. a 20 ms wait: ${openAll.toFixed(0)} ms; typing "mute", each letter incl. a 20 ms wait: ${perLetter.map((ms) => ms.toFixed(0)).join(", ")} ms`);
   });
 });
