@@ -25,6 +25,7 @@ import { Button, Input } from "../components/ui";
 import { invoke, type ApiError } from "../lib/api";
 import { cn } from "../lib/cn";
 import { logReadFailure, logToServer } from "../lib/client-log";
+import { naturalCompare } from "../lib/natural-order";
 
 /**
  * What an object wants to bind: a level, an on/off, a button, a choice list, a
@@ -97,9 +98,6 @@ export type { CatalogComponent, CatalogControl, AllowEntry };
 export { hasChoices };
 
 const keyOf = (component: string, control: string) => `${component}\u0000${control}`;
-
-/** Controls in natural order: Button 2 before Button 10, output.2 before output.10. */
-const natural = (a: CatalogControl, b: CatalogControl) => a.Name.localeCompare(b.Name, undefined, { numeric: true });
 
 /** The name a Core draws on a control, when it reported a non-empty one. */
 export const legendOf = (c: CatalogControl): string | null => (typeof c.Legend === "string" && c.Legend.trim() ? c.Legend.trim() : null);
@@ -250,7 +248,7 @@ export function QsysCoreBrowser({
             if (entry) return isWritable(c, entry, kind === "choice") ? [{ c, needsAllow: false }] : [];
             return allowableEntry(comp.type, comp.name, c) ? [{ c, needsAllow: true }] : [];
           })
-          .sort((a, b) => natural(a.c, b.c));
+          .sort((a, b) => naturalCompare(a.c.Name, b.c.Name));
 
   /** Allow one control the writer would accept, then bind it. A failure leaves the list as it was and says why. */
   const allowAndPick = async (comp: CatalogComponent, c: CatalogControl) => {
