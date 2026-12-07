@@ -10,6 +10,7 @@
 
 import type { SeenDevice } from "@main/types/kiosk";
 import type { PublicDevice } from "@main/services/kiosk-devices-store";
+import { naturalCompare } from "../../lib/natural-order";
 
 export type MachineRow =
   | { state: "unclaimed"; device: SeenDevice }
@@ -34,13 +35,10 @@ export interface Grouped {
 
 const KIND_ORDER = { display: 0, decklink: 1 } as const;
 
-/** "SDI 2" before "SDI 10", which a plain string compare would not give. */
-const natural = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
-
 function rowOrder(a: MachineRow, b: MachineRow): number {
   const ao = a.device.output!;
   const bo = b.device.output!;
-  return KIND_ORDER[ao.kind] - KIND_ORDER[bo.kind] || natural.compare(ao.name, bo.name) || natural.compare(a.device.id, b.device.id);
+  return KIND_ORDER[ao.kind] - KIND_ORDER[bo.kind] || naturalCompare(ao.name, bo.name) || naturalCompare(a.device.id, b.device.id);
 }
 
 /**
@@ -133,6 +131,6 @@ export function groupByMachine(seen: readonly SeenDevice[], bound: readonly Publ
   // `seen` arrives freshest first, which reshuffles on every probe. Sorted, so
   // neither the machines nor the rows under them move while you are reading them.
   for (const m of machines) m.rows.sort(rowOrder);
-  machines.sort((a, b) => natural.compare(a.hostname ?? "", b.hostname ?? "") || natural.compare(a.key, b.key));
+  machines.sort((a, b) => naturalCompare(a.hostname ?? "", b.hostname ?? "") || naturalCompare(a.key, b.key));
   return { machines, plain };
 }
