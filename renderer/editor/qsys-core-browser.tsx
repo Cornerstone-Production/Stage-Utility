@@ -99,7 +99,6 @@ export { hasChoices };
 
 const keyOf = (component: string, control: string) => `${component}\u0000${control}`;
 
-
 /** The name a Core draws on a control, when it reported a non-empty one. */
 export const legendOf = (c: CatalogControl): string | null => (typeof c.Legend === "string" && c.Legend.trim() ? c.Legend.trim() : null);
 export const allowKey = keyOf;

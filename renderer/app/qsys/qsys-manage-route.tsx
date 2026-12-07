@@ -1232,7 +1232,7 @@ function AllowlistSection({
       )}
       {dirty && (
         // Sticks to the bottom of the window, so Save is in reach however far down the edit was made.
-        <div className={`sticky bottom-0 z-20 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-t-xl border-t border-line px-3 py-2.5 shadow-[0_-4px_16px_rgba(0,0,0,0.12)] ${OPAQUE_RAISED}`} data-qsys-allowlist-bar>
+        <div className={`sticky bottom-0 z-20 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-t-xl border-t border-line px-3 py-2.5 shadow-[var(--su-shadow-up)] ${OPAQUE_RAISED}`} data-qsys-allowlist-bar>
           <Button variant="accent" onClick={() => void saveDraft()} disabled={busy || conflict !== null}>Save the allowlist</Button>
           <Button variant="transparent" onClick={discard} disabled={busy}>Discard</Button>
           <p className="min-w-[280px] flex-1 text-caption1 text-fg-muted">Save or discard your edits before removing a listed control, allowing a component's or every writable control, adding a panel's controls, exporting or importing a file.</p>
