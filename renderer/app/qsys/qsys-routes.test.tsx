@@ -57,6 +57,7 @@ const { __resetReplayCacheForTests, __sseFallback } = await import("../../lib/ap
 const { __resetQsysPanelsForTests } = await import("../../main/qsys/use-qsys-values.js");
 const { slugTakenMessage } = await import("@main/types/qsys");
 const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
+const { OPEN_KEY } = await import("./allowlist-groups.js");
 // The layout editor opened in place draws tooltips, as the shell provides them.
 const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
 
@@ -106,6 +107,10 @@ interface Server {
   importAnswer: { status: number; body: unknown } | null;
   posts: Record<string, unknown>[];
   allow: { entries: unknown[]; invalid: string | null; rev: string };
+  /** While set, a PUT of the allowlist answers only once it resolves. */
+  holdPut: Promise<void> | null;
+  /** What /api/qsys/catalog answers. */
+  catalog: typeof CATALOG;
   repairs: unknown[];
   pinSet: boolean;
   pinPuts: unknown[];
@@ -141,6 +146,8 @@ function freshServer(): Server {
     importAnswer: null,
     posts: [],
     allow: structuredClone(ALLOW),
+    catalog: structuredClone(CATALOG),
+    holdPut: null,
     repairs: [],
     pinSet: false,
     pinPuts: [],
@@ -235,7 +242,8 @@ const f = stubFetchWithLog((url, init) => {
     if (body.rev !== undefined && body.rev !== server.allow.rev) return reply(409, { error: "the allowlist was changed since this list was read", code: "rev-changed" });
     server.puts.push(body);
     server.allow = { entries: body.entries, invalid: null, rev: `r${server.puts.length + 1}` };
-    return ok({ entries: body.entries, rev: server.allow.rev });
+    const answer = ok({ entries: body.entries, rev: server.allow.rev });
+    return server.holdPut ? server.holdPut.then(() => answer) : answer;
   }
   if (url === "/api/qsys/allowlist/allow") {
     const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
@@ -278,7 +286,7 @@ const f = stubFetchWithLog((url, init) => {
   // Read by the layout editor opened in place; an empty {} takes the editor down.
   if (url.startsWith("/api/cues/manifest")) return ok({ version: 1, switches: [], buttons: [] });
   if (url.startsWith("/api/layout-groups")) return ok([]);
-  if (url === "/api/qsys/catalog") return ok(CATALOG);
+  if (url === "/api/qsys/catalog") return ok(server.catalog);
   if (url === "/api/qsys/bindings") return reply(server.bindings.status, server.bindings.body);
   if (url === "/api/qsys/write") {
     const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
@@ -301,6 +309,7 @@ after(async () => {
 });
 
 beforeEach(() => {
+  localStorage.removeItem(OPEN_KEY);
   server = freshServer();
   __resetReplayCacheForTests();
   __resetQsysPanelsForTests();
@@ -315,6 +324,17 @@ const wait = (ms: number) =>
   act(async () => {
     await new Promise((r) => setTimeout(r, ms));
   });
+
+/** A group's header button on the allowlist, by Code Name. */
+const groupButton = (name: string) => document.querySelector(`[data-qsys-allow-group="${name}"] button[aria-expanded]`) as HTMLButtonElement;
+/** Open a group as the operator does: its header is the button. */
+const openGroup = async (name: string) => {
+  if (groupButton(name).getAttribute("aria-expanded") === "true") return;
+  act(() => {
+    fireEvent.click(groupButton(name));
+  });
+  await wait(10);
+};
 
 let client: InstanceType<typeof QueryClient>;
 
@@ -352,6 +372,8 @@ const pushStatus = (p: Server["status"]) => act(() => FakeEventSource.last!.push
 describe("Q-SYS panel pages", () => {
   test("the pages and the panel store run through the React Compiler here", () => {
     assert.deepEqual(compiled(), [
+      "allowlist-groups.ts",
+      "allowlist-table.tsx",
       "fader-scale.ts",
       "meter-tween.ts",
       "qsys-cog-menu.tsx",
@@ -564,6 +586,7 @@ describe("/qsys/manage", () => {
   test("a save over a list changed elsewhere is refused, shows what changed beside the edits, and Save waits until they are reviewed", async () => {
     await open("/qsys/manage");
     await wait(60);
+    await openGroup(MIX);
     act(() => {
       fireEvent.change(screen.getByLabelText(`Max for ${MIX} gain`), { target: { value: "0" } });
       fireEvent.blur(screen.getByLabelText(`Max for ${MIX} gain`));
@@ -616,6 +639,7 @@ describe("/qsys/manage", () => {
   test("after a refused save, Discard my edits shows the list as it is now", async () => {
     await open("/qsys/manage");
     await wait(60);
+    await openGroup(MIX);
     act(() => {
       fireEvent.change(screen.getByLabelText(`Max for ${MIX} gain`), { target: { value: "0" } });
       fireEvent.blur(screen.getByLabelText(`Max for ${MIX} gain`));
@@ -745,7 +769,7 @@ describe("/qsys/manage", () => {
     assert.equal(booth.querySelector("[data-problems]")?.textContent, "2 binding problems");
     assert.equal(zone.querySelector("a")?.getAttribute("href"), "/qsys/manage/zone-1");
     assert.match(document.querySelector("[data-qsys-connection]")?.textContent ?? "", /Connected to Main design \(Emulate\)/);
-    assert.match(document.querySelector("[data-qsys-allowlist]")?.textContent ?? "", /Lobby_Mixer mute/);
+    assert.match(document.querySelector('[data-qsys-allow-group="Lobby_Mixer"]')?.textContent ?? "", /Lobby_Mixer.*Mixer.*2 controls/);
     assert.ok(screen.getByText("Add all controls Zone 1 uses"), "no add-all for a panel");
     const report = document.querySelector('[data-qsys-bindings="ok"]')!;
     assert.match(report.textContent ?? "", /Booth.*Lobby_Mixer gone.*no such control/);
@@ -836,7 +860,8 @@ describe("/qsys/manage", () => {
     (server.allow.entries as unknown[]).push({ component: MIX, control: "output.2.gain", label: "", min: null, max: null, confirm: "none" });
     await open("/qsys/manage");
     await wait(60);
-    const rows = () => [...document.querySelectorAll("[data-qsys-allowlist] tbody tr")] as HTMLElement[];
+    await openGroup(MIX);
+    const rows = () => [...document.querySelectorAll("[data-qsys-allow-row]")] as HTMLElement[];
     const boxes = (row: HTMLElement) => [...row.querySelectorAll("input")] as HTMLInputElement[];
     // The empty Min of a control with no limits yet, focused and left: NumberInput reports nothing for a
     // click in and out, so the list is not marked edited and Add-all stays enabled.
@@ -946,7 +971,8 @@ describe("/qsys/manage", () => {
     render(React.createElement(ConfirmHost));
     await open("/qsys/manage");
     await wait(60);
-    const rowsNow = () => document.querySelectorAll("[data-qsys-allowlist] tbody tr").length;
+    await openGroup(MIX);
+    const rowsNow = () => document.querySelectorAll("[data-qsys-allow-row]").length;
     assert.equal(rowsNow(), 2);
     // A refusal says why and leaves the list as it is.
     server.allowRefusal = { status: 409, body: { error: "the allowlist was changed since this list was read", code: "rev-changed" } };
@@ -1205,6 +1231,7 @@ describe("/qsys/manage", () => {
   test("a listed control the Core says is not a number shows what it is in place of empty limit boxes", async () => {
     await open("/qsys/manage");
     await wait(60);
+    await openGroup(MIX);
     // mute is a Boolean on the Core: no limits to set. gain is numeric and keeps its boxes.
     assert.equal(screen.queryByLabelText(`Min for ${MIX} mute`), null, "an on-off control offered a min box");
     assert.equal(screen.queryByLabelText(`Max for ${MIX} mute`), null);
@@ -1224,6 +1251,7 @@ describe("/qsys/manage", () => {
   test("Export is off, with its reason, while the table holds unsaved edits", async () => {
     await open("/qsys/manage");
     await wait(60);
+    await openGroup(MIX);
     // The allowlist's own Export: each panel card has an Export of its own too.
     const exp = () => within(document.querySelector("[data-qsys-allowlist-actions]") as HTMLElement).getByText("Export").closest("button") as HTMLButtonElement;
     assert.equal(exp().disabled, false);
@@ -1263,6 +1291,7 @@ describe("/qsys/manage", () => {
         fireEvent.change(input, { target: { files: [new File([text], "list.json", { type: "application/json" })] } });
       });
     };
+    await openGroup(MIX);
     const body = { format: "stage-utility-qsys-allowlist", version: 1, entries: [{ component: MIX, control: "meter", label: "m", min: -100, max: 20, confirm: "none" }] };
     pick(JSON.stringify(body));
     await wait(40);
@@ -1273,7 +1302,7 @@ describe("/qsys/manage", () => {
     await wait(60);
     assert.deepEqual(server.imports.at(-1), { ...body, rev: "r1" });
     assert.match(document.body.textContent ?? "", /Imported 1 control\./);
-    assert.match(document.querySelector("[data-qsys-allowlist]")?.textContent ?? "", /Lobby_Mixer meter/);
+    assert.match(document.querySelector("[data-qsys-allowlist]")?.textContent ?? "", /meter/);
     // A refusal is shown as the server said it, and the list stays.
     server.importAnswer = { status: 400, body: { error: "this is not a Q-SYS allowlist file" } };
     pick(JSON.stringify({ nope: true }));
@@ -1283,7 +1312,7 @@ describe("/qsys/manage", () => {
     });
     await wait(60);
     assert.match(screen.getByRole("alert").textContent ?? "", /Nothing was imported: .*not a Q-SYS allowlist file/);
-    assert.match(document.querySelector("[data-qsys-allowlist]")?.textContent ?? "", /Lobby_Mixer meter/);
+    assert.match(document.querySelector("[data-qsys-allowlist]")?.textContent ?? "", /meter/);
     // A file that is not JSON never reaches the server.
     const sent = server.imports.length;
     pick("{ not json");
@@ -1296,6 +1325,7 @@ describe("/qsys/manage", () => {
     render(React.createElement(ConfirmHost));
     await open("/qsys/manage");
     await wait(60);
+    await openGroup(MIX);
     const body = { format: "stage-utility-qsys-allowlist", version: 1, entries: [{ component: MIX, control: "meter", label: "m", min: -100, max: 20, confirm: "none" }] };
     const importOnce = async () => {
       act(() => {
@@ -1461,5 +1491,277 @@ describe("/qsys/manage", () => {
     act(() => client.setQueryData(["stage:getState"], { views: server.views, outputs: [], appName: "Stage Utility" }));
     await wait(80);
     assert.equal(document.querySelector('[data-qsys-panel="side-stage"]') !== null, true, "the new panel did not open");
+  });
+});
+
+// The allowlist is one collapsible group per component. How it LOOKS (the sideways scroll at a
+// phone's width, the column header and Remove / Remove all staying put, the opaque backing under
+// them, the Save bar sticking to the window, the chevron's turn) is not asserted here: jsdom
+// loads no stylesheet and measures nothing. Those were driven in a real page against the fake
+// Core, in dark and light and at 420 px.
+describe("/qsys/manage allowlist, grouped by component", () => {
+  const entry = (component: string, control: string, extra: Record<string, unknown> = {}) => ({ component, control, label: "", min: null, max: null, confirm: "none", ...extra });
+  const rowControls = (group: string) => [...document.querySelectorAll(`[data-qsys-allow-group="${group}"] [data-qsys-allow-row]`)].map((r) => r.firstElementChild?.textContent);
+  const groupNames = () => [...document.querySelectorAll("[data-qsys-allow-group]")].map((g) => (g as HTMLElement).dataset.qsysAllowGroup);
+  const head = (group: string) => (document.querySelector(`[data-qsys-allow-group="${group}"]`)?.textContent ?? "").replace(/\s+/g, " ").trim();
+  const click = async (el: Element) => {
+    act(() => {
+      fireEvent.click(el);
+    });
+    await wait(20);
+  };
+  const search = async (text: string) => {
+    act(() => {
+      fireEvent.change(screen.getByLabelText("Find a component or control"), { target: { value: text } });
+    });
+    await wait(20);
+  };
+  const stored = () => JSON.parse(localStorage.getItem(OPEN_KEY) ?? "null") as string[] | null;
+  const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
+
+  /** Three components out of natural order, one the Core does not list; one control held. */
+  function seed() {
+    server.allow = {
+      rev: "r1",
+      invalid: null,
+      entries: [
+        entry("Interface_11", "in.10.gain", { min: -100, max: 10 }),
+        entry("Interface_11", "in.9.mute", { confirm: "hold" }),
+        entry("Interface_11", "in.9.gain", { min: -100, max: 10 }),
+        entry("Interface_2", "level", { min: 0, max: 1 }),
+        entry("Orphan", "mute"),
+      ],
+    };
+    const num = (Name: string) => ({ Name, Type: "Float", ValueMin: -100, ValueMax: 10 });
+    server.catalog.components.push(
+      { name: "Interface_11", type: "mixer", controls: [num("in.10.gain"), num("in.9.gain"), { Name: "in.9.mute", Type: "Boolean" }] },
+      { name: "Interface_2", type: "router_with_output", controls: [{ Name: "level", Type: "Float", ValueMin: 0, ValueMax: 1 }] },
+    );
+  }
+
+  test("groups sort by Code Name in natural order, all collapsed, each saying what it holds", async () => {
+    seed();
+    await open("/qsys/manage");
+    assert.deepEqual(groupNames(), ["Interface_2", "Interface_11", "Orphan"], "groups are not in natural order by Code Name");
+    assert.equal(document.querySelectorAll("[data-qsys-allow-row]").length, 0, "a collapsed group drew its control rows");
+    assert.deepEqual([...document.querySelectorAll("[data-qsys-allow-group] button[aria-expanded]")].map((b) => b.getAttribute("aria-expanded")), ["false", "false", "false"]);
+    assert.match(head("Interface_2"), /^Interface_2 Router with output 1 control Remove all$/, "the type word, count or a hold pill is wrong");
+    assert.match(head("Interface_11"), /^Interface_11 Mixer 3 controls 1 hold Remove all$/);
+    assert.equal(head("Orphan"), "Orphan 1 control Remove all", "a component the Core does not list should show no type word");
+    assert.equal(document.querySelector("[data-qsys-allowlist-summary]")?.textContent, "5 controls on 3 components");
+    assert.equal(document.querySelectorAll("[data-qsys-group-holds]").length, 1, "a hold pill on a group with no hold");
+  });
+
+  test("opening a group shows its controls in natural order, and the choice is kept in this browser", async () => {
+    seed();
+    await open("/qsys/manage");
+    await click(groupButton("Interface_11"));
+    assert.deepEqual(rowControls("Interface_11"), ["in.9.gain", "in.9.mute", "in.10.gain"], "controls are not in natural order");
+    assert.equal(groupButton("Interface_11").getAttribute("aria-expanded"), "true");
+    assert.deepEqual(stored(), ["Interface_11"]);
+    // A visit later the group is still open.
+    cleanup();
+    await open("/qsys/manage");
+    assert.equal(groupButton("Interface_11").getAttribute("aria-expanded"), "true", "the open group was not kept");
+    assert.equal(rowControls("Interface_11").length, 3);
+    await click(groupButton("Interface_11"));
+    assert.equal(rowControls("Interface_11").length, 0);
+    assert.deepEqual(stored(), []);
+    // Open all and Close all.
+    await click(button("Open all"));
+    assert.equal(document.querySelectorAll("[data-qsys-allow-row]").length, 5);
+    assert.deepEqual(stored()?.sort(), ["Interface_11", "Interface_2", "Orphan"]);
+    await click(button("Close all"));
+    assert.equal(document.querySelectorAll("[data-qsys-allow-row]").length, 0);
+  });
+
+  test("a browser that will not keep the choice still gets a working page", async () => {
+    seed();
+    // The page's own storage object, whichever Storage class the test runtime gives the global.
+    const proto = Object.getPrototypeOf(localStorage) as Record<string, unknown>;
+    const { getItem, setItem } = proto;
+    proto.getItem = () => {
+      throw new Error("blocked");
+    };
+    proto.setItem = () => {
+      throw new Error("blocked");
+    };
+    try {
+      await open("/qsys/manage");
+      assert.equal(groupNames().length, 3, "the page did not draw without storage");
+      await click(groupButton("Orphan"));
+      assert.deepEqual(rowControls("Orphan"), ["mute"], "a choice that cannot be kept should still hold for the visit");
+    } finally {
+      proto.getItem = getItem;
+      proto.setItem = setItem;
+    }
+  });
+
+  test("search opens what it finds, marks the match, shows a control-only match as 'k of n', and clearing puts the groups back", async () => {
+    seed();
+    await open("/qsys/manage");
+    await click(groupButton("Interface_2"));
+    // A control name: only the groups holding one show, only those controls, and the group says so.
+    await search("MUTE");
+    assert.deepEqual(groupNames(), ["Interface_11", "Orphan"]);
+    assert.deepEqual(rowControls("Interface_11"), ["in.9.mute"], "a control-only match showed the group's other controls");
+    assert.match(head("Interface_11"), /1 of 3 controls/);
+    assert.match(head("Orphan"), /^Orphan 1 control/, "a group matched by its only control is not partial");
+    assert.deepEqual([...document.querySelectorAll("[data-qsys-allow-group] mark")].map((m) => m.textContent), ["mute", "mute"], "the match was not marked, or marked in its original case wrongly");
+    // A Code Name or a type word: every control of the group.
+    await search("mixer");
+    assert.deepEqual(groupNames(), ["Interface_11"]);
+    assert.equal(rowControls("Interface_11").length, 3);
+    await search("interface_2");
+    assert.deepEqual(groupNames(), ["Interface_2"]);
+    // Nothing matches.
+    await search("zzz");
+    assert.equal(document.querySelector("[data-qsys-allowlist-none]")?.textContent, "Nothing on the list matches “zzz”.");
+    // A group closed during a search stays closed through it; clearing restores what was open before it.
+    await search("interface");
+    await click(groupButton("Interface_11"));
+    assert.equal(rowControls("Interface_11").length, 0, "a click during a search did not close the group");
+    assert.deepEqual(stored(), ["Interface_2"], "a search's own opening and closing was written over the operator's choice");
+    await click(screen.getByLabelText("Clear search"));
+    assert.deepEqual(groupNames(), ["Interface_2", "Interface_11", "Orphan"]);
+    assert.deepEqual([...document.querySelectorAll("[data-qsys-allow-group] button[aria-expanded=true]")].map((b) => b.closest("[data-qsys-allow-group]")?.getAttribute("data-qsys-allow-group")), ["Interface_2"], "clearing the search did not restore the open groups");
+    // Escape clears too.
+    await search("orphan");
+    act(() => {
+      fireEvent.keyDown(screen.getByLabelText("Find a component or control"), { key: "Escape" });
+    });
+    await wait(20);
+    assert.equal(groupNames().length, 3);
+  });
+
+  test("a group with unsaved edits says so, its Remove all waits, and Save sticks in a bar with its caption", async () => {
+    seed();
+    await open("/qsys/manage");
+    await openGroup("Interface_11");
+    assert.equal(document.querySelector("[data-qsys-allowlist-bar]") === null, true);
+    act(() => {
+      fireEvent.change(screen.getByLabelText("Max for Interface_11 in.9.gain"), { target: { value: "5" } });
+      fireEvent.blur(screen.getByLabelText("Max for Interface_11 in.9.gain"));
+    });
+    await wait(20);
+    assert.match(head("Interface_11"), /edited/, "the group holding the edit is not marked");
+    assert.equal(document.querySelectorAll("[data-qsys-group-edited]").length, 1, "a group with no edits was marked");
+    assert.equal(button("Remove all controls on Interface_11").disabled, true, "Remove all stayed on over unsaved edits");
+    assert.equal(button("Remove all controls on Orphan").disabled, true);
+    const bar = document.querySelector("[data-qsys-allowlist-bar]")!;
+    assert.match(bar.textContent ?? "", /Save the allowlist.*Discard.*Save or discard your edits before removing a listed control/, "Save and its caption are not together");
+    // Putting the value back is no edit.
+    act(() => {
+      fireEvent.change(screen.getByLabelText("Max for Interface_11 in.9.gain"), { target: { value: "10" } });
+      fireEvent.blur(screen.getByLabelText("Max for Interface_11 in.9.gain"));
+    });
+    await wait(20);
+    assert.equal(document.querySelectorAll("[data-qsys-group-edited]").length, 0, "an edit put back still marks its group");
+    assert.equal(document.querySelector("[data-qsys-allowlist-bar]") === null, true, "an edit put back left the Save bar up");
+    assert.equal(button("Remove all controls on Orphan").disabled, false, "an edit put back left Remove all off");
+  });
+
+  test("Remove all asks, then saves the list without the component at once, naming the revision it read", async () => {
+    render(React.createElement(ConfirmHost));
+    seed();
+    await open("/qsys/manage");
+    await click(button("Remove all controls on Interface_11"));
+    const dialog = () => document.querySelector('[role="alertdialog"], [role="dialog"]')?.textContent ?? "";
+    assert.match(dialog(), /Remove all 3 controls on Interface_11\?/);
+    assert.match(dialog(), /No panel can change any of them until they are allowed again\. This saves at once\./);
+    await click(screen.getByRole("button", { name: "Cancel" }));
+    assert.equal(server.puts.length, 0, "cancelling saved");
+    await click(button("Remove all controls on Interface_11"));
+    await click(screen.getByRole("button", { name: "Remove 3 controls" }));
+    await wait(40);
+    assert.equal(server.puts.length, 1, "Remove all did not save in one request");
+    assert.equal(server.puts[0].rev, "r1", "Remove all did not name the revision it read");
+    assert.deepEqual((server.puts[0].entries as { component: string }[]).map((e) => e.component), ["Interface_2", "Orphan"]);
+    assert.deepEqual(server.removed, [], "Remove all went control by control");
+    assert.deepEqual(groupNames(), ["Interface_2", "Orphan"]);
+    assert.match(document.body.textContent ?? "", /Removed 3 controls on Interface_11\./);
+  });
+
+  test("Remove all over a list that changed elsewhere is refused, reads the list again, and keeps it", async () => {
+    render(React.createElement(ConfirmHost));
+    seed();
+    await open("/qsys/manage");
+    server.allow = { rev: "elsewhere", invalid: null, entries: [...(server.allow.entries as unknown[]), entry("Interface_11", "extra")] };
+    await click(button("Remove all controls on Interface_11"));
+    await click(screen.getByRole("button", { name: "Remove 3 controls" }));
+    await wait(40);
+    assert.equal(server.puts.length, 0, "a stale Remove all overwrote the list");
+    assert.equal((server.allow.entries as unknown[]).length, 6, "the list on the server changed");
+    assert.match(document.querySelector('[role="alert"]')?.textContent ?? "", /changed since this list was read\. The list is shown as it is now/);
+    assert.match(head("Interface_11"), /4 controls/, "the page did not show the list as it is now");
+  });
+
+  test("removing one control asks with the same words and keeps its title", async () => {
+    render(React.createElement(ConfirmHost));
+    seed();
+    await open("/qsys/manage");
+    await openGroup("Interface_2");
+    await click(screen.getByLabelText("Remove Interface_2 level"));
+    const text = document.querySelector('[role="alertdialog"], [role="dialog"]')?.textContent ?? "";
+    assert.match(text, /Remove Interface_2 level from the allowlist\?/);
+    assert.match(text, /No panel can change it until it is allowed again\. This saves at once\./);
+  });
+
+  test("adding a control, or allowing a component, opens its group", async () => {
+    await open("/qsys/manage");
+    assert.equal(groupButton(MIX).getAttribute("aria-expanded"), "false");
+    await click(screen.getByRole("button", { name: "Add a control" }));
+    await wait(40);
+    await click(screen.getByRole("button", { name: `Allow all writable controls of ${MIX}` }));
+    await wait(40);
+    assert.equal(groupButton(MIX).getAttribute("aria-expanded"), "true", "an allowed component stayed collapsed");
+    assert.ok(rowControls(MIX).includes("output.1.gain"), "the allowed control is not in the open group");
+    // One control picked from the Core, into a group left collapsed.
+    await click(groupButton(MIX));
+    assert.equal(rowControls(MIX).length, 0);
+    await click(screen.getByRole("button", { name: "Add a control" }));
+    await wait(40);
+    await click(document.querySelector(`[data-qsys-component="${MIX}"]`)!);
+    await click(document.querySelector('[data-qsys-control="meter"]')!);
+    assert.equal(groupButton(MIX).getAttribute("aria-expanded"), "true", "an added control's group stayed collapsed");
+    assert.ok(rowControls(MIX).includes("meter"));
+  });
+
+  test("a group opened while Remove all is saving stays open, and kept, when it lands", async () => {
+    render(React.createElement(ConfirmHost));
+    seed();
+    await open("/qsys/manage");
+    await openGroup("Interface_11");
+    let release!: () => void;
+    server.holdPut = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await click(button("Remove all controls on Interface_11"));
+    await click(screen.getByRole("button", { name: "Remove 3 controls" }));
+    // The save is in flight; the operator opens another group meanwhile.
+    await click(groupButton("Orphan"));
+    server.holdPut = null;
+    release();
+    await wait(40);
+    assert.deepEqual(groupNames(), ["Interface_2", "Orphan"]);
+    assert.equal(groupButton("Orphan").getAttribute("aria-expanded"), "true", "the group opened during the save was shut when it landed");
+    assert.deepEqual(stored(), ["Orphan"], "the save wrote an older open set over the operator's choice");
+  });
+
+  test("1300 controls over 35 components draw collapsed, then open all at once", async () => {
+    const entries: unknown[] = [];
+    for (let c = 0; c < 35; c++) for (let k = 0; k < (c < 25 ? 40 : 30); k++) entries.push(entry(`Component_${c + 1}`, `output.${k + 1}.${k % 2 ? "mute" : "gain"}`, k % 2 ? {} : { min: -100, max: 10 }));
+    assert.equal(entries.length, 1300);
+    server.allow = { rev: "r1", invalid: null, entries };
+    const t0 = performance.now();
+    await open("/qsys/manage");
+    const firstRender = performance.now() - t0;
+    assert.equal(groupNames().length, 35);
+    assert.equal(document.querySelectorAll("[data-qsys-allow-row]").length, 0, "collapsed groups drew rows");
+    const t1 = performance.now();
+    await click(button("Open all"));
+    const openAll = performance.now() - t1;
+    assert.equal(document.querySelectorAll("[data-qsys-allow-row]").length, 1300);
+    console.info(`[allowlist perf, jsdom] first render collapsed incl. page load and 100 ms of waits: ${firstRender.toFixed(0)} ms; Open all on 1300 rows incl. a 20 ms wait: ${openAll.toFixed(0)} ms`);
   });
 });

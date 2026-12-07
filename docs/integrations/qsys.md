@@ -83,6 +83,11 @@ imported as an allowlist file. Single entries come and go without replacing the 
 control** on the page (`POST /api/qsys/allowlist/allow`), and **Remove**
 (`POST /api/qsys/allowlist/remove`). Every write is checked by the server.
 
+On the page the list is grouped under its component, one collapsed row per Code Name
+in natural order (`Interface_2` before `Interface_11`), so a list of a thousand
+controls reads as a few dozen components. A group opens to its controls; **Remove all**
+on a group takes the component's every control off at once.
+
 | Field | Meaning |
 |---|---|
 | component, control | The control's address: the component's Code Name and the control's name. |
@@ -516,8 +521,28 @@ On import:
   settings, and **New panel** makes a blank one. A panel that names another panel
   (for its cog menu) which does not exist is listed here, with the missing names.
 - **Connection**: whether the Core is connected, and a link to its settings.
-- **Allowlist**: every allowlisted control, with its limits (blank for none) and
-  whether it asks for a hold. Edits are saved together with **Save the allowlist**,
+- **Allowlist**: every allowlisted control, grouped under its component. All groups
+  start closed. A group's row shows the component's Code Name, its type in plain words
+  when the Core lists the component, how many controls it holds, a `<n> hold` pill
+  when any ask for a hold, and an `edited` mark while it holds unsaved edits. Opening
+  a group lists its controls in natural order, each with its limits (blank for none)
+  and whether it asks for a hold; closed groups draw no rows, so a large list stays
+  quick. Which groups are open is kept in this browser (`localStorage`, key
+  `qsys-allowlist-open`); the page works the same where storage is blocked, and
+  the choice then lasts only for the visit. **Open all** and **Close all** act on every
+  group. **Find a component or control** filters as you type, over Code Names, type
+  words and control names, ignoring case, and marks what matched. A group that
+  matches by name or type shows all its controls; one that matches only by control
+  shows just those and reads `3 of 75 controls`. Matching groups are open for the
+  search, **Open all** and **Close all** act on those it shows, and clearing the search puts the groups back as
+  they were. **Add a control** and **Allow all** open the group they add to, and
+  clear a search that could hide what they added.
+  **Remove all** on a group asks, then saves the list without that component at once,
+  over the list as the page read it (`PUT /api/qsys/allowlist`): if the list was
+  saved elsewhere meanwhile, nothing is removed and the page reads the list again.
+  Like **Remove**, it is off while edits are unsaved.
+  Edits are saved together with **Save the allowlist**, in a bar that stays at the
+  bottom of the window while there are unsaved edits,
   and only over the list they were made on: if it was saved elsewhere meanwhile,
   nothing is written. The page then reads the list again and shows, beside the
   edits, what changed and the list as it is now; **Save the allowlist** stays off
@@ -544,7 +569,8 @@ On import:
   within seconds (the server pushes its status when the allowlist changes, and a panel
   reads the list again on each push), as an object whose control the Core dropped does.
   The [binding check](#binding-check) lists them as `not-allowed`. The Remove column
-  stays in view when the table scrolls sideways on a narrow window.
+  and each group's **Remove all** stay in view when the table scrolls sideways on
+  a narrow window; the column headings scroll with their columns.
   **Export** downloads the saved list as the allowlist file; **Import** reads one,
   asks, and replaces the list with it (over the revision the page last read). A file the
   server refuses is shown as the server said it and the list stays; a refusal is also
@@ -727,6 +753,7 @@ Look at `/log` and filter for `[qsys]`.
 | `read-back mismatch on <component>/<control>: sent <a>, the Core holds <b>` | The Core holds a different value than the one written, as when a control limits or steps its own value. |
 | `allowlist saved: <n> entries`, `allowlist imported: <n> entries` | The allowlist was replaced. |
 | `allowlist: removed <component>/<control>; <n> entries left` | **Remove** took one entry off the list. |
+| `removed all <n> controls on <component> from the allowlist` | From the page: **Remove all** on a group saved the list without that component (the save is also logged as `allowlist saved`). |
 | `allowlist remove of <component>/<control> refused: <why>` | The entry was not on the list (`404`), or the stored file is invalid (`409`); nothing changed. |
 | `imported <n> panel(s): "<name>" /qsys/<slug> (<kind>[, file said <kind>]), …; `, then either `no components remapped` or `remapped <from> -> <to>`, and `<n> object(s) left unbound` (or `no Core connected, bindings not checked`) | An import from `/qsys/manage` landed: the panels, the kind each landed as, the component matches made, and what stays unbound. |
 | `exported <n> panel(s): "<name>", …` | **Export** wrote a file. |
