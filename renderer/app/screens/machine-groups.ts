@@ -35,10 +35,13 @@ export interface Grouped {
 
 const KIND_ORDER = { display: 0, decklink: 1 } as const;
 
+/** Names the collator calls equal stay equal: a name tie goes to the device id, as it always has. */
+const COLLATED = { tiebreak: false };
+
 function rowOrder(a: MachineRow, b: MachineRow): number {
   const ao = a.device.output!;
   const bo = b.device.output!;
-  return KIND_ORDER[ao.kind] - KIND_ORDER[bo.kind] || naturalCompare(ao.name, bo.name) || naturalCompare(a.device.id, b.device.id);
+  return KIND_ORDER[ao.kind] - KIND_ORDER[bo.kind] || naturalCompare(ao.name, bo.name, COLLATED) || naturalCompare(a.device.id, b.device.id, COLLATED);
 }
 
 /**
@@ -131,6 +134,6 @@ export function groupByMachine(seen: readonly SeenDevice[], bound: readonly Publ
   // `seen` arrives freshest first, which reshuffles on every probe. Sorted, so
   // neither the machines nor the rows under them move while you are reading them.
   for (const m of machines) m.rows.sort(rowOrder);
-  machines.sort((a, b) => naturalCompare(a.hostname ?? "", b.hostname ?? "") || naturalCompare(a.key, b.key));
+  machines.sort((a, b) => naturalCompare(a.hostname ?? "", b.hostname ?? "", COLLATED) || naturalCompare(a.key, b.key, COLLATED));
   return { machines, plain };
 }

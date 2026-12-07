@@ -3,7 +3,15 @@
 
 const natural = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
 
-/** Natural, case-blind order; names the collator calls equal ("a" and "A") fall back to code-unit order so a sort never depends on its input order. */
-export function naturalCompare(a: string, b: string): number {
-  return natural.compare(a, b) || (a < b ? -1 : a > b ? 1 : 0);
+/**
+ * Natural, case-blind order. Names the collator calls equal ("a" and "A") fall back to
+ * code-unit order, so a sort never depends on its input order. `tiebreak: false` leaves
+ * them equal, for a caller that breaks the tie on a key of its own.
+ */
+export function naturalCompare(a: string, b: string, { tiebreak = true }: { tiebreak?: boolean } = {}): number {
+  const byName = natural.compare(a, b);
+  if (byName !== 0 || !tiebreak) return byName;
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
 }

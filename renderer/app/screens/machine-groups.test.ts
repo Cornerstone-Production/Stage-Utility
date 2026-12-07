@@ -211,4 +211,19 @@ describe("the order a person reads them in", () => {
     ];
     assert.deepEqual(groupByMachine(list, []).machines.map((m) => m.hostname), ["booth-a", "booth-b"]);
   });
+
+  it("names that differ only in case go by device id, never by the case of the name", () => {
+    const list = [seen("m.b", { output: out("SDI 1") }), seen("m.a", { output: out("sdi 1") })];
+    // The collator calls the names equal; the device id decides, in either input order.
+    assert.deepEqual(rows(groupByMachine(list, [])), ["m.a", "m.b"]);
+    assert.deepEqual(rows(groupByMachine([...list].reverse(), [])), ["m.a", "m.b"]);
+  });
+
+  it("machines whose hostnames differ only in case go by their key", () => {
+    const g = groupByMachine(
+      [seen("b.sdi-1", { output: out("SDI 1"), hostname: "Booth" }), seen("a.sdi-1", { output: out("SDI 1"), hostname: "booth" })],
+      [],
+    );
+    assert.deepEqual(g.machines.map((m) => m.key), ["a", "b"]);
+  });
 });
