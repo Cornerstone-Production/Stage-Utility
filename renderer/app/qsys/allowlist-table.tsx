@@ -12,7 +12,7 @@ import { memo, useCallback, useDeferredValue, useEffect, useState } from "react"
 import { ChevronRightIcon, SearchIcon, XIcon } from "lucide-react";
 
 import type { AllowEntry } from "@main/types/qsys";
-import { ALL_GROUPS, groupOf, inFilter, type ComponentGroup, type GroupFilter } from "@main/types/qsys-groups";
+import { groupOf, inFilter, type ComponentGroup } from "@main/types/qsys-groups";
 import { Button, NumberInput, Switch } from "../../components/ui";
 import { cn } from "../../lib/cn";
 import { readStored, writeStored } from "../../lib/safe-storage";
@@ -62,8 +62,8 @@ export interface AllowView {
   setQuery: (query: string) => void;
   /** The operator's component groups, and the one the chips show (main/types/qsys-groups.ts). */
   codeGroups: readonly ComponentGroup[];
-  filter: GroupFilter;
-  setFilter: (f: GroupFilter) => void;
+  filter: string;
+  setFilter: (f: string) => void;
   isOpen: (component: string) => boolean;
   toggle: (component: string) => void;
   openAll: (components: readonly string[]) => void;
@@ -125,7 +125,7 @@ export function useAllowView(read: object | null, groups: readonly AllowGroup[],
     reveal: (name) => {
       setOpened((was) => new Set(was).add(name));
       setQuery("");
-      if (!inFilter(name, filter, codeGroups)) setFilter(ALL_GROUPS);
+      if (!inFilter(name, filter, codeGroups)) setFilter("");
     },
   };
 }
@@ -277,7 +277,7 @@ export function AllowlistTable({ groups, view, groupsUnread, nonNumeric, edited,
             const holds = g.items.filter((i) => i.entry.confirm === "hold").length;
             const hasEdits = g.items.some((i) => edited.has(i.key));
             // Under All, a grouped component says which group it is in.
-            const inGroup = filter.kind === "all" ? groupOf(g.component, codeGroups)?.name : undefined;
+            const inGroup = filter === "" ? groupOf(g.component, codeGroups)?.name : undefined;
             return (
               <div key={g.component} data-qsys-allow-group={g.component}>
                 {/* Sticky and as wide as the scroller, so the group's name and Remove all stay in view while the rows beyond scroll. */}

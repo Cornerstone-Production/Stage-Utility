@@ -1,11 +1,5 @@
 // qsys-groups.ts — component groups: a name plus the start of the Code Names in it.
-//
-// The Core says only a component's Code Name, not which schematic page or UCI it is
-// on, so a group is a rule over Code Names. Matching ignores case, and the longest
-// matching prefix wins, so a component is in at most one group. One module, imported
-// by the server (validation, the store's restore check) and by the pages (the
-// groups section, the allowlist's and the control browser's filter chips), so a
-// component is in the same group everywhere.
+// Shared by the server and the pages, so a component is in the same group everywhere.
 
 import { hasControlChars } from "../services/scrub.js";
 import { isRecord } from "./is-record.js";
@@ -107,45 +101,32 @@ export function previewGroup(names: readonly string[], groups: readonly Componen
 
 // ── The filter chips ─────────────────────────────────────────────────────────
 
-/** Which components a view shows: every one, one group's, or those in none. */
-export type GroupFilter = { kind: "all" } | { kind: "none" } | { kind: "group"; name: string };
+/**
+ * Which components a view shows, as kept in a browser: "" for All, NO_GROUP for those in
+ * no group, otherwise a group's name. NO_GROUP is a control character, which no name can hold.
+ */
+export const NO_GROUP = "\u0000";
 
-export const ALL_GROUPS: GroupFilter = { kind: "all" };
-
-/** As kept in a browser. A group's name is prefixed, so a group called "none" is not "Not in a group". */
-export function storedFilter(f: GroupFilter): string {
-  return f.kind === "group" ? `group:${f.name}` : f.kind;
+/** A kept filter against the groups now: a group that no longer exists is All. Never written back, so groups read late do not lose it. */
+export function filterOf(stored: string | null, groups: readonly ComponentGroup[]): string {
+  return stored === NO_GROUP || groups.some((g) => g.name === stored) ? stored! : "";
 }
 
-/** A kept filter, as it stands against the groups now: one for a group that no longer exists is All. Never written back, so groups read late do not lose it. */
-export function filterOf(stored: string | null, groups: readonly ComponentGroup[]): GroupFilter {
-  if (stored === "none") return { kind: "none" };
-  if (stored?.startsWith("group:")) {
-    const name = stored.slice("group:".length);
-    if (groups.some((g) => g.name === name)) return { kind: "group", name };
-  }
-  return ALL_GROUPS;
-}
-
-/** Whether a component with this Code Name is shown under `f`. */
-export function inFilter(codeName: string, f: GroupFilter, groups: readonly ComponentGroup[]): boolean {
-  if (f.kind === "all") return true;
-  const g = groupOf(codeName, groups);
-  return f.kind === "none" ? g === null : g?.name === f.name;
+/** Whether a component with this Code Name is shown under `filter`. */
+export function inFilter(codeName: string, filter: string, groups: readonly ComponentGroup[]): boolean {
+  return filter === "" || (groupOf(codeName, groups)?.name ?? NO_GROUP) === filter;
 }
 
 /** The chips for `names`: All, each group with how many of them it holds, then Not in a group. */
-export function chipsOf(names: readonly string[], groups: readonly ComponentGroup[]): { filter: GroupFilter; label: string; count: number }[] {
-  const counts = new Map<string, number>(groups.map((g) => [g.name, 0]));
-  let none = 0;
+export function chipsOf(names: readonly string[], groups: readonly ComponentGroup[]): { filter: string; label: string; count: number }[] {
+  const counts = new Map<string, number>([...groups.map((g): [string, number] => [g.name, 0]), [NO_GROUP, 0]]);
   for (const n of names) {
-    const g = groupOf(n, groups);
-    if (g) counts.set(g.name, (counts.get(g.name) ?? 0) + 1);
-    else none++;
+    const key = groupOf(n, groups)?.name ?? NO_GROUP;
+    counts.set(key, counts.get(key)! + 1);
   }
   return [
-    { filter: ALL_GROUPS, label: "All", count: names.length },
-    ...groups.map((g) => ({ filter: { kind: "group", name: g.name } as GroupFilter, label: g.name, count: counts.get(g.name) ?? 0 })),
-    { filter: { kind: "none" }, label: "Not in a group", count: none },
+    { filter: "", label: "All", count: names.length },
+    ...groups.map((g) => ({ filter: g.name, label: g.name, count: counts.get(g.name)! })),
+    { filter: NO_GROUP, label: "Not in a group", count: counts.get(NO_GROUP)! },
   ];
 }

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { chipsOf, duplicateOf, filterOf, groupOf, inFilter, parseComponentGroups, previewGroup, storedFilter, GroupsRefused, MAX_GROUPS, type ComponentGroup } from "./qsys-groups.js";
+import { chipsOf, duplicateOf, filterOf, groupOf, inFilter, parseComponentGroups, previewGroup, GroupsRefused, MAX_GROUPS, NO_GROUP, type ComponentGroup } from "./qsys-groups.js";
 
 const MA: ComponentGroup = { name: "MA Distribution", prefix: "MA_Dist_" };
 const MA_SHORT: ComponentGroup = { name: "MA", prefix: "MA_" };
@@ -88,18 +88,18 @@ describe("filter chips", () => {
 
   test("a kept filter for a group that is gone is All; a group called none is not Not in a group", () => {
     const none: ComponentGroup = { name: "none", prefix: "N_" };
-    assert.deepEqual(filterOf(storedFilter({ kind: "group", name: "Foyer" }), [FOYER]), { kind: "group", name: "Foyer" });
-    assert.deepEqual(filterOf(storedFilter({ kind: "group", name: "Foyer" }), [MA]), { kind: "all" });
-    assert.deepEqual(filterOf(storedFilter({ kind: "group", name: "none" }), [none]), { kind: "group", name: "none" });
-    assert.deepEqual(filterOf(storedFilter({ kind: "none" }), [none]), { kind: "none" });
-    assert.deepEqual(filterOf(null, [MA]), { kind: "all" });
-    assert.deepEqual(filterOf("garbage", [MA]), { kind: "all" });
+    assert.equal(filterOf("Foyer", [FOYER]), "Foyer");
+    assert.equal(filterOf("Foyer", [MA]), "");
+    assert.equal(filterOf("none", [none]), "none");
+    assert.equal(filterOf(NO_GROUP, [none]), NO_GROUP);
+    assert.equal(filterOf(null, [MA]), "");
+    assert.equal(filterOf("garbage", [MA]), "");
   });
 
   test("inFilter shows a group's components, or those in none", () => {
     const groups = [MA, FOYER];
-    assert.deepEqual(NAMES.filter((n) => inFilter(n, { kind: "group", name: "Foyer" }, groups)), ["Foyer_Selector", "foyer_openclosed"]);
-    assert.deepEqual(NAMES.filter((n) => inFilter(n, { kind: "none" }, groups)), ["MA_Other", "Mixer_8x8_10", "Interface_3"]);
-    assert.equal(NAMES.filter((n) => inFilter(n, { kind: "all" }, groups)).length, NAMES.length);
+    assert.deepEqual(NAMES.filter((n) => inFilter(n, "Foyer", groups)), ["Foyer_Selector", "foyer_openclosed"]);
+    assert.deepEqual(NAMES.filter((n) => inFilter(n, NO_GROUP, groups)), ["MA_Other", "Mixer_8x8_10", "Interface_3"]);
+    assert.equal(NAMES.filter((n) => inFilter(n, "", groups)).length, NAMES.length);
   });
 });

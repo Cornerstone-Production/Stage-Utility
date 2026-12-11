@@ -433,7 +433,7 @@ describe("the Core browser's component group chips", () => {
     server.groups = () => ok({ groups: GROUPS, rev: "g1" });
     let r = await open({ kind: "gain", writable: false });
     await chip(r.container, "Zone");
-    assert.equal(localStorage.getItem(BROWSER_GROUP_KEY), "group:Zone");
+    assert.equal(localStorage.getItem(BROWSER_GROUP_KEY), "Zone");
     assert.equal(localStorage.getItem(ALLOWLIST_GROUP_KEY), null, "the browser's choice was kept as the allowlist's");
     cleanup();
     r = await open({ kind: "gain", writable: false });
@@ -443,7 +443,7 @@ describe("the Core browser's component group chips", () => {
     r = await open({ kind: "gain", writable: false });
     assert.deepEqual(chips(r.container), ["All 2 *", "Lobby 1", "Empty 0", "Not in a group 1"]);
     assert.deepEqual(components(r.container), [MIX, AMP]);
-    assert.equal(localStorage.getItem(BROWSER_GROUP_KEY), "group:Zone", "the fallback was written back");
+    assert.equal(localStorage.getItem(BROWSER_GROUP_KEY), "Zone", "the fallback was written back");
   });
 
   test("groups that cannot be read leave every component listed, say so, and reach /log", async () => {

@@ -2054,7 +2054,7 @@ describe("/qsys/manage component groups", () => {
     seed([MA, FOYER]);
     await open("/qsys/manage");
     await click(chip("Foyer"));
-    assert.equal(localStorage.getItem(ALLOWLIST_GROUP_KEY), "group:Foyer");
+    assert.equal(localStorage.getItem(ALLOWLIST_GROUP_KEY), "Foyer");
     assert.equal(localStorage.getItem(BROWSER_GROUP_KEY), null, "the allowlist's choice was kept as the browser's");
     cleanup();
     await open("/qsys/manage");
@@ -2064,7 +2064,7 @@ describe("/qsys/manage component groups", () => {
     await open("/qsys/manage");
     assert.deepEqual(chips(), ["All 6 *", "MA Distribution 2", "Not in a group 4"]);
     assert.equal(shown().length, 6);
-    assert.equal(localStorage.getItem(ALLOWLIST_GROUP_KEY), "group:Foyer", "the fallback was written back");
+    assert.equal(localStorage.getItem(ALLOWLIST_GROUP_KEY), "Foyer", "the fallback was written back");
   });
   test("under a chip, Open all and Close all leave the groups outside it as they were", async () => {
     seed([MA, FOYER]);
