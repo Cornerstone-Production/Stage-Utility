@@ -20,16 +20,14 @@ import {
 import type { NotesContent } from "../notes-store.js";
 import { errorMessage } from "../errors.js";
 import { replyMessage, replyStatus } from "../reply-error.js";
-import { scrub, scrubCause } from "../scrub.js";
-import { isRecord, isStringList } from "../../types/is-record.js";
-import { designTypesOf } from "../qsys/qsys-panel-import.js";
-import { qsysService } from "../qsys/qsys-service.js";
+import { scrub } from "../scrub.js";
+import { isStringList } from "../../types/is-record.js";
 import { type RouteCtx, json, error, BodyTooLargeError, isDisplayKind, MAX_CONFIG_BODY_BYTES, readJsonObject, replyFailure } from "./context.js";
 import { isLayoutShape, isSlotsLayoutValue, type ViewSurface } from "../../types/views.js";
 import type { ViewKind, LayoutDTO, LayoutObject, Slot, ViewSlotsLayout, SlotsPreviewTarget, SlotsScope } from "../../types/stage.js";
 import { readSlotsTarget, INVALID_TARGET, TARGET_ERROR } from "../slots-target-body.js";
 import { LayoutConflictError, SlotsNotFoundError, stageController, ViewScreensChangedError, ViewShownError } from "../stage-controller.js";
-import { parseQsysPanelBlock, type PanelKind, type QsysPanelBlock } from "../../types/qsys.js";
+import { parseQsysPanelBlock, type QsysPanelBlock } from "../../types/qsys.js";
 import { isSelectionList } from "../../types/calendar.js";
 import { calendarBroadcaster } from "../calendar-broadcaster.js";
 import { attachmentDisposition, datedExportFilename } from "../export-filename.js";
@@ -60,24 +58,6 @@ function slotsFailure(res: RouteCtx["res"], err: unknown): void {
 function reloadFailureNotice(err: unknown): string {
   console.warn(`[view-import] the running server could not re-read the views: ${scrub(replyMessage(err))}`);
   return `The running server did not pick the views up: ${replyMessage(err)} — restart it before editing them.`;
-}
-
-/** The Q-SYS dialog's choices off an import body, as Maps: a kind per file panel id, and a design component per component the file names. A choice that is not text, or a kind that is neither staff nor volunteer, refuses the import. */
-function qsysChoicesOf(body: Record<string, unknown>): NonNullable<ImportOptions["qsys"]> {
-  const entries = (v: unknown, what: string): [string, string][] => {
-    if (v === undefined) return [];
-    if (!isRecord(v)) throw new Error(`${what} must be an object of text`);
-    const list = Object.entries(v);
-    if (list.length > 500) throw new Error(`${what} has too many entries`);
-    for (const [k, x] of list) if (typeof x !== "string" || !k || k.length > 256 || x.length > 256) throw new Error(`${what} must map names to text of up to 256 characters`);
-    return list as [string, string][];
-  };
-  const kinds = new Map<string, PanelKind>();
-  for (const [id, kind] of entries(body.qsysKinds, "qsysKinds")) {
-    if (kind !== "staff" && kind !== "volunteer") throw new Error(`qsysKinds: a panel's kind is "staff" or "volunteer"`);
-    kinds.set(id, kind);
-  }
-  return { kinds, remap: new Map(entries(body.qsysRemap, "qsysRemap")), design: designTypesOf(qsysService.getCatalog()) };
 }
 
 export async function viewRoutes(c: RouteCtx): Promise<void> {
@@ -293,7 +273,6 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
 
     // POST /api/views/import — merge a bundle in and report what happened.
     if (method === "POST" && pathname === "/api/views/import") {
-      let fromQsysPage = false;
       try {
         // A bundle carries base64 images, so the ordinary JSON ceiling would
         // refuse a file this app exported — the same reason /api/config/import
@@ -305,12 +284,10 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         // wrapper does.
         const body = await readJsonObject(req, MAX_CONFIG_BODY_BYTES);
         const wrapped = body?.kind === undefined && !!body?.bundle;
-        fromQsysPage = wrapped && (body.qsysKinds !== undefined || body.qsysRemap !== undefined);
         const opts: ImportOptions = wrapped
           ? {
             ...(typeof body.serviceTypeId === "string" ? { serviceTypeId: body.serviceTypeId } : {}),
             ...(body.onClash === "keep" || body.onClash === "replace" ? { onClash: body.onClash } : {}),
-            ...(body.qsysKinds !== undefined || body.qsysRemap !== undefined ? { qsys: qsysChoicesOf(body) } : {}),
           }
           : {};
         const report = await applyViewBundle(wrapped ? body.bundle : body, opts);
@@ -339,7 +316,6 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         const reloadFailure = await stageController.reloadViews().then(() => null, reloadFailureNotice);
         // Too large to read is a 413 from the server, not a bad bundle.
         if (err instanceof BodyTooLargeError) throw err;
-        if (fromQsysPage) console.warn(`[qsys] panel import refused: ${scrubCause(errorMessage(err))}`);
         error(res, [replyMessage(err), reloadFailure].filter(Boolean).join(" "), replyStatus(err, 400));
       }
       return;

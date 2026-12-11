@@ -649,13 +649,11 @@ export type IpcChannel =
   | "qsys:catalog"
   | "qsys:checkPin"
   | "qsys:exportAllowlist"
-  | "qsys:exportPanels"
   | "qsys:importAllowlist"
   | "qsys:lease"
   | "qsys:panelRepairs"
   | "qsys:panelValues"
   | "qsys:pin"
-  | "qsys:previewPanelImport"
   | "qsys:removeAllowEntry"
   | "qsys:setAllowlist"
   | "qsys:setPin"
@@ -1121,10 +1119,6 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
       return put<T>("/api/qsys/allowlist", { entries: p.entries, ...(typeof p.rev === "string" ? { rev: p.rev } : {}), ...(p.replaceInvalid === true ? { replaceInvalid: true } : {}) });
     case "qsys:catalog":
       return apiFetch<T>("/api/qsys/catalog");
-    case "qsys:exportPanels":
-      return post<T>("/api/qsys/panels/export", { panelIds: p.panelIds });
-    case "qsys:previewPanelImport":
-      return post<T>("/api/qsys/panels/import-preview", p.file);
     case "qsys:exportAllowlist":
       return post<T>("/api/qsys/allowlist/export");
     // The file as read, whole; the revision it replaces rides beside it.
@@ -1652,8 +1646,8 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
     case "views:import":
       return post<T>(
         "/api/views/import",
-        p.serviceTypeId || p.onClash || p.qsysKinds || p.qsysRemap
-          ? { bundle: p.bundle, serviceTypeId: p.serviceTypeId, onClash: p.onClash, qsysKinds: p.qsysKinds, qsysRemap: p.qsysRemap }
+        p.serviceTypeId || p.onClash
+          ? { bundle: p.bundle, serviceTypeId: p.serviceTypeId, onClash: p.onClash }
           : p.bundle,
       );
 

@@ -456,39 +456,7 @@ its own home.
 ### Moving a panel between installs
 
 A panel's settings travel in its view bundle (see
-[Moving a view](../moving-a-view.md)); the allowlist never does. On `/qsys/manage`,
-**Export** on a card downloads that panel as `<address>-panel.json`, and **Select
-panels** turns the cards into checkboxes and exports every one picked in one file,
-`stage-utility-panels.json`. While a Core is connected the file also records the Type
-of each component its panels use (`qsysComponents`), which is what lets the import
-below offer a stand-in.
-
-**Import** reads such a file in four steps, and nothing is written until the last:
-
-1. **File.** The file is read by the server without importing it (`POST
-   /api/qsys/panels/import-preview`), which lists each panel with its address and
-   object count. A file the import would refuse, or one with no panel in it, is shown
-   with the server's message and nothing else happens.
-2. **Who uses it.** Staff or volunteer, for all the panels or one at a time; the
-   default keeps the file's kind. The file is not edited, the kind is applied on import.
-3. **Components.** Each component the file names that this design lacks, with how many
-   objects bind it, and a picker of the design's components of the same Type
-   (`Mixer`, `Gain`, and so on). Every picker starts at **Leave unbound**: nothing is
-   guessed, since a wrong silent match binds a fader to the wrong mixer. A component
-   with no same-Type candidate, or whose Type the file does not record (exported with no
-   Core connected), stays unbound and lands on the binding check. A choice rebinds
-   every object bound to that component, in every panel in the file, and the server
-   refuses a target that is not in the design or not of the same Type.
-4. **Import.** Where each panel will land, the kind, and the matches.
-
-With no Core connected the import is allowed, the Components step is skipped and the
-result says the bindings were not checked. The result is a view in the same dialog:
-each panel's address and kind, the components matched, how many objects stay unbound
-(a link to the binding check), a sibling no panel has, and a reminder that the
-allowlist did not travel. One `[qsys] imported …` line in `/log` names the panels,
-their kinds and the matches.
-
-On import:
+[Moving a view](../moving-a-view.md)); the allowlist never does. On import:
 
 - The bundle's panel settings are checked as a save of them is: a malformed block,
   or a panel that is not a custom console, refuses the whole file and writes nothing.
@@ -512,7 +480,7 @@ On import:
 (**Open Q-SYS panels**):
 
 - **Panels**: a card per panel with its address, its kind and how many binding
-  problems it has; its name opens it inside the app, **Export** downloads it, **Settings** edits its panel
+  problems it has; its name opens it inside the app, **Settings** edits its panel
   settings, and **New panel** makes a blank one. A panel that names another panel
   (for its cog menu) which does not exist is listed here, with the missing names.
 - **Connection**: whether the Core is connected, and a link to its settings.
@@ -728,12 +696,6 @@ Look at `/log` and filter for `[qsys]`.
 | `allowlist saved: <n> entries`, `allowlist imported: <n> entries` | The allowlist was replaced. |
 | `allowlist: removed <component>/<control>; <n> entries left` | **Remove** took one entry off the list. |
 | `allowlist remove of <component>/<control> refused: <why>` | The entry was not on the list (`404`), or the stored file is invalid (`409`); nothing changed. |
-| `imported <n> panel(s): "<name>" /qsys/<slug> (<kind>[, file said <kind>]), …; `, then either `no components remapped` or `remapped <from> -> <to>`, and `<n> object(s) left unbound` (or `no Core connected, bindings not checked`) | An import from `/qsys/manage` landed: the panels, the kind each landed as, the component matches made, and what stays unbound. |
-| `exported <n> panel(s): "<name>", …` | **Export** wrote a file. |
-| `import preview refused: <why>` | The Import dialog's file was refused when it was read; nothing was written. |
-| `panel export failed: <why>` | **Export** could not build the file (a store could not be read); the page says to see `/log`. |
-| `panel import refused: <why>` | An import from `/qsys/manage` was refused whole, with nothing written: a remap or kind the file or the design cannot take, or a file the importer refuses. The dialog shows the same reason. |
-| `exporting panels was refused: <why>`, `a panel import file was refused by the preview: <why>`, `a panel import was refused: <why>` | From the page: the server refused the export, the file on the Import dialog's first step, or the import; the page shows the same reason. |
 | `allowlist save refused: <why>`, `allowlist import refused: <why>` | An allowlist broke a rule, or the stored file is invalid and the request did not say `replaceInvalid`; the saved list is unchanged. |
 | `qsys-allowlist.json is not a valid allowlist (<why>); nothing is writable, and it is kept until a save says it replaces it` | The stored file breaks a rule, so every write is refused `not-allowed`. Fix the file and restart, or save a list with `replaceInvalid: true`. |
 | `kept the invalid allowlist as qsys-allowlist.json.invalid-<time> before replacing it` | A save replaced an invalid stored file; the old file is beside it in the data directory. |

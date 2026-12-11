@@ -438,9 +438,6 @@ export interface ImportedQsysPanel {
   /** Siblings that name no panel here after the import. Kept in the block (the cog
    *  menu draws only those that exist) and listed on /qsys/manage. */
   missingSiblings: string[];
-  /** On an import from /qsys/manage: the kind it landed as, and the kind the file had. */
-  kind?: PanelKind;
-  fileKind?: PanelKind;
 }
 
 /** One control a panel may write, and its limits (qsys-allowlist-store.ts). */
