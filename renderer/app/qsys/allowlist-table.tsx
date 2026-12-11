@@ -12,11 +12,13 @@ import { memo, useCallback, useDeferredValue, useEffect, useState } from "react"
 import { ChevronRightIcon, SearchIcon, XIcon } from "lucide-react";
 
 import type { AllowEntry } from "@main/types/qsys";
+import { groupOf, inFilter, type ComponentGroup } from "@main/types/qsys-groups";
 import { Button, NumberInput, Switch } from "../../components/ui";
 import { cn } from "../../lib/cn";
 import { readStored, writeStored } from "../../lib/safe-storage";
 import { useLatestRef } from "../../lib/use-latest-ref";
 import { useResyncOn } from "../../lib/use-resync-on";
+import { ALLOWLIST_GROUP_KEY, GroupChips, useGroupFilter } from "../../editor/qsys-group-chips";
 import { OPEN_KEY, matchRuns, needleOf, parseOpen, viewOf, type AllowGroup } from "./allowlist-groups";
 
 /** The translucent surface laid over the page's own, so a sticky cell hides what scrolls under it. */
@@ -168,6 +170,8 @@ const AllowRow = memo(function AllowRow({ entry: e, rowKey: key, kind, needle, r
 
 export interface AllowlistTableProps {
   groups: readonly AllowGroup[];
+  /** The operator's component groups: chips to show one, and each component's group's name. */
+  codeGroups: readonly ComponentGroup[];
   view: AllowView;
   /** Control address key -> what the Core says it is, for the controls that are not numbers. */
   nonNumeric: ReadonlyMap<string, string>;
@@ -182,15 +186,17 @@ export interface AllowlistTableProps {
   onRemoveAll: (group: AllowGroup) => void;
 }
 
-export function AllowlistTable({ groups, view, nonNumeric, edited, savedKeys, busy, dirty, onEdit, onRemove, onRemoveAll }: AllowlistTableProps) {
+export function AllowlistTable({ groups, codeGroups, view, nonNumeric, edited, savedKeys, busy, dirty, onEdit, onRemove, onRemoveAll }: AllowlistTableProps) {
   const { needle, query } = view;
   // Rows are memoised on their props, so the handlers they get must not change with every edit.
   const latest = useLatestRef({ onEdit, onRemove });
   const edit = useCallback((key: string, change: Partial<AllowEntry>) => latest.current.onEdit(key, change), [latest]);
   const remove = useCallback((key: string) => latest.current.onRemove(key), [latest]);
 
+  const [filter, setFilter] = useGroupFilter(ALLOWLIST_GROUP_KEY, codeGroups);
   const total = groups.reduce((n, g) => n + g.items.length, 0);
-  const shown = groups.flatMap((g) => {
+  // The chosen group first, then the search inside it.
+  const shown = groups.filter((g) => inFilter(g.component, filter, codeGroups)).flatMap((g) => {
     const v = viewOf(g, needle);
     return v ? [{ g, ...v }] : [];
   });
@@ -232,6 +238,7 @@ export function AllowlistTable({ groups, view, nonNumeric, edited, savedKeys, bu
           </Button>
         </span>
       </div>
+      <GroupChips names={groups.map((g) => g.component)} groups={codeGroups} value={filter} onChange={setFilter} />
       <div className="@container/tbl overflow-x-auto rounded-xl border border-line bg-surface" data-qsys-allowlist-scroller>
         <div className="w-max min-w-full text-footnote" data-qsys-allowlist>
           <div className={cn(ROW, "min-h-8 border-t-0 text-caption1 font-medium text-fg-muted")} data-qsys-allowlist-head>
@@ -243,13 +250,15 @@ export function AllowlistTable({ groups, view, nonNumeric, edited, savedKeys, bu
           </div>
           {shown.length === 0 && (
             <p className="px-3 py-4 text-footnote text-fg-muted" data-qsys-allowlist-none>
-              Nothing on the list matches “{query.trim()}”.
+              {needle ? <>Nothing on the list matches “{query.trim()}”.</> : "No allowed control is in this group."}
             </p>
           )}
           {shown.map(({ g, items, partial }) => {
             const open = view.isOpen(g.component);
             const holds = g.items.filter((i) => i.entry.confirm === "hold").length;
             const hasEdits = g.items.some((i) => edited.has(i.key));
+            // Under All, a grouped component says which group it is in.
+            const inGroup = filter.kind === "all" ? groupOf(g.component, codeGroups)?.name : undefined;
             return (
               <div key={g.component} data-qsys-allow-group={g.component}>
                 {/* Sticky and as wide as the scroller, so the group's name and Remove all stay in view while the rows beyond scroll. */}
@@ -269,6 +278,11 @@ export function AllowlistTable({ groups, view, nonNumeric, edited, savedKeys, bu
                       {g.type !== null && (
                         <span className="text-fg-muted" data-qsys-group-type>
                           <Hl text={g.type} needle={needle} />
+                        </span>
+                      )}{" "}
+                      {inGroup !== undefined && (
+                        <span className="text-caption1 text-accent-soft-fg" data-qsys-in-group>
+                          {inGroup}
                         </span>
                       )}
                     </span>{" "}

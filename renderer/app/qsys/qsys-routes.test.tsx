@@ -58,6 +58,7 @@ const { __resetQsysPanelsForTests } = await import("../../main/qsys/use-qsys-val
 const { slugTakenMessage } = await import("@main/types/qsys");
 const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
 const { OPEN_KEY } = await import("./allowlist-groups.js");
+const { ALLOWLIST_GROUP_KEY, BROWSER_GROUP_KEY } = await import("../../editor/qsys-group-chips.js");
 // The layout editor opened in place draws tooltips, as the shell provides them.
 const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
 
@@ -117,6 +118,9 @@ interface Server {
   dismissed: { url: string; body: unknown }[];
   /** Reads answered 500. */
   failReads: string[];
+  /** The component groups, and the bodies PUT to them. */
+  groups: { groups: { name: string; prefix: string }[]; rev: string };
+  groupPuts: { groups: unknown[]; rev?: string }[];
 }
 
 let server: Server;
@@ -153,6 +157,8 @@ function freshServer(): Server {
     pinPuts: [],
     dismissed: [],
     failReads: [],
+    groups: { groups: [], rev: "g1" },
+    groupPuts: [],
   };
 }
 
@@ -236,6 +242,14 @@ const f = stubFetchWithLog((url, init) => {
     return answer();
   }
   if (url === "/api/qsys/status") return ok(server.status);
+  if (url === "/api/qsys/groups" && init?.method === "PUT") {
+    const body = JSON.parse(String(init.body ?? "{}")) as { groups: { name: string; prefix: string }[]; rev?: string };
+    if (body.rev !== undefined && body.rev !== server.groups.rev) return reply(409, { error: "the component groups were changed since this list was read", code: "rev-changed" });
+    server.groupPuts.push(body);
+    server.groups = { groups: body.groups, rev: `g${server.groupPuts.length + 1}` };
+    return ok(server.groups);
+  }
+  if (url === "/api/qsys/groups") return ok(server.groups);
   if (url === "/api/qsys/allowlist" && init?.method === "PUT") {
     const body = JSON.parse(String(init.body ?? "{}")) as { entries: unknown[]; rev?: string };
     // As the server does: a save naming a revision other than the stored one is refused.
@@ -311,6 +325,8 @@ after(async () => {
 
 beforeEach(() => {
   localStorage.removeItem(OPEN_KEY);
+  localStorage.removeItem(ALLOWLIST_GROUP_KEY);
+  localStorage.removeItem(BROWSER_GROUP_KEY);
   server = freshServer();
   __resetReplayCacheForTests();
   __resetQsysPanelsForTests();
@@ -375,6 +391,7 @@ describe("Q-SYS panel pages", () => {
     assert.deepEqual(compiled(), [
       "allowlist-groups.ts",
       "allowlist-table.tsx",
+      "component-groups-section.tsx",
       "fader-scale.ts",
       "meter-tween.ts",
       "qsys-cog-menu.tsx",
@@ -1843,5 +1860,162 @@ describe("/qsys/manage allowlist, grouped by component", () => {
     assert.equal(document.querySelectorAll("[data-qsys-allow-row]").length, 650, "a search did not open the groups it found");
     assert.match(head("Component_1"), /20 of 40 controls/);
     console.info(`[allowlist perf, jsdom] first render collapsed incl. page load and 100 ms of waits: ${firstRender.toFixed(0)} ms; Open all on 1300 rows incl. a 20 ms wait: ${openAll.toFixed(0)} ms; typing "mute", each letter incl. a 20 ms wait: ${perLetter.map((ms) => ms.toFixed(0)).join(", ")} ms`);
+  });
+});
+
+describe("/qsys/manage component groups", () => {
+  const entry = (component: string) => ({ component, control: "gain", label: "", min: -100, max: 0, confirm: "none" });
+  /** Default Code Names beside renamed ones; "MA_Dist_" and "MA_" overlap, "foyer_" differs in case. */
+  const NAMES = ["MA_Dist_Mixer", "MA_Dist_Meters", "MA_Other", "foyer_selector", "Mixer_8x8_10", "Interface_3"];
+  const MA = { name: "MA Distribution", prefix: "MA_Dist_" };
+  const FOYER = { name: "Foyer", prefix: "Foyer_" };
+  function seed(groups: { name: string; prefix: string }[]) {
+    server.catalog.components.push(...NAMES.map((name) => ({ name, type: "gain", controls: [{ Name: "gain", Type: "Float", ValueMin: -100, ValueMax: 10 }] })));
+    server.allow = { rev: "r1", invalid: null, entries: NAMES.map(entry) };
+    server.groups = { groups, rev: "g1" };
+  }
+  const click = async (el: Element) => {
+    act(() => {
+      fireEvent.click(el);
+    });
+    await wait(20);
+  };
+  const type = async (label: string, value: string) => {
+    act(() => {
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    });
+    await wait(20);
+  };
+  const text = (el: Element | null) => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
+  const chips = () => [...document.querySelectorAll("[data-qsys-group-chips] button")].map((b) => `${text(b)}${b.getAttribute("aria-pressed") === "true" ? " *" : ""}`);
+  const chip = (label: string) => [...document.querySelectorAll("[data-qsys-group-chips] button")].find((b) => text(b).startsWith(`${label} `))!;
+  const shown = () => [...document.querySelectorAll("[data-qsys-allow-group]")].map((g) => (g as HTMLElement).dataset.qsysAllowGroup);
+  const card = () => document.querySelector("[data-qsys-groups]");
+
+  test("with no group, the card says so, and the allowlist has no chips and no group names", async () => {
+    seed([]);
+    await open("/qsys/manage");
+    assert.match(text(card()), /No groups yet\. Without one, the allowlist and the control browser list every component, as now\./);
+    assert.ok(document.querySelector("[data-qsys-group-chips]") === null, "chips drawn with no group");
+    assert.equal(document.querySelectorAll("[data-qsys-in-group]").length, 0);
+    assert.equal(shown().length, NAMES.length);
+    // The section sits directly above the allowlist.
+    const sections = [...document.querySelectorAll("section[aria-label]")].map((x) => x.getAttribute("aria-label"));
+    assert.equal(sections[sections.indexOf("Allowlist") - 1], "Component groups");
+  });
+
+  test("each group lists what it takes on the Core, the longest prefix winning and case ignored", async () => {
+    seed([{ name: "MA", prefix: "MA_" }, MA, FOYER, { name: "Stage", prefix: "Stage_" }]);
+    await open("/qsys/manage");
+    const members = (name: string) => [...document.querySelectorAll(`[data-qsys-group="${name}"] [data-qsys-group-members] span`)].map((x) => x.textContent);
+    assert.deepEqual(members("MA"), ["MA_Other"]);
+    assert.deepEqual(members("MA Distribution"), ["MA_Dist_Mixer", "MA_Dist_Meters"]);
+    assert.deepEqual(members("Foyer"), ["foyer_selector"]);
+    assert.deepEqual(members("Stage"), ["No component on this Core matches yet"]);
+    assert.match(text(document.querySelector('[data-qsys-group="Foyer"]')), /Code Names starting Foyer_/);
+  });
+
+  test("the add form previews what a prefix takes, refuses a duplicate inline, and adds over the revision it read", async () => {
+    seed([MA]);
+    await open("/qsys/manage");
+    const preview = () => text(document.querySelector("[data-qsys-group-preview]"));
+    const add = () => screen.getByRole("button", { name: "Add group" }) as HTMLButtonElement;
+    assert.equal(preview(), "Type the start of the Code Names to see which components it takes.");
+    await type("Code Name prefix", "ma_");
+    assert.equal(preview(), "MA_Other 2 more match but stay in a group with a longer prefix.");
+    await type("Code Name prefix", "Nothing_");
+    assert.equal(preview(), "No component on this Core starts with that.");
+    assert.ok(add().disabled, "Add is on with no name");
+    await type("Group name", "ma distribution");
+    assert.equal(text(document.querySelector("[data-qsys-group-add] [role=alert]")), "A group already has that name.");
+    assert.ok(add().disabled, "Add is on over a duplicate name");
+    await type("Group name", "Lobby");
+    await type("Code Name prefix", "MA_DIST_");
+    assert.equal(text(document.querySelector("[data-qsys-group-add] [role=alert]")), "A group already uses that prefix.");
+    assert.ok(add().disabled, "Add is on over a duplicate prefix");
+    assert.equal(server.groupPuts.length, 0, "a duplicate was sent");
+    await type("Code Name prefix", " MA_ ");
+    await click(add());
+    assert.deepEqual(server.groupPuts, [{ groups: [MA, { name: "Lobby", prefix: "MA_" }], rev: "g1" }]);
+    assert.ok(document.querySelector('[data-qsys-group="Lobby"]'), "the added group is not listed");
+    assert.equal((screen.getByLabelText("Group name") as HTMLInputElement).value, "", "the form was not cleared");
+    // Remove saves at once, over the new revision.
+    await click(screen.getByRole("button", { name: "Remove group MA Distribution" }));
+    assert.deepEqual(server.groupPuts[1], { groups: [{ name: "Lobby", prefix: "MA_" }], rev: "g2" });
+    assert.ok(document.querySelector('[data-qsys-group="MA Distribution"]') === null);
+  });
+
+  test("a save over groups changed elsewhere is refused, said, logged, and the groups are read again", async () => {
+    seed([MA]);
+    await open("/qsys/manage");
+    server.groups = { groups: [FOYER], rev: "g9" };
+    await click(screen.getByRole("button", { name: "Remove group MA Distribution" }));
+    assert.equal(server.groupPuts.length, 0);
+    assert.match(text(document.querySelector("[data-qsys-group-add] [role=alert]")), /changed somewhere else, so nothing was saved/);
+    assert.ok(document.querySelector('[data-qsys-group="Foyer"]'), "the groups as they are now are not shown");
+    assert.ok(f.logs.some((l) => l.tag === "qsys" && l.message.startsWith("removing the component group MA Distribution was refused")), "the refusal reached no [qsys] line");
+  });
+
+  test("a push on qsys:groups redraws the card and the chips", async () => {
+    seed([]);
+    await open("/qsys/manage");
+    act(() => FakeEventSource.last!.push("qsys:groups", { groups: [FOYER], rev: "g2" }));
+    await wait(20);
+    assert.ok(document.querySelector('[data-qsys-group="Foyer"]'));
+    assert.deepEqual(chips(), ["All 6 *", "Foyer 1", "Not in a group 5"]);
+  });
+
+  test("the allowlist's chips count its components by group, name the group under All, and filter", async () => {
+    seed([MA, FOYER]);
+    await open("/qsys/manage");
+    assert.deepEqual(chips(), ["All 6 *", "MA Distribution 2", "Foyer 1", "Not in a group 3"]);
+    const inGroup = (c: string) => text(document.querySelector(`[data-qsys-allow-group="${c}"] [data-qsys-in-group]`));
+    assert.equal(inGroup("MA_Dist_Mixer"), "MA Distribution");
+    assert.equal(inGroup("foyer_selector"), "Foyer");
+    assert.equal(inGroup("Mixer_8x8_10"), "");
+    await click(chip("MA Distribution"));
+    assert.deepEqual(shown(), ["MA_Dist_Meters", "MA_Dist_Mixer"]);
+    assert.equal(document.querySelectorAll("[data-qsys-in-group]").length, 0, "a group's name is shown inside that group");
+    await click(chip("Not in a group"));
+    assert.deepEqual(shown(), ["Interface_3", "MA_Other", "Mixer_8x8_10"]);
+  });
+
+  test("search looks inside the chosen group only", async () => {
+    seed([MA, FOYER]);
+    await open("/qsys/manage");
+    await click(chip("MA Distribution"));
+    // "mix" also hits Mixer_8x8_10, which is not in the group.
+    act(() => {
+      fireEvent.change(screen.getByLabelText("Find a component or control"), { target: { value: "mix" } });
+    });
+    await wait(20);
+    assert.deepEqual(shown(), ["MA_Dist_Mixer"]);
+    await click(chip("Foyer"));
+    assert.deepEqual(shown(), []);
+    assert.equal(text(document.querySelector("[data-qsys-allowlist-none]")), "Nothing on the list matches “mix”.");
+  });
+
+  test("a group with nothing on the list says so", async () => {
+    seed([MA, { name: "Stage", prefix: "Stage_" }]);
+    await open("/qsys/manage");
+    await click(chip("Stage"));
+    assert.equal(text(document.querySelector("[data-qsys-allowlist-none]")), "No allowed control is in this group.");
+  });
+
+  test("the choice is kept in this browser for the allowlist alone, and one for a group that is gone falls back to All without being forgotten", async () => {
+    seed([MA, FOYER]);
+    await open("/qsys/manage");
+    await click(chip("Foyer"));
+    assert.equal(localStorage.getItem(ALLOWLIST_GROUP_KEY), "group:Foyer");
+    assert.equal(localStorage.getItem(BROWSER_GROUP_KEY), null, "the allowlist's choice was kept as the browser's");
+    cleanup();
+    await open("/qsys/manage");
+    assert.deepEqual(chips(), ["All 6", "MA Distribution 2", "Foyer 1 *", "Not in a group 3"], "the choice was not kept");
+    cleanup();
+    server.groups = { groups: [MA], rev: "g2" };
+    await open("/qsys/manage");
+    assert.deepEqual(chips(), ["All 6 *", "MA Distribution 2", "Not in a group 4"]);
+    assert.equal(shown().length, 6);
+    assert.equal(localStorage.getItem(ALLOWLIST_GROUP_KEY), "group:Foyer", "the fallback was written back");
   });
 });

@@ -13,12 +13,16 @@
 // on a real design, and a list made up for the occasion would be a way to bind a
 // control that is not there. An existing binding stays visible and clearable.
 // Nothing is read until the browser is opened.
+//
+// With component groups set (main/types/qsys-groups.ts), chips over the list show
+// one group's components, or those in none; search works inside the chosen one.
 
 import { useEffect, useState } from "react";
 import { ChevronLeftIcon, XIcon } from "lucide-react";
 
 import { choicesOf, componentTypeText, isMeterComponent, isReadOnlyDirection, isMeterControl, isSelectorButton, isWritable, kindOf, type QsysBinding } from "@main/types/qsys";
 import { allowableEntry } from "@main/types/qsys-allow-entry";
+import { inFilter, type ComponentGroup } from "@main/types/qsys-groups";
 import { errorMessage } from "@main/services/errors";
 import { rangeOf } from "@main/types/qsys-taper";
 import { Button, Input } from "../components/ui";
@@ -26,6 +30,7 @@ import { invoke, type ApiError } from "../lib/api";
 import { cn } from "../lib/cn";
 import { logReadFailure, logToServer } from "../lib/client-log";
 import { naturalCompare } from "../lib/natural-order";
+import { BROWSER_GROUP_KEY, GroupChips, useGroupFilter } from "./qsys-group-chips";
 
 /**
  * What an object wants to bind: a level, an on/off, a button, a choice list, a
@@ -93,7 +98,8 @@ export type QsysCoreLoad =
   | { state: "loading" }
   | { state: "no-core" }
   | { state: "failed"; what: "catalog" | "allowlist" }
-  | { state: "ready"; components: CatalogComponent[]; allow: Map<string, AllowEntry> | null; rev: string | null };
+  /** `groups` null: they could not be read, so the list is not filtered and says so. */
+  | { state: "ready"; components: CatalogComponent[]; allow: Map<string, AllowEntry> | null; rev: string | null; groups: ComponentGroup[] | null };
 export type { CatalogComponent, CatalogControl, AllowEntry };
 export { hasChoices };
 
@@ -148,7 +154,7 @@ export function CoreLoadNotice({ load, className }: { load: QsysCoreLoad; classN
   }
 }
 
-/** The Core's catalog, and the allowlist when `writable`, as the browser reads them. Never throws; says what failed. */
+/** The Core's catalog, the allowlist when `writable`, and the component groups, as the browser reads them. Never throws; says what failed. */
 export async function loadQsysCore(writable: boolean): Promise<Exclude<QsysCoreLoad, { state: "loading" }>> {
   let catalog: { components: CatalogComponent[] };
   try {
@@ -172,7 +178,13 @@ export async function loadQsysCore(writable: boolean): Promise<Exclude<QsysCoreL
       return { state: "failed", what: "allowlist" };
     }
   }
-  return { state: "ready", components: catalog.components, allow, rev };
+  let groups: ComponentGroup[] | null = null;
+  try {
+    groups = (await invoke<{ groups: ComponentGroup[] }>("qsys:groups")).groups;
+  } catch (err) {
+    logReadFailure("qsys", "the component groups for the control browser", err);
+  }
+  return { state: "ready", components: catalog.components, allow, rev, groups };
 }
 
 export function QsysCoreBrowser({
@@ -219,6 +231,8 @@ export function QsysCoreBrowser({
   /** The control being allowed (keyOf), and why the last Allow it was refused. */
   const [allowing, setAllowing] = useState<string | null>(null);
   const [allowError, setAllowError] = useState<string | null>(null);
+  const groups = load.state === "ready" ? (load.groups ?? []) : [];
+  const [filter, setFilter] = useGroupFilter(BROWSER_GROUP_KEY, groups);
 
   // A binding filled from elsewhere (the strip's Bind a channel) leaves no picker open over it.
   // Watched by identity, not by the control's address: filling the same channel again hands
@@ -280,8 +294,10 @@ export function QsysCoreBrowser({
 
   const q = query.trim().toLowerCase();
   const withControls = load.state === "ready" ? load.components.map((c) => ({ comp: c, list: offered(c) })).filter((x) => x.list.length > 0) : [];
+  // The chosen group first; the search then looks inside it.
+  const listed = withControls.filter((x) => inFilter(x.comp.name, filter, groups));
   const matches = q
-    ? withControls.flatMap(({ comp, list }) =>
+    ? listed.flatMap(({ comp, list }) =>
         list.filter((o) => comp.name.toLowerCase().includes(q) || o.c.Name.toLowerCase().includes(q)).map((o) => ({ comp, ...o })),
       )
     : [];
@@ -369,6 +385,8 @@ export function QsysCoreBrowser({
           {load.state === "ready" && (
             <>
               <Input aria-label="Search controls" placeholder="Search components and controls" value={query} onChange={(e) => setQuery(e.target.value)} />
+              {(!chosen || q) && <GroupChips compact names={withControls.map((x) => x.comp.name)} groups={groups} value={filter} onChange={setFilter} />}
+              {load.groups === null && <p className="px-1 text-caption2 text-fg-muted">The component groups could not be read, so every component is listed. See /log.</p>}
               {chosen && !q && (
                 <button type="button" className={cn(row, "text-fg-muted")} onClick={() => setComponent(null)}>
                   <span className="flex items-center gap-1">
@@ -398,8 +416,10 @@ export function QsysCoreBrowser({
                     No control on this Core fits.
                     {writable && " A read-only control, a meter, or a number the Core gives no range is never offered."}
                   </li>
+                ) : listed.length === 0 ? (
+                  <li className="px-2 py-1.5 text-caption2 text-fg-muted">Nothing matches.</li>
                 ) : (
-                  withControls.map(({ comp, list }) => (
+                  listed.map(({ comp, list }) => (
                     <li key={comp.name} className="flex items-center gap-1">
                       <button type="button" data-qsys-component={comp.name} className={row} onClick={() => setComponent(comp.name)}>
                         <span className="min-w-0 truncate">

@@ -22,6 +22,7 @@ const { render, cleanup, fireEvent, act } = await import("@testing-library/react
 const React = await import("react");
 const { TooltipProvider } = await import("../components/ui/index.js");
 const { QsysCoreBrowser, fitsKind } = await import("./qsys-core-browser.js");
+const { ALLOWLIST_GROUP_KEY, BROWSER_GROUP_KEY } = await import("./qsys-group-chips.js");
 type Binding = import("@main/types/qsys").QsysBinding;
 type Props = import("react").ComponentProps<typeof QsysCoreBrowser>;
 
@@ -85,6 +86,8 @@ const ALLOW = {
 interface Server {
   catalog: () => ReturnType<typeof ok>;
   allowlist: () => ReturnType<typeof ok>;
+  /** The component groups: none unless a test sets some. */
+  groups: () => ReturnType<typeof ok>;
   reads: string[];
   /** Bodies sent to /api/qsys/allowlist/allow, and how it answers. */
   allows: Record<string, unknown>[];
@@ -100,13 +103,16 @@ const f = stubFetchWithLog((url, init) => {
   }
   if (url === "/api/qsys/catalog") return server.catalog();
   if (url === "/api/qsys/allowlist") return server.allowlist();
+  if (url === "/api/qsys/groups") return server.groups();
   throw new Error(`unexpected request ${url}`);
 });
 after(() => f.restore());
 
 beforeEach(() => {
-  server = { catalog: () => ok(CATALOG), allowlist: () => ok({ ...ALLOW, rev: "r1" }), reads: [], allows: [], allowAnswer: () => ok({ entries: [], rev: "r2", added: [] }) };
+  server = { catalog: () => ok(CATALOG), allowlist: () => ok({ ...ALLOW, rev: "r1" }), groups: () => ok({ groups: [], rev: "g1" }), reads: [], allows: [], allowAnswer: () => ok({ entries: [], rev: "r2", added: [] }) };
   f.logs.length = 0;
+  localStorage.removeItem(BROWSER_GROUP_KEY);
+  localStorage.removeItem(ALLOWLIST_GROUP_KEY);
 });
 afterEach(() => cleanup());
 
@@ -372,5 +378,79 @@ describe("the Core browser", () => {
   test("a read object never fetches the allowlist", async () => {
     await open({ kind: "boolean", writable: false });
     assert.ok(!server.reads.includes("/api/qsys/allowlist"), `read ${server.reads.join(", ")}`);
+  });
+});
+
+describe("the Core browser's component group chips", () => {
+  // "lobby_" differs from Lobby_Mixer in case; Empty_Comp has no level, so its group counts 0.
+  const GROUPS = [
+    { name: "Lobby", prefix: "lobby_" },
+    { name: "Zone", prefix: "Zone_" },
+    { name: "Empty", prefix: "Empty_" },
+  ];
+  const text = (el: Element | null) => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
+  const chips = (c: HTMLElement) => [...c.querySelectorAll("[data-qsys-group-chips] button")].map((b) => `${text(b)}${b.getAttribute("aria-pressed") === "true" ? " *" : ""}`);
+  const chip = async (c: HTMLElement, label: string) => {
+    fireEvent.click([...c.querySelectorAll("[data-qsys-group-chips] button")].find((b) => text(b).startsWith(`${label} `))!);
+    await wait(10);
+  };
+
+  test("with no group there are no chips, and every component is listed", async () => {
+    const r = await open({ kind: "gain", writable: false });
+    assert.ok(r.container.querySelector("[data-qsys-group-chips]") === null);
+    assert.deepEqual(components(r.container), [MIX, AMP]);
+  });
+
+  test("the chips count what the browser lists, by group, and one chosen lists only its components", async () => {
+    server.groups = () => ok({ groups: GROUPS, rev: "g1" });
+    const r = await open({ kind: "gain", writable: false });
+    assert.deepEqual(chips(r.container), ["All 2 *", "Lobby 1", "Zone 1", "Empty 0", "Not in a group 0"]);
+    await chip(r.container, "Zone");
+    assert.deepEqual(components(r.container), [AMP]);
+    await chip(r.container, "Empty");
+    assert.equal(text(r.container.querySelector("[data-qsys-browser] ul")), "Nothing matches.");
+    // Inside a component the chips are not shown; back out, they are.
+    await chip(r.container, "All");
+    await into(r, MIX);
+    assert.ok(r.container.querySelector("[data-qsys-group-chips]") === null);
+  });
+
+  test("search looks inside the chosen group", async () => {
+    server.groups = () => ok({ groups: GROUPS, rev: "g1" });
+    const r = await open({ kind: "boolean", writable: false });
+    await chip(r.container, "Zone");
+    // "t" hits Lobby_Mixer's mutes and Zone_Amp's standby alike; only Zone_Amp's are listed.
+    fireEvent.change(r.getByLabelText("Search controls"), { target: { value: "t" } });
+    await wait(10);
+    assert.deepEqual(controls(r.container), ["standby"]);
+    await chip(r.container, "Lobby");
+    assert.deepEqual(controls(r.container), ["mute", "mute_free", "mute_ro"]);
+    await chip(r.container, "All");
+    assert.deepEqual(controls(r.container), ["mute", "mute_free", "mute_ro", "standby"]);
+  });
+
+  test("the choice is kept in this browser apart from the allowlist's, and one for a group that is gone is All without being forgotten", async () => {
+    server.groups = () => ok({ groups: GROUPS, rev: "g1" });
+    let r = await open({ kind: "gain", writable: false });
+    await chip(r.container, "Zone");
+    assert.equal(localStorage.getItem(BROWSER_GROUP_KEY), "group:Zone");
+    assert.equal(localStorage.getItem(ALLOWLIST_GROUP_KEY), null, "the browser's choice was kept as the allowlist's");
+    cleanup();
+    r = await open({ kind: "gain", writable: false });
+    assert.deepEqual(components(r.container), [AMP], "the choice was not kept");
+    cleanup();
+    server.groups = () => ok({ groups: GROUPS.filter((g) => g.name !== "Zone"), rev: "g2" });
+    r = await open({ kind: "gain", writable: false });
+    assert.deepEqual(chips(r.container), ["All 2 *", "Lobby 1", "Empty 0", "Not in a group 1"]);
+    assert.deepEqual(components(r.container), [MIX, AMP]);
+    assert.equal(localStorage.getItem(BROWSER_GROUP_KEY), "group:Zone", "the fallback was written back");
+  });
+
+  test("groups that cannot be read leave every component listed, say so, and reach /log", async () => {
+    server.groups = () => reply(500, { error: "boom" });
+    const r = await open({ kind: "gain", writable: false });
+    assert.deepEqual(components(r.container), [MIX, AMP]);
+    assert.match(text(r.container.querySelector("[data-qsys-browser]")), /The component groups could not be read, so every component is listed\. See \/log\./);
+    assert.ok(f.logs.some((l) => l.tag === "qsys" && l.message.includes("the component groups for the control browser")));
   });
 });

@@ -4,8 +4,8 @@
 //
 // Sections, in the order the approved navigation board (stage-utility-plans
 // mockups Nav.dc.html) gives them: the panel cards, then the connection, the
-// allowlist with "Add all controls this panel uses", the binding check, the
-// staff PIN and the meter rates.
+// component groups, the allowlist with "Add all controls this panel uses", the
+// binding check, the staff PIN and the meter rates.
 //
 // Every read here can fail on its own; each says so where its section is, and
 // on /log, rather than leaving a section that looks empty and clean.
@@ -58,6 +58,7 @@ import { INTEGRATIONS_ROUTE } from "../legacy-hash";
 import { useStageSettings } from "../use-stage-settings";
 import { QsysPanelNotFound, QsysPanelSurface } from "./qsys-panel-route";
 import { qsysManagePanelPath, qsysPanelPath } from "./qsys-paths";
+import { ComponentGroupsCard, useComponentGroups, type GroupsRead } from "./component-groups-section";
 import { usePinSet } from "./use-pin-set";
 import { useQsysStatus, type Status } from "./use-qsys-status";
 
@@ -129,12 +130,20 @@ export function QsysManageRoute() {
   const [allow, allowTook] = useAllowlist();
   const bindings = useBindings(views, allow, status);
   const catalog = useTaperCatalog(status);
+  const [groups, groupsTook] = useComponentGroups();
+  const codeNames = useMemo(() => (catalog.state === "ok" ? catalog.catalog.components.map((c) => c.name) : null), [catalog]);
 
   return (
     <div className="flex flex-col gap-6 pb-8">
       <PanelsSection views={views} panels={panels} bindings={bindings} />
       <ConnectionSection status={status} failed={statusFailed} />
-      <AllowlistSection allow={allow} took={allowTook} panels={panels} connected={status?.connected === true} catalog={catalog} />
+      <Section
+        title="Component groups"
+        hint="The Core does not say which schematic page or UCI a component is on, only its Code Name. Name a group and the start of the Code Names in it, and the allowlist and the editor's control browser can show just that group. A group is a rule, not a list: a component renamed or added in Designer joins its group on the next deploy."
+      >
+        <ComponentGroupsCard read={groups} took={groupsTook} names={codeNames} />
+      </Section>
+      <AllowlistSection allow={allow} took={allowTook} panels={panels} connected={status?.connected === true} catalog={catalog} groups={groups} />
       <BindingsSection bindings={bindings} views={views} />
       <TapersSection views={views} read={catalog} />
       <Section title="Staff PIN" hint="A volunteer panel's way into Stage Utility. It keeps curious taps out; the network is still the real boundary.">
@@ -812,6 +821,7 @@ function AllowlistSection({
   panels,
   connected,
   catalog,
+  groups: groupsRead,
 }: {
   allow: AllowState;
   took: (a: AllowRead) => void;
@@ -819,6 +829,8 @@ function AllowlistSection({
   connected: boolean;
   /** The Core's controls, to tell which listed ones are not numeric. */
   catalog: Tapers;
+  /** The component groups, for the table's chips. */
+  groups: ReadState<GroupsRead>;
 }) {
   /** The operator's edits, and the list (and revision) they were made on: a save
    *  names that revision, so it can never land over a list nobody here has seen. */
@@ -1170,6 +1182,7 @@ function AllowlistSection({
       {entries.length > 0 && (
         <AllowlistTable
           groups={groups}
+          codeGroups={groupsRead.state === "ok" ? groupsRead.value.groups : NO_GROUPS}
           view={view}
           nonNumeric={nonNumeric}
           edited={edited}
@@ -1246,6 +1259,8 @@ function AllowlistSection({
     </Section>
   );
 }
+
+const NO_GROUPS: never[] = [];
 
 // ── Fader tapers ─────────────────────────────────────────────────────────────
 

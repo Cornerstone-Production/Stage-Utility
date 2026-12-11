@@ -164,6 +164,22 @@ added in Designer joins its group on the next deploy.
   `MA_` and `MA_Dist_` both set, `MA_Dist_Mixer` is in the `MA_Dist_` group.
 - No two groups share a name or a prefix, ignoring case. At most 200 groups.
 
+Groups are set on [`/qsys/manage`](#the-q-sys-page), above the allowlist. Each row
+shows the components the Core has that its prefix takes. The add form previews that
+as you type, and says how many more match but stay in a group with a longer
+prefix. A name or prefix another group has is refused there, before anything is
+sent. **Add group** and **Remove** save at once.
+
+Once a group exists, the allowlist and the editor's control browser (and **Add a
+control**, which is the same browser) show chips over their lists: **All**, each
+group with how many of the listed components it holds, and **Not in a group**. A
+chip shows only those components, and the search looks inside it. Under **All**,
+the allowlist names each grouped component's group in its row. The choice is kept
+in this browser, separately for the allowlist (`localStorage` key
+`qsys-allowlist-group`) and the control browser (`qsys-browser-group`); a kept
+choice for a group that no longer exists shows **All**. With no group set there
+are no chips, and both list every component.
+
 Groups only sort what the pages show. They change nothing on the Core and nothing a
 panel may write. They are saved with the server's config and carried by a config
 backup (`GET`/`PUT /api/qsys/groups`). A stored file that breaks a rule (a hand
@@ -542,6 +558,8 @@ On import:
   settings, and **New panel** makes a blank one. A panel that names another panel
   (for its cog menu) which does not exist is listed here, with the missing names.
 - **Connection**: whether the Core is connected, and a link to its settings.
+- **Component groups**: each [group](#component-groups) with its prefix and the
+  components it takes, **Remove**, and a form to add one.
 - **Allowlist**: every allowlisted control, grouped under its component. All groups
   start closed. A group's row shows the component's Code Name, its type in plain words
   when the Core lists the component, how many controls it holds, a `<n> hold` pill
@@ -813,6 +831,8 @@ Look at `/log` and filter for `[qsys]`.
 | `allowlist add refused: <why>` | **Add all controls … uses**, **Allow it**, **Allow all** or **Allow every writable control** saved nothing (also a stale revision, `rev-changed`): the stored list is invalid, or the result broke a rule. |
 | `panel settings for <view> were refused: <why>`, `a new panel was refused: <why>` | From the page: a panel's settings or a new panel were refused, as for an address another panel has. The server's own line is `[stage-controller] setViewQsys … refused` or `createView refused`. |
 | `the allowlist save was refused: <why>`, `adding a panel's controls to the allowlist was refused: <why>`, `removing <component> <control> from the allowlist was refused: <why>`, `allowing the writable controls of <component> was refused: <why>`, `allowing every writable control was refused: <why>`, `allowing <component> <control> from the control browser was refused: <why>`, `replacing the invalid allowlist was refused: <why>` | From `/qsys/manage`: the server refused the change; the page shows the same reason. |
+| `adding the component group <name> was refused: <why>`, `removing the component group <name> was refused: <why>` | From `/qsys/manage`: the server refused a change to the [component groups](#component-groups); the page shows why. If they were changed elsewhere meanwhile, it reads them again. |
+| `could not read the component groups for /qsys/manage`, `… for the control browser` | The groups could not be read. The page says so in its Component groups section; the control browser lists every component and says so. |
 | `could not read the allowlist for /qsys/manage`, `… the binding check for /qsys/manage`, `… the Q-SYS connection` (the sidebar's Q-SYS row reads it on every page, so this one is not specific to /qsys/manage; while it has failed, the row is drawn so the page that says so can be reached), `… the panel repairs for /qsys/manage` | A read on the Q-SYS page failed; that section says so. |
 | `views.json: "<view>" (<id>) shared /qsys/<slug> with an earlier panel; it opens at /qsys/<new> now` | The saved views (a restored backup, a hand edit) put two panels at one address. The later one was given the next free address; `/qsys/manage` lists it. Said on each load until the views are next saved. |
 | `views.json: "<view>" (<id>) had panel settings for /qsys/<slug> but is not a custom console; kept aside, not a panel: <block>` | Panel settings on a display or another kind were kept aside, whole, when the views were loaded. `/qsys/manage` lists them; make the view a custom console and **Restore as panel**. |

@@ -107,6 +107,7 @@ const f = stubFetchWithLog((url) => {
     return ok({ ...CATALOG, components: [{ ...CATALOG.components[0], controls: [...CATALOG.components[0]!.controls, { Name: "source", Type: "Text", Choices: ["Mic", "Laptop"] }] }, ...CATALOG.components.slice(1)] });
   }
   if (url === "/api/qsys/allowlist") return ok(ALLOW);
+  if (url === "/api/qsys/groups") return ok({ groups: [], rev: "g1" });
   throw new Error(`unexpected request ${url}`);
 });
 after(() => f.restore());
