@@ -32,8 +32,13 @@ export const foldKey = (text: string): string => text.toLowerCase();
 export function groupOf(codeName: string, groups: readonly ComponentGroup[]): ComponentGroup | null {
   const name = foldKey(codeName);
   let best: ComponentGroup | null = null;
+  let bestLength = -1;
   for (const g of groups) {
-    if (name.startsWith(foldKey(g.prefix)) && (!best || g.prefix.length > best.prefix.length)) best = g;
+    const prefix = foldKey(g.prefix);
+    if (name.startsWith(prefix) && prefix.length > bestLength) {
+      best = g;
+      bestLength = prefix.length;
+    }
   }
   return best;
 }

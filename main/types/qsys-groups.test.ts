@@ -24,6 +24,13 @@ describe("groupOf", () => {
     assert.equal(groupOf("Foyer_Selector", [{ name: "f", prefix: "FOYER_" }])?.name, "f");
   });
 
+  test("lengths are compared folded: a prefix that grows when lower-cased is still the longer one", () => {
+    // "İ" lower-cases to "i" plus a combining dot: "İx" is 2 characters, folded 3.
+    const short = { name: "short", prefix: "i\u0307" };
+    const long = { name: "long", prefix: "\u0130x" };
+    assert.equal(groupOf("\u0130x_Mixer", [short, long])?.name, "long");
+  });
+
   test("a Code Name no prefix starts is in no group", () => {
     assert.equal(groupOf("Mixer_8x8_10", [MA, FOYER]), null);
     assert.equal(groupOf("Interface_3", []), null);
