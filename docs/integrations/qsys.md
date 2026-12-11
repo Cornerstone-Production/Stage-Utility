@@ -15,17 +15,9 @@ its [allowlist](#allowlist-and-limits).
   same way. A failure is logged once per outage, and the recovery once it has held
   ([Connection outages](../ops/updates-and-logs.md#connection-outages)); the
   retries are not.
-- The catalog (the list of components and controls the browser and the ranges come
-  from) is read again only when one of these happens: the service connects, which
-  includes every reconnect after a drop and the reconnect after a change to the
-  integration's settings; the Core reports a different design code, as after a
-  redeploy or a Core restart (a second change reported while that read runs is read
-  after it); or something calls `POST /api/qsys/catalog/refresh`, which nothing in the
-  app does. There is no timer, and no button on `/qsys/manage` or in the editor. A
-  redeploy that leaves the design code unchanged is not noticed until the next
-  reconnect. Opening the control browser or loading `/qsys/manage` reads the catalog
-  the server already holds, not the Core: a control added in Designer shows up once
-  the server has read the new design.
+- When the Core reports a new design (a different design code, as after a redeploy
+  or a Core restart), the catalog is read again. A second change reported while
+  that read runs is read after it.
 - The integration never calls a method that changes the design. It writes control
   values only, and only to allowlisted controls.
 
@@ -78,10 +70,7 @@ status reports `emulator` so it is not mistaken for a live Core.
 Writes go through [`POST /api/qsys/write`](../reference/api.md#q-sys) and reach only
 the controls on the allowlist. Nothing is on it by default. The list is edited on
 [`/qsys/manage`](#the-q-sys-page), set over the API with `PUT /api/qsys/allowlist`, or
-imported as an allowlist file. Single entries come and go without replacing the list:
-**Allow it** in the editor's control browser, **Allow all** and **Allow every writable
-control** on the page (`POST /api/qsys/allowlist/allow`), and **Remove**
-(`POST /api/qsys/allowlist/remove`). Every write is checked by the server.
+imported as an allowlist file. Every write is checked by the server.
 
 | Field | Meaning |
 |---|---|
@@ -165,14 +154,9 @@ What is offered depends on the field:
 | Meter, strip meter | Meter controls: on a meter component (`meter2`), its levels `meter.N`, `peak.N` and `rms.N`, not its settings; elsewhere a control whose name or type starts `meter` |
 | Label text, strip name | Text controls |
 
-A field that **writes** is offered the controls that are on the allowlist and that the
-writer would accept: not read-only, and a number needs write limits. It also lists the
-controls the writer would accept once allowed, marked **Not allowed**, each with an
-**Allow it** button: that adds the control to the allowlist at the Core's own range
-(over the revision the list was read at, so an allowlist saved elsewhere meanwhile
-refuses it and the browser says so), then binds it. A read-only control, a meter,
-anything on a meter component and a number the Core gives no range are never offered
-that way. A field that only reads is offered every control of the right kind. A list (presets, selector buttons)
+A field that **writes** is offered only controls that are on the allowlist and that the
+writer would accept: not read-only, and a number needs write limits. A field that only
+reads is offered every control of the right kind. A list (presets, selector buttons)
 adds a row only once a control is chosen. A binding made in the browser is an address
 (component and control); a **Lit by** control is a second address that says whether
 the object is on, such as a snapshot's match (filled in for a snapshot's `load.N`;
@@ -185,13 +169,6 @@ Core Type is numeric. Any other object on a control that also lists choices writ
 as its own kind: a mute or a switch on a Boolean sends true and false, and a fader on
 a numeric control still needs a range. While the saved views cannot be read the
 choices hold for anything but a Boolean.
-
-Each component is listed by its Code Name with its type beside it in plain words
-(`Mixer`, `Meter`, `Plugin`). Q-SYS reports only a component's Type string over QRC,
-never the name Designer shows for it, so the words are this app's: a few are
-renamed, a plugin's GUID reads as `Plugin`, and any other Type is its own string made
-readable (`router_with_output` is `Router with output`). The Fader tapers list on
-`/qsys/manage` keeps the raw Type, since that is what a measured taper is keyed on.
 
 Controls are listed in number order (`Button 2` before `Button 10`). A selector
 plugin lists `Button 1` to `Button 100` whatever its button count, so each `Button N`
@@ -497,22 +474,6 @@ A panel's settings travel in its view bundle (see
   Core's own range (none when the Core reports none, which a number needs before it can
   be written). A text, on-off or trigger control shows its kind in place of limit boxes.
   Tighten the limits, then **Save the allowlist**. It needs the Core connected.
-  **Allow all** on a component's row in **Add a control** adds every
-  writable control of that component the list lacks, and **Allow every writable
-  control** adds every one on the Core, after a confirmation that says how many
-  controls on how many components it adds and that the allowlist then protects nothing.
-  Each takes effect at once, over the list as the page read it, at the Core's own
-  range. They add only what the writer would accept: never a read-only control, a meter,
-  anything on a meter component, or a number the Core gives no range. A refusal changes
-  nothing and the page says why. Both are off while edits are unsaved
-  (`POST /api/qsys/allowlist/allow`).
-  **Remove** on a listed control asks, then takes it off the list at once, with no
-  save to find (`POST /api/qsys/allowlist/remove`); it is off while edits are unsaved.
-  Objects bound to it stay on their panels and read Unavailable, on an open panel
-  within seconds (the server pushes its status when the allowlist changes, and a panel
-  reads the list again on each push), as an object whose control the Core dropped does.
-  The [binding check](#binding-check) lists them as `not-allowed`. The Remove column
-  stays in view when the table scrolls sideways on a narrow window.
   **Export** downloads the saved list as the allowlist file; **Import** reads one,
   asks, and replaces the list with it (over the revision the page last read). A file the
   server refuses is shown as the server said it and the list stays; a refusal is also
@@ -524,8 +485,7 @@ A panel's settings travel in its view bundle (see
   and mute; never a meter, a label or an indicator) that the list lacks, at the
   Core's own range, and leaves every entry already there as it is. It needs the
   Core connected, since the ranges come from it, and says which controls it left
-  off and why (not in the design, read-only, a meter, or a number the Core gives no
-  range): the same rule as **Allow it**. An invalid stored list is shown with
+  off (not in the design, or read-only). An invalid stored list is shown with
   **Start a new, empty list**, which keeps the old file beside the new one.
 - **Binding check**: each problem with its panel and control, "Every binding
   resolves", "Connect a Core to check the bindings", or why the check could not run.
@@ -694,8 +654,6 @@ Look at `/log` and filter for `[qsys]`.
 | `write to <component>/<control> clamped from <a> to <b>` | A write asked for a value outside the allowlist range. |
 | `read-back mismatch on <component>/<control>: sent <a>, the Core holds <b>` | The Core holds a different value than the one written, as when a control limits or steps its own value. |
 | `allowlist saved: <n> entries`, `allowlist imported: <n> entries` | The allowlist was replaced. |
-| `allowlist: removed <component>/<control>; <n> entries left` | **Remove** took one entry off the list. |
-| `allowlist remove of <component>/<control> refused: <why>` | The entry was not on the list (`404`), or the stored file is invalid (`409`); nothing changed. |
 | `allowlist save refused: <why>`, `allowlist import refused: <why>` | An allowlist broke a rule, or the stored file is invalid and the request did not say `replaceInvalid`; the saved list is unchanged. |
 | `qsys-allowlist.json is not a valid allowlist (<why>); nothing is writable, and it is kept until a save says it replaces it` | The stored file breaks a rule, so every write is refused `not-allowed`. Fix the file and restart, or save a list with `replaceInvalid: true`. |
 | `kept the invalid allowlist as qsys-allowlist.json.invalid-<time> before replacing it` | A save replaced an invalid stored file; the old file is beside it in the data directory. |
@@ -719,10 +677,9 @@ Look at `/log` and filter for `[qsys]`.
 | `Q-SYS panel "<name>" names panels that do not exist here: <slugs>` | An imported panel's sibling list names panels no panel has. Tagged `[view-import]`. |
 | `Q-SYS panel "<name>" no longer keeps its old address(es) /qsys/<a>: a panel here has them` | An imported panel's old addresses clashed with this install's; it keeps the rest. Tagged `[view-import]`. |
 | `allowlist: added <n> control(s) a panel uses, at the Core's own ranges` | **Add all controls … uses** on `/qsys/manage` added entries. |
-| `allowlist: added <n> control(s) named <component>/<control>`, `… writable on <component>`, `… writable on the Core`, each followed by `, at the Core's own ranges` | **Allow it**, **Allow all** on a component or **Allow every writable control** added entries. |
-| `allowlist add refused: <why>` | **Add all controls … uses**, **Allow it**, **Allow all** or **Allow every writable control** saved nothing (also a stale revision, `rev-changed`): the stored list is invalid, or the result broke a rule. |
+| `allowlist add refused: <why>` | **Add all controls … uses** saved nothing: the stored list is invalid, or the result broke a rule. |
 | `panel settings for <view> were refused: <why>`, `a new panel was refused: <why>` | From the page: a panel's settings or a new panel were refused, as for an address another panel has. The server's own line is `[stage-controller] setViewQsys … refused` or `createView refused`. |
-| `the allowlist save was refused: <why>`, `adding a panel's controls to the allowlist was refused: <why>`, `removing <component> <control> from the allowlist was refused: <why>`, `allowing the writable controls of <component> was refused: <why>`, `allowing every writable control was refused: <why>`, `allowing <component> <control> from the control browser was refused: <why>`, `replacing the invalid allowlist was refused: <why>` | From `/qsys/manage`: the server refused the change; the page shows the same reason. |
+| `the allowlist save was refused: <why>`, `adding a panel's controls to the allowlist was refused: <why>`, `replacing the invalid allowlist was refused: <why>` | From `/qsys/manage`: the server refused the change; the page shows the same reason. |
 | `could not read the allowlist for /qsys/manage`, `… the binding check for /qsys/manage`, `… the Q-SYS connection` (the sidebar's Q-SYS row reads it on every page, so this one is not specific to /qsys/manage; while it has failed, the row is drawn so the page that says so can be reached), `… the panel repairs for /qsys/manage` | A read on the Q-SYS page failed; that section says so. |
 | `views.json: "<view>" (<id>) shared /qsys/<slug> with an earlier panel; it opens at /qsys/<new> now` | The saved views (a restored backup, a hand edit) put two panels at one address. The later one was given the next free address; `/qsys/manage` lists it. Said on each load until the views are next saved. |
 | `views.json: "<view>" (<id>) had panel settings for /qsys/<slug> but is not a custom console; kept aside, not a panel: <block>` | Panel settings on a display or another kind were kept aside, whole, when the views were loaded. `/qsys/manage` lists them; make the view a custom console and **Restore as panel**. |

@@ -4,34 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { componentTypeText, isOn, isReadOnlyDirection, kindOf, unwritableReason } from "./qsys.js";
-
-describe("componentTypeText", () => {
-  test("every component Type a Core reported, one per line, sorted, in plain words; an unknown one made readable, never dropped", () => {
-    const table: [type: string, text: string][] = [
-      // Read from a Core in Emulate over Component.GetComponents.
-      ["custom_controls", "Custom controls"],
-      ["device_controller_script", "Device controller script"],
-      ["lcqln_line_in", "Line input"],
-      ["meter2", "Meter"],
-      ["mixer", "Mixer"],
-      ["snapshot_controller", "Snapshot controller"],
-      // A plugin reports its GUID and a hash; the made-up ones here stand for any.
-      ["%PLUGIN%_00000000-1111-2222-3333-444444444444_%FP%_0123456789abcdef", "Plugin"],
-      // Named by QSC's docs and this app's own tables, not yet seen on the Core.
-      ["gain", "Gain"],
-      ["router_with_output", "Router with output"],
-      // Not in any table: readable, not raw.
-      ["Some_NEW-type", "Some new type"],
-      ["x", "X"],
-      // Nothing to read: say so rather than draw a blank.
-      ["", "Unknown"],
-    ];
-    for (const [type, text] of table) assert.equal(componentTypeText(type), text, JSON.stringify(type));
-    const named = table.slice(0, 6).map(([t]) => t);
-    assert.deepEqual(named, [...named].sort(), "the Core's types are not sorted");
-  });
-});
+import { isOn, isReadOnlyDirection, kindOf, unwritableReason } from "./qsys.js";
 
 describe("kindOf", () => {
   test("every Type a Core reports, one per line, sorted, is the kind its writes follow", () => {

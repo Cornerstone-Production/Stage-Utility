@@ -696,9 +696,6 @@ const CHANGE_TEXT: Record<Change["what"], string> = { added: "added", removed: "
 /** A list's limits, as the review shows them. */
 const limitsText = (e: AllowEntry) => (e.min === null ? "no limits" : `${e.min} to ${e.max}`) + (e.confirm === "hold" ? ", hold" : "");
 
-/** Why a control a panel uses was not added, as add-panel says it. */
-const SKIP_TEXT: Record<string, string> = { "not-in-design": "not in the design", "read-only": "read-only", meter: "a meter", "no-range": "a number with no range" };
-
 function AllowlistSection({
   allow,
   took,
@@ -739,8 +736,6 @@ function AllowlistSection({
     return m;
   }, [catalog]);
   const onList = useMemo(() => new Set(entries.map((e) => allowKey(e.component, e.control))), [entries]);
-  /** The listed entries the server holds. Removing one is its own action; a row only the edits hold is just dropped. */
-  const savedKeys = useMemo(() => new Set((current?.entries ?? []).map(addressKey)), [current]);
 
   const editTo = (next: AllowEntry[]) => setDraft({ entries: next, base: draft?.base ?? { entries: saved, rev: current?.rev ?? "" } });
   const edit = (i: number, change: Partial<AllowEntry>) => editTo(entries.map((e, j) => (j === i ? { ...e, ...change } : e)));
@@ -779,45 +774,6 @@ function AllowlistSection({
       }
       logToServer("qsys", `the allowlist save was refused: ${errorMessage(err)}`);
       setMessage({ tone: "error", text: errorMessage(err) });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  /** An immediate change the server refused: say why, and when the list moved on (409 rev-changed) or the entry was already gone (404), read it again so the next try goes through. */
-  async function refused(what: string, err: unknown) {
-    logToServer("qsys", `${what} was refused: ${errorMessage(err)}`);
-    const code = (err as { code?: string; status?: number }).code;
-    const status = (err as { status?: number }).status;
-    if (code === "rev-changed" || status === 404) {
-      try {
-        took(await invoke<AllowRead>("qsys:allowlist"));
-      } catch (readErr) {
-        logReadFailure("qsys", "the allowlist for /qsys/manage", readErr);
-      }
-      setMessage({ tone: "error", text: `${errorMessage(err)}. The list is shown as it is now.` });
-      return;
-    }
-    setMessage({ tone: "error", text: errorMessage(err) });
-  }
-
-  /** Take one saved entry off the list now, as add-panel adds now. Panels bound to it are not touched; the binding check reports them. */
-  async function removeSaved(e: AllowEntry) {
-    const at = `${e.component} ${e.control}`;
-    const ok = await confirm({
-      title: `Remove ${at} from the allowlist?`,
-      message: "No panel can change it after this. Objects bound to it stay on their panels, show as Unavailable, and the binding check lists them.",
-      confirmLabel: "Remove",
-      destructive: true,
-    });
-    if (!ok) return;
-    setBusy(true);
-    setMessage(null);
-    try {
-      took(await invoke<{ entries: AllowEntry[]; rev: string }>("qsys:removeAllowEntry", { component: e.component, control: e.control }));
-      setMessage({ tone: "ok", text: `Removed ${at}.` });
-    } catch (err) {
-      await refused(`removing ${at} from the allowlist`, err);
     } finally {
       setBusy(false);
     }
@@ -911,58 +867,13 @@ function AllowlistSection({
     }
   }
 
-  type Allowed = { entries: AllowEntry[]; rev: string; added: AllowEntry[] };
-  const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
-
-  /** Allow every writable control of one component, now, as Add all controls a panel uses does. The server decides what is writable. */
-  async function allowComponent(component: string) {
-    setBusy(true);
-    setMessage(null);
-    try {
-      const r = await invoke<Allowed>("qsys:allowControls", { scope: "component", component, rev: current?.rev });
-      took(r);
-      setMessage({ tone: "ok", text: r.added.length === 0 ? `Every writable control of ${component} was already on the list.` : `Allowed ${plural(r.added.length, "writable control")} of ${component}, at the Core's own limits.` });
-    } catch (err) {
-      await refused(`allowing the writable controls of ${component}`, err);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  /** Allow every writable control on the Core, once confirmed with the counts the server gives for it. */
-  async function allowEverything() {
-    setBusy(true);
-    setMessage(null);
-    try {
-      const { count, components, room } = await invoke<{ count: number; components: number; room: number }>("qsys:allowControls", { scope: "all", dryRun: true });
-      if (count === 0) return setMessage({ tone: "ok", text: "Every writable control on the Core was already on the list." });
-      if (count > room) {
-        return setMessage({ tone: "error", text: `That is ${plural(count, "control")} on ${plural(components, "component")}, and the allowlist has room for ${room} more, so nothing was allowed. Allow components one at a time, or remove entries first.` });
-      }
-      const ok = await confirm({
-        title: "Allow every writable control on the Core?",
-        message: `This adds ${plural(count, "control")} on ${plural(components, "component")}, each at the Core's own limits. After it the allowlist protects nothing: any panel can change any of them.`,
-        confirmLabel: `Allow ${count}`,
-        destructive: true,
-      });
-      if (!ok) return;
-      const r = await invoke<Allowed>("qsys:allowControls", { scope: "all", rev: current?.rev });
-      took(r);
-      setMessage({ tone: "ok", text: `Allowed ${plural(r.added.length, "control")}, at the Core's own limits.` });
-    } catch (err) {
-      await refused("allowing every writable control", err);
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function addPanel(p: View) {
     setBusy(true);
     setMessage(null);
     try {
       const r = await invoke<{ entries: AllowEntry[]; rev: string; added: AllowEntry[]; skipped: { component: string; control: string; reason: string }[] }>("qsys:addPanelControls", { panelId: p.id });
       took(r);
-      const skipped = r.skipped.length > 0 ? ` ${r.skipped.length} not added: ${r.skipped.map((x) => `${x.component} ${x.control} (${SKIP_TEXT[x.reason] ?? x.reason})`).join(", ")}.` : "";
+      const skipped = r.skipped.length > 0 ? ` ${r.skipped.length} not added: ${r.skipped.map((x) => `${x.component} ${x.control} (${x.reason === "read-only" ? "read-only" : "not in the design"})`).join(", ")}.` : "";
       setMessage({ tone: "ok", text: `${r.added.length === 0 ? `Every control "${p.name}" changes was already on the list.` : `Added ${r.added.length} control${r.added.length === 1 ? "" : "s"} "${p.name}" uses, at the Core's own limits.`}${skipped}` });
     } catch (err) {
       logToServer("qsys", `adding a panel's controls to the allowlist was refused: ${errorMessage(err)}`);
@@ -987,12 +898,9 @@ function AllowlistSection({
         </div>
       )}
       <div className="flex flex-wrap items-center gap-2" data-qsys-allowlist-actions>
-        <div className="w-80" data-qsys-add-control>
-          <QsysCoreBrowser kind="any" writable={false} value={null} onChange={addControl} label="Add a control" placeholder="Add a control" clearable={false} disabled={busy || !connected} exclude={onList} onAllowComponent={dirty ? undefined : (name) => void allowComponent(name)} />
+        <div className="w-56" data-qsys-add-control>
+          <QsysCoreBrowser kind="any" writable={false} value={null} onChange={addControl} label="Add a control" placeholder="Add a control" clearable={false} disabled={busy || !connected} exclude={onList} />
         </div>
-        <Button size="small" variant="transparent" disabled={busy || dirty || !connected} onClick={() => void allowEverything()}>
-          Allow every writable control
-        </Button>
         <Button size="small" variant="transparent" disabled={busy || dirty} onClick={() => void exportList()}>
           Export
         </Button>
@@ -1023,7 +931,7 @@ function AllowlistSection({
         </div>
       )}
       {panels.length > 0 && !connected && <p className="text-caption1 text-fg-muted">Adding a panel's controls needs the Core connected: their limits come from it.</p>}
-      {dirty && <p className="text-caption1 text-fg-muted">Save or discard your edits before removing a listed control, allowing a component's or every writable control, adding a panel's controls, exporting or importing a file.</p>}
+      {dirty && <p className="text-caption1 text-fg-muted">Save or discard your edits before adding a panel's controls, exporting or importing a file.</p>}
       {current && entries.length === 0 && <p className="text-footnote text-fg-muted">Nothing is on the list, so no panel can change anything.</p>}
       {entries.length > 0 && (
         <div className="overflow-x-auto rounded-xl border border-line bg-surface">
@@ -1034,7 +942,7 @@ function AllowlistSection({
                 <th className="px-3 py-2 font-medium">Min</th>
                 <th className="px-3 py-2 font-medium">Max</th>
                 <th className="px-3 py-2 font-medium">Hold</th>
-                <th className="sticky right-0 bg-surface px-3 py-2" />
+                <th className="px-3 py-2" />
               </tr>
             </thead>
             <tbody>
@@ -1060,15 +968,8 @@ function AllowlistSection({
                   <td className="px-3 py-2">
                     <Switch aria-label={`Hold to confirm ${e.component} ${e.control}`} checked={e.confirm === "hold"} onCheckedChange={(on) => edit(i, { confirm: on ? "hold" : "none" })} />
                   </td>
-                  {/* Sticky: on a narrow window the table scrolls sideways and Remove must not scroll out of reach. */}
-                  <td className="sticky right-0 bg-surface px-3 py-2 text-right">
-                    <Button
-                      size="small"
-                      variant="transparent"
-                      disabled={busy || (dirty && savedKeys.has(addressKey(e)))}
-                      onClick={() => (savedKeys.has(addressKey(e)) ? void removeSaved(e) : editTo(entries.filter((_, j) => j !== i)))}
-                      aria-label={`Remove ${e.component} ${e.control}`}
-                    >
+                  <td className="px-3 py-2 text-right">
+                    <Button size="small" variant="transparent" onClick={() => editTo(entries.filter((_, j) => j !== i))} aria-label={`Remove ${e.component} ${e.control}`}>
                       Remove
                     </Button>
                   </td>

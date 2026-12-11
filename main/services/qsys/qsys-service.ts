@@ -13,7 +13,6 @@ import { QrcClient, QrcError, type QrcTransport } from "./qrc-client.js";
 import type { QrcComponent, QrcControl, QrcStatus } from "./qrc-types.js";
 import { QSYS_DEFAULT_RATES, type QsysMeterRates, type QsysSettings } from "./qsys-settings.js";
 import { isSelectorButton } from "../../types/qsys.js";
-import { qsysAllowlist } from "./qsys-allowlist-store.js";
 
 /** The Core drops a connection after 60 s of silence; ping at half that. */
 const KEEPALIVE_MS = 30_000;
@@ -225,16 +224,6 @@ export class QsysService extends StatusIntegration<QsysStatusDto> {
 
   getStatus(): QsysStatusDto {
     return this.getLatest();
-  }
-
-  /**
-   * Broadcast the status again, unchanged but for its revision, while connected. An open
-   * panel reads the allowlist again on every connected status push, so this is how a
-   * panel learns the allowlist moved: a control taken off it reads Unavailable at once,
-   * as one the Core dropped does when the design changes.
-   */
-  republish(): void {
-    if (this.last.connected) this.emit({ ...this.last });
   }
 
   /** The catalog of the live connection; null whenever not connected, so a non-null
@@ -484,5 +473,3 @@ export class QsysService extends StatusIntegration<QsysStatusDto> {
 }
 
 export const qsysService = new QsysService();
-// Open panels re-read the allowlist when it changes (see republish).
-qsysAllowlist.onSaved(() => qsysService.republish());

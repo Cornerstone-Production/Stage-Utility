@@ -411,11 +411,6 @@ describe("/api/qsys", () => {
 
   test("POST /api/qsys/allowlist/add-panel adds every control the panel writes at the Core's range, and touches no existing entry", async () => {
     await quietly(connect);
-    // Writable by direction, but one is a meter and one a number the Core gives no range: neither may be added.
-    const rw = (Name: string, extra: object = {}) => ({ Name, Type: "Float", Value: 0, String: "0", Position: 0, Direction: "Read/Write", ...extra });
-    fake.components.set("Aux", [rw("meter.1", { ValueMin: -100, ValueMax: 20 }), rw("trim")]);
-    fake.componentTypes.set("Aux", "mixer");
-    await quietly(() => callRoute(qsysRoutes, "/api/qsys/catalog/refresh", { method: "POST" }));
     const { viewsStore } = await import("../views-store.js");
     const o = (id: string, config: unknown) => ({ id, x: 0, y: 0, w: 0.1, h: 0.1, z: 0, config });
     await viewsStore.save([
@@ -434,8 +429,6 @@ describe("/api/qsys", () => {
             o("x", { type: "qsys-mute", binding: { component: "Lobby_Mixer", control: "nope" } }),
             // Read only: a meter is never added.
             o("r", { type: "qsys-meter", binding: { component: "Lobby_Mixer", control: "output.1.gain" }, form: "bar" }),
-            o("am", { type: "qsys-fader", binding: { component: "Aux", control: "meter.1" }, orientation: "vertical", showDb: true, steps: false, stepDb: 1 }),
-            o("at", { type: "qsys-fader", binding: { component: "Aux", control: "trim" }, orientation: "vertical", showDb: true, steps: false, stepDb: 1 }),
           ],
         },
       },
@@ -448,11 +441,7 @@ describe("/api/qsys", () => {
     assert.equal(r.status, 200, JSON.stringify(r.json));
     const body = r.json as { entries: AllowEntry[]; added: AllowEntry[]; skipped: unknown[] };
     assert.deepEqual(body.added, [{ component: "Lobby_Mixer", control: "output.1.gain", label: "Lobby_Mixer output.1.gain", min: -100, max: 20, confirm: "none" }]);
-    assert.deepEqual(body.skipped, [
-      { component: "Lobby_Mixer", control: "nope", reason: "not-in-design" },
-      { component: "Aux", control: "meter.1", reason: "meter" },
-      { component: "Aux", control: "trim", reason: "no-range" },
-    ]);
+    assert.deepEqual(body.skipped, [{ component: "Lobby_Mixer", control: "nope", reason: "not-in-design" }]);
     assert.deepEqual(await listed(), [tight, body.added[0]], "the hand-set entry changed, or the list was not saved");
     // Again: nothing more to add.
     const again = await quietly(() => callRoute(qsysRoutes, "/api/qsys/allowlist/add-panel", { method: "POST", body: { panelId: "p1" } }));
@@ -465,80 +454,7 @@ describe("/api/qsys", () => {
     );
     assert.deepEqual([handlerErrorStatus(gone), handlerErrorCode(gone, handlerErrorStatus(gone))], [404, "view-not-found"]);
     assert.equal((await callRoute(qsysRoutes, "/api/qsys/allowlist/add-panel", { method: "POST", body: { panelId: 7 } })).status, 400);
-    fake.components.delete("Aux");
-    await quietly(() => callRoute(qsysRoutes, "/api/qsys/catalog/refresh", { method: "POST" }));
   });
-  test("POST /api/qsys/allowlist/allow adds only what the writer would accept, at the Core's range, under the revision check, and says so on /log", async () => {
-    await quietly(connect);
-    const ctl = (Name: string, Type: string, extra: object = {}) => ({ Name, Type, Value: 0, String: "0", Position: 0, Direction: "Read/Write", ...extra });
-    fake.components.set("Zone_Amp", [
-      ctl("gain", "Float", { ValueMin: -60, ValueMax: 0 }),
-      ctl("mute", "Boolean"),
-      ctl("level", "Float", { Direction: "Read Only", ValueMin: -60, ValueMax: 0 }),
-      ctl("trim", "Float"),
-    ]);
-    fake.componentTypes.set("Zone_Amp", "amplifier");
-    fake.components.set("Meters", [ctl("meter.1", "Float", { Direction: "Read Only", ValueMin: -100, ValueMax: 20 }), ctl("hold.time", "Float", { ValueMin: 0, ValueMax: 5 })]);
-    fake.componentTypes.set("Meters", "meter2");
-    try {
-      assert.equal((await quietly(() => callRoute(qsysRoutes, "/api/qsys/catalog/refresh", { method: "POST" }))).status, 200);
-      await quietly(() => put([]));
-      const read = (await callRoute(qsysRoutes, "/api/qsys/allowlist")).json as { rev: string };
-      const allow = (body: Record<string, unknown>) => quietly(() => callRoute(qsysRoutes, "/api/qsys/allowlist/allow", { method: "POST", body }));
-      const names = async () => (await listed()).map((e) => `${e.component}/${e.control}`);
-      // The count a confirmation shows: the writable controls on the Core, nothing saved.
-      const dry = await allow({ scope: "all", dryRun: true });
-      assert.deepEqual(dry.json, { count: 4, components: 2, room: 5000 }, "the preview counted a read-only, a meter, a meter component's setting or an unranged number");
-      assert.deepEqual(await listed(), [], "a preview saved");
-      // A control the writer would refuse is refused by name, never added.
-      for (const [component, control] of [["Zone_Amp", "level"], ["Zone_Amp", "trim"], ["Meters", "meter.1"], ["Meters", "hold.time"]]) {
-        assert.equal((await allow({ scope: "control", component, control })).status, 400, `${component}/${control} was allowed`);
-      }
-      assert.equal((await allow({ scope: "control", component: "Zone_Amp", control: "nope" })).status, 404);
-      assert.equal((await allow({ scope: "component", component: "Nope" })).status, 404);
-      assert.equal((await allow({ scope: "sideways" })).status, 400);
-      assert.equal((await allow({ scope: "component", component: 7 })).status, 400);
-      // A stale revision saves nothing.
-      const stale = await allow({ scope: "all", rev: "0000000000000000" });
-      assert.equal(stale.status, 409);
-      assert.equal((stale.json as { code?: string }).code, "rev-changed");
-      assert.deepEqual(await listed(), [], "a stale allow went through");
-      // One control, at the Core's own range.
-      const log = mock.method(console, "log", () => {});
-      try {
-        const one = await callRoute(qsysRoutes, "/api/qsys/allowlist/allow", { method: "POST", body: { scope: "control", component: "Zone_Amp", control: "gain", rev: read.rev } });
-        assert.equal(one.status, 200, JSON.stringify(one.json));
-        assert.deepEqual((one.json as { entries: AllowEntry[] }).entries.map((e) => [e.control, e.min, e.max]), [["gain", -60, 0]]);
-        assert.ok(log.mock.calls.some((c) => String(c.arguments[0]) === "[qsys] allowlist: added 1 control(s) named Zone_Amp/gain, at the Core's own ranges"), "no [qsys] line named it");
-        // A component adds what it lacks and leaves the entry it has.
-        const comp = await callRoute(qsysRoutes, "/api/qsys/allowlist/allow", { method: "POST", body: { scope: "component", component: "Zone_Amp" } });
-        assert.deepEqual((comp.json as { added: AllowEntry[] }).added.map((e) => e.control), ["mute"]);
-        assert.ok(log.mock.calls.some((c) => String(c.arguments[0]) === "[qsys] allowlist: added 1 control(s) writable on Zone_Amp, at the Core's own ranges"));
-        const all = await callRoute(qsysRoutes, "/api/qsys/allowlist/allow", { method: "POST", body: { scope: "all" } });
-        assert.deepEqual((all.json as { added: AllowEntry[] }).added.map((e) => e.control), ["output.1.gain", "output.1.mute"]);
-        assert.ok(log.mock.calls.some((c) => String(c.arguments[0]) === "[qsys] allowlist: added 2 control(s) writable on the Core, at the Core's own ranges"));
-      } finally {
-        log.mock.restore();
-      }
-      assert.deepEqual((await names()).sort(), ["Lobby_Mixer/output.1.gain", "Lobby_Mixer/output.1.mute", "Zone_Amp/gain", "Zone_Amp/mute"]);
-      // More than the list can hold: the preview says how much room there is, and the save is refused whole.
-      fake.components.set("Big", Array.from({ length: 5001 }, (_, i) => ctl(`b.${i}`, "Boolean")));
-      assert.equal((await quietly(() => callRoute(qsysRoutes, "/api/qsys/catalog/refresh", { method: "POST" }))).status, 200);
-      const before = await listed();
-      const over = await allow({ scope: "all", dryRun: true });
-      assert.deepEqual(over.json, { count: 5001, components: 1, room: 4996 });
-      const refused = await allow({ scope: "component", component: "Big" });
-      assert.equal(refused.status, 400);
-      assert.match((refused.json as { error: string }).error, /at most 5000 entries/);
-      assert.deepEqual(await listed(), before, "a save over the cap changed the list");
-    } finally {
-      fake.components.delete("Zone_Amp");
-      fake.components.delete("Meters");
-      fake.components.delete("Big");
-      await quietly(() => callRoute(qsysRoutes, "/api/qsys/catalog/refresh", { method: "POST" }));
-    }
-  });
-
   test("PUT /api/qsys/allowlist with the revision it read saves; over a revision since moved it is refused 409 and saves nothing", async () => {
     await quietly(() => put([GAIN]));
     const read = (await callRoute(qsysRoutes, "/api/qsys/allowlist")).json as { rev: string };
@@ -578,35 +494,6 @@ describe("/api/qsys", () => {
     assert.deepEqual(await listed(), [GAIN, MUTE], "a stale import went through");
     const bad = await callRoute(qsysRoutes, "/api/qsys/allowlist/import", { method: "POST", body: { ...file, rev: 7 } });
     assert.equal(bad.status, 400, "a rev that is not text was taken");
-  });
-
-  test("POST /api/qsys/allowlist/remove takes one entry off, says so on /log, and refuses an unlisted address and a bad body", async () => {
-    await quietly(connect);
-    await quietly(() => put([GAIN, MUTE]));
-    const remove = (body: unknown) => quietly(() => callRoute(qsysRoutes, "/api/qsys/allowlist/remove", { method: "POST", body }));
-    const unlisted = await remove({ component: "Lobby_Mixer", control: "nope" });
-    assert.equal(unlisted.status, 404);
-    const bad = await remove({ component: "Lobby_Mixer", control: 7 });
-    assert.equal(bad.status, 400);
-    assert.deepEqual(await listed(), [GAIN, MUTE], "a refused removal changed the list");
-    const rev = qsysService.getStatus().rev ?? 0;
-    const log = mock.method(console, "log", () => {});
-    try {
-      const ok = await callRoute(qsysRoutes, "/api/qsys/allowlist/remove", { method: "POST", body: { component: GAIN.component, control: GAIN.control } });
-      assert.equal(ok.status, 200, JSON.stringify(ok.json));
-      assert.deepEqual((ok.json as { entries: AllowEntry[] }).entries, [MUTE]);
-      assert.ok(
-        log.mock.calls.some((c) => String(c.arguments[0]) === "[qsys] allowlist: removed Lobby_Mixer/output.1.gain; 1 entries left"),
-        "no [qsys] line named the removed entry",
-      );
-    } finally {
-      log.mock.restore();
-    }
-    assert.deepEqual(await listed(), [MUTE]);
-    // Open panels read the allowlist again on a connected status push, so a removal pushes one.
-    await until(() => (qsysService.getStatus().rev ?? 0) > rev, "a status push after the removal");
-    const again = await remove({ component: GAIN.component, control: GAIN.control });
-    assert.equal(again.status, 404, "a second removal of the same entry was taken");
   });
 
   test("PUT /api/qsys/pin answers a save that failed as its own 500, says so on /log, and leaves the PIN as it was", async () => {
