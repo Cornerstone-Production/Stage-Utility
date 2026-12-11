@@ -34,7 +34,6 @@ import { isRecord } from "../types/is-record.js";
 import { hasLegacyGridFields, migrateBoards, withFreshIds } from "./slot-boards.js";
 import { walkLayoutObjects } from "./layout-walk.js";
 import { isLayoutShape } from "../types/views.js";
-import { landQsysPanels, normalizeQsysBlocks, qsysInactiveRefusal } from "./qsys/qsys-import.js";
 import type { Slot } from "../types/stage.js";
 import type { ViewBundle, ImportReport } from "../types/view-bundle.js";
 import type { View } from "../types/views.js";
@@ -74,11 +73,6 @@ function assertBundle(b: unknown): asserts b is ViewBundle {
     if (v.layout != null && !isLayoutShape(v.layout)) {
       throw new Error(`import — view "${v.name}" has a layout the renderer cannot draw`);
     }
-    // A Q-SYS panel block is checked by normalizeQsysBlocks, the first thing
-    // applyViewBundle does after this. Settings a view keeps aside are bounded here:
-    // they land as the file has them.
-    const inactive = qsysInactiveRefusal(v.qsysInactive);
-    if (inactive) throw new Error(`import — view "${v.name}" is refused: ${inactive}`);
   }
 
   const sd = o.sideData as Record<string, unknown> | undefined;
@@ -279,10 +273,7 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   // A file exported before slot boards is moved onto them the way a boot moves
   // slots.json: one board per key, named after its view or widget, every slots
   // view and widget pointed at one. After this every file is read the same way.
-  // Each Q-SYS panel block is checked here, once, before anything is written: a
-  // block a save would refuse, or one on a view that cannot be a panel, refuses the
-  // whole file, as everything assertBundle checks does.
-  const bundle: ViewBundle = boardsBundle({ ...raw, views: normalizeQsysBlocks(adoptLegacyViewFields(raw.views)) });
+  const bundle: ViewBundle = boardsBundle({ ...raw, views: adoptLegacyViewFields(raw.views) });
 
   // Retyping. Only a plan export names a service type, so only a plan export can
   // be landed under a different one; for a view export the choice has no
@@ -427,16 +418,8 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
     console.error(scrub(actions.failure));
     skipped.push("Run an action buttons were imported unconverted: their commands could not be made, so they show Needs converting and do nothing (see the log)");
   }
-  let qsys: ReturnType<typeof landQsysPanels> = { views: [], panels: [] };
   try {
-    // A panel's address is its URL, so it is unique across the views: a slug taken
-    // here (or by another panel in the file) gets the next numeric suffix, and the
-    // report says so. Checked against the views as they are at the save, not as
-    // read above: a panel saved during this import's awaits has its address by now.
-    await stageController.addViews((live) => {
-      qsys = landQsysPanels(actions.views, live);
-      return qsys.views;
-    });
+    await stageController.addViews(actions.views);
   } catch (err) {
     // The boards and rules are already on disk and the views will not land: the
     // import is refused (rethrown, the save's reason intact) and the operator is
@@ -456,18 +439,6 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   }
   // After the save: a conversion whose import was refused is not one to announce.
   if (actions.line) console.log(scrub(actions.line));
-  // Likewise after the save: a refused import renamed nothing.
-  for (const p of qsys.panels) {
-    if (p.renamedFrom !== undefined) {
-      console.log(`[view-import] Q-SYS panel "${scrub(p.name)}" address /qsys/${scrub(p.renamedFrom)} was taken here; imported as /qsys/${scrub(p.slug)}`);
-    }
-    if (p.droppedAliases) {
-      console.log(`[view-import] Q-SYS panel "${scrub(p.name)}" no longer keeps its old address(es) ${scrub(p.droppedAliases.map((a) => `/qsys/${a}`).join(", "))}: a panel here has them`);
-    }
-    if (p.missingSiblings.length > 0) {
-      console.log(`[view-import] Q-SYS panel "${scrub(p.name)}" names panels that do not exist here: ${scrub(p.missingSiblings.join(", "))}`);
-    }
-  }
 
   // Every board this import made, rows or none: a screen the file carried with
   // an empty board is still a board the operator now has.
@@ -761,7 +732,6 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
     ...(planned
       ? { plan: { serviceTypeId: targetType!, serviceTypeName: planned.serviceTypeName, ...(retypedFrom ? { retypedFrom } : {}) } }
       : {}),
-    qsysPanels: qsys.panels,
     slotBoards,
     slotRows,
     patchVariants: patchOutcomes,
