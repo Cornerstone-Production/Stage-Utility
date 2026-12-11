@@ -34,11 +34,18 @@ const GRID =
 const WIDE = "@max-[640px]/groups:col-span-full";
 const FIELD = "flex h-8 min-w-0 items-center gap-1.5 rounded-md border border-line-strong bg-field px-2 focus-within:ring-2 focus-within:ring-focus";
 
-/**
- * `names`: the Code Names on the Core, to show what each group takes; null while the
- * Core's catalog is not read (not connected, or the read failed).
- */
-export function ComponentGroupsCard({ read, took, names }: { read: ReadState<GroupsState>; took: (g: GroupsState) => void; names: readonly string[] | null }) {
+/** The Code Names on the Core, or why they are not known: not connected, being read, or the read failed. */
+export type CoreNames = readonly string[] | "offline" | "loading" | "failed";
+
+/** What a group's members and the preview say while the Core's Code Names are not known. */
+const UNKNOWN_TEXT = {
+  offline: "Connect a Core to see which components it takes",
+  loading: "Reading the Core…",
+  failed: "The Core's components could not be read; see /log",
+} as const;
+
+/** `names`: the Code Names on the Core, to show what each group takes. */
+export function ComponentGroupsCard({ read, took, names: core }: { read: ReadState<GroupsState>; took: (g: GroupsState) => void; names: CoreNames }) {
   const [draft, setDraft] = useState<ComponentGroup>({ name: "", prefix: "" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -50,6 +57,7 @@ export function ComponentGroupsCard({ read, took, names }: { read: ReadState<Gro
   // An empty field matches no group: every stored name and prefix has text.
   const dup = duplicateOf(groups, d);
   const problem = dup ? DUPLICATE_TEXT[dup] : null;
+  const names = typeof core === "string" ? null : core;
   const preview = d.prefix && names ? previewGroup(names, groups, d) : null;
 
   async function save(next: ComponentGroup[], what: string, after?: () => void) {
@@ -91,7 +99,7 @@ export function ComponentGroupsCard({ read, took, names }: { read: ReadState<Gro
               </div>
               <div className={`flex flex-wrap gap-1 ${WIDE}`} data-qsys-group-members>
                 {m === null ? (
-                  <Pill mono={false}>Connect a Core to see which components it takes</Pill>
+                  <Pill mono={false}>{UNKNOWN_TEXT[core as keyof typeof UNKNOWN_TEXT]}</Pill>
                 ) : m.length === 0 ? (
                   <Pill mono={false}>No component on this Core matches yet</Pill>
                 ) : (
@@ -127,7 +135,7 @@ export function ComponentGroupsCard({ read, took, names }: { read: ReadState<Gro
           {!d.prefix ? (
             <span className="text-fg-muted">Type the start of the Code Names to see which components it takes.</span>
           ) : !preview ? (
-            <span className="text-fg-muted">Connect a Core to see which components it takes.</span>
+            <span className="text-fg-muted">{core === "loading" ? UNKNOWN_TEXT.loading : `${UNKNOWN_TEXT[core as "offline" | "failed"]}.`}</span>
           ) : preview.takes.length === 0 ? (
             <span className="text-fg-muted">No component on this Core starts with that.</span>
           ) : (

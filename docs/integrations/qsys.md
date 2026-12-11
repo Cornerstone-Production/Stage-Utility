@@ -570,13 +570,13 @@ On import:
   `qsys-allowlist-open`); the page works the same where storage is blocked, and
   the choice then lasts only for the visit. A component taken off the list is no
   longer kept as open, so allowed again later its group starts closed. **Open all** and **Close all** act on every
-  group. **Find a component or control** filters as you type, over Code Names, type
+  group shown, and leave those a [group chip](#component-groups) hides as they were. **Find a component or control** filters as you type, over Code Names, type
   words and control names, ignoring case, and marks what matched. A group that
   matches by name or type shows all its controls; one that matches only by control
   shows just those and reads `3 of 75 controls`. Matching groups are open for the
   search, **Open all** and **Close all** act on those it shows, and clearing the search puts the groups back as
   they were. **Add a control** and **Allow all** open the group they add to, and
-  clear a search that could hide what they added.
+  clear a search, or show **All** in place of a chip, that could hide what they added.
   **Remove all** on a group asks, then saves the list without that component at once,
   over the list as the page read it (`PUT /api/qsys/allowlist`): if the list was
   saved elsewhere meanwhile, nothing is removed and the page reads the list again.

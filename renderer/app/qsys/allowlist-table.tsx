@@ -12,7 +12,7 @@ import { memo, useCallback, useDeferredValue, useEffect, useState } from "react"
 import { ChevronRightIcon, SearchIcon, XIcon } from "lucide-react";
 
 import type { AllowEntry } from "@main/types/qsys";
-import { groupOf, inFilter, type ComponentGroup } from "@main/types/qsys-groups";
+import { ALL_GROUPS, groupOf, inFilter, type ComponentGroup, type GroupFilter } from "@main/types/qsys-groups";
 import { Button, NumberInput, Switch } from "../../components/ui";
 import { cn } from "../../lib/cn";
 import { readStored, writeStored } from "../../lib/safe-storage";
@@ -55,11 +55,15 @@ function Hl({ text, needle }: { text: string; needle: string }) {
 
 // ── Open state and search ────────────────────────────────────────────────────
 
-/** Which groups are open, and the search over them; `needle` is the search as matched, deferred so typing stays quick. */
+/** Which groups are open, the search over them, and the component group chosen; `needle` is the search as matched, deferred so typing stays quick. */
 export interface AllowView {
   query: string;
   needle: string;
   setQuery: (query: string) => void;
+  /** The operator's component groups, and the one the chips show (main/types/qsys-groups.ts). */
+  codeGroups: readonly ComponentGroup[];
+  filter: GroupFilter;
+  setFilter: (f: GroupFilter) => void;
   isOpen: (component: string) => boolean;
   toggle: (component: string) => void;
   openAll: (components: readonly string[]) => void;
@@ -76,10 +80,14 @@ export interface AllowView {
  * `read` is the saved list as last read, and `groups` the list as shown: each time the list
  * is read, a kept name that is no longer a group on it goes, so a component removed and
  * allowed again later does not open on its own.
+ *
+ * Open all and Close all add and take away the groups shown, so under a chip they leave
+ * the groups outside it as they were.
  */
-export function useAllowView(read: object | null, groups: readonly AllowGroup[]): AllowView {
+export function useAllowView(read: object | null, groups: readonly AllowGroup[], codeGroups: readonly ComponentGroup[]): AllowView {
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set(readStored(OPEN_KEY, (raw) => parseOpen(raw), [])));
   const [query, setQuery] = useState("");
+  const [filter, setFilter] = useGroupFilter(ALLOWLIST_GROUP_KEY, codeGroups);
   const needle = useDeferredValue(needleOf(query));
   /** Groups the operator closed during the current search. A new search starts with none. */
   const [shut, setShut] = useState<ReadonlySet<string>>(new Set());
@@ -104,14 +112,19 @@ export function useAllowView(read: object | null, groups: readonly AllowGroup[])
     query,
     needle,
     setQuery,
+    codeGroups,
+    filter,
+    setFilter,
     isOpen: (name) => (needle ? !shut.has(name) : opened.has(name)),
     toggle: (name) => (needle ? setShut(flip(shut, name)) : setOpened(flip(opened, name))),
-    openAll: (names) => (needle ? setShut(new Set()) : setOpened(new Set(names))),
-    closeAll: (names) => (needle ? setShut(new Set(names)) : setOpened(new Set())),
+    openAll: (names) => (needle ? setShut(new Set()) : setOpened((was) => new Set([...was, ...names]))),
+    closeAll: (names) => (needle ? setShut(new Set(names)) : setOpened((was) => new Set([...was].filter((n) => !names.includes(n))))),
     // Called after an await (allowComponent), so it adds to the open set as it is then, not as this render saw it.
+    // A search or a chip that would hide the group goes.
     reveal: (name) => {
       setOpened((was) => new Set(was).add(name));
       setQuery("");
+      if (!inFilter(name, filter, codeGroups)) setFilter(ALL_GROUPS);
     },
   };
 }
@@ -170,8 +183,6 @@ const AllowRow = memo(function AllowRow({ entry: e, rowKey: key, kind, needle, r
 
 export interface AllowlistTableProps {
   groups: readonly AllowGroup[];
-  /** The operator's component groups: chips to show one, and each component's group's name. */
-  codeGroups: readonly ComponentGroup[];
   view: AllowView;
   /** Control address key -> what the Core says it is, for the controls that are not numbers. */
   nonNumeric: ReadonlyMap<string, string>;
@@ -186,14 +197,13 @@ export interface AllowlistTableProps {
   onRemoveAll: (group: AllowGroup) => void;
 }
 
-export function AllowlistTable({ groups, codeGroups, view, nonNumeric, edited, savedKeys, busy, dirty, onEdit, onRemove, onRemoveAll }: AllowlistTableProps) {
-  const { needle, query } = view;
+export function AllowlistTable({ groups, view, nonNumeric, edited, savedKeys, busy, dirty, onEdit, onRemove, onRemoveAll }: AllowlistTableProps) {
+  const { needle, query, filter, codeGroups } = view;
   // Rows are memoised on their props, so the handlers they get must not change with every edit.
   const latest = useLatestRef({ onEdit, onRemove });
   const edit = useCallback((key: string, change: Partial<AllowEntry>) => latest.current.onEdit(key, change), [latest]);
   const remove = useCallback((key: string) => latest.current.onRemove(key), [latest]);
 
-  const [filter, setFilter] = useGroupFilter(ALLOWLIST_GROUP_KEY, codeGroups);
   const total = groups.reduce((n, g) => n + g.items.length, 0);
   // The chosen group first, then the search inside it.
   const shown = groups.filter((g) => inFilter(g.component, filter, codeGroups)).flatMap((g) => {
@@ -238,7 +248,7 @@ export function AllowlistTable({ groups, codeGroups, view, nonNumeric, edited, s
           </Button>
         </span>
       </div>
-      <GroupChips names={groups.map((g) => g.component)} groups={codeGroups} value={filter} onChange={setFilter} />
+      <GroupChips names={groups.map((g) => g.component)} groups={codeGroups} value={filter} onChange={view.setFilter} />
       <div className="@container/tbl overflow-x-auto rounded-xl border border-line bg-surface" data-qsys-allowlist-scroller>
         <div className="w-max min-w-full text-footnote" data-qsys-allowlist>
           <div className={cn(ROW, "min-h-8 border-t-0 text-caption1 font-medium text-fg-muted")} data-qsys-allowlist-head>

@@ -59,7 +59,7 @@ import { INTEGRATIONS_ROUTE } from "../legacy-hash";
 import { useStageSettings } from "../use-stage-settings";
 import { QsysPanelNotFound, QsysPanelSurface } from "./qsys-panel-route";
 import { qsysManagePanelPath, qsysPanelPath } from "./qsys-paths";
-import { ComponentGroupsCard, useComponentGroups } from "./component-groups-section";
+import { ComponentGroupsCard, useComponentGroups, type CoreNames } from "./component-groups-section";
 import { usePinSet } from "./use-pin-set";
 import { useQsysStatus, type Status } from "./use-qsys-status";
 
@@ -132,7 +132,7 @@ export function QsysManageRoute() {
   const bindings = useBindings(views, allow, status);
   const catalog = useTaperCatalog(status);
   const [groups, groupsTook] = useComponentGroups();
-  const codeNames = useMemo(() => (catalog.state === "ok" ? catalog.catalog.components.map((c) => c.name) : null), [catalog]);
+  const codeNames = useMemo<CoreNames>(() => (catalog.state === "ok" ? catalog.catalog.components.map((c) => c.name) : catalog.state), [catalog]);
 
   return (
     <div className="flex flex-col gap-6 pb-8">
@@ -862,7 +862,7 @@ function AllowlistSection({
   const typeOf = useMemo(() => new Map(catalog.state === "ok" ? catalog.catalog.components.map((c) => [c.name, c.type]) : []), [catalog]);
   const groups = useMemo(() => groupEntries(entries, typeOf), [entries, typeOf]);
   const edited = useMemo(() => (draft ? editedKeys(entries, saved) : new Set<string>()), [draft, entries, saved]);
-  const view = useAllowView(current, groups);
+  const view = useAllowView(current, groups, groupsRead.state === "ok" ? groupsRead.value.groups : NO_GROUPS);
   const onList = useMemo(() => new Set(entries.map((e) => allowKey(e.component, e.control))), [entries]);
   /** The listed entries the server holds. Removing one is its own action; a row only the edits hold is just dropped. */
   const savedKeys = useMemo(() => new Set((current?.entries ?? []).map(addressKey)), [current]);
@@ -1183,7 +1183,6 @@ function AllowlistSection({
       {entries.length > 0 && (
         <AllowlistTable
           groups={groups}
-          codeGroups={groupsRead.state === "ok" ? groupsRead.value.groups : NO_GROUPS}
           view={view}
           nonNumeric={nonNumeric}
           edited={edited}

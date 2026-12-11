@@ -2018,4 +2018,58 @@ describe("/qsys/manage component groups", () => {
     assert.equal(shown().length, 6);
     assert.equal(localStorage.getItem(ALLOWLIST_GROUP_KEY), "group:Foyer", "the fallback was written back");
   });
+  test("under a chip, Open all and Close all leave the groups outside it as they were", async () => {
+    seed([MA, FOYER]);
+    await open("/qsys/manage");
+    const expanded = (c: string) => document.querySelector(`[data-qsys-allow-group="${c}"] button[aria-expanded]`)?.getAttribute("aria-expanded");
+    // A group outside the chip, opened first.
+    await click(document.querySelector('[data-qsys-allow-group="Interface_3"] button[aria-expanded]')!);
+    await click(chip("MA Distribution"));
+    await click(screen.getByRole("button", { name: "Open all" }));
+    assert.equal(expanded("MA_Dist_Mixer"), "true");
+    await click(chip("All"));
+    assert.equal(expanded("Interface_3"), "true", "Open all under a chip closed a group outside it");
+    assert.equal(expanded("Mixer_8x8_10"), "false", "Open all under a chip opened a group outside it");
+    await click(chip("MA Distribution"));
+    await click(screen.getByRole("button", { name: "Close all" }));
+    await click(chip("All"));
+    assert.equal(expanded("Interface_3"), "true", "Close all under a chip closed a group outside it");
+    assert.equal(expanded("MA_Dist_Mixer"), "false");
+  });
+
+  test("adding a control to a component outside the chosen chip shows All, so the new row is seen", async () => {
+    seed([MA, FOYER]);
+    await open("/qsys/manage");
+    await click(chip("MA Distribution"));
+    await click(screen.getByRole("button", { name: "Add a control" }));
+    await wait(40);
+    // The browser's own chips are All here: its key is not the allowlist's.
+    await click(document.querySelector(`[data-qsys-component="${MIX}"]`)!);
+    await click(document.querySelector('[data-qsys-control="output.1.gain"]')!);
+    assert.ok(shown().includes(MIX), "the added control's component is hidden by the chip");
+    assert.ok(chips().includes("All 7 *"), chips().join(", "));
+    // One added inside the chosen group keeps the chip.
+    await click(chip("MA Distribution"));
+    server.catalog.components.find((c) => c.name === "MA_Dist_Mixer")!.controls.push({ Name: "mute", Type: "Boolean" } as never);
+    await click(screen.getByRole("button", { name: "Add a control" }));
+    await wait(40);
+    await click(document.querySelector('[data-qsys-component="MA_Dist_Mixer"]')!);
+    await click(document.querySelector('[data-qsys-control="mute"]')!);
+    assert.ok(chips().includes("MA Distribution 2 *"), chips().join(", "));
+  });
+
+  test("what a group takes says why it is not known: no Core, being read, or a read that failed", async () => {
+    seed([MA]);
+    server.status = { ...server.status, connected: false, state: "offline" };
+    await open("/qsys/manage");
+    const members = () => text(document.querySelector('[data-qsys-group="MA Distribution"] [data-qsys-group-members]'));
+    assert.equal(members(), "Connect a Core to see which components it takes");
+    await type("Code Name prefix", "MA_");
+    assert.equal(text(document.querySelector("[data-qsys-group-preview]")), "Connect a Core to see which components it takes.");
+    cleanup();
+    server.status = { ...server.status, connected: true, state: "connected" };
+    server.failReads = ["/api/qsys/catalog"];
+    await open("/qsys/manage");
+    assert.equal(members(), "The Core's components could not be read; see /log");
+  });
 });
