@@ -9,21 +9,18 @@
 
 import { useEffect, useState } from "react";
 
-import { DUPLICATE_TEXT, duplicateOf, groupOf, previewGroup, type ComponentGroup } from "@main/types/qsys-groups";
+import { DUPLICATE_TEXT, QSYS_GROUPS_CHANNEL, duplicateOf, groupOf, previewGroup, type ComponentGroup, type GroupsState } from "@main/types/qsys-groups";
 import { errorMessage } from "@main/services/errors";
 import { Button } from "../../components/ui";
 import { applyReplyUnlessPushed, invoke, onNotification } from "../../lib/api";
 import { logReadFailure, logToServer } from "../../lib/client-log";
 import { useRead, type ReadState } from "../../lib/use-read";
 
-export type GroupsRead = { groups: ComponentGroup[]; rev: string };
-
-const CHANNEL = "qsys:groups";
 
 /** The component groups as read, followed on `qsys:groups`, and a way to put a save's answer in their place. */
-export function useComponentGroups(): [ReadState<GroupsRead>, (g: GroupsRead) => void] {
-  const [read, put] = useRead<GroupsRead>("qsys:groups", "qsys", "the component groups for /qsys/manage");
-  useEffect(() => onNotification(CHANNEL, (p) => put(p as GroupsRead)), [put]);
+export function useComponentGroups(): [ReadState<GroupsState>, (g: GroupsState) => void] {
+  const [read, put] = useRead<GroupsState>("qsys:groups", "qsys", "the component groups for /qsys/manage");
+  useEffect(() => onNotification(QSYS_GROUPS_CHANNEL, (p) => put(p as GroupsState)), [put]);
   return [read, put];
 }
 
@@ -41,7 +38,7 @@ const FIELD = "flex h-8 min-w-0 items-center gap-1.5 rounded-md border border-li
  * `names`: the Code Names on the Core, to show what each group takes; null while the
  * Core's catalog is not read (not connected, or the read failed).
  */
-export function ComponentGroupsCard({ read, took, names }: { read: ReadState<GroupsRead>; took: (g: GroupsRead) => void; names: readonly string[] | null }) {
+export function ComponentGroupsCard({ read, took, names }: { read: ReadState<GroupsState>; took: (g: GroupsState) => void; names: readonly string[] | null }) {
   const [draft, setDraft] = useState<ComponentGroup>({ name: "", prefix: "" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -59,14 +56,14 @@ export function ComponentGroupsCard({ read, took, names }: { read: ReadState<Gro
     setBusy(true);
     setError(null);
     try {
-      await applyReplyUnlessPushed(CHANNEL, () => invoke<GroupsRead>("qsys:setGroups", { groups: next, rev }), took);
+      await applyReplyUnlessPushed(QSYS_GROUPS_CHANNEL, () => invoke<GroupsState>("qsys:setGroups", { groups: next, rev }), took);
       after?.();
     } catch (err) {
       logToServer("qsys", `${what} was refused: ${errorMessage(err)}`);
       if ((err as { code?: string }).code === "rev-changed") {
         // Changed somewhere else: show it as it is now, so the next try names the revision that stands.
         try {
-          took(await invoke<GroupsRead>("qsys:groups"));
+          took(await invoke<GroupsState>("qsys:groups"));
         } catch (readErr) {
           logReadFailure("qsys", "the component groups for /qsys/manage", readErr);
         }

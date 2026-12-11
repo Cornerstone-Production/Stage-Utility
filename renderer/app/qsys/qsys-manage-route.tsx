@@ -34,6 +34,7 @@ import {
   type QsysPanelBlock,
   type QsysSlugRepair,
 } from "@main/types/qsys";
+import type { GroupsState } from "@main/types/qsys-groups";
 import type { View } from "@main/types/views";
 import { walkLayoutObjects } from "@main/services/layout-walk";
 import { allowEntryFor } from "@main/types/qsys-allow-entry";
@@ -58,7 +59,7 @@ import { INTEGRATIONS_ROUTE } from "../legacy-hash";
 import { useStageSettings } from "../use-stage-settings";
 import { QsysPanelNotFound, QsysPanelSurface } from "./qsys-panel-route";
 import { qsysManagePanelPath, qsysPanelPath } from "./qsys-paths";
-import { ComponentGroupsCard, useComponentGroups, type GroupsRead } from "./component-groups-section";
+import { ComponentGroupsCard, useComponentGroups } from "./component-groups-section";
 import { usePinSet } from "./use-pin-set";
 import { useQsysStatus, type Status } from "./use-qsys-status";
 
@@ -830,7 +831,7 @@ function AllowlistSection({
   /** The Core's controls, to tell which listed ones are not numeric. */
   catalog: Tapers;
   /** The component groups, for the table's chips. */
-  groups: ReadState<GroupsRead>;
+  groups: ReadState<GroupsState>;
 }) {
   /** The operator's edits, and the list (and revision) they were made on: a save
    *  names that revision, so it can never land over a list nobody here has seen. */

@@ -17,15 +17,11 @@ import { broadcast } from "../broadcaster.js";
 import { DataStore } from "../data-store.js";
 import { errorMessage } from "../errors.js";
 import { isRecord } from "../../types/is-record.js";
-import { parseComponentGroups, type ComponentGroup } from "../../types/qsys-groups.js";
+import { QSYS_GROUPS_CHANNEL, parseComponentGroups, type ComponentGroup, type GroupsState } from "../../types/qsys-groups.js";
 import { asObject, checked } from "../restore-check.js";
 import { scrub, scrubCause } from "../scrub.js";
 import { WriteQueue } from "../write-queue.js";
 
-/** What GET /api/qsys/groups answers and `qsys:groups` carries. */
-export type GroupsState = { groups: ComponentGroup[]; rev: string };
-
-export const GROUPS_CHANNEL = "qsys:groups";
 const FILE = "qsys-groups.json";
 
 /** A save that named a revision the list has moved on from. 409. */
@@ -52,7 +48,7 @@ const revOf = (data: { groups: ComponentGroup[] }): string => createHash("sha256
 
 const queue = new WriteQueue();
 
-store.onSaved((_previous, next) => broadcast(GROUPS_CHANNEL, { groups: next.groups, rev: revOf(next) } satisfies GroupsState));
+store.onSaved((_previous, next) => broadcast(QSYS_GROUPS_CHANNEL, { groups: next.groups, rev: revOf(next) } satisfies GroupsState));
 
 export const qsysGroups = {
   async state(): Promise<GroupsState> {

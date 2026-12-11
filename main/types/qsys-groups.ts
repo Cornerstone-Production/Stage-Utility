@@ -15,6 +15,10 @@ export interface ComponentGroup {
   prefix: string;
 }
 
+/** What GET /api/qsys/groups answers, and the channel that pushes the same after each save. */
+export type GroupsState = { groups: ComponentGroup[]; rev: string };
+export const QSYS_GROUPS_CHANNEL = "qsys:groups";
+
 export const MAX_GROUP_NAME = 64;
 /** A Code Name is at most 256 characters, so a prefix is too. */
 export const MAX_GROUP_PREFIX = 256;
