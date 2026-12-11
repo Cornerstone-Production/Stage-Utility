@@ -34,3 +34,19 @@ export function useRead<T>(channel: IpcChannel, tag: string, what: string): [Rea
   const put = useCallback((value: T) => setRead({ state: "ok", value }), []);
   return [read, put];
 }
+
+/**
+ * Read `channel` again after a write it refused (the value moved on elsewhere) and hand
+ * it to `took`. Null, logged, when that read fails too: the caller must not then say
+ * what it shows is current.
+ */
+export async function readAgain<T>(channel: IpcChannel, tag: string, what: string, took: (value: T) => void): Promise<T | null> {
+  try {
+    const value = await invoke<T>(channel);
+    took(value);
+    return value;
+  } catch (err) {
+    logReadFailure(tag, what, err);
+    return null;
+  }
+}

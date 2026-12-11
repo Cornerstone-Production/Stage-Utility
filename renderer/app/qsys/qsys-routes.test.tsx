@@ -121,6 +121,8 @@ interface Server {
   /** The component groups, and the bodies PUT to them. */
   groups: { groups: { name: string; prefix: string }[]; rev: string };
   groupPuts: { groups: unknown[]; rev?: string }[];
+  /** When set, the next PUT of the groups is answered with it. */
+  groupRefusal: { status: number; body: unknown } | null;
 }
 
 let server: Server;
@@ -159,6 +161,7 @@ function freshServer(): Server {
     failReads: [],
     groups: { groups: [], rev: "g1" },
     groupPuts: [],
+    groupRefusal: null,
   };
 }
 
@@ -214,7 +217,7 @@ const IMPORT_REPORT = {
 };
 
 const f = stubFetchWithLog((url, init) => {
-  if (server.failReads.includes(url)) return reply(500, { error: "boom" });
+  if (server.failReads.includes(url) && (init?.method ?? "GET") === "GET") return reply(500, { error: "boom" });
   if (url === "/api/qsys/panels/export") {
     const ids = (JSON.parse(String(init?.body ?? "{}")) as { panelIds: string[] }).panelIds;
     server.exportAsks.push(ids);
@@ -243,6 +246,7 @@ const f = stubFetchWithLog((url, init) => {
   }
   if (url === "/api/qsys/status") return ok(server.status);
   if (url === "/api/qsys/groups" && init?.method === "PUT") {
+    if (server.groupRefusal) return reply(server.groupRefusal.status, server.groupRefusal.body);
     const body = JSON.parse(String(init.body ?? "{}")) as { groups: { name: string; prefix: string }[]; rev?: string };
     if (body.rev !== undefined && body.rev !== server.groups.rev) return reply(409, { error: "the component groups were changed since this list was read", code: "rev-changed" });
     server.groupPuts.push(body);
@@ -1954,6 +1958,41 @@ describe("/qsys/manage component groups", () => {
     assert.match(text(document.querySelector("[data-qsys-group-add] [role=alert]")), /changed somewhere else, so nothing was saved/);
     assert.ok(document.querySelector('[data-qsys-group="Foyer"]'), "the groups as they are now are not shown");
     assert.ok(f.logs.some((l) => l.tag === "qsys" && l.message.startsWith("removing the component group MA Distribution was refused")), "the refusal reached no [qsys] line");
+  });
+
+  test("a save over groups changed elsewhere whose re-read fails says the groups could not be read again", async () => {
+    seed([MA]);
+    await open("/qsys/manage");
+    server.groups = { groups: [FOYER], rev: "g9" };
+    server.failReads = ["/api/qsys/groups"];
+    await click(screen.getByRole("button", { name: "Remove group MA Distribution" }));
+    const alert = text(document.querySelector("[data-qsys-group-add] [role=alert]"));
+    assert.match(alert, /could not be read again/);
+    assert.doesNotMatch(alert, /shown as they are now/, "a stale list was called current");
+  });
+
+  test("a save refused for another reason shows the server's reason", async () => {
+    seed([MA]);
+    await open("/qsys/manage");
+    server.groupRefusal = { status: 400, body: { error: "group 2: prefix must be 1 to 256 characters on one line" } };
+    await type("Group name", "Lobby");
+    await type("Code Name prefix", "Lobby_");
+    await click(screen.getByRole("button", { name: "Add group" }));
+    assert.equal(text(document.querySelector("[data-qsys-group-add] [role=alert]")), "group 2: prefix must be 1 to 256 characters on one line");
+    assert.equal((screen.getByLabelText("Group name") as HTMLInputElement).value, "Lobby", "a refused add cleared the form");
+  });
+
+  test("an allowlist change refused over a moved list whose re-read fails says the list could not be read again", async () => {
+    await open("/qsys/manage");
+    server.allowRefusal = { status: 409, body: { error: "the allowlist was changed since this list was read", code: "rev-changed" } };
+    server.failReads = ["/api/qsys/allowlist"];
+    await click(screen.getByRole("button", { name: "Add a control" }));
+    await wait(40);
+    await click(screen.getByRole("button", { name: `Allow all writable controls of ${MIX}` }));
+    await wait(40);
+    const alert = document.querySelector('[role="alert"]')?.textContent ?? "";
+    assert.match(alert, /could not be read again/);
+    assert.doesNotMatch(alert, /shown as it is now/, "a stale list was called current");
   });
 
   test("a push on qsys:groups redraws the card and the chips", async () => {

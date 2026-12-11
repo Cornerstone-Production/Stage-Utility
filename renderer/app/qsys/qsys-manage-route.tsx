@@ -43,7 +43,7 @@ import { errorMessage } from "@main/services/errors";
 import { Button, Callout, Checkbox, toast, DialogContent, DialogDescription, DialogRoot, DialogTitle, Input, NumberInput, Radio, RadioGroup, confirm } from "../../components/ui";
 import { invoke } from "../../lib/api";
 import { logReadFailure, logToServer } from "../../lib/client-log";
-import { useRead, type ReadState } from "../../lib/use-read";
+import { readAgain, useRead, type ReadState } from "../../lib/use-read";
 import { canEditInPlace } from "../../editor/can-edit";
 import { QsysCoreBrowser, allowKey } from "../../editor/qsys-core-browser";
 import { ImportPanelsDialog } from "./qsys-panel-import";
@@ -185,6 +185,9 @@ type AllowState = ReadState<AllowRead>;
 function useAllowlist(): [AllowState, (a: AllowRead) => void] {
   return useRead<AllowRead>("qsys:allowlist", "qsys", "the allowlist for /qsys/manage");
 }
+
+/** The allowlist read again after a refused change, or null (logged) when that read fails too. */
+const readAllowlistAgain = (took: (a: AllowRead) => void) => readAgain<AllowRead>("qsys:allowlist", "qsys", "the allowlist for /qsys/manage", took);
 
 /** The binding check, read again whenever the views, the allowlist or the connection change. */
 function useBindings(views: View[], allow: AllowState, status: Status | null): Bindings {
@@ -896,14 +899,8 @@ function AllowlistSection({
         // Read it again and show what moved beside the edits, which stay. Save waits
         // for the operator to look.
         logToServer("qsys", "an allowlist save was stopped: the list changed since the edits began; the page shows what changed");
-        try {
-          const fresh = await invoke<AllowRead>("qsys:allowlist");
-          took(fresh);
-          setConflict({ changes: changesBetween(draft.base.entries, fresh.entries) });
-        } catch (readErr) {
-          logReadFailure("qsys", "the allowlist for /qsys/manage", readErr);
-          setConflict({ changes: null });
-        }
+        const fresh = await readAllowlistAgain(took);
+        setConflict({ changes: fresh && changesBetween(draft.base.entries, fresh.entries) });
         setMessage(null);
         return;
       }
@@ -920,12 +917,8 @@ function AllowlistSection({
     const code = (err as { code?: string; status?: number }).code;
     const status = (err as { status?: number }).status;
     if (code === "rev-changed" || status === 404) {
-      try {
-        took(await invoke<AllowRead>("qsys:allowlist"));
-      } catch (readErr) {
-        logReadFailure("qsys", "the allowlist for /qsys/manage", readErr);
-      }
-      setMessage({ tone: "error", text: `${errorMessage(err)}. The list is shown as it is now.` });
+      const fresh = await readAllowlistAgain(took);
+      setMessage({ tone: "error", text: `${errorMessage(err)}. ${fresh ? "The list is shown as it is now." : "It could not be read again; reload the page."}` });
       return;
     }
     setMessage({ tone: "error", text: errorMessage(err) });
@@ -1050,13 +1043,12 @@ function AllowlistSection({
         // The list moved since this page read it: read it again, so a second try names the
         // revision that is stored now instead of 409-ing until a reload.
         logToServer("qsys", "an allowlist import was stopped: the list changed since this page read it; the page shows it as it is now");
-        try {
-          took(await invoke<AllowRead>("qsys:allowlist"));
-          setMessage({ tone: "error", text: "Nothing was imported: the list was changed somewhere else. It is shown as it is now; choose the file again to replace it." });
-        } catch (readErr) {
-          logReadFailure("qsys", "the allowlist for /qsys/manage", readErr);
-          setMessage({ tone: "error", text: "Nothing was imported: the list was changed somewhere else, and it could not be read again. Reload the page." });
-        }
+        setMessage({
+          tone: "error",
+          text: (await readAllowlistAgain(took))
+            ? "Nothing was imported: the list was changed somewhere else. It is shown as it is now; choose the file again to replace it."
+            : "Nothing was imported: the list was changed somewhere else, and it could not be read again. Reload the page.",
+        });
         return;
       }
       logToServer("qsys", `an allowlist import was refused: ${errorMessage(err)}`);

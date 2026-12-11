@@ -13,8 +13,8 @@ import { DUPLICATE_TEXT, QSYS_GROUPS_CHANNEL, duplicateOf, groupOf, previewGroup
 import { errorMessage } from "@main/services/errors";
 import { Button } from "../../components/ui";
 import { applyReplyUnlessPushed, invoke, onNotification } from "../../lib/api";
-import { logReadFailure, logToServer } from "../../lib/client-log";
-import { useRead, type ReadState } from "../../lib/use-read";
+import { logToServer } from "../../lib/client-log";
+import { readAgain, useRead, type ReadState } from "../../lib/use-read";
 
 
 /** The component groups as read, followed on `qsys:groups`, and a way to put a save's answer in their place. */
@@ -68,15 +68,10 @@ export function ComponentGroupsCard({ read, took, names: core }: { read: ReadSta
       after?.();
     } catch (err) {
       logToServer("qsys", `${what} was refused: ${errorMessage(err)}`);
-      if ((err as { code?: string }).code === "rev-changed") {
-        // Changed somewhere else: show it as it is now, so the next try names the revision that stands.
-        try {
-          took(await invoke<GroupsState>("qsys:groups"));
-        } catch (readErr) {
-          logReadFailure("qsys", "the component groups for /qsys/manage", readErr);
-        }
-        setError("The groups were changed somewhere else, so nothing was saved. They are shown as they are now; try again.");
-      } else setError(errorMessage(err));
+      if ((err as { code?: string }).code !== "rev-changed") return setError(errorMessage(err));
+      // Read again, so the next try names the revision that stands.
+      const fresh = await readAgain<GroupsState>("qsys:groups", "qsys", "the component groups for /qsys/manage", took);
+      setError(`The groups were changed somewhere else, so nothing was saved. ${fresh ? "They are shown as they are now; try again." : "They could not be read again; reload the page."}`);
     } finally {
       setBusy(false);
     }
