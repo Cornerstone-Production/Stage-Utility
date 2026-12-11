@@ -20,19 +20,13 @@ export interface ChipToggleProps {
   label: string;
   /** How many the choice holds, set after the label in figures. */
   count?: number;
-  /**
-   * `soft`: a filter over a list (the Q-SYS group chips), as their approved mockup
-   * draws it: on is the soft accent fill with no outline, off sits on the field
-   * colour. `outline`, the default, is the inspector's and history's.
-   */
-  variant?: "outline" | "soft";
   /** On = included/shown. The accent tint is the on-state. */
   on: boolean;
   onToggle: () => void;
   className?: string;
 }
 
-export function ChipToggle({ label, count, variant = "outline", on, onToggle, className }: ChipToggleProps) {
+export function ChipToggle({ label, count, on, onToggle, className }: ChipToggleProps) {
   return (
     <button
       type="button"
@@ -42,13 +36,9 @@ export function ChipToggle({ label, count, variant = "outline", on, onToggle, cl
       aria-pressed={on}
       className={cn(
         "rounded-full border px-2.5 py-1 text-caption2 transition-colors",
-        variant === "soft"
-          ? on
-            ? "border-transparent bg-accent-soft text-accent-soft-fg"
-            : "border-line-strong bg-field text-fg-muted hover:bg-fill-hover"
-          : on
-            ? "border-accent/50 bg-accent/12 text-accent"
-            : "border-line-strong bg-fill text-fg-muted hover:bg-fill-hover",
+        on
+          ? "border-accent/50 bg-accent/12 text-accent"
+          : "border-line-strong bg-fill text-fg-muted hover:bg-fill-hover",
         className,
       )}
     >

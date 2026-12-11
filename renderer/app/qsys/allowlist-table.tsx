@@ -208,7 +208,6 @@ export function AllowlistTable({ groups, view, groupsUnread, nonNumeric, edited,
   const remove = useCallback((key: string) => latest.current.onRemove(key), [latest]);
 
   const total = groups.reduce((n, g) => n + g.items.length, 0);
-  // The chosen group first, then the search inside it.
   const shown = groups.filter((g) => inFilter(g.component, filter, codeGroups)).flatMap((g) => {
     const v = viewOf(g, needle);
     return v ? [{ g, ...v }] : [];

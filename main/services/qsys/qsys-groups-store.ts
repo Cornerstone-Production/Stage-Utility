@@ -1,13 +1,4 @@
-// qsys-groups-store.ts — the operator's component groups (main/types/qsys-groups.ts).
-//
-// Config: a backup carries them. One validator, parseComponentGroups, serves a save,
-// a restore (restoreCheck) and a load. A save names the revision it read and is
-// refused (GroupsRevChanged) if the list has moved on since, checked in the same
-// step as the save, as the allowlist's is. Each save is pushed on `qsys:groups`.
-//
-// A stored file the validator refuses (a hand edit) is read as no groups, said on
-// /log, and copied beside as qsys-groups.json.invalid-<time> before the first save
-// over it, so a hand-made list is never lost to the next save.
+// qsys-groups-store.ts — the operator's component groups, as config (main/types/qsys-groups.ts).
 
 import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
@@ -27,7 +18,7 @@ const FILE = "qsys-groups.json";
 /** A save that named a revision the list has moved on from. 409. */
 export class GroupsRevChanged extends Error {}
 
-/** Lists a load found invalid: the first save over one keeps the file beside it. */
+/** Lists a load found invalid. The file is copied aside before the next save, which would otherwise overwrite a hand-made list nobody can see. */
 const invalid = new WeakSet<object>();
 
 function normalize(parsed: { groups: ComponentGroup[] }): { groups: ComponentGroup[] } {

@@ -294,7 +294,6 @@ export function QsysCoreBrowser({
 
   const q = query.trim().toLowerCase();
   const withControls = load.state === "ready" ? load.components.map((c) => ({ comp: c, list: offered(c) })).filter((x) => x.list.length > 0) : [];
-  // The chosen group first; the search then looks inside it.
   const listed = withControls.filter((x) => inFilter(x.comp.name, filter, groups));
   const matches = q
     ? listed.flatMap(({ comp, list }) =>

@@ -1,12 +1,10 @@
-// qsys-group-chips.tsx — the filter chips over component groups (main/types/qsys-groups.ts):
-// All, each group with its count, then Not in a group. The allowlist on /qsys/manage
-// and the control browser each keep their own choice in this browser. With no group
-// set there are no chips, and both views list every component as they always have.
+// qsys-group-chips.tsx — the component group chips over the allowlist and the control browser.
 
 import { useState } from "react";
 
 import { chipsOf, filterOf, type ComponentGroup } from "@main/types/qsys-groups";
 import { ChipToggle } from "../components/ui";
+import { cn } from "../lib/cn";
 import { readStored, writeStored } from "../lib/safe-storage";
 
 /** Where each view keeps its choice: one key per view, so choosing in one leaves the other. */
@@ -50,7 +48,10 @@ export function GroupChips({
   return (
     <div role="group" aria-label="Show group" className="flex flex-wrap gap-1.5" data-qsys-group-chips>
       {chipsOf(names, groups).map((c) => {
-        return <ChipToggle key={c.label} variant="soft" label={c.label} count={c.count} on={c.filter === value} onToggle={() => onChange(c.filter)} className={compact ? "px-2 py-[3px] text-caption1" : "text-caption1"} />;
+        const on = c.filter === value;
+        // The approved mockup's look: a soft accent fill with no outline when on, the field colour when off.
+        const look = on ? "border-transparent bg-accent-soft text-accent-soft-fg" : "bg-field";
+        return <ChipToggle key={c.label} label={c.label} count={c.count} on={on} onToggle={() => onChange(c.filter)} className={cn("text-caption1", compact && "px-2 py-[3px]", look)} />;
       })}
     </div>
   );

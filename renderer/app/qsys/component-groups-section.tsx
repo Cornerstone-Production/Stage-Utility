@@ -1,11 +1,4 @@
-// The Component groups card on /qsys/manage: each group's name, its prefix and the
-// components on the Core it takes, with Remove, and a form that adds one, previewing
-// live what its prefix would take. The rule is main/types/qsys-groups.ts. Each add
-// and remove saves the whole list at once, over the revision the page read.
-//
-// NOT unit-tested, and checked in a browser instead: the layout. jsdom loads no
-// stylesheet, so the four columns folding to two at a phone's width (a container
-// query) are invisible to a test.
+// The Component groups card on /qsys/manage. Each add and remove saves the whole list at once.
 
 import { useEffect, useState } from "react";
 
@@ -57,7 +50,7 @@ export function ComponentGroupsCard({ read, took, names: core }: { read: ReadSta
   // An empty field matches no group: every stored name and prefix has text.
   const dup = duplicateOf(groups, d);
   const problem = dup ? DUPLICATE_TEXT[dup] : null;
-  const names = typeof core === "string" ? null : core;
+  const [unknown, names] = typeof core === "string" ? [UNKNOWN_TEXT[core], null] : [null, core];
   const preview = d.prefix && names ? previewGroup(names, groups, d) : null;
 
   async function save(next: ComponentGroup[], what: string, after?: () => void) {
@@ -77,6 +70,14 @@ export function ComponentGroupsCard({ read, took, names: core }: { read: ReadSta
     }
   }
 
+  function previewText(): React.ReactNode {
+    const muted = (text: string) => <span className="text-fg-muted">{text}</span>;
+    if (!d.prefix) return muted("Type the start of the Code Names to see which components it takes.");
+    if (!preview) return muted(core === "loading" ? UNKNOWN_TEXT.loading : `${unknown}.`);
+    if (preview.takes.length === 0) return muted("No component on this Core starts with that.");
+    return preview.takes.map((n) => <Pill key={n}>{n}</Pill>);
+  }
+
   const members = (g: ComponentGroup) => (names ? names.filter((n) => groupOf(n, groups) === g) : null);
 
   return (
@@ -94,7 +95,7 @@ export function ComponentGroupsCard({ read, took, names: core }: { read: ReadSta
               </div>
               <div className={`flex flex-wrap gap-1 ${WIDE}`} data-qsys-group-members>
                 {m === null ? (
-                  <Pill mono={false}>{UNKNOWN_TEXT[core as keyof typeof UNKNOWN_TEXT]}</Pill>
+                  <Pill mono={false}>{unknown}</Pill>
                 ) : m.length === 0 ? (
                   <Pill mono={false}>No component on this Core matches yet</Pill>
                 ) : (
@@ -127,16 +128,8 @@ export function ComponentGroupsCard({ read, took, names: core }: { read: ReadSta
           <input value={draft.prefix} onChange={(e) => setDraft({ ...draft, prefix: e.target.value })} placeholder="MA_Dist_" aria-label="Code Name prefix" autoComplete="off" spellCheck={false} className="h-full min-w-0 flex-1 bg-transparent font-mono text-footnote text-fg outline-none placeholder:text-fg-subtle" />
         </label>
         <div className={`flex flex-wrap gap-1 text-caption1 ${WIDE}`} data-qsys-group-preview>
-          {!d.prefix ? (
-            <span className="text-fg-muted">Type the start of the Code Names to see which components it takes.</span>
-          ) : !preview ? (
-            <span className="text-fg-muted">{core === "loading" ? UNKNOWN_TEXT.loading : `${UNKNOWN_TEXT[core as "offline" | "failed"]}.`}</span>
-          ) : preview.takes.length === 0 ? (
-            <span className="text-fg-muted">No component on this Core starts with that.</span>
-          ) : (
-            preview.takes.map((n) => <Pill key={n}>{n}</Pill>)
-          )}
-          {" "}
+          {previewText()}
+          {/* Keeps the pills and the line below apart in the text a test and a reader get. */}{" "}
           {preview && preview.stay > 0 && (
             <span className="w-full text-fg-muted">
               {preview.stay} more match but stay in a group with a longer prefix.
