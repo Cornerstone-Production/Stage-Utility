@@ -149,6 +149,27 @@ The allowlist, its limits and the write route are not PIN-gated (the staff PIN g
 only a volunteer panel's way into the app): anyone who can reach the server can change
 them. Restrict the server's port to staff and panel devices.
 
+## Component groups
+
+A component group is a name plus the start of a Code Name: **MA Distribution** for
+every component whose Code Name starts `MA_Dist_`. The Core reports only a
+component's Code Name and type, not which schematic page or UCI it sits on, and
+Designer's default names are full of underscores (`Mixer_8x8_10`,
+`Snapshot_Controller_20`), so neither a page nor "the text before the first
+underscore" can group them. A prefix is a rule, not a list: a component renamed or
+added in Designer joins its group on the next deploy.
+
+- Matching ignores case.
+- The longest matching prefix wins, so a component is in at most one group: with
+  `MA_` and `MA_Dist_` both set, `MA_Dist_Mixer` is in the `MA_Dist_` group.
+- No two groups share a name or a prefix, ignoring case. At most 200 groups.
+
+Groups only sort what the pages show. They change nothing on the Core and nothing a
+panel may write. They are saved with the server's config and carried by a config
+backup (`GET`/`PUT /api/qsys/groups`). A stored file that breaks a rule (a hand
+edit) is read as no groups, said on `/log`, and kept beside as
+`qsys-groups.json.invalid-<time>` before the next save replaces it.
+
 ## Binding objects to controls
 
 Q-SYS objects are in the layout editor's palette under **Q-SYS** (fader, meter, mute,
@@ -765,6 +786,9 @@ Look at `/log` and filter for `[qsys]`.
 | `allowlist save refused: <why>`, `allowlist import refused: <why>` | An allowlist broke a rule, or the stored file is invalid and the request did not say `replaceInvalid`; the saved list is unchanged. |
 | `qsys-allowlist.json is not a valid allowlist (<why>); nothing is writable, and it is kept until a save says it replaces it` | The stored file breaks a rule, so every write is refused `not-allowed`. Fix the file and restart, or save a list with `replaceInvalid: true`. |
 | `kept the invalid allowlist as qsys-allowlist.json.invalid-<time> before replacing it` | A save replaced an invalid stored file; the old file is beside it in the data directory. |
+| `component groups save refused: <why>` | A save of the [component groups](#component-groups) broke a rule (a duplicate name or prefix, a field too long), or named a revision the list has moved on from; the saved groups are unchanged. |
+| `qsys-groups.json is not a valid list of component groups (<why>); no groups are shown, and it is kept beside before the next save` | The stored groups break a rule (a hand edit). The pages show no groups. |
+| `kept the invalid component groups as qsys-groups.json.invalid-<time> before replacing them` | A save replaced an invalid stored file; the old file is beside it in the data directory. |
 | `could not read the write log; entries are in memory only: <reason>` | The write log file exists but cannot be read. Writes still go through; the log holds only what happens from now, and is not saved over the unreadable file. |
 | `could not save the write log; entries since are in memory only` | The write log file cannot be written. Writes still go through; `/api/qsys/write-log` reports `saveError`. Logged once per run of failures. |
 | `write log saved again` | A save succeeded after failures. |

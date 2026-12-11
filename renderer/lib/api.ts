@@ -650,6 +650,7 @@ export type IpcChannel =
   | "qsys:checkPin"
   | "qsys:exportAllowlist"
   | "qsys:exportPanels"
+  | "qsys:groups"
   | "qsys:importAllowlist"
   | "qsys:lease"
   | "qsys:panelRepairs"
@@ -658,6 +659,7 @@ export type IpcChannel =
   | "qsys:previewPanelImport"
   | "qsys:removeAllowEntry"
   | "qsys:setAllowlist"
+  | "qsys:setGroups"
   | "qsys:setPin"
   | "qsys:status"
   | "qsys:write"
@@ -1121,6 +1123,10 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
       return put<T>("/api/qsys/allowlist", { entries: p.entries, ...(typeof p.rev === "string" ? { rev: p.rev } : {}), ...(p.replaceInvalid === true ? { replaceInvalid: true } : {}) });
     case "qsys:catalog":
       return apiFetch<T>("/api/qsys/catalog");
+    case "qsys:groups":
+      return apiFetch<T>("/api/qsys/groups");
+    case "qsys:setGroups":
+      return put<T>("/api/qsys/groups", { groups: p.groups, ...(typeof p.rev === "string" ? { rev: p.rev } : {}) });
     case "qsys:exportPanels":
       return post<T>("/api/qsys/panels/export", { panelIds: p.panelIds });
     case "qsys:previewPanelImport":

@@ -18,6 +18,8 @@ await fs.writeFile(
   path.join(TMP, "qsys-allowlist.json"),
   JSON.stringify({ entries: [{ component: "Lobby_Mixer", control: "output.1.gain", label: "x", min: 5, max: 0, confirm: "none" }] }),
 );
+// Component groups a hand edit broke: two groups with one prefix. Read as none, and kept beside before a save.
+await fs.writeFile(path.join(TMP, "qsys-groups.json"), JSON.stringify({ groups: [{ name: "A", prefix: "Foyer_" }, { name: "B", prefix: "foyer_" }] }));
 // A write log with one good entry among things no write ever wrote.
 await fs.writeFile(
   path.join(TMP, "qsys-write-log.json"),
@@ -41,6 +43,7 @@ const { qsysWatch, watchChannel } = await import("../qsys/qsys-watch.js");
 const { qsysWriteLog } = await import("../qsys/qsys-write-log.js");
 const { MAX_WRITE_BODY_BYTES } = await import("./qsys-routes.js");
 const { BodyTooLargeError } = await import("./context.js");
+const { addBroadcastListener } = await import("../broadcaster.js");
 type AllowEntry = import("../qsys/qsys-allowlist-store.js").AllowEntry;
 
 const fake = new FakeQrcServer();
@@ -632,4 +635,78 @@ describe("/api/qsys", () => {
     await quietly(() => pin({ pin: null }));
   });
 
+  describe("component groups", () => {
+    const groupsPut = (body: unknown) => quietly(() => callRoute(qsysRoutes, "/api/qsys/groups", { method: "PUT", body }));
+    const read = async () => (await callRoute(qsysRoutes, "/api/qsys/groups")).json as { groups: { name: string; prefix: string }[]; rev: string };
+    const FOYER = { name: "Foyer", prefix: "Foyer_" };
+    const MA = { name: "MA Distribution", prefix: "MA_Dist_" };
+
+    test("a stored list that breaks a rule reads as none, and the first save keeps it beside", async () => {
+      assert.deepEqual((await read()).groups, []);
+      const r = await groupsPut({ groups: [FOYER] });
+      assert.equal(r.status, 200, JSON.stringify(r.json));
+      const kept = (await fs.readdir(TMP)).filter((f) => f.startsWith("qsys-groups.json.invalid-"));
+      assert.equal(kept.length, 1, "the invalid file was not kept beside");
+      assert.match(await fs.readFile(path.join(TMP, kept[0]!), "utf8"), /"foyer_"/);
+    });
+
+    test("PUT saves a good list, trimmed, answers it with a new revision, and pushes it on qsys:groups", async () => {
+      const pushed: unknown[] = [];
+      addBroadcastListener((channel, payload) => {
+        if (channel === "qsys:groups") pushed.push(payload);
+      });
+      const before = await read();
+      const r = await groupsPut({ groups: [FOYER, { name: " MA Distribution ", prefix: " MA_Dist_ " }], rev: before.rev });
+      assert.equal(r.status, 200, JSON.stringify(r.json));
+      const saved = r.json as { groups: unknown[]; rev: string };
+      assert.deepEqual(saved.groups, [FOYER, MA]);
+      assert.notEqual(saved.rev, before.rev, "the revision did not move with the list");
+      assert.deepEqual(await read(), saved, "GET does not answer what the save did");
+      assert.deepEqual(pushed, [saved], "the save was not pushed once on qsys:groups");
+    });
+
+    test("PUT refuses a broken list whole with 400 naming the group, and saves nothing", async () => {
+      const kept = await read();
+      const bad: [unknown, RegExp][] = [
+        [{ groups: [FOYER, { name: "foyer", prefix: "Lobby_" }] }, /group 2: another group already has the name foyer/],
+        [{ groups: [FOYER, { name: "Lobby", prefix: "FOYER_" }] }, /group 2: another group already has the prefix FOYER_/],
+        [{ groups: [{ name: "x".repeat(65), prefix: "A_" }] }, /group 1: name must be 1 to 64 characters/],
+        [{ groups: [{ name: "A", prefix: "A\nB" }] }, /group 1: prefix must be 1 to 256 characters on one line/],
+        [{ groups: Array.from({ length: 201 }, (_, i) => ({ name: `G${i}`, prefix: `P${i}_` })) }, /at most 200 groups/],
+        [{ groups: "Foyer_" }, /groups must be a list/],
+        [{}, /groups must be a list/],
+        [{ groups: [], rev: 5 }, /rev must be the revision/],
+      ];
+      for (const [body, says] of bad) {
+        const r = await groupsPut(body);
+        assert.equal(r.status, 400, JSON.stringify(body).slice(0, 80));
+        assert.match((r.json as { error: string }).error, says);
+      }
+      assert.equal((await quietly(() => callRoute(qsysRoutes, "/api/qsys/groups", { method: "PUT", raw: "[" }))).status, 400);
+      assert.deepEqual(await read(), kept, "a refused save changed the list");
+    });
+
+    test("PUT over a revision since moved is refused 409 rev-changed and saves nothing; of two saves over one revision, one lands", async () => {
+      const first = await read();
+      const moved = await groupsPut({ groups: [FOYER], rev: first.rev });
+      assert.equal(moved.status, 200);
+      const stale = await groupsPut({ groups: [], rev: first.rev });
+      assert.equal(stale.status, 409);
+      assert.equal((stale.json as { code?: string }).code, "rev-changed");
+      assert.deepEqual((await read()).groups, [FOYER], "a stale save went through");
+      const now = (await read()).rev;
+      const both = await Promise.all([groupsPut({ groups: [MA], rev: now }), groupsPut({ groups: [], rev: now })]);
+      assert.deepEqual(both.map((r) => r.status).sort(), [200, 409], "both saves over one revision landed");
+    });
+
+    test("a refused save says so on /log as [qsys]", async () => {
+      const warn = mock.method(console, "warn", () => {});
+      try {
+        await callRoute(qsysRoutes, "/api/qsys/groups", { method: "PUT", body: { groups: [FOYER, FOYER] } });
+        assert.ok(warn.mock.calls.some((c) => String(c.arguments[0]).startsWith("[qsys] component groups save refused: group 2: another group already has the name")));
+      } finally {
+        warn.mock.restore();
+      }
+    });
+  });
 });

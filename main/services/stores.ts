@@ -32,6 +32,7 @@ import "./osc-store.js";
 import "./patch-store.js";
 import "./presets-store.js";
 import "./qsys/qsys-allowlist-store.js";
+import "./qsys/qsys-groups-store.js";
 import "./qsys/qsys-pin.js";
 import "./qsys/qsys-write-log.js";
 import "./rosstalk-store.js";

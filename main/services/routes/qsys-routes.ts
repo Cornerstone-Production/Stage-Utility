@@ -1,4 +1,4 @@
-// qsys-routes.ts — the Q-SYS connection, catalog, allowlist, writes and write log.
+// qsys-routes.ts — the Q-SYS connection, catalog, allowlist, component groups, writes and write log.
 //
 // Every route must finish responding before it returns (see RouteCtx).
 //
@@ -13,6 +13,9 @@
 //                                      400 for an address that is not text, 409 over an invalid stored file
 //   POST /api/qsys/allowlist/export    the allowlist file
 //   POST /api/qsys/allowlist/import    an allowlist file (+ replaceInvalid?, rev?) -> { entries, rev }; 400 keeps the old list; 409 as PUT
+//   GET  /api/qsys/groups              { groups, rev }: the component groups (main/types/qsys-groups.ts)
+//   PUT  /api/qsys/groups              { groups, rev? } -> { groups, rev }; 400 naming the first group at fault;
+//                                      409 code "rev-changed" when rev is not the stored list's revision
 //   POST /api/qsys/allowlist/add-panel { panelId } -> { entries, added, skipped }: every control the panel writes
 //                                      and the list lacks, at the Core's range; 503 while not connected,
 //                                      404 unknown view, 409 over an invalid stored file
@@ -60,6 +63,8 @@ import { qsysWatch } from "../qsys/qsys-watch.js";
 import { qsysWriter, writeControl } from "../qsys/qsys-write.js";
 import { usableCid } from "../channel-reports.js";
 import { qsysWriteLog } from "../qsys/qsys-write-log.js";
+import { GroupsRevChanged, qsysGroups } from "../qsys/qsys-groups-store.js";
+import { GroupsRefused } from "../../types/qsys-groups.js";
 import { allowEntryFor, allowableEntry, unallowableReason } from "../../types/qsys-allow-entry.js";
 import { PIN_DIGITS, checkPin, isPin, pinState, setPin } from "../qsys/qsys-pin.js";
 import { BodyTooLargeError, MAX_CONFIG_BODY_BYTES, type RouteCtx, error, json, readJsonObject, readObjectBody, remoteAddressOf } from "./context.js";
@@ -141,6 +146,25 @@ export async function qsysRoutes(c: RouteCtx): Promise<void> {
 
   if (method === "PUT" && pathname === "/api/qsys/allowlist") {
     return allowlistChange(c, (body, opts) => qsysAllowlist.replace(body.entries, opts));
+  }
+
+  if (method === "GET" && pathname === "/api/qsys/groups") {
+    json(res, await qsysGroups.state());
+    return;
+  }
+
+  if (method === "PUT" && pathname === "/api/qsys/groups") {
+    const body = await readObjectBody(req, res);
+    if (!body) return;
+    if (body.rev !== undefined && !isLine(body.rev, 64)) return error(res, "rev must be the revision GET /api/qsys/groups answered");
+    try {
+      json(res, await qsysGroups.replace(body.groups, typeof body.rev === "string" ? body.rev : undefined));
+    } catch (err) {
+      if (err instanceof GroupsRevChanged) return error(res, err.message, 409, "rev-changed");
+      if (err instanceof GroupsRefused) return error(res, err.message);
+      throw err;
+    }
+    return;
   }
 
   if (method === "POST" && pathname === "/api/qsys/allowlist/remove") {
