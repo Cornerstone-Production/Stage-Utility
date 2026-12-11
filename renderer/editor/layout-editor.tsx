@@ -2505,10 +2505,7 @@ export function LayoutEditor({
         // width rather than the window's. Dragging it narrow used to leave the
         // rows at their full size and the panel scrolling sideways, which is
         // how a swatch row ended up half off the edge.
-        // The dragged width is a variable, not an inline `width`: an inline width beat
-        // `@max-4xl/editor:w-full`, so a stacked inspector sat at its dragged width in
-        // a corner of a full-width row with the rest of the row empty.
-        <div className="relative w-(--insp-w) shrink-0 @container/insp @max-4xl/editor:w-full" style={{ ["--insp-w" as string]: `${inspectorWidth}px` } as CSSProperties}>
+        <div className="relative shrink-0 @container/insp @max-4xl/editor:w-full" style={{ width: inspectorWidth }}>
           <div
             role="separator"
             aria-orientation="vertical"

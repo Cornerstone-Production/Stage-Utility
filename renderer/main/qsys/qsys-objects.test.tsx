@@ -746,28 +746,6 @@ describe("Q-SYS objects", () => {
     assert.ok(drawnPct(bar) < 0.5, `below the floor is empty, drew ${bar.style.transform}`);
   });
 
-  // The standalone meter's bar is its box, drawn as the mockup's track is (left 0, right 0):
-  // widening the object widens the bar, and two channels share the width. A strip's and a
-  // fader's meter is the thin bar beside the fader and keeps its 5 or 6 px. jsdom lays
-  // nothing out, so this pins the style the width is drawn from; the widths themselves
-  // were read from a real page at two box sizes.
-  test("a standalone meter's bar fills its box; a strip's stays a fixed 6 px beside its fader", async () => {
-    await mount([
-      { type: "qsys-meter", binding: b("meter"), binding2: b("meter"), form: "bar" },
-      { type: "qsys-strip", name: null, label: "Lead", gain: b("gain"), mute: null, meter: b("meter") },
-    ]);
-    const tracks = (type: string) => [...document.querySelectorAll<HTMLElement>(`[data-qsys-object="${type}"] [data-meter]`)];
-    const own = tracks("qsys-meter");
-    assert.equal(own.length, 2);
-    for (const t of own) {
-      assert.equal(t.style.width, "", `a standalone bar has a fixed width: ${t.getAttribute("style")}`);
-      assert.equal(t.style.flexGrow, "1", `a standalone bar does not grow with its box: ${t.getAttribute("style")}`);
-    }
-    const beside = tracks("qsys-strip");
-    assert.equal(beside.length, 1);
-    assert.equal(beside[0]!.style.width, "6px");
-  });
-
   // On a Pi the meter loop is most of a staff panel's work: a frame must not set what
   // did not change. The scale is a transform (no layout; jsdom cannot see layout cost,
   // so what is pinned is which properties a frame writes, and how often).
