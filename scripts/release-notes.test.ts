@@ -581,6 +581,7 @@ describe("the overrides in docs/release-notes/overrides", () => {
     "1.28.1",
     "1.29.0",
     "1.29.1",
+    "1.30.0",
   ];
 
   interface Override { commit: string; betaOnly?: boolean; omit?: boolean; as?: string; reason: string }
