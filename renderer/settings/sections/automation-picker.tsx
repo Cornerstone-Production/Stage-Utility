@@ -27,7 +27,7 @@
 // row's tint. jsdom loads no stylesheet and reports every offsetHeight as 0.
 
 import { useMemo, useState } from "react";
-import { ChevronDownIcon, SearchIcon } from "lucide-react";
+import { ChevronDownIcon } from "lucide-react";
 
 import {
   ACTION_GROUPS,
@@ -40,7 +40,7 @@ import {
 } from "@main/services/automation-groups";
 import { CALL_TRIGGER_ID } from "@main/services/cue-aliases";
 import { cn } from "../../lib/cn";
-import { NOT_OFFERED } from "../../components/ui";
+import { NOT_OFFERED, SearchField } from "../../components/ui";
 
 /** The one trigger no picker offers: a cue is made by choosing the manual kind,
  *  which also gives it a name. */
@@ -163,24 +163,19 @@ export function AutomationPicker({
 
   return (
     <div className="flex flex-col gap-2" data-picker={kind}>
-      <span className="relative block">
-        <SearchIcon className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-fg-subtle" />
-        <input
-          type="text"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => {
-            // Enter takes the first match, so a search is a keyboard-only path.
-            if (e.key === "Enter" && searching && options[0]) {
-              e.preventDefault();
-              choose(options[0].id);
-            }
-          }}
-          placeholder={`Search ${NOUN[kind]}`}
-          aria-label={`Search ${NOUN[kind]}`}
-          className="h-8 w-full rounded-md border border-line-strong bg-field pl-8 pr-2.5 text-footnote text-fg placeholder:text-fg-subtle focus:border-focus focus:outline-none focus:ring-1 focus:ring-focus"
-        />
-      </span>
+      <SearchField
+        value={query}
+        onChange={setQuery}
+        onKeyDown={(e) => {
+          // Enter takes the first match, so a search is a keyboard-only path.
+          if (e.key === "Enter" && searching && options[0]) {
+            e.preventDefault();
+            choose(options[0].id);
+          }
+        }}
+        placeholder={`Search ${NOUN[kind]}`}
+        aria-label={`Search ${NOUN[kind]}`}
+      />
       <div className="grid min-h-0 grid-cols-[150px_minmax(0,1fr)] gap-3 max-sm:grid-cols-1">
         <div role="group" aria-label="Headings" className="flex flex-col gap-0.5 max-sm:flex-row max-sm:flex-wrap">
           {headings.map((h) => (
