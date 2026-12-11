@@ -2,7 +2,7 @@
 //
 // The variants are deliberate and named, not tidied away: some slugs are stored or
 // re-derived, so a change in what a name becomes would orphan what was saved under it.
-// See servicecue-slug.ts (no fold, no cap), feed-id.ts, stageplots-store.ts, types/qsys.ts.
+// See servicecue-slug.ts (no fold, no cap), feed-id.ts, stageplots-store.ts.
 
 export interface SlugOptions {
   /** Accents dropped before the rest is read. "marks" removes every Unicode mark

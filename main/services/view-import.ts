@@ -34,8 +34,6 @@ import { isRecord } from "../types/is-record.js";
 import { hasLegacyGridFields, migrateBoards, withFreshIds } from "./slot-boards.js";
 import { walkLayoutObjects } from "./layout-walk.js";
 import { isLayoutShape } from "../types/views.js";
-import { landQsysPanels, normalizeQsysBlocks, qsysInactiveRefusal } from "./qsys/qsys-import.js";
-import { applyQsysChoices, fileTypesOf, type AppliedChoices, type QsysChoices } from "./qsys/qsys-panel-import.js";
 import type { Slot } from "../types/stage.js";
 import type { ViewBundle, ImportReport } from "../types/view-bundle.js";
 import type { View } from "../types/views.js";
@@ -75,11 +73,6 @@ function assertBundle(b: unknown): asserts b is ViewBundle {
     if (v.layout != null && !isLayoutShape(v.layout)) {
       throw new Error(`import — view "${v.name}" has a layout the renderer cannot draw`);
     }
-    // A Q-SYS panel block is checked by normalizeQsysBlocks, the first thing
-    // applyViewBundle does after this. Settings a view keeps aside are bounded here:
-    // they land as the file has them.
-    const inactive = qsysInactiveRefusal(v.qsysInactive);
-    if (inactive) throw new Error(`import — view "${v.name}" is refused: ${inactive}`);
   }
 
   const sd = o.sideData as Record<string, unknown> | undefined;
@@ -211,9 +204,6 @@ export interface ImportOptions {
    *  variant and its assignment, and a preset of the same id. Nothing else in a
    *  bundle can clash. Defaults to keeping what is here. */
   onClash?: "keep" | "replace";
-  /** The Q-SYS page's choices: a kind per panel, and a design component per missing one
-   *  (qsys-panel-import.ts). Absent for every other import. */
-  qsys?: Omit<QsysChoices, "fileTypes">;
 }
 
 /** Whether any view in a bundle is still in the shape from before boards: a
@@ -274,16 +264,6 @@ function boardsBundle(bundle: ViewBundle): ViewBundle {
   };
 }
 
-/**
- * The file's views as the importer reads them, after every check that refuses a file
- * whole. Throws the importer's own message for a file it would refuse. For a preview
- * that must say what an import would do without doing any of it.
- */
-export function readBundleViews(raw: unknown): { views: View[]; raw: Record<string, unknown> } {
-  assertBundle(raw);
-  return { views: normalizeQsysBlocks(adoptLegacyViewFields(raw.views)), raw: raw as unknown as Record<string, unknown> };
-}
-
 export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): Promise<ImportReport> {
   assertBundle(raw);
   // A file exported before ServiceCue was renamed carries the old field on its
@@ -293,17 +273,7 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   // A file exported before slot boards is moved onto them the way a boot moves
   // slots.json: one board per key, named after its view or widget, every slots
   // view and widget pointed at one. After this every file is read the same way.
-  // Each Q-SYS panel block is checked here, once, before anything is written: a
-  // block a save would refuse, or one on a view that cannot be a panel, refuses the
-  // whole file, as everything assertBundle checks does.
-  let bundle: ViewBundle = boardsBundle({ ...raw, views: normalizeQsysBlocks(adoptLegacyViewFields(raw.views)) });
-  // The Q-SYS dialog's kind and component choices, applied before anything is written; a choice
-  // the file or the design cannot take refuses the whole import here.
-  let qsysChoices: AppliedChoices | null = null;
-  if (opts.qsys) {
-    qsysChoices = applyQsysChoices(bundle.views as View[], { ...opts.qsys, fileTypes: fileTypesOf(raw.qsysComponents) });
-    bundle = { ...bundle, views: qsysChoices.views };
-  }
+  const bundle: ViewBundle = boardsBundle({ ...raw, views: adoptLegacyViewFields(raw.views) });
 
   // Retyping. Only a plan export names a service type, so only a plan export can
   // be landed under a different one; for a view export the choice has no
@@ -448,16 +418,8 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
     console.error(scrub(actions.failure));
     skipped.push("Run an action buttons were imported unconverted: their commands could not be made, so they show Needs converting and do nothing (see the log)");
   }
-  let qsys: ReturnType<typeof landQsysPanels> = { views: [], panels: [] };
   try {
-    // A panel's address is its URL, so it is unique across the views: a slug taken
-    // here (or by another panel in the file) gets the next numeric suffix, and the
-    // report says so. Checked against the views as they are at the save, not as
-    // read above: a panel saved during this import's awaits has its address by now.
-    await stageController.addViews((live) => {
-      qsys = landQsysPanels(actions.views, live);
-      return qsys.views;
-    });
+    await stageController.addViews(actions.views);
   } catch (err) {
     // The boards and rules are already on disk and the views will not land: the
     // import is refused (rethrown, the save's reason intact) and the operator is
@@ -477,30 +439,6 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   }
   // After the save: a conversion whose import was refused is not one to announce.
   if (actions.line) console.log(scrub(actions.line));
-  // One line per Q-SYS import, after the save: which panels landed, as what kind, and what was remapped.
-  if (qsysChoices && qsys.panels.length > 0) {
-    const named = qsys.panels.map((p) => {
-      const was = [...viewIdMap].find(([, now]) => now === p.id);
-      const k = was ? qsysChoices!.kinds.get(was[0]) : undefined;
-      return `"${scrub(p.name, 80)}" /qsys/${scrub(p.slug)} (${scrub(k?.kind)}${k && k.kind !== k.fileKind ? `, file said ${scrub(k.fileKind)}` : ""})`;
-    });
-    const remaps = qsysChoices.remaps.map((r) => `${scrub(r.from, 80)} -> ${scrub(r.to, 80)} (${scrub(r.objects)} objects)`);
-    const remapText = remaps.length > 0 ? `remapped ${remaps.join(", ")}` : "no components remapped";
-    const boundText = qsysChoices.unbound === null ? "no Core connected, bindings not checked" : `${qsysChoices.unbound} object(s) left unbound`;
-    console.log(`[qsys] imported ${scrub(qsys.panels.length)} panel(s): ${scrubCause(named.join(", "))}; ${scrubCause(remapText)}; ${scrub(boundText)}`);
-  }
-  // Likewise after the save: a refused import renamed nothing.
-  for (const p of qsys.panels) {
-    if (p.renamedFrom !== undefined) {
-      console.log(`[view-import] Q-SYS panel "${scrub(p.name)}" address /qsys/${scrub(p.renamedFrom)} was taken here; imported as /qsys/${scrub(p.slug)}`);
-    }
-    if (p.droppedAliases) {
-      console.log(`[view-import] Q-SYS panel "${scrub(p.name)}" no longer keeps its old address(es) ${scrub(p.droppedAliases.map((a) => `/qsys/${a}`).join(", "))}: a panel here has them`);
-    }
-    if (p.missingSiblings.length > 0) {
-      console.log(`[view-import] Q-SYS panel "${scrub(p.name)}" names panels that do not exist here: ${scrub(p.missingSiblings.join(", "))}`);
-    }
-  }
 
   // Every board this import made, rows or none: a screen the file carried with
   // an empty board is still a board the operator now has.
@@ -794,12 +732,6 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
     ...(planned
       ? { plan: { serviceTypeId: targetType!, serviceTypeName: planned.serviceTypeName, ...(retypedFrom ? { retypedFrom } : {}) } }
       : {}),
-    qsysPanels: qsys.panels.map((p) => {
-      const chosen = qsysChoices && [...viewIdMap].find(([, now]) => now === p.id);
-      const k = chosen ? qsysChoices!.kinds.get(chosen[0]) : undefined;
-      return k ? { ...p, kind: k.kind, fileKind: k.fileKind } : p;
-    }),
-    ...(qsysChoices ? { qsysImport: { remaps: qsysChoices.remaps, unbound: qsysChoices.unbound } } : {}),
     slotBoards,
     slotRows,
     patchVariants: patchOutcomes,

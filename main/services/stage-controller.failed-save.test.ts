@@ -50,10 +50,6 @@ let viewB = "";
 let outputA = "";
 let outputB = "";
 let viewC = "";
-let viewQ = "";
-
-// A panel's settings a load kept aside, for dismissQsysInactive's row.
-const KEPT = { kind: "staff", slug: "kept-aside", siblings: [], returnAfterMin: 5 };
 
 before(async () => {
   ctl.broadcast = () => {};
@@ -69,11 +65,6 @@ before(async () => {
   outputB = (await stageController.addOutput({ name: "Out B" })).output.id;
   viewC = (await stageController.createView("Screen C", "slots")).views.at(-1)!.id;
   await stageController.addOutput({ name: "Out C", viewId: viewC });
-  // A custom console with settings kept aside: the Q-SYS rows make it a panel and
-  // dismiss what it keeps. Seeded through the store and read back, as a load would.
-  viewQ = (await stageController.createView("Screen Q", "custom", "console")).views.at(-1)!.id;
-  await viewsStore.save(stageController.getState().views.map((v) => (v.id === viewQ ? { ...v, qsysInactive: [KEPT] } : v)));
-  await stageController.reloadViews();
   // Owed by the schedule setAutoUpdate's row changes: a failed save must leave it owed.
   ctl.updateOwed = "window";
 });
@@ -127,8 +118,6 @@ const rows: Row[] = [
   { name: "reorderViews", file: "views.json", field: "views", call: () => stageController.reorderViews([viewB, viewA]) },
   { name: "deleteBoard", file: "views.json", field: "views", call: (s) => stageController.deleteBoard(s.views.find((v) => v.id === viewA)!.boardId!, null) },
   { name: "deleteView", file: "views.json", field: "views", call: () => stageController.deleteView(viewB) },
-  { name: "setViewQsys", file: "views.json", field: "views", call: () => stageController.setViewQsys(viewQ, { kind: "volunteer", slug: "lobby", siblings: [], returnAfterMin: 5 }) },
-  { name: "dismissQsysInactive", file: "views.json", field: "views", call: () => stageController.dismissQsysInactive(viewQ, KEPT) },
   // outputs, in settings.json
   { name: "addOutput", file: "settings.json", field: "outputs", call: () => stageController.addOutput({ name: "Never saved" }) },
   { name: "renameOutput", file: "settings.json", field: "outputs", call: () => stageController.renameOutput(outputA, "Renamed") },

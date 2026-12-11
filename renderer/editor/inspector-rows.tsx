@@ -25,9 +25,7 @@ import { ChevronRightIcon } from "lucide-react";
 import { invoke } from "../lib/api";
 import { cn } from "../lib/cn";
 import { defaultStyle } from "../main/layout-objects";
-import { DEFAULT_READOUT_ALIGN, IDIOM_TYPES, READOUT_ALIGNED_TYPES } from "@main/types/readout-types";
-import type { LayoutObjectConfig } from "@main/types/views";
-import { ColorField } from "../components/ui/color-field";
+import { IDIOM_TYPES } from "@main/types/readout-types";
 
 /**
  * A group heading in the inspector.
@@ -506,58 +504,9 @@ export function setsOwnType(t: LayoutObjectType): boolean {
   return t === "lyrics";
 }
 
-/** The Look block's text rows: what an object may be offered to restyle its words. */
-export type TextRow = "size" | "weight" | "color" | "align" | "uppercase";
-
-const ALL_TEXT_ROWS: readonly TextRow[] = ["size", "weight", "color", "align", "uppercase"];
-
-type QsysConfig = Extract<LayoutObjectConfig, { type: `qsys-${string}` }>;
-
 /**
- * Which text rows reach what each Q-SYS object draws, read off a real page by changing
- * each setting on each object and comparing what was drawn. A row not listed changes
- * nothing: the object sets that property itself (a button's colour and weight, a
- * label's weight, the dB readout's colour), or draws no text (a meter bar), or is
- * centred by its own layout, so Align reaches none of them. A function of the config
- * where a mode decides: a meter's number form has text, its bar has none; a fader's
- * weight reaches only its dB readout; a strip's only the fader's.
- *
- * Exhaustive over the Q-SYS types, so a new one cannot be added without saying.
- */
-const QSYS_TEXT_ROWS: { [T in QsysConfig["type"]]: (c: Extract<QsysConfig, { type: T }>) => readonly TextRow[] } = {
-  // Size reaches the step buttons, and the dB readout unless Dense fixes it at 12 px.
-  "qsys-fader": (c) => [...(c.steps || (c.showDb && c.density !== "dense") ? (["size"] as const) : []), ...(c.showDb ? (["weight"] as const) : [])],
-  "qsys-meter": (c) => (c.form === "number" ? ["size", "weight", "color", "uppercase"] : []),
-  "qsys-mute": () => ["size"],
-  "qsys-button": () => ["size"],
-  "qsys-switch": () => ["size", "color", "uppercase"],
-  "qsys-presets": () => ["size"],
-  "qsys-selector": () => ["size"],
-  "qsys-label": () => ["size", "color", "uppercase"],
-  // Dense fixes the name, readout and M at 12 and 13 px, so only the standard strip takes a size.
-  "qsys-strip": (c) => [...(c.density === "dense" ? [] : (["size"] as const)), ...(c.gain ? (["weight"] as const) : []), "color", "uppercase"],
-  "qsys-status": () => ["size", "weight", "color", "uppercase"],
-};
-
-/**
- * The one place that says which text rows an object is offered. A widget that sizes
- * itself from its box (a readout) has no size, weight or uppercase; Lyrics has its own
- * size, weight and align and takes only a colour; a Q-SYS object takes what it draws;
- * anything else takes all five.
- */
-export function textRowsOf(c: LayoutObjectConfig): ReadonlySet<TextRow> {
-  if (setsOwnType(c.type)) return new Set<TextRow>(["color"]);
-  if (sizesTypeFromItsBox(c.type)) return new Set<TextRow>(["color", "align"]);
-  if (c.type.startsWith("qsys-")) {
-    const q = c as QsysConfig;
-    return new Set((QSYS_TEXT_ROWS[q.type] as (c: QsysConfig) => readonly TextRow[])(q));
-  }
-  return new Set(ALL_TEXT_ROWS);
-}
-
-/**
- * The Look block's text rows (size, weight, colour, alignment) — or, for a widget that
- * sizes itself, the reason there are none.
+ * Font size and weight — or, for a widget that sizes itself, the reason there
+ * are none.
  *
  * Its own component so the decision has ONE home and can be rendered on its own
  * in a test. The inspector proper needs a stack of live integration hooks to
@@ -565,20 +514,33 @@ export function textRowsOf(c: LayoutObjectConfig): ReadonlySet<TextRow> {
  * would otherwise have had to read the source, and a guard that reads source is
  * how this repo has shipped thirteen vacuous ones.
  */
-export function TextLookRows({
-  config,
+export function TypeSizeRows({
+  type,
   style,
   canvasHeight,
   onStyle,
 }: {
-  config: LayoutObjectConfig;
+  type: LayoutObjectType;
   style: LayoutStyle;
   /** Design-px height of the canvas — font sizes are stored as a fraction of it. */
   canvasHeight: number;
   onStyle: (patch: Partial<LayoutStyle>) => void;
 }) {
-  const type = config.type;
-  const rows = textRowsOf(config);
+  if (setsOwnType(type)) {
+    return (
+      <p className="text-caption2 text-fg-muted leading-snug">
+        This widget sets its own type: Size, Weight and Align are under Lyrics above. Color below still applies.
+      </p>
+    );
+  }
+  if (sizesTypeFromItsBox(type)) {
+    return (
+      <p className="text-caption2 text-fg-muted leading-snug">
+        This widget sets its own type: it fits its caption, value and sub-line to the box, so make the object bigger
+        to make the reading bigger. Color and alignment below still apply.
+      </p>
+    );
+  }
   // Fall back to THIS type's own default, not a blanket 0.05. An object whose
   // default differs (an embedded view starts at 0.016) otherwise reported a size
   // it was not rendering at, so the first nudge of the stepper jumped it to a
@@ -586,71 +548,22 @@ export function TextLookRows({
   const px = Math.round((style.fontSize ?? defaultStyle(type).fontSize ?? 0.05) * canvasHeight * 10) / 10;
   return (
     <>
-      {setsOwnType(type) && (
-        <p className="text-caption2 text-fg-muted leading-snug">
-          This widget sets its own type: Size, Weight and Align are under Lyrics above. Color below still applies.
-        </p>
-      )}
-      {sizesTypeFromItsBox(type) && (
-        <p className="text-caption2 text-fg-muted leading-snug">
-          This widget sets its own type: it fits its caption, value and sub-line to the box, so make the object bigger
-          to make the reading bigger. Color and alignment below still apply.
-        </p>
-      )}
-      {rows.has("size") && (
-        <RowNumber
-          label="Font size"
-          value={px}
-          step={1}
-          min={1}
-          max={Math.round(0.5 * canvasHeight)}
-          suffix="px"
-          onChange={(v) => onStyle({ fontSize: v / canvasHeight })}
-        />
-      )}
-      {rows.has("weight") && (
-        <RowSelect
-          label="Weight"
-          value={String(style.fontWeight ?? 400)}
-          options={WEIGHTS.map((w) => ({ value: String(w), label: String(w) }))}
-          onChange={(v) => onStyle({ fontWeight: parseInt(v, 10) })}
-        />
-      )}
-      {/* Text, so no opacity: a translucent word over a wall is not a softer word, it is a
-          harder one to read. */}
-      {rows.has("color") && (
-        <Row label="Color"><ColorField label="Text color" allowAlpha={false} value={style.color ?? "#ffffff"} onChange={(v) => onStyle({ color: v })} /></Row>
-      )}
-      {/* One pad, not two rows of lettered buttons. What reads as active has to be the
-          alignment the object will actually RENDER at, not a hard-coded guess: a readout
-          with nothing stored aligns left, and lighting centre would say it is centred
-          while it sits left — the first click would then appear to do nothing. */}
-      {rows.has("align") && (
-        <Row label="Align">
-          <AlignPad
-            h={style.textAlign ?? (READOUT_ALIGNED_TYPES.has(type) ? DEFAULT_READOUT_ALIGN : "center")}
-            v={style.vAlign ?? "middle"}
-            onChange={onStyle}
-          />
-        </Row>
-      )}
+      <RowNumber
+        label="Font size"
+        value={px}
+        step={1}
+        min={1}
+        max={Math.round(0.5 * canvasHeight)}
+        suffix="px"
+        onChange={(v) => onStyle({ fontSize: v / canvasHeight })}
+      />
+      <RowSelect
+        label="Weight"
+        value={String(style.fontWeight ?? 400)}
+        options={WEIGHTS.map((w) => ({ value: String(w), label: String(w) }))}
+        onChange={(v) => onStyle({ fontWeight: parseInt(v, 10) })}
+      />
     </>
-  );
-}
-
-/**
- * Uppercase, which is what is left of the "more" drawer: elevation, opacity, padding,
- * text shadow and max lines are gone, not hidden — five ways to make a widget look
- * slightly wrong. The whole disclosure is withheld where the switch would do nothing
- * (a readout decides caps per composition inside its idiom): a "More options" that
- * opens onto nothing is worse than no disclosure.
- */
-export function UppercaseOption({ config, style, onStyle }: { config: LayoutObjectConfig; style: LayoutStyle; onStyle: (patch: Partial<LayoutStyle>) => void }) {
-  if (!textRowsOf(config).has("uppercase")) return null;
-  return (
-    <MoreControls>
-      <RowSwitch label="Uppercase" checked={style.uppercase ?? false} onChange={(v) => onStyle({ uppercase: v })} />
-    </MoreControls>
   );
 }
 
