@@ -25,12 +25,12 @@
 
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Maximize2Icon, SearchIcon } from "lucide-react";
+import { Maximize2Icon } from "lucide-react";
 
 import { errorMessage } from "@main/services/errors";
 
 import { CompanionPageBody, CompanionPageSelect, listedPages, type CompanionPick } from "../components/companion-pages";
-import { Button, DialogContent, DialogDescription, DialogRoot, DialogTitle, ErrorNote } from "../components/ui";
+import { Button, DialogContent, DialogDescription, DialogRoot, DialogTitle, ErrorNote, SearchField } from "../components/ui";
 import { companionButtonsQuery } from "../lib/companion-buttons";
 import { fingerprintFor, type CompanionButton } from "../settings/sections/companion-cues";
 import { COMPANION_PRESS, type PressTarget } from "./owned-press";
@@ -115,17 +115,12 @@ export function CompanionPane({
 
   return (
     <div className="flex min-w-0 flex-col gap-2" data-companion-pane>
-      <span className="relative block">
-        <SearchIcon className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-fg-subtle" />
-        <input
-          type="text"
-          value={typed}
-          onChange={(e) => setTyped(e.target.value)}
-          placeholder="Find a button by label"
-          aria-label="Find a Companion button"
-          className="h-8 w-full rounded-md border border-line-strong bg-field pl-8 pr-2.5 text-footnote text-fg placeholder:text-fg-subtle focus:border-focus focus:outline-none focus:ring-1 focus:ring-focus"
-        />
-      </span>
+      <SearchField
+        value={typed}
+        onChange={setTyped}
+        placeholder="Find a button by label"
+        aria-label="Find a Companion button"
+      />
       {typed.trim() !== "" && (
         <div role="group" aria-label="Matching buttons" className="flex max-h-40 flex-col overflow-y-auto rounded-md border border-line">
           {hits.length === 0 ? (
