@@ -81,8 +81,8 @@ export interface AllowView {
  * is read, a kept name that is no longer a group on it goes, so a component removed and
  * allowed again later does not open on its own.
  *
- * Open all and Close all add and take away the groups shown, so under a chip they leave
- * the groups outside it as they were.
+ * Open all and Close all touch only the groups shown, with or without a search, so under a
+ * chip they leave the groups outside it as they were.
  */
 export function useAllowView(read: object | null, groups: readonly AllowGroup[], codeGroups: readonly ComponentGroup[]): AllowView {
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set(readStored(OPEN_KEY, (raw) => parseOpen(raw), [])));
@@ -102,6 +102,7 @@ export function useAllowView(read: object | null, groups: readonly AllowGroup[],
     writeStored(OPEN_KEY, JSON.stringify([...opened]));
   }, [opened]);
 
+  const without = (set: ReadonlySet<string>, names: readonly string[]) => new Set([...set].filter((n) => !names.includes(n)));
   const flip = (set: ReadonlySet<string>, name: string) => {
     const next = new Set(set);
     if (!next.delete(name)) next.add(name);
@@ -117,8 +118,8 @@ export function useAllowView(read: object | null, groups: readonly AllowGroup[],
     setFilter,
     isOpen: (name) => (needle ? !shut.has(name) : opened.has(name)),
     toggle: (name) => (needle ? setShut(flip(shut, name)) : setOpened(flip(opened, name))),
-    openAll: (names) => (needle ? setShut(new Set()) : setOpened((was) => new Set([...was, ...names]))),
-    closeAll: (names) => (needle ? setShut(new Set(names)) : setOpened((was) => new Set([...was].filter((n) => !names.includes(n))))),
+    openAll: (names) => (needle ? setShut((was) => without(was, names)) : setOpened((was) => new Set([...was, ...names]))),
+    closeAll: (names) => (needle ? setShut((was) => new Set([...was, ...names])) : setOpened((was) => without(was, names))),
     // Called after an await (allowComponent), so it adds to the open set as it is then, not as this render saw it.
     // A search or a chip that would hide the group goes.
     reveal: (name) => {

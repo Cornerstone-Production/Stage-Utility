@@ -2037,6 +2037,26 @@ describe("/qsys/manage component groups", () => {
     assert.equal(expanded("MA_Dist_Mixer"), "false");
   });
 
+  test("under a chip and a search, Open all and Close all leave the groups outside the chip as they were", async () => {
+    seed([MA, FOYER]);
+    await open("/qsys/manage");
+    const expanded = (c: string) => document.querySelector(`[data-qsys-allow-group="${c}"] button[aria-expanded]`)?.getAttribute("aria-expanded");
+    act(() => {
+      fireEvent.change(screen.getByLabelText("Find a component or control"), { target: { value: "gain" } });
+    });
+    await wait(20);
+    // Every group is open for the search; close one outside the chip.
+    await click(document.querySelector('[data-qsys-allow-group="Interface_3"] button[aria-expanded]')!);
+    assert.equal(expanded("Interface_3"), "false");
+    for (const name of ["Open all", "Close all"]) {
+      await click(chip("MA Distribution"));
+      await click(screen.getByRole("button", { name }));
+      await click(chip("All"));
+      assert.equal(expanded("Interface_3"), "false", `${name} under a chip and a search reopened a group outside it`);
+    }
+    assert.equal(expanded("MA_Dist_Mixer"), "false", "Close all did not close the chip's groups");
+  });
+
   test("adding a control to a component outside the chosen chip shows All, so the new row is seen", async () => {
     seed([MA, FOYER]);
     await open("/qsys/manage");
