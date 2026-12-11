@@ -18,7 +18,7 @@ import { cn } from "../../lib/cn";
 import { readStored, writeStored } from "../../lib/safe-storage";
 import { useLatestRef } from "../../lib/use-latest-ref";
 import { useResyncOn } from "../../lib/use-resync-on";
-import { ALLOWLIST_GROUP_KEY, GroupChips, useGroupFilter } from "../../editor/qsys-group-chips";
+import { ALLOWLIST_GROUP_KEY, GROUPS_UNREAD_TEXT, GroupChips, useGroupFilter } from "../../editor/qsys-group-chips";
 import { OPEN_KEY, matchRuns, needleOf, parseOpen, viewOf, type AllowGroup } from "./allowlist-groups";
 
 /** The translucent surface laid over the page's own, so a sticky cell hides what scrolls under it. */
@@ -185,6 +185,8 @@ const AllowRow = memo(function AllowRow({ entry: e, rowKey: key, kind, needle, r
 export interface AllowlistTableProps {
   groups: readonly AllowGroup[];
   view: AllowView;
+  /** The component groups could not be read: no chips, and the table says why. */
+  groupsUnread: boolean;
   /** Control address key -> what the Core says it is, for the controls that are not numbers. */
   nonNumeric: ReadonlyMap<string, string>;
   /** Keys of the entries the unsaved edits changed. */
@@ -198,7 +200,7 @@ export interface AllowlistTableProps {
   onRemoveAll: (group: AllowGroup) => void;
 }
 
-export function AllowlistTable({ groups, view, nonNumeric, edited, savedKeys, busy, dirty, onEdit, onRemove, onRemoveAll }: AllowlistTableProps) {
+export function AllowlistTable({ groups, view, groupsUnread, nonNumeric, edited, savedKeys, busy, dirty, onEdit, onRemove, onRemoveAll }: AllowlistTableProps) {
   const { needle, query, filter, codeGroups } = view;
   // Rows are memoised on their props, so the handlers they get must not change with every edit.
   const latest = useLatestRef({ onEdit, onRemove });
@@ -249,7 +251,13 @@ export function AllowlistTable({ groups, view, nonNumeric, edited, savedKeys, bu
           </Button>
         </span>
       </div>
-      <GroupChips names={groups.map((g) => g.component)} groups={codeGroups} value={filter} onChange={view.setFilter} />
+      {groupsUnread ? (
+        <p className="text-caption1 text-fg-muted" data-qsys-groups-unread>
+          {GROUPS_UNREAD_TEXT}
+        </p>
+      ) : (
+        <GroupChips names={groups.map((g) => g.component)} groups={codeGroups} value={filter} onChange={view.setFilter} />
+      )}
       <div className="@container/tbl overflow-x-auto rounded-xl border border-line bg-surface" data-qsys-allowlist-scroller>
         <div className="w-max min-w-full text-footnote" data-qsys-allowlist>
           <div className={cn(ROW, "min-h-8 border-t-0 text-caption1 font-medium text-fg-muted")} data-qsys-allowlist-head>

@@ -30,7 +30,7 @@ import { invoke, type ApiError } from "../lib/api";
 import { cn } from "../lib/cn";
 import { logReadFailure, logToServer } from "../lib/client-log";
 import { naturalCompare } from "../lib/natural-order";
-import { BROWSER_GROUP_KEY, GroupChips, useGroupFilter } from "./qsys-group-chips";
+import { BROWSER_GROUP_KEY, GROUPS_UNREAD_TEXT, GroupChips, useGroupFilter } from "./qsys-group-chips";
 
 /**
  * What an object wants to bind: a level, an on/off, a button, a choice list, a
@@ -386,7 +386,7 @@ export function QsysCoreBrowser({
             <>
               <Input aria-label="Search controls" placeholder="Search components and controls" value={query} onChange={(e) => setQuery(e.target.value)} />
               {(!chosen || q) && <GroupChips compact names={withControls.map((x) => x.comp.name)} groups={groups} value={filter} onChange={setFilter} />}
-              {load.groups === null && <p className="px-1 text-caption2 text-fg-muted">The component groups could not be read, so every component is listed. See /log.</p>}
+              {load.groups === null && <p className="px-1 text-caption2 text-fg-muted">{GROUPS_UNREAD_TEXT}</p>}
               {chosen && !q && (
                 <button type="button" className={cn(row, "text-fg-muted")} onClick={() => setComponent(null)}>
                   <span className="flex items-center gap-1">

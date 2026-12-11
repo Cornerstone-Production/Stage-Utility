@@ -34,7 +34,7 @@ import {
   type QsysPanelBlock,
   type QsysSlugRepair,
 } from "@main/types/qsys";
-import type { GroupsState } from "@main/types/qsys-groups";
+import type { ComponentGroup, GroupsState } from "@main/types/qsys-groups";
 import type { View } from "@main/types/views";
 import { walkLayoutObjects } from "@main/services/layout-walk";
 import { allowEntryFor } from "@main/types/qsys-allow-entry";
@@ -819,6 +819,8 @@ const limitsText = (e: AllowEntry) => (e.min === null ? "no limits" : `${e.min} 
 /** Why a control a panel uses was not added, as add-panel says it. */
 const SKIP_TEXT: Record<string, string> = { "not-in-design": "not in the design", "read-only": "read-only", meter: "a meter", "no-range": "a number with no range" };
 
+const NO_GROUPS: readonly ComponentGroup[] = [];
+
 function AllowlistSection({
   allow,
   took,
@@ -1175,6 +1177,7 @@ function AllowlistSection({
       {entries.length > 0 && (
         <AllowlistTable
           groups={groups}
+          groupsUnread={groupsRead.state === "failed"}
           view={view}
           nonNumeric={nonNumeric}
           edited={edited}
@@ -1251,8 +1254,6 @@ function AllowlistSection({
     </Section>
   );
 }
-
-const NO_GROUPS: never[] = [];
 
 // ── Fader tapers ─────────────────────────────────────────────────────────────
 

@@ -29,6 +29,9 @@ export function useGroupFilter(key: string, groups: readonly ComponentGroup[]): 
   return [filterOf(kept, groups), choose];
 }
 
+/** What a view says while the groups could not be read: it then lists every component. */
+export const GROUPS_UNREAD_TEXT = "The component groups could not be read, so every component is listed. See /log.";
+
 /** The chips over `names`, the Code Names the view lists. Nothing while no group is set. */
 export function GroupChips({
   names,

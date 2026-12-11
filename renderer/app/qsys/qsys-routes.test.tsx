@@ -1995,6 +1995,15 @@ describe("/qsys/manage component groups", () => {
     assert.doesNotMatch(alert, /shown as it is now/, "a stale list was called current");
   });
 
+  test("groups that cannot be read: the card and the allowlist both say so, and the allowlist lists every component", async () => {
+    seed([MA]);
+    server.failReads = ["/api/qsys/groups"];
+    await open("/qsys/manage");
+    assert.match(text(document.querySelector('section[aria-label="Component groups"]')), /could not be read/);
+    assert.equal(text(document.querySelector("[data-qsys-groups-unread]")), "The component groups could not be read, so every component is listed. See /log.");
+    assert.equal(shown().length, NAMES.length);
+  });
+
   test("a push on qsys:groups redraws the card and the chips", async () => {
     seed([]);
     await open("/qsys/manage");
