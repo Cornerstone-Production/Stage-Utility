@@ -2304,6 +2304,9 @@ export class StageController {
     const retry = this.rolloverRetry?.planId === planId ? this.rolloverRetry : null;
     if (retry && Date.now() < retry.at) return this.setRolloverHeld(null);
     const ended = await this.planEnd(this.state.serviceTypeId, planId);
+    // The followed plan can change while its end is read. What came back is about a
+    // plan no longer followed: no hold for it, no rollover off the one chosen since.
+    if (this.state.planId !== planId) return;
     // An end that cannot be read changes nothing: a held plan stays said, and none is
     // said on a guess.
     if (!ended) return;
@@ -2316,12 +2319,12 @@ export class StageController {
     // attention for as long as it holds, with the way to pick another plan.
     if (this.followedPlanLive()) {
       this.setRolloverHeld({ planId, planTitle: this.state.planTitle, planDates: this.state.planDates, endsAt: new Date(end).toISOString() });
-      if (this.rolloverWaitSaidFor !== this.state.planId) {
-        this.rolloverWaitSaidFor = this.state.planId;
+      if (this.rolloverWaitSaidFor !== planId) {
+        this.rolloverWaitSaidFor = planId;
         const live = this.lastLive!;
         const item = live.currentItemTitle ?? live.label ?? live.currentItemId;
         console.log(
-          `[stage-controller] auto rollover waits: plan ${scrub(this.state.planId)} ended ${scrub(Math.round((Date.now() - end) / 60_000))} min ago, Planning Center still reports it live (item ${scrub(item)})`,
+          `[stage-controller] auto rollover waits: plan ${scrub(planId)} ended ${scrub(Math.round((Date.now() - end) / 60_000))} min ago, Planning Center still reports it live (item ${scrub(item)})`,
         );
       }
       return;
@@ -2331,20 +2334,19 @@ export class StageController {
     console.log(
       `[stage-controller] auto rollover — plan ${scrub(planId)} ended >1h ago, selecting next`,
     );
-    const from = planId;
-    this.autoAdvancedFromPlanId = from;
+    this.autoAdvancedFromPlanId = planId;
     await this.selectGlobalNextPlan().catch((err) =>
       console.error("[stage-controller] auto rollover error:", scrubError(err)),
     );
     // A retry is keyed to its plan, so one left behind by a plan that moved is
     // never read again: nothing to clear here.
-    if (this.state.planId !== from) return;
+    if (this.state.planId !== planId) return;
     // Nothing moved: Planning Center could not be read, so the rollover is not
     // spent. Tried again after a wait that doubles, not on the next 1 s tick.
     this.autoAdvancedFromPlanId = null;
     const delayMs = retry ? Math.min(retry.delayMs * 2, StageController.ROLLOVER_RETRY_MAX_MS) : StageController.ROLLOVER_RETRY_MS;
-    this.rolloverRetry = { planId: from, at: Date.now() + delayMs, delayMs };
-    console.warn(`[stage-controller] auto rollover — still on plan ${scrub(from)}; trying again in ${scrub(Math.round(delayMs / 1000))} s`);
+    this.rolloverRetry = { planId, at: Date.now() + delayMs, delayMs };
+    console.warn(`[stage-controller] auto rollover — still on plan ${scrub(planId)}; trying again in ${scrub(Math.round(delayMs / 1000))} s`);
   }
 
   /** What Home's Needs attention says about a held plan. Broadcast only when it changes:
