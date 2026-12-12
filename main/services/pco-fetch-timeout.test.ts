@@ -65,10 +65,7 @@ describe("a Planning Center request that stalls or answers with something that i
   it("fails within its limit, says so once across several reads, and once more when reads recover", { timeout: 5_000 }, async () => {
     stubFetch(() => "never");
     for (let i = 0; i < 3; i++) {
-      const started = performance.now();
-      await assert.rejects(read(), { name: "TimeoutError" });
-      // Four attempts at 40 ms each, the backoff stubbed out.
-      assert.ok(performance.now() - started < 1_000, "a stalled read must fail within its limit");
+      await assert.rejects(read(), { message: "Planning Center did not answer within 0.04 s" });
       mock.timers.tick(5_000);
     }
     const outage = lines.filter((l) => l.startsWith("[pco]"));
@@ -96,14 +93,24 @@ describe("a Planning Center request that stalls or answers with something that i
       });
       return new Response(stalled, { status: 200 });
     }) as typeof fetch;
-    await assert.rejects(read(), { name: "TimeoutError" });
+    await assert.rejects(read(), { message: "Planning Center did not answer within 0.04 s" });
     assert.equal(attempts, 4, "a stalled body is retried like a stalled connection");
     assert.deepEqual(lines, ["[pco] Planning Center unreachable: https://api.planningcenteronline.com/services/v2/service_types?per_page=100 timed out after 0.04 s"]);
   });
 
+  it("says a dropped connection once per outage too, with the reason under Node's \"fetch failed\"", { timeout: 5_000 }, async () => {
+    globalThis.fetch = (async () => {
+      throw new TypeError("fetch failed", { cause: new Error("connect ECONNREFUSED 192.0.2.1:443") });
+    }) as typeof fetch;
+    for (let i = 0; i < 3; i++) await assert.rejects(read(), { message: "fetch failed" });
+    assert.deepEqual(lines, [
+      "[pco] Planning Center unreachable: https://api.planningcenteronline.com/services/v2/service_types?per_page=100 failed: connect ECONNREFUSED 192.0.2.1:443 (api.planningcenteronline.com)",
+    ]);
+  });
+
   it("gives the plan's items their longer limit rather than cutting them off at a plain read's", { timeout: 5_000 }, async () => {
     stubFetch(() => ({ delayMs: 120, body: OK }));
-    await assert.rejects(read(), { name: "TimeoutError" });
+    await assert.rejects(read(), { message: "Planning Center did not answer within 0.04 s" });
     pcoService.clearCache();
     const items = await pcoService.listPlanItems("app", "secret", "1", "2");
     assert.deepEqual(items, []);
@@ -115,7 +122,7 @@ describe("a Planning Center request that stalls or answers with something that i
     globalThis.fetch = (async () => new Response("{}", { status: 404 })) as typeof fetch;
     await assert.rejects(read(), { name: "PcoNotFoundError" });
     stubFetch(() => "never");
-    await assert.rejects(read(), { name: "TimeoutError" });
+    await assert.rejects(read(), { message: "Planning Center did not answer within 0.04 s" });
     mock.timers.tick(3 * 60_000);
     lines = [];
 

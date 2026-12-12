@@ -1106,8 +1106,15 @@ class PcoService {
       } catch (err) {
         // A URL the fetch refuses to send is the same refusal on every attempt.
         if (err instanceof PcoUrlRefused) throw err;
-        this.noteUnreachable(url, err, timeoutMs ?? this.timeoutMs.read);
-        if (attempt >= MAX_RETRIES) throw err;
+        const seconds = (timeoutMs ?? this.timeoutMs.read) / 1000;
+        const timedOut = (err as Error | null)?.name === "TimeoutError";
+        this.noteUnreachableLine(
+          timedOut ? "timeout" : "network",
+          `Planning Center unreachable: ${scrub(url)} ` +
+            (timedOut ? `timed out after ${scrub(seconds)} s` : `failed: ${scrub(fetchFailureMessage(err, new URL(PCO_BASE).host))}`),
+        );
+        // Node's "The operation was aborted due to timeout" would reach a toast and every caller's line.
+        if (attempt >= MAX_RETRIES) throw timedOut ? new Error(`Planning Center did not answer within ${seconds} s`, { cause: err }) : err;
         await this.sleep(this.backoffMs(attempt, null));
         continue;
       }
@@ -1127,6 +1134,8 @@ class PcoService {
         throw new Error(`PCO API error ${response.status}: ${refusal(url, response, body, true)}`);
       }
 
+      // Not retried: a gateway's or a captive portal's page does not turn into Planning Center
+      // within the few seconds of backoff, and retrying would hold the slot for nothing.
       const json = pcoJson<PcoResponse<T>>(url, body, (line) => this.noteUnreachableLine("not JSON", line));
       readAfterNotFound(url);
       const recovered = this.unreachable.ok("pco", Date.now());
@@ -1137,15 +1146,6 @@ class PcoService {
   }
 
   /** An attempt that got no usable answer, as the one transport outage. */
-  private noteUnreachable(url: PcoUrl, err: unknown, timeoutMs: number): void {
-    const timedOut = (err as Error | null)?.name === "TimeoutError";
-    this.noteUnreachableLine(
-      timedOut ? "timeout" : "network",
-      `Planning Center unreachable: ${scrub(url)} ` +
-        (timedOut ? `timed out after ${scrub(timeoutMs / 1000)} s` : `failed: ${scrub(fetchFailureMessage(err, new URL(PCO_BASE).host))}`),
-    );
-  }
-
   private noteUnreachableLine(kind: string, line: string): void {
     const d = this.unreachable.fail("pco", kind, Date.now());
     if (d.log) console.warn(`[pco] ${scrub(line)}${scrub(d.note)}`);
