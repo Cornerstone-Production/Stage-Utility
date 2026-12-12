@@ -166,26 +166,6 @@ const REQUEST_FACING = [
   // PRODCOM_DEBUG frame and the error text ProdCom sends back, all off its socket
   // or REST replies.
   "prodcom-service.ts",
-  // Its save and refusal lines quote the reason an allowlist from PUT
-  // /api/qsys/allowlist or an imported file was refused, naming its addresses.
-  "qsys/qsys-allowlist-store.ts",
-  // Its binding lines name a view id, an object id and a control address, all saved into
-  // a View over HTTP.
-  "qsys/qsys-bindings.ts",
-  // Its lock line names the remote address of a client that sent five wrong PINs
-  // to POST /api/qsys/pin/check, and its set line the address that sent PUT /api/qsys/pin.
-  "qsys/qsys-pin.ts",
-  // Its repair lines name a view's name and id and its panel address, all saved
-  // into a View over HTTP or carried by a restored backup.
-  "qsys/qsys-slug-repair.ts",
-  // Its skip line names a panel id and a control address, both saved into a View
-  // over HTTP; the rest is fixed group names, counts and what the Core said back.
-  "qsys/qsys-watch.ts",
-  // Its lines report its own file's read and save failures (a filesystem error).
-  "qsys/qsys-write-log.ts",
-  // Its refusal, clamp and mismatch lines name the control address and value
-  // posted to /api/qsys/write, and what the Core answered.
-  "qsys/qsys-write.ts",
   // Its one line carries the error text a route's reply was shortened from, which
   // can be anything a request caused: scrubbed at the logger.
   "reply-error.ts",
@@ -233,8 +213,6 @@ const REQUEST_FACING = [
   "routes/plan-routes.ts",
   "routes/preset-routes.ts",
   "routes/proxy-routes.ts",
-  // Its one line is a failed catalog refresh, what the Core or the socket said.
-  "routes/qsys-routes.ts",
   "routes/rosstalk-routes.ts",
   "routes/route-harness.ts",
   // Logs nothing: it reads a creation body and answers a failure.
@@ -407,8 +385,6 @@ const NOT_SCANNED = new Map<string, string>([
   ["pco-calendar-service.ts", ELSEWHERE],
   ["propresenter-service.ts", DEVICE],
   ["pvp-service.ts", DEVICE],
-  ["qsys/qrc-client.ts", DEVICE],
-  ["qsys/qsys-service.ts", DEVICE],
   ["reaper-service.ts", DEVICE],
   ["reconcile-records.ts", UNAUDITED],
   // Its one line is a fixed sentence naming a test hook; no value reaches it.
@@ -629,20 +605,6 @@ function requestFacingFiles(): string[] {
     path.join(HERE, "plan-export.ts"),
     // Off a ProdCom socket or REST reply; see REQUEST_FACING.
     path.join(HERE, "prodcom-service.ts"),
-    // A panel id and control address saved into a View over HTTP; see REQUEST_FACING.
-    // An allowlist refusal quotes addresses from an HTTP body or an imported file.
-    path.join(HERE, "qsys/qsys-allowlist-store.ts"),
-    // View, object and control names saved into a View over HTTP.
-    path.join(HERE, "qsys/qsys-bindings.ts"),
-    // The remote address of a PIN check or a PIN change; see REQUEST_FACING.
-    path.join(HERE, "qsys/qsys-pin.ts"),
-    // A view's name, id and panel address, saved over HTTP or restored from a backup.
-    path.join(HERE, "qsys/qsys-slug-repair.ts"),
-    path.join(HERE, "qsys/qsys-watch.ts"),
-    // Only its own file's failures; scanned rather than excused, so a later line naming an entry is held to scrub().
-    path.join(HERE, "qsys/qsys-write-log.ts"),
-    // The address and value posted to /api/qsys/write, on every refusal, clamp and mismatch line.
-    path.join(HERE, "qsys/qsys-write.ts"),
     // Its one summary line names the serviceKey the replay was handed, which
     // arrives verbatim in an HTTP body wherever a baptism rebuild is triggered
     // — the same exposure history-edit.ts carries.

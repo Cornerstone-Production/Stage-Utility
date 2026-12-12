@@ -11,7 +11,6 @@
 import type { CalendarSelection } from "./calendar.js";
 import { externKeyed } from "./extern-keyed.js";
 import type { Rotation } from "./output-format.js";
-import type { QsysBinding, QsysDensity, QsysPanelBlock } from "./qsys.js";
 
 export type ViewKind =
   | "slots"
@@ -288,20 +287,6 @@ export interface View {
    * to a display and back does not lose the choice.
    */
   showInSidebar?: boolean;
-  /**
-   * Makes a console a Q-SYS panel: its kind (volunteer or staff, which picks the
-   * meter rate), its URL slug (`/qsys/<slug>`), the sibling panels its cog menu
-   * lists, and its auto-return time. Absent: an ordinary console. A Q-SYS panel is
-   * listed under Q-SYS rather than among the sidebar's consoles. Checked by
-   * parseQsysPanelBlock; the slug is unique across the views.
-   */
-  qsys?: QsysPanelBlock;
-  /**
-   * Q-SYS panel settings kept aside, whole and as they were, when a load found them
-   * on a view that cannot be a panel or could not read them (qsys-slug-repair.ts).
-   * Never read as a panel: /qsys/manage shows them so they can be restored.
-   */
-  qsysInactive?: unknown[];
   /**
    * @deprecated No longer read or written — the PCO Live Prev/Next controls were
    * removed from the script display. Kept only so an existing `views.json` still
@@ -663,49 +648,6 @@ export type LayoutObjectConfig =
   // manifest id: a pair's base for a switch, the cue name for a lone button.
   // Empty is unbound and renders as such, never as a fake state.
   | { type: "cue-button"; cue: string; label?: string; showDevice?: boolean }
-  // Q-SYS controls. A binding is the control on the Core an object reads or writes;
-  // null is unbound and renders as such. See main/types/qsys.ts.
-  | {
-      type: "qsys-fader";
-      binding: QsysBinding | null;
-      orientation: "vertical" | "horizontal";
-      showDb: boolean;
-      steps: boolean;
-      stepDb: number;
-      // "dense": the staff panel's narrow strip, with a dB tick scale. Absent is standard.
-      density?: QsysDensity;
-    }
-  | { type: "qsys-meter"; binding: QsysBinding | null; binding2?: QsysBinding | null; form: "bar" | "number"; unit?: string }
-  | { type: "qsys-mute"; binding: QsysBinding | null }
-  // press: what the bound control is. "momentary" is an on and off control held on while
-  // pressed (the server leases it); absent is "trigger", fired once on press.
-  | { type: "qsys-button"; binding: QsysBinding | null; label: string; hold: boolean; press?: "trigger" | "momentary" }
-  // A boolean control, or a pair of trigger controls (on and off).
-  | {
-      type: "qsys-switch";
-      binding: QsysBinding | null;
-      onBinding?: QsysBinding | null;
-      offBinding?: QsysBinding | null;
-      label: string;
-      // The words on a trigger pair with no readable state ("Open" / "Closed"). Absent: On / Off.
-      onLabel?: string;
-      offLabel?: string;
-    }
-  | { type: "qsys-presets"; items: { label: string; binding: QsysBinding }[]; previous?: QsysBinding | null }
-  // binding is the control holding the choice list; items are fixed alternatives.
-  | { type: "qsys-selector"; binding?: QsysBinding | null; items: { label: string; binding: QsysBinding }[] }
-  | { type: "qsys-label"; binding: QsysBinding | null; text: string }
-  | {
-      type: "qsys-strip";
-      name: QsysBinding | null;
-      label: string;
-      gain: QsysBinding | null;
-      mute: QsysBinding | null;
-      meter: QsysBinding | null;
-      meter2?: QsysBinding | null;
-      density?: QsysDensity;
-    }
-  | { type: "qsys-status" }
   // Shure SBC charger bay battery levels. `bays` lists which bays to show (by
   // ChargerBay id) with an optional custom label; `show` toggles each metric.
   | {

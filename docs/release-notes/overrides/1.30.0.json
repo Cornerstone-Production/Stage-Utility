@@ -1,0 +1,547 @@
+[
+  {
+    "commit": "0219c23c",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "04bb5a9a",
+    "omit": true,
+    "reason": "Q-SYS work from #1062, taken out of beta again by 22b52e12 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "05bb13d2",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "08fcbb7a",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "099218c2",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "0a6c58ed",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "0b6e1064",
+    "omit": true,
+    "reason": "Q-SYS work from #1058, taken out of beta again by 2e68a980 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "0f935eb4",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "12c30ff4",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "1411e46b",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "16d6b965",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "19359c75",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "197dfe17",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "1b2d7c9a",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "1d7e437b",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "1e002d43",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "21655b58",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "26910963",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "273358f6",
+    "omit": true,
+    "reason": "Q-SYS work from #1062, taken out of beta again by 22b52e12 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "287df0d6",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "29d3b3b2",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "2aa75696",
+    "omit": true,
+    "reason": "Q-SYS work from #1060, taken out of beta again by bc138375 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "2d13a709",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "30bb02ed",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "325362e4",
+    "omit": true,
+    "reason": "Q-SYS work from #1058, taken out of beta again by 2e68a980 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "3586148b",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "39421744",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "3a6cfb44",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "3ee34f69",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "3fbf880c",
+    "omit": true,
+    "reason": "Q-SYS work from #1062, taken out of beta again by 22b52e12 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "41a69032",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "4652c562",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "49e95b9b",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "4a2f9043",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "4dadc903",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "4e77bfc0",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "4ea3e8ab",
+    "omit": true,
+    "reason": "Q-SYS work from #1060, taken out of beta again by bc138375 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "51424cc9",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "534fe3cf",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "546eba87",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "54857b12",
+    "omit": true,
+    "reason": "Q-SYS work from #1060, taken out of beta again by bc138375 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "556c6faa",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "57366165",
+    "omit": true,
+    "reason": "Q-SYS work from #1060, taken out of beta again by bc138375 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "5d11662f",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "5daa0c38",
+    "omit": true,
+    "reason": "Q-SYS work from #1060, taken out of beta again by bc138375 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "5e46d682",
+    "omit": true,
+    "reason": "Q-SYS work from #1060, taken out of beta again by bc138375 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "5f0210ad",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "608b36f0",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "622bfa61",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "645a5e85",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "67743bbb",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "6b9ff933",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "71ed427b",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "760c6b38",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "763125c2",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "7b167560",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "7c15b240",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "7da9d01d",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "7dcec236",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "7ec4c4c9",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "807d7eec",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "8278f1ae",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "82ed39b1",
+    "omit": true,
+    "reason": "Q-SYS work from #1060, taken out of beta again by bc138375 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "8323ce88",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "8b40bc8b",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "902dcc58",
+    "omit": true,
+    "reason": "Q-SYS work from #1060, taken out of beta again by bc138375 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "916a3a13",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "93619a92",
+    "omit": true,
+    "reason": "Q-SYS work from #1060, taken out of beta again by bc138375 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "95f1d01a",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "a007ae78",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "a2d242ce",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "a32d661a",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "a39cc29c",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "a52d35c4",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "a7d9fc40",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "a8a672d7",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "ab9c5bf7",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "b2f95c09",
+    "omit": true,
+    "reason": "Q-SYS work from #1062, taken out of beta again by 22b52e12 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "b41501a3",
+    "omit": true,
+    "reason": "Q-SYS work from #1062, taken out of beta again by 22b52e12 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "b83c958b",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "b872b7e3",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "b890f793",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "b908f6ae",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "badcf9d5",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "bbd66a53",
+    "omit": true,
+    "reason": "Q-SYS work from #1062, taken out of beta again by 22b52e12 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "bc1fb59d",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "c0233b2b",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "c2850e46",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "ce158430",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "ce74c6d7",
+    "omit": true,
+    "reason": "Q-SYS work from #1060, taken out of beta again by bc138375 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "ce98dd6d",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "cfbdc506",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "d7db55f6",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "d87a4eae",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "dc2626aa",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "dcc5a03d",
+    "omit": true,
+    "reason": "Q-SYS work from #1058, taken out of beta again by 2e68a980 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "e44f6390",
+    "omit": true,
+    "reason": "Q-SYS work from #1062, taken out of beta again by 22b52e12 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "e6c61eb3",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "eb3f32d4",
+    "omit": true,
+    "reason": "Q-SYS work from #1060, taken out of beta again by bc138375 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "ee9d40b0",
+    "omit": true,
+    "reason": "Q-SYS work from #1062, taken out of beta again by 22b52e12 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "eefb0eb0",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "efb6161b",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "f4df4127",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "f6015608",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "f60ae711",
+    "omit": true,
+    "reason": "Q-SYS work from #1060, taken out of beta again by bc138375 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "f6a33632",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "f91be407",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "fd10c56b",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "ffec9d8c",
+    "omit": true,
+    "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  }
+]

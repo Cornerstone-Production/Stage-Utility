@@ -78,18 +78,18 @@ import {
   typeLabel,
   usesPropInstance,
 } from "../main/layout-objects";
+import { DEFAULT_READOUT_ALIGN, READOUT_ALIGNED_TYPES } from "@main/types/readout-types";
 import { invoke } from "../lib/api";
 import { numberParamDefault } from "@main/services/automation-param-validation";
 import { useFailedReads } from "../lib/use-failed-reads";
 import { useResyncOn } from "../lib/use-resync-on";
 import {
-  Row, RowSwitch, RowText, RowNumber, RowToggle, RowSelect, Section,
-  ImageConfig, NumberField, NumberInput, PixelField, TextLookRows, UppercaseOption,
+  Row, RowSwitch, RowText, RowNumber, RowToggle, RowSelect, AlignPad, Section, MoreControls,
+  ImageConfig, NumberField, NumberInput, PixelField, TypeSizeRows, setsOwnType, sizesTypeFromItsBox,
 } from "./inspector-rows";
 import { SlotsGridBoard } from "./slots-grid-board";
 import { TimerInspector } from "./timer-inspector";
 import { LyricsInspector } from "./lyrics-inspector";
-import { isQsysConfig, QsysInspector } from "./qsys-inspector";
 import { readConfig, timerSource } from "../main/timer-config";
 import { ResponsiveControls } from "./responsive-controls";
 import { MessagesGroupsPicker } from "./messages-groups-picker";
@@ -838,7 +838,7 @@ export function ReaperLiveLabel() {
 }
 
 export function Inspector({
-  o, viewId, viewName, draftObjects, pressSettleRef, onBound, canvas, parentW, parentH, nested, locked, onGeom, onStyle, onResetLook, onConfig, onReorder, onDuplicate, onRemove, onBreakApart, onReparentOut, onToggleLock, onSaveGroup, onSnapToGrid,
+  o, viewId, viewName, draftObjects, pressSettleRef, onBound, canvas, parentW, parentH, nested, locked, onGeom, onStyle, onResetLook, onConfig, onReorder, onDuplicate, onRemove, onReparentOut, onToggleLock, onSaveGroup, onSnapToGrid,
 }: {
   o: LayoutObject;
   /** The view being edited (`"home"` for Home) and its name: which Buttons' own commands are this one's. */
@@ -867,8 +867,6 @@ export function Inspector({
   onReorder: (d: "front" | "back" | "up" | "down") => void;
   onDuplicate: () => void;
   onRemove: () => void;
-  /** Replace a Q-SYS channel strip with its parts, in the same footprint. */
-  onBreakApart?: () => void;
   onReparentOut: () => void;
   onToggleLock: () => void;
   /** Save this object (typically a container) to the reusable group library. */
@@ -1503,7 +1501,6 @@ export function Inspector({
       })()}
       {c.type === "timer" && <TimerInspector c={c} onConfig={onConfig} propInstances={propInstances} />}
       {c.type === "lyrics" && <LyricsInspector c={c} onConfig={onConfig} />}
-      {isQsysConfig(c) && <QsysInspector c={c} onConfig={onConfig} onBreakApart={onBreakApart} />}
       {c.type === "rosstalk-button" && <RossTalkButtonConfig c={c} onConfig={onConfig} />}
 
       {c.type === "osc-button" && (() => {
@@ -1782,7 +1779,33 @@ export function Inspector({
       </Row>
 
       {/* Style */}
-      {isText && <TextLookRows config={c} style={s} canvasHeight={canvas.height} onStyle={onStyle} />}
+      {isText && (
+        <>
+
+          {/* Size and weight — or, for a readout that fits itself to its box,
+              the reason there are none. See sizesTypeFromItsBox. */}
+          <TypeSizeRows type={c.type} style={s} canvasHeight={canvas.height} onStyle={onStyle} />
+          {/* Text, so no opacity: a translucent word over a wall is not a
+              softer word, it is a harder one to read. */}
+          <Row label="Color"><ColorField label="Text color" allowAlpha={false} value={s.color ?? "#ffffff"} onChange={(v) => onStyle({ color: v })} /></Row>
+          {/* One pad, not two rows of lettered buttons. What reads as active has
+              to be the alignment the object will actually RENDER at, not a
+              hard-coded guess: a readout with nothing stored aligns left, and
+              lighting centre would say it is centred while it sits left — the
+              first click would then appear to do nothing. */}
+          {/* Not for Lyrics, which aligns itself (its Align setting) and always
+              centres vertically: the pad would write two fields it never reads. */}
+          {!setsOwnType(c.type) && (
+            <Row label="Align">
+              <AlignPad
+                h={s.textAlign ?? (READOUT_ALIGNED_TYPES.has(c.type) ? DEFAULT_READOUT_ALIGN : "center")}
+                v={s.vAlign ?? "middle"}
+                onChange={onStyle}
+              />
+            </Row>
+          )}
+        </>
+      )}
 
       <RowNumber label="Radius" value={pxOf(s.cornerRadius, 0)} step={1} min={0} max={Math.round(0.5 * canvas.height)} suffix="px" onChange={(px) => onStyle({ cornerRadius: px / canvas.height })} />
       <Row label="Border">
@@ -1802,7 +1825,23 @@ export function Inspector({
         />
       </Row>
 
-      {isText && <UppercaseOption config={c} style={s} onStyle={onStyle} />}
+      {/* Uppercase is what is left of the "more" drawer.
+          Elevation, opacity, padding, text shadow and max lines are GONE — not
+          hidden. They were five ways to make a widget look slightly wrong: a
+          shadow under a card on a black wall is invisible, an opacity below one
+          is a legibility bug waiting for a service, and the stored padding was
+          the thing that made small widgets clip, because the readout draws its
+          own. Anything an object needs at a size is the composition's job, not
+          five sliders'. */}
+      {/* Not for a readout: `upper` is decided per composition inside the idiom
+          and `style.uppercase` reaches nothing there, so this was the third dead
+          control in the block. Hiding the whole disclosure, not just its child —
+          a "More options" that opens onto nothing is worse than no disclosure. */}
+      {isText && !sizesTypeFromItsBox(c.type) && !setsOwnType(c.type) && (
+        <MoreControls>
+          <RowSwitch label="Uppercase" checked={s.uppercase ?? false} onChange={(v) => onStyle({ uppercase: v })} />
+        </MoreControls>
+      )}
 
       {/* The way back. Every other control here adds to the styling; without this
           the only route out of a look you have tuned into a corner is to delete

@@ -114,10 +114,6 @@ const EXPECTED_CONFIG = [
   "osc-targets.json",
   "patch.json",
   "presets.json",
-  // The Q-SYS controls a panel may write, and their limits: safety policy the operator set.
-  "qsys-allowlist.json",
-  // The staff PIN's salted hash: the operator chose it. Never the PIN itself.
-  "qsys-pin.json",
   "rosstalk-settings.json",
   "rosstalk-targets.json",
   // The operator's own colours, kept from the picker.
@@ -157,8 +153,6 @@ const EXPECTED_RUNTIME = [
   "host-names-seen.json",
   // The day's stage messages: an observation, cleared nightly.
   "messages.json",
-  // Every Q-SYS write a panel asked for, and what came of it.
-  "qsys-write-log.json",
   "service-timeline.json",
   "signals.json",
   "spl-history.json",

@@ -57,8 +57,7 @@ describe("resolving the sidebar", () => {
     const saved = spelledOut();
     saved.sections = saved.sections.filter((s) => s.id !== "devices");
     const r = resolveSidebar(saved, NO_CONSOLES);
-    // Devices held Automation and Q-SYS, both land at the end, in their default order.
-    assert.deepEqual(membersOf(r, "settings")?.slice(-2), ["automation", "qsys"]);
+    assert.equal(membersOf(r, "settings")?.at(-1), "automation");
   });
 
   test("a new console joins the end of Consoles", () => {

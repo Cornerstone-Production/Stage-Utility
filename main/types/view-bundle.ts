@@ -5,7 +5,6 @@
 // resolves anyway, needs rebinding — so no caller has to re-derive them.
 
 import type { View } from "./views.js";
-import type { ImportedQsysPanel } from "./qsys.js";
 import type { Slot, ServiceCueLayout, SlotPreset } from "./pco.js";
 import type { PatchVariant } from "./patch.js";
 import type { OscTargetConfig } from "./osc.js";
@@ -87,10 +86,6 @@ export interface ViewBundle {
     presets?: SlotPreset[];
   };
   targets: { osc: OscTargetConfig[]; rosstalk: RossTalkTargetConfig[] };
-  /** Component Code Name -> the Type the exporting Core reported, for each component
-   *  the Q-SYS panels use. Absent when the file has no panels or was exported with no
-   *  Core connected. The Q-SYS import offers a stand-in only of the same Type. */
-  qsysComponents?: Record<string, string>;
   /** `<dir>/<file>` -> base64, matching ConfigSnapshot.images. */
   images: Record<string, string>;
   /** Images the layout references that the EXPORT could not read. Carried so the
@@ -113,13 +108,6 @@ export interface ImportReport {
    *  importer landed the boards under a different service type than the file
    *  named — the id they came from, so the report can say so. */
   plan?: { serviceTypeId: string; serviceTypeName: string; retypedFrom?: string };
-  /** Every Q-SYS panel the file brought: the address it landed under, the one the
-   *  file named when that was taken here, and the siblings it names that no panel
-   *  here has. */
-  qsysPanels: ImportedQsysPanel[];
-  /** Present on an import from /qsys/manage: the component matches made, and how many
-   *  panel objects still name a component this design lacks (null with no Core). */
-  qsysImport?: { remaps: { from: string; to: string; objects: number }[]; unbound: number | null };
   /** How many slot boards the import made (each a new board, so none clash —
    *  see the note in view-import.ts), and how many rows landed across them. */
   slotBoards: number;

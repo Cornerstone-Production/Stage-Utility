@@ -153,28 +153,17 @@ export async function bundleEnvelope(): Promise<Pick<ViewBundle, "kind" | "versi
 }
 
 export async function buildViewBundle(rootId: string): Promise<ViewBundle> {
-  return buildViewsBundle([rootId]);
-}
-
-/**
- * One file holding several top-level views (and what they embed). With one root it is
- * byte for byte a view export; with more it names them in `roots`, as a plan export
- * does, and the importer lands each.
- */
-export async function buildViewsBundle(rootIds: readonly string[]): Promise<ViewBundle> {
   const all = await viewsStore.load();
   // Loudly, not an empty bundle: a file that downloads and does nothing at the
   // far end is the worst outcome here.
-  const unknown = unknownRoots(all, rootIds);
-  if (unknown.length) throw new Error(`export — unknown view ${unknown[0]}`);
+  if (unknownRoots(all, [rootId]).length) throw new Error(`export — unknown view ${rootId}`);
 
-  const parts = await collectBundleParts(all, rootIds);
+  const parts = await collectBundleParts(all, [rootId]);
   const slots = pickSlots(await slotsStore.allDefaults(), parts, null);
   const boards = pickBoards(await slotsStore.listBoards(), parts);
 
   return {
     ...(await bundleEnvelope()),
-    ...(rootIds.length > 1 ? { roots: [...rootIds] } : {}),
     views: parts.views,
     sideData: { slots, boards, notes: parts.notes, serviceCueLayouts: parts.serviceCueLayouts },
     targets: parts.targets,
