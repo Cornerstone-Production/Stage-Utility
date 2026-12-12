@@ -4,7 +4,7 @@
 // output" and an unknown id escaped to remote-server.ts's outer handler, which
 // answers a generic 500: a server error for an operator's mistake. It now
 // answers the way PATCH on the same path does (answerScreenWriteFailure): 400
-// for the last screen, 404 for one that is not there.
+// with the reason, for the last screen and for one that is not there.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -31,9 +31,9 @@ describe("DELETE /api/outputs/:id — a refusal", () => {
     assert.deepEqual(stageController.getOutputs().map((o) => o.id), ["wall"]);
   });
 
-  it("answers 404 with the reason for a screen that is not there", async () => {
+  it("answers 400 with the reason for a screen that is not there, as PATCH does", async () => {
     const r = await del("nowhere");
-    assert.equal(r.status, 404, `an unknown screen answered ${r.status} (${r.error})`);
+    assert.equal(r.status, 400, `an unknown screen answered ${r.status} (${r.error})`);
     assert.match(r.error, /not found/);
   });
 });

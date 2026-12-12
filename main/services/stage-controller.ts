@@ -5875,7 +5875,7 @@ export class StageController {
   }
 
   async removeOutput(id: string): Promise<StageState> {
-    if (!(await this.dropOutput(id))) throw Object.assign(new Error(`outputs:remove — output ${id} not found`), { status: 404 });
+    if (!(await this.dropOutput(id))) throw new Error(`outputs:remove — output ${id} not found`);
     return this.state;
   }
 
