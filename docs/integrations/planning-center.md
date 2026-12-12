@@ -270,15 +270,21 @@ until PCO has answered once. A 429 is still honoured with its `Retry-After`; tha
 is the last resort, not the first.
 
 Every request has a time limit: **15 s** for headers and body, **30 s** for a
-plan's items (the one read carrying every song's arrangement). A request past it
-is abandoned and retried like a dropped connection, so a stalled connection frees
-its place in the concurrency gate instead of queueing every other read, the live
-poll included. A stall, a dropped connection, or a `200` whose body is not JSON (a
-gateway's or a captive portal's page) is one outage on `/log`, whichever request
-found it: `[pco] Planning Center unreachable: <url> timed out after 15 s` (or
-`failed: <reason>`), or `[pco] Planning Center answered <url> with something that
-is not JSON: <start of the page>`, then `[pco] Planning Center reads again` once
-answers have held for two minutes.
+plan's items (the one read carrying every song's arrangement). A read past it is
+abandoned and retried like a dropped connection, so a stalled connection frees its
+place in the concurrency gate instead of queueing every other read, the live poll
+included. For a read, a stall, a dropped connection, or a `200` whose body is not
+JSON (a gateway's or a captive portal's page, not retried) is one outage on `/log`,
+whichever read found it: `[pco] Planning Center unreachable: <url> timed out after
+15 s` (or `failed: <reason>`), or `[pco] Planning Center answered <url> with
+something that is not JSON: <start of the page>`, then `[pco] Planning Center reads
+again` once answers have held for two minutes. The screen says `Planning Center did
+not answer within 15 s`.
+
+A POST (Live next and previous, opening an attachment) is an operator's action: it
+is never retried, and each failure is its own line, `[pco] POST <url> timed out
+after 15 s` (or `failed: <reason>`). A Live step that timed out may still have been
+applied, so its message says so: check Planning Center before pressing again.
 
 Conditional requests (`ETag` / `If-Modified-Since`) are deliberately **not** used.
 A 304 counts against the same quota, so they would spend the scarce thing to save

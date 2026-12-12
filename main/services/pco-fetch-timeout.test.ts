@@ -126,11 +126,44 @@ describe("a Planning Center request that stalls or answers with something that i
     mock.timers.tick(3 * 60_000);
     lines = [];
 
-    stubFetch(() => ({ delayMs: 0, body: "<html>\n<body>Gateway sign-in</body></html>" }));
+    let fetches = 0;
+    stubFetch(() => (fetches++, { delayMs: 0, body: "<html>\n<body>Gateway sign-in</body></html>" }));
     await assert.rejects(read(), { message: "Planning Center answered with something that is not JSON" });
     await assert.rejects(read(), { message: "Planning Center answered with something that is not JSON" });
     assert.deepEqual(lines, [
       "[pco] Planning Center answered https://api.planningcenteronline.com/services/v2/service_types?per_page=100 with something that is not JSON: <html> <body>Gateway sign-in</body></html>",
+    ]);
+    // A portal's page does not become Planning Center within the backoff: one request per read.
+    assert.equal(fetches, 2, "a 200 that is not JSON is not retried");
+  });
+
+  it("says a Live step that timed out may already have gone through, on one line, without retrying it", { timeout: 5_000 }, async () => {
+    const posts: string[] = [];
+    globalThis.fetch = ((url: unknown, init?: RequestInit) =>
+      new Promise<Response>((resolve, reject) => {
+        if (init?.method !== "POST") {
+          resolve(new Response(JSON.stringify({ data: { id: "1", type: "Live", attributes: {}, links: {} } }), { status: 200 }));
+          return;
+        }
+        posts.push(String(url));
+        init.signal!.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
+      })) as typeof fetch;
+    await assert.rejects(pcoService.controlLive("app", "secret", "1", "2", "next"), {
+      message: "Planning Center did not answer within 0.04 s; the Live change may already have gone through, so check Planning Center before trying again",
+    });
+    assert.equal(posts.length, 1, "a Live step is never sent twice");
+    assert.deepEqual(lines.filter((l) => l.includes("timed out")), [
+      "[pco] POST https://api.planningcenteronline.com/services/v2/service_types/1/plans/2/live/go_to_next_item timed out after 0.04 s",
+    ]);
+  });
+
+  it("gives an attachment open that timed out the plain message and one line", { timeout: 5_000 }, async () => {
+    stubFetch(() => "never");
+    await assert.rejects(pcoService.openAttachment("app", "secret", "1", "2", "3", { fresh: true }), {
+      message: "Planning Center did not answer within 0.04 s",
+    });
+    assert.deepEqual(lines.filter((l) => l.includes("timed out")), [
+      "[pco] POST https://api.planningcenteronline.com/services/v2/service_types/1/plans/2/all_attachments/3/open timed out after 0.04 s",
     ]);
   });
 

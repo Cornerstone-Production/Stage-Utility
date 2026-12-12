@@ -29,6 +29,15 @@ export class PcoNotFoundError extends Error {
   }
 }
 
+/** Planning Center did not answer within the request's limit. A plain message, because Node's
+ *  "The operation was aborted due to timeout" reached the operator's toast. */
+export class PcoTimeoutError extends Error {
+  constructor(readonly seconds: number, cause: unknown) {
+    super(`Planning Center did not answer within ${seconds} s`, { cause });
+    this.name = "PcoTimeoutError";
+  }
+}
+
 export class PcoAuthError extends Error {
   constructor() {
     super("PCO auth failed — check App ID/Secret in Integrations settings");
@@ -83,6 +92,13 @@ function pcoJson<T>(url: PcoUrl, body: string, report: (line: string) => void): 
     report(`Planning Center answered ${scrub(url)} with something that is not JSON: ${scrub(start)}`);
     throw new Error("Planning Center answered with something that is not JSON");
   }
+}
+
+/** What an attempt that got no answer says on its [pco] line. */
+function unanswered(err: unknown): string {
+  return err instanceof PcoTimeoutError
+    ? `timed out after ${err.seconds} s`
+    : `failed: ${fetchFailureMessage(err, new URL(PCO_BASE).host)}`;
 }
 
 /** URLs whose 404 run is open, oldest first, so the log's memory of them stays bounded. */
@@ -731,7 +747,8 @@ class PcoService {
    * and the rundown cannot draw without it. Neither number is measured; both are
    * far past a healthy answer and far short of undici's. Each retry gets a fresh
    * limit, so a read that stalls on every attempt holds its slot about 4 x 15 s
-   * plus the 7 s of backoff. On the instance so a test can shrink them.
+   * plus 7 s of backoff, roughly 67 s, and a plan's items about 4 x 30 s + 7 s,
+   * roughly 127 s. A POST is not retried. On the instance so a test can shrink them.
    */
   private timeoutMs = { read: 15_000, planItems: 30_000 };
   /**
@@ -892,13 +909,12 @@ class PcoService {
     apiVersion?: string,
     timeoutMs = this.timeoutMs.read,
   ): Promise<Response> {
-    // A fresh limit per attempt; it also bounds reading the body, which undici
-    // aborts with the same TimeoutError when the signal fires mid-stream.
-    const limit = AbortSignal.timeout(timeoutMs);
     const response = await fetch(pinnedToPco(url), {
       ...init,
       headers: this.pcoHeaders(appId, secret, apiVersion),
-      signal: init.signal ? AbortSignal.any([init.signal, limit]) : limit,
+      // A fresh limit per attempt; it also bounds reading the body, which undici
+      // aborts with the same TimeoutError when the signal fires mid-stream.
+      signal: AbortSignal.timeout(timeoutMs),
     });
     // EVERY response, including 401s, 429s and POSTs — PCO puts the three rate
     // headers on all of them, and a failed request has still been counted
@@ -906,6 +922,30 @@ class PcoService {
     // makes that true by construction: this is the only call to fetch in the file.
     this.noteRateHeaders(response);
     return response;
+  }
+
+  /**
+   * One exchange with Planning Center, headers and body, inside one time limit.
+   *
+   * Every caller goes through here, so none can read a body outside the limit or
+   * hand an operator Node's wording for a timeout: a TimeoutError, whether the
+   * headers or the body stalled, leaves as a PcoTimeoutError.
+   */
+  private async pcoSend(
+    url: PcoUrl,
+    appId: string,
+    secret: string,
+    init: RequestInit = {},
+    apiVersion?: string,
+    timeoutMs = this.timeoutMs.read,
+  ): Promise<{ response: Response; body: string }> {
+    try {
+      const response = await this.pcoFetch(url, appId, secret, init, apiVersion, timeoutMs);
+      return { response, body: await response.text() };
+    } catch (err) {
+      if ((err as Error | null)?.name === "TimeoutError") throw new PcoTimeoutError(timeoutMs / 1000, err);
+      throw err;
+    }
   }
 
   /**
@@ -1098,23 +1138,18 @@ class PcoService {
     // and per-endpoint, and its docs say never to hard-code one.
     for (let attempt = 0; ; attempt++) {
       let response: Response;
-      let body = "";
+      let body: string;
       try {
-        response = await this.pcoFetch(url, appId, secret, {}, apiVersion, timeoutMs);
-        // Inside the try: a body that stalls after its headers is the same outage.
-        if (response.ok) body = await response.text();
+        // The body is read inside the limit: one that stalls after its headers is the same outage.
+        ({ response, body } = await this.pcoSend(url, appId, secret, {}, apiVersion, timeoutMs));
       } catch (err) {
         // A URL the fetch refuses to send is the same refusal on every attempt.
         if (err instanceof PcoUrlRefused) throw err;
-        const seconds = (timeoutMs ?? this.timeoutMs.read) / 1000;
-        const timedOut = (err as Error | null)?.name === "TimeoutError";
         this.noteUnreachableLine(
-          timedOut ? "timeout" : "network",
-          `Planning Center unreachable: ${scrub(url)} ` +
-            (timedOut ? `timed out after ${scrub(seconds)} s` : `failed: ${scrub(fetchFailureMessage(err, new URL(PCO_BASE).host))}`),
+          err instanceof PcoTimeoutError ? "timeout" : "network",
+          `Planning Center unreachable: ${scrub(url)} ${unanswered(err)}`,
         );
-        // Node's "The operation was aborted due to timeout" would reach a toast and every caller's line.
-        if (attempt >= MAX_RETRIES) throw timedOut ? new Error(`Planning Center did not answer within ${seconds} s`, { cause: err }) : err;
+        if (attempt >= MAX_RETRIES) throw err;
         await this.sleep(this.backoffMs(attempt, null));
         continue;
       }
@@ -1129,7 +1164,6 @@ class PcoService {
         continue;
       }
       if (!response.ok) {
-        const body = await response.text().catch(() => "");
         if (response.status === 404) throw new PcoNotFoundError(`PCO API error 404: ${refusal(url, response, body, true)}`);
         throw new Error(`PCO API error ${response.status}: ${refusal(url, response, body, true)}`);
       }
@@ -1155,7 +1189,18 @@ class PcoService {
   // live object or 204). Surfaces PCO's error text so the UI can toast it.
   private async postAction(url: PcoUrl, appId: string, secret: string): Promise<void> {
     console.log(`[pco] POST ${scrub(url)}`);
-    const response = await this.pcoFetch(url, appId, secret, { method: "POST" });
+    let response: Response;
+    let body: string;
+    try {
+      ({ response, body } = await this.pcoSend(url, appId, secret, { method: "POST" }));
+    } catch (err) {
+      // Not retried: the action may have been applied, and a second POST would step twice.
+      console.warn(`[pco] POST ${scrub(url)} ${scrub(unanswered(err))}`);
+      if (err instanceof PcoTimeoutError) {
+        throw new Error(`${err.message}; the Live change may already have gone through, so check Planning Center before trying again`, { cause: err });
+      }
+      throw err;
+    }
     if (response.status === 401) {
       throw new PcoAuthError();
     }
@@ -1167,7 +1212,6 @@ class PcoService {
       );
     }
     if (!response.ok) {
-      const body = await response.text().catch(() => "");
       throw new Error(`PCO live control failed (${response.status}). ${refusal(url, response, body)}`);
     }
   }
@@ -1239,16 +1283,22 @@ class PcoService {
     secret: string,
   ): Promise<PcoResponse<T>> {
     console.log(`[pco] POST ${scrub(url)}`);
-    const response = await this.pcoFetch(url, appId, secret, { method: "POST" });
+    // An operator's action: its failure is logged every time, not as an outage.
+    let response: Response;
+    let body: string;
+    try {
+      ({ response, body } = await this.pcoSend(url, appId, secret, { method: "POST" }));
+    } catch (err) {
+      console.warn(`[pco] POST ${scrub(url)} ${scrub(unanswered(err))}`);
+      throw err;
+    }
     if (response.status === 401) {
       throw new PcoAuthError();
     }
     if (!response.ok) {
-      const body = await response.text().catch(() => "");
       throw new Error(`PCO API error ${response.status}: ${refusal(url, response, body)}`);
     }
-    // An operator's action: its failure is logged every time, not as an outage.
-    return pcoJson<PcoResponse<T>>(url, await response.text(), (line) => console.warn(`[pco] ${scrub(line)}`));
+    return pcoJson<PcoResponse<T>>(url, body, (line) => console.warn(`[pco] ${scrub(line)}`));
   }
 
   /** Human label for where a file is attached (so the picker can disambiguate). */
