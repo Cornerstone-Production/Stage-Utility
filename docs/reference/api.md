@@ -264,8 +264,10 @@ whatever its provider declares. An id the list does not hold answers `404` on an
 update or a remove, and on a wireless or RossTalk test (an OSC test answers `{ok: false}`).
 
 A wireless connection in the list (and in `wireless:connections-changed`) is
-`{id, name, providerId, enabled, connection, message, config}`, the passwords in
-`config` masked. A Sennheiser Spectera connection also carries `certificate`:
+`{id, name, providerId, enabled, connection, message, cause, config}`, the passwords in
+`config` masked. While a running driver is in `error`, `message` is the sentence
+that says what is wrong and where to fix it, and `cause` the few words the badge
+shows; `cause` is `null` or absent otherwise. A Sennheiser Spectera connection also carries `certificate`:
 `{sha256, trustedAt}` for the base station certificate it remembers (colon hex,
 ISO time it was first trusted), or `null` before its first connection; and
 `certificateChange`: `{presentedSha256, presentedValidFrom, rememberedSha256,
