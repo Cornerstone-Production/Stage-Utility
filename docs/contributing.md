@@ -718,6 +718,7 @@ code: the module exists and exports every name in its Call column.
 | `renderer/lib/clock-format.ts` | A time or date of an instant shown in the browser, in the app's zone and hour cycle | `formatClock`, `formatDate`, `formatDateTime` (`viewerZone()` to choose the page's own machine) |
 | `renderer/lib/keyboard-target.ts` | Should a key press run a shortcut? | `isTypingTarget`, `modalOpen`, `isMod` |
 | `renderer/lib/list-move.ts` | Moving an item within a list | `moveTo` |
+| `renderer/lib/natural-order.ts` | Names in the order a person counts them ("SDI 2" before "SDI 10") | `naturalCompare` |
 | `renderer/lib/pointer-gesture.ts` | A drag or long press | `bindGesture` |
 | `renderer/lib/report-failure.ts` | A failure the operator is told about | `reportFailure` (toast and `/log`), `logFailure` |
 | `renderer/lib/retry-delay.ts` | The next delay of a backing-off retry | `nextRetryDelay` |

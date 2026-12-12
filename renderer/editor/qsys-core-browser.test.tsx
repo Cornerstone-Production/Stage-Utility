@@ -349,6 +349,16 @@ describe("the Core browser", () => {
     assert.deepEqual(picked, [[{ component: SRC, control: "Button 2" }, "Lectern"]], "the pick carries the Core's name for it");
   });
 
+  test("controls are in the allowlist's order: counted, case-blind, and names equal but for case in code-unit order", async () => {
+    const SRC = "Lobby_Source";
+    const buttons = ["mute", "Button 10", "Mute", "button 2"].map((Name) => ({ Name, Type: "Boolean" }));
+    server.catalog = () => ok({ ...CATALOG, components: [...CATALOG.components, { name: SRC, type: "plugin", controls: buttons }] });
+    const r = await open({ kind: "press", writable: false });
+    await into(r, SRC);
+    // The allowlist's groups sort with the same compare (renderer/lib/natural-order.ts), so a control sits in the same place in both.
+    assert.deepEqual(controls(r.container), ["button 2", "Button 10", "Mute", "mute"]);
+  });
+
   test("a selector whose buttons' names the Core would not say says so, and still lists them", async () => {
     const SRC = "Lobby_Source";
     const buttons = [1, 2].map((n) => ({ Name: `Button ${n}`, Type: "Boolean" }));

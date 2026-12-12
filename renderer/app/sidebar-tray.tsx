@@ -67,11 +67,11 @@ export function CustomizeTray({
       aria-label="Customize"
       className={cn(
         "z-[12] flex flex-col gap-2.5 border-t border-line-strong bg-popover px-4 pt-3 pb-3.5",
-        "shadow-[0_-10px_30px_rgba(0,0,0,0.08)]",
+        "shadow-[var(--su-shadow-up)]",
         isMobile
           ? "fixed inset-x-0 bottom-0 z-50 max-h-[52dvh] rounded-t-2xl pb-[calc(env(safe-area-inset-bottom)+0.875rem)]"
           : "relative max-h-[48%] shrink-0",
-        aim.hiding && "shadow-[inset_0_0_0_2px_var(--su-danger-9),0_-10px_30px_rgba(0,0,0,0.08)]",
+        aim.hiding && "shadow-[inset_0_0_0_2px_var(--su-danger-9),var(--su-shadow-up)]",
       )}
     >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">

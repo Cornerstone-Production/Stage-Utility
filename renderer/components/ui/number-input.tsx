@@ -345,7 +345,7 @@ export function NumberInput({
       )}
       {/* Horizontal −/+ steppers grouped on the right. Bigger, calmer targets
           than a stacked chevron column, and touch-friendly on kiosk panels. */}
-      <div className="flex shrink-0 border-l border-line">
+      <div className="flex shrink-0 border-l border-line" data-number-steppers>
         <button
           type="button"
           tabIndex={-1}
