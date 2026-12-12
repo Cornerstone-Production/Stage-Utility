@@ -49,7 +49,9 @@ of the next hour, UTC, it dispatches the release workflow on `beta`, which runs 
 once and releases every merge since the last tag together. A later merge cancels the
 waiting run and starts its own for the same hour, so the hour's merges go out as one
 release. A merge less than two minutes before the hour waits for the hour after, so a
-burst of merges at :59 is one release, not two. The wait logs when it will dispatch, and
+burst of merges at :59 is one release, not two. The merge only sends a
+`repository_dispatch`, and the wait runs from that, so its hour-long run reports on the
+default branch, not as a pending check on `beta`'s head or the release PR. The wait logs when it will dispatch, and
 when it has:
 
 ```
