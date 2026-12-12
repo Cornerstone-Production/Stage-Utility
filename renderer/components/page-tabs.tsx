@@ -14,6 +14,7 @@
 
 import type { KeyboardEvent, ReactNode, RefObject } from "react";
 import { SearchIcon } from "lucide-react";
+import { SearchField } from "./ui/search-field";
 
 import { cn } from "../lib/cn";
 
@@ -140,24 +141,17 @@ export function PageSearchBox({
   placeholder?: string;
 }) {
   return (
-    <label className="relative block">
-      <SearchIcon className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-fg-subtle" aria-hidden="true" />
-      <input
-        ref={inputRef}
-        type="search"
-        name={name}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={placeholder}
-        aria-label={label}
-        autoComplete="off"
-        spellCheck={false}
-        className={cn(
-          "h-9 w-full rounded-md border border-line-strong bg-field pl-9 pr-3 text-footnote text-fg",
-          "placeholder:text-gray-a8 transition-colors",
-          "focus:outline-none focus:border-focus focus:ring-1 focus:ring-focus",
-        )}
-      />
-    </label>
+    <SearchField
+      ref={inputRef}
+      size="md"
+      type="search"
+      name={name}
+      value={value}
+      onChange={onChange}
+      placeholder={placeholder}
+      aria-label={label}
+      autoComplete="off"
+      spellCheck={false}
+    />
   );
 }
