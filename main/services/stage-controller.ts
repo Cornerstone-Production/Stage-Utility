@@ -5145,7 +5145,6 @@ export class StageController {
   async renameOutput(id: string, name: string): Promise<StageState> {
     const trimmed = name.trim();
     if (!trimmed) throw new Error("outputs:rename — name must be non-empty");
-    this.requireOutput(id, "outputs:rename");
     return this.commitOutputPatch(
       id,
       { name: trimmed },
@@ -5178,7 +5177,9 @@ export class StageController {
    * same synchronous turn as the assignment, and throws to refuse. A check run
    * before the call joined the queue is a check on a state that may be gone by
    * the time the write lands: two screens both found /wing free and both took
-   * it.
+   * it. The screen itself is looked up there too, check or not: a rename queued
+   * behind a remove of the same screen logged the rename and answered 200 having
+   * written nothing.
    */
   private async commitOutputPatch(
     id: string,
@@ -5187,11 +5188,9 @@ export class StageController {
     check?: (output: Output) => void,
   ): Promise<StageState> {
     await this.outputWrites.enqueue(async () => {
-      if (check) {
-        const current = this.state.outputs.find((o) => o.id === id);
-        if (!current) throw new Error(`output ${id} not found`);
-        check(current);
-      }
+      const current = this.state.outputs.find((o) => o.id === id);
+      if (!current) throw new Error(`output ${id} not found`);
+      check?.(current);
       console.log(scrub(logLine, 400));
       const outputs = this.state.outputs.map((o) => (o.id === id ? { ...o, ...patch } : o));
       await this.commitOutputs(outputs);
@@ -5211,7 +5210,6 @@ export class StageController {
    * that page instead of the display.
    */
   async setOutputSlug(id: string, slug: string): Promise<StageState> {
-    this.requireOutput(id, "outputs:slug");
     const trimmed = slug.trim().toLowerCase();
     return this.commitOutputPatch(
       id,
@@ -5674,7 +5672,6 @@ export class StageController {
 
   /** Toggle (or set) a full black blackout on an output, independent of its View. */
   async setOutputBlackout(id: string, blackout: boolean): Promise<StageState> {
-    this.requireOutput(id, "outputs:setBlackout");
     return this.commitOutputPatch(
       id,
       { blackout },
@@ -5685,7 +5682,6 @@ export class StageController {
   /** Lock/unlock an output's kiosk chrome (hides the QR/settings + home logo links
    *  so a handed-out display link can't navigate away). */
   async setOutputLocked(id: string, locked: boolean): Promise<StageState> {
-    this.requireOutput(id, "outputs:setLocked");
     return this.commitOutputPatch(
       id,
       { locked },
@@ -5697,7 +5693,6 @@ export class StageController {
    *  display: a stage-facing wall wants the strip back, another screen wants the
    *  context. Independent of the lock, which keeps the bar and strips its links. */
   async setOutputHideTopBar(id: string, hideTopBar: boolean): Promise<StageState> {
-    this.requireOutput(id, "outputs:setHideTopBar");
     return this.commitOutputPatch(
       id,
       { hideTopBar },
@@ -5709,7 +5704,6 @@ export class StageController {
    *  struggling Pi on WebRTC only, at the cost of any feed that needs HLS
    *  (B-frames) refusing to play here at all. */
   async setOutputAllowHls(id: string, allowHls: boolean): Promise<StageState> {
-    this.requireOutput(id, "outputs:setAllowHls");
     return this.commitOutputPatch(
       id,
       { allowHls },
