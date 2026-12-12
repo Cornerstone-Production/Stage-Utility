@@ -586,6 +586,41 @@ describe("a service running past its planned end", () => {
       assert.equal(ctl.state.rolloverHeld, null, `a hold was recorded for the abandoned plan: ${JSON.stringify(ctl.state.rolloverHeld)}`);
     });
 
+    /** A rollover from p-held, which ended and is not live, with the scan's read of
+     *  the service types held while `meanwhile` runs. */
+    async function rolloverWhile(meanwhile: () => void): Promise<void> {
+      let release: (() => void) | null = null;
+      const types = [{ id: "1", name: "Sunday" }, { id: "2", name: "Wednesday" }];
+      pco.listServiceTypes = () => new Promise((resolve) => (release = () => resolve(types)));
+      ctl.lastLive = liveReading("none", STARTED());
+      const tick = stageController.maybeAutoAdvance();
+      for (let i = 0; i < 50 && !release; i++) await new Promise((resolve) => setImmediate(resolve));
+      assert.ok(release, "the rollover never read the service types, so this proves nothing");
+      meanwhile();
+      (release as () => void)();
+      await tick;
+      pco.listServiceTypes = async () => types;
+    }
+
+    it("leaves a plan the operator picks while the scan reads Planning Center", async (t) => {
+      captureConsole(t, "log", "warn", "error");
+      await rolloverWhile(() => {
+        ctl.state = { ...ctl.state, planId: "p-new", planTitle: "New plan", planDates: "Nov 23" };
+      });
+      assert.equal(ctl.state.planId, "p-new", "the rollover overwrote the plan the operator picked while it read");
+    });
+
+    it("applies nothing once auto mode is turned off during the scan, and rolls over when it is back on", async (t) => {
+      captureConsole(t, "log", "warn", "error");
+      await rolloverWhile(() => {
+        ctl.state = { ...ctl.state, planMode: "manual" };
+      });
+      assert.equal(ctl.state.planId, "p-held", "the rollover moved the plan after auto mode was turned off");
+      ctl.state = { ...ctl.state, planMode: "auto" };
+      await stageController.maybeAutoAdvance();
+      assert.equal(ctl.state.planId, "p-wed", "back in auto mode, the ended plan was never rolled over from");
+    });
+
     it("does not roll over from the plan just chosen", async (t) => {
       captureConsole(t, "log", "warn", "error");
       ctl.lastLive = liveReading("none", STARTED());
