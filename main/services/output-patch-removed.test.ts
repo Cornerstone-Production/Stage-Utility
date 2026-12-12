@@ -23,13 +23,17 @@ const { stageController } = await import("./stage-controller.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
 
 type Mutable = {
-  state: { views: unknown[]; outputs: { id: string; name: string; viewId: string | null }[]; [k: string]: unknown };
+  state: { views: unknown[]; outputs: { id: string; name: string; viewId: string | null; textSize?: number }[]; [k: string]: unknown };
   broadcast: () => void;
   recomputeResolved: () => void;
 };
 const ctl = stageController as unknown as Mutable;
 ctl.broadcast = () => {};
 ctl.recomputeResolved = () => {};
+
+function outputOf(id: string): { textSize?: number; rotation?: number; videoMode?: string } {
+  return ctl.state.outputs.find((o) => o.id === id) as { textSize?: number; rotation?: number; videoMode?: string };
+}
 
 async function outputsOnDisk(): Promise<{ id: string; name: string }[]> {
   const raw = JSON.parse(await fs.readFile(path.join(TMP, "settings.json"), "utf8")) as {
@@ -53,7 +57,34 @@ const SETTERS: [name: string, call: (id: string) => Promise<unknown>][] = [
   ["textSize", (id) => stageController.setOutputTextSize(id, 150)],
   ["rotation", (id) => stageController.setOutputRotation(id, 90)],
   ["videoMode", (id) => stageController.setOutputVideoMode(id, "1080p50")],
+  // The value the screen already has: the "already so" shortcut answered 200
+  // before it queued, for a screen a remove ahead of it had taken.
+  ["rotation, unchanged", (id) => stageController.setOutputRotation(id, 0)],
+  ["videoMode, unchanged", (id) => stageController.setOutputVideoMode(id, "1080p59.94")],
 ];
+
+// Two edits in one turn, the second putting back what the first changed. The
+// "already so" compare ran before the queue, against the value before the first
+// landed, so the second wrote nothing and the screen kept the first.
+describe("two edits of one field in one turn", () => {
+  const CASES: [name: string, first: () => Promise<unknown>, back: () => Promise<unknown>, read: () => unknown, was: unknown][] = [
+    ["textSize", () => stageController.setOutputTextSize("display-1", 150), () => stageController.setOutputTextSize("display-1", 100), () => outputOf("display-1").textSize, 100],
+    ["rotation", () => stageController.setOutputRotation("display-1", 90), () => stageController.setOutputRotation("display-1", 0), () => outputOf("display-1").rotation ?? 0, 0],
+    ["videoMode", () => stageController.setOutputVideoMode("display-1", "1080p50"), () => stageController.setOutputVideoMode("display-1", "1080p59.94"), () => outputOf("display-1").videoMode ?? "1080p59.94", "1080p59.94"],
+  ];
+  for (const [name, first, back, read, was] of CASES) {
+    it(`${name}: the second, which puts it back, is the one the screen keeps`, async (t) => {
+      captureConsole(t, "log");
+      ctl.state = {
+        ...ctl.state,
+        views: [],
+        outputs: [{ id: "display-1", name: "Primary", viewId: null, textSize: 100 }],
+      };
+      await Promise.all([first(), back()]);
+      assert.equal(read(), was, `${name}: the screen kept the first value though the second put it back`);
+    });
+  }
+});
 
 describe("a screen edit queued behind a remove of that screen", () => {
   for (const [name, call] of SETTERS) {
