@@ -1338,11 +1338,26 @@ export class StageController {
   private async readPlans(serviceTypeId: string): Promise<{ plans: PlanDTO[]; recentFailed: boolean }> {
     this.assertPco();
     let recentFailed = false;
+    // Said once per outage of the type, not once per list: every open picker asks.
+    const key = `recent:${serviceTypeId}`;
     const [past, future] = await Promise.all([
-      pcoService.listRecentPlans(this.pcoAppId!, this.pcoSecret!, serviceTypeId).catch(() => {
-        recentFailed = true;
-        return [] as PlanDTO[];
-      }),
+      pcoService.listRecentPlans(this.pcoAppId!, this.pcoSecret!, serviceTypeId).then(
+        (plans) => {
+          const back = this.plansOutage.ok(key, Date.now());
+          if (back.log) console.log(`[plans] the last 30 days of plans for service type ${scrub(serviceTypeId)} can be read again${scrub(back.note)}`);
+          return plans;
+        },
+        (err: unknown) => {
+          recentFailed = true;
+          const decision = this.plansOutage.fail(key, errorMessage(err), Date.now());
+          if (decision.log) {
+            console.warn(
+              `[plans] the last 30 days of plans could not be read for service type ${scrub(serviceTypeId)}, so only its upcoming plans are listed: ${scrubCause(errorMessage(err))}${scrub(decision.note)}`,
+            );
+          }
+          return [] as PlanDTO[];
+        },
+      ),
       pcoService.listUpcomingPlans(this.pcoAppId!, this.pcoSecret!, serviceTypeId),
     ]);
     // Oldest → newest, and de-duplicated: a plan happening today can come back
