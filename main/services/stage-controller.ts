@@ -5443,11 +5443,7 @@ export class StageController {
         // `expectSurface` again, in addOutput's own turn: the check above costs
         // nothing when it fails, this one holds against a write that lands between.
         run: () => this.addOutput({ name, viewId, slug: slug || undefined, ...(existing ? { expectSurface: input.expectSurface } : {}) }, (made) => { output = made; }),
-        undo: async () => {
-          const made = output;
-          if (!made || !this.state.outputs.some((o) => o.id === made.id)) return false;
-          await this.removeOutput(made.id);
-        },
+        undo: async () => (output ? this.dropOutput(output.id) : false),
       },
       // Decided here from the INPUT, not from `viewId`: that is still null while
       // this list is built, because a view made for the screen does not exist yet.
@@ -5879,18 +5875,29 @@ export class StageController {
   }
 
   async removeOutput(id: string): Promise<StageState> {
-    if (this.state.outputs.length <= 1) {
-      throw new Error("outputs:remove — cannot remove the last output");
-    }
-    this.requireOutput(id, "outputs:remove");
-    console.log(`[stage-controller] removeOutput id=${scrub(id)}`);
-    await this.outputWrites.enqueue(async () => {
-      const outputs = this.state.outputs.filter((o) => o.id !== id);
-      await this.commitOutputs(outputs);
-    });
-    this.recomputeResolved();
-    this.broadcast();
+    if (!(await this.dropOutput(id))) throw new Error(`outputs:remove — output ${id} not found`);
     return this.state;
+  }
+
+  /**
+   * Remove a screen, judged in its outputs turn: two removes on a two-screen
+   * install both passed a check made before the queue, and left none. False, and
+   * nothing written, when the screen is already gone, which is createScreen's
+   * undo finding nothing to put back.
+   */
+  private async dropOutput(id: string): Promise<boolean> {
+    const dropped = await this.outputWrites.enqueue(async () => {
+      if (!this.state.outputs.some((o) => o.id === id)) return false;
+      if (this.state.outputs.length <= 1) throw new Error("outputs:remove — cannot remove the last output");
+      console.log(`[stage-controller] removeOutput id=${scrub(id)}`);
+      await this.commitOutputs(this.state.outputs.filter((o) => o.id !== id));
+      return true;
+    });
+    if (dropped) {
+      this.recomputeResolved();
+      this.broadcast();
+    }
+    return dropped;
   }
 
   // ── Legacy display aliases (back-compat for /api/displays + Apple app) ──
