@@ -543,5 +543,15 @@
     "commit": "ffec9d8c",
     "omit": true,
     "reason": "Q-SYS work from #1050, taken out of beta again by d2c696d2 before 1.30; it ships later from release/qsys."
+  },
+  {
+    "commit": "78121a83",
+    "betaOnly": false,
+    "reason": "v1.29.1's Spectera driver builds its Basic header from an empty password with no guard, so a connection with no API password saved retried a request the base station can only refuse; the trailer calls it new this cycle."
+  },
+  {
+    "commit": "82018df2",
+    "betaOnly": true,
+    "reason": "Refines the badge sentence 916abe0a introduced this cycle into a cause and a detail; v1.29.1's badge carries no cause and only ever read a bare Error."
   }
 ]
