@@ -4,7 +4,7 @@
 import type { PcoAttachmentDTO, PcoItemTypeColor, PcoLiveDTO, PersonCardDTO, PlanDTO, PlanItemDTO, ServiceTypeDTO, TeamMemberDTO, TeamPositionDTO } from "../types/stage.js";
 import { scheduleItems } from "./automation-item-schedule.js";
 import { setAvatarGeometry } from "./avatar-geometry.js";
-import { errorMessage } from "./errors.js";
+import { errorMessage, fetchFailureMessage } from "./errors.js";
 import type { PlanNoteDTO } from "./plan-note-checklist.js";
 import { isServiceEndHeader, isServiceStartHeader } from "./pco-plan-markers.js";
 import { PcoRateLimit, describeRate, readRateHeaders, type RateStatus } from "./pco-rate-limit.js";
@@ -66,6 +66,23 @@ function refusalReason(statusText: string, body: string): string {
   }
   reason ||= statusText || "no reason given";
   return reason.length > MAX_REASON ? `${reason.slice(0, MAX_REASON)}…` : reason;
+}
+
+/** How much of a 200 that is not JSON the log keeps: enough to name a gateway's or a portal's page. */
+const MAX_NOT_JSON_SHOWN = 120;
+
+/** Planning Center's body as JSON, or a plain error naming neither the body nor the URL (the
+ *  message reaches toasts and once-per-outage loggers, so it must not vary) with `report` handed
+ *  the line that does. A 200 from a gateway or a captive portal is an HTML page, and
+ *  `response.json()` would have thrown a bare SyntaxError with no [pco] line at all. */
+function pcoJson<T>(url: PcoUrl, body: string, report: (line: string) => void): T {
+  try {
+    return JSON.parse(body) as T;
+  } catch {
+    const start = body.slice(0, MAX_NOT_JSON_SHOWN).replace(/\s+/g, " ").trim();
+    report(`Planning Center answered ${scrub(url)} with something that is not JSON: ${scrub(start)}`);
+    throw new Error("Planning Center answered with something that is not JSON");
+  }
 }
 
 /** URLs whose 404 run is open, oldest first, so the log's memory of them stays bounded. */
@@ -703,6 +720,28 @@ class PcoService {
   private inFlight = 0;
   private pending: (() => void)[] = [];
   /**
+   * How long one attempt may take, headers and body, before it is abandoned.
+   *
+   * Without a limit a stalled connection held its request slot for undici's
+   * defaults, minutes, and four of them queued every Planning Center read behind
+   * them, the 1 Hz live reading included, with nothing logged. Every caller is a
+   * JSON:API read or an operator's POST of at most one page (per_page=100), so a
+   * plain read gets 15 s. The plan's items get twice that: the one compound read
+   * carrying every song's arrangement (lyrics and chord charts) beside its notes,
+   * and the rundown cannot draw without it. Neither number is measured; both are
+   * far past a healthy answer and far short of undici's. Each retry gets a fresh
+   * limit, so a read that stalls on every attempt holds its slot about 4 x 15 s
+   * plus the 7 s of backoff. On the instance so a test can shrink them.
+   */
+  private timeoutMs = { read: 15_000, planItems: 30_000 };
+  /**
+   * Planning Center not answering at all: a timeout, a refused or reset
+   * connection, a 200 that is not JSON. One key, because it is one outage
+   * whichever URL found it, so a stall under the 1 Hz live reading is one line
+   * and a recovery, never a line per request.
+   */
+  private readonly unreachable = new OutageLog();
+  /**
    * A failing rundown read, collapsed to one line per outage.
    *
    * getLive() reads the rundown on every live tick — 1 Hz while an item is live —
@@ -851,10 +890,15 @@ class PcoService {
     secret: string,
     init: RequestInit = {},
     apiVersion?: string,
+    timeoutMs = this.timeoutMs.read,
   ): Promise<Response> {
+    // A fresh limit per attempt; it also bounds reading the body, which undici
+    // aborts with the same TimeoutError when the signal fires mid-stream.
+    const limit = AbortSignal.timeout(timeoutMs);
     const response = await fetch(pinnedToPco(url), {
       ...init,
       headers: this.pcoHeaders(appId, secret, apiVersion),
+      signal: init.signal ? AbortSignal.any([init.signal, limit]) : limit,
     });
     // EVERY response, including 401s, 429s and POSTs — PCO puts the three rate
     // headers on all of them, and a failed request has still been counted
@@ -933,6 +977,7 @@ class PcoService {
     appId: string,
     secret: string,
     apiVersion?: string,
+    timeoutMs?: number,
   ): Promise<PcoResponse<T>> {
     // Every PCO call queues here. Retrying a 429 does not help if the burst that
     // caused it is still in flight, so the cap is what actually prevents one —
@@ -940,7 +985,7 @@ class PcoService {
     // be small.
     const release = await this.acquireSlot();
     try {
-      return await this.requestInner<T>(url, appId, secret, apiVersion);
+      return await this.requestInner<T>(url, appId, secret, apiVersion, timeoutMs);
     } finally {
       release();
     }
@@ -1038,6 +1083,7 @@ class PcoService {
     appId: string,
     secret: string,
     apiVersion?: string,
+    timeoutMs?: number,
   ): Promise<PcoResponse<T>> {
     if (DEBUG_PCO) console.log(`[pco] GET ${scrub(url)}`);
     // Retry transient failures (429 rate-limit, 5xx, network) with backoff. A
@@ -1052,11 +1098,16 @@ class PcoService {
     // and per-endpoint, and its docs say never to hard-code one.
     for (let attempt = 0; ; attempt++) {
       let response: Response;
+      let body = "";
       try {
-        response = await this.pcoFetch(url, appId, secret, {}, apiVersion);
+        response = await this.pcoFetch(url, appId, secret, {}, apiVersion, timeoutMs);
+        // Inside the try: a body that stalls after its headers is the same outage.
+        if (response.ok) body = await response.text();
       } catch (err) {
         // A URL the fetch refuses to send is the same refusal on every attempt.
-        if (err instanceof PcoUrlRefused || attempt >= MAX_RETRIES) throw err;
+        if (err instanceof PcoUrlRefused) throw err;
+        this.noteUnreachable(url, err, timeoutMs ?? this.timeoutMs.read);
+        if (attempt >= MAX_RETRIES) throw err;
         await this.sleep(this.backoffMs(attempt, null));
         continue;
       }
@@ -1076,11 +1127,28 @@ class PcoService {
         throw new Error(`PCO API error ${response.status}: ${refusal(url, response, body, true)}`);
       }
 
+      const json = pcoJson<PcoResponse<T>>(url, body, (line) => this.noteUnreachableLine("not JSON", line));
       readAfterNotFound(url);
-      const json = await response.json() as PcoResponse<T>;
+      const recovered = this.unreachable.ok("pco", Date.now());
+      if (recovered.log) console.log(`[pco] Planning Center reads again${scrub(recovered.note)}`);
       if (DEBUG_PCO) console.log(`[pco] OK ${scrub(url)} (${scrub(Array.isArray(json.data) ? (json.data as T[]).length : 1)} items)`);
       return json;
     }
+  }
+
+  /** An attempt that got no usable answer, as the one transport outage. */
+  private noteUnreachable(url: PcoUrl, err: unknown, timeoutMs: number): void {
+    const timedOut = (err as Error | null)?.name === "TimeoutError";
+    this.noteUnreachableLine(
+      timedOut ? "timeout" : "network",
+      `Planning Center unreachable: ${scrub(url)} ` +
+        (timedOut ? `timed out after ${scrub(timeoutMs / 1000)} s` : `failed: ${scrub(fetchFailureMessage(err, new URL(PCO_BASE).host))}`),
+    );
+  }
+
+  private noteUnreachableLine(kind: string, line: string): void {
+    const d = this.unreachable.fail("pco", kind, Date.now());
+    if (d.log) console.warn(`[pco] ${scrub(line)}${scrub(d.note)}`);
   }
 
   // POST a Services Live controller action (no JSON body; PCO returns the updated
@@ -1179,7 +1247,8 @@ class PcoService {
       const body = await response.text().catch(() => "");
       throw new Error(`PCO API error ${response.status}: ${refusal(url, response, body)}`);
     }
-    return (await response.json()) as PcoResponse<T>;
+    // An operator's action: its failure is logged every time, not as an outage.
+    return pcoJson<PcoResponse<T>>(url, await response.text(), (line) => console.warn(`[pco] ${scrub(line)}`));
   }
 
   /** Human label for where a file is attached (so the picker can disambiguate). */
@@ -1529,7 +1598,7 @@ class PcoService {
       pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/plans/${pcoId("planId", planId)}/items?include=item_notes,arrangement&per_page=100`,
       MAX_PAGES,
       "pco",
-      (url) => this.request(url, appId, secret),
+      (url) => this.request(url, appId, secret, undefined, this.timeoutMs.planItems),
       (json) => {
         const items = Array.isArray(json.data) ? json.data : [json.data];
 
