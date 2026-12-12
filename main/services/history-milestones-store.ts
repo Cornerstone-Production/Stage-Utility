@@ -24,7 +24,9 @@ import { randomUUID } from "node:crypto";
 import { DataStore } from "./data-store.js";
 import { asArray, asObject, checked, optional, refuse, textOrNull } from "./restore-check.js";
 import { isCalendarDate } from "./calendar-date.js";
-import { scrub } from "./scrub.js";
+import { errorMessage } from "./errors.js";
+import { scrub, scrubCause } from "./scrub.js";
+import { WriteQueue } from "./write-queue.js";
 
 /** One dated mark under the Trends chart. */
 export interface HistoryMilestone {
@@ -174,10 +176,27 @@ let cache: HistoryMilestone[] = [];
  */
 let unreadable: unknown[] = [];
 
-/** What goes to disk: everything this module understands, plus everything it
- *  does not, untouched. */
-function persistable(): unknown[] {
-  return [...cache, ...unreadable];
+const writes = new WriteQueue();
+
+/**
+ * Change the list, one change at a time, and serve the new list only once it
+ * is on disk, with everything this module does not understand untouched. A
+ * list changed before a save that failed read as saved until the next restart
+ * dropped it. `change` answers null to change nothing.
+ */
+function commit(change: (current: HistoryMilestone[]) => HistoryMilestone[] | null): Promise<HistoryMilestone[] | null> {
+  return writes.enqueue(async () => {
+    const next = change(cache);
+    if (!next) return null;
+    try {
+      await store.save([...next, ...unreadable]);
+    } catch (err) {
+      console.error(`[history] milestones could not be saved, so the change was not kept: ${scrubCause(errorMessage(err))}`);
+      throw err;
+    }
+    cache = next;
+    return cache;
+  });
 }
 
 export const historyMilestonesStore = {
@@ -218,9 +237,7 @@ export const historyMilestonesStore = {
       label,
       serviceTypeId,
     };
-    cache = [...cache.filter((m) => m.id !== entry.id), entry].sort(byDateDesc);
-    await store.save(persistable());
-    return cache;
+    return (await commit((current) => [...current.filter((m) => m.id !== entry.id), entry].sort(byDateDesc))) ?? cache;
   },
 
   /**
@@ -232,10 +249,9 @@ export const historyMilestonesStore = {
    * that did not happen.
    */
   async remove(id: string): Promise<HistoryMilestone[] | null> {
-    const before = cache.length;
-    cache = cache.filter((m) => m.id !== id);
-    if (cache.length === before) return null;
-    await store.save(persistable());
-    return cache;
+    return commit((current) => {
+      const next = current.filter((m) => m.id !== id);
+      return next.length === current.length ? null : next;
+    });
   },
 };

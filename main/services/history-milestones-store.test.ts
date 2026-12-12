@@ -126,6 +126,30 @@ describe("writing one", () => {
     assert.ok(fresh.historyMilestonesStore.all().some((m: { label: string }) => m.label === "Camp"));
   });
 
+  test(
+    "a change whose save fails is not kept, and says so on the [history] tag",
+    { skip: process.getuid?.() === 0 && "mode bits do not stop root" },
+    async (t) => {
+      // The list used to change before the write, so a save the disk refused
+      // answered an error while every later read showed the change as saved,
+      // until a restart dropped it.
+      await historyMilestonesStore.save({ id: "keep", date: "2026-04-05", label: "Easter", serviceTypeId: null });
+      const before = structuredClone(historyMilestonesStore.all());
+      fs.chmodSync(DATA, 0o500);
+      t.after(() => fs.chmodSync(DATA, 0o700));
+
+      const logged = await captureConsoleDuringAsync(["error"], async () => {
+        await assert.rejects(
+          () => historyMilestonesStore.save({ date: "2026-04-12", label: "Not saved", serviceTypeId: null }),
+          /EACCES/,
+        );
+        await assert.rejects(() => historyMilestonesStore.remove("keep"), /EACCES/);
+      });
+      assert.deepEqual(historyMilestonesStore.all(), before);
+      assert.equal(logged.filter((l) => /^\[history\] milestones could not be saved, so the change was not kept: .*EACCES/.test(l)).length, 2);
+    },
+  );
+
   test("removing one leaves the rest", async () => {
     const before = historyMilestonesStore.all().length;
     const after = await historyMilestonesStore.remove("a");

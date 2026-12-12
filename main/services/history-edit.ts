@@ -35,6 +35,7 @@ import {
 import { clockOf } from "./app-timezone.js";
 import { repairArrivedRecords } from "./reconcile-records.js";
 import { plural } from "./plural.js";
+import { WriteQueue } from "./write-queue.js";
 import { attendanceRecorder } from "./attendance-recorder.js";
 import { clampItemsToWindow, closeTimelineItem, laterEnd } from "./service-recorder.js";
 import { splRecorder } from "./spl-recorder.js";
@@ -146,6 +147,17 @@ async function assertEditable(action: string, ...serviceKeys: string[]): Promise
 function forgetAll(...serviceKeys: string[]): void {
   assertSaved("changed", ...serviceKeys);
   for (const r of RECORDERS) for (const k of serviceKeys) r.forget(k);
+}
+
+/**
+ * The edits below each read their records with get(), which hands out copies,
+ * and write them back. Run one at a time, so an edit arriving while another is
+ * saving reads the record after that save rather than before it, and does not
+ * save over it: two checkboxes clicked in quick succession both stick.
+ */
+const edits = new WriteQueue();
+function oneEditAtATime<A extends unknown[], R>(edit: (...args: A) => Promise<R>): (...args: A) => Promise<R> {
+  return (...args) => edits.enqueue(() => edit(...args));
 }
 
 /**
@@ -298,11 +310,10 @@ export class InvalidWindowError extends Error {
  * past the app zone's) deleted a whole service on a Save nobody had changed
  * anything in.
  *
- * Everything is derived on copies first and written only once the edit is
- * allowed. The stores hand out their live records, so trimming in place and
- * then refusing would leave the refused edit in memory, saved by the next write.
+ * Everything is derived first and written only once the edit is allowed; the
+ * records come from get(), which hands out copies, so a refusal changes nothing.
  */
-export async function editServiceWindow(
+export const editServiceWindow = oneEditAtATime(async function editServiceWindow(
   serviceKey: string,
   opts: { startedAt?: string; endedAt?: string; trim?: boolean },
 ): Promise<WindowTrim> {
@@ -315,9 +326,8 @@ export async function editServiceWindow(
 
   const endMs = opts.endedAt ? Date.parse(opts.endedAt) : null;
   const trim: WindowTrim = { items: 0, itemTimeEdits: 0, samples: 0, splItems: 0 };
-  const rewindow = <T extends { startedAt: string; endedAt?: string | null }>(stored: T | null): T | null => {
-    if (!stored) return null;
-    const next = structuredClone(stored);
+  const rewindow = <T extends { startedAt: string; endedAt?: string | null }>(next: T | null): T | null => {
+    if (!next) return null;
     if (opts.startedAt) next.startedAt = opts.startedAt;
     if (opts.endedAt) next.endedAt = opts.endedAt;
     const s = Date.parse(next.startedAt);
@@ -395,7 +405,7 @@ export async function editServiceWindow(
     broadcast("spl:history", spl);
   }
   return trim;
-}
+});
 
 /** Set a per-item override for whether it counts toward the service timers (wins
  *  over the auto buffer/pre-service default).
@@ -405,7 +415,7 @@ export async function editServiceWindow(
  *  override is a statement about the PLAN item, so it applies to every entry for
  *  that id; `find` would have set it on one and left the row the operator clicked
  *  unchanged. */
-export async function setItemCounted(serviceKey: string, itemId: string, counted: boolean): Promise<void> {
+export const setItemCounted = oneEditAtATime(async function setItemCounted(serviceKey: string, itemId: string, counted: boolean): Promise<void> {
   await assertEditable("edited", serviceKey);
   forgetAll(serviceKey); // see editServiceWindow
   const tl = await serviceTimelineStore.get(serviceKey);
@@ -422,7 +432,7 @@ export async function setItemCounted(serviceKey: string, itemId: string, counted
   }
   await serviceTimelineStore.upsert(tl);
   broadcastTimeline(tl);
-}
+});
 
 /** A correction the record itself refuses. 400, not 500: the request was
  *  well-formed and the operator is being told what is wrong with it. */
@@ -468,7 +478,7 @@ function span(startedAt: string, endedAt: string | null): string {
  * of it; a timing is a statement about ONE run, and a reprise that genuinely ran
  * nine minutes must not be shortened because the first run was mis-recorded.
  */
-export async function setItemTimes(
+export const setItemTimes = oneEditAtATime(async function setItemTimes(
   serviceKey: string,
   itemId: string,
   sequence: number,
@@ -567,11 +577,11 @@ export async function setItemTimes(
       `(${scrub(span(item.startedAt, item.endedAt))} → ${scrub(span(effStart, effEnd))})`,
   );
   return out;
-}
+});
 
 /** Re-derive attendance aggregates from the current samples (no window change) —
  *  for when the stored peak/min look stale but the samples are fine. */
-export async function recalcAttendance(serviceKey: string): Promise<void> {
+export const recalcAttendance = oneEditAtATime(async function recalcAttendance(serviceKey: string): Promise<void> {
   await assertEditable("recalculated", serviceKey);
   forgetAll(serviceKey); // see editServiceWindow
   const att = await attendanceStore.get(serviceKey);
@@ -579,7 +589,7 @@ export async function recalcAttendance(serviceKey: string): Promise<void> {
   recomputeAttendance(att);
   await attendanceStore.upsert(att);
   broadcast("attendance:history", att);
-}
+});
 
 /**
  * One record's share of a rebuild.
@@ -708,7 +718,7 @@ export class RebuildFailedError extends Error {
  * rebuild that silently wrote nothing would leave the operator looking at the
  * same bad record believing it had been repaired.
  */
-export async function rebuildServiceRecords(serviceKey: string): Promise<RebuildOutcome> {
+export const rebuildServiceRecords = oneEditAtATime(async function rebuildServiceRecords(serviceKey: string): Promise<RebuildOutcome> {
   await assertEditable("rebuilt", serviceKey);
   forgetAll(serviceKey); // see editServiceWindow
 
@@ -785,18 +795,13 @@ export async function rebuildServiceRecords(serviceKey: string): Promise<Rebuild
     // exists, so it is `rebuilt` whenever it is here.
     const att = await attendanceStore.get(serviceKey);
     if (att) {
-      // CLONED before recomputing. The store hands back the instance it caches,
-      // and recomputeAttendance mutates in place — so a failed write left every
-      // reader in this process looking at re-based samples that were never
-      // saved, and the next restart silently undid them.
-      const next: ServiceAttendance = structuredClone(att);
-      recomputeAttendance(next);
-      outcome.attendance = { rebuilt: true, items: next.samples.length, missing: false };
+      recomputeAttendance(att);
+      outcome.attendance = { rebuilt: true, items: att.samples.length, missing: false };
       pending.push({
         name: "attendance",
         write: async () => {
-          await attendanceStore.upsert(next);
-          broadcast("attendance:history", next);
+          await attendanceStore.upsert(att);
+          broadcast("attendance:history", att);
         },
       });
     }
@@ -935,7 +940,7 @@ export async function rebuildServiceRecords(serviceKey: string): Promise<Rebuild
     console.log(`[history] rebuilt ${scrub(serviceKey)} from raw: ${scrub(summarise(outcome))}`);
   }
   return outcome;
-}
+});
 
 /** repairBootCloseGaps for one rebuilt service, and what it did. Its failure
  *  is returned, not thrown: the rebuild itself has landed. */
@@ -1642,7 +1647,7 @@ async function mergeArchives(sourceKey: string, targetKey: string): Promise<bool
  * and aggregates re-derived; each record's end becomes the later of the two
  * (laterEnd). Its start stays the target's, even when the source began earlier.
  */
-export async function mergeServiceRecords(sourceKey: string, targetKey: string): Promise<MergeOutcome> {
+export const mergeServiceRecords = oneEditAtATime(async function mergeServiceRecords(sourceKey: string, targetKey: string): Promise<MergeOutcome> {
   const outcome: MergeOutcome = { merged: [], moved: [], archivesMoved: false };
   if (!sourceKey || !targetKey || sourceKey === targetKey) return outcome;
   await assertEditable("merged", sourceKey, targetKey);
@@ -1791,4 +1796,4 @@ export async function mergeServiceRecords(sourceKey: string, targetKey: string):
       `archive ${scrub(outcome.archivesMoved ? "moved" : "left in place")}.`,
   );
   return outcome;
-}
+});
