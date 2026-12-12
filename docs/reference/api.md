@@ -244,7 +244,7 @@ others. See [Health from the screens](../integrations/video-feeds.md#health-from
 | GET / POST | `/api/wireless/connections` | List / add a device connection (`{name?, providerId?}`; adding answers `201` with the list) |
 | PATCH / DELETE | `/api/wireless/connections/:id` | Update (`{name?, providerId?, enabled?, config?}`) / remove a connection. An update that changes the host, port or provider clears a stored password it does not carry again, and a Spectera connection's remembered certificate. Both answer the list |
 | POST | `/api/wireless/connections/:id/test` | Test a device connection |
-| POST | `/api/wireless/connections/:id/trust-certificate` | Trust the certificate a Spectera base station presents in place of its remembered one ([Spectera's certificate](../integrations/wireless.md#specteras-certificate)). Body `{sha256}`: the fingerprint the operator was shown, 32 colon-separated upper-case hex bytes (`400` otherwise). The certificate is read again and trusted only if it is still that one, then the connection reconnects: `{ok: true}`. `409` with `error` when it is not (`certificateChange` then shows the one presented now), when the connection is not running, or when its provider remembers no certificate; `404` for an unknown id |
+| POST | `/api/wireless/connections/:id/trust-certificate` | Trust the certificate a Spectera base station presents in place of its remembered one ([Spectera's certificate](../integrations/wireless.md#specteras-certificate)). Body `{sha256}`: the fingerprint the operator was shown, 32 colon-separated upper-case hex bytes (`400` otherwise). The certificate is read again and trusted only if it is still that one, then the connection reconnects: `{ok: true}`. `409` with `error` when it is not (`certificateChange` then shows the one presented now), when the base station cannot be reached, when the connection is not running or is turned off during the read, when its provider remembers no certificate, or when the new certificate is in use but could not be saved (a restart would ask again); `404` for an unknown id |
 | GET | `/api/integrations/wireless/channels` | Bindable channels — `{id, label, deviceType}` per configured channel, whether or not it has ever reported. For pickers; `deviceType` is what lets one offer mics without charger bays |
 | GET | `/api/integrations/wireless/statuses` | Live telemetry — full `DeviceStatus` per RF channel (RF, battery, runtime, frequency, audio). Chargers excluded. For widgets |
 | GET | `/api/integrations/wireless/chargers` | Every charger bay, `ChargerBayDTO[]` (battery, charging, cycles, health, temperature, time to full, fault, storage mode), the snapshot `wireless:chargers` also carries |
@@ -264,8 +264,10 @@ whatever its provider declares. An id the list does not hold answers `404` on an
 update or a remove, and on a wireless or RossTalk test (an OSC test answers `{ok: false}`).
 
 A wireless connection in the list (and in `wireless:connections-changed`) is
-`{id, name, providerId, enabled, connection, message, config}`, the passwords in
-`config` masked. A Sennheiser Spectera connection also carries `certificate`:
+`{id, name, providerId, enabled, connection, message, cause, config}`, the passwords in
+`config` masked. While a running driver is in `error`, `message` is the sentence
+that says what is wrong and where to fix it, and `cause` the few words the badge
+shows; `cause` is `null` or absent otherwise. A Sennheiser Spectera connection also carries `certificate`:
 `{sha256, trustedAt}` for the base station certificate it remembers (colon hex,
 ISO time it was first trusted), or `null` before its first connection; and
 `certificateChange`: `{presentedSha256, presentedValidFrom, rememberedSha256,
