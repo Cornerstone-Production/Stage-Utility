@@ -107,7 +107,7 @@ describe("armTimeout and armInterval", () => {
     assert.equal(fired, 0);
   });
 
-  test("a negative delay runs on the next turn, and Infinity and NaN never, NaN with an error on /log", (t) => {
+  test("a negative delay runs on the next turn, and Infinity and NaN never, each with an error naming the caller", (t) => {
     const errors = captureConsole(t, "error");
     let past = 0;
     let never = 0;
@@ -120,8 +120,10 @@ describe("armTimeout and armInterval", () => {
     assert.equal(never, 0, "an Infinity or NaN wait fired");
     cleared(forever);
     cleared(broken);
-    assert.equal(errors.length, 1);
-    assert.match(errors[0], /^\[timers\] a timeout was asked to wait NaN ms; it will not fire \(at .*timers\.test\.ts/);
+    // File and line only, so a long install path cannot push them past scrub()'s cap.
+    assert.equal(errors.length, 2);
+    assert.match(errors[0], /^\[timers\] a timeout was asked to wait Infinity ms; it will never fire \(timers\.test\.ts:\d+\)$/);
+    assert.match(errors[1], /^\[timers\] a timeout was asked to wait NaN ms; it will never fire \(timers\.test\.ts:\d+\)$/);
   });
 
   test("a delay Node can hold is a plain timeout", () => {

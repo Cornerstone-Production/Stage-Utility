@@ -33,13 +33,12 @@ export const MAX_TIMER_MS = 2 ** 31 - 1;
  *   clear it); Node clears either kind through either clear function, but a
  *   test mocking only `setTimeout` must also mock `setInterval` to drive one.
  * - Negative (a deadline already past): 0, so `fn` runs on the next turn.
- * - Infinity: never calls `fn`. The handle can still be cleared.
- * - NaN: never calls `fn`, like Infinity, and logs an error naming the caller.
+ * - Infinity or NaN: never calls `fn`, and logs a `[timers]` error naming the
+ *   caller's file and line. The handle can still be cleared.
  */
 export function armTimeout(fn: () => void, ms: number): NodeJS.Timeout {
-  if (Number.isNaN(ms)) {
-    const caller = new Error().stack?.split("\n")[2]?.trim() ?? "unknown";
-    console.error(`[timers] a timeout was asked to wait NaN ms; it will not fire (${scrub(caller)})`);
+  if (Number.isNaN(ms) || ms === Infinity) {
+    console.error(`[timers] a timeout was asked to wait ${scrub(String(ms))} ms; it will never fire (${scrub(callerLine())})`);
   }
   const wait = Number.isNaN(ms) ? Infinity : Math.max(0, ms);
   if (wait <= MAX_TIMER_MS) return setTimeout(fn, wait);
@@ -54,6 +53,13 @@ export function armTimeout(fn: () => void, ms: number): NodeJS.Timeout {
     Number.isFinite(steps) ? Math.ceil(wait / steps) : MAX_TIMER_MS,
   );
   return handle;
+}
+
+/** `file.ts:line` of whoever called armTimeout: the file name, not its path, so
+ *  a long install path cannot push the line number past scrub()'s cap. */
+function callerLine(): string {
+  const frame = new Error().stack?.split("\n")[3] ?? "";
+  return /([^/\\\s(]+:\d+):\d+\)?\s*$/.exec(frame)?.[1] ?? "unknown";
 }
 
 /** The range a repeating timer may run in, and what the log line calls it. */
