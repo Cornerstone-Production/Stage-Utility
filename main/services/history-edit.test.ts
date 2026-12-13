@@ -1374,3 +1374,51 @@ describe("window edit and rebuild on a record they cannot re-base", () => {
     assert.equal(notRebased(lines, "unal-rb", "rebuild").length, 1, lines.join("\n"));
   });
 });
+
+// The [history] line about samples left as stored, and the [history-edit] line
+// about a conversion to raw counts, are said once the record is saved: a save
+// that fails changed nothing, so nothing is reported.
+describe("what Recalculate, rebuild and merge say, and when", () => {
+  const legacy = (key: string, startMin = 0) =>
+    ({ ...record(key, 0, [500, 520, 540], startMin), attendanceBaseline: null }) as never;
+  const said = (lines: string[], text: string) => lines.filter((l) => l.includes(text));
+  const failSaves = (t: Parameters<typeof captureConsole>[0]) =>
+    (t as import("node:test").TestContext).mock.method(attendanceStore, "upsert", async () => {
+      throw new Error("disk full");
+    });
+
+  it("a merge with a legacy record says it converted to raw counts and left the samples as stored", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    await attendanceStore.upsert(legacy("say-src"));
+    await attendanceStore.upsert(record("say-tgt", 540, [540, 560, 580], 10) as never);
+    await mergeServiceRecords("say-src", "say-tgt");
+    assert.equal(said(lines, "converted to raw counts").filter((l) => l.startsWith("[history-edit] merge say-src -> say-tgt")).length, 1, lines.join("\n"));
+    assert.equal(said(lines, "[history] say-tgt: merge re-derived").length, 1, lines.join("\n"));
+  });
+
+  it("a merge whose save fails says neither", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    await attendanceStore.upsert(legacy("sayf-src"));
+    await attendanceStore.upsert(record("sayf-tgt", 540, [540, 560, 580], 10) as never);
+    failSaves(t);
+    await assert.rejects(() => mergeServiceRecords("sayf-src", "sayf-tgt"));
+    assert.deepEqual(said(lines, "converted to raw counts"), [], lines.join("\n"));
+    assert.deepEqual(said(lines, "re-derived"), [], lines.join("\n"));
+  });
+
+  it("a Recalculate whose save fails says nothing re-derived", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    await attendanceStore.upsert(legacy("sayr"));
+    failSaves(t);
+    await assert.rejects(() => recalcAttendance("sayr"));
+    assert.deepEqual(said(lines, "re-derived"), [], lines.join("\n"));
+  });
+
+  it("a rebuild whose attendance save fails says nothing re-derived", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    await attendanceStore.upsert(legacy("sayb"));
+    failSaves(t);
+    await rebuildServiceRecords("sayb").catch(() => {});
+    assert.deepEqual(said(lines, "re-derived"), [], lines.join("\n"));
+  });
+});

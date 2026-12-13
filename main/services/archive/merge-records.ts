@@ -121,6 +121,9 @@ export interface MergedAttendanceRecord {
    *  aligning: either way the two series were joined as they stood,
    *  unshifted. Returned so the import can say so. */
   frames: "aligned" | "unknown" | "implausible";
+  /** One side's attendance was converted to raw counts to join a record
+   *  with no baseline (see alignAttendance). */
+  convertedToRaw?: boolean;
   /** For "implausible": the numbers that gave it away. */
   implausible?: string;
   /** Incoming samples left out because they were not readings: no string
@@ -324,7 +327,7 @@ export function mergeAttendanceRecord(mine: AttendanceRecord, theirs: Attendance
   };
   const totals = [mine.totalAttendance, theirs.totalAttendance].map(finiteOrNull).filter((v): v is number => v != null);
   if (totals.length) out.totalAttendance = Math.max(...totals);
-  const done = { record: out, frames: aligned.frames, skippedSamples };
+  const done = { record: out, frames: aligned.frames, skippedSamples, ...(aligned.convertedToRaw ? { convertedToRaw: true } : {}) };
 
   if (inServiceSamples(aligned.samples).length === 0) return done;
 

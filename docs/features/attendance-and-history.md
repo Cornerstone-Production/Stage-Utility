@@ -887,6 +887,27 @@ as stored, and say so on a `[history]` line:
 [history] 100:200:1001: Recalculate re-derived the attendance figures; samples not re-based: it has no baseline, so its samples are raw counts
 ```
 
+A merge or an archive import that converts a recording to raw counts says so
+once the record is saved:
+
+```
+[history-edit] merge 100:200:1001 -> 100:200:1002: attendance converted to raw counts to join a recording with no start count; its figures now read as the day's running total.
+[archive] import into 100:200:1002: attendance converted to raw counts to join a recording with no start count; its figures now read as the day's running total.
+```
+
+After such a merge or import, and after **Recalculate** on a recording with no
+start count, these read as the day's running total rather than the service's
+own count:
+
+- the History service header's "N entries"
+- the detail card's **Entries**
+- the **Entries** line of the History summary
+- the export's **Peak attendance** column and its **Attendance polls** sheet
+
+Trends, Home, the in-room figures and the chart's entries curve are unchanged.
+A recording with no start count that goes live again keeps counting in raw
+counts, so its earlier readings stay exact.
+
 ## Attendance metrics
 
 **Attendance** is people in the room. **Entries** is the door count, which

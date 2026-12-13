@@ -78,6 +78,9 @@ export interface AlignedAttendance {
    * was not kept are then not recoverable: no one number describes them all.
    */
   frames: "aligned" | "unknown";
+  /** A side with a baseline was converted to raw counts to join one with
+   *  none: the merged record's figures now read as the day's running total. */
+  convertedToRaw: boolean;
   /** Converts a value recorded in `into`'s frame into the merged one. */
   intoShift: FrameShift;
   /** Converts a value recorded in `from`'s frame into the merged one. */
@@ -132,6 +135,7 @@ export function alignAttendance(into: AttendanceFrame, from: AttendanceFrame): A
   let intoBy = 0;
   let fromBy = 0;
   let frames: AlignedAttendance["frames"] = "aligned";
+  let convertedToRaw = false;
   const intoOff = frameOffset(into);
   const fromOff = frameOffset(from);
   if (!intoList.length || !fromList.length) {
@@ -146,6 +150,7 @@ export function alignAttendance(into: AttendanceFrame, from: AttendanceFrame): A
     base = baselineOf(frame);
     intoBy = intoOff - frameOff;
     fromBy = fromOff - frameOff;
+    convertedToRaw = base == null && (baselineOf(into) != null || baselineOf(from) != null);
   }
 
   const shifted = (list: AttendanceSample[], n: number) =>
@@ -158,6 +163,7 @@ export function alignAttendance(into: AttendanceFrame, from: AttendanceFrame): A
     samples: [...mine, ...theirs].sort(byTime),
     attendanceBaseline: base,
     frames,
+    convertedToRaw,
     intoShift: (v) => v + intoBy,
     fromShift: (v) => v + fromBy,
   };

@@ -1762,6 +1762,12 @@ export const mergeServiceRecords = oneEditAtATime(async function mergeServiceRec
     tgtAt.totalAttendance = Math.max(tgtAt.totalAttendance, srcAt.totalAttendance);
     const skipped = recomputeAttendance(tgtAt);
     await attendanceStore.upsert(tgtAt);
+    if (aligned.convertedToRaw) {
+      console.log(
+        `[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: attendance converted to raw counts to join a recording with no start count; ` +
+          "its figures now read as the day's running total.",
+      );
+    }
     sayNotRebased(targetKey, "merge", skipped);
     await deleteAnnounced(attendanceStore, ATTENDANCE_REMOVED_CHANNEL, sourceKey);
     broadcast("attendance:history", tgtAt);
