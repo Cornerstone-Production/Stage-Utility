@@ -6,6 +6,9 @@
 import type { ServiceCueLayout } from "../types/stage.js";
 import { DataStore } from "./data-store.js";
 import { asArray, checked, namedEntries, optional, refuse } from "./restore-check.js";
+import { RepeatLog } from "./repeat-log.js";
+import { scrub } from "./scrub.js";
+import { knownFields, splitStored, unknownFields, withKnownFields } from "./servicecue-layout-shape.js";
 import { SERVICECUE_LOG_TAG } from "./servicecue-legacy-names.js";
 import { announceServiceCueListsSaved } from "./servicecue-lists-changed.js";
 import { serviceCueRolesStore } from "./servicecue-roles-store.js";
@@ -21,6 +24,8 @@ const store = new DataStore<ServiceCueLayout[]>("servicecue-layouts.json", [], "
   // POST /api/servicecue/layouts takes a list; each layout an id, a name and
   // its columns, the shape migrateLayouts reads on load. A slug is the address a
   // screen is pinned to, so a malformed one is refused here rather than replaced on load.
+  // Any other field of the wrong type restores as it is, and the reader skips that
+  // layout and keeps it on disk (splitStored), so it cannot stop the list being read.
   restoreCheck: checked((raw) => {
     namedEntries(raw, "the ServiceCue layouts").forEach((l, i) => {
       for (const k of ["columns", "columnRoles"] as const) {
@@ -37,25 +42,47 @@ const store = new DataStore<ServiceCueLayout[]>("servicecue-layouts.json", [], "
 
 store.onSaved(announceServiceCueListsSaved);
 
-async function load(): Promise<ServiceCueLayout[]> {
-  const raw = await store.load();
-  const list = Array.isArray(raw) ? raw : [];
+/** Said once per distinct set of unreadable layouts, not on every read: load() runs on every GET and publish cycle. */
+const unreadableLog = new RepeatLog("[servicecue-layouts] skipped stored layouts no reader takes, kept on disk:");
+
+/**
+ * The layouts that can be read, and the stored entries that cannot (splitStored). Every
+ * write below puts the unreadable ones back after the rest, untouched: the reader leaves
+ * them out, and nothing deletes them.
+ */
+async function read(): Promise<{ layouts: ServiceCueLayout[]; unreadable: unknown[] }> {
+  const raw: unknown = await store.load();
+  const list: unknown[] = Array.isArray(raw) ? raw : [];
+  const { readable, unreadable, problems } = splitStored(list);
+  const said = problems.length ? unreadableLog.fail(problems.map((p) => scrub(p)).join(" "), Date.now()) : unreadableLog.ok(Date.now());
+  if (said.line) console.warn(said.line);
   const roles = await serviceCueRolesStore.load();
   // Migrated against roles served as the defaults, the layouts would be saved
   // pointing at roles the real file does not hold. And once either file has
   // failed a read, its save is refused, so the migration would stop half-way.
   // Slugs are only added to what is returned, never written, for the same reason.
-  if (store.refusingSaves() || serviceCueRolesStore.refusingSaves()) return assignSlugs(list);
-  const migrated = migrateLayouts(list, roles);
-  const out = { layouts: assignSlugs(migrated.layouts), roles: migrated.roles };
+  if (store.refusingSaves() || serviceCueRolesStore.refusingSaves()) {
+    return { layouts: assignSlugs(readable.map(knownFields)), unreadable };
+  }
+  const migrated = migrateLayouts(readable as unknown as ServiceCueLayout[], roles);
+  const layouts = assignSlugs(migrated.layouts.map((l) => knownFields(l as unknown as Record<string, unknown>)));
   // Runs on every load rather than behind a version stamp, so it must be idempotent —
   // only persist when it actually changed something.
-  if (JSON.stringify(out.layouts) !== JSON.stringify(list)) {
-    await store.save(out.layouts);
-    await serviceCueRolesStore.save(out.roles);
-    console.log("[servicecue-layouts] migrated saved layouts (category names to roles, URL slugs)");
+  if (JSON.stringify(layouts) !== JSON.stringify(readable)) {
+    const dropped = [...new Set(readable.flatMap(unknownFields))];
+    await store.save([...layouts, ...(unreadable as ServiceCueLayout[])]);
+    await serviceCueRolesStore.save(migrated.roles);
+    console.log(
+      "[servicecue-layouts] migrated saved layouts (category names to roles, URL slugs" +
+        (dropped.length ? `, dropped fields a layout does not have: ${dropped.map((k) => scrub(k)).join(", ")}` : "") +
+        ")",
+    );
   }
-  return out.layouts;
+  return { layouts, unreadable };
+}
+
+async function load(): Promise<ServiceCueLayout[]> {
+  return (await read()).layouts;
 }
 
 export const serviceCueLayoutsStore = {
@@ -65,8 +92,9 @@ export const serviceCueLayoutsStore = {
    *  prepareLayoutsSave). Throws LayoutNameRefused, having written nothing, for a name
    *  the rules refuse. */
   async save(layouts: ServiceCueLayout[]): Promise<ServiceCueLayout[]> {
-    const out = prepareLayoutsSave(layouts, await load());
-    await store.save(out);
+    const { layouts: stored, unreadable } = await read();
+    const out = prepareLayoutsSave(withKnownFields(layouts as unknown as Record<string, unknown>[], "a layout save"), stored);
+    await store.save([...out, ...(unreadable as ServiceCueLayout[])]);
     return out;
   },
 
@@ -74,8 +102,9 @@ export const serviceCueLayoutsStore = {
    *  refuses: a name already here is changed to a free one, and `renamed` says which (see
    *  prepareLayoutsImport). */
   async importLayouts(incoming: ServiceCueLayout[]): Promise<{ from: string; to: string }[]> {
-    const { layouts, renamed } = prepareLayoutsImport(incoming, await load());
-    await store.save(layouts);
+    const { layouts: stored, unreadable } = await read();
+    const { layouts, renamed } = prepareLayoutsImport(withKnownFields(incoming as unknown as Record<string, unknown>[], "a layout import"), stored);
+    await store.save([...layouts, ...(unreadable as ServiceCueLayout[])]);
     return renamed;
   },
 };

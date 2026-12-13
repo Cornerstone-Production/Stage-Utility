@@ -18,7 +18,7 @@ import { toCsv } from "../patch-export-csv.js";
 import { toXlsx } from "../patch-export-xlsx.js";
 import { servicecuePublisher } from "../servicecue-publisher-instance.js";
 import { LayoutNameRefused } from "../servicecue-slug.js";
-import { isRecord } from "../../types/is-record.js";
+import { layoutsRefusal } from "../servicecue-layout-shape.js";
 import { scrub } from "../scrub.js";
 
 export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
@@ -31,12 +31,12 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
 
     if (method === "POST" && pathname === "/api/servicecue/layouts") {
       const body = await readJsonObject(req);
-      if (!Array.isArray(body.layouts)) {
-        error(res, "body.layouts (array) required");
-        return;
-      }
-      if (!body.layouts.every((l) => isRecord(l) && typeof l.id === "string" && typeof l.name === "string")) {
-        error(res, "Each layout needs an id and a name.");
+      // A known field of the wrong type or size is refused; one a layout does not have is
+      // dropped by the save, and said (withKnownFields).
+      const refusal = layoutsRefusal(body.layouts);
+      if (refusal) {
+        console.warn(`[servicecue] refused a layout save: ${scrub(refusal)}`);
+        error(res, refusal);
         return;
       }
       try {
