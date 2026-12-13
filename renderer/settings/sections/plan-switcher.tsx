@@ -120,7 +120,7 @@ export function PlanSwitcher({ disabled }: { disabled?: boolean }) {
   // stage state only when it IS the machine's own plan; stage state describes
   // that plan and no other. Any other held plan gets what the list can say of its
   // type, and no date.
-  const onLivePlan = target.planId === (state?.planId ?? null);
+  const onLivePlan = editing.onLive;
   const currentLabel =
     target.planId === null
       ? `${typeName(plans, target.serviceTypeId) ?? liveTypeName(target.serviceTypeId) ?? "Service type"} default`
