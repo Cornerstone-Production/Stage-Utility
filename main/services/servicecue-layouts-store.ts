@@ -51,24 +51,43 @@ async function load(): Promise<ServiceCueLayout[]> {
   // Runs on every load rather than behind a version stamp, so it must be idempotent —
   // only persist when it actually changed something.
   if (JSON.stringify(out.layouts) === JSON.stringify(list)) return out.layouts;
-  // Roles first, migrated against the roles committed when the write runs, so every
-  // role a migrated layout names is stored before the layout is: a layout with
-  // columnRoles reads as migrated and is never repaired. Then the layouts, only if
-  // still what was read; a save that landed since was built by the newer code.
-  let layouts = out.layouts;
-  await serviceCueRolesStore.update((current) => {
-    const now = migrateLayouts(list, current);
-    layouts = assignSlugs(now.layouts);
-    return now.roles;
-  });
-  let wrote = false;
-  await store.update((current) => {
-    if (JSON.stringify(current) !== JSON.stringify(raw)) return current;
-    wrote = true;
-    return layouts;
-  });
-  if (wrote) console.log("[servicecue-layouts] migrated saved layouts (category names to roles, URL slugs)");
-  return layouts;
+  // Roles first, migrated against the roles committed when that write runs; then
+  // the layouts, only if still what was read (a save since was built by the newer
+  // code) and only if every role they name is still stored at that moment. A
+  // layout with columnRoles reads as migrated and is never repaired, so a roles
+  // save landing between the two writes means migrating again, not writing.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let layouts = out.layouts;
+    await serviceCueRolesStore.update((current) => {
+      const now = migrateLayouts(list, current);
+      layouts = assignSlugs(now.layouts);
+      return now.roles;
+    });
+    let outcome: "wrote" | "changed" | "roles moved" = "wrote";
+    await store.update((current) => {
+      if (JSON.stringify(current) !== JSON.stringify(raw)) {
+        outcome = "changed";
+        return current;
+      }
+      const stored = new Set((serviceCueRolesStore.peek() ?? []).map((r) => r.id));
+      const named = layouts.flatMap((l) => [...(l.columnRoles ?? []), ...(l.accentRole ? [l.accentRole] : [])]);
+      if (named.some((id) => !stored.has(id))) {
+        outcome = "roles moved";
+        return current;
+      }
+      return layouts;
+    });
+    if (outcome === "wrote") {
+      console.log("[servicecue-layouts] migrated saved layouts (category names to roles, URL slugs)");
+      return layouts;
+    }
+    if (outcome === "changed") {
+      const now = await store.load();
+      return assignSlugs(Array.isArray(now) ? now : []);
+    }
+  }
+  console.warn("[servicecue-layouts] the roles kept changing during the layouts migration; it runs again on the next read");
+  return assignSlugs(list);
 }
 
 export const serviceCueLayoutsStore = {

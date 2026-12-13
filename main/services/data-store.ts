@@ -344,6 +344,13 @@ export class DataStore<T> {
     return this.servedDefaults;
   }
 
+  /** The committed value as a copy, now, or null if nothing has read the store
+   *  yet: for a mutator of another store, which cannot await, that must check
+   *  against this one at the moment it writes. */
+  peek(): T | null {
+    return this.cache === null ? null : structuredClone(this.cache);
+  }
+
   /** load(), for a reader that must not answer from the defaults: throws the
    *  StoreReadError instead while the file cannot be read. */
   async loadStrict(): Promise<T> {

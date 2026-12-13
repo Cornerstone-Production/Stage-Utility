@@ -76,6 +76,11 @@ export const serviceCueRolesStore = {
   async update(change: (roles: CategoryRole[]) => CategoryRole[]): Promise<CategoryRole[]> {
     return store.update((raw) => change(Array.isArray(raw) ? raw : []));
   },
+  /** The committed roles now, or null before the first read: see DataStore.peek(). */
+  peek(): CategoryRole[] | null {
+    const raw = store.peek();
+    return raw === null ? null : Array.isArray(raw) ? raw : [];
+  },
   /** Why saves to the roles are refused: see DataStore.refusingSaves(). */
   refusingSaves() {
     return store.refusingSaves();
