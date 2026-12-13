@@ -215,7 +215,20 @@ the server starts and runs as usual with saved secrets unset: integrations that
 need a credential read as not configured, and saving a credential fails with the
 reason (`Saved secrets are unavailable: the encryption key …`). Nothing is written
 and `secrets.bin` is left exactly as it was. One `[encryption]` line at startup
-names the key's file or variable and what to do:
+names the key's file or variable and what to do.
+
+Until then, anything that would leave a stored credential bound to an address it
+was not entered for is refused the same way (503), before it writes: moving the
+host or port of an integration that keeps a credential, moving a pull feed's
+address, adding a pull or push feed (an earlier feed's password may sit in its
+slot), deleting or importing feeds, and a config restore (`The restore was
+refused: the encryption key cannot be read (encryption.key) … Fix the encryption
+key and restart, then restore this backup again.`). Nothing is left to undo: once
+the key is fixed and the server restarted, the same save or restore goes through.
+A push feed with no publish password stored is not given to the relay until then,
+said once on `[video]`.
+
+What to do about the key:
 
 - **missing** — often a key file on a mount that was not up at boot. Put the key
   file back and restart; to give up the stored credentials instead, move

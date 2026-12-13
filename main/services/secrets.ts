@@ -331,6 +331,29 @@ class SecretsStore {
     return null;
   }
 
+  /**
+   * Why a config restore must not run now, or null. A restore clears every stored
+   * credential it would move to a new address before it writes (restore-credentials.ts);
+   * while secrets.bin cannot be read nothing can be cleared, and the restored addresses
+   * would inherit credentials entered for others once the key is fixed. Refused whole,
+   * before anything is paused or written, so the same restore succeeds once the key is
+   * fixed and the server restarted, with no other step.
+   */
+  async restoreRefusal(): Promise<(Error & { status: number }) | null> {
+    await this.load();
+    const u = this.unavailable;
+    if (!u) return null;
+    const what = u.source.startsWith("$") ? u.source : path.basename(u.source);
+    const fix = what === "secrets.bin" ? "Fix secrets.bin's permissions or the mount it is on" : `Fix the encryption key (${what})`;
+    return Object.assign(
+      new Error(
+        `The restore was refused: the encryption key cannot be read (${what}), so the stored credentials this restore would ` +
+          `move to new addresses cannot be cleared first. ${fix} and restart, then restore this backup again.`,
+      ),
+      { status: 503 },
+    );
+  }
+
   /** Throws the reason saves are refused, if they are: for a caller about to
    *  write something else that only makes sense with the secret beside it. */
   async assertWritable(): Promise<void> {

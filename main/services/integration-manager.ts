@@ -37,6 +37,7 @@ import { credentialTargetMoved, describeTarget } from "./credential-target.js";
 import {
   configNumber,
   credentialTargetFor,
+  credentialTargetIds,
   hostPortOf,
   obsTarget,
   positiveConfigNumber,
@@ -1639,6 +1640,16 @@ class IntegrationManager {
     // refused here, before settings.json is written: refused means nothing changed,
     // not the host saved without the password entered for it.
     if (Object.keys(newSecrets).length > 0 || clearedSecrets.length > 0) await secretsStore.assertWritable();
+    // So is one that moves the address a stored credential was entered for: the
+    // credential cannot be read, so it cannot be cleared, and once the key is
+    // fixed it would go to the new address. Judged on the config as it stands
+    // with this body merged, the way the swap below merges it.
+    if (credentialTargetIds().includes(id)) {
+      const current = (await settingsStore.load()).integrationConfigs?.[id] ?? {};
+      if (credentialTargetMoved(credentialTargetFor(id, current), credentialTargetFor(id, { ...current, ...nonSecretConfig }))) {
+        await secretsStore.assertWritable();
+      }
+    }
 
     // Read here rather than after the config write: the marker decision below
     // needs to know whether a credential was really stored. A read, so it

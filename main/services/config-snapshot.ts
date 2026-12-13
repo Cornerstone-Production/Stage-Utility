@@ -760,6 +760,13 @@ class ConfigSnapshotService {
     // Every file and image checked before anything is paused, cleared or
     // written: a refusal leaves the box exactly as it was.
     const checked = await this.checkBundle(bundle);
+    // Not while saved secrets cannot be read: see secretsStore.restoreRefusal().
+    // Lazily, for the reason pauseBackgroundWriters is.
+    const refusal = await (await import("./secrets.js")).secretsStore.restoreRefusal();
+    if (refusal) {
+      console.warn(`[config-snapshot] ${scrub(refusal.message, 600)}`);
+      throw refusal;
+    }
 
     // Nothing may write config while a restore is landing. The process exits
     // ~1.2s after this returns, and inside that window the live poller ticks

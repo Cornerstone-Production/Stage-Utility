@@ -87,16 +87,116 @@ test("a video feed edit whose password cannot be stored is refused before the fe
   const { videoService } = await import("./video/video-service.js");
   const feedsFile = path.join(TMP, "video-feeds.json");
   await captureConsoleDuringAsync(["log", "warn", "error"], async () => {
-    // A feed with no password needs no secret, so it is stored.
-    const made = await videoService.addFeed({ name: "Cam", source: { kind: "pull", url: "rtsp://cam-a.example/stream", username: "u" } });
-    assert.equal(made.ok, true, JSON.stringify(made));
-    const id = (made as { feed: { id: string } }).feed.id;
+    // A feed made before the key went wrong.
+    await feedOnDisk({ id: "cam", name: "Cam", source: { kind: "pull", url: "rtsp://cam-a.example/stream", username: "u" } });
+    const id = "cam";
     await assert.rejects(
-      videoService.updateFeed(id, { source: { kind: "pull", url: "rtsp://cam-b.example/stream", username: "u" }, password: "hunter2" }),
+      // The same address, a new password: the password alone is refused.
+      videoService.updateFeed(id, { source: { kind: "pull", url: "rtsp://cam-a.example/stream", username: "u" }, password: "hunter2" }),
       (err: Error & { status?: number }) => err.status === 503,
     );
   });
   const file = await fs.readFile(feedsFile, "utf8");
-  assert.ok(file.includes("cam-a.example") && !file.includes("cam-b.example"), `a refused edit changed the feed: ${file}`);
+  assert.ok(file.includes("cam-a.example"), `a refused edit changed the feed: ${file}`);
   assert.deepEqual(await fs.readFile(BIN), STORED);
+});
+
+// ── Everything that moves an address, or a feed's slot, waits for the key ─────
+//
+// While secrets.bin cannot be read its credentials read as none, so a write that
+// moved an address would leave a credential entered for the old one bound to the
+// new one, sent there once the key is fixed. Each is refused (503) before
+// anything is written.
+
+const feedsFile = path.join(TMP, "video-feeds.json");
+const feedsOnDisk = async () => fs.readFile(feedsFile, "utf8").catch(() => "");
+const refused503 = (err: Error & { status?: number }) => err.status === 503 && /^Saved secrets are unavailable/.test(err.message);
+
+/** Put a feed in the store directly, as one made before the key went wrong. */
+async function feedOnDisk(feed: Record<string, unknown>): Promise<void> {
+  const { videoFeedsStore } = await import("./video/feed-store.js");
+  type File = Parameters<Parameters<typeof videoFeedsStore.update>[0]>[0];
+  await videoFeedsStore.update((current) => ({ ...current, feeds: [...(current.feeds ?? []), feed as unknown as NonNullable<File["feeds"]>[number]] }));
+}
+
+test("a feed delete is refused before the feed goes", async () => {
+  const { videoService } = await import("./video/video-service.js");
+  const made = await videoService.addFeed({ name: "Web", source: { kind: "external", url: "https://relay.example/whep" } });
+  assert.equal(made.ok, true, JSON.stringify(made));
+  const id = (made as { feed: { id: string } }).feed.id;
+  await captureConsoleDuringAsync(["log", "warn", "error"], async () => {
+    await assert.rejects(videoService.removeFeed(id), refused503);
+  });
+  assert.ok((await feedsOnDisk()).includes(`"${id}"`), "the feed went though the delete was refused");
+});
+
+test("a new pull feed is refused even without a password: an earlier feed's password may sit in its slot", async () => {
+  const { videoService } = await import("./video/video-service.js");
+  await captureConsoleDuringAsync(["log", "warn", "error"], async () => {
+    await assert.rejects(videoService.addFeed({ name: "Door", source: { kind: "pull", url: "rtsp://door.example/s", username: "" } }), refused503);
+  });
+  assert.ok(!(await feedsOnDisk()).includes("door.example"), "the refused feed was stored");
+});
+
+test("a pull feed's address move is refused, its address unchanged", async () => {
+  const { videoService } = await import("./video/video-service.js");
+  await feedOnDisk({ id: "yard", name: "Yard", source: { kind: "pull", url: "rtsp://yard-a.example/s", username: "u" } });
+  await captureConsoleDuringAsync(["log", "warn", "error"], async () => {
+    await assert.rejects(videoService.updateFeed("yard", { source: { kind: "pull", url: "rtsp://yard-evil.example/s", username: "u" } }), refused503);
+  });
+  const file = await feedsOnDisk();
+  assert.ok(file.includes("yard-a.example") && !file.includes("yard-evil.example"), file);
+});
+
+test("a feed import is refused before it writes anything", async () => {
+  const { videoService } = await import("./video/video-service.js");
+  await feedOnDisk({ id: "porch", name: "Porch", source: { kind: "pull", url: "rtsp://porch-a.example/s", username: "" } });
+  const bundle = { kind: "stage-utility-video-feeds", version: 1, feeds: [{ id: "porch", name: "Porch", source: { kind: "pull", url: "rtsp://porch-evil.example/s", username: "" } }] };
+  const reviewed = await videoService.previewImport(bundle);
+  assert.ok(reviewed.ok, JSON.stringify(reviewed));
+  const here = reviewed.preview.feeds.find((f) => f.id === "porch")?.here;
+  await captureConsoleDuringAsync(["log", "warn", "error"], async () => {
+    await assert.rejects(videoService.importFeeds({ bundle, choices: { porch: "replace" }, expect: { porch: here } }), refused503);
+  });
+  assert.ok(!(await feedsOnDisk()).includes("porch-evil.example"), "the refused import wrote the feed");
+});
+
+test("a push feed with no stored password is left out of the relay, said once, instead of minting one", async () => {
+  const { videoService } = await import("./video/video-service.js");
+  await feedOnDisk({ id: "stage-push", name: "Stage push", source: { kind: "push", protocol: "srt" } });
+  const lines = await captureConsoleDuringAsync(["log", "warn", "error"], async () => {
+    const first = await videoService.relayFeeds();
+    const again = await videoService.relayFeeds();
+    assert.ok(!first.some((f) => f.id === "stage-push") && !again.some((f) => f.id === "stage-push"), "the push feed went to the relay");
+  });
+  const said = lines.filter((l) => l.startsWith("[video]") && l.includes("Stage push"));
+  assert.equal(said.length, 1, lines.join("\n"));
+  assert.deepEqual(await fs.readFile(BIN), STORED);
+});
+
+test("moving an integration's host is refused even with no password in the body, the host unchanged", async () => {
+  const { integrationManager } = await import("./integration-manager.js");
+  const { settingsStore } = await import("./settings-store.js");
+  await settingsStore.patchIntegrationConfig("obs", { host: "obs-a.example", port: 4455 });
+  await captureConsoleDuringAsync(["log", "warn", "error"], async () => {
+    await assert.rejects(integrationManager.setConfig("obs", { host: "obs-evil.example", port: 4455 }), refused503);
+  });
+  const after = (await settingsStore.load()).integrationConfigs?.obs ?? {};
+  assert.equal(after.host, "obs-a.example");
+});
+
+test("a config restore is refused whole, saying which key to fix and to restart", async () => {
+  const { configSnapshot } = await import("./config-snapshot.js");
+  const bundle = await configSnapshot.build();
+  const before = await fs.readFile(path.join(TMP, "settings.json"), "utf8");
+  await captureConsoleDuringAsync(["log", "warn", "error"], async () => {
+    await assert.rejects(configSnapshot.apply(bundle), (err: Error & { status?: number }) => {
+      assert.equal(err.status, 503);
+      assert.match(err.message, /^The restore was refused: the encryption key cannot be read \(encryption\.key\)/);
+      assert.match(err.message, /Fix the encryption key \(encryption\.key\) and restart, then restore this backup again/);
+      assert.ok(!err.message.includes(TMP), "the reply names no path on the server");
+      return true;
+    });
+  });
+  assert.equal(await fs.readFile(path.join(TMP, "settings.json"), "utf8"), before, "the refused restore wrote settings.json");
 });
