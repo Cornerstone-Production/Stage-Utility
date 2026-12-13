@@ -46,7 +46,7 @@ import { errorMessage } from "./errors.js";
 import { scrub, scrubCause } from "./scrub.js";
 import { ConnectionLifecycle, type ConnState } from "./integration-base.js";
 import { DEFAULT_SETTLE_MS, OutageLog } from "./repeat-log.js";
-import { cleared, clearedInterval, trailing } from "./timers.js";
+import { armTimeout, cleared, clearedInterval, trailing } from "./timers.js";
 import { createSseReader, keepSocketAlive, parseSseBlock, SSE_MAX_BUFFER, type SseEvent } from "./sse-reader.js";
 
 const RECONNECT_MS = 4000;
@@ -1077,7 +1077,7 @@ export class ProdComService extends ConnectionLifecycle {
    */
   private armSseIdleWatchdog(): void {
     this.clearSseIdleWatchdog();
-    this.sseIdleTimer = setTimeout(() => {
+    this.sseIdleTimer = armTimeout(() => {
       console.warn(`[prodcom] no transcript data for ${scrub(this.streamIdleMs / 1000)}s — treating the stream as dead`);
       this.report("error", "Transcript stream went silent — reconnecting");
       this.dropFallbackStream();
@@ -1104,7 +1104,7 @@ export class ProdComService extends ConnectionLifecycle {
    */
   private armWsHeartbeatWatchdog(): void {
     this.clearWsHeartbeatWatchdog();
-    this.wsHeartbeatTimer = setTimeout(() => {
+    this.wsHeartbeatTimer = armTimeout(() => {
       console.warn(
         `[prodcom] no websocket frame for ${scrub(Math.round(this.heartbeatTimeoutMs / 1000))}s — ` +
           `heartbeat missed, treating the connection as dead`,
@@ -1177,7 +1177,7 @@ export class ProdComService extends ConnectionLifecycle {
     // accepts it and says nothing costs a REST call and a closed socket every
     // time. See WS_SILENT_RETRY_INTERVAL_MS.
     const interval = this.wsSilentBox ? this.wsSilentRetryIntervalMs : this.wsRetryIntervalMs;
-    this.wsRetryTimer = setTimeout(() => {
+    this.wsRetryTimer = armTimeout(() => {
       this.wsRetryTimer = null;
       if (!this.running || this.onWebSocket || this.ws || !this.host || !this.port) return;
       this.connectWebSocket(this.host, this.port);
@@ -1203,7 +1203,7 @@ export class ProdComService extends ConnectionLifecycle {
    */
   private armSilenceCheck(): void {
     this.clearSilenceCheck();
-    this.silenceTimer = setTimeout(() => {
+    this.silenceTimer = armTimeout(() => {
       this.silenceTimer = null;
       void this.runSilenceCheck();
     }, this.wsSilenceCheckMs);
@@ -2257,7 +2257,7 @@ export class ProdComService extends ConnectionLifecycle {
     return new Promise<{ reason: string; detail: string | null } | null>((resolve) => {
       let settled = false;
       let req: http.ClientRequest | null = null;
-      const deadline = setTimeout(() => done(null), this.probeDeadlineMs);
+      const deadline = armTimeout(() => done(null), this.probeDeadlineMs);
       deadline.unref?.();
       const done = (result: { reason: string; detail: string | null } | null): void => {
         if (settled) return;

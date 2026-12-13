@@ -143,6 +143,35 @@ describe("importing a bundle", () => {
     });
   }
 
+  // A subscribe interval is a timer's cadence. A file exported before it had a
+  // range can hold anything, and refusing it refused the whole view.
+  test("an OSC subscribe interval outside 1 to 60 s imports clamped, and one that is not a number imports unset", async (t) => {
+    const lines = captureConsole(t, "log");
+    await applyViewBundle(
+      bundle({
+        targets: {
+          osc: [
+            { ...OSC, id: "osc-slow", config: { ...OSC.config, subscribeIntervalSec: 3000 } },
+            { ...OSC, id: "osc-junk", name: "Sound", config: { ...OSC.config, subscribeIntervalSec: "often" } },
+            { ...OSC, id: "osc-fine", name: "Video", config: { ...OSC.config, subscribeIntervalSec: 9 } },
+          ],
+          rosstalk: [],
+        },
+      }),
+    );
+    const sub = (name: string) => (oscManager.listTargets().find((x) => x.name === name)?.config as Record<string, unknown> | undefined)?.subscribeIntervalSec;
+    assert.equal(sub("Lights"), 60);
+    assert.equal(sub("Sound"), undefined);
+    assert.equal(sub("Video"), 9);
+    assert.deepEqual(
+      lines.filter((l) => l.includes("subscribe interval")),
+      [
+        '[view-import] OSC target "Lights": subscribe interval 3000 s is not a whole number of seconds from 1 to 60; imported as 60',
+        '[view-import] OSC target "Sound": subscribe interval "often" is not a number; imported unset, so it runs at 9 s',
+      ],
+    );
+  });
+
   test("adds the view without touching what is already there", async () => {
     await seedViews([
       { id: "view-9", name: "Mine", kind: "custom", createdAt: 0, layout: null },

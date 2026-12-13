@@ -290,6 +290,7 @@ const REQUEST_FACING = [
   // Run by POST /api/stageplots/venues/:id/publish and the rest: its lines name a venue's
   // name, the page's host and whatever the page or the network said back. Never the secret.
   "stageplots-publish.ts",
+  "timers.ts",
   // Its change line names a metric typed into POST /api/history/trends-prefs;
   // scrubbed, and the value must also match a fixed shape.
   "trends-prefs.ts",
@@ -681,6 +682,8 @@ function requestFacingFiles(): string[] {
     path.join(HERE, "stageplots-files.ts"),
     // Its lines name a venue typed into the editor and what the page said back; see REQUEST_FACING.
     path.join(HERE, "stageplots-publish.ts"),
+    // A cadence it clamps can come from a setting an HTTP body saved.
+    path.join(HERE, "timers.ts"),
     // Its change line names a metric typed into POST /api/history/trends-prefs.
     path.join(HERE, "trends-prefs.ts"),
     // A feed NAME is typed into POST/PATCH /api/video/feeds and reaches this

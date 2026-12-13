@@ -870,6 +870,44 @@ against a common start before they are joined; the merged trend reads as one
 continuous service rather than restarting at the seam. Each merged record ends
 at the later of the two recordings' ends.
 
+A recording with no start count (one older than start counts) holds the raw
+daily counts. Merged with a recording that has one, whichever way round, the
+other recording is converted to raw counts too, so the merged record has no
+start count, its figures read as the day's running total, and every count
+either recording held can still be read off it. A recording already joined
+without aligning (by an archive import or an earlier merge) holds counts from
+more than one start, so a merge with it joins the two as each stored them,
+keeps the target's start count and stays marked; the other recording's counts
+are then not exactly recoverable. **Recalculate**, **Edit times** and
+**Rebuild from raw** re-derive the peak, lowest and last of a record with no
+start count, or one joined without aligning, leave its samples and start count
+as stored, and say so on a `[history]` line:
+
+```
+[history] 100:200:1001: Recalculate re-derived the attendance figures; samples not re-based: it has no baseline, so its samples are raw counts
+```
+
+A merge or an archive import that converts a recording to raw counts says so
+once the record is saved:
+
+```
+[history-edit] merge 100:200:1001 -> 100:200:1002: attendance converted to raw counts to join a recording with no start count; its figures now read as the day's running total.
+[archive] import into 100:200:1002: attendance converted to raw counts to join a recording with no start count; its figures now read as the day's running total.
+```
+
+After such a merge or import, and after **Recalculate** on a recording with no
+start count, these read as the day's running total rather than the service's
+own count:
+
+- the History service header's "N entries"
+- the detail card's **Entries**
+- the **Entries** line of the History summary
+- the export's **Peak attendance** column and its **Attendance polls** sheet
+
+Trends, Home, the in-room figures and the chart's entries curve are unchanged.
+A recording with no start count that goes live again keeps counting in raw
+counts, so its earlier readings stay exact.
+
 ## Attendance metrics
 
 **Attendance** is people in the room. **Entries** is the door count, which

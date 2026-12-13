@@ -25,6 +25,7 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
+import { armTimeout } from "./timers.js";
 
 // ── The watchdog ───────────────────────────────────────────────────────────
 
@@ -48,7 +49,7 @@ export interface DownloadTimeouts {
  *  hold the process open for the length of the ceiling, which the caller sets
  *  (the video relay passes an hour, the output helper two). */
 export function downloadWatchdog({ idleMs, totalMs, timers }: DownloadTimeouts): { signal: AbortSignal; touch: () => void; stop: () => void } {
-  const t = timers ?? { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (timer) => clearTimeout(timer) };
+  const t = timers ?? { setTimeout: (fn, ms) => armTimeout(fn, ms), clearTimeout: (timer) => clearTimeout(timer) };
   const controller = new AbortController();
   const abort = (why: string): void => controller.abort(new Error(why));
   const totalTimer = t.setTimeout(() => abort(`still going after ${totalMs / 1000} s`), totalMs);

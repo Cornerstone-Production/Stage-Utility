@@ -11,6 +11,7 @@
 // and the broadcast. This module is the file and its shape.
 
 import {
+  ALERT_MS,
   GROUP_ID,
   EVERYONE,
   MESSAGE_ID,
@@ -45,8 +46,10 @@ function readReply(raw: unknown): MessageReply | null {
 
 /** One stored message, or null when it cannot be read. Total: it runs on whatever
  *  the file held, including a hand edit, and the result is what every client is
- *  sent — a malformed entry would reach their renderers. */
-function readMessage(raw: unknown): StageMessage | null {
+ *  sent — a malformed entry would reach their renderers. An alert runs ALERT_MS,
+ *  so `alertUntil` is held to that from when it was sent and from now: an alert
+ *  stamped ahead by a clock that was later set back ends like any other. */
+function readMessage(raw: unknown, now: number): StageMessage | null {
   const m = raw as Partial<StageMessage> | null;
   if (!m || typeof m !== "object") return null;
   if (!isText(m.id) || !MESSAGE_ID.test(m.id) || !isNumber(m.at) || !isText(m.text) || !isText(m.from)) return null;
@@ -58,7 +61,7 @@ function readMessage(raw: unknown): StageMessage | null {
     to: [...m.to],
     text: m.text,
     alert,
-    alertUntil: alert && isNumber(m.alertUntil) ? m.alertUntil : null,
+    alertUntil: alert && isNumber(m.alertUntil) ? Math.min(m.alertUntil, m.at + ALERT_MS, now + ALERT_MS) : null,
     clearedAt: isNumber(m.clearedAt) ? m.clearedAt : null,
     from: m.from,
     replies: (Array.isArray(m.replies) ? m.replies : []).map(readReply).filter((r): r is MessageReply => r !== null),
@@ -68,7 +71,8 @@ function readMessage(raw: unknown): StageMessage | null {
 function readFile(parsed: unknown): MessagesFile {
   const raw = (isRecord(parsed) ? parsed : {}) as Partial<MessagesFile>;
   const rows = Array.isArray(raw.messages) ? raw.messages : [];
-  const messages = rows.map(readMessage).filter((m): m is StageMessage => m !== null);
+  const now = Date.now();
+  const messages = rows.map((row) => readMessage(row, now)).filter((m): m is StageMessage => m !== null);
   if (messages.length !== rows.length) {
     console.warn(
       `[messages] messages.json: left out ${scrub(rows.length - messages.length)} message(s) that could not be read`,

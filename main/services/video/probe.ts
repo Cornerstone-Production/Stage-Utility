@@ -18,6 +18,7 @@ import tls from "node:tls";
 
 import { untrustedCertificateCode } from "../errors.js";
 import { spropResolution } from "./h264-sps.js";
+import { armTimeout } from "../timers.js";
 
 /** The whole probe, connect to verdict, including a login retry. */
 export const PROBE_TIMEOUT_MS = 5000;
@@ -207,7 +208,7 @@ function rtspExchange(
           onConnect,
         )
       : net.connect({ host: connectHost, port }, onConnect);
-    const timer = setTimeout(
+    const timer = armTimeout(
       () =>
         finish(() =>
           reject(
@@ -333,7 +334,7 @@ async function probeRtsp(target: ProbeTarget, deadline: number): Promise<ProbeRe
     if (result.state !== "busy" || attempt >= BUSY_RETRIES) return result;
     const wait = BUSY_WAIT_MS * (attempt + 1) + Math.random() * BUSY_WAIT_MS;
     if (Date.now() + wait >= deadline) return result;
-    await new Promise((resolve) => setTimeout(resolve, wait));
+    await new Promise<void>((resolve) => armTimeout(resolve, wait));
   }
 }
 
@@ -439,7 +440,7 @@ function probeHls(target: ProbeTarget, deadline: number): Promise<ProbeResult> {
       else socket.once("connect", () => (connected = true));
     });
     req.on("error", (err) => finish(() => reject(new ProbeFailure(describeConnectError(err, host, port, connected)))));
-    const timer = setTimeout(
+    const timer = armTimeout(
       () =>
         finish(() =>
           reject(

@@ -21,6 +21,7 @@ import { stripResolvedFields } from "./slot-resolver.js";
 import { PatchLinksNotUpdated, patchStore } from "./patch-store.js";
 import { presetsStore } from "./presets-store.js";
 import { scrub, scrubCause } from "./scrub.js";
+import { holdStoredNumber } from "./settings-rules.js";
 import { notesStore } from "./notes-store.js";
 import { adoptLegacyViewFields, bundledServiceCueLayouts } from "./servicecue-legacy-names.js";
 import { serviceCueLayoutsStore } from "./servicecue-layouts-store.js";
@@ -28,7 +29,7 @@ import { layoutProblem } from "./servicecue-layout-shape.js";
 import { oscManager } from "./osc-manager.js";
 import { logSwitchedOn, readAsSwitchedOn } from "./osc-store.js";
 import { rosstalkManager } from "./rosstalk-manager.js";
-import { OSC_CONFIG_RULES, ROSSTALK_CONFIG_RULES, parseTargetPatch, type ConfigFieldRule } from "./target-list.js";
+import { OSC_CONFIG_RULES, OSC_SUBSCRIBE_SEC, ROSSTALK_CONFIG_RULES, parseTargetPatch, type ConfigFieldRule } from "./target-list.js";
 import { saveLayoutImageBytes } from "./layout-image-store.js";
 import { isSafeKey } from "./safe-key.js";
 import { isRecord } from "../types/is-record.js";
@@ -114,9 +115,11 @@ function assertBundle(b: unknown): asserts b is ViewBundle {
   }
 
   if (o.targets != null) {
-    if (!isRecord(o.targets)) throw new Error("import — targets is not an object");
-    assertTargetList(o.targets.osc, "osc", "OSC", OSC_CONFIG_RULES);
-    assertTargetList(o.targets.rosstalk, "rosstalk", "RossTalk", ROSSTALK_CONFIG_RULES);
+    const targets = o.targets;
+    if (!isRecord(targets)) throw new Error("import — targets is not an object");
+    if (Array.isArray(targets.osc)) targets.osc = targets.osc.map(holdSubscribeInterval);
+    assertTargetList(targets.osc, "osc", "OSC", OSC_CONFIG_RULES);
+    assertTargetList(targets.rosstalk, "rosstalk", "RossTalk", ROSSTALK_CONFIG_RULES);
   }
 
   if (o.roots != null) {
@@ -166,6 +169,32 @@ function assertBundle(b: unknown): asserts b is ViewBundle {
       if (!Array.isArray(p.slots)) throw new Error(`import — preset "${p.name}" has no slot list`);
     }
   }
+}
+
+/**
+ * An OSC target's subscribe interval held to OSC_SUBSCRIBE_SEC rather than
+ * refused: a file exported before the range existed can hold any number, and
+ * refusing it refused the whole view. A number is rounded and clamped; anything
+ * else is left out, so the target runs at the default. One line says which.
+ */
+function holdSubscribeInterval(entry: unknown): unknown {
+  if (!isRecord(entry) || !isRecord(entry.config) || !Object.hasOwn(entry.config, "subscribeIntervalSec")) return entry;
+  const v = entry.config.subscribeIntervalSec;
+  const held = holdStoredNumber(v, OSC_SUBSCRIBE_SEC);
+  const config = { ...entry.config };
+  const who = `OSC target "${String(entry.name ?? entry.id)}"`;
+  if (held.kind === "left-out") {
+    delete config.subscribeIntervalSec;
+    console.log(`[view-import] ${scrub(who)}: subscribe interval ${scrub(JSON.stringify(v) ?? String(v))} is not a number; imported unset, so it runs at 9 s`);
+  } else {
+    config.subscribeIntervalSec = held.value;
+    if (held.changed) {
+      console.log(
+        `[view-import] ${scrub(who)}: subscribe interval ${scrub(JSON.stringify(v))} s is not a whole number of seconds from ${scrub(OSC_SUBSCRIBE_SEC.min)} to ${scrub(OSC_SUBSCRIBE_SEC.max)}; imported as ${scrub(held.value)}`,
+      );
+    }
+  }
+  return { ...entry, config };
 }
 
 /**

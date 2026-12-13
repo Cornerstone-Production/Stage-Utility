@@ -4,7 +4,7 @@
 // restore (settings-restore-check.ts), so the two cannot drift apart. Pure: no
 // store, no I/O.
 
-import { clamp } from "./clamp.js";
+import { clamp, inRange, type Range } from "./clamp.js";
 import { isSafeKey } from "./safe-key.js";
 
 /** A `#rrggbb` colour, either case. */
@@ -35,8 +35,14 @@ export function normalizeCaptionColor(color: string): string {
 /** The longest keyword that starts the baptism testimonies by itself. */
 export const MAX_TESTIMONY_KEYWORD = 80;
 
-/** The shortest wireless metering interval: 0 would be a busy loop. */
-const MIN_METER_RATE_MS = 100;
+/**
+ * The wireless metering interval's range. Under 100 ms is a busy loop that
+ * floods the LAN with polls; over a minute, a pack going flat or out of range is
+ * not seen for too long. Shure documents METER_RATE as five
+ * digits, 100 to 99999 ms, for its MXA and SLX-D lines; the ceiling sits inside
+ * that (unchecked against ULX-D, Axient and PSM, which take the same command).
+ */
+export const METER_RATE_MS = { min: 100, max: 60_000 } as const;
 
 /**
  * A user-entered base URL: trimmed, `http://` when it names no scheme, no
@@ -97,8 +103,50 @@ export function clampOscFeedbackPort(port: number): number {
   return clamp(Math.floor(port), 1, 65535);
 }
 
+/**
+ * Planning Center's refresh interval, `refreshIntervalMin`, in minutes. Its menu
+ * offers 5 to 120; a save or a restore takes a minute to a day.
+ */
+export const PCO_REFRESH_MIN = { min: 1, max: 1440 } as const;
+
+/** A refreshIntervalMin as minutes: a whole number, or the digits the menu sends. NaN otherwise. */
+function refreshMinutes(v: unknown): number {
+  if (typeof v === "number") return Number.isInteger(v) ? v : NaN;
+  return typeof v === "string" && /^\d+$/.test(v.trim()) ? Number(v.trim()) : NaN;
+}
+
+/** Why an integration's config cannot be saved, or null. Only Planning
+ *  Center's refreshIntervalMin is held to a range; unset (null or "") runs at 60. */
+export function integrationConfigProblem(id: string, config: Record<string, unknown>): string | null {
+  if (id !== "planning-center" || !Object.hasOwn(config, "refreshIntervalMin")) return null;
+  const v = config.refreshIntervalMin;
+  if (v === null || v === "") return null;
+  const n = refreshMinutes(v);
+  return inRange(PCO_REFRESH_MIN, n)
+    ? null
+    : `refreshIntervalMin must be a whole number of minutes, ${PCO_REFRESH_MIN.min} to ${PCO_REFRESH_MIN.max}`;
+}
+
+/** A number as a backup may hold one, whatever a route once took: a finite
+ *  number, or a numeric string with an optional sign and fraction. NaN otherwise. */
+export function storedNumber(v: unknown): number {
+  if (typeof v === "number") return Number.isFinite(v) ? v : NaN;
+  return typeof v === "string" && /^\s*[-+]?\d+(\.\d+)?\s*$/.test(v) ? Number(v) : NaN;
+}
+
+/** What a stored number comes to in `range`: rounded and clamped, with whether
+ *  that changed what was stored, or left out when it is not a number at all. */
+export type HeldNumber = { kind: "left-out" } | { kind: "held"; value: number; changed: boolean };
+
+export function holdStoredNumber(v: unknown, range: Range): HeldNumber {
+  const n = storedNumber(v);
+  if (Number.isNaN(n)) return { kind: "left-out" };
+  const value = clamp(Math.round(n), range.min, range.max);
+  return { kind: "held", value, changed: value !== v };
+}
+
 export function clampMeterRate(ms: number): number {
-  return Math.max(MIN_METER_RATE_MS, Math.floor(ms));
+  return clamp(Math.floor(ms), METER_RATE_MS.min, METER_RATE_MS.max);
 }
 
 /** The automatic-backup schedule as setSchedule stores it. */

@@ -22,7 +22,7 @@ import { promisify } from "node:util";
 import { errorMessage, isNotFound } from "../errors.js";
 import { OutageLog } from "../repeat-log.js";
 import { scrubCause } from "../scrub.js";
-import { backoffMs, cleared } from "../timers.js";
+import { armTimeout, backoffMs, cleared } from "../timers.js";
 import { relayDir } from "./acquire.js";
 import { RelayLogWatcher } from "./relay-log.js";
 
@@ -566,7 +566,7 @@ export class RelaySupervisor extends EventEmitter {
       const what = spawnError ? spawnError : lastError ? `${how}: ${lastError}` : how;
       console.warn(`[video] relay ${what}; restarting in ${delay / 1000} s${result.note}`);
     }
-    this.restartTimer = setTimeout(() => void this.respawn(), delay);
+    this.restartTimer = armTimeout(() => void this.respawn(), delay);
   }
 
   /**

@@ -37,6 +37,7 @@ import {
   type PvpLayerDTO,
   type PvpStatusDTO,
 } from "../types/pvp.js";
+import { armTimeout } from "./timers.js";
 
 /** Active cadence. Governs how fast a cue change reaches a rule, not how smooth
  *  the progress bar is — the bar is interpolated on the client. A 20-second loop
@@ -96,7 +97,7 @@ const DEFAULT_IMAGE_DURATION_SEC = 20;
 const MIN_IMAGE_DURATION_SEC = 1;
 const MAX_IMAGE_DURATION_SEC = 3600;
 
-const delay = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+const delay = (ms: number): Promise<void> => new Promise((r) => armTimeout(r, ms));
 
 /** What a command claims it did, and how to tell whether it happened. */
 export interface PvpVerify {

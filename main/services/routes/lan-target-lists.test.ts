@@ -55,7 +55,7 @@ const KINDS: Kind[] = [
     base: "/api/osc/targets",
     add: async () => (await oscManager.addTarget({})).at(-1)!.id,
     read: (id) => oscManager.listTargets().find((t) => t.id === id),
-    badConfigs: [{ host: 5 }, { port: "x" }, { port: 0 }, { subscribeIntervalSec: "x" }, { subscribeIntervalSec: -1 }, { nope: 1 }],
+    badConfigs: [{ host: 5 }, { port: "x" }, { port: 0 }, { subscribeIntervalSec: "x" }, { subscribeIntervalSec: -1 }, { subscribeIntervalSec: 3e6 }, { nope: 1 }],
     wrap: (p) => ({ patch: p }),
   },
   {

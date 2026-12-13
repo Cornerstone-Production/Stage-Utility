@@ -31,6 +31,7 @@ const {
   recalcAttendance,
   ServiceIsLiveError,
   setItemTimes,
+  rebuildServiceRecords,
   WindowTrimsDataError,
 } = await import("./history-edit.js");
 const { applyItemTimeEdits } = await import("./history-item-times.js");
@@ -1206,9 +1207,14 @@ describe("merging attendance the frames cannot align", () => {
     }
   });
 
+  // A baseline that is not a number describes no frame. (A null one does: the
+  // raw counts, so it aligns; see "merging either way keeps every raw count
+  // recoverable".)
+  const unreadable = (key: string, mins: number[]) => ({ ...rec(key, null, mins), attendanceBaseline: "520" });
+
   it("says so on a [history-edit] line", async (t) => {
     await attendanceStore.upsert(rec("nf-tgt", 500, [0, 1, 2]) as never);
-    await attendanceStore.upsert(rec("nf-src", null, [3, 4]) as never);
+    await attendanceStore.upsert(unreadable("nf-src", [3, 4]) as never);
     const warned = captureConsole(t, "warn");
     await mergeServiceRecords("nf-src", "nf-tgt");
     assert.ok(warned.some((w) => w.startsWith("[history-edit]") && w.includes("without aligning")), warned.join("\n"));
@@ -1223,7 +1229,7 @@ describe("merging attendance the frames cannot align", () => {
 
   it("marks a merge it could not align, so a later archive import does not align on it", async (t) => {
     await attendanceStore.upsert(rec("nf-tgt", 500, [0, 1, 2]) as never);
-    await attendanceStore.upsert(rec("nf-src", null, [3, 4]) as never);
+    await attendanceStore.upsert(unreadable("nf-src", [3, 4]) as never);
     captureConsole(t, "warn");
     await mergeServiceRecords("nf-src", "nf-tgt");
     assert.equal((await attendanceStore.get("nf-tgt"))!.attendanceUnaligned, true);
@@ -1235,5 +1241,184 @@ describe("merging attendance the frames cannot align", () => {
     await mergeServiceRecords("nf-src", "nf-tgt");
     const ts = (await attendanceStore.get("nf-tgt"))!.samples.map((s) => s.t);
     assert.deepEqual(ts, [at(0), at(1), at(2), at(3)]);
+  });
+});
+
+// ── Merging either way: every raw count stays recoverable ──────────────────
+//
+// raw = sample + baseline, and a null baseline means the samples ARE raw. A
+// merge puts both records in one frame and keeps that sum for every sample, so
+// each side's raw counts can be read back off the stored result exactly,
+// whichever way round the merge ran. A legacy record with no baseline is the
+// raw frame itself, so a merge with one converts the other side to raw counts.
+// Dropping the source's baseline, as the merge did, lost its raw counts for
+// good. A record marked attendanceUnaligned is the one case this cannot
+// promise: its baseline does not describe every sample in it, so the pair is
+// joined as each record stored it and the result stays marked.
+describe("merging either way keeps every raw count recoverable", () => {
+  /** stamp → raw count, read off a stored record alone. */
+  const raws = (r: ServiceAttendance) =>
+    Object.fromEntries(r.samples.map((s) => [s.t, s.attendance + (r.attendanceBaseline ?? 0)]));
+  const stored = (r: ServiceAttendance) => Object.fromEntries(r.samples.map((s) => [s.t, s.attendance]));
+  const legacy = (key: string, counts: number[], startMin: number) =>
+    ({ ...record(key, 0, counts, startMin), attendanceBaseline: null }) as ServiceAttendance;
+  const marked = (key: string, baseline: number, counts: number[], startMin: number) =>
+    ({ ...record(key, baseline, counts, startMin), attendanceUnaligned: true }) as ServiceAttendance;
+
+  /** Merge `src` into `tgt` through the real stores; the stored target. */
+  async function merge(src: ServiceAttendance, tgt: ServiceAttendance, t: Parameters<typeof captureConsole>[0]) {
+    captureConsole(t, "warn", "log");
+    await attendanceStore.upsert(structuredClone(src));
+    await attendanceStore.upsert(structuredClone(tgt));
+    await mergeServiceRecords(src.serviceKey, tgt.serviceKey);
+    assert.equal(await attendanceStore.get(src.serviceKey), null, "the source was not removed");
+    return (await attendanceStore.get(tgt.serviceKey))!;
+  }
+
+  // [name, make, marked after, peak and last in the merged frame]
+  const pairs: [string, () => [ServiceAttendance, ServiceAttendance], boolean, number | null][] = [
+    ["no baseline (earlier) + a numeric one", () => [legacy("raw-a", [500, 520, 540], 0), record("raw-b", 540, [540, 560, 580], 10)], false, 580],
+    ["no baseline (later) + a numeric one", () => [legacy("raw-a", [540, 560, 580], 10), record("raw-b", 500, [500, 520, 540], 0)], false, 580],
+    ["no baseline on either", () => [legacy("raw-a", [500, 520], 0), legacy("raw-b", [600, 620], 10)], false, 620],
+    ["marked + a numeric one", () => [marked("raw-a", 100, [130, 140, 150], 0), record("raw-b", 500, [500, 520, 540], 10)], true, null],
+  ];
+
+  for (const [name, make, markedAfter, peak] of pairs) {
+    it(`${name}: either way, ${markedAfter ? "joined as stored and marked" : "each side's raw counts read back exactly"}`, async (t) => {
+      const [a, b] = make();
+      const read = markedAfter ? stored : raws;
+      const expected = { ...read(a), ...read(b) };
+      for (const [dir, src, tgt] of [["A into B", a, b], ["B into A", b, a]] as const) {
+        const out = await merge(src, tgt, t);
+        assert.deepEqual(read(out), expected, `${dir}: raw counts lost: ${out.samples.map((s) => s.attendance).join(", ")} on baseline ${out.attendanceBaseline}`);
+        assert.equal(out.attendanceUnaligned === true, markedAfter, `${dir}: marked ${out.attendanceUnaligned}`);
+        if (peak != null) {
+          // Figures over one frame: the raw frame here, so the peak is the
+          // highest raw count, not a raw count beside a re-based one.
+          assert.equal(out.peakAttendance, peak, `${dir}: peak taken across frames`);
+          assert.equal(out.lastAttendance, peak, `${dir}: last taken across frames`);
+        }
+        await recalcAttendance(tgt.serviceKey);
+        assert.deepEqual(read((await attendanceStore.get(tgt.serviceKey))!), expected, `${dir}: Recalculate lost raw counts`);
+        await attendanceStore.delete(tgt.serviceKey);
+      }
+    });
+  }
+
+  it("two known frames still align, as before", async (t) => {
+    const out = await merge(record("dir-a", 100, [100, 120, 150], 0), record("dir-b", 150, [150, 300, 550], 20), t);
+    assert.equal(out.samples.at(-1)!.attendance, 450);
+    assert.equal(out.attendanceBaseline, 100);
+    assert.equal(out.attendanceUnaligned, undefined);
+  });
+});
+
+describe("Recalculate on a record it cannot re-base", () => {
+  it("leaves a legacy record's raw counts and null baseline as stored, and says so once", async (t) => {
+    const lines = captureConsole(t, "log");
+    await attendanceStore.upsert({ ...record("legacy-rc", 0, [500, 520, 540], 0), attendanceBaseline: null } as never);
+    await recalcAttendance("legacy-rc");
+    const after = (await attendanceStore.get("legacy-rc"))!;
+    assert.deepEqual(after.samples.map((s) => s.attendance), [500, 520, 540]);
+    assert.equal(after.attendanceBaseline, null);
+    assert.equal(after.peakAttendance, 540);
+    const said = lines.filter((l) => l.startsWith("[history]") && l.includes("legacy-rc") && l.includes("not re-based"));
+    assert.equal(said.length, 1, lines.join("\n"));
+  });
+
+  it("leaves a record joined without aligning exactly as stored", async (t) => {
+    captureConsole(t, "log");
+    await attendanceStore.upsert({ ...record("unal-rc", 100, [130, 140, 150], 0), attendanceUnaligned: true } as never);
+    await recalcAttendance("unal-rc");
+    const after = (await attendanceStore.get("unal-rc"))!;
+    assert.deepEqual(after.samples.map((s) => s.attendance), [30, 40, 50]);
+    assert.equal(after.attendanceBaseline, 100);
+  });
+});
+
+// Window edit and rebuild re-derive the figures the same way Recalculate does,
+// and say the same thing, once the record is saved and not before: a refused
+// edit changes nothing, so it reports nothing re-derived.
+describe("window edit and rebuild on a record they cannot re-base", () => {
+  const legacy = (key: string) => ({ ...record(key, 0, [500, 520, 540], 0), attendanceBaseline: null }) as never;
+  const notRebased = (lines: string[], key: string, action: string) =>
+    lines.filter((l) => l.startsWith(`[history] ${key}: ${action} `) && l.includes("not re-based"));
+
+  it("a window edit leaves a legacy record's raw counts and says so once", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    await attendanceStore.upsert(legacy("legacy-we"));
+    await editServiceWindow("legacy-we", { startedAt: new Date(T0 - 60_000).toISOString() });
+    const after = (await attendanceStore.get("legacy-we"))!;
+    assert.deepEqual(after.samples.map((s) => s.attendance), [500, 520, 540]);
+    assert.equal(after.attendanceBaseline, null);
+    assert.equal(notRebased(lines, "legacy-we", "window edit").length, 1, lines.join("\n"));
+  });
+
+  it("a refused window edit reports nothing re-derived", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    // Three hours of readings, cut to the first ten minutes: the taper keeps
+    // the early ones and the trim drops the rest, so samples remain to re-derive.
+    const raws = Array.from({ length: 180 }, (_, i) => 500 + i);
+    await attendanceStore.upsert({ ...record("legacy-wr", 0, raws, 0), attendanceBaseline: null } as never);
+    await assert.rejects(() => editServiceWindow("legacy-wr", { endedAt: new Date(T0 + 10 * 60_000).toISOString() }), WindowTrimsDataError);
+    assert.deepEqual(notRebased(lines, "legacy-wr", "window edit"), [], lines.join("\n"));
+  });
+
+  it("a rebuild leaves a record joined without aligning as stored and says so once", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    await attendanceStore.upsert({ ...record("unal-rb", 100, [130, 140, 150], 0), attendanceUnaligned: true } as never);
+    await rebuildServiceRecords("unal-rb");
+    const after = (await attendanceStore.get("unal-rb"))!;
+    assert.deepEqual(after.samples.map((s) => s.attendance), [30, 40, 50]);
+    assert.equal(after.attendanceBaseline, 100);
+    assert.equal(notRebased(lines, "unal-rb", "rebuild").length, 1, lines.join("\n"));
+  });
+});
+
+// The [history] line about samples left as stored, and the [history-edit] line
+// about a conversion to raw counts, are said once the record is saved: a save
+// that fails changed nothing, so nothing is reported.
+describe("what Recalculate, rebuild and merge say, and when", () => {
+  const legacy = (key: string, startMin = 0) =>
+    ({ ...record(key, 0, [500, 520, 540], startMin), attendanceBaseline: null }) as never;
+  const said = (lines: string[], text: string) => lines.filter((l) => l.includes(text));
+  const failSaves = (t: Parameters<typeof captureConsole>[0]) =>
+    (t as import("node:test").TestContext).mock.method(attendanceStore, "upsert", async () => {
+      throw new Error("disk full");
+    });
+
+  it("a merge with a legacy record says it converted to raw counts and left the samples as stored", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    await attendanceStore.upsert(legacy("say-src"));
+    await attendanceStore.upsert(record("say-tgt", 540, [540, 560, 580], 10) as never);
+    await mergeServiceRecords("say-src", "say-tgt");
+    assert.equal(said(lines, "converted to raw counts").filter((l) => l.startsWith("[history-edit] merge say-src -> say-tgt")).length, 1, lines.join("\n"));
+    assert.equal(said(lines, "[history] say-tgt: merge re-derived").length, 1, lines.join("\n"));
+  });
+
+  it("a merge whose save fails says neither", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    await attendanceStore.upsert(legacy("sayf-src"));
+    await attendanceStore.upsert(record("sayf-tgt", 540, [540, 560, 580], 10) as never);
+    failSaves(t);
+    await assert.rejects(() => mergeServiceRecords("sayf-src", "sayf-tgt"));
+    assert.deepEqual(said(lines, "converted to raw counts"), [], lines.join("\n"));
+    assert.deepEqual(said(lines, "re-derived"), [], lines.join("\n"));
+  });
+
+  it("a Recalculate whose save fails says nothing re-derived", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    await attendanceStore.upsert(legacy("sayr"));
+    failSaves(t);
+    await assert.rejects(() => recalcAttendance("sayr"));
+    assert.deepEqual(said(lines, "re-derived"), [], lines.join("\n"));
+  });
+
+  it("a rebuild whose attendance save fails says nothing re-derived", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    await attendanceStore.upsert(legacy("sayb"));
+    failSaves(t);
+    await rebuildServiceRecords("sayb").catch(() => {});
+    assert.deepEqual(said(lines, "re-derived"), [], lines.join("\n"));
   });
 });

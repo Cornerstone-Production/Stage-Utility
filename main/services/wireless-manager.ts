@@ -18,7 +18,7 @@ import { broadcast } from "./broadcaster.js";
 import { deviceManager, failureFields } from "./device-manager.js";
 import { secretsStore } from "./secrets.js";
 import { settingsStore } from "./settings-store.js";
-import { clampMeterRate } from "./settings-rules.js";
+import { METER_RATE_MS, clampMeterRate } from "./settings-rules.js";
 import {
   allCredentialKeys,
   foldSecrets,
@@ -85,7 +85,19 @@ class WirelessManager {
   async init(): Promise<void> {
     console.log("[wireless] init");
     const settings = await settingsStore.load();
-    this.meterRateMs = settings.wirelessMeterRateMs ?? 1000;
+    // Not written back: the operator's saved value stays until they set one.
+    const saved = settings.wirelessMeterRateMs;
+    this.meterRateMs = typeof saved === "number" && Number.isFinite(saved) ? clampMeterRate(saved) : 1000;
+    if (saved !== undefined && saved !== this.meterRateMs) {
+      if (typeof saved === "number" && Number.isFinite(saved)) {
+        console.warn(
+          `[wireless] the saved meter rate of ${scrub(saved)} ms is outside ${scrub(METER_RATE_MS.min)}..${scrub(METER_RATE_MS.max)} ms; ` +
+            `running at ${scrub(this.meterRateMs)} ms until it is set again`,
+        );
+      } else {
+        console.warn(`[wireless] the saved meter rate ${scrub(JSON.stringify(saved) ?? String(saved))} is not a number; using ${scrub(this.meterRateMs)} ms`);
+      }
+    }
     deviceManager.setMeterRate(this.meterRateMs);
 
     const configs = await wirelessStore.load();
@@ -147,9 +159,6 @@ class WirelessManager {
   }
 
   async setMeterRate(ms: number): Promise<{ ms: number }> {
-    // Floored, not just made non-negative. The route accepts any number >= 0,
-    // and 0 has no meaning here — it becomes setInterval(poll, 0), a busy loop
-    // that pegs a core on a Pi and floods the LAN with device polls.
     const next = clampMeterRate(ms);
     console.log(`[wireless] setMeterRate → ${scrub(next)}ms`);
     await settingsStore.patch({ wirelessMeterRateMs: next });
