@@ -31,13 +31,14 @@ async function boot(seed: (dir: string) => void, env: Record<string, string> = {
   mkdirSync(dir);
   writeFileSync(path.join(dir, "secrets.bin"), SECRETS);
   seed(dir);
+  const port = await tcpPort();
   const child = spawn(process.execPath, ["--import", "tsx", path.join(ROOT, "server.ts")], {
     cwd: ROOT,
     env: {
       ...process.env,
       STAGE_UTILITY_DATA: dir,
       HOME: path.join(dir, "home"),
-      STAGE_UTILITY_PORT: String(await tcpPort()),
+      STAGE_UTILITY_PORT: String(port),
       STAGE_UTILITY_KEY: "",
       STAGE_UTILITY_KEY_FILE: "",
       ...env,
@@ -48,7 +49,7 @@ async function boot(seed: (dir: string) => void, env: Record<string, string> = {
   const ended = await new Promise<number | "listening">((resolve) => {
     const onData = (chunk: Buffer) => {
       output += chunk.toString();
-      if (/listening on/.test(output)) {
+      if (output.includes(`[remote-server] listening on 0.0.0.0:${port}`)) {
         child.kill("SIGKILL");
         resolve("listening");
       }
@@ -85,6 +86,6 @@ describe("server.ts runs on with saved secrets unavailable when the key cannot b
   });
 
   test("a $STAGE_UTILITY_KEY that is not 32 bytes", async () => {
-    ranOn(await boot(() => {}, { STAGE_UTILITY_KEY: "dG9vIHNob3J0" }), /STAGE_UTILITY_KEY: .*decodes to 9 bytes, not 32/, "$STAGE_UTILITY_KEY");
+    ranOn(await boot(() => {}, { STAGE_UTILITY_KEY: "AAAA" }), /STAGE_UTILITY_KEY: .*decodes to 3 bytes, not 32/, "$STAGE_UTILITY_KEY");
   });
 });

@@ -36,7 +36,7 @@ async function start(): Promise<{ base: string; child: ChildProcess }> {
   await new Promise<void>((resolve, reject) => {
     const onData = (chunk: Buffer) => {
       output += chunk.toString();
-      if (/listening on/.test(output)) resolve();
+      if (output.includes(`[remote-server] listening on 0.0.0.0:${port}`)) resolve();
     };
     child.stdout!.on("data", onData);
     child.stderr!.on("data", onData);
