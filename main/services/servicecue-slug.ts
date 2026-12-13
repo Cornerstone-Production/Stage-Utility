@@ -63,7 +63,7 @@ export function findLayout<T extends Pick<ServiceCueLayout, "id" | "name" | "slu
  */
 export function assignSlugs(layouts: ServiceCueLayout[], reserved: Iterable<string> = []): ServiceCueLayout[] {
   const visit = layouts.map((_, i) => i).sort((a, b) => layouts[a].order - layouts[b].order || a - b);
-  const taken = new Set<string>([ALL_COLUMNS_SLUG, ...reserved]);
+  const taken = new Set<string>([ALL_COLUMNS_SLUG]);
   const slugs = new Map<number, string>();
   const claim = (i: number, slug: string) => {
     taken.add(slug);
@@ -74,6 +74,9 @@ export function assignSlugs(layouts: ServiceCueLayout[], reserved: Iterable<stri
     const have = layouts[i].slug;
     if (isSlug(have) && !taken.has(have)) claim(i, have);
   }
+  // Reserved only now: a layout here that already holds an address keeps it, so an address
+  // a skipped stored layout also holds never moves a public page. It is taken from the rest.
+  for (const slug of reserved) taken.add(slug);
   for (const i of visit) {
     const base = slugify(layouts[i].name);
     if (!slugs.has(i) && !taken.has(base)) claim(i, base);
