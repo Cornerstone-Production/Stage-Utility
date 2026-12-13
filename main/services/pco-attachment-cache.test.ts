@@ -18,7 +18,7 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 const dataDir = tempDataDir("attach-cache-");
 
 // Imported only after the data dir is set — getUserDataPath() memoises on first call.
-const { attachmentEtag, attachmentVersion, etagMatches, getAttachmentFile } = await import("./pco-attachment-cache.js");
+const { attachmentEtag, attachmentVersion, etagMatches, getAttachmentFile, mimeForExt } = await import("./pco-attachment-cache.js");
 
 const cacheDir = path.join(dataDir, "cache", "attachments");
 const realFetch = globalThis.fetch;
@@ -513,5 +513,46 @@ describe("attachment cache and a replaced file", () => {
     assert.equal(etagMatches('"50001234-stage.t0"', e), false);
     assert.equal(etagMatches(undefined, e), false);
     assert.equal(etagMatches("", e), false);
+  });
+});
+
+describe("the extension a cached file gets, and the type it is served as", () => {
+  // The extension comes from the content type first, the filename second, "bin" last.
+  const cases: [string | null, string, string][] = [
+    ["application/pdf", "x", "pdf"],
+    ["APPLICATION/PDF", "x", "pdf"],
+    ["image/png", "x", "png"],
+    ["image/jpeg", "x", "jpg"],
+    ["image/jpg", "x", "jpg"],
+    ["image/gif", "x", "gif"],
+    ["image/webp", "x", "webp"],
+    ["application/octet-stream", "Plot.PNG", "png"],
+    [null, "scan.jpeg", "jpeg"],
+    [null, "noextension", "bin"],
+    ["application/octet-stream", "a.toolongext", "bin"],
+  ];
+  for (const [contentType, filename, ext] of cases) {
+    test(`${contentType ?? "no type"} + ${filename} is cached as .${ext}`, async (t) => {
+      t.after(() => {
+        globalThis.fetch = realFetch;
+      });
+      globalThis.fetch = (async () => resp(200, Buffer.from("bytes"))) as typeof fetch;
+      const id = `ext-${contentType ?? "none"}-${filename}`.replace(/[^a-z0-9-]/gi, "_");
+      const file = await getAttachmentFile(id, contentType, filename, async () => "https://example.invalid/signed");
+      assert.equal(file?.ext, ext);
+      assert.ok(file?.path.endsWith(`.${ext}`));
+    });
+  }
+
+  test("mimeForExt serves the five known types and nothing else as octet-stream", () => {
+    assert.equal(mimeForExt("pdf"), "application/pdf");
+    assert.equal(mimeForExt("png"), "image/png");
+    assert.equal(mimeForExt("jpg"), "image/jpeg");
+    assert.equal(mimeForExt("jpeg"), "image/jpeg");
+    assert.equal(mimeForExt("gif"), "image/gif");
+    assert.equal(mimeForExt("webp"), "image/webp");
+    assert.equal(mimeForExt("svg"), "application/octet-stream");
+    assert.equal(mimeForExt("bin"), "application/octet-stream");
+    assert.equal(mimeForExt(""), "application/octet-stream");
   });
 });
