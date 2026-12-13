@@ -41,8 +41,10 @@ That includes an offset that takes the item to 0:00 or below: it reads as over
 at once. Only an item with no length at all, and no offset, counts up the time
 since it started instead. Each change to the length while the same item is live
 is logged once, with both values it is made of: `[pco] live item "Announcements"
-length 5:00 -> 0:00 (Item.length 5:00, Live offset 0:00 -> −5:00); no
-length left, the timer reads as over`.
+length 5:00 -> 0:00 (Item.length 5:00, Live offset 0:00 -> −5:00); pacing
+−3:00; no length left, the timer reads as over`, where `pacing` is how far the
+edit moves [Service pacing](../reference/widgets.md) (here, two minutes into the
+item).
 
 A **service window** is the same one the integration reconnect schedule uses:
 PCO's rehearsal and service times widened by the lead and tail configured under

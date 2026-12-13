@@ -884,7 +884,7 @@ class PcoService {
    * length_offset — because which of them a Live edit moves is what the reading
    * of the length depends on.
    */
-  private noteLiveLength(key: string, title: string, next: LiveLengthReading): void {
+  private noteLiveLength(key: string, title: string, next: LiveLengthReading, nowMs: number): void {
     const last = this.liveLengths.get(key);
     this.liveLengths.delete(key);
     this.liveLengths.set(key, next);
@@ -897,10 +897,19 @@ class PcoService {
     // "a -> b" for a value that moved, the value alone for one that did not.
     const moved = (from: string, to: string) => (from === to ? to : `${from} -> ${to}`);
     const over = next.lengthSec != null && next.lengthSec <= 0 ? "; no length left, the timer reads as over" : "";
+    // What the edit does to Service pacing (renderer/main/service-pacing.ts): the
+    // move in the item's projected end, max(elapsed, length) before and after.
+    // The change only — the drift itself is the timeline's, not this reading's.
+    let pacing = "";
+    const elapsedSec = (nowMs - Date.parse(next.liveStartAt)) / 1000;
+    if (last.lengthSec != null && next.lengthSec != null && Number.isFinite(elapsedSec)) {
+      const shift = Math.max(elapsedSec, next.lengthSec) - Math.max(elapsedSec, last.lengthSec);
+      pacing = `; pacing ${formatSignedHms(shift, { zero: "±0:00" })}`;
+    }
     console.log(
       `[pco] live item "${scrub(title)}" length ${scrub(len(last.lengthSec))} -> ${scrub(len(next.lengthSec))} ` +
         `(Item.length ${scrub(moved(len(last.planLen), len(next.planLen)))}, ` +
-        `Live offset ${scrub(moved(off(last.offset), off(next.offset)))})${scrub(over)}`,
+        `Live offset ${scrub(moved(off(last.offset), off(next.offset)))})${scrub(pacing)}${scrub(over)}`,
     );
   }
 
@@ -2178,7 +2187,7 @@ class PcoService {
       // to 0:00 or below is a length that has run out: the timer counts on past
       // zero into over, as Planning Center shows it, rather than counting up.
       const lengthSec = planLen > 0 || offset !== 0 ? adjLen : null;
-      this.noteLiveLength(`${serviceTypeId}/${planId}`, planItem.title, { itemId: planItem.id, liveStartAt, lengthSec, planLen, offset });
+      this.noteLiveLength(`${serviceTypeId}/${planId}`, planItem.title, { itemId: planItem.id, liveStartAt, lengthSec, planLen, offset }, Date.now());
       // Service-ended: the church marks the end with a "SERVICE END" header; once the
       // live controller reaches/passes it (operators park on a trailing buffer item
       // like "Stream Buffer"/"End of Service"), the service is over. Only trip on an

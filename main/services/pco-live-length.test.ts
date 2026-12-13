@@ -8,7 +8,7 @@
 //
 // Drives the real getLive over a fetch stub (two or three polls per case), then
 // the real computePcoTimer a second apart, so a count-up shows as seconds rising.
-// The dates are in 2099: nothing here reads the real clock.
+// The dates are in 2099 and the clock is mocked: nothing here reads the real one.
 //
 // NOT covered here: what the stage display's caption says ("PCO Live · over" vs
 // "· elapsed") and its red. stage-display-view.tsx has no test harness; that was
@@ -16,7 +16,7 @@
 // colour for a zero-length item.
 
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, test } from "node:test";
+import { afterEach, beforeEach, describe, mock, test } from "node:test";
 
 import { computePcoTimer } from "../../renderer/main/pco-timer.js";
 import { pcoService } from "./pco-service.js";
@@ -74,6 +74,9 @@ let lines: string[] = [];
 const orig = { log: console.log, warn: console.warn, error: console.error };
 
 beforeEach(() => {
+  // The server's clock, 2:00 into the item: the [pco] line's pacing shift is
+  // measured from it.
+  mock.timers.enable({ apis: ["Date"], now: AT });
   serviceWindow.setWindows([]);
   serviceWindow.setSchedule({ ...DEFAULT_RECONNECT_SCHEDULE });
   pcoService.clearCache();
@@ -92,6 +95,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  mock.timers.reset();
   console.log = orig.log;
   console.warn = orig.warn;
   console.error = orig.error;
@@ -163,7 +167,7 @@ describe("a live item's length changed in Planning Center Live", () => {
     assert.equal(dto.lengthSec, 1560);
     assert.deepEqual([a.countUp, a.over, a.seconds, rising], [false, false, 1500, false]);
     assert.deepEqual(lengthLines(), [
-      '[pco] live item "Announcements" length 29:00 -> 26:00 (Item.length 30:00, Live offset −1:00 -> −4:00)',
+      '[pco] live item "Announcements" length 29:00 -> 26:00 (Item.length 30:00, Live offset −1:00 -> −4:00); pacing −3:00',
     ]);
   });
 
@@ -197,8 +201,8 @@ describe("the [pco] line for a live length change", () => {
     await poll();
     await poll();
     assert.deepEqual(lengthLines(), [
-      '[pco] live item "Announcements" length 5:00 -> 3:00 (Item.length 5:00, Live offset 0:00 -> −2:00)',
-      '[pco] live item "Announcements" length 3:00 -> 0:00 (Item.length 5:00, Live offset −2:00 -> −5:00); no length left, the timer reads as over',
+      '[pco] live item "Announcements" length 5:00 -> 3:00 (Item.length 5:00, Live offset 0:00 -> −2:00); pacing −2:00',
+      '[pco] live item "Announcements" length 3:00 -> 0:00 (Item.length 5:00, Live offset −2:00 -> −5:00); pacing −1:00; no length left, the timer reads as over',
     ]);
   });
 
@@ -207,7 +211,7 @@ describe("the [pco] line for a live length change", () => {
     st.lengthOffset = -330;
     await poll();
     assert.deepEqual(lengthLines(), [
-      '[pco] live item "Announcements" length 5:00 -> −0:30 (Item.length 5:00, Live offset 0:00 -> −5:30); no length left, the timer reads as over',
+      '[pco] live item "Announcements" length 5:00 -> −0:30 (Item.length 5:00, Live offset 0:00 -> −5:30); pacing −3:00; no length left, the timer reads as over',
     ]);
   });
 

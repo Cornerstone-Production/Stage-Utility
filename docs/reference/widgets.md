@@ -117,6 +117,13 @@ while the current item runs long, so it answers "are we going to finish on time"
 not "was that item long". It needs a recorded service timeline; without one it
 shows nothing.
 
+A live cut or extension in Planning Center Live counts at once. Pacing projects
+where the current item will now end: cut a 30:00 item to 27:00 a minute in and a
+service 3:03 behind reads 0:03 behind straight away, holds there until 27:00,
+and then grows as the item runs past it. Each item is still judged against the
+length it had when it went live, so the figure does not jump when an edited
+item ends. An item cut below what it has already run reads as ended now.
+
 An item Planning Center Live had already been sitting on before this recording
 began — left running from an earlier session, e.g. an operator who forgot to
 advance PCO Live after a previous service — does not count toward pacing: it is

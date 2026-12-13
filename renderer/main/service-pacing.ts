@@ -14,6 +14,11 @@
  * plan. Negative = ahead, positive = behind. `null` when there is no honest
  * answer (no recording, or no live item to anchor the baseline).
  *
+ * `pcoLive` carries a live edit: Planning Center Live's length for the item on
+ * air (its plan length plus the operator's length offset). A cut or extension
+ * moves the figure at once — projected drift — rather than only once the item
+ * runs past its new end. Without it, the math is the recorded timeline's alone.
+ *
  * Reproduces the widget's original math exactly when `tl.pacingResetAt` is
  * null (see service-pacing.test.ts's byte-identical fixture) — this file only
  * adds the reset rule on top of it:
@@ -26,7 +31,11 @@
  *   - the baseline start moves forward to the reset instant when the first
  *     remaining item began before it
  */
-export function servicePacing(tl: ServiceTimeline | null, serverNowMs: number): { deltaSec: number | null } {
+export function servicePacing(
+  tl: ServiceTimeline | null,
+  serverNowMs: number,
+  pcoLive?: Pick<PcoLiveDTO, "currentItemId" | "lengthSec"> | null,
+): { deltaSec: number | null } {
   if (!tl) return { deltaSec: null };
 
   const resetMs = tl.pacingResetAt ? Date.parse(tl.pacingResetAt) : NaN;
@@ -46,7 +55,7 @@ export function servicePacing(tl: ServiceTimeline | null, serverNowMs: number): 
   const startMs = Number.isFinite(firstStartMs) ? (hasReset ? Math.max(firstStartMs, resetMs) : firstStartMs) : NaN;
 
   let plannedElapsed = 0;
-  let live: { startedAt: string; plannedLengthSec: number | null } | null = null;
+  let live: { itemId: string; startedAt: string; plannedLengthSec: number | null } | null = null;
   for (const it of scoped) {
     // Finished items add their planned length; an item PCO gave no planned
     // time falls back to its actual so it reads neutral (not "behind").
@@ -61,6 +70,15 @@ export function servicePacing(tl: ServiceTimeline | null, serverNowMs: number): 
   const liveElapsed = Math.max(0, (serverNowMs - liveBaselineMs) / 1000);
   const livePlanned = live.plannedLengthSec ?? liveElapsed;
   plannedElapsed += Math.min(liveElapsed, livePlanned);
+  // A live edit (Planning Center Live's length offset) counts at once, by how
+  // far it moves the item's projected end: max(elapsed, edited length) against
+  // max(elapsed, planned). The planned length stays the one recorded at go-live,
+  // so an item that completes is judged actual - planned, as every other is,
+  // and the figure does not jump when it ends. With no edit this adds exactly
+  // 0; an item recorded with no plan, or Live on another item, is left alone.
+  if (live.plannedLengthSec != null && pcoLive?.lengthSec != null && pcoLive.currentItemId === live.itemId) {
+    plannedElapsed -= Math.max(liveElapsed, pcoLive.lengthSec) - Math.max(liveElapsed, livePlanned);
+  }
 
   return { deltaSec: (serverNowMs - startMs) / 1000 - plannedElapsed };
 }
