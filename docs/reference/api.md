@@ -259,7 +259,7 @@ string with text in it, `enabled` a boolean and `config` an object, or the edit 
 refused with `400` and nothing is stored. An OSC or RossTalk `config` also holds
 only its own fields (`host` text, `port` an integer 1 to 65535, RossTalk's
 `family` `carbonite` or `ultrix`, OSC's `subscribeAddress` text and
-`subscribeIntervalSec` a positive number); a wireless connection's `config` is
+`subscribeIntervalSec` a number from 1 to 60); a wireless connection's `config` is
 whatever its provider declares. An id the list does not hold answers `404` on an
 update or a remove, and on a wireless or RossTalk test (an OSC test answers `{ok: false}`).
 
