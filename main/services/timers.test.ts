@@ -98,6 +98,19 @@ describe("armTimeout and armInterval", () => {
     assert.equal(fired, 1, "fired again");
   });
 
+  // 3e9 splits into two equal steps, so a step rounded down is still exact
+  // there. These do not split evenly: a step rounded down would fire early.
+  for (const ms of [3e9 + 1, 4_294_967_311, 5 * MAX_TIMER_MS + 3]) {
+    test(`an uneven long wait (${ms} ms) never fires early, and is late by less than one ms a step`, () => {
+      let fired = 0;
+      armTimeout(() => (fired += 1), ms);
+      mock.timers.tick(ms - 1);
+      assert.equal(fired, 0, "fired early");
+      mock.timers.tick(Math.ceil(ms / MAX_TIMER_MS));
+      assert.equal(fired, 1, "fired too late");
+    });
+  }
+
   test("a long one-shot is stopped by cleared, like any timeout", () => {
     let fired = 0;
     const handle = armTimeout(() => (fired += 1), 5 * MAX_TIMER_MS);
@@ -195,9 +208,32 @@ const TIMER = /^set(Timeout|Interval)$/;
 const ARITHMETIC = new Set([ts.SyntaxKind.AsteriskToken, ts.SyntaxKind.PlusToken, ts.SyntaxKind.MinusToken, ts.SyntaxKind.SlashToken]);
 
 /** `setTimeout`, `globalThis.setTimeout` or `global.setTimeout` (and the same for setInterval). */
+const GLOBALS = ["global", "globalThis"];
+/** Node's timers module by every name it answers to: its exports are the same
+ *  timers (or promise forms of them), out of reach of a scan for the globals. */
+const TIMERS_MODULES = new Set(["node:timers", "timers", "node:timers/promises", "timers/promises"]);
+
+/** `setTimeout`, `globalThis.setTimeout`, `global["setTimeout"]` (and the same for setInterval). */
 function isTimerName(e: ts.Expression): boolean {
   if (ts.isIdentifier(e)) return TIMER.test(e.text);
-  return ts.isPropertyAccessExpression(e) && TIMER.test(e.name.text) && ts.isIdentifier(e.expression) && ["global", "globalThis"].includes(e.expression.text);
+  if (ts.isPropertyAccessExpression(e)) return TIMER.test(e.name.text) && ts.isIdentifier(e.expression) && GLOBALS.includes(e.expression.text);
+  return (
+    ts.isElementAccessExpression(e) &&
+    ts.isStringLiteralLike(e.argumentExpression) &&
+    TIMER.test(e.argumentExpression.text) &&
+    ts.isIdentifier(e.expression) &&
+    GLOBALS.includes(e.expression.text)
+  );
+}
+
+/** A module name that is Node's timers: an import, a require() or an import(). */
+function namesTimersModule(n: ts.Node): boolean {
+  if (ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) {
+    return !!n.moduleSpecifier && ts.isStringLiteral(n.moduleSpecifier) && TIMERS_MODULES.has(n.moduleSpecifier.text);
+  }
+  if (!ts.isCallExpression(n) || !n.arguments[0] || !ts.isStringLiteralLike(n.arguments[0])) return false;
+  const loads = n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === "require");
+  return loads && TIMERS_MODULES.has(n.arguments[0].text);
 }
 
 /** The number `e` fixes, or null: a literal, arithmetic on literals, or a
@@ -243,28 +279,42 @@ function declaredNames(file: string, text?: string): Map<string, ts.Expression |
 /** Every raw timer in `file` whose delay is not a constant Node can hold, and every timer handed on as a value. */
 function rawTimersIn(file: string, text?: string): string[] {
   const consts = declaredNames(file, text);
+  // A spread anywhere in the arguments hides which one is the delay.
+  const spread = (c: ts.CallExpression) => c.arguments.some(ts.isSpreadElement);
   const calls = scanSource(
     file,
-    (n) => ts.isCallExpression(n) && isTimerName(n.expression) && n.arguments.length > 1 && !safeConstantDelay(n.arguments[1], consts),
+    (n) =>
+      ts.isCallExpression(n) &&
+      isTimerName(n.expression) &&
+      (spread(n) || (n.arguments.length > 1 && !safeConstantDelay(n.arguments[1], consts))),
     text,
   ).map(({ node, at }) => {
     const call = node as ts.CallExpression;
-    return `${at}: ${call.expression.getText()}(…, ${call.arguments[1].getText().replace(/\s+/g, " ")})`;
+    const args = spread(call) ? call.arguments.map((a) => a.getText()).join(", ") : `…, ${call.arguments[1].getText()}`;
+    return `${at}: ${call.expression.getText()}(${args.replace(/\s+/g, " ")})`;
   });
+  const modules = scanSource(file, namesTimersModule, text).map(({ node, at }) => `${at}: ${node.getText().replace(/\s+/g, " ").slice(0, 60)} (Node's timers module)`);
   const values = scanSource(
     file,
     (n) => {
       if (!ts.isIdentifier(n) || !TIMER.test(n.text)) return false;
       const p = n.parent;
       if (ts.isCallExpression(p) && p.expression === n) return false; // a call, above
-      if (ts.isPropertyAccessExpression(p) && p.name === n) return ts.isIdentifier(p.expression) && ["global", "globalThis"].includes(p.expression.text) && !(ts.isCallExpression(p.parent) && p.parent.expression === p);
+      if (ts.isPropertyAccessExpression(p) && p.name === n) return ts.isIdentifier(p.expression) && GLOBALS.includes(p.expression.text) && !(ts.isCallExpression(p.parent) && p.parent.expression === p);
       if ((ts.isPropertyAssignment(p) || ts.isPropertySignature(p) || ts.isMethodDeclaration(p) || ts.isPropertyDeclaration(p)) && p.name === n) return false; // a key named setTimeout
       if (ts.isTypeQueryNode(p) || ts.isQualifiedName(p)) return false; // ReturnType<typeof setTimeout>
+      if (ts.isImportSpecifier(p)) return false; // the import itself is listed, below
       return true;
     },
     text,
   ).map(({ node, at }) => `${at}: ${node.parent.getText().replace(/\s+/g, " ").slice(0, 60)} (as a value)`);
-  return [...calls, ...values];
+  // `global["setTimeout"]` not called: the same value under a string key.
+  const keyed = scanSource(
+    file,
+    (n) => isTimerName(n as ts.Expression) && ts.isElementAccessExpression(n) && !(ts.isCallExpression(n.parent) && n.parent.expression === n),
+    text,
+  ).map(({ node, at }) => `${at}: ${node.getText()} (as a value)`);
+  return [...calls, ...values, ...keyed, ...modules];
 }
 
 // Each entry: the timer, then why its delay is bounded. Sorted, one per line:
@@ -318,7 +368,18 @@ describe("every raw timer in main/ has a constant delay", () => {
         const later = setTimeout;
         return { setInterval };
       }
-      const g = (WAIT: number) => setTimeout(fn, WAIT);`;
+      const g = (WAIT: number) => setTimeout(fn, WAIT);
+      import * as nodeTimers from "node:timers";
+      import { setTimeout as sleep } from "node:timers/promises";
+      const legacy = require("timers");
+      function h(ms: number) {
+        globalThis["setInterval"](fn, ms);
+        globalThis["setTimeout"](fn, 250);
+        const keyed = global["setTimeout"];
+        const args = [fn, 5] as const;
+        setInterval(...args);
+        setTimeout(fn, ...[5]);
+      }`;
     assert.deepEqual(rawTimersIn("sample.ts", sample), [
       "sample.ts:f: setTimeout(…, ms)",
       "sample.ts:f: setInterval(…, soft)",
@@ -326,8 +387,15 @@ describe("every raw timer in main/ has a constant delay", () => {
       "sample.ts:f: setInterval(…, MONTH)",
       "sample.ts:f: setTimeout(…, -1)",
       "sample.ts:g: setTimeout(…, WAIT)",
+      'sample.ts:h: globalThis["setInterval"](…, ms)',
+      "sample.ts:h: setInterval(...args)",
+      "sample.ts:h: setTimeout(fn, ...[5])",
       "sample.ts:f: later = setTimeout (as a value)",
       "sample.ts:f: setInterval (as a value)",
+      'sample.ts:h: global["setTimeout"] (as a value)',
+      'sample.ts:<module>: import * as nodeTimers from "node:timers"; (Node\'s timers module)',
+      'sample.ts:<module>: import { setTimeout as sleep } from "node:timers/promises"; (Node\'s timers module)',
+      'sample.ts:<module>: require("timers") (Node\'s timers module)',
     ]);
   });
 });
