@@ -6,6 +6,7 @@ import { DataStore } from "./data-store.js";
 import { firstFree } from "./first-free.js";
 import { slugText } from "./slug.js";
 import { asArray, checked } from "./restore-check.js";
+import { isRecord } from "../types/is-record.js";
 import { SERVICECUE_LOG_TAG } from "./servicecue-legacy-names.js";
 import { announceServiceCueListsSaved } from "./servicecue-lists-changed.js";
 
@@ -16,9 +17,35 @@ const store = new DataStore<CategoryRole[]>("servicecue-roles.json", [], "config
 
 store.onSaved(announceServiceCueListsSaved);
 
+/** At most this many roles, members in a role, and characters in a role's id, name or member. */
+export const MAX_ROLES = 500;
+export const MAX_ROLE_MEMBERS = 200;
+export const MAX_ROLE_TEXT = 200;
+
+const roleText = (v: unknown): v is string => typeof v === "string" && v.length <= MAX_ROLE_TEXT;
+
+/**
+ * Why POST /api/servicecue/roles refuses this list, or null: at most MAX_ROLES roles, each
+ * with a text id and name and a list of text members, within the bounds above. A field a role
+ * does not have is not a refusal; cleanRoles drops it.
+ */
+export function rolesRefusal(raw: unknown): string | null {
+  if (!Array.isArray(raw)) return "body.roles (array) required";
+  if (raw.length > MAX_ROLES) return `At most ${MAX_ROLES} roles.`;
+  for (const [i, r] of raw.entries()) {
+    const which = `Role ${i + 1}`;
+    if (!isRecord(r) || !roleText(r.id) || !roleText(r.name)) return `${which} needs an id and a name of at most ${MAX_ROLE_TEXT} characters.`;
+    if (r.members === undefined) continue;
+    if (!Array.isArray(r.members) || r.members.length > MAX_ROLE_MEMBERS || !r.members.every(roleText)) {
+      return `${which}'s members must be a list of at most ${MAX_ROLE_MEMBERS} category names, each at most ${MAX_ROLE_TEXT} characters.`;
+    }
+  }
+  return null;
+}
+
 /**
  * What POST /api/servicecue/roles saves of a list: roles with a text id and a
- * name that is not blank, the name trimmed, members trimmed and deduplicated.
+ * name that is not blank, the name trimmed, text members trimmed and deduplicated.
  * Shared by that route and a config restore.
  */
 export function cleanRoles(roles: readonly unknown[]): CategoryRole[] {
@@ -27,7 +54,7 @@ export function cleanRoles(roles: readonly unknown[]): CategoryRole[] {
     .map((r) => ({
       id: r.id,
       name: r.name.trim(),
-      members: [...new Set((Array.isArray(r.members) ? r.members : []).map((m) => String(m).trim()).filter(Boolean))],
+      members: [...new Set((Array.isArray(r.members) ? r.members : []).filter((m): m is string => typeof m === "string").map((m) => m.trim()).filter(Boolean))],
     }));
 }
 

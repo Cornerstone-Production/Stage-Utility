@@ -20,6 +20,7 @@ import { servicecuePublisher } from "../servicecue-publisher-instance.js";
 import { LayoutNameRefused } from "../servicecue-slug.js";
 import { layoutsRefusal } from "../servicecue-layout-shape.js";
 import { serviceTypeIdsRefusal } from "../servicecue-config-store.js";
+import { rolesRefusal } from "../servicecue-roles-store.js";
 import { scrub } from "../scrub.js";
 
 export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
@@ -178,8 +179,10 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
 
     if (method === "POST" && pathname === "/api/servicecue/roles") {
       const body = await readJsonObject(req);
-      if (!Array.isArray(body.roles)) {
-        error(res, "body.roles (array) required");
+      const refusal = rolesRefusal(body.roles);
+      if (refusal) {
+        console.warn(`[servicecue] refused a roles save: ${scrub(refusal)}`);
+        error(res, refusal);
         return;
       }
       json(res, await stageController.saveServiceCueRoles(body.roles as CategoryRole[]));
