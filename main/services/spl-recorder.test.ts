@@ -20,6 +20,7 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 tempDataDir("stage-spl-rerun-", { home: true });
 
 const { splRecorder } = await import("./spl-recorder.js");
+const { flattenMetrics } = await import("./smaart-protocol.js");
 
 type Metrics = Record<string, { max: number | null; avg: number | null; leq?: number | null; count: number }>;
 type Item = {
@@ -135,6 +136,49 @@ describe("spl-recorder: a re-run item gets its own entry", () => {
       for (const f of ["max", "count", "leq", "avg"]) {
         delete (Object.prototype as Record<string, unknown>)[f];
         delete (Object as unknown as Record<string, unknown>)[f];
+      }
+    }
+  });
+
+  it("records metrics named after Object's own methods, from Smaart's JSON, without touching Object.prototype", () => {
+    // Through flattenMetrics, as a reading arrives. Twice, so the second
+    // sample finds the first's entry: that lookup is where toString read
+    // Object.prototype.toString and wrote max onto it. Both a fresh item and
+    // one resumed from disk (a plain object) are covered.
+    const reading = () => ({
+      meterId: "m1",
+      metrics: flattenMetrics(JSON.parse('[{"toString":91},{"hasOwnProperty":93},{"__proto__":95},{"constructor":97},{"SPL A Slow":80}]')),
+    });
+    const clean = () => {
+      for (const f of ["max", "count", "leq", "avg"]) {
+        assert.equal((Object.prototype.toString as unknown as Record<string, unknown>)[f], undefined, `toString gained ${f}`);
+        assert.equal((Object.prototype.hasOwnProperty as unknown as Record<string, unknown>)[f], undefined, `hasOwnProperty gained ${f}`);
+        assert.equal((Object.prototype as Record<string, unknown>)[f], undefined, `Object.prototype gained ${f}`);
+        assert.equal((Object as unknown as Record<string, unknown>)[f], undefined, `Object gained ${f}`);
+      }
+    };
+    try {
+      assert.equal(Object.getPrototypeOf(reading().metrics), null);
+      const fresh = () => rec.current!.items.at(-1)!;
+      for (const resumed of [false, true]) {
+        if (resumed) rec.current!.items = [JSON.parse(JSON.stringify(firstRun(new Date(Date.now() - 50_000).toISOString())))];
+        else rec.current!.items = [];
+        rec.recordSample("doors", "Doors", "item", reading(), Date.now());
+        rec.recordSample("doors", "Doors", "item", reading(), Date.now());
+        clean();
+        const m = fresh().metrics as Record<string, { max: number | null; count: number }>;
+        assert.equal(m["toString"]?.count, 2, "toString was not recorded");
+        assert.equal(m["toString"]?.max, 91);
+        assert.equal(m["hasOwnProperty"]?.count, 2, "hasOwnProperty was not recorded");
+        assert.equal(m["hasOwnProperty"]?.max, 93);
+        // The two names an import refuses are passed over, so the box's own
+        // export still imports (archive-check.ts).
+        assert.equal(Object.hasOwn(m, "__proto__"), false);
+        assert.equal(Object.hasOwn(m, "constructor"), false);
+      }
+    } finally {
+      for (const target of [Object.prototype, Object.prototype.toString, Object.prototype.hasOwnProperty, Object]) {
+        for (const f of ["max", "count", "leq", "avg"]) delete (target as unknown as Record<string, unknown>)[f];
       }
     }
   });

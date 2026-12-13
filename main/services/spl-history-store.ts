@@ -64,7 +64,9 @@ class SplHistoryStore extends KeyedRecordStore<ServiceSplHistory> {
       for (const key of keys) {
         if (!isSafeFieldName(key)) continue;
         const parts = r.items.map((it) => {
-          const stat = it.metrics?.[key];
+          // Own keys only: a stored record's metrics are a plain object, and
+          // a metric named toString would otherwise read Object.prototype's.
+          const stat = it.metrics && Object.hasOwn(it.metrics, key) ? it.metrics[key] : undefined;
           if (stat) return { leq: stat.leq ?? null, max: stat.max ?? null, count: stat.count ?? 0 };
           // Same fallback, same condition: only for the record's OWN legacy
           // metric name. An item that simply did not record THIS metric
