@@ -2319,6 +2319,9 @@ export class StageController {
     const retry = this.rolloverRetry?.planId === planId ? this.rolloverRetry : null;
     if (retry && Date.now() < retry.at) return this.setRolloverHeld(null);
     const ended = await this.planEnd(this.state.serviceTypeId, planId);
+    // The followed plan can change while its end is read. What came back is about a
+    // plan no longer followed: no hold for it, no rollover off the one chosen since.
+    if (this.state.planId !== planId) return;
     // An end that cannot be read changes nothing: a held plan stays said, and none is
     // said on a guess.
     if (!ended) return;
@@ -2331,12 +2334,12 @@ export class StageController {
     // attention for as long as it holds, with the way to pick another plan.
     if (this.followedPlanLive()) {
       this.setRolloverHeld({ planId, planTitle: this.state.planTitle, planDates: this.state.planDates, endsAt: new Date(end).toISOString() });
-      if (this.rolloverWaitSaidFor !== this.state.planId) {
-        this.rolloverWaitSaidFor = this.state.planId;
+      if (this.rolloverWaitSaidFor !== planId) {
+        this.rolloverWaitSaidFor = planId;
         const live = this.lastLive!;
         const item = live.currentItemTitle ?? live.label ?? live.currentItemId;
         console.log(
-          `[stage-controller] auto rollover waits: plan ${scrub(this.state.planId)} ended ${scrub(Math.round((Date.now() - end) / 60_000))} min ago, Planning Center still reports it live (item ${scrub(item)})`,
+          `[stage-controller] auto rollover waits: plan ${scrub(planId)} ended ${scrub(Math.round((Date.now() - end) / 60_000))} min ago, Planning Center still reports it live (item ${scrub(item)})`,
         );
       }
       return;
@@ -2346,20 +2349,25 @@ export class StageController {
     console.log(
       `[stage-controller] auto rollover — plan ${scrub(planId)} ended >1h ago, selecting next`,
     );
-    const from = planId;
-    this.autoAdvancedFromPlanId = from;
-    await this.selectGlobalNextPlan().catch((err) =>
+    this.autoAdvancedFromPlanId = planId;
+    await this.selectGlobalNextPlan({ from: planId }).catch((err) =>
       console.error("[stage-controller] auto rollover error:", scrubError(err)),
     );
+    // Auto mode turned off while it scanned: nothing was applied, and the rollover
+    // is not spent, so turning it back on rolls over from this plan.
+    if (this.state.planMode !== "auto") {
+      this.autoAdvancedFromPlanId = null;
+      return;
+    }
     // A retry is keyed to its plan, so one left behind by a plan that moved is
     // never read again: nothing to clear here.
-    if (this.state.planId !== from) return;
+    if (this.state.planId !== planId) return;
     // Nothing moved: Planning Center could not be read, so the rollover is not
     // spent. Tried again after a wait that doubles, not on the next 1 s tick.
     this.autoAdvancedFromPlanId = null;
     const delayMs = retry ? Math.min(retry.delayMs * 2, StageController.ROLLOVER_RETRY_MAX_MS) : StageController.ROLLOVER_RETRY_MS;
-    this.rolloverRetry = { planId: from, at: Date.now() + delayMs, delayMs };
-    console.warn(`[stage-controller] auto rollover — still on plan ${scrub(from)}; trying again in ${scrub(Math.round(delayMs / 1000))} s`);
+    this.rolloverRetry = { planId, at: Date.now() + delayMs, delayMs };
+    console.warn(`[stage-controller] auto rollover — still on plan ${scrub(planId)}; trying again in ${scrub(Math.round(delayMs / 1000))} s`);
   }
 
   /** What Home's Needs attention says about a held plan. Broadcast only when it changes:
@@ -2465,9 +2473,20 @@ export class StageController {
    * Cross-service-type auto-follow: finds the nearest upcoming plan across all
    * allowed service types and switches to it. Empty allowedServiceTypeIds = all
    * service types are candidates.
+   *
+   * `from` is the plan an auto rollover is moving off. The scan reads Planning
+   * Center for seconds, and an operator can pick a plan or turn auto mode off
+   * meanwhile: with `from` it applies nothing once either has happened.
    */
-  async selectGlobalNextPlan(opts: { surfaceHold?: boolean } = {}): Promise<StageState> {
+  async selectGlobalNextPlan(opts: { surfaceHold?: boolean; from?: string } = {}): Promise<StageState> {
     this.assertPco();
+    // The plan the scan expects to find followed, until it changes it itself.
+    let expected: string | null | undefined = opts.from;
+    const overtaken = (): boolean => {
+      if (expected === undefined || (this.state.planId === expected && this.state.planMode === "auto")) return false;
+      console.log(`[stage-controller] auto rollover — the plan or the mode changed while Planning Center was read; leaving what was chosen`);
+      return true;
+    };
     console.log("[stage-controller] selectGlobalNextPlan — scanning allowed service types");
 
     const allTypes = await pcoService.listServiceTypes(this.pcoAppId!, this.pcoSecret!);
@@ -2562,7 +2581,7 @@ export class StageController {
     const heldReason = this.state.planId && this.state.serviceTypeId ? failures.get(this.state.serviceTypeId) : undefined;
     if (best && heldReason !== undefined && !(await this.followedPlanOverSaid())) {
       const live = await this.liveElsewhere(answered);
-      if (!live.candidate) return this.holdFollowedPlan(candidates, heldReason, live.why, opts.surfaceHold === true);
+      if (!live.candidate) return overtaken() ? this.state : this.holdFollowedPlan(candidates, heldReason, live.why, opts.surfaceHold === true);
       console.log(
         `[plans] following ${scrub(live.candidate.type.name)}'s plan ${scrub(live.candidate.plan.id)} (${scrub(live.candidate.plan.title)}), live in Planning Center, while the followed plan's service type cannot be read`,
       );
@@ -2572,10 +2591,12 @@ export class StageController {
     if (!best) {
       // No candidate has any upcoming plans — clear plan, keep service type or set null.
       console.log("[stage-controller] selectGlobalNextPlan — no upcoming plans found across all candidates");
+      if (overtaken()) return this.state;
       await this.clearPlan();
       return this.state;
     }
 
+    if (overtaken()) return this.state;
     // The service type's name and the plan's title are whatever somebody typed
     // into Planning Center. A plan titled `Sunday AM\n[stage-controller] plan
     // switched to 99999` used to become a second line on /log — which renders
@@ -2585,8 +2606,12 @@ export class StageController {
     );
 
     // Switch service type if needed and reload display slots.
-    if (this.state.serviceTypeId !== best.type.id) await this.applyServiceType(best.type);
-
+    if (this.state.serviceTypeId !== best.type.id) {
+      await this.applyServiceType(best.type);
+      // It follows no plan now, which is what the check before applyPlan expects.
+      if (expected !== undefined) expected = null;
+    }
+    if (overtaken()) return this.state;
     await this.applyPlan(best.plan);
     return this.state;
   }
