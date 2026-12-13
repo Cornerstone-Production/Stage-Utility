@@ -18,7 +18,8 @@ writeFileSync(file, JSON.stringify([{ id: "a", name: "A", order: 0, columnRoles:
 
 const { serviceCueRoutes } = await import("./servicecue-routes.js");
 const { appSource, servicecuePublisher } = await import("../servicecue-publisher-instance.js");
-const { publicLayout } = await import("../servicecue-publish-docs.js");
+const { harness, installPublisherHooks, lastPut, publishAll } = await import("../fixtures/publisher-harness.js");
+installPublisherHooks();
 const { callRoute } = await import("./route-harness.js");
 const { stageController } = await import("../stage-controller.js");
 const { applyViewBundle } = await import("../view-import.js");
@@ -26,8 +27,13 @@ servicecuePublisher.nudge = () => undefined;
 
 const stored = () => JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>[];
 const ids = (list: unknown) => (list as { id: string }[]).map((l) => l.id);
-/** The layouts document exactly as the publisher builds it. */
-const published = async () => JSON.stringify((await appSource.layouts()).map(publicLayout));
+/** The layouts document as the real publisher sends it, reading the app's own store. */
+async function published(): Promise<string> {
+  const h = await harness();
+  h.source.layouts = () => appSource.layouts();
+  await publishAll(h);
+  return lastPut(h, "servicecue-layouts")!;
+}
 
 describe("a ServiceCue layout already stored in a shape no reader takes", () => {
   it("is left out of the list, which still reads after a restart", async () => {
