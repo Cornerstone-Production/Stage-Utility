@@ -105,9 +105,11 @@ function bestVersionPaths(list: unknown[]): string[] {
   return entries.sort((a, b) => b.ver - a.ver).map((e) => e.path);
 }
 
-/** Flatten Smaart's `metrics: [{k:v}, …]` into `{ k: v }`, keeping finite numbers. */
-function flattenMetrics(raw: unknown): SplMetrics {
-  const out: SplMetrics = {};
+/** Flatten Smaart's `metrics: [{k:v}, …]` into `{ k: v }`, keeping finite numbers.
+ *  Keyed by the device's metric names, so it has no prototype: a name such as
+ *  toString or __proto__ is a reading, not Object.prototype's. Exported for its test. */
+export function flattenMetrics(raw: unknown): SplMetrics {
+  const out: SplMetrics = Object.create(null);
   if (!Array.isArray(raw)) return out;
   for (const entry of raw) {
     if (entry && typeof entry === "object") {

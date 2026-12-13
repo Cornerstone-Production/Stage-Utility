@@ -20,6 +20,17 @@ const make = (dir: string, legacy: string) =>
 
 const rec = (key: string, startedAt: string, title = "x"): Rec => ({ serviceKey: key, startedAt, title });
 
+// get() hands out a copy, so an edit made to it before a save that fails is not
+// served as saved. The history edits rely on it rather than each cloning.
+test("an edit to a record from get() is not in the store until it is saved", async () => {
+  const s = make("t-copy", "t-copy.json");
+  await s.upsert(rec("c:1", "2026-07-26T09:00:00.000Z", "stored"));
+  const edited = await s.get("c:1");
+  edited!.title = "edited, not saved";
+  assert.equal((await s.get("c:1"))?.title, "stored");
+  assert.equal((await s.list())[0]?.title, "stored");
+});
+
 test("a record round-trips through its own file", async () => {
   const s = make("t1", "t1.json");
   await s.upsert(rec("st:p:1", "2026-07-26T09:00:00.000Z", "hello"));

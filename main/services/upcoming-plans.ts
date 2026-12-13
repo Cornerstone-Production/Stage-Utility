@@ -144,13 +144,8 @@ export function switcherTypes(types: ServiceTypeDTO[], allowed: string[]): Servi
 }
 
 /**
- * Is the rundown just resolved the plan a ServiceCue would get with no `planId`?
- *
- * With no `planId` it always is. With one, it is only when that plan IS the
- * default: the app's own plan when this is the active service type, else the
- * nearest upcoming plan. A page showing a plan the operator browsed to says
- * "Following" or "Browsing" from this, so a step that lands back on the
- * followed plan reads as following without the page re-deriving the rule.
+ * True when the resolved plan is the one a ServiceCue with no `planId` gets: the
+ * app's plan for the active type, else the nearest upcoming.
  */
 export function isDefaultRundownPlan(p: {
   requestedPlanId: string | null;

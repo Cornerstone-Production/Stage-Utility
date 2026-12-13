@@ -6,6 +6,7 @@
 
 import type { ServiceSplHistory, SplServiceSummary } from "../types/stage.js";
 import { KeyedRecordStore } from "./keyed-record-store.js";
+import { isSafeFieldName } from "./safe-key.js";
 import { combineLeq } from "./spl-leq.js";
 import { settingsStore } from "./settings-store.js";
 
@@ -58,10 +59,14 @@ class SplHistoryStore extends KeyedRecordStore<ServiceSplHistory> {
       // fallback) while Trends → Sound, which reads this summary, left the same
       // service out. Mirrors metricStat() in spl-history-section.tsx.
       if (r.metricKey) keys.add(r.metricKey);
-      const metrics: Record<string, { leq: number | null; max: number | null; count: number }> = {};
+      // Keyed by metric names out of the stored records: no prototype to reach.
+      const metrics: Record<string, { leq: number | null; max: number | null; count: number }> = Object.create(null);
       for (const key of keys) {
+        if (!isSafeFieldName(key)) continue;
         const parts = r.items.map((it) => {
-          const stat = it.metrics?.[key];
+          // Own keys only: a stored record's metrics are a plain object, and
+          // a metric named toString would otherwise read Object.prototype's.
+          const stat = it.metrics && Object.hasOwn(it.metrics, key) ? it.metrics[key] : undefined;
           if (stat) return { leq: stat.leq ?? null, max: stat.max ?? null, count: stat.count ?? 0 };
           // Same fallback, same condition: only for the record's OWN legacy
           // metric name. An item that simply did not record THIS metric
