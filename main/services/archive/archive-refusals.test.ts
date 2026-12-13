@@ -315,13 +315,14 @@ test("a key that reaches the prototype chain is refused in a timeline's time edi
 });
 
 /** A zip64 of `count` empty stored entries, written by hand: zipSync takes
- *  tens of seconds over this many. */
-function emptyEntries(count: number): Uint8Array {
+ *  tens of seconds over this many. Its directory lists the first `listed`. */
+function emptyEntries(count: number, listed = count): Uint8Array {
   const names = Array.from({ length: count }, (_, i) => strToU8(`e${i}`));
   const nameBytes = names.reduce((n, b) => n + b.length, 0);
   const cdAt = 30 * count + nameBytes;
-  const cdSize = 46 * count + nameBytes;
+  const cdSize = 46 * listed + names.slice(0, listed).reduce((n, b) => n + b.length, 0);
   const out = new Uint8Array(cdAt + cdSize + 56 + 20 + 22);
+  count = listed;
   const v = new DataView(out.buffer);
   let at = 0;
   const offsets: number[] = [];
@@ -333,7 +334,7 @@ function emptyEntries(count: number): Uint8Array {
     out.set(name, at + 30);
     at += 30 + name.length;
   }
-  names.forEach((name, i) => {
+  names.slice(0, listed).forEach((name, i) => {
     v.setUint32(at, 0x02014b50, true);
     v.setUint16(at + 4, 45, true);
     v.setUint16(at + 6, 20, true);
@@ -363,6 +364,15 @@ function emptyEntries(count: number): Uint8Array {
   v.setUint32(at + 16, 0xffffffff, true);
   return out;
 }
+
+test("300,000 entries its directory does not list are refused at once", async (t) => {
+  // The directory lists one; the body holds 300,000 local headers, which the
+  // streaming pass would read every one of.
+  const zip = emptyEntries(300_000, 1);
+  const started = performance.now();
+  await refused(t, zip, /That archive holds entries its directory does not list/);
+  assert.ok(performance.now() - started < 3000, `${performance.now() - started} ms`);
+});
 
 test("an archive of 300,000 empty entries is refused at once", async (t) => {
   const zip = emptyEntries(300_000);

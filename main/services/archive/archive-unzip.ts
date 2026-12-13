@@ -135,14 +135,22 @@ export function unzipBounded(zip: Uint8Array, limits: UnzipLimits = ARCHIVE_UNZI
   const open = new Set<string>();
   let total = 0;
   let failure: unknown = null;
+  let streamed = 0;
   const unzip = new Unzip((file) => {
     if (failure) return;
+    // The stream reads local headers and never the directory the counts above
+    // came from: an entry the directory does not list (one listed, 300,000 in
+    // the body) would make the entry cap a claim instead of a limit.
+    const byName = packedSizes.get(file.name);
+    if (++streamed > count || !byName || byName.next >= byName.sizes.length) {
+      failure = refuseArchive("That archive holds entries its directory does not list. Nothing was imported.");
+      return;
+    }
     open.add(file.name);
     const chunks: Uint8Array[] = [];
     let size = 0;
     // The stream's own count where the header gives it, else the directory's.
-    const byName = packedSizes.get(file.name);
-    const listed = byName ? (byName.sizes[byName.next++] ?? 0) : 0;
+    const listed = byName.sizes[byName.next++] ?? 0;
     const inZip = typeof file.size === "number" && file.size >= 0 ? Math.min(file.size, listed || file.size) : listed;
     const allowed = inZip * limits.ratio + RATIO_SLACK;
     file.ondata = (err, chunk, final) => {
