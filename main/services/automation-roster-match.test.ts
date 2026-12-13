@@ -33,6 +33,42 @@ describe("matchRoster", () => {
     assert.equal(matchRoster([m("B", "4 - to be decided")], opts).ok, false);
   });
 
+  it("reads the slot from the note without the marker's own digits", () => {
+    // The slot was the first number anywhere in the note, the marker's digits
+    // included: "IEM2 4" read as slot 2, which is the marker, not the slot.
+    const iem = matchRoster([m("A", "IEM2 4")], { marker: "IEM2" });
+    assert.ok(iem.ok);
+    assert.equal(iem.slot, 4);
+    const m1 = matchRoster([m("A", "M1 7")], { marker: "M1" });
+    assert.ok(m1.ok);
+    assert.equal(m1.slot, 7);
+    const after = matchRoster([m("A", "7 M1")], { marker: "M1" });
+    assert.ok(after.ok);
+    assert.equal(after.slot, 7);
+    // Every whole-word occurrence is blanked, not just the first.
+    const twice = matchRoster([m("A", "M1 M1 7")], { marker: "M1" });
+    assert.ok(twice.ok);
+    assert.equal(twice.slot, 7);
+  });
+
+  it("does not find a marker with digits inside a longer number", () => {
+    // "M1" is not in "M10", and "IEM2" is not in "IEM24": reading them as the
+    // marker gave slot 0 and slot 4 for people who are not marked at all.
+    assert.equal(matchRoster([m("A", "M10 3")], { marker: "M1" }).ok, false);
+    assert.equal(matchRoster([m("A", "IEM24")], { marker: "IEM2" }).ok, false);
+    // A digit may still abut the other side of a marker that ends in one.
+    const r = matchRoster([m("A", "4 M1")], { marker: "M1" });
+    assert.ok(r.ok);
+    assert.equal(r.slot, 4);
+    // And a marker that starts with a digit is not found after one.
+    assert.equal(matchRoster([m("A", "12ND 4")], { marker: "2ND" }).ok, false);
+  });
+
+  it("refuses a note whose only number is the marker's own", () => {
+    const r = matchRoster([m("A", "IEM2")], { marker: "IEM2" });
+    assert.equal(r.ok, false);
+  });
+
   it("reads 10 as ten, not as one", () => {
     // The prefix ambiguity slot-resolver still has: "1".startsWith matches "10".
     const r = matchRoster([m("B", "10 TB")], opts);

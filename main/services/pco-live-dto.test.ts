@@ -34,6 +34,8 @@ let itemTitle = "Opener";
 let itemLengthSec = 420;
 /** Which Item the live session claims to be on. Changed to test the ownership guard. */
 let liveItemId = LIVE_ITEM_ID;
+/** Put a node of another type with the ItemTime's id ahead of it in `included`. */
+let decoyFirst = false;
 
 const realFetch = globalThis.fetch;
 
@@ -49,6 +51,7 @@ function body(url: string): unknown {
       // `current_item_time` only. `items` is the include this file exists to keep
       // gone: if a future edit puts it back, the assertion on the URL fires.
       included: [
+        ...(decoyFirst ? [{ id: ITEM_TIME_ID, type: "Item", attributes: { title: "Not the item time" } }] : []),
         {
           id: ITEM_TIME_ID,
           type: "ItemTime",
@@ -115,6 +118,7 @@ describe("the live DTO keeps its title and length without include=items", () => 
     itemTitle = "Opener";
     itemLengthSec = 420;
     liveItemId = LIVE_ITEM_ID;
+    decoyFirst = false;
     // No service window: the MEDIUM cache tier's length is irrelevant here and a
     // stale window from another file would only make the rundown cache shorter.
     serviceWindow.setWindows([]);
@@ -139,6 +143,13 @@ describe("the live DTO keeps its title and length without include=items", () => 
         "1 Hz live request. A null here means the include was dropped and nothing replaced it — the " +
         "countdown block goes blank while an item is live.",
     );
+  });
+
+  test("finds the ItemTime by type and id: another type's node with the same id is not it", async () => {
+    decoyFirst = true;
+    const live = await pcoService.getLive("app", "sec", "11", "21");
+    assert.equal(live.mode, "item", "the first included node with the id was taken for the ItemTime");
+    assert.equal(live.label, "Opener");
   });
 
   test("THE GUARD: the DTO carries the live item's length", async () => {

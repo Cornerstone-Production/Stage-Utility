@@ -308,8 +308,11 @@ export function clampItemTimeEdits(record: ServiceTimeline): CarriedItemTimeEdit
     if (next.startedAt != null) next.startedAt = clamp(next.startedAt);
     if (next.endedAt != null) next.endedAt = clamp(next.endedAt);
     const effStart = Date.parse(next.startedAt ?? item.startedAt);
-    const effEnd = next.endedAt != null ? Date.parse(next.endedAt) : null;
-    if (effEnd != null && !(Number.isFinite(effStart) && Number.isFinite(effEnd) && effEnd > effStart)) {
+    // An edit that sets only a start still ends where the item itself ended, so
+    // a start the clamp pulled onto or past that end is as collapsed as any.
+    const effEnd = Date.parse(next.endedAt ?? item.endedAt ?? "");
+    const hasEnd = next.endedAt != null || Number.isFinite(effEnd);
+    if (hasEnd && !(Number.isFinite(effStart) && Number.isFinite(effEnd) && effEnd > effStart)) {
       orphaned.push(edit); // the clamp collapsed it; a zero or negative span is not a correction
       continue;
     }

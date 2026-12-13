@@ -39,7 +39,17 @@ let configured: TimeZone | null = null;
 
 /** Set from settings. Anything invalid (or empty) means "follow the host". */
 export function setAppTimeZone(tz: string | null | undefined): void {
+  const before = appTimeZone();
   configured = tz && isValidTimeZone(tz) ? tz : null;
+  if (appTimeZone() !== before) for (const listener of zoneListeners) listener();
+}
+
+const zoneListeners: (() => void)[] = [];
+
+/** Called whenever the zone every local-time decision is made in actually changes,
+ *  by whichever path set it (a save, a restore, a load). */
+export function onAppTimeZoneChange(listener: () => void): void {
+  zoneListeners.push(listener);
 }
 
 /** The zone every local-time decision in the app is made in. */

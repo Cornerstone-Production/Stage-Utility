@@ -3,7 +3,7 @@ import { describe, test, beforeEach, afterEach, mock } from "node:test";
 
 import {
   scanning, startScan, stopScan, recordSeen, seenDevices, forgetSeen,
-  resetKioskPresence, rememberScreen, rememberSecret, SCAN_WINDOW_MS,
+  resetKioskPresence, rememberScreen, rememberSecret, secretFor, SCAN_WINDOW_MS,
   recordHealth, healthList, forgetHealth, MAX_SEEN, noteReleased,
 } from "./kiosk-presence.js";
 import { HEALTH_TTL_MS } from "./output-health.js";
@@ -318,6 +318,24 @@ describe("what is broadcast", () => {
     // Anything on the LAN can call it with any id.
     rememberSecret("never-probed", "x");
     assert.equal(seenDevices().some((d) => d.id === "never-probed"), false);
+  });
+
+  test("secrets made up by a flood of enrolments stay bounded, and a real one still lands", (t) => {
+    // Every distinct id /enroll is called with is remembered, so without a bound
+    // anything on the LAN can grow this Map for as long as it keeps asking.
+    const warnings = captureConsole(t, "warn");
+    for (let i = 0; i < MAX_SEEN * 4; i++) rememberSecret(`made-up-${i}`, `t${i}`);
+    let held = 0;
+    for (let i = 0; i < MAX_SEEN * 4; i++) if (secretFor(`made-up-${i}`) !== undefined) held++;
+    assert.equal(held, MAX_SEEN, "the secrets Map grew past its bound");
+    assert.equal(secretFor("made-up-0"), undefined, "the oldest secret was not the one dropped");
+    assert.equal(warnings.length, 1, `a flood should be one line, not ${warnings.length}`);
+    // A screen already held reloading its holding page mid-flood is not room.
+    rememberSecret(`made-up-${MAX_SEEN * 4 - 1}`, "again");
+    rememberSecret("another-made-up", "t");
+    assert.equal(warnings.length, 1, `a held id re-enrolling re-armed the warning (${warnings.length} lines)`);
+    rememberSecret("real-screen", "its-token");
+    assert.equal(secretFor("real-screen"), "its-token");
   });
 });
 

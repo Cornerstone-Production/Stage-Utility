@@ -762,7 +762,13 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     // DELETE /api/outputs/:id
     const outputDeleteMatch = pathname.match(/^\/api\/outputs\/([^/]+)$/);
     if (method === "DELETE" && outputDeleteMatch) {
-      const state = await stageController.removeOutput(outputDeleteMatch[1]);
+      let state;
+      try {
+        state = await stageController.removeOutput(outputDeleteMatch[1]);
+      } catch (err) {
+        answerScreenWriteFailure(res, err);
+        return;
+      }
       json(res, state);
       return;
     }

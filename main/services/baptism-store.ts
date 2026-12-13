@@ -80,7 +80,16 @@ class BaptismStore {
    * duplicates are present, once per distinct count rather than on every read.
    */
   async listSessions(): Promise<BaptismSession[]> {
-    const file = await this.store.load();
+    return this.distinctSessions(await this.store.load());
+  }
+
+  /** listSessions(), for a caller that must not answer from nothing: throws the
+   *  StoreReadError instead while baptism.json could not be read. */
+  async listSessionsStrict(): Promise<BaptismSession[]> {
+    return this.distinctSessions(await this.store.loadStrict());
+  }
+
+  private distinctSessions(file: BaptismFile): BaptismSession[] {
     const byId = new Map<string, BaptismSession>();
     let duplicateIds = 0;
     for (const s of file.sessions) {

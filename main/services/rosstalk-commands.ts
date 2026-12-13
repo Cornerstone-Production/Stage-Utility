@@ -29,6 +29,10 @@ const en = (key: string, label: string, options: string[], extra: Partial<RossTa
   key, label, type: "enum", options, ...extra,
 });
 
+/** CR, LF, NUL and the rest of C0, plus DEL: anything that could end or garble a wire line. */
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS = /[\x00-\x1f\x7f]/;
+
 /** Validate one value against its param spec and return it wire-ready. */
 function coerce(p: RossTalkParam, raw: unknown): string | null {
   if (raw === undefined || raw === null || raw === "") {
@@ -50,7 +54,14 @@ function coerce(p: RossTalkParam, raw: unknown): string | null {
     if (p.max !== undefined && n > p.max) throw new Error(`Parameter "${p.key}" out of range (${p.min}-${p.max})`);
     return p.pad ? String(n).padStart(p.pad, "0") : String(n);
   }
+  // Trim first, as before: a saved rule holding "Intro Loop\t" still sends the
+  // right clip. Then refuse rather than strip: a control character left INSIDE the
+  // value (a line break between two words) is a mistake, and joining its halves
+  // would load or set a different thing than the operator typed.
   const s = String(raw).trim();
+  if (CONTROL_CHARS.test(s)) {
+    throw new Error(`Parameter "${p.key}" contains a control character (line break or similar)`);
+  }
   if (p.type === "enum" && p.options && !p.options.includes(s)) {
     throw new Error(`Parameter "${p.key}" must be one of: ${p.options.join(", ")}`);
   }
@@ -247,11 +258,12 @@ export function formatCommand(id: string, input: Record<string, string | number>
 }
 
 /**
- * Make a raw operator-supplied line safe to send. CR/LF are stripped so one raw
- * entry can never smuggle a second command onto the wire.
+ * Make a raw operator-supplied line safe to send. Every control character (CR,
+ * LF, NUL, ESC and the rest of C0, plus DEL) is stripped so one raw entry can
+ * never smuggle a second command onto the wire.
  */
 export function sanitiseRaw(raw: string): string {
-  const line = String(raw).replace(/[\r\n]/g, "").trim();
+  const line = String(raw).replace(new RegExp(CONTROL_CHARS.source, "g"), "").trim();
   if (!line) throw new Error("RossTalk: raw command is empty");
   return line;
 }

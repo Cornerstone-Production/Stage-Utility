@@ -18,6 +18,7 @@ const { stageController } = await import("./stage-controller.js");
 const { pcoService } = await import("./pco-service.js");
 const { settingsStore } = await import("./settings-store.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
+const { OutageLog } = await import("./repeat-log.js");
 
 const ctl = stageController as unknown as {
   state: Record<string, unknown>;
@@ -26,6 +27,7 @@ const ctl = stageController as unknown as {
   broadcast: () => void;
   currentPlanSortDate: string | null;
   loadAllViewRawSlots: (typeId: string | null, planId: string | null) => Promise<void>;
+  plansOutage: InstanceType<typeof OutageLog>;
 };
 const pco = pcoService as unknown as Record<string, unknown>;
 const real = {
@@ -179,5 +181,32 @@ describe("finding a plan by id", () => {
     captureConsole(t, "log", "warn", "error");
     const check = (ctl as unknown as { assertTargetPlanBelongs: (target: unknown) => Promise<void> }).assertTargetPlanBelongs;
     await assert.rejects(check.call(stageController, { kind: "plan", planId: WED.id, serviceTypeId: "1" }), /Planning Center has no plan p-wed in service type 1/);
+  });
+});
+
+// The manual picker lists the last 30 days beside the upcoming plans. A failed
+// read of the last 30 days still leaves the upcoming ones, which is what the
+// picker wants, but it said nothing: the operator lost last week's plans from
+// the list and the log had no line to explain it.
+describe("the last 30 days failing to read", () => {
+  it("still lists the upcoming plans, and says so once per outage and once when it reads again", async (t) => {
+    const lines = captureConsole(t, "log", "warn", "error");
+    // Settles at once, so the recovery is said on the first good read.
+    ctl.plansOutage = new OutageLog(0);
+    pco.listRecentPlans = async () => {
+      throw new Error("Planning Center returned 503");
+    };
+    for (let i = 0; i < 3; i++) {
+      assert.deepEqual((await stageController.listPlans("1")).map((p) => p.id), [HELD.id], "a failed read of the last 30 days lost the upcoming plans too");
+    }
+    const said = lines.filter((l) => l.includes("[plans] the last 30 days of plans could not be read"));
+    assert.equal(said.length, 1, `said ${said.length} times over three reads in one outage: ${JSON.stringify(said)}`);
+    assert.match(said[0]!, /service type 1.*503/);
+
+    pco.listRecentPlans = async () => [];
+    await stageController.listPlans("1");
+    await stageController.listPlans("1");
+    const back = lines.filter((l) => l.includes("[plans] the last 30 days of plans for service type 1 can be read again"));
+    assert.equal(back.length, 1, `the recovery was said ${back.length} times`);
   });
 });

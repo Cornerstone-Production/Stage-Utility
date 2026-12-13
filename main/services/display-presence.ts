@@ -18,9 +18,8 @@ import { clearedInterval } from "./timers.js";
 const TTL_MS = 90_000;
 const SWEEP_MS = 30_000;
 
-// Heartbeats carry any id a LAN client cares to send, so this map is bounded by
-// the sweep, not at insert: an id that is not a known output is dropped once it
-// is past the TTL, and a known one is kept for FORGET_AFTER_MS.
+// Heartbeats carry any id a LAN client cares to send, so only a known output's
+// is held (see displayHeartbeat), and kept for FORGET_AFTER_MS.
 const lastSeen = new Map<string, number>();
 // When an output last reported before it sent a "leaving" beacon. `lastSeen`
 // forgets an output the moment it leaves, which is right for "who is connected"
@@ -35,13 +34,18 @@ const MAX_ID_LENGTH = 128;
 // An output not heard from in this long is forgotten rather than kept for ever.
 const FORGET_AFTER_MS = 30 * 24 * 60 * 60 * 1000;
 
-// The ids of outputs that exist, so what is PUBLISHED (and serialised into every
-// broadcast and hello burst) is bounded by the real screens, not by whatever
-// ids have been posted. Null until the server registers one, which publishes
-// everything (tests).
+// The ids of outputs that exist, so what is held and PUBLISHED (and serialised
+// into every broadcast and hello burst) is bounded by the real screens, not by
+// whatever ids have been posted. Null until the server registers one, which
+// takes every id (tests).
 let knownOutputs: (() => ReadonlySet<string>) | null = null;
 export function setKnownOutputIds(fn: (() => ReadonlySet<string>) | null): void {
   knownOutputs = fn;
+}
+/** Whether `id` is an output that exists. Also read when publishing, for an
+ *  output deleted after it last reported. */
+function isKnown(known: ReadonlySet<string> | undefined, id: string): boolean {
+  return !known || known.has(id);
 }
 let sweepTimer: ReturnType<typeof setInterval> | null = null;
 let lastSig = "";
@@ -57,8 +61,9 @@ let rev = 0;
 
 function connectedNow(): string[] {
   const cutoff = Date.now() - TTL_MS;
+  const known = knownOutputs?.();
   const out: string[] = [];
-  for (const [id, t] of lastSeen) if (t >= cutoff) out.push(id);
+  for (const [id, t] of lastSeen) if (t >= cutoff && isKnown(known, id)) out.push(id);
   return out.sort();
 }
 
@@ -88,7 +93,7 @@ function lastSeenPairs(): [string, number][] {
   for (const [id, t] of lastSeen) all.set(id, t);
   const known = knownOutputs?.();
   return [...all]
-    .filter(([id]) => !known || known.has(id)).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    .filter(([id]) => isKnown(known, id)).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
 // Broadcast only when the connected set actually changes (change-driven, per the
@@ -107,13 +112,6 @@ function maybeBroadcast(): void {
 export function sweepPresence(): void {
   const cutoff = Date.now() - FORGET_AFTER_MS;
   for (const m of [lastSeen, departed]) for (const [id, t] of m) if (t < cutoff) m.delete(id);
-  // An id nobody set up and nothing has said for a TTL is not an output going
-  // quiet, it is a stray heartbeat. Without this each one stayed for 30 days.
-  const known = knownOutputs?.();
-  if (known) {
-    const lapsed = Date.now() - TTL_MS;
-    for (const [id, t] of lastSeen) if (t < lapsed && !known.has(id)) lastSeen.delete(id);
-  }
   maybeBroadcast();
   if (lastSeen.size === 0) {
     sweepTimer = clearedInterval(sweepTimer);
@@ -127,9 +125,11 @@ function ensureSweep(): void {
   sweepTimer.unref?.();
 }
 
-/** Record a heartbeat from a display output. */
+/** Record a heartbeat from a display output. An id that is not an output is
+ *  not held at all, so a made-up one cannot grow these maps, bump `rev` or
+ *  broadcast; a page whose output is created later counts from its next beat. */
 export function displayHeartbeat(outputId: string): void {
-  if (outputId.length > MAX_ID_LENGTH) return;
+  if (outputId.length > MAX_ID_LENGTH || !isKnown(knownOutputs?.(), outputId)) return;
   lastSeen.set(outputId, Date.now());
   departed.delete(outputId);
   ensureSweep();
