@@ -111,6 +111,9 @@ const REQUEST_FACING = [
   // Its rebuild lines name a serviceKey, which arrives verbatim in an HTTP
   // body, and rebuildTimelineRecord reaches it with plan item titles.
   "history-edit.ts",
+  // Its one line names how many undated baptisms a date-bounded export left out,
+  // from POST/GET /api/history/export's range; scrubbed at the logger.
+  "history-export.ts",
   // Its orphaned-edit warning names a serviceKey and the item ids inside it.
   "history-item-times.ts",
   // Its one line names a milestone LABEL, typed into an HTTP body by the
@@ -369,12 +372,6 @@ const NOT_SCANNED = new Map<string, string>([
   ["data-store.ts", UNAUDITED],
   ["device-manager.ts", DEVICE],
   ["encryption.ts", UNAUDITED],
-  [
-    "history-export.ts",
-    "logs one line, when a date-bounded export leaves out undated baptisms, and " +
-      "interpolates only a count it computed itself — nothing a request could put a " +
-      "newline into. Audited, not just excused.",
-  ],
   // Writes the integrations' outage lines; the text is the subclass's, built
   // from what its device answered, under the same threat model as theirs.
   ["integration-base.ts", DEVICE],
@@ -549,6 +546,9 @@ function requestFacingFiles(): string[] {
     // Its one line — a pair whose two halves press the same Companion button
     // with no state variable bound — names the pair's base, which is a cue name
     // typed into an HTTP body.
+    // Its one line counts the undated baptisms a date-bounded export left out; the
+    // range comes off the export request's query string.
+    path.join(HERE, "history-export.ts"),
     // Its orphaned-edit warning names a serviceKey and the item ids inside it.
     // Both come from Planning Center over HTTP, and the itemId can also arrive
     // directly in a POST /api/history/item-times body.

@@ -16,6 +16,7 @@ import { appTimeZone, zonedDateKey } from "./app-timezone.js";
 import { isCalendarDate } from "./calendar-date.js";
 import { safeFilename } from "./export-filename.js";
 import { originFromHost } from "./http-origin.js";
+import { scrub } from "./scrub.js";
 
 import { attendanceStore } from "./attendance-store.js";
 import { serviceTimelineStore } from "./service-timeline-store.js";
@@ -410,7 +411,7 @@ export async function buildHistoryWorkbook(opts: HistoryExportOptions): Promise<
     if (undated > 0) {
       aboutRows.push(aboutRow("Undated baptisms left out", String(undated)));
       console.warn(
-        `[history-export] ${undated} baptism session(s) with no readable start and no linked service left out of a date-bounded export`,
+        `[history-export] ${scrub(undated)} baptism session(s) with no readable start and no linked service left out of a date-bounded export`,
       );
     }
     const rows = sessions
