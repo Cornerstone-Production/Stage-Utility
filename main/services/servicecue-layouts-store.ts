@@ -54,8 +54,8 @@ async function read(): Promise<{ layouts: ServiceCueLayout[]; unreadable: unknow
   const raw: unknown = await store.load();
   const list: unknown[] = Array.isArray(raw) ? raw : [];
   const { readable, unreadable, problems } = splitStored(list);
-  const said = problems.length ? unreadableLog.fail(problems.map((p) => scrub(p)).join(" "), Date.now()) : unreadableLog.ok(Date.now());
-  if (said.line) console.warn(said.line);
+  const said = problems.length ? unreadableLog.fail(problems.join(" "), Date.now()) : unreadableLog.ok(Date.now());
+  if (said.line) console.warn(scrub(said.line));
   const roles = await serviceCueRolesStore.load();
   // Migrated against roles served as the defaults, the layouts would be saved
   // pointing at roles the real file does not hold. And once either file has

@@ -251,9 +251,15 @@ const REQUEST_FACING = [
   // outside data by every measure this file uses, and the same exposure
   // pco-service.ts is scanned for.
   "service-timeline-recorder.ts",
+  // Its line names stored service type ids it leaves out, which arrived in the body of
+  // POST /api/servicecue/config before that route checked them.
+  "servicecue-config-store.ts",
   // Its lines name a build id and version read out of what Cloudflare holds, and Cloudflare's own
   // error words, which echo what a request carried. It never names a token.
   "servicecue-deployer.ts",
+  // Its line names the fields a layout save or import dropped: keys of an HTTP body or of an
+  // imported view file.
+  "servicecue-layout-shape.ts",
   // Its lines name the host of the page address typed into POST /api/servicecue/publish,
   // a document key built from Planning Center ids, and whatever the page or the network
   // said back. It never names the token.
@@ -629,8 +635,14 @@ function requestFacingFiles(): string[] {
     // and, for the timeline, on the carried-over-item line. A title is typed
     // into Planning Center and reaches this process in an HTTP response body.
     path.join(HERE, "service-timeline-recorder.ts"),
+    // Its line names the stored service type ids it leaves out, which arrived in the
+    // body of POST /api/servicecue/config before that route checked them.
+    path.join(HERE, "servicecue-config-store.ts"),
     // Its lines name what Cloudflare answered; see REQUEST_FACING.
     path.join(HERE, "servicecue-deployer.ts"),
+    // Its line names the fields a layout save dropped, which are keys of the body of
+    // POST /api/servicecue/layouts or of an imported view file.
+    path.join(HERE, "servicecue-layout-shape.ts"),
     // Its lines name the host of the page address typed into POST /api/servicecue/publish
     // and whatever the page or the network said back; see REQUEST_FACING.
     path.join(HERE, "servicecue-publisher.ts"),

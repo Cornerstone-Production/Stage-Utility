@@ -122,9 +122,9 @@ const DROPPED_NAME_MAX = 40;
 export function withKnownFields(layouts: readonly Record<string, unknown>[], what: string): ServiceCueLayout[] {
   const dropped = [...new Set(layouts.flatMap(unknownFields))];
   if (dropped.length) {
-    const shown = dropped.slice(0, DROPPED_SHOWN).map((k) => scrub(k.slice(0, DROPPED_NAME_MAX)));
+    const shown = dropped.slice(0, DROPPED_SHOWN).map((k) => k.slice(0, DROPPED_NAME_MAX)).join(", ");
     const more = dropped.length > DROPPED_SHOWN ? ` and ${dropped.length - DROPPED_SHOWN} more` : "";
-    console.warn(`[servicecue] ${what} dropped fields a layout does not have: ${shown.join(", ")}${more}`);
+    console.warn(`[servicecue] ${scrub(what)} dropped fields a layout does not have: ${scrub(shown + more)}`);
   }
   return layouts.map(knownFields);
 }

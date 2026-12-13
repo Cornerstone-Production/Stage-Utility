@@ -34,8 +34,8 @@ const droppedLog = new RepeatLog("[servicecue] the landing page settings hold id
 export function readableConfig(raw: ServiceCueConfig): ServiceCueConfig {
   const all: unknown[] = Array.isArray(raw?.serviceTypeIds) ? raw.serviceTypeIds : [];
   const bad = all.filter((id) => !isPublishId(id));
-  const said = bad.length ? droppedLog.fail(bad.slice(0, 10).map((id) => scrub(String(id).slice(0, 40))).join(", "), Date.now()) : droppedLog.ok(Date.now());
-  if (said.line) console.warn(said.line);
+  const said = bad.length ? droppedLog.fail(bad.slice(0, 10).map((id) => String(id).slice(0, 40)).join(", "), Date.now()) : droppedLog.ok(Date.now());
+  if (said.line) console.warn(scrub(said.line));
   return { serviceTypeIds: [...new Set(all.filter(isPublishId))] };
 }
 
