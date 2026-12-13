@@ -185,12 +185,17 @@ export function recomputeAttendance(att: ServiceAttendance): void {
   // what the recorder writes and what a merge needs to convert between two
   // records' frames. Advancing it by the same amount the samples are about to be
   // re-based by keeps raw = sample + baseline true.
-  // A record with no samples has nothing to re-base, and its baseline stays as
-  // it is. So does one with no baseline: null stays null rather than becoming
-  // the first reading, a number that reads as a frame, which the next merge
-  // would align the other record against and shift it by its whole baseline.
+  // A record with no baseline (one from before baselines existed, or joined
+  // without aligning) holds RAW counts: the recorder reads a null baseline that
+  // way. Re-basing it would throw the raw counts away with nowhere to record the
+  // offset, and keeping the old `?? 0` would invent a baseline the next merge
+  // aligns the other record against, shifting it by its whole baseline. So it is
+  // left as it is, raw samples and null baseline, and only its figures are
+  // re-derived. Nothing to re-base in a record with no samples either.
   const baseline = finiteOrNull(att.attendanceBaseline);
-  if (s.length && baseline != null) att.attendanceBaseline = baseline + base;
-  if (base !== 0) for (const x of s) x.attendance -= base;
+  if (s.length && baseline != null) {
+    att.attendanceBaseline = baseline + base;
+    if (base !== 0) for (const x of s) x.attendance -= base;
+  }
   Object.assign(att, attendanceStats(s));
 }

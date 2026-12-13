@@ -24,14 +24,16 @@ function record(attendanceBaseline: number | null, readings: unknown[]): Service
   } as unknown as ServiceAttendance;
 }
 
-test("a null baseline stays null, and the samples are still re-based", () => {
-  const att = record(null, [40, 100]);
+test("a legacy record with no baseline keeps its raw counts: nothing is re-based", () => {
+  const att = record(null, [500, 520, 540]);
   recomputeAttendance(att);
   assert.equal(att.attendanceBaseline, null);
   assert.deepEqual(
     att.samples.map((s) => s.attendance),
-    [0, 60],
+    [500, 520, 540],
+    "re-basing a null-baseline record loses the raw counts for good",
   );
+  assert.equal(att.peakAttendance, 540);
 });
 
 test("a merge after the recompute does not shift the other record by its whole baseline", () => {
@@ -47,6 +49,7 @@ test("a known baseline advances by the first sample, as before", () => {
   const att = record(100, [40, 100]);
   recomputeAttendance(att);
   assert.equal(att.attendanceBaseline, 140);
+  assert.deepEqual(att.samples.map((s) => s.attendance), [0, 60]);
 });
 
 test("a first sample that is not a number advances nothing and poisons nothing", () => {
