@@ -413,6 +413,7 @@ export class RelayLifecycle {
     // there is truly nothing to stop.
     const wasActive = this.isUp() || this.retryTimer !== null;
     if (!(await this.stopRelay())) return;
+    this.attempt = 0;
     // The relay is no longer wanted at all — forget any pre-supervisor
     // outage in progress. Without this, switching off mid-outage (a busy
     // port, say) and back on into the SAME busy port read as one
@@ -743,7 +744,11 @@ export class RelayLifecycle {
    *  False when stop() rejected. The child may still be running, so the
    *  supervisor is kept (isUp() stays true, and nothing starts on top of it),
    *  the service is detached from it, the relay reads failing, and the stop is
-   *  tried again on the backoff. The caller does nothing further. */
+   *  tried again on the backoff. The caller does nothing further.
+   *
+   *  Leaves `attempt` to the caller: a stop retried ahead of a start is part
+   *  of that start's backoff, and resetting it here put a start that keeps
+   *  failing on a flat 1 s floor. */
   private async stopRelay(): Promise<boolean> {
     this.stopReadinessPoll();
     this.retryTimer = cleared(this.retryTimer);
@@ -772,7 +777,6 @@ export class RelayLifecycle {
     }
     this.supervisor = null;
     this.stopFailed = false;
-    this.attempt = 0;
     await videoService.detachRelay();
     videoService.setPreAttachStatus(null);
     return true;

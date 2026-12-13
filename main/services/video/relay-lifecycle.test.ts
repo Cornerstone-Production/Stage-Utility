@@ -1574,3 +1574,86 @@ test("saving ffmpeg's path while the RTSP port is busy does not restart a relay 
   assert.equal(supervisors[0]!.stopCalls, 0);
   assert.equal(logs.some((l) => l.includes("restarting to turn")), false, JSON.stringify(logs));
 });
+
+// A stop that has to be retried before each start must not reset the start's
+// backoff: with makeRelay always throwing and every orphan's first stop()
+// rejecting, the retries once ran on a flat 1 s floor.
+async function supervisorsIn30s(t: TestContext, stopFailsOnce: boolean): Promise<number> {
+  const supervisors: FakeSupervisor[] = [];
+  const { deps } = makeDeps({
+    makeSupervisor: () => {
+      const s = new FakeSupervisor();
+      s.stopRejectsOnce = stopFailsOnce;
+      supervisors.push(s);
+      return s;
+    },
+    makeRelay: () => {
+      throw new Error("makeRelay blew up");
+    },
+  });
+  const lifecycle = activate(new RelayLifecycle(deps));
+  await setRelayFeeds(1);
+  lifecycle.setEnabled(true);
+  await idle(lifecycle);
+  for (let s = 0; s < 30; s++) {
+    t.mock.timers.tick(1000);
+    await idle(lifecycle);
+  }
+  lifecycle.setEnabled(false);
+  await idle(lifecycle);
+  return supervisors.length;
+}
+
+test("an attach that keeps failing backs off the same whether or not each orphan's stop has to be retried", async (t: TestContext) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  captureConsole(t, "warn", "log");
+  const control = await supervisorsIn30s(t, false);
+  const probe = await supervisorsIn30s(t, true);
+  assert.ok(probe <= control, `${probe} supervisors in 30 s with a retried stop, against ${control} without`);
+});
+
+test("once a failed stop is retried and lands, a healthy relay is left alone", async (t: TestContext) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  captureConsole(t, "warn", "log");
+  const { deps, supervisors } = makeDeps();
+  const lifecycle = activate(new RelayLifecycle(deps));
+  await setRelayFeeds(1);
+  lifecycle.setEnabled(true);
+  await waitUntil(() => supervisors.length === 1);
+  supervisors[0]!.stopRejectsOnce = true;
+  lifecycle.setEnabled(false);
+  await idle(lifecycle);
+  t.mock.timers.tick(restartDelayMs(0));
+  await idle(lifecycle);
+  assert.equal(supervisors[0]!.stopCalls, 2);
+
+  lifecycle.setEnabled(true);
+  await idle(lifecycle);
+  assert.equal(supervisors.length, 2);
+  lifecycle.feedsChanged();
+  await idle(lifecycle);
+  assert.equal(supervisors[1]!.stopCalls, 0, "a healthy relay was restarted by a reconcile");
+  assert.equal(supervisors.length, 2);
+});
+
+test("a stop that keeps failing is retried on a growing backoff", async (t: TestContext) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  captureConsole(t, "warn", "log");
+  const { deps, supervisors } = makeDeps();
+  const lifecycle = activate(new RelayLifecycle(deps));
+  await setRelayFeeds(1);
+  lifecycle.setEnabled(true);
+  await waitUntil(() => supervisors.length === 1);
+  const retryIn = () => ((videoService.current().relay as { retryAt?: number }).retryAt ?? NaN) - Date.now();
+  const waits: number[] = [];
+  supervisors[0]!.stopRejectsOnce = true;
+  lifecycle.setEnabled(false);
+  await idle(lifecycle);
+  for (let k = 0; k < 3; k++) {
+    waits.push(retryIn());
+    supervisors[0]!.stopRejectsOnce = true;
+    t.mock.timers.tick(waits[k]!);
+    await idle(lifecycle);
+  }
+  assert.deepEqual(waits, [restartDelayMs(0), restartDelayMs(1), restartDelayMs(2)], "the stop's retry never backed off");
+});
