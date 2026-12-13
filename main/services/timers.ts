@@ -10,7 +10,7 @@
 // timers.test.ts holds every raw setTimeout and setInterval in main/ to a
 // delay the source proves is a constant.
 
-import { clamp } from "./clamp.js";
+import { clamp, type Range } from "./clamp.js";
 import { scrub } from "./scrub.js";
 
 /** The longest delay Node keeps as given. */
@@ -61,9 +61,7 @@ function callerLine(): string {
 }
 
 /** The range a repeating timer may run in, and what the log line calls it. */
-export interface IntervalRange {
-  min: number;
-  max: number;
+export interface IntervalRange extends Range {
   /** Fixed text naming the timer, for the `[timers]` line a clamp writes. */
   what: string;
 }

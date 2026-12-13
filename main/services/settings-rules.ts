@@ -4,7 +4,7 @@
 // restore (settings-restore-check.ts), so the two cannot drift apart. Pure: no
 // store, no I/O.
 
-import { clamp } from "./clamp.js";
+import { clamp, inRange } from "./clamp.js";
 import { isSafeKey } from "./safe-key.js";
 
 /** A `#rrggbb` colour, either case. */
@@ -124,7 +124,7 @@ export function integrationConfigProblem(id: string, config: Record<string, unkn
   const v = config.refreshIntervalMin;
   if (v === null || v === "") return null;
   const n = refreshMinutes(v);
-  return n >= PCO_REFRESH_MIN.min && n <= PCO_REFRESH_MIN.max
+  return inRange(PCO_REFRESH_MIN, n)
     ? null
     : `refreshIntervalMin must be a whole number of minutes, ${PCO_REFRESH_MIN.min} to ${PCO_REFRESH_MIN.max}`;
 }

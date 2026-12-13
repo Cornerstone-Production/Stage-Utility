@@ -21,7 +21,7 @@ import { logSwitchedOn, oscStore, takeSwitchedOnByRead } from "./osc-store.js";
 import { armInterval, trailing } from "./timers.js";
 import { settingsStore, type SettingsData } from "./settings-store.js";
 import { SavedList } from "./saved-list.js";
-import { configOf, idleTarget, newTargetName, requireTarget } from "./target-list.js";
+import { OSC_SUBSCRIBE_SEC, configOf, idleTarget, newTargetName, requireTarget } from "./target-list.js";
 import { scrub, scrubCause, scrubError } from "./scrub.js";
 
 const FEEDBACK_THROTTLE_MS = 200;
@@ -34,8 +34,7 @@ export const oscDeps: { lookup: (hostname: string) => Promise<string[]> } = {
 /** How often hostname-configured targets are re-resolved. Consoles sit on DHCP,
  *  and a stale map is a target's feedback quietly falling back to the wildcard. */
 const RESOLVE_INTERVAL_MS = 5 * 60_000;
-/** A target's subscribe cadence, as its panel offers it: 1 to 60 s. */
-const SUBSCRIBE_INTERVAL_MS = { min: 1000, max: 60_000 };
+const SUBSCRIBE_INTERVAL_MS = { min: OSC_SUBSCRIBE_SEC.min * 1000, max: OSC_SUBSCRIBE_SEC.max * 1000 };
 
 /**
  * How many arguments of one message are stored.

@@ -111,10 +111,6 @@ export type OutageKey = "link" | "subscribe" | "frame";
 /** The SSE channel the wireless panel listens on — see reconnectDelayMs. */
 const WIRELESS_CHANNEL = "wireless:connections-changed";
 
-/** The cadences a link's own timers may run at: the meter rate's range, which
- *  also takes every fixed ping, poll and heartbeat a driver runs. */
-const LINK_INTERVAL_MS = METER_RATE_MS;
-
 /** The failure every driver reports for an empty address. */
 export const NO_ADDRESS: Failure = { cause: "No address set", detail: "No address is set · add it under Wireless Gear" };
 
@@ -232,13 +228,14 @@ export abstract class DeviceProviderBase {
   // driver remembers to stop. A driver asks for a timer by name;
   // stopLinkTimers() ends every one of them.
 
-  /** Run `fn` every `ms` while this link is up, held to LINK_INTERVAL_MS. A
+  /** Run `fn` every `ms` while this link is up, held to the meter rate's range,
+   *  which takes every fixed ping, poll and heartbeat a driver runs too. A
    *  second call under the same `name` replaces the first, so a reconnect cannot
    *  stack two. */
   protected every(name: string, ms: number, fn: () => void): void {
     const prev = this.intervals.get(name);
     if (prev) clearInterval(prev);
-    this.intervals.set(name, armInterval(fn, ms, { ...LINK_INTERVAL_MS, what: `${this.logTag()} ${name}` }));
+    this.intervals.set(name, armInterval(fn, ms, { ...METER_RATE_MS, what: `${this.logTag()} ${name}` }));
   }
 
   /**

@@ -8,6 +8,7 @@
 // {"name":""}, {"name":5} and {"config":"x"} were stored, where OSC and wireless
 // validated.
 
+import { inRange, type Range } from "./clamp.js";
 import { firstFreeNumbered } from "./first-free.js";
 import { isRecord } from "../types/is-record.js";
 
@@ -81,7 +82,11 @@ export function withLiveState<T extends { id: string; connection: unknown; messa
  * (an integer 1 to 65535), a positive number, a number in a range, or one of a
  * fixed set of words.
  */
-export type ConfigFieldRule = "string" | "port" | "positive" | { readonly min: number; readonly max: number } | readonly string[];
+export type ConfigFieldRule = "string" | "port" | "positive" | Range | readonly string[];
+
+function isRange(rule: ConfigFieldRule): rule is Range {
+  return typeof rule === "object" && "min" in rule;
+}
 
 /** The config fields RossTalk targets keep. */
 export const ROSSTALK_CONFIG_RULES: Record<string, ConfigFieldRule> = {
@@ -98,20 +103,19 @@ export const OSC_CONFIG_RULES: Record<string, ConfigFieldRule> = {
   host: "string",
   port: "port",
   subscribeAddress: "string",
-  // A timer's cadence, as the panel offers it.
   subscribeIntervalSec: OSC_SUBSCRIBE_SEC,
 };
 
 function ruleText(rule: ConfigFieldRule): string {
   if (typeof rule === "string") return rule;
-  return "min" in rule ? `number from ${rule.min} to ${rule.max}` : rule.join(" or ");
+  return isRange(rule) ? `number from ${rule.min} to ${rule.max}` : rule.join(" or ");
 }
 
 function violatesRule(value: unknown, rule: ConfigFieldRule): boolean {
   if (rule === "string") return typeof value !== "string";
   if (rule === "port") return typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 65535;
   if (rule === "positive") return typeof value !== "number" || !Number.isFinite(value) || value <= 0;
-  if ("min" in rule) return typeof value !== "number" || !(value >= rule.min && value <= rule.max);
+  if (isRange(rule)) return typeof value !== "number" || !inRange(rule, value);
   return typeof value !== "string" || !rule.includes(value);
 }
 

@@ -16,6 +16,7 @@ import * as youtubeConnect from "../youtube-connect.js";
 import { isRecord } from "../../types/is-record.js";
 import { answeringUnknownTarget } from "./unknown-target.js";
 import { SHA256_FINGERPRINT } from "../../providers/wireless/tls-certificate.js";
+import { inRange } from "../clamp.js";
 import { METER_RATE_MS, integrationConfigProblem } from "../settings-rules.js";
 import { OSC_CONFIG_RULES, parseTargetPatch, wrappedPatch } from "../target-list.js";
 
@@ -63,7 +64,7 @@ export async function integrationRoutes(c: RouteCtx): Promise<void> {
 
     if (method === "POST" && pathname === "/api/wireless/meter-rate") {
       const body = await readJsonObject(req);
-      if (typeof body.ms !== "number" || !Number.isFinite(body.ms) || body.ms < 0 || body.ms > METER_RATE_MS.max) {
+      if (typeof body.ms !== "number" || !inRange({ min: 0, max: METER_RATE_MS.max }, body.ms)) {
         error(res, `body.ms (non-negative number, at most ${METER_RATE_MS.max}) required`);
         return;
       }
