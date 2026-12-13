@@ -266,14 +266,21 @@ export class KeyedRecordStore<T extends Keyed> {
     if (failure) throw failure;
   }
 
-  /** All records, newest first. */
+  /** All records, newest first: the cached records themselves, so they are
+   *  read, never edited. A caller that edits one fetches it with get(). */
   async list(): Promise<T[]> {
     const map = await this.loadAll();
     return [...map.values()].sort((a, b) => Date.parse(this.startedAt(b)) - Date.parse(this.startedAt(a)));
   }
 
+  /**
+   * One record, as a copy the caller may edit. The cache changes only when
+   * upsert's write lands: an edit made in place on the cached record and then
+   * refused by the disk was served as saved, and a restart undid it.
+   */
   async get(serviceKey: string): Promise<T | null> {
-    return (await this.loadAll()).get(serviceKey) ?? null;
+    const record = (await this.loadAll()).get(serviceKey);
+    return record ? structuredClone(record) : null;
   }
 
   /**

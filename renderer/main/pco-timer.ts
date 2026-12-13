@@ -130,9 +130,11 @@ export function projectedServiceEndMs(
   const startMs = Date.parse(pcoLive.liveStartAt);
   if (!Number.isFinite(startMs)) return null;
 
-  // The plan's own length first, PCO Live's copy as the fallback: a rundown
-  // fetched before someone typed the length in still carries the old value.
-  const current = items[idx].lengthSec > 0 ? items[idx].lengthSec : pcoLive.lengthSec ?? 0;
+  // PCO Live's length first: it is the rundown's plus the operator's live
+  // length_offset, so it is when the item really ends. The rundown's own length
+  // is the fallback for a Live answer that carries none.
+  const live = pcoLive.lengthSec ?? 0;
+  const current = live > 0 ? live : items[idx].lengthSec;
   if (!(current > 0)) return null;
 
   let restSec = 0;

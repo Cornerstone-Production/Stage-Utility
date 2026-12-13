@@ -53,6 +53,8 @@ const seen = new Map<string, SeenDevice>();
  * is remembered without recording a sighting.
  */
 const secrets = new Map<string, string>();
+/** Whether the full-secrets warning has been said since the Map last had room. */
+let secretsFullWarned = false;
 
 /**
  * Bound helper outputs that showed /enroll a secret other than the one pinned, so
@@ -293,6 +295,19 @@ export function seenDevices(now = Date.now()): SeenDevice[] {
 /** Record the secret a device presented over HTTP. Never comes from a probe —
  *  a broadcast secret is not a secret. */
 export function rememberSecret(id: string, secret: string): void {
+  // /enroll is an open GET, so the ids arriving here are whatever a LAN client
+  // makes up: bounded like the seen list, oldest out. A real device whose secret
+  // is pushed out still claims, and its next enrolment pins the secret then.
+  // Deleted first so a re-enrolment counts as the newest; one already held
+  // neither makes room nor takes it.
+  const held = secrets.delete(id);
+  if (!held && secrets.size >= MAX_SEEN) {
+    secrets.delete(secrets.keys().next().value!);
+    if (!secretsFullWarned) {
+      secretsFullWarned = true;
+      console.warn(`[kiosk-presence] ${scrub(MAX_SEEN)} device secrets are already held, so the oldest are being dropped`);
+    }
+  } else if (!held) secretsFullWarned = false;
   secrets.set(id, secret);
 }
 
@@ -433,6 +448,7 @@ export function resetKioskPresence(): void {
   toldReleased.clear();
   scans.clear();
   fullWarned = false;
+  secretsFullWarned = false;
   lastSig = "";
   sweepTimer = clearedInterval(sweepTimer);
 }

@@ -4,9 +4,6 @@
 // windows, so a half-open `(from, to]` test fires exactly once per plan time with
 // no stored state — the same technique pco.item-due uses, and the reason a
 // "before rehearsal" trigger needs no bookkeeping to avoid firing twice.
-//
-// Returns the plan time that came due rather than a boolean, so a caller can log
-// WHICH one fired. That matters when a plan carries several rehearsals.
 
 import type { PlanTimeDTO } from "../types/stage.js";
 

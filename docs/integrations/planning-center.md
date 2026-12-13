@@ -110,7 +110,7 @@ moves off one.
 
 The **Pre-service countdown** option picks what the countdown counts to: *Plan
 start* (matches PCO's green timer, service time minus pre-service items above a
-"service start" header) or *Service start time*. People's photos are proxied at
+"service start" header) or *Service start time*. A header counts as the service start when its title contains "service start", "start of service" or "service begin", and as the service end when it contains "service end", "end of service" or "service dismiss"; a title where PRE, POST, BEFORE or COUNTDOWN TO comes directly before the phrase ("Pre-Service Start") does not. People's photos are proxied at
 the size each screen draws them (see [Photos](#photos)), and plan attachments
 (e.g. the stage plot) are proxied and cached so kiosk displays get a stable URL
 that always tracks the current plan.
@@ -269,6 +269,23 @@ per 20s`, amber and "holding back" while the app is throttling). It is absent
 until PCO has answered once. A 429 is still honoured with its `Retry-After`; that
 is the last resort, not the first.
 
+Every request has a time limit: **15 s** for headers and body, **30 s** for a
+plan's items (the one read carrying every song's arrangement). A read past it is
+abandoned and retried like a dropped connection, so a stalled connection frees its
+place in the concurrency gate instead of queueing every other read, the live poll
+included. For a read, a stall, a dropped connection, or a `200` whose body is not
+JSON (a gateway's or a captive portal's page, not retried) is one outage on `/log`,
+whichever read found it: `[pco] Planning Center unreachable: <url> timed out after
+15 s` (or `failed: <reason>`), or `[pco] Planning Center answered <url> with
+something that is not JSON: <start of the page>`, then `[pco] Planning Center reads
+again` once answers have held for two minutes. The screen says `Planning Center did
+not answer within 15 s`.
+
+A POST (Live next and previous, opening an attachment) is an operator's action: it
+is never retried, and each failure is its own line, `[pco] POST <url> timed out
+after 15 s` (or `failed: <reason>`). A Live step that timed out may still have been
+applied, so its message says so: check Planning Center before pressing again.
+
 Conditional requests (`ETag` / `If-Modified-Since`) are deliberately **not** used.
 A 304 counts against the same quota, so they would spend the scarce thing to save
 the plentiful one.
@@ -324,7 +341,8 @@ PCO publishes no scheduled time on a plan item — an Item carries a title, a ty
 a length and a position, and its `item_times` stay empty until something actually
 goes live. Stage therefore derives an item clock, exactly as the plan editor does:
 the service time plus the running total of item lengths, anchored on the
-`SERVICE START` header.
+`SERVICE START` header (any header whose title contains "service start", unless PRE, POST,
+BEFORE or COUNTDOWN TO comes directly before it).
 
 **Plan times override it.** A `plan_time` whose name matches an item's title pins
 that item to a real clock instead. This is the way to make an item exact, and it

@@ -14,11 +14,22 @@ function normalize(title: string): string {
   return (title ?? "").toUpperCase().replace(/[^A-Z ]+/g, " ").replace(/\s+/g, " ").trim();
 }
 
+/**
+ * A header title contains one of `phrases`, unless that phrase is directly
+ * preceded by PRE, POST, BEFORE or COUNTDOWN TO ("Pre-Service Start",
+ * "Countdown to service start"): those are items above or beside the service,
+ * not its boundary. Anywhere else the phrase counts, so a title an operator
+ * decorates ("9am Service Start", "Online Service End") still anchors. A missed
+ * end header means the recorders never close on it.
+ */
+function containsBoundary(title: string, phrases: string[]): boolean {
+  return new RegExp(`(?<!\\b(?:PRE|POST|BEFORE|COUNTDOWN TO) ?)(?:${phrases.join("|")})`).test(normalize(title));
+}
+
 /** True when a header title marks the start of the service (the anchor the
  *  "service time" sits at), so items above it are pre-service. */
 export function isServiceStartHeader(title: string): boolean {
-  const t = normalize(title);
-  return t === "SERVICE START" || t.includes("SERVICE START") || t.includes("START OF SERVICE") || t.includes("SERVICE BEGIN");
+  return containsBoundary(title, ["SERVICE START", "START OF SERVICE", "SERVICE BEGIN"]);
 }
 
 /** True when a header title marks the END of the service — items at/after it are
@@ -26,6 +37,5 @@ export function isServiceStartHeader(title: string): boolean {
  *  reaches this boundary the service is over even if PCO still reports an item
  *  "live" (operators often park on a trailing buffer), so recording should stop. */
 export function isServiceEndHeader(title: string): boolean {
-  const t = normalize(title);
-  return t === "SERVICE END" || t.includes("SERVICE END") || t.includes("END OF SERVICE") || t.includes("SERVICE DISMISS");
+  return containsBoundary(title, ["SERVICE END", "END OF SERVICE", "SERVICE DISMISS"]);
 }

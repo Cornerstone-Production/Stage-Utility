@@ -159,7 +159,10 @@ function ensure(planId: string | null): void {
     .then((d) => {
       if (inFlightRead?.seq !== seq) return;
       inFlightRead = null;
-      publish({ data: d, pending: {}, error: null });
+      // `pending` is kept only for the plan already on screen: a tick still in
+      // flight is not answered by a read of that plan, but row keys come from note
+      // text, so another plan's read would show this plan's unsaved tick.
+      publish({ ...snapshot, data: d, pending: d.planId === snapshot.data?.planId ? snapshot.pending : {}, error: null });
     })
     .catch((e: unknown) => {
       if (inFlightRead?.seq !== seq) return;
@@ -178,7 +181,7 @@ function ensure(planId: string | null): void {
       // than only a sentence on a wall. useStageState logs its hydrate failure
       // the same way.
       console.warn("[plan-checklist] could not read the plan's notes", e);
-      publish({ ...snapshot, pending: {}, error: errorMessage(e) });
+      publish({ ...snapshot, error: errorMessage(e) });
     });
 }
 

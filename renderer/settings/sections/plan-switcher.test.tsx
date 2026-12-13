@@ -552,6 +552,41 @@ describe("the pill's date label", () => {
   });
 });
 
+describe("the dropdown's label for a plan the list does not carry", () => {
+  // The list (two months ahead) lacks a plan the editor is held on, so the
+  // dropdown adds an option for it. That option was labelled from stage state,
+  // which describes the LIVE plan: the held plan's date, and its type, were the
+  // live plan's. The option is the one whose value is the held target.
+  const heldLabel = (target: { serviceTypeId: string; planId: string }) =>
+    Array.from(document.querySelectorAll<HTMLOptionElement>("[data-plan-switcher] select option")).find(
+      (o) => o.value === encodeTarget(target),
+    )?.textContent ?? "no such option";
+
+  test("is not the live plan's date", async () => {
+    mount();
+    await settle();
+    const held = { serviceTypeId: SUN, planId: "aged-out" };
+    await act(async () => {
+      __setEditingTargetForTests(held);
+    });
+    await settle();
+    const label = heldLabel(held);
+    assert.equal(label.includes("September 13"), false, `named the live plan's date: ${label}`);
+    assert.equal(label, "This plan \u00b7 Sunday", "the type is the held plan's own, and it is the live type here");
+  });
+
+  test("is not the live plan's type when the held plan is of another type", async () => {
+    mount();
+    await settle();
+    const held = { serviceTypeId: "st-gone", planId: "aged-out" };
+    await act(async () => {
+      __setEditingTargetForTests(held);
+    });
+    await settle();
+    assert.equal(heldLabel(held), "This plan", "no date and no type is better than the live plan's");
+  });
+});
+
 // The app reasons in its server's zone when none is configured (appTimeZone), so
 // the dates the switcher and the pill print follow the server's clock, not the
 // browser's. A server across the date line from the browser is a day apart.
