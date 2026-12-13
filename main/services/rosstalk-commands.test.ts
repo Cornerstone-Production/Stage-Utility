@@ -177,6 +177,11 @@ describe("sanitiseRaw", () => {
     assert.equal(sanitiseRaw("FTB\n"), "FTB");
   });
 
+  test("strips every control character, not only CR and LF", () => {
+    assert.equal(sanitiseRaw("FTB\x00\x1b\x7f"), "FTB");
+    assert.equal(sanitiseRaw("F\x00T\x1bB"), "FTB");
+  });
+
   test("trims surrounding whitespace", () => {
     assert.equal(sanitiseRaw("  FTB  "), "FTB");
   });
@@ -192,16 +197,14 @@ describe("parameters cannot carry a second command", () => {
   // Valid values for every param, so only the poisoned one can make a command fail.
   const valid = (p: { type: string; options?: string[]; min?: number }): string | number =>
     p.type === "number" ? (p.min ?? 1) : p.type === "enum" ? p.options![0] : "ok";
-  const poison = ["A\r\nCUT", "A\nCUT", "A\rCUT", "A\x00CUT", "A\x1bCUT", "A\r\n"];
+  const poison = ["A\r\nCUT", "A\nCUT", "A\rCUT", "A\x00CUT", "A\x1bCUT"];
 
   test("every text and choice parameter of every command refuses control characters", () => {
     for (const cmd of Object.values(ROSSTALK_COMMANDS)) {
       for (const p of cmd.params.filter((x) => x.type !== "number")) {
         const base: Record<string, string | number> = {};
         for (const q of cmd.params) base[q.key] = valid(q);
-        // A valid choice plus a trailing line break is what trim() used to launder.
-        const cases = p.type === "enum" ? [...poison, `${p.options![0]}\r\n`] : poison;
-        for (const bad of cases) {
+        for (const bad of poison) {
           assert.throws(
             () => cmd.format({ ...base, [p.key]: bad }),
             p.type === "enum" ? /control character|one of/i : /control character/i,
@@ -214,6 +217,11 @@ describe("parameters cannot carry a second command", () => {
 
   test("a clip name with a line break puts nothing on the wire", () => {
     assert.throws(() => formatCommand("clipload", { clip: "A\r\nCUT" }), /clip.*control character/i);
+  });
+
+  test("surrounding whitespace is trimmed as before, so a saved rule holding it still fires", () => {
+    assert.equal(formatCommand("clipload", { clip: "Intro Loop\t" }), "CLIPLOAD Intro Loop");
+    assert.equal(formatCommand("clipload", { clip: "Intro Loop\n" }), "CLIPLOAD Intro Loop");
   });
 
   test("ordinary text still formats", () => {
