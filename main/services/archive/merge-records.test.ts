@@ -744,3 +744,17 @@ test("the figures over a join with a legacy record are taken in one frame", () =
     assert.equal(record.lastAttendance, rawAt(15), "last taken across frames");
   }
 });
+
+// A baseline that is present but not a number says nothing about a frame: the
+// pair joins as stored, the result is marked and keeps this box's baseline, and
+// importing the same archive again changes nothing.
+test("an import whose baseline is not a number joins as stored, marked, and importing it again changes nothing", () => {
+  const mine = boxRecord(0, 10, 0, () => 300);
+  const theirs = { ...boxRecord(5, 15, 7, () => 300), attendanceBaseline: "520" as unknown as number };
+  const once = mergeAttendanceRecord(structuredClone(mine), structuredClone(theirs));
+  assert.equal(once.frames, "unknown");
+  assert.equal(once.record.attendanceUnaligned, true, "a join across an unknown frame was not marked");
+  assert.equal(once.record.attendanceBaseline, mine.attendanceBaseline, "this box's baseline was not kept");
+  const twice = mergeAttendanceRecord(structuredClone(once.record), structuredClone(theirs));
+  assert.deepEqual(twice.record, once.record);
+});

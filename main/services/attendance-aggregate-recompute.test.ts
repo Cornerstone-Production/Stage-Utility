@@ -82,3 +82,16 @@ test("Recalculate says why it did not re-base, and says nothing when it did", ()
   assert.equal(recomputeAttendance(record(100, [40, 100])), null);
   assert.equal(recomputeAttendance(record(null, [])), null, "nothing to re-base is not a skipped re-base");
 });
+
+// Two frames at the same offset, one of them raw: the result is raw (no
+// baseline), never a 0 the next recompute would re-base as if per-service.
+test("a numeric-0 target merged with a no-baseline source ends in the raw frame", () => {
+  const into = record(0, [500, 520]);
+  const from = { ...record(null, [540]), samples: [{ t: "2026-10-04T15:00:00.000Z", attendance: 540, occupancy: 0 }] };
+  for (const [a, b] of [[into, from], [from, into]]) {
+    const aligned = alignAttendance(a, b);
+    assert.equal(aligned.frames, "aligned");
+    assert.equal(aligned.attendanceBaseline, null, "a baseline of 0 was kept for raw counts");
+    assert.deepEqual(aligned.samples.map((s) => s.attendance), [500, 520, 540]);
+  }
+});
