@@ -4,9 +4,14 @@
 // queue behind it.
 
 import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { after, describe, test } from "node:test";
+import * as fs from "node:fs/promises";
+import { createRequire, syncBuiltinESMExports } from "node:module";
+import * as os from "node:os";
+import * as path from "node:path";
 
-import { KeyedQueue, WriteQueue } from "./write-queue.js";
+import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { KeyedQueue, WriteQueue, atomicWrite } from "./write-queue.js";
 
 /** A promise settled from outside, to hold a queue's first job open. */
 function gate(): { open: () => void; wait: Promise<void> } {
@@ -128,5 +133,75 @@ describe("KeyedQueue", () => {
     await q.idle(["address"]);
     assert.ok(venueDone, "idle() returned before the venue's job finished");
     held.open();
+  });
+});
+
+describe("atomicWrite", () => {
+  const fsp = createRequire(import.meta.url)("node:fs/promises") as Record<string, (...args: unknown[]) => Promise<unknown>>;
+  const dirP = fs.mkdtemp(path.join(os.tmpdir(), "stage-atomic-write-"));
+  after(async () => fs.rm(await dirP, { recursive: true, force: true }));
+
+  type Handle = { sync: () => Promise<void> };
+  /** Run `fn` with every fs.open handle's sync() and every rename recorded, in order. `dirSync` replaces a directory handle's sync. */
+  async function recording(fn: () => Promise<void>, dirSync?: () => Promise<void>): Promise<string[]> {
+    const events: string[] = [];
+    const realOpen = fsp.open!;
+    const realRename = fsp.rename!;
+    fsp.open = async (...args: unknown[]) => {
+      const fh = (await realOpen(...args)) as Handle;
+      const real = fh.sync.bind(fh);
+      const isDir = (await fs.stat(String(args[0]))).isDirectory();
+      fh.sync = async () => {
+        events.push(`sync ${isDir ? "dir" : path.basename(String(args[0]))}`);
+        return isDir && dirSync ? dirSync() : real();
+      };
+      return fh;
+    };
+    fsp.rename = async (...args: unknown[]) => {
+      events.push(`rename ${path.basename(String(args[1]))}`);
+      return realRename(...args);
+    };
+    syncBuiltinESMExports();
+    try {
+      await fn();
+    } finally {
+      fsp.open = realOpen;
+      fsp.rename = realRename;
+      syncBuiltinESMExports();
+    }
+    return events;
+  }
+
+  test("flushes the data to the card before the rename makes it the file, then flushes the directory", async () => {
+    // Without the first sync a power cut can commit the rename before the data:
+    // a zero-length store, quarantined as corrupt on the next boot.
+    const file = path.join(await dirP, "store.json");
+    const events = await recording(() => atomicWrite(file, "{}"));
+    const tmp = events[0]?.replace(/^sync /, "") ?? "";
+    assert.match(tmp, /^\.store\.json\.\d+\.\d+\.tmp$/, events.join(", "));
+    assert.deepEqual(
+      events,
+      [`sync ${tmp}`, "rename store.json", ...(process.platform === "win32" ? [] : ["sync dir"])],
+    );
+    assert.equal(await fs.readFile(file, "utf8"), "{}");
+  });
+
+  test("a directory that refuses a sync does not fail a write that landed, and is said once", { skip: process.platform === "win32" }, async () => {
+    // The rename has landed by then: failing the write would have the caller
+    // treat as unsaved a file that is already on disk.
+    const file = path.join(await dirP, "refused.json");
+    const refuse = async () => {
+      throw Object.assign(new Error("EINVAL: invalid argument, fsync"), { code: "EINVAL" });
+    };
+    let lines: string[] = [];
+    await recording(async () => {
+      lines = await captureConsoleDuringAsync(["warn", "error"], async () => {
+        await atomicWrite(file, "one");
+        await atomicWrite(file, "two");
+      });
+    }, refuse);
+    assert.equal(await fs.readFile(file, "utf8"), "two");
+    assert.equal(lines.length, 1, lines.join("\n"));
+    assert.match(lines[0]!, /^\[atomic-write\] .*EINVAL/);
   });
 });

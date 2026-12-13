@@ -5,12 +5,12 @@
 
 import assert from "node:assert/strict";
 import fsp from "node:fs/promises";
-import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { before, describe, it } from "node:test";
 
 import { captureConsole } from "./fixtures/capture-console.js";
+import { tearing } from "./fixtures/tear-writes.js";
 import { getPhotoPath, isAllowedPhotoUrl } from "./photo-cache.js";
 
 describe("photo proxy host allowlist", () => {
@@ -91,21 +91,10 @@ describe("getPhotoPath", () => {
     // immutable, so a torn file written in place would be the photo for a year.
     t.mock.method(globalThis, "fetch", async () => new Response("photo-bytes", { status: 200, headers: { "content-type": "image/png" } }));
     t.mock.method(console, "error", () => {});
-    const realWrite = fsp.writeFile;
-    fsp.writeFile = (async (file: Parameters<typeof realWrite>[0], data: Buffer) => {
-      await realWrite(file, data.subarray(0, 3));
-      throw new Error("ENOSPC: no space left on device");
-    }) as unknown as typeof realWrite;
-    syncBuiltinESMExports();
-    t.after(() => {
-      fsp.writeFile = realWrite;
-      syncBuiltinESMExports();
+    await tearing(() => true, async () => {
+      assert.equal(await getPhotoPath(photo(7)), null, "a failed write reported success");
     });
 
-    assert.equal(await getPhotoPath(photo(7)), null, "a failed write reported success");
-
-    fsp.writeFile = realWrite;
-    syncBuiltinESMExports();
     const again = await getPhotoPath(photo(7));
     assert.equal(await fsp.readFile(again!, "utf8"), "photo-bytes", "served the torn file");
   });

@@ -749,9 +749,9 @@ work is efficient from the start rather than optimised later.
   Anything a recorder needs keeps running.
 - **Serialise once per broadcast**, not once per client, and throttle
   high-frequency or O(n) payloads and drop frames that change nothing.
-- **Persist through `DataStore`.** It writes atomically (temp file, then rename)
-  and, when a file will not parse, moves it aside as `.corrupt-<ts>` rather than
-  treating it as empty and overwriting it. Never hand-roll file writes. Each
+- **Persist through `DataStore`.** It writes atomically and durably (temp file,
+  fsync, rename, directory fsync) and, when a file will not parse, moves it aside
+  as `.corrupt-<ts>` rather than treating it as empty and overwriting it. Never hand-roll file writes. Each
   store declares itself `"config"` or `"runtime"` in its constructor, which is
   what decides whether backups carry it.
 - **Key request-derived lookups with `Map`.** A store indexed by anything that

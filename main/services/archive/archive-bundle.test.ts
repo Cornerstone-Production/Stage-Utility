@@ -1,11 +1,11 @@
 import { strict as assert } from "node:assert";
 import * as fs from "node:fs/promises";
-import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { strToU8, unzipSync, zipSync } from "fflate";
 import { captureConsoleDuringAsync } from "../fixtures/capture-console.js";
+import { tearing } from "../fixtures/tear-writes.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 const dataDir = tempDataDir("archive-bundle-");
@@ -461,20 +461,10 @@ test("a merge whose write tears leaves this box's own CSV whole", async () => {
 
   // A full card under the CSV: its write gets three bytes down, then fails. The
   // record store's own writes go through untouched.
-  const real = fs.writeFile;
-  (await import("node:fs/promises")).default.writeFile = (async (file: Parameters<typeof real>[0], data: string | Uint8Array, opts?: Parameters<typeof real>[2]) => {
-    if (!String(file).includes("spl.csv")) return real(file, data, opts);
-    await real(file, typeof data === "string" ? data.slice(0, 3) : data.subarray(0, 3));
-    throw new Error("ENOSPC: no space left on device");
-  }) as unknown as typeof real;
-  syncBuiltinESMExports();
-  let res: Awaited<ReturnType<typeof importArchive>>;
-  try {
+  let res!: Awaited<ReturnType<typeof importArchive>>;
+  await tearing((file) => file.includes("spl.csv"), async () => {
     res = await importArchive(zip, { merge: ["st1:pTorn:t1"] });
-  } finally {
-    (await import("node:fs/promises")).default.writeFile = real;
-    syncBuiltinESMExports();
-  }
+  });
 
   assert.ok(res.rawFilesFailed.some((f) => f.file.endsWith("spl.csv") && /ENOSPC/.test(f.reason)), JSON.stringify(res.rawFilesFailed));
   assert.equal(await fs.readFile(path.join(dir, "spl.csv"), "utf8"), mine, "the rows this box recorded survived the failed write");

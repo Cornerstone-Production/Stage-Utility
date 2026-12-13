@@ -704,7 +704,10 @@ describe("against the real stores", () => {
         // Any store's write landing: the disk takes writes again. Not this list's.
         await rosstalkStore.saveSimulate(true);
         const deadline = Date.now() + 2000;
-        while ((await onDisk(c.file)).includes(id) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+        // The file is in place at the rename; the save resolves, and logs, once the
+        // directory is flushed after it. So wait for both.
+        const savedNow = () => logged.some((l) => l.startsWith(`[${c.name}]`) && /saved now/.test(l));
+        while (((await onDisk(c.file)).includes(id) || !savedNow()) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
         assert.ok(!(await onDisk(c.file)).includes(id), "the removal was still owed to the file, so a restart would bring it back");
         assert.ok(
           logged.some((l) => l.startsWith(`[${c.name}]`) && /saved now/.test(l)),

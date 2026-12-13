@@ -11,9 +11,10 @@ Built for a room full of always-on screens.
   heartbeat that reaps dead clients. See [network traffic](network-traffic.md).
 - **Planning Center requests are pooled and cached** in tiers, with backoff on rate
   limits. The live countdown stays uncached.
-- **Writes are atomic** — temp file then rename — and a file that will not parse is
-  backed up rather than overwritten. One that cannot be read at all is never
-  taken for empty: see
+- **Writes are atomic and durable** — temp file, flushed to disk, then rename,
+  then the directory flushed — so a power cut leaves the old file or the new one,
+  never an empty one. A file that will not parse is backed up rather than
+  overwritten. One that cannot be read at all is never taken for empty: see
   [When a store file cannot be read](#when-a-store-file-cannot-be-read), and
   for recordings,
   [When a recorded file cannot be read](#when-a-recorded-file-cannot-be-read).

@@ -16,6 +16,9 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
+import { errnoCode } from "./errors.js";
+import { scrub } from "./scrub.js";
+
 /** Serialises calls so a store's read-modify-write cannot interleave. */
 export class WriteQueue {
   private chain: Promise<unknown> = Promise.resolve();
@@ -66,30 +69,69 @@ export class KeyedQueue {
 
 let counter = 0;
 
+/** Directory-sync failure codes already said, so a filesystem that refuses every one says so once. */
+const dirSyncRefused = new Set<string>();
+
 /**
- * Write `data` to `filePath` atomically.
+ * Write `data` to `filePath` atomically and durably.
  *
- * rename(2) is atomic on a single filesystem, so a reader never sees a partial
- * file and an interrupted write leaves the previous file fully intact. The temp
- * name carries the pid and a counter so two processes or two concurrent writers
- * cannot collide on it.
+ * The data goes to a temp file, which is fsynced before rename(2) replaces the
+ * target: rename is atomic on one filesystem, so a reader never sees a partial
+ * file, and the fsync is what makes that also true across a power cut. Without
+ * it the rename can reach the card before the data, leaving an empty file. The
+ * directory is fsynced after, so the rename itself survives one too.
+ *
+ * The temp name carries the pid and a counter so two processes or two
+ * concurrent writers cannot collide on it.
  */
 export async function atomicWrite(
   filePath: string,
   data: string | Uint8Array,
   opts: { mode?: number } = {},
 ): Promise<void> {
-  const tmp = path.join(
-    path.dirname(filePath),
-    `.${path.basename(filePath)}.${process.pid}.${++counter}.tmp`,
-  );
+  const dir = path.dirname(filePath);
+  const tmp = path.join(dir, `.${path.basename(filePath)}.${process.pid}.${++counter}.tmp`);
   try {
-    await fs.writeFile(tmp, data, opts.mode != null ? { mode: opts.mode } : undefined);
+    const fh = await fs.open(tmp, "w", opts.mode);
+    try {
+      await fh.writeFile(data);
+      await fh.sync();
+    } finally {
+      await fh.close();
+    }
     await fs.rename(tmp, filePath);
   } catch (err) {
     // Never leave scratch behind on a failed write — on a full disk that is the
     // one thing that makes the next attempt fail too.
     await fs.rm(tmp, { force: true }).catch(() => {});
     throw err;
+  }
+  await syncDirectory(dir);
+}
+
+/**
+ * fsync `dir`, so a rename into it survives a power cut. Windows cannot open a
+ * directory to sync it, and some filesystems refuse (EINVAL): the write has
+ * landed by then, so a refusal is said on [atomic-write], once per code, and
+ * never fails the write.
+ */
+async function syncDirectory(dir: string): Promise<void> {
+  if (process.platform === "win32") return;
+  try {
+    const fh = await fs.open(dir, "r");
+    try {
+      await fh.sync();
+    } finally {
+      await fh.close();
+    }
+  } catch (err) {
+    const code = errnoCode(err) ?? "error";
+    if (!dirSyncRefused.has(code)) {
+      dirSyncRefused.add(code);
+      console.warn(
+        `[atomic-write] could not flush the directory ${scrub(dir)} after a write (${code}); the write landed, ` +
+          "but a power cut soon after one could undo it. Said once.",
+      );
+    }
   }
 }

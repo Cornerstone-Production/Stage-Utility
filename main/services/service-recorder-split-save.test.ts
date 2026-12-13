@@ -223,8 +223,13 @@ describe("a failed save at the service split", { skip: asRoot && "chmod does not
     for (const { name } of RECORDERS) assert.equal(stillFailing(name), 1, `${name}: never said the save is still failing`);
 
     await setWritable(true);
+    // The file is in place at the rename; the save resolves, and logs, once the
+    // directory is flushed after it. So wait for both.
     await runRetries(async () => {
-      for (const { dir } of RECORDERS) if (!(await readRecord(dir, key1))?.endedAt) return false;
+      for (const { name, dir } of RECORDERS) {
+        if (!(await readRecord(dir, key1))?.endedAt) return false;
+        if (!logs.some((l) => l.includes(`[${name}]`) && l.includes(`saved ${key1}`))) return false;
+      }
       return true;
     });
     for (const { name, dir } of RECORDERS) {
