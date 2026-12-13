@@ -102,7 +102,7 @@ import { slotsStore, describeSlotsTarget, type SlotsOverride, type SlotsTarget, 
 import { viewsStore } from "./views-store.js";
 import { serviceCueLayoutsStore } from "./servicecue-layouts-store.js";
 import { LayoutNameRefused } from "./servicecue-slug.js";
-import { serviceCueConfigStore } from "./servicecue-config-store.js";
+import { readableConfig, serviceCueConfigStore } from "./servicecue-config-store.js";
 import { serviceWindow, DEFAULT_RECONNECT_SCHEDULE } from "./service-window.js";
 import { autoApplyDecision, migrateAutoUpdate, scheduledTimesThisWeek, type AutoApplyDecision } from "./auto-apply-gate.js";
 import { updater } from "./updater.js";
@@ -2057,11 +2057,12 @@ export class StageController {
   }
 
   async getServiceCueConfig(): Promise<ServiceCueConfig> {
-    return serviceCueConfigStore.load();
+    return readableConfig(await serviceCueConfigStore.load());
   }
 
+  /** Ids the caller has checked (serviceTypeIdsRefusal); a repeat is stored once. */
   async setServiceCueConfig(serviceTypeIds: string[]): Promise<ServiceCueConfig> {
-    const config: ServiceCueConfig = { serviceTypeIds };
+    const config: ServiceCueConfig = { serviceTypeIds: [...new Set(serviceTypeIds)] };
     await serviceCueConfigStore.save(config);
     return config;
   }

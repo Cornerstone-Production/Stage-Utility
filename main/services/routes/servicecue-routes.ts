@@ -19,6 +19,7 @@ import { toXlsx } from "../patch-export-xlsx.js";
 import { servicecuePublisher } from "../servicecue-publisher-instance.js";
 import { LayoutNameRefused } from "../servicecue-slug.js";
 import { layoutsRefusal } from "../servicecue-layout-shape.js";
+import { serviceTypeIdsRefusal } from "../servicecue-config-store.js";
 import { scrub } from "../scrub.js";
 
 export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
@@ -57,11 +58,14 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
 
     if (method === "POST" && pathname === "/api/servicecue/config") {
       const body = await readJsonObject(req);
-      if (!Array.isArray(body.serviceTypeIds)) {
-        error(res, "body.serviceTypeIds (array) required");
+      // Only serviceTypeIds is read: any other field of the body is not stored.
+      const refusal = serviceTypeIdsRefusal(body.serviceTypeIds);
+      if (refusal) {
+        console.warn(`[servicecue] refused a landing page save: ${scrub(refusal)}`);
+        error(res, refusal);
         return;
       }
-      json(res, await stageController.setServiceCueConfig(body.serviceTypeIds.map(String)));
+      json(res, await stageController.setServiceCueConfig(body.serviceTypeIds as string[]));
       servicecuePublisher.nudge();
       return;
     }
