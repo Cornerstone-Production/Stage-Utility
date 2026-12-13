@@ -99,9 +99,9 @@ describe("secrets store", () => {
 
     after(async () => {
       // Out of this state for the cases below: as if the right key came back.
-      const internals = secretsStore as unknown as { cache: unknown; keyProblem: unknown };
+      const internals = secretsStore as unknown as { cache: unknown; unavailable: unknown };
       internals.cache = null;
-      internals.keyProblem = null;
+      internals.unavailable = null;
       await fs.rm(BIN, { force: true });
     });
   });
@@ -136,7 +136,8 @@ describe("secrets store", () => {
       if (asRoot) return t.skip("mode bits do not apply to root");
       // Fixing the permissions and restarting must recover in place.
       (secretsStore as unknown as { cache: unknown; unreadable: boolean }).cache = null;
-      (secretsStore as unknown as { unreadable: boolean }).unreadable = false;
+      (secretsStore as unknown as { unreadable: boolean; unavailable: unknown }).unreadable = false;
+      (secretsStore as unknown as { unavailable: unknown }).unavailable = null;
       assert.deepEqual(await secretsStore.getSecrets("planning-center"), { appId: "keep-me" });
     });
   });
@@ -190,7 +191,7 @@ describe("secrets store", () => {
       const lines = captureConsole(t, "error");
       await reload(5);
       assert.deepEqual(await secretsStore.getSecrets("good"), {});
-      assert.equal(await secretsStore.isUnreadable(), true);
+      assert.match((await secretsStore.notNow()) ?? "", /damaged/);
       const text = lines.join("\n");
       assert.match(text, /not a JSON object/);
       assert.doesNotMatch(text, /encryption key/, `a damaged file read as a key problem:\n${text}`);

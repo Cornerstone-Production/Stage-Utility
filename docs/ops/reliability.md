@@ -178,9 +178,16 @@ most often `$STAGE_UTILITY_KEY` set on a box that already has an
 The file is left untouched when it will not decrypt, so **restore the original key
 and restart** and everything comes back in place. Until then, saving a credential
 fails with the reason (`Saved secrets are unavailable: the encryption key does not
-decrypt secrets.bin …`): nothing is written under the wrong key and the file is never
-set aside. To give up the stored credentials instead, move `secrets.bin` aside and
-restart. `/log` says which on one `[encryption]` line at startup.
+decrypt secrets.bin …`, a 503) and nothing is written: not `secrets.bin`, which is
+never set aside or written under the wrong key, and not the rest of the save (a host
+or port typed with the password stays as it was). To give up the stored credentials
+instead, move `secrets.bin` aside and restart. `/log` says which on one
+`[encryption]` line at startup.
+
+A `secrets.bin` that cannot be opened at all (`EACCES` after a restore changed its
+owner, `EIO` on a failing card) is handled the same way: secrets read as unset, one
+`[encryption]` line says to fix its permissions or its mount and restart, and a
+credential save answers 503 without touching the file.
 
 A file that decrypts but holds something other than text where a credential
 belongs (a hand edit, a damaged write) reads that one credential as not set, and
@@ -189,8 +196,14 @@ belongs (a hand edit, a damaged write) reads that one credential as not set, and
 as it is until a save replaces the slot it sits in. That save drops the entry and
 logs it, once the write lands, naming the key (`[secrets] dropped
 planning-center.secret (number) from secrets.bin: the save replaced its slot`);
-saving a different integration's credential keeps it. A file that is not a JSON object at all is damaged whatever the
-key, is logged as that, and is treated like an unreadable one.
+saving a different integration's credential keeps it.
+
+A file that decrypts with the right key to something that is not a JSON object at
+all is damaged, and is logged as that. The next credential save sets it aside by
+renaming it to `secrets.bin.unreadable-<time>`, names where it went on
+`[encryption]`, and then writes the new file. If the rename fails, the save is
+refused (503) and the file is not written over: move it aside by hand and save
+again.
 
 ### When the encryption key cannot be used
 

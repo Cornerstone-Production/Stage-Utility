@@ -11,7 +11,7 @@
 //
 // Reachable with a read-only data directory, a full disk, or EACCES after a chown
 // during an install. Neither `setManySecrets` nor `removeIntegrationConfigKeys`
-// was guarded; only `secretsStore.isUnreadable()` was.
+// was guarded; only `secretsStore.notNow()` (then `isUnreadable()`) was.
 //
 // WHAT IS NOT COVERED HERE, said out loud. `integrationManager.init()` cannot be
 // called from a unit test — it starts the reconnect timers and never lets the

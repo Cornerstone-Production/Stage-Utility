@@ -1196,19 +1196,17 @@ export function secretMigrationNotes(
 }
 
 export async function applySecretMigration(plan: SecretMigration): Promise<SecretMigrationResult> {
-  // Not onto a secrets.bin that exists and will not decrypt. Writing would set
-  // the old file aside as secrets.bin.unreadable-* — which is the right thing
-  // when an OPERATOR re-enters a credential, and the wrong thing here: it spends
-  // that one-time preservation unasked, and after it "fix the key and restart"
-  // no longer recovers in place. Nothing is lost by waiting; the values are
-  // still in settings.json and the next boot migrates them.
-  if (await secretsStore.isUnreadable()) {
+  // Not while secrets.bin cannot be read (every save is refused, the key or the
+  // file being the problem), nor onto a damaged one (setting it aside is the
+  // operator's save to make). Nothing is lost by waiting: the values are still in
+  // settings.json and the next boot migrates them.
+  const notNow = await secretsStore.notNow();
+  if (notNow !== null) {
     console.error(
-      `[integration-manager] ${scrub(plan.moved.length)} credential(s) are still in settings.json ` +
-        "and could not be moved: secrets.bin exists but will not decrypt. Fix the encryption key " +
-        "and restart — they will move then, and until they do they remain in every config snapshot.",
+      `[integration-manager] ${scrub(plan.moved.length)} credential(s) stay in settings.json, and in every config snapshot, ` +
+        `until a boot can move them: ${scrub(notNow, 1000)}`,
     );
-    return { moved: false, why: "secrets.bin will not decrypt" };
+    return { moved: false, why: notNow };
   }
   console.log(
     `[integration-manager] migrating ${scrub(plan.moved.length)} stored credential(s) out of settings.json: ${scrub(plan.moved.join(", "))}`,
@@ -1636,6 +1634,11 @@ class IntegrationManager {
     // the warning state, and it never reaches settings.json as a literal.
     const safeSpaceOff = nonSecretConfig[SAFESPACE_ENABLED_KEY] === false;
     delete nonSecretConfig[SAFESPACE_ENABLED_KEY];
+
+    // A save that sets or clears a credential while secrets.bin cannot be used is
+    // refused here, before settings.json is written: refused means nothing changed,
+    // not the host saved without the password entered for it.
+    if (Object.keys(newSecrets).length > 0 || clearedSecrets.length > 0) await secretsStore.assertWritable();
 
     // Read here rather than after the config write: the marker decision below
     // needs to know whether a credential was really stored. A read, so it

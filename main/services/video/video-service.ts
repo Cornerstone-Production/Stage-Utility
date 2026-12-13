@@ -2054,6 +2054,10 @@ class VideoService {
     const parsed = parseFeedInput(body, this.allowedKinds());
     if (!parsed.ok) return { ok: false, error: parsed.error };
 
+    // A feed that needs a password is refused before it is stored while
+    // secrets.bin cannot be used: refused means nothing changed.
+    if (parsed.source.kind === "push" || parsed.password) await secretsStore.assertWritable();
+
     // The id is chosen INSIDE the store's queued update, against the list as
     // it stands at that moment. Chosen from a read taken before it, two adds
     // of one name in flight together both saw the same list and both took the
@@ -2142,6 +2146,11 @@ class VideoService {
     // after a crash) dialled the new address with it. A store write that fails
     // puts the password back, since the feed is still at its old address.
     const clearedForMove = movedAway && existing.source.kind === "pull" && feed.source.kind === "pull";
+    // Refused before anything is written while secrets.bin cannot be used, when
+    // this change would set or clear the feed's password.
+    const kindChangesSecret =
+      existing.source.kind !== feed.source.kind && [existing.source.kind, feed.source.kind].some((k) => k === "pull" || k === "push");
+    if (clearedForMove || kindChangesSecret || parsed.password !== undefined) await secretsStore.assertWritable();
     if (clearedForMove) await this.clearFeedSecret(id);
 
     // The feed store write happens BEFORE updateFeedSecret().
