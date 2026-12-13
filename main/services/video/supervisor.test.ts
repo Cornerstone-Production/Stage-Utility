@@ -16,7 +16,7 @@ tempDataDir("stage-video-supervisor-");
 process.setMaxListeners(50);
 
 const { relayDir } = await import("./acquire.js");
-const { RelaySupervisor, restartDelayMs, isExpectedKillFailure } = await import("./supervisor.js");
+const { RelaySupervisor, restartDelayMs, isExpectedKillFailure, psSaysNotRunning } = await import("./supervisor.js");
 import type { PsLookup, SpawnImpl, SupervisorStatus } from "./supervisor.js";
 import { captureConsole } from "../fixtures/capture-console.js";
 
@@ -127,6 +127,16 @@ describe("isExpectedKillFailure", () => {
     assert.equal(isExpectedKillFailure(Object.assign(new Error("not permitted"), { code: "EPERM" })), false);
     assert.equal(isExpectedKillFailure(new Error("no code at all")), false);
     assert.equal(isExpectedKillFailure(null), false);
+  });
+});
+
+describe("psSaysNotRunning", () => {
+  it("is true only for ps exiting 1 with nothing on either stream; any other failure is unknown", () => {
+    const failed = (over: object) => Object.assign(new Error("Command failed"), { code: 1, stdout: "", stderr: "", ...over });
+    assert.equal(psSaysNotRunning(failed({})), true);
+    assert.equal(psSaysNotRunning(failed({ code: "ENOENT" })), false, "no ps at all read as not running");
+    assert.equal(psSaysNotRunning(failed({ stderr: "ps: unrecognized option: p\nBusyBox usage" })), false, "a ps that refused the options read as not running");
+    assert.equal(psSaysNotRunning(failed({ code: null, signal: "SIGKILL" })), false, "a killed ps read as not running");
   });
 });
 
@@ -615,6 +625,32 @@ describe("RelaySupervisor", () => {
     assert.deepEqual(result, { kind: "stopped", pid: 4242 });
   });
 
+  it("a lookup that fails after SIGTERM counts as still running: escalated, and never reported stopped", async (t) => {
+    enableClock(t);
+    await fs.mkdir(relayDir(), { recursive: true });
+    await fs.writeFile(path.join(relayDir(), "relay.pid"), "4242", "utf8");
+    const killed: NodeJS.Signals[] = [];
+    const sup = new RelaySupervisor({
+      spawnImpl: fakeSpawn().spawnImpl,
+      psImpl: async () => {
+        if (killed.length === 0) return "/opt/mediamtx/mediamtx cfg.yml";
+        throw new Error("spawn ps EAGAIN");
+      },
+      killPid: (_pid, signal) => killed.push(signal),
+    });
+    let result: unknown = null;
+    void sup.stopLeftover("/opt/mediamtx/mediamtx").then((r) => (result = r));
+    for (let i = 0; i < 10_000 && killed.length === 0; i++) await settle();
+    for (let i = 0; i < 110 && result === null; i++) {
+      await settle();
+      t.mock.timers.tick(100);
+    }
+    await settle();
+    assert.notDeepEqual(result, { kind: "stopped", pid: 4242 }, "a leftover nobody could look for was reported stopped");
+    assert.deepEqual(killed, ["SIGTERM", "SIGKILL"]);
+    assert.deepEqual(result, { kind: "would-not-stop", pid: 4242, error: "still running after SIGTERM and SIGKILL" });
+  });
+
   it("does not SIGTERM a relay.pid pid whose command names a different binary", async (t) => {
     enableClock(t);
     await fs.mkdir(relayDir(), { recursive: true });
@@ -663,20 +699,51 @@ describe("RelaySupervisor", () => {
     assert.equal(sup.version(), "v1.21.1");
   });
 
-  it("a throw during start() (a rejecting psImpl) resets state to \"off\" rather than wedging in \"starting\"", async (t) => {
+  it("a lookup that fails is unknown: said once, not read as \"nothing left over\", and the start goes on", async (t) => {
     enableClock(t);
     await fs.mkdir(relayDir(), { recursive: true });
     await fs.writeFile(path.join(relayDir(), "relay.pid"), "4242", "utf8");
+    const warned = captureConsole(t, "warn");
+    const sup = new RelaySupervisor({
+      psImpl: async () => {
+        throw new Error("spawn ps ENOENT");
+      },
+    });
 
-    const { spawnImpl, children } = fakeSpawn();
-    const boom = new Error("ps lookup failed");
+    assert.deepEqual(await sup.stopLeftover("mediamtx"), { kind: "none" });
+    assert.deepEqual(await sup.stopLeftover("mediamtx"), { kind: "none" });
+    assert.deepEqual(
+      warned,
+      ["[video] could not tell whether a relay left over from the last run (pid 4242) is still running: spawn ps ENOENT; trying again at the next start"],
+    );
+  });
+
+  it("the real ps lookup failing (no ps on the PATH) is unknown, not \"nothing left over\"", async (t) => {
+    await fs.mkdir(relayDir(), { recursive: true });
+    await fs.writeFile(path.join(relayDir(), "relay.pid"), "4242", "utf8");
+    const warned = captureConsole(t, "warn");
+    const pathWas = process.env.PATH;
+    process.env.PATH = "";
+    try {
+      assert.deepEqual(await new RelaySupervisor().stopLeftover("mediamtx"), { kind: "none" });
+    } finally {
+      process.env.PATH = pathWas;
+    }
+    assert.equal(warned.length, 1, `a ps that could not run read as nothing left over: ${JSON.stringify(warned)}`);
+    assert.match(warned[0]!, /could not tell whether a relay left over from the last run \(pid 4242\) is still running/);
+  });
+
+  it("a throw during start() (a spawn that throws) resets state to \"off\" rather than wedging in \"starting\"", async (t) => {
+    enableClock(t);
+    const { spawnImpl: spawnOk, children } = fakeSpawn();
+    const boom = new Error("spawn failed");
     let shouldFail = true;
     const sup = new RelaySupervisor({
-      spawnImpl,
-      psImpl: async () => {
+      spawnImpl: (binary, args) => {
         if (shouldFail) throw boom;
-        return null; // no leftover — proceeds straight to spawning
+        return spawnOk(binary, args);
       },
+      psImpl: neverLeftover,
     });
 
     await assert.rejects(() => sup.start("mediamtx", "config.yml"), boom);
@@ -763,6 +830,20 @@ describe("RelaySupervisor", () => {
 
       assert.equal(children.length, 1, "only the call that first set state to \"starting\" may spawn");
       assert.deepEqual(killed, []);
+    });
+
+    it("start, stop, start while the first is still checking for a leftover spawns one relay", async (t) => {
+      enableClock(t);
+      const { spawnImpl, children } = fakeSpawn();
+      const sup = new RelaySupervisor({ spawnImpl, psImpl: neverLeftover });
+      // The first start() is suspended in stopLeftover()'s relay.pid read when
+      // the stop and the second start() land.
+      const p1 = sup.start("mediamtx", "config.yml");
+      const stopped = sup.stop();
+      const p2 = sup.start("mediamtx", "config.yml");
+      await Promise.all([p1, stopped, p2]);
+      assert.equal(children.length, 1, "the stopped start() spawned a relay of its own");
+      assert.equal(sup.status().state, "running");
     });
 
     it("a stale child's exit cannot change status or schedule a restart once a newer child has taken over", async (t) => {

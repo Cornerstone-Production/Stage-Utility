@@ -56,7 +56,7 @@ import { holderPhrase } from "../port-holder.js";
 import { busyPorts, type BusyPort } from "./port-check.js";
 import { relayUsers } from "./reconcile-plan.js";
 import type { VideoRelay } from "./relay.js";
-import { RelaySupervisor, restartDelayMs, type LeftoverResult, type SupervisorStatus } from "./supervisor.js";
+import { RelaySupervisor, restartDelayMs, stopLeftoverRelay, type LeftoverResult, type SupervisorStatus } from "./supervisor.js";
 import { RTSP_OFF, videoService, type RelayRtsp, type RelaySupervisorLike } from "./video-service.js";
 
 /** RelayStatus -> the integration manager's connection state, in exactly one
@@ -120,13 +120,14 @@ export interface RelayLifecycleDeps {
   makeRelay: (apiPort: number, apiPassword: string) => VideoRelay;
 }
 
-const REAL_DEPS: RelayLifecycleDeps = {
+export const REAL_DEPS: RelayLifecycleDeps = {
   loadFeedsFile,
-  stopLeftover: (binary) => new RelaySupervisor().stopLeftover(binary),
+  stopLeftover: stopLeftoverRelay,
   ensureBinary,
   busyPorts,
   listenCapable: async () => (await findFfmpeg()).ok,
-  makeSupervisor: () => new RelaySupervisor(),
+  // startRelay() has just run stopLeftover above.
+  makeSupervisor: () => new RelaySupervisor({ leftoverCheckedByCaller: true }),
   makeRelay: (apiPort, apiPassword) => new MediaMtxRelay(apiPort, apiPassword),
 };
 
