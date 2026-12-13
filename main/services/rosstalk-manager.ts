@@ -109,6 +109,8 @@ export class RossTalkConnection extends ConnectionLifecycle {
 class RossTalkManager {
   private targets: RossTalkTarget[] = [];
   private conns = new Map<string, RossTalkConnection>();
+  /** The host:port each live socket was last configured with. */
+  private applied = new Map<string, string>();
   private simulate = true;
   /** Every change to `targets` after init goes through here: see saved-list.ts. */
   private readonly saved = new SavedList<RossTalkTarget>({
@@ -224,6 +226,7 @@ class RossTalkManager {
     const saving = this.saved.withdraw(params.id, "remove");
     this.conns.get(params.id)?.stop();
     this.conns.delete(params.id);
+    this.applied.delete(params.id);
     this.broadcastTargets();
     await saving;
     return this.listTargets();
@@ -292,18 +295,32 @@ class RossTalkManager {
   stopAll(): void {
     for (const conn of this.conns.values()) conn.stop();
     this.conns.clear();
+    this.applied.clear();
   }
 
   // ── Internals ──────────────────────────────────────────────────────────────
 
+  /**
+   * Bring the sockets in line with the list, restarting only a target whose
+   * connection settings changed: a restart drops a healthy switcher for a moment,
+   * and a cue fired then fails. A target that is off reads disconnected. Ends with
+   * a broadcast so add and rename reach the page too (the shape osc-manager uses).
+   */
   private reapply(): void {
     for (const t of this.targets) {
       const existing = this.conns.get(t.id);
       if (!t.enabled) {
         existing?.stop();
         this.conns.delete(t.id);
+        this.applied.delete(t.id);
+        t.connection = "disconnected";
+        t.message = null;
         continue;
       }
+      const host = t.config.host ?? null;
+      const port = Number(t.config.port) || DEFAULT_PORT;
+      const key = `${host?.trim() ?? ""}:${port}`;
+      if (existing && this.applied.get(t.id) === key) continue;
       const conn =
         existing ??
         new RossTalkConnection(t.id, (state, message) => {
@@ -314,8 +331,10 @@ class RossTalkManager {
           this.broadcastTargets();
         });
       this.conns.set(t.id, conn);
-      conn.configure(t.config.host ?? null, Number(t.config.port) || DEFAULT_PORT);
+      this.applied.set(t.id, key);
+      conn.configure(host, port);
     }
+    this.broadcastTargets();
   }
 
   private broadcastTargets(): void {
