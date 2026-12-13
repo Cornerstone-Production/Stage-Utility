@@ -10,7 +10,7 @@ tempDataDir("stage-servicecue-roles-shape-", { home: true });
 const { serviceCueRoutes } = await import("./servicecue-routes.js");
 const { servicecuePublisher } = await import("../servicecue-publisher-instance.js");
 const { callRoute } = await import("./route-harness.js");
-const { cleanRoles } = await import("../servicecue-roles-store.js");
+const { cleanRoles, serviceCueRolesStore } = await import("../servicecue-roles-store.js");
 servicecuePublisher.nudge = () => undefined;
 
 const post = (roles: unknown) => callRoute(serviceCueRoutes, "/api/servicecue/roles", { method: "POST", body: { roles } });
@@ -43,6 +43,20 @@ describe("POST /api/servicecue/roles", () => {
     const r = await post([{ id: "r", name: " Audio ", members: ["Audio", " Audio/Visual "], lanAddress: "192.0.2.10" }]);
     assert.equal(r.status, 200, r.body);
     assert.deepEqual(r.json, [{ id: "r", name: "Audio", members: ["Audio", "Audio/Visual"] }]);
+  });
+});
+
+describe("a role stored past a limit", () => {
+  const LONG = "L".repeat(600);
+  it("saves back as it is, and a role the save adds with the same lengths is refused", async () => {
+    await serviceCueRolesStore.save([{ id: "long", name: LONG, members: [LONG] }]);
+    const got = await callRoute(serviceCueRoutes, "/api/servicecue/roles");
+    const back = await post(got.json);
+    assert.equal(back.status, 200, back.body.slice(0, 200));
+    const withNewName = await post([...(got.json as unknown[]), { id: "new1", name: LONG, members: [] }]);
+    assert.equal(withNewName.status, 400, "a new 600-character name was taken");
+    const withNewMember = await post([...(got.json as unknown[]), { id: "new2", name: "New", members: [LONG] }]);
+    assert.equal(withNewMember.status, 400, "a new 600-character member was taken");
   });
 });
 
