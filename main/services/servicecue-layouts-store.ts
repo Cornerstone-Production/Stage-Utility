@@ -50,15 +50,25 @@ async function load(): Promise<ServiceCueLayout[]> {
   const out = { layouts: assignSlugs(migrated.layouts), roles: migrated.roles };
   // Runs on every load rather than behind a version stamp, so it must be idempotent —
   // only persist when it actually changed something.
-  // Each written only if it is still what was read: a save that landed since was
-  // built by the newer code and needs no migrating, and the next load checks again.
-  if (JSON.stringify(out.layouts) !== JSON.stringify(list)) {
-    const unchangedSince = <V>(read: V, next: V) => (current: V) => (JSON.stringify(current) === JSON.stringify(read) ? next : current);
-    await store.update(unchangedSince(raw, out.layouts));
-    await serviceCueRolesStore.update(unchangedSince(roles, out.roles));
-    console.log("[servicecue-layouts] migrated saved layouts (category names to roles, URL slugs)");
-  }
-  return out.layouts;
+  if (JSON.stringify(out.layouts) === JSON.stringify(list)) return out.layouts;
+  // Roles first, migrated against the roles committed when the write runs, so every
+  // role a migrated layout names is stored before the layout is: a layout with
+  // columnRoles reads as migrated and is never repaired. Then the layouts, only if
+  // still what was read; a save that landed since was built by the newer code.
+  let layouts = out.layouts;
+  await serviceCueRolesStore.update((current) => {
+    const now = migrateLayouts(list, current);
+    layouts = assignSlugs(now.layouts);
+    return now.roles;
+  });
+  let wrote = false;
+  await store.update((current) => {
+    if (JSON.stringify(current) !== JSON.stringify(raw)) return current;
+    wrote = true;
+    return layouts;
+  });
+  if (wrote) console.log("[servicecue-layouts] migrated saved layouts (category names to roles, URL slugs)");
+  return layouts;
 }
 
 export const serviceCueLayoutsStore = {
