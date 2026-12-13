@@ -17,6 +17,7 @@ import type * as net from "node:net";
 import type * as dgram from "node:dgram";
 import type * as http from "node:http";
 
+import { makeCertificate } from "../../services/fixtures/self-signed-page.js";
 import { SennheiserSpectera } from "./sennheiser-spectera.js";
 import { SennheiserEwDx } from "./sennheiser-ewdx.js";
 import { ShureUlxd } from "./shure-ulxd.js";
@@ -25,6 +26,9 @@ import { providerRegistry } from "../registry.js";
 /** A port nothing listens on. The provider must still BUILD its request. */
 const DEAD_PORT = 9;
 const LOCAL = "127.0.0.1";
+/** A remembered certificate, so connect() builds the stream request at once
+ *  instead of reading one first. */
+const PINNED = { tlsPin: { certPem: makeCertificate().cert, trustedAt: "2026-09-14T10:00:00.000Z" } };
 
 describe("aborting the Spectera stream does not take the server down", () => {
   it("leaves something listening for the error a destroyed request emits", async () => {
@@ -40,7 +44,7 @@ describe("aborting the Spectera stream does not take the server down", () => {
     // this FILE does without one: the run ends with "generated asynchronous
     // activity after the test ended ... Error: socket hang up", and fails.
     const p = new SennheiserSpectera();
-    await p.connect({ host: LOCAL, port: DEAD_PORT, password: "" });
+    await p.connect({ host: LOCAL, port: DEAD_PORT, password: "pw", ...PINNED });
     const req = (p as unknown as { req: http.ClientRequest | null }).req;
     assert.ok(req, "connect() built no request, so this case proves nothing");
 
@@ -137,7 +141,7 @@ describe("a wireless teardown detaches its own listeners and only its own", () =
 
   it("Spectera drops its handlers on the request", async () => {
     const p = new SennheiserSpectera();
-    await p.connect({ host: LOCAL, port: DEAD_PORT, password: "" });
+    await p.connect({ host: LOCAL, port: DEAD_PORT, password: "pw", ...PINNED });
     const req = (p as unknown as { req: http.ClientRequest | null }).req;
     assert.ok(req, "connect() built no request, so this case proves nothing");
     assert.ok(req.listenerCount("error") > 0, "openStream() never attached 'error'");

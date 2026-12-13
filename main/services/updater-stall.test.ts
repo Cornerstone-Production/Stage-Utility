@@ -10,14 +10,11 @@
 import assert from "node:assert/strict";
 import { describe, it, before, after } from "node:test";
 import * as fs from "node:fs";
-import * as fsp from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { until } from "./fixtures/within.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fsp.mkdtemp(path.join(os.tmpdir(), "stage-stall-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-stall-", { home: true });
 
 const { Updater } = await import("./updater.js");
 const { parseReleases } = await import("./update/release-check.js");
@@ -48,7 +45,6 @@ describe("an apply that never reports", () => {
   after(async () => {
     if (savedKind === undefined) delete process.env.STAGE_UTILITY_INSTALL_KIND;
     else process.env.STAGE_UTILITY_INSTALL_KIND = savedKind;
-    await fsp.rm(TMP, { recursive: true, force: true });
   });
 
   it("drops out of the updating phase and records why", async () => {

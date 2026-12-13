@@ -20,7 +20,7 @@ import type { ServiceAttendance, ServiceSplHistory, ServiceTimeline, ServiceTime
 import { attendanceStore } from "./attendance-store.js";
 import { errorMessage } from "./errors.js";
 import { historyRepairsStore } from "./history-repairs-store.js";
-import { scrub } from "./scrub.js";
+import { scrub, scrubCause } from "./scrub.js";
 import { splHistoryStore } from "./spl-history-store.js";
 import { serviceTimelineStore } from "./service-timeline-store.js";
 import { closeTimelineItem, closeTimelineItems, stampItemEnds } from "./service-recorder.js";
@@ -183,7 +183,7 @@ export async function repairBootCloseGaps(only?: ReadonlySet<string>): Promise<G
   const attendance = await attendanceStore.list();
   const attendanceUnread = attendanceStore.unreadable();
   if (attendanceUnread) {
-    result.waiting = scrub(attendanceUnread.message);
+    result.waiting = scrubCause(attendanceUnread.message);
     console.log(`[reconcile] records closed at boot are not repaired while an attendance record cannot be read: ${result.waiting}`);
     return result;
   }
@@ -209,7 +209,7 @@ export async function repairBootCloseGaps(only?: ReadonlySet<string>): Promise<G
       );
     } catch (err) {
       result.failed.push(next.serviceKey);
-      say(next.serviceKey, `could not repair a record closed at boot (${scrub(errorMessage(err))}), so it is left as it is`);
+      say(next.serviceKey, `could not repair a record closed at boot (${scrubCause(errorMessage(err))}), so it is left as it is`);
     }
   };
   const wanted = (key: string) => !only || only.has(key);
@@ -322,7 +322,7 @@ async function repairOldBootCloses(): Promise<GapRepairResult | null> {
   if (result.waiting) return result;
   const unread = splHistoryStore.unreadable() ?? serviceTimelineStore.unreadable();
   if (unread) {
-    console.log(`[reconcile] the repair of records an older version closed at boot runs again next boot: ${scrub(unread.message)}`);
+    console.log(`[reconcile] the repair of records an older version closed at boot runs again next boot: ${scrubCause(unread.message)}`);
   } else if (result.failed.length === 0) {
     await historyRepairsStore.update((done) => ({ ...done, [OLD_BOOT_CLOSE_REPAIR]: new Date().toISOString() }));
   }
@@ -344,7 +344,7 @@ export async function reconcileOpenRecords(): Promise<void> {
       );
     }
   } catch (err) {
-    console.log(`[reconcile] the repair of records an older version closed at boot failed, and runs again next boot: ${scrub(errorMessage(err))}`);
+    console.log(`[reconcile] the repair of records an older version closed at boot failed, and runs again next boot: ${scrubCause(errorMessage(err))}`);
     repairFailure = err;
   }
   let closed = 0;

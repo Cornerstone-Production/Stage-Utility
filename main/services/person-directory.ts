@@ -16,7 +16,7 @@
 // This is a best-effort cache in front of a display, so a failure is logged and
 // retried rather than thrown: the slot stays empty meanwhile, and /log says why.
 
-import { scrub } from "./scrub.js";
+import { scrub, scrubCause } from "./scrub.js";
 import type { PersonCardDTO } from "../types/stage.js";
 import { errorMessage } from "./errors.js";
 
@@ -86,7 +86,7 @@ export class PersonDirectory {
         this.inflight.delete(id);
         this.failedAt.set(id, this.now());
         console.warn(
-          `[pco] could not read Planning Center person ${scrub(id)}; retrying in ${scrub(RETRY_MS / 60_000)} min: ${scrub(errorMessage(err))}`,
+          `[pco] could not read Planning Center person ${scrub(id)}; retrying in ${scrub(RETRY_MS / 60_000)} min: ${scrubCause(errorMessage(err))}`,
         );
       },
     );

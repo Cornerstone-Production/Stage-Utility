@@ -46,7 +46,7 @@ import { broadcast } from "./broadcaster.js";
 import { plural } from "./plural.js";
 import { latestOnTrack, newerThan, unpublishedTags } from "./release-tags.js";
 import { appendUpdateLog, updateLogPath } from "./update-log.js";
-import { scrub, scrubError } from "./scrub.js";
+import { scrubCause, scrubError } from "./scrub.js";
 import { clearedInterval } from "./timers.js";
 
 const execFileAsync = promisify(execFile);
@@ -495,7 +495,7 @@ export class Updater {
         } catch (err) {
           console.warn(
             "[updater] could not read release notes; the update dialog falls back to commit subjects:",
-            scrub(errorMessage(err)),
+            scrubCause(errorMessage(err)),
           );
         }
       }
@@ -525,7 +525,7 @@ export class Updater {
         error: null,
       };
     } catch (err) {
-      console.warn(`[updater] the update check failed: ${scrub(errorMessage(err))}`);
+      console.warn(`[updater] the update check failed: ${scrubCause(errorMessage(err))}`);
       this.status = {
         ...this.status,
         phase: "idle",
@@ -590,7 +590,7 @@ export class Updater {
       } catch (err) {
         // Same contract as a failed `git fetch` on the git path: report it, keep
         // the last known numbers, stay idle.
-        console.warn(`[updater] the release check failed: ${scrub(errorMessage(err))}`);
+        console.warn(`[updater] the release check failed: ${scrubCause(errorMessage(err))}`);
         error = replyText(errorMessage(err));
       }
     } else {

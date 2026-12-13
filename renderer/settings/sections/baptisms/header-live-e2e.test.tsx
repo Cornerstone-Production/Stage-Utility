@@ -14,13 +14,9 @@
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, mock, test } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { tempDataDir } from "../../../../main/services/fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-baptism-header-e2e-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-baptism-header-e2e-", { home: true });
 
 import { installRenderDom, settle, unmountAndTeardown } from "../../../test-dom.js";
 import { baptismState } from "../../../test-fixtures/baptism-state.js";

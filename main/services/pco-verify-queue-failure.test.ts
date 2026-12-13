@@ -11,7 +11,7 @@ import { after, test } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-tempDataDir("pco-verify-queue-");
+const dataDir = tempDataDir("pco-verify-queue-");
 
 const { integrationManager } = await import("./integration-manager.js");
 const { stageController } = await import("./stage-controller.js");
@@ -69,7 +69,7 @@ test("credentials that work but a live poller that will not start is an error on
   const errors = captureConsole(t, "error");
   pcoService.listServiceTypes = async () => [];
   livePoller.start = () => {
-    throw new Error("poller exploded");
+    throw new Error(`poller exploded reading '${dataDir}/live-state.json'`);
   };
   try {
     const verify = (integrationManager as unknown as { verifyPcoCredentials: () => Promise<boolean> }).verifyPcoCredentials.bind(integrationManager);
@@ -77,6 +77,8 @@ test("credentials that work but a live poller that will not start is an error on
     const tile = states.get("planning-center")!;
     assert.equal(tile.connection, "error");
     assert.match(tile.message ?? "", /credentials work.*live poller could not start.*poller exploded/i);
+    // The tile goes to every browser over SSE: no path of the server's on it.
+    assert.ok(!(tile.message ?? "").includes(dataDir), `the tile names the data folder: ${tile.message}`);
     assert.ok(errors.some((l) => l.startsWith("[integration-manager] could not restart the live poller")), errors.join(" / "));
   } finally {
     pcoService.listServiceTypes = realTypes;

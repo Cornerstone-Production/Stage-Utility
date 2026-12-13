@@ -17,14 +17,14 @@
 // reintroduces the drift it guards (named beside it).
 
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { afterEach, before, describe, it } from "node:test";
 
+import { tempDataDir } from "../../main/services/fixtures/temp-data-dir.js";
 import { handlePco } from "./fakes/pco.ts";
 import { seedHistoryFiles } from "./seed/history.ts";
 import { LIVE_PLAN_ID, SERVICE_TYPES, WEEKEND_ROSTER, planFor, plansFor } from "./world.ts";
+
+const dir = tempDataDir("docs-shots-history-");
 
 // 18 Oct 2026 is a Sunday; the anchor is the Thursday before it.
 const NOW = new Date("2026-10-15T18:00:00Z");
@@ -111,10 +111,7 @@ describe("the Planning Center fake, read by the real client", () => {
 });
 
 describe("the seeded history, read by the real stores", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "docs-shots-history-"));
-
   it("loads every record, and each one names a plan the fake reports", async () => {
-    process.env.STAGE_UTILITY_DATA = dir;
     seedHistoryFiles(dir, NOW);
     const { attendanceStore } = await import("../../main/services/attendance-store.js");
     const { serviceTimelineStore } = await import("../../main/services/service-timeline-store.js");

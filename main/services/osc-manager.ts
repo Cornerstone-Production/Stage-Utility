@@ -22,7 +22,7 @@ import { trailing } from "./timers.js";
 import { settingsStore, type SettingsData } from "./settings-store.js";
 import { SavedList } from "./saved-list.js";
 import { configOf, idleTarget, newTargetName, requireTarget } from "./target-list.js";
-import { scrub, scrubError } from "./scrub.js";
+import { scrub, scrubCause, scrubError } from "./scrub.js";
 
 const FEEDBACK_THROTTLE_MS = 200;
 
@@ -146,13 +146,13 @@ class OscManager {
       try {
         await oscStore.save(cfgs);
       } catch (err) {
-        console.warn(`[osc] the targets switched off on 1.29.1-beta.4 are kept off, but that was not saved, so it runs again at the next start: ${scrub(errorMessage(err))}`);
+        console.warn(`[osc] the targets switched off on 1.29.1-beta.4 are kept off, but that was not saved, so it runs again at the next start: ${scrubCause(errorMessage(err))}`);
         return cfgs;
       }
       console.log(`[osc] kept ${scrub(off.size)} target(s) switched off on 1.29.1-beta.4 off: ${scrub(switchedOn.map((t) => t.name).join(", "))}`);
     }
     await settingsStore.patch({ oscTargetsSwitchedOn: undefined }).catch((err: unknown) => {
-      console.warn(`[osc] could not remove oscTargetsSwitchedOn from settings.json; the next start finds nothing left to keep off: ${scrub(errorMessage(err))}`);
+      console.warn(`[osc] could not remove oscTargetsSwitchedOn from settings.json; the next start finds nothing left to keep off: ${scrubCause(errorMessage(err))}`);
     });
     return cfgs;
   }
@@ -417,7 +417,7 @@ class OscManager {
     try {
       await this.reportResolve();
     } catch (err) {
-      console.error(`[osc] the hostname resolve pass failed outright: ${scrub(errorMessage(err))}`);
+      console.error(`[osc] the hostname resolve pass failed outright: ${scrubCause(errorMessage(err))}`);
     }
   }
 

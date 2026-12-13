@@ -148,25 +148,30 @@ describe("a setter whose save fails", () => {
   }
 });
 
-describe("a failed save with a later write built on it", () => {
-  it("leaves what the later write saved: that write owns the field now", async (t) => {
+describe("a failed save with a later write asked for while it was in flight", () => {
+  it("leaves what the later write saved, and not the failed one under it", async (t) => {
     captureConsole(t, "log", "warn", "error");
     const real = viewsStore.save.bind(viewsStore);
     let failFirst!: (err: Error) => void;
+    let saving!: () => void;
+    const firstSaving = new Promise<void>((r) => { saving = r; });
     let calls = 0;
     t.mock.method(viewsStore, "save", (views: Parameters<typeof real>[0]) => {
       calls++;
-      if (calls === 1) return new Promise<void>((_resolve, reject) => { failFirst = reject; });
+      if (calls === 1) return new Promise<void>((_resolve, reject) => { failFirst = reject; saving(); });
       return real(views);
     });
     const renaming = stageController.renameView(viewA, "First, never saved");
-    // Built on the rename, in memory, and saved: the file now holds both.
-    await stageController.setViewNdiSource(viewA, "LATER");
+    await firstSaving;
+    // Asked for while the rename's save is out: it waits for it, so it is not built on a name the disk never got.
+    const later = stageController.setViewNdiSource(viewA, "LATER");
     failFirst(new Error("ENOSPC: no space left on device"));
     await assert.rejects(renaming, /ENOSPC/);
+    await later;
     const view = stageController.getState().views.find((v) => v.id === viewA)!;
     const saved = (await viewsStore.load()).find((v) => v.id === viewA)!;
     assert.equal(view.ndiSource, "LATER", "the earlier write's rollback undid a later write that landed");
+    assert.notEqual(saved.name, "First, never saved", "the later write saved the failed write's change");
     assert.deepEqual(view, saved, "memory and the file disagree after a failed write was followed by one that landed");
   });
 });
@@ -185,8 +190,11 @@ describe("a failed save a page already has", () => {
     // Everything already sent, so the state after the rollback matches the last frame.
     ctl.broadcast();
     let failSave!: (err: Error) => void;
-    t.mock.method(viewsStore, "save", () => new Promise<void>((_resolve, reject) => { failSave = reject; }));
+    let saving!: () => void;
+    const inSave = new Promise<void>((r) => { saving = r; });
+    t.mock.method(viewsStore, "save", () => new Promise<void>((_resolve, reject) => { failSave = reject; saving(); }));
     const renaming = stageController.renameView(viewA, "Loaded mid-save");
+    await inSave;
     // A page loading now is served this snapshot, with the new name, and no frame.
     assert.ok(JSON.stringify(stageController.getState()).includes("Loaded mid-save"), "the in-flight name is not in a snapshot, so the test proves nothing");
     frames.length = 0;
@@ -245,38 +253,42 @@ describe("overlapping saves of one field", () => {
   });
 
   it("the first landing and the second failing leaves the first: it is what the disk holds", async (t) => {
+    // On a setting: view writes take turns, so two of them never overlap like this.
     captureConsole(t, "log", "warn", "error");
-    await stageController.renameView(viewA, "Before both");
-    const real = viewsStore.save.bind(viewsStore);
+    await stageController.setShowQr(false);
+    const real = settingsStore.patch.bind(settingsStore);
     let landFirst!: () => void;
     let failSecond!: (err: Error) => void;
     let calls = 0;
-    t.mock.method(viewsStore, "save", (views: Parameters<typeof real>[0]) => {
+    t.mock.method(settingsStore, "patch", (p: Parameters<typeof real>[0]) => {
       calls++;
-      if (calls === 1) return new Promise<void>((resolve, reject) => { landFirst = () => real(views).then(resolve, reject); });
+      if (calls === 1) return new Promise<void>((resolve, reject) => { landFirst = () => { real(p).then(() => resolve(), reject); }; });
       return new Promise<void>((_resolve, reject) => { failSecond = reject; });
     });
-    const first = stageController.renameView(viewA, "First, saved");
-    const second = stageController.renameView(viewA, "Second, never saved");
+    const first = stageController.setShowQr(true);
+    const second = stageController.setShowQr(false);
     landFirst();
     await first;
     failSecond(new Error("ENOSPC: no space left on device"));
     await assert.rejects(second);
-    const name = stageController.getState().views.find((v) => v.id === viewA)!.name;
-    assert.equal(name, "First, saved", "the failed second save went back past the first, which landed");
-    assert.equal((await viewsStore.load()).find((v) => v.id === viewA)!.name, "First, saved");
+    assert.equal(stageController.getState().showQr, true, "the failed second save went back past the first, which landed");
+    assert.equal((await settingsStore.load()).showQr, true);
   });
 });
 
-// A field set outside commitState while a save of it is in flight (a reload from
-// disk after an import, say) belongs to whatever set it: a failing save must not
-// put its own idea of the field back over it.
+// A field set outside commitState while a save of it is in flight belongs to
+// whatever set it: a failing save must not put its own idea of the field back
+// over it. Views stand in for any field here: their writers and reloadViews all
+// take viewWrites turns, so in the app nothing sets views this way.
 describe("a failed save of a field set meanwhile from elsewhere", () => {
   it("leaves what was set", async (t) => {
     captureConsole(t, "log", "warn", "error");
     let failSave!: (err: Error) => void;
-    t.mock.method(viewsStore, "save", () => new Promise<void>((_resolve, reject) => { failSave = reject; }));
+    let saving!: () => void;
+    const inSave = new Promise<void>((r) => { saving = r; });
+    t.mock.method(viewsStore, "save", () => new Promise<void>((_resolve, reject) => { failSave = reject; saving(); }));
     const renaming = stageController.renameView(viewA, "Never saved");
+    await inSave;
     const st = stageController as unknown as { state: State };
     const reloaded = st.state.views.map((v) => (v.id === viewA ? { ...v, name: "Reloaded from disk" } : v));
     st.state = { ...st.state, views: reloaded };

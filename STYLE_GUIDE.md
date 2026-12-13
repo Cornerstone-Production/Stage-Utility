@@ -103,7 +103,8 @@ The two-tier structure:
 | `--su-line` / `--su-line-strong` | hairline / control borders |
 | `--su-fg` / `-muted` / `-subtle` / `-faint` | text hierarchy (primary → faint) |
 | `--su-fg-strong` / `--su-fg-soft` | the rundown's two extra steps: brightest ink (notes) and 82% (Clock, Time) |
-| `--su-accent` / `-hover` / `-active` / `--su-on-accent` | brand accent + text-on-accent |
+| `--su-accent` / `-hover` / `-active` | brand accent and its hover / active states |
+| `--su-on-accent` (`text-on-accent`) | text and icons drawn **on** the accent: white on the light default, black on the dark one, and for a picked accent whichever of the two reads at 4.5:1 or better. Never `text-white` beside `bg-accent` |
 | `--su-accent-text` | the accent lifted 45% toward white, for accent-coloured **text on a dark ground** only |
 | `--su-accent-soft` / `-hover` / `-active` / `-line` / `-fg` | the soft accent (Button `soft`): the accent at 14 / 22 / 30% as a fill, at 30% as an inset line, and its text: the accent on light, `--su-accent-text` in `.dark` and `.kiosk` |
 | `--su-focus` | focus ring (= brand accent) |
@@ -127,7 +128,7 @@ theme and fails on any such name.
 
 **Theming per world:**
 - `:root` — the settings light defaults (slate + Radix scales).
-- `.dark` on `<html>` — flips the Radix slate scale; accent hover/active *lighten*
+- `.dark` on `<html>` — flips the Radix slate scale; accent hover/active *lighten* (the default; they follow the text colour, see 2.4)
   (`color-mix … white`) rather than darken; the elevation ramp switches to
   inset-highlight + soft drop shadow.
 - `.kiosk` on `<html>` — always-dark near-black stage. `--su-bg` = `--kiosk-bg`
@@ -148,9 +149,9 @@ ramp derives from it via `color-mix()`:
 
 ```css
 --su-accent:        var(--brand-accent);
---su-accent-hover:  color-mix(in srgb, var(--brand-accent), black 12%);  /* light */
---su-accent-active: color-mix(in srgb, var(--brand-accent), black 22%);
-/* .dark / .kiosk lighten instead: color-mix(… white 14% / 26%) */
+--su-accent-hover:  color-mix(in srgb, var(--brand-accent), var(--su-accent-shift) 12%);  /* light; 14% in dark */
+--su-accent-active: color-mix(in srgb, var(--brand-accent), var(--su-accent-shift) 22%);  /* 26% in dark */
+/* --su-accent-shift: black by default (white text darkens), white in .dark / .kiosk; a picked accent sets it */
 ```
 
 So one picked color works legibly in both themes. It is set per-org in **Branding →
@@ -158,6 +159,10 @@ Accent color** (`renderer/settings/sections/branding-section.tsx`): preset swatc
 (`ACCENT_PRESETS` — a considered blue plus a few distinct hues), a native custom-hex
 picker, and a **Default** button that clears the override. The chosen hex is injected
 into `--brand-accent` on the root at runtime; empty falls back to the built-in default.
+`applyAccentVar` sets `--su-on-accent` beside it, because no one colour reads on every
+accent (white on the dark default is 2.6:1). Hover and press move the accent *away* from that
+text: `--su-accent-shift` is the mix target, black when the text is white and white when it is
+black, so a state never reads worse than rest.
 The accent appears sparingly — primary action, active nav, focus ring, on-toggle.
 
 **Semantic status colors are sacred and separate from brand:** green = live/on-pace,
@@ -240,9 +245,10 @@ flows through automatically.
 
 | Component | Key styling (token-based) |
 |---|---|
-| **Button** | variants `accent` (`bg-accent text-white` → `hover:bg-accent-hover`), `soft` (the accent at low strength: `bg-accent-soft text-accent-soft-fg` with an inset accent line, the text lifted to `--su-accent-text` in dark; for a control that must be findable beside a solid `accent` one without competing with it, such as What's new beside Update now), `filled` (`bg-fill text-fg`), `transparent` (`text-fg-muted hover:bg-fill`); sizes `small` (h-6, `text-caption1`) / `medium` (h-8, `text-footnote`); `rounded-md font-medium`; ring `ring-focus`. Icon-only auto-tooltips from `aria-label`. Icon-only buttons carry the `.touch-target` utility (styles.css), which extends the tap area to 44×44px under `(pointer: coarse)` without changing the drawn size; a mouse sees no difference. Where two or more icon-only buttons sit within ~8px of each other in a row, use `.touch-target-y` instead — it grows the tap area to 44px tall only, staying the host's own width, so neighbouring buttons' enlarged targets cannot overlap and steal each other's taps. |
+| **Button** | variants `accent` (`bg-accent text-on-accent` → `hover:bg-accent-hover`), `soft` (the accent at low strength: `bg-accent-soft text-accent-soft-fg` with an inset accent line, the text lifted to `--su-accent-text` in dark; for a control that must be findable beside a solid `accent` one without competing with it, such as What's new beside Update now), `filled` (`bg-fill text-fg`), `transparent` (`text-fg-muted hover:bg-fill`); sizes `small` (h-6, `text-caption1`) / `medium` (h-8, `text-footnote`); `rounded-md font-medium`; ring `ring-focus`. Icon-only auto-tooltips from `aria-label`. Icon-only buttons carry the `.touch-target` utility (styles.css), which extends the tap area to 44×44px under `(pointer: coarse)` without changing the drawn size; a mouse sees no difference. Where two or more icon-only buttons sit within ~8px of each other in a row, use `.touch-target-y` instead — it grows the tap area to 44px tall only, staying the host's own width, so neighbouring buttons' enlarged targets cannot overlap and steal each other's taps. |
 | **Input** | `h-7 rounded-md border-line-strong bg-field text-footnote text-fg`; focus `border-focus ring-1 ring-focus`; `placeholder:text-gray-a8`. |
 | **NumberInput** | input + chevron steppers (`ChevronUp/Down`), hides native spinner, `tabular-nums`, optional `suffix`; commits live on change **and** on each stepper press (`onChange` fires for dirty-tracking, `onCommit` on settle). Holding a stepper repeats it — once immediately, then every 80ms after a 400ms delay — for a mouse and a finger alike. The convention for all numeric fields — never a raw `<input type="number">`. |
+| **SearchField** | an `Input` with a `SearchIcon` inside its left edge (`text-fg-subtle`, `pointer-events-none`). `size="md"` is the page search: `h-9`, `size-4` icon, `placeholder:text-gray-a8`. `size="sm"` (default) is for a pane or picker: `h-8`, `size-3.5` icon, `placeholder:text-fg-subtle`. Everything else passes to the input. |
 | **Switch** | `h-5 w-9` track; on `bg-accent` (`dark:bg-accent/85`), off `bg-gray-a6`; white `size-4` thumb; ring `ring-focus`. |
 | **Select** | trigger like Input (`border-line-strong bg-field`, `ring-focus`); content `bg-surface border-line-strong shadow-md`; item `pl-8` with check; `SelectLabel` = uppercase `text-caption2 tracking-wider text-gray-9`. Skips empty-value items defensively. |
 | **Sidebar / SidebarList / SidebarListItem** | `bg-surface border-line` rail. **Grouped nav:** `SidebarGroupLabel` renders a quiet uppercase `text-[10px] tracking-wider text-fg-subtle` heading (degrades to a thin `bg-line` divider in the collapsed icon rail). Active item is **quiet** — `bg-accent/12 text-fg` with an `text-accent` icon (not a saturated fill); inactive `text-fg-muted hover:bg-fill`. Railed items show a right-side tooltip. |

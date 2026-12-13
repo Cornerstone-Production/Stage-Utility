@@ -195,14 +195,14 @@ export function isLiteralExpression(text: string): boolean {
 }
 
 /**
- * True when `text` is a scrub() or scrubError() call AND NOTHING ELSE.
+ * True when `text` is a scrub(), scrubCause() or scrubError() call AND NOTHING ELSE.
  *
  * The rule was `/^scrub(Error)?\(/`, which asks only how the argument STARTS —
  * the same mistake as the `/^[`'"]/` it replaced. `scrub(id) + err` satisfied
  * it, with `err` outside the barrier.
  */
 export function isScrubCall(text: string): boolean {
-  const head = /^scrub(?:Error)?\s*\(/.exec(text);
+  const head = /^scrub(?:Error|Cause)?\s*\(/.exec(text);
   if (!head) return false;
   const open = head[0].length - 1;
   const stack: string[] = [];
@@ -274,7 +274,7 @@ export interface LogOffender {
  * Three rules, because a value can go wrong three ways and each of the first two
  * was written here believing it was the whole story:
  *
- *   1. every `${…}` inside a console call contains `scrub(`;
+ *   1. every `${…}` inside a console call contains `scrub(` or `scrubCause(`;
  *   2. every top-level ARGUMENT is a literal expression or a scrub() call —
  *      `console.warn("… status:", status)` was written in this repo with a
  *      comment explaining that rule 1 did not apply to it;
@@ -290,7 +290,7 @@ export function logOffenders(source: string): LogOffender[] {
   const out: LogOffender[] = [];
   for (const call of consoleCalls(source)) {
     for (const m of call.text.matchAll(/\$\{([^}]*)\}/g)) {
-      if (!m[1].includes("scrub(")) {
+      if (!m[1].includes("scrub(") && !m[1].includes("scrubCause(")) {
         out.push({ line: call.line, kind: "interpolation", text: m[0].replace(/\s+/g, " ") });
       }
     }

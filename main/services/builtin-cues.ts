@@ -42,7 +42,7 @@ import { errorMessage } from "./errors.js";
 import { stateBindingParams, type StateBinding } from "./cue-pairs.js";
 import { integrationManager } from "./integration-manager.js";
 import { pvpService } from "./pvp-service.js";
-import { scrub } from "./scrub.js";
+import { scrub, scrubCause } from "./scrub.js";
 import type { IntegrationId } from "./integration-ids.js";
 import type { Rule } from "../types/automation.js";
 
@@ -305,7 +305,7 @@ export const builtinCuesDeps: {
       })
       .catch((err: unknown) => {
         console.error(
-          `[cues] could not announce the built-in set changing: ${scrub(errorMessage(err))}`,
+          `[cues] could not announce the built-in set changing: ${scrubCause(errorMessage(err))}`,
         );
       });
   },

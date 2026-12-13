@@ -58,7 +58,7 @@ import { MessageRefused, checkedText } from "./message-rules.js";
 import { messagesStore } from "./messages-store.js";
 import { messagingStore } from "./messaging-store.js";
 import { plural } from "./plural.js";
-import { scrub, scrubError } from "./scrub.js";
+import { scrub, scrubCause, scrubError } from "./scrub.js";
 import { stageController } from "./stage-controller.js";
 import { Ticker } from "./ticker.js";
 import { viewsDrawnBy } from "./screen-reach.js";
@@ -140,7 +140,7 @@ function checkedOrLogged<T>(what: string, check: () => T): T {
   try {
     return check();
   } catch (err) {
-    if (err instanceof MessageRefused) console.warn(`[messages] ${scrub(what)}: ${scrub(err.message)}`);
+    if (err instanceof MessageRefused) console.warn(`[messages] ${scrub(what)}: ${scrubCause(err.message)}`);
     throw err;
   }
 }

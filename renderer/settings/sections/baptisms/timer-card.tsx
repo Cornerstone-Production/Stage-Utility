@@ -217,7 +217,7 @@ export function TimerCard({ state, onFinished, onRebuilt }: TimerCardProps) {
               key={m}
               disabled={busy || phase !== "idle"}
               onClick={() => void act(setBusy, "baptism:setMode", undefined, { mode: m })}
-              className={cn("px-2.5 py-1 text-caption1 transition-colors", state.mode === m ? "bg-accent text-white" : "text-fg-muted enabled:hover:bg-fill", "disabled:opacity-50")}
+              className={cn("px-2.5 py-1 text-caption1 transition-colors", state.mode === m ? "bg-accent text-on-accent" : "text-fg-muted enabled:hover:bg-fill", "disabled:opacity-50")}
             >
               {label}
             </button>

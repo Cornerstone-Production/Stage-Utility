@@ -235,3 +235,30 @@ describe("a layout save refused for a stale revision", () => {
   });
 });
 
+
+// deleteBoard moves the pointers, then deletes the board, and only then forgets it. A pointer
+// write that checked the board in between found it and pointed a screen at a board that was gone.
+describe("pointing a screen at a board while that board is being deleted", () => {
+  const ROWS: [string, () => Promise<StageState>, (views: View[]) => boolean][] = [
+    ["PUT /api/views/:id/board", () => stageController.setViewBoard("wall-1", "b-right"), (v) => v.find((x) => x.id === "wall-1")?.boardId === "b-right"],
+    ["a layout save", () => stageController.setViewLayout("blank", layoutOf([grid("g-2", "b-right")]) as never, 0),
+      (v) => JSON.stringify(v.find((x) => x.id === "blank")?.layout ?? null).includes("b-right")],
+  ];
+  for (const [name, point, pointsAtIt] of ROWS) {
+    it(`${name} is refused, and nothing points at the deleted board`, async () => {
+      const deleting = stageController.deleteBoard("b-right", null);
+      const pointing = point();
+      await deleting;
+      await assert.rejects(pointing, /b-right/);
+      assert.equal((await slotsStore.listBoards()).has("b-right"), false);
+      assert.equal(pointsAtIt(stageController.getState().views), false, "a screen points at a board that is gone");
+    });
+  }
+
+  it("a copy sharing the board, begun before the delete, is repointed with the rest", async () => {
+    const copying = stageController.duplicateView("wall-1", "Left copy", { copyBoards: false });
+    await stageController.deleteBoard("b-left", null);
+    const { view } = await copying;
+    assert.notEqual(stageController.getState().views.find((v) => v.id === view.id)?.boardId, "b-left", "the copy points at a board that is gone");
+  });
+});

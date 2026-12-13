@@ -25,7 +25,7 @@ import { plural } from "../plural.js";
 import { isMask, MASK, hasSecretValue } from "../mask.js";
 import { hideSecrets } from "../publish-target.js";
 import { replyMessage } from "../reply-error.js";
-import { scrub } from "../scrub.js";
+import { scrub, scrubCause } from "../scrub.js";
 import { secretsStore } from "../secrets.js";
 import { createPushClient, FAILURE_LOG_MAX, failureForLog, problemOf } from "../servicecue-publish-client.js";
 import { checkPublishToken, parsePublishUrl, type PublishOrigin } from "../servicecue-publish-rules.js";
@@ -104,7 +104,7 @@ async function waitForPage(origin: PublishOrigin, token: string, onTry: (n: numb
 
 /** Put a secrets slot back as it was (or empty), after a write that failed: a failure to do so is said, and the original failure still reaches the caller. */
 async function restoreSlot(slot: string, previous: Record<string, string>, what: string): Promise<void> {
-  await secretsStore.setSecrets(slot, previous).catch((e: unknown) => console.error(`[publish] could not put the saved ${scrub(what)} back: ${scrub(errorMessage(e))}`));
+  await secretsStore.setSecrets(slot, previous).catch((e: unknown) => console.error(`[publish] could not put the saved ${scrub(what)} back: ${scrubCause(errorMessage(e))}`));
 }
 
 /** The message for the first of `fields` that `body` carries as the wrong type, or null. */

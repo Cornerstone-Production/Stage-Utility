@@ -3,19 +3,24 @@
 // `${connectionId}::${providerChannelId}` before reaching StageController.
 
 import { sameJson } from "./canonical-json.js";
+import { errorMessage } from "./errors.js";
+import type { CertificateEvent, DeviceChannel, DeviceProvider, Failure, TrustOutcome, WirelessConnection } from "../types/devices.js";
+import type { ConnectionState } from "../types/integrations.js";
+import { providerRegistry } from "../providers/registry.js";
+import { stageController } from "./stage-controller.js";
+import { scrubCause, scrubError } from "./scrub.js";
+
+/** The provider and settings a provider was connected with. */
+export interface ConnectedWith {
+  providerId: string;
+  config: Record<string, unknown>;
+}
 
 /** A config as a reconnect decision reads it: a blank value is the same
  *  setting as none, which is what the panel saves for a field it shows empty. */
 function meaningful(config: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(config).filter(([, v]) => v !== "" && v !== null && v !== undefined));
 }
-import { errorMessage } from "./errors.js";
-import type { DeviceChannel, DeviceProvider } from "../types/devices.js";
-import type { WirelessConnection } from "../types/devices.js";
-import type { ConnectionState } from "../types/integrations.js";
-import { providerRegistry } from "../providers/registry.js";
-import { stageController } from "./stage-controller.js";
-import { scrub, scrubError } from "./scrub.js";
 
 interface RuntimeEntry {
   provider: DeviceProvider;
@@ -27,6 +32,12 @@ interface RuntimeEntry {
   config: Record<string, unknown>;
 }
 
+/** A driver's failure as the runtime fields of a connection: the sentence is its
+ *  `message`, the few words for the badge its `cause`. Null clears both. */
+export function failureFields(failure: Failure | null): { message: string | null; cause: string | null } {
+  return { message: failure?.detail ?? null, cause: failure?.cause ?? null };
+}
+
 export class DeviceManager {
   // connectionId → live provider entry
   private entries = new Map<string, RuntimeEntry>();
@@ -36,14 +47,31 @@ export class DeviceManager {
 
   // Optional listener notified whenever a provider's connection state changes.
   private connectionStateListener:
-    | ((connId: string, state: ConnectionState) => void)
+    | ((connId: string, state: ConnectionState, failure: Failure | null) => void)
     | null = null;
+
+  // Notified when a provider learns, or sees a change to, the certificate its device presents.
+  private certificateListener: ((connId: string, event: CertificateEvent, from: ConnectedWith) => void) | null = null;
 
   /** Register a listener for async connection-state transitions. */
   setConnectionStateListener(
-    cb: (connId: string, state: ConnectionState) => void,
+    cb: (connId: string, state: ConnectionState, failure: Failure | null) => void,
   ): void {
     this.connectionStateListener = cb;
+  }
+
+  /** Register a listener for certificates learned or changed. `from` is what
+   *  that provider was connected with, which may no longer be the connection's. */
+  setCertificateListener(cb: (connId: string, event: CertificateEvent, from: ConnectedWith) => void): void {
+    this.certificateListener = cb;
+  }
+
+  /** Ask a running connection's provider to trust the certificate presented
+   *  now, if it is still `sha256`. */
+  async trustCertificate(connId: string, sha256: string): Promise<TrustOutcome> {
+    const provider = this.entries.get(connId)?.provider;
+    if (!provider?.trustPresented) return { ok: false, reason: "The connection is not running. Turn it on first." };
+    return provider.trustPresented(sha256);
   }
 
   /** Set the global metering interval. Takes effect for connections opened after this. */
@@ -97,6 +125,7 @@ export class DeviceManager {
 
     // Connect new/updated enabled connections.
     for (const conn of connections) {
+      delete conn.cause;
       if (!conn.enabled) {
         // Disabled — ensure disconnected (already handled above if it was active).
         conn.connection = "disconnected";
@@ -118,7 +147,7 @@ export class DeviceManager {
         // Already connected; update name in case it changed.
         existing.connectionName = conn.name;
         conn.connection = existing.provider.getConnectionState();
-        conn.message = null;
+        Object.assign(conn, failureFields(existing.provider.getConnectionFailure()));
         continue;
       }
 
@@ -140,25 +169,32 @@ export class DeviceManager {
       });
 
       // Forward async connection-state changes to WirelessManager.
-      provider.onConnectionStateChange((newState) => {
+      provider.onConnectionStateChange((newState, failure) => {
         // Keep the in-memory WirelessConnection list consistent.
         const liveConn = connections.find((c) => c.id === connectionId);
-        if (liveConn) liveConn.connection = newState;
-        this.connectionStateListener?.(connectionId, newState);
+        if (liveConn) {
+          liveConn.connection = newState;
+          Object.assign(liveConn, failureFields(failure));
+        }
+        this.connectionStateListener?.(connectionId, newState, failure);
       });
+      const connectedWith: ConnectedWith = { providerId: conn.providerId, config: { ...conn.config } };
+      provider.onCertificate?.((event) => this.certificateListener?.(connectionId, event, connectedWith));
 
       conn.connection = "connecting";
       conn.message = null;
 
       try {
-        await provider.connect({ ...conn.config, meterRateMs: this.meterRateMs });
-        this.entries.set(connectionId, { provider, connectionId, connectionName, providerId: conn.providerId, config: { ...conn.config } });
+        // The remembered certificate comes from the connection, after the
+        // config: a `tlsPin` the form wrote into config never reaches the driver.
+        await provider.connect({ ...conn.config, meterRateMs: this.meterRateMs, tlsPin: conn.tlsPin ?? null });
+        this.entries.set(connectionId, { provider, connectionId, connectionName, ...connectedWith });
         conn.connection = provider.getConnectionState();
-        conn.message = null;
+        Object.assign(conn, failureFields(provider.getConnectionFailure()));
         console.log(`[device-manager] connected: ${connectionId} (${conn.name})`);
       } catch (err) {
         const msg = errorMessage(err);
-        console.error("[device-manager] connect error for:", connectionId, scrub(msg));
+        console.error("[device-manager] connect error for:", connectionId, scrubCause(msg));
         conn.connection = "error";
         conn.message = `Connection failed: ${msg}`;
       }

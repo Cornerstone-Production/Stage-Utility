@@ -7,13 +7,14 @@ import * as http from "http";
 import { layerSlug } from "./builtin-cues.js";
 import { slugForCue } from "./cue-slug.js";
 import { filenameSlug } from "./export-filename.js";
-import { scrub, scrubError } from "./scrub.js";
+import { scrub, scrubCause, scrubError } from "./scrub.js";
 
 http.createServer((req) => {
   const raw = req.url ?? "";
   console.log(`unsanitised ${raw}`);
   console.log(`scrub ${scrub(raw)}`);
   console.log(`scrubError ${scrubError(raw)}`);
+  console.log(`scrubCause ${scrubCause(raw)}`);
   console.log(`filenameSlug ${filenameSlug(raw)}`);
   console.log(`slugForCue ${slugForCue(raw)}`);
   console.log(`layerSlug ${layerSlug(raw)}`);

@@ -4,15 +4,11 @@
 // only those four: a fifth consumer added to act() is NOT caught here.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
-import { after, describe, it, type TestContext } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { feedLiveTick, LIVE_TICK_ORDER, loadLiveConsumers, makeLive } from "./live-dto.js";
+import { tempDataDir } from "./temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-live-dto-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-live-dto-", { home: true });
 
 const { livePoller } = await import("../live-poller.js");
 const { stageController } = await import("../stage-controller.js");
@@ -23,7 +19,6 @@ const { baptismTimerService } = await import("../baptism-timer-service.js");
 
 await loadLiveConsumers();
 
-after(() => fs.rm(TMP, { recursive: true, force: true }));
 
 /** Spy on the four consumers; the returned list fills in call order. */
 function spyOnConsumers(t: TestContext): string[] {

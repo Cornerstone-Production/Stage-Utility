@@ -23,7 +23,7 @@ import { getUserDataPath } from "../app-paths.js";
 import { commitPart, downloadWatchdog, sha256OfFile, streamToPart, type DownloadTimeouts } from "../capped-download.js";
 import { errorMessage } from "../errors.js";
 import { fileExists } from "../file-exists.js";
-import { scrub } from "../scrub.js";
+import { scrub, scrubCause } from "../scrub.js";
 import { ASSETS, MEDIAMTX_DOWNLOAD_BYTES, MEDIAMTX_VERSION, assetFor, downloadUrlFor, type MediaMtxAsset } from "./mediamtx-pin.js";
 
 const execFileAsync = promisify(execFile);
@@ -79,7 +79,7 @@ export async function relayArchivePresent(): Promise<boolean> {
   } catch (err) {
     // A status read, polled by the Advanced page and read at boot: it must not
     // throw. ensureBinary looks at the same file and returns the failure as its reason.
-    const why = scrub(errorMessage(err));
+    const why = scrubCause(errorMessage(err));
     if (why !== lastArchiveProblem) console.warn(`[video] cannot look for the MediaMTX archive: ${why}`);
     lastArchiveProblem = why;
     return false;
@@ -201,7 +201,7 @@ async function pruneOldRelayFiles(assets: ReadonlyMap<string, MediaMtxAsset>, re
       if (entry.isFile() && ARCHIVE_SHAPE.test(entry.name) && !keepArchives.has(entry.name)) stale.push(path.join(downloads, entry.name));
     }
   } catch (err) {
-    console.warn(`[video] could not look for old relay versions to remove: ${scrub(errorMessage(err))}`);
+    console.warn(`[video] could not look for old relay versions to remove: ${scrubCause(errorMessage(err))}`);
     return;
   }
 
@@ -214,7 +214,7 @@ async function pruneOldRelayFiles(assets: ReadonlyMap<string, MediaMtxAsset>, re
       removed.push(path.relative(root, p));
       freed += size;
     } catch (err) {
-      console.warn(`[video] could not remove old relay file ${scrub(path.relative(root, p))}: ${scrub(errorMessage(err))}`);
+      console.warn(`[video] could not remove old relay file ${scrub(path.relative(root, p))}: ${scrubCause(errorMessage(err))}`);
     }
   }
   if (removed.length > 0) {

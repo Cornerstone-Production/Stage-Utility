@@ -6,7 +6,7 @@
 # barrier GUARD, so a predicate such as isPcoId or isDisplayKind (which does
 # narrow a value to digits or to a fixed word) cannot be modelled for this query.
 #
-#   scrub, scrubError   escape C0, DEL, C1 and the Unicode line separators
+#   scrub, scrubCause, scrubError   escape C0, DEL, C1 and the Unicode line separators
 #   filenameSlug        keeps [a-z0-9-]
 #   slugForCue          keeps [a-z0-9_]
 #   layerSlug           keeps [a-z0-9_]
@@ -26,6 +26,7 @@ extensions:
       extensible: barrierModel
     data:
       - ["file:main/services/scrub.ts", "Member[scrub].ReturnValue", "log-injection"]
+      - ["file:main/services/scrub.ts", "Member[scrubCause].ReturnValue", "log-injection"]
       - ["file:main/services/scrub.ts", "Member[scrubError].ReturnValue", "log-injection"]
       - ["file:main/services/export-filename.ts", "Member[filenameSlug].ReturnValue", "log-injection"]
       - ["file:main/services/cue-slug.ts", "Member[slugForCue].ReturnValue", "log-injection"]

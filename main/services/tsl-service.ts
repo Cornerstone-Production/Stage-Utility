@@ -18,7 +18,7 @@ import * as net from "node:net";
 import type { PeopleCountDTO } from "../types/stage.js";
 import { ConnectionLifecycle, OUTPUT_RECONNECT_CEILING_MS } from "./integration-base.js";
 import { sensourceService } from "./sensource-service.js";
-import { scrub } from "./scrub.js";
+import { scrubCause } from "./scrub.js";
 import { clearedInterval } from "./timers.js";
 
 
@@ -203,7 +203,7 @@ class TslService extends ConnectionLifecycle {
       try {
         sock.write(buildTsl31Packet(feed.displayIndex, label));
       } catch (err) {
-        console.error("[tsl] write error:", scrub(err));
+        console.error("[tsl] write error:", scrubCause(err));
       }
     }
   }

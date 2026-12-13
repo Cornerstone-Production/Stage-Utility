@@ -16,7 +16,7 @@ import { isRecord } from "../../types/is-record.js";
 import { getLanIp } from "../lan-ip.js";
 import { relayArchivePresent, relayBinaryPresent } from "./acquire.js";
 import { OutageLog } from "../repeat-log.js";
-import { scrub } from "../scrub.js";
+import { scrub, scrubCause } from "../scrub.js";
 import { secretsStore } from "../secrets.js";
 import { serverPort } from "../server-port.js";
 import { stageController } from "../stage-controller.js";
@@ -1267,7 +1267,7 @@ class VideoService {
     this.relayNotAnswering = true;
     const message = errorMessage(err);
     const decision = this.pollOutage.fail("relay-status", message, Date.now());
-    if (decision.log) console.warn(`[video] the relay is not answering: ${scrub(message)}${scrub(decision.note)}`);
+    if (decision.log) console.warn(`[video] the relay is not answering: ${scrubCause(message)}${scrub(decision.note)}`);
   }
 
   private reportPollSuccess(): void {
@@ -1315,7 +1315,7 @@ class VideoService {
   private reportSeenStoreFailure(err: unknown): void {
     const message = errorMessage(err);
     const decision = this.pollOutage.fail("seen-store", message, Date.now());
-    if (decision.log) console.warn(`[video] could not save the last-seen time: ${scrub(message)}${scrub(decision.note)}`);
+    if (decision.log) console.warn(`[video] could not save the last-seen time: ${scrubCause(message)}${scrub(decision.note)}`);
   }
 
   private reportSeenStoreSuccess(): void {
@@ -1385,7 +1385,7 @@ class VideoService {
 
   private reportProbeRoundFailure(err: unknown): void {
     const decision = this.probeRoundOutage.fail("probe-round", "round", Date.now());
-    if (decision.log) console.warn(`[video] could not check the pulled feeds: ${scrub(errorMessage(err))}${scrub(decision.note)}`);
+    if (decision.log) console.warn(`[video] could not check the pulled feeds: ${scrubCause(errorMessage(err))}${scrub(decision.note)}`);
   }
 
   /**
@@ -1930,7 +1930,7 @@ class VideoService {
       if (!this.reconcileFailureIsNews()) return false;
       const message = errorMessage(err);
       const decision = this.sparseOutage.fail("reconcile", message, Date.now());
-      if (decision.log) console.warn(`[video] could not reconcile the relay: ${scrub(message)}${scrub(decision.note)}`);
+      if (decision.log) console.warn(`[video] could not reconcile the relay: ${scrubCause(message)}${scrub(decision.note)}`);
       return false;
     }
   }
@@ -2037,7 +2037,7 @@ class VideoService {
         kicked = "failed";
         const message = errorMessage(err);
         const decision = this.sparseOutage.fail("push-kick", message, Date.now());
-        if (decision.log) console.warn(`[video] could not kick the previous publisher: ${scrub(message)}${scrub(decision.note)}`);
+        if (decision.log) console.warn(`[video] could not kick the previous publisher: ${scrubCause(message)}${scrub(decision.note)}`);
       }
     }
 
@@ -2661,7 +2661,7 @@ class VideoService {
       (err: unknown) => {
         const message = errorMessage(err);
         const d = this.playbackRecordOutage.fail(outputId, message, now);
-        if (d.log) console.warn(`[video] could not record ${scrub(output.name)}'s playback report: ${scrub(message)}${scrub(d.note)}`);
+        if (d.log) console.warn(`[video] could not record ${scrub(output.name)}'s playback report: ${scrubCause(message)}${scrub(d.note)}`);
       },
     );
     void this.background.track(recording);

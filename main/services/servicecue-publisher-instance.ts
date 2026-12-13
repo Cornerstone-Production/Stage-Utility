@@ -10,7 +10,7 @@ import * as path from "node:path";
 import { APP_ROOT } from "./app-root.js";
 import { appTimeZone } from "./app-timezone.js";
 import { errorMessage } from "./errors.js";
-import { scrub } from "./scrub.js";
+import { scrubCause } from "./scrub.js";
 import { BRANDING_IMAGE_DIR } from "./branding-image-store.js";
 import { readImage } from "./image-files.js";
 import { pcoService } from "./pco-service.js";
@@ -56,7 +56,7 @@ export function deployApiOrigin(env: Record<string, string | undefined> = proces
   try {
     return cloudflareOrigin(named);
   } catch (err) {
-    console.error(`[servicecue-deploy] ${CLOUDFLARE_API_ENV} is not usable (${scrub(errorMessage(err))}), so the page is not updated from this server`);
+    console.error(`[servicecue-deploy] ${CLOUDFLARE_API_ENV} is not usable (${scrubCause(errorMessage(err))}), so the page is not updated from this server`);
     return null;
   }
 }

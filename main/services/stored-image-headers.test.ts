@@ -8,17 +8,13 @@
 // of them has to send.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
 import type * as http from "node:http";
-import * as os from "node:os";
-import * as path from "node:path";
 import { after, before, describe, test } from "node:test";
 
 import { serveOnSocket, type SocketServer } from "./fixtures/socket-server.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-image-headers-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-image-headers-", { home: true });
 
 const { RemoteServer } = await import("./remote-server.js");
 const { saveLayoutImage } = await import("./layout-image-store.js");
@@ -70,7 +66,6 @@ before(async () => {
 
 after(async () => {
   await server.close();
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 describe("a stored image opened directly runs nothing", () => {

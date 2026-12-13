@@ -9,14 +9,12 @@
 // different test's business.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
 import { test } from "node:test";
 
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { within } from "./fixtures/within.js";
 
-process.env.STAGE_UTILITY_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "video-probe-switch-"));
+tempDataDir("video-probe-switch-");
 
 const { integrationManager } = await import("./integration-manager.js");
 const { videoService, videoProbeDeps } = await import("./video/video-service.js");

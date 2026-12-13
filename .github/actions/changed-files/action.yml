@@ -4,7 +4,8 @@
 # CodeQL (codeql.yml) and the Mac output helper's CI (helper-macos.yml) both gate
 # macOS jobs, which runners are scarce for, on whether a change touches the helper.
 # The listing comes through the API rather than a history (no fetch, nothing to
-# diff), and it is decided here once so the two cannot drift:
+# diff), and it is decided here once so the two cannot drift. ci.yml's scope job
+# reads it too, to skip the jobs a change does not need (scripts/ci-scope.ts):
 #
 #   push                         the files the push changed, $BEFORE...$AFTER
 #   pull request                 every file in the pull request

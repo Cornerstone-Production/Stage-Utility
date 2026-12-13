@@ -43,7 +43,7 @@ import { addBroadcastListener } from "./broadcaster.js";
 import { errorMessage } from "./errors.js";
 import { plural } from "./plural.js";
 import { DEFAULT_SETTLE_MS, OutageLog } from "./repeat-log.js";
-import { scrub } from "./scrub.js";
+import { scrub, scrubCause } from "./scrub.js";
 import { Ticker } from "./ticker.js";
 import {
   brandingAssetName,
@@ -328,7 +328,7 @@ export class ServiceCuePublisher {
       // Not rethrown into a boot that has nobody to tell: it becomes the problem the settings
       // card shows, and a line on /log.
       this.configProblem = { kind: "config", message: `Publishing could not start: ${errorMessage(err)}` };
-      console.error(`[publish] could not start: ${scrub(errorMessage(err))}`);
+      console.error(`[publish] could not start: ${scrubCause(errorMessage(err))}`);
     }
   }
 
@@ -355,7 +355,7 @@ export class ServiceCuePublisher {
       // Kept off, and said on the card: nothing runs on a guess.
       this.settings = { enabled: false, url: "" };
       this.configProblem = { kind: "config", message: `The publishing settings could not be read: ${errorMessage(err)}` };
-      console.error(`[publish] could not read the publishing settings: ${scrub(err)}`);
+      console.error(`[publish] could not read the publishing settings: ${scrubCause(err)}`);
       return {};
     }
 
@@ -370,7 +370,7 @@ export class ServiceCuePublisher {
       if (target.reason !== "unreadable") return this.holdForConfig(target.message);
       // Nothing to change, only to fix: said as an error, not as the "held" warning.
       this.configProblem = { kind: "config", message: target.message };
-      console.error(`[publish] could not read the publishing token: ${scrub(target.cause)}`);
+      console.error(`[publish] could not read the publishing token: ${scrubCause(target.cause)}`);
       return {};
     }
 
@@ -698,7 +698,7 @@ export class ServiceCuePublisher {
       return { ok: true, value: value as T };
     }
     const note = this.news(run, `read:${what}`, reason);
-    if (note !== null) console.warn(`[publish] could not read ${scrub(what)}: ${scrub(reason)}; the page keeps its last copy${scrub(note)}`);
+    if (note !== null) console.warn(`[publish] could not read ${scrub(what)}: ${scrubCause(reason)}; the page keeps its last copy${scrub(note)}`);
     return { ok: false, reason };
   }
 
@@ -938,7 +938,7 @@ export class ServiceCuePublisher {
         run.outage.forget(`read:image:${name}`);
       } catch (err) {
         const note = this.news(run, `read:image:${name}`, errorMessage(err));
-        if (note !== null) console.warn(`[publish] could not read the branding image ${scrub(name)}: ${scrub(errorMessage(err))}; the page keeps what it has${scrub(note)}`);
+        if (note !== null) console.warn(`[publish] could not read the branding image ${scrub(name)}: ${scrubCause(errorMessage(err))}; the page keeps what it has${scrub(note)}`);
         continue;
       }
       if (!image) {

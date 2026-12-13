@@ -79,8 +79,18 @@ export function scrub(value: unknown, max = MAX): string {
   return escaped.length > max ? `${escaped.slice(0, max)}…` : escaped;
 }
 
-/** How much of a stack trace can reach a log line. */
+/** How much of a stack trace, or of a failure's cause, can reach a log line. */
 const MAX_ERROR = 2_000;
+
+/**
+ * `scrub` for what failed and why: an error's message, a failure's detail. The
+ * cause is what the line is for and routinely opens with paths (a failed rename
+ * names two), so the 200-character cut for values like names and titles would
+ * land before the reason.
+ */
+export function scrubCause(value: unknown): string {
+  return scrub(value, MAX_ERROR);
+}
 
 /**
  * An error rendered for a log line: its stack when it has one, otherwise

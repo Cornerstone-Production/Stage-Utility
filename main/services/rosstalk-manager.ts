@@ -14,7 +14,7 @@ import { ConnectionLifecycle, OUTPUT_RECONNECT_CEILING_MS } from "./integration-
 import { ROSSTALK_COMMANDS, formatCommand, sanitiseRaw } from "./rosstalk-commands.js";
 import { rosstalkStore } from "./rosstalk-store.js";
 import { errorMessage } from "./errors.js";
-import { scrub } from "./scrub.js";
+import { scrubCause } from "./scrub.js";
 import { SavedList } from "./saved-list.js";
 import { configOf, idleTarget, newTargetName, requireTarget, withLiveState } from "./target-list.js";
 
@@ -163,7 +163,7 @@ class RossTalkManager {
     } catch (err) {
       if (on) {
         this.broadcastTargets();
-        console.warn(`[rosstalk] simulate was turned on but not saved, so it stays on until a restart unless saved: ${scrub(errorMessage(err))}`);
+        console.warn(`[rosstalk] simulate was turned on but not saved, so it stays on until a restart unless saved: ${scrubCause(errorMessage(err))}`);
       }
       throw err;
     }

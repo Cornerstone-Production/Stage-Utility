@@ -8,7 +8,7 @@
 
 import { errorMessage } from "../errors.js";
 import { type RouteCtx, error, json, pcoReadFailed, queryNumber, readJsonObject } from "./context.js";
-import { scrub } from "../scrub.js";
+import { scrub, scrubCause } from "../scrub.js";
 import { stageController } from "../stage-controller.js";
 import { integrationManager } from "../integration-manager.js";
 import { obsService } from "../obs-service.js";
@@ -197,7 +197,7 @@ export async function statusRoutes(c: RouteCtx): Promise<void> {
           // says "samples unavailable" for this — so it must not come back as a
           // 404. The reason is logged here because this is the only place that
           // has it.
-          console.warn(`[spl-series] ${scrub(key)}: could not read the raw samples: ${scrub(errorMessage(err))}`);
+          console.warn(`[spl-series] ${scrub(key)}: could not read the raw samples: ${scrubCause(errorMessage(err))}`);
           error(res, "could not read the raw SPL samples", 500);
           return;
         }

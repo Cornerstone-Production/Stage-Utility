@@ -22,14 +22,12 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { beforeEach, describe, it } from "node:test";
 import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-view-role-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-view-role-", { home: true });
 
 const { stageController, ScreenWriteError, ViewScreensChangedError } = await import("./stage-controller.js");
 const { viewSurface, screenIsControlSurface } = await import("../types/views.js");
@@ -244,7 +242,7 @@ describe("setViewRole — a write that fails is taken back", () => {
     await warm();
     const diskBefore = JSON.stringify(await viewsOnDisk());
     const before = everything();
-    const restore = breakDiskOnCall("setViewSurface", "views.json", 1);
+    const restore = breakDiskOnCall("setViewSurfaceNow", "views.json", 1);
     try {
       await assert.rejects(
         () => stageController.setViewRole("wall-a", "console"),
@@ -268,7 +266,7 @@ describe("setViewRole — a write that fails is taken back", () => {
   it("to a wall view, the same", async () => {
     await warm();
     const diskBefore = JSON.stringify(await viewsOnDisk());
-    const restore = breakDiskOnCall("setViewSurface", "views.json", 1);
+    const restore = breakDiskOnCall("setViewSurfaceNow", "views.json", 1);
     try {
       await assert.rejects(() => stageController.setViewRole("ctl-a", "display"), ScreenWriteError);
     } finally {

@@ -26,7 +26,7 @@
 
 import { companionApi } from "./companion-api.js";
 import { errorMessage } from "./errors.js";
-import { scrub } from "./scrub.js";
+import { scrub, scrubCause } from "./scrub.js";
 import {
   type LearningState,
   type LearnedBinding,
@@ -365,7 +365,7 @@ export function notePressForLearning(input: {
       // vanished is a pair that will never learn with nothing on the log.
       watching.delete(input.base);
       console.warn(
-        `[cues] pair ${scrub(input.base)}: could not read its candidates: ${scrub(errorMessage(err))}`,
+        `[cues] pair ${scrub(input.base)}: could not read its candidates: ${scrubCause(errorMessage(err))}`,
       );
     });
 }
@@ -459,7 +459,7 @@ async function finish(watch: Watch, after: ReadonlyMap<string, string>): Promise
     // said on the log with what was lost — the observation is gone and the next
     // press starts the round again, which is what the operator will see.
     console.warn(
-      `[cues] pair ${scrub(watch.base)}: could not record what it learned: ${scrub(errorMessage(err))}`,
+      `[cues] pair ${scrub(watch.base)}: could not record what it learned: ${scrubCause(errorMessage(err))}`,
     );
     return;
   }

@@ -1,0 +1,50 @@
+# Beta releases at the top of the hour after the last merge.
+#
+# A push to beta starts this run, which sleeps until the next top of the hour
+# (UTC) and then dispatches release.yml on beta. A newer push cancels a run still
+# waiting and starts its own, so the merges of an hour go out as one release, at
+# the top of the hour after the last of them. Under two minutes to the hour, the
+# wait runs to the hour after: a burst of merges at :59 is one release, not two.
+#
+# Its own file, not a job in release.yml: that workflow's concurrency group is
+# keyed by branch and never cancels, so an hour-long wait there would hold beta's
+# group and queue an urgent `gh workflow run release.yml --ref beta` behind it.
+#
+# It only waits and dispatches, so cancelling it at any point is safe. The
+# dispatched run decides whether there is anything to release and gates it. The
+# release's own bump commit is `[skip ci]`, so it does not start a wait.
+
+name: Beta release wait
+
+on:
+  push:
+    branches: [beta]
+
+concurrency:
+  group: beta-release-wait
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  wait:
+    name: wait for the hour, then release beta
+    runs-on: ubuntu-latest
+    timeout-minutes: 75 # the longest wait is 3719 s
+    permissions:
+      actions: write # to dispatch release.yml on beta, and nothing else
+    steps:
+      - name: Wait for the hour, then dispatch the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          now=$(date -u +%s)
+          delay=$(( 3600 - now % 3600 ))
+          if [ "$delay" -lt 120 ]; then delay=$(( delay + 3600 )); fi
+          at=$(printf '%02d:00' $(( (now + delay) / 3600 % 24 )))
+          echo "[release] merge ${GITHUB_SHA:0:7} seen; dispatching the beta release at $at UTC (in $(( (delay + 59) / 60 )) min)"
+          sleep "$delay"
+          gh workflow run release.yml --ref beta
+          echo "[release] dispatched the beta release for $at UTC"

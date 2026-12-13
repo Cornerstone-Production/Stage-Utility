@@ -13,7 +13,7 @@
 import { LOGO_LIMIT_LABEL, MAX_LOGO_DATA_URL_CHARS } from "../types/limits.js";
 import { isDataUrl, readImage, saveImage } from "./image-files.js";
 import type { SettingsData } from "./settings-store.js";
-import { scrub } from "./scrub.js";
+import { scrubCause } from "./scrub.js";
 
 export const BRANDING_IMAGE_DIR = "branding-images";
 
@@ -111,7 +111,7 @@ export async function migrateInlineBrandingImages(
     } catch (err) {
       // A malformed image must not block boot. Leaving it inline is exactly the
       // old behaviour, so the app still works — just without the saving.
-      console.error(`[branding] could not externalize ${key}:`, scrub(err));
+      console.error(`[branding] could not externalize ${key}:`, scrubCause(err));
     }
   }
   return { patch, converted };

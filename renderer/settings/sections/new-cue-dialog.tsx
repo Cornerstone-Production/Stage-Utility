@@ -547,7 +547,7 @@ export function NewCueDialog({
                 <span
                   className={cn(
                     "mt-px grid size-5 shrink-0 place-items-center rounded-full border font-mono text-caption2",
-                    current ? "border-accent bg-accent text-white" : "border-line-strong",
+                    current ? "border-accent bg-accent text-on-accent" : "border-line-strong",
                     done && "bg-fill-hover text-fg",
                   )}
                 >

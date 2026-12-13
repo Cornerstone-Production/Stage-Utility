@@ -37,7 +37,7 @@ import {
 import { bumpManifestVersion } from "./cue-manifest.js";
 import { addSettleListener, cueStates, type CueStateName } from "./cue-states.js";
 import { errorMessage } from "./errors.js";
-import { scrub } from "./scrub.js";
+import { scrub, scrubCause } from "./scrub.js";
 
 /** The SSE channel. */
 export const CUES_CHANNEL = "cues";
@@ -214,7 +214,7 @@ class CueLive {
       // because the alternative — rethrowing out of a timer callback — takes
       // the process down for one unreadable variable. There is no caller to
       // return it to; the log is the caller.
-      console.error(`[cues] live channel read failed: ${scrub(errorMessage(err))}`);
+      console.error(`[cues] live channel read failed: ${scrubCause(errorMessage(err))}`);
     } finally {
       this.reading = false;
     }

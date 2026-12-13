@@ -19,7 +19,7 @@
 import { fetchFailureMessage } from "./errors.js";
 import type { ReaperStatusDTO } from "../types/stage.js";
 import { StatusIntegration } from "./integration-base.js";
-import { scrub } from "./scrub.js";
+import { scrubCause } from "./scrub.js";
 
 /**
  * The web interface also RUNS an action: `GET /_/<command id>`. These three are
@@ -231,7 +231,7 @@ class ReaperService extends StatusIntegration<ReaperStatusDTO> {
       // puts ECONNREFUSED and the address on `cause`. "REAPER transport failed:
       // fetch failed" is a line an operator can do nothing with at 9am.
       const detail = fetchFailureMessage(err, `${host}:${port}`);
-      console.warn(`[reaper] transport ${command} failed: ${scrub(detail)}`);
+      console.warn(`[reaper] transport ${command} failed: ${scrubCause(detail)}`);
       return { ok: false, detail };
     }
   }

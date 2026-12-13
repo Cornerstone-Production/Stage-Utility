@@ -44,7 +44,7 @@ export const Radio = React.forwardRef<
         drawn in the same white the checkbox's tick uses so a form carrying both
         reads as one set of controls. */}
     <RadioGroupPrimitive.Indicator className="flex items-center justify-center">
-      <span className="block size-1.5 rounded-full bg-white" />
+      <span className="block size-1.5 rounded-full bg-on-accent" />
     </RadioGroupPrimitive.Indicator>
   </RadioGroupPrimitive.Item>
 ));

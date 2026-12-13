@@ -463,6 +463,10 @@ controls wrap, so a swatch row or a set of stepper fields takes two lines instea
 of running off the edge. Nothing is hidden at any width, and the panel never
 scrolls sideways.
 
+When the window is narrow enough that the editor stacks (the canvas on top, the
+widget shelf and inspector below), the inspector takes the full width of the page
+rather than keeping its dragged width, and the drag edge is not offered.
+
 ## Checking object types at extreme sizes
 
 Objects are measured in a real browser rather than in unit tests: jsdom has no

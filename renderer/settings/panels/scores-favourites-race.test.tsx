@@ -17,15 +17,11 @@
 
 import assert from "node:assert/strict";
 import { after, beforeEach, describe, test } from "node:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import { tempDataDir } from "../../../main/services/fixtures/temp-data-dir.js";
 
 // Both before the store is imported: it resolves its data directory on load, and
 // a default would write into the operator's own ~/.stage-utility.
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-scores-race-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+tempDataDir("stage-scores-race-", { home: true });
 
 // The DOM must exist before the component modules are evaluated — a `before`
 // hook runs after the module body, so a static import would render into nothing.
@@ -43,7 +39,6 @@ after(async () => {
   cleanup();
   await new Promise((r) => setTimeout(r, 20));
   teardown();
-  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 const TEAMS: ScoreFavourite[] = [

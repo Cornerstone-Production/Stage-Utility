@@ -80,6 +80,20 @@ function settle(ok: boolean, checked = false) {
   notify();
 }
 
+/** The confirm dialog's scrim and panel, for a dialog that asks in its own
+ *  layout (two fingerprints, say) and must still look like this one. */
+export const CONFIRM_OVERLAY = cn(
+  "fixed inset-0 z-50 bg-black/40 backdrop-blur-sm",
+  "data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0",
+);
+export const CONFIRM_CONTENT = cn(
+  "fixed left-1/2 top-1/2 z-50 -translate-x-1/2 -translate-y-1/2",
+  "w-full max-w-sm rounded-xl border border-line-strong bg-bg p-6 shadow-xl",
+  "data-[state=open]:animate-in data-[state=closed]:animate-out",
+  "data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0",
+  "data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95",
+);
+
 export function ConfirmHost() {
   const [state, setState] = React.useState<ConfirmState | null>(null);
   // Per dialog, not per host: every dialog starts unticked.
@@ -95,21 +109,8 @@ export function ConfirmHost() {
   return (
     <AlertDialogPrimitive.Root open={state !== null} onOpenChange={(o) => { if (!o) settle(false); }}>
       <AlertDialogPrimitive.Portal>
-        <AlertDialogPrimitive.Overlay
-          className={cn(
-            "fixed inset-0 z-50 bg-black/40 backdrop-blur-sm",
-            "data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0",
-          )}
-        />
-        <AlertDialogPrimitive.Content
-          className={cn(
-            "fixed left-1/2 top-1/2 z-50 -translate-x-1/2 -translate-y-1/2",
-            "w-full max-w-sm rounded-xl border border-line-strong bg-bg p-6 shadow-xl",
-            "data-[state=open]:animate-in data-[state=closed]:animate-out",
-            "data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0",
-            "data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95",
-          )}
-        >
+        <AlertDialogPrimitive.Overlay className={CONFIRM_OVERLAY} />
+        <AlertDialogPrimitive.Content className={CONFIRM_CONTENT}>
           <AlertDialogPrimitive.Title className="text-subheadline font-semibold text-fg mb-1">
             {state?.title}
           </AlertDialogPrimitive.Title>

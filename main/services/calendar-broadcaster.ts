@@ -24,7 +24,7 @@
 
 import { broadcast, channelHasSubscribers } from "./broadcaster.js";
 import { errorMessage } from "./errors.js";
-import { scrub } from "./scrub.js";
+import { scrub, scrubCause } from "./scrub.js";
 import { stageController } from "./stage-controller.js";
 import type { CalendarGrid } from "../types/calendar.js";
 import { CALENDAR_REFRESH_MS } from "../types/calendar.js";
@@ -90,11 +90,11 @@ class CalendarBroadcaster {
     void this.refresh(force)
       .then((failed) => {
         for (const f of failed) {
-          console.warn(`[calendar] view ${scrub(f.viewId)} could not be refreshed (${scrub(reason)}): ${scrub(f.message)}`);
+          console.warn(`[calendar] view ${scrub(f.viewId)} could not be refreshed (${scrub(reason)}): ${scrubCause(f.message)}`);
         }
       })
       .catch((err: unknown) => {
-        console.error(`[calendar] refresh (${scrub(reason)}) failed outright: ${scrub(errorMessage(err))}`);
+        console.error(`[calendar] refresh (${scrub(reason)}) failed outright: ${scrubCause(errorMessage(err))}`);
       });
   }
 

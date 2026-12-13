@@ -177,7 +177,7 @@ describe("findVerified", () => {
   };
   const find = () => findVerified({ api: API, repo: "o/r", token: "t", cwd: repo });
 
-  it("finds the head a dispatched beta release gated, which is how the hourly job releases beta", async () => {
+  it("finds the head a dispatched beta release gated, which is how beta-release-wait.yml releases beta", async () => {
     serve("workflow_dispatch");
     assert.deepEqual(await find(), { sha: gated, url: RUN });
   });

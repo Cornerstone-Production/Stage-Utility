@@ -13,7 +13,7 @@ import { hostNames } from "../host-names.js";
 import { refuseUnansweredHost } from "./host-name-routes.js";
 import { stageController } from "../stage-controller.js";
 import { validateSidebarArrangement } from "../sidebar-arrangement.js";
-import { scrub } from "../scrub.js";
+import { scrubCause } from "../scrub.js";
 
 export async function displaySettingsRoutes(c: RouteCtx): Promise<void> {
   const { req, res, pathname, method } = c;
@@ -58,7 +58,7 @@ export async function displaySettingsRoutes(c: RouteCtx): Promise<void> {
         next = validateSidebarArrangement(body);
       } catch (err) {
         const reason = errorMessage(err);
-        console.log(`[sidebar] save refused: ${scrub(reason)}`);
+        console.log(`[sidebar] save refused: ${scrubCause(reason)}`);
         error(res, reason);
         return;
       }

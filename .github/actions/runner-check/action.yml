@@ -1,0 +1,55 @@
+# Names a job that GitHub cancelled before any runner picked it up.
+#
+# Such a job has no steps and no log, so its red X says nothing. A scarce runner
+# pool (macOS) is how it happens. This finds those jobs in the current run attempt
+# and fails with an error naming each, so the answer is a rerun rather than a hunt
+# through the job's scripts. It is called from a job that `needs` the jobs it
+# watches and runs when one of them is cancelled: survival.yml and codeql.yml.
+#
+# The calling job needs `permissions: actions: read`.
+#
+# Tested by scripts/runner-check-workflow.test.ts, which runs this step's own shell
+# with a stand-in for `gh`.
+
+name: Runner check
+description: Fails, naming each job of this run that was cancelled with no runner and no steps.
+
+inputs:
+  token:
+    description: A token that can read this repository's Actions runs.
+    required: true
+  prefixes:
+    description: The job names to watch, one prefix per line.
+    required: true
+  label:
+    description: What the watched jobs are called in the log.
+    required: true
+  advice:
+    description: What the error tells the reader after "was cancelled before any runner picked it up".
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Name any job that never got a runner
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        PREFIXES: ${{ inputs.prefixes }}
+        LABEL: ${{ inputs.label }}
+        ADVICE: ${{ inputs.advice }}
+        REPO: ${{ github.repository }}
+        RUN_ID: ${{ github.run_id }}
+        ATTEMPT: ${{ github.run_attempt }}
+      run: |
+        # jq reads the prefixes from its own environment: `gh --jq` takes no --arg.
+        starved=$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs" --paginate \
+          --jq '(env.PREFIXES | split("\n") | map(select(. != ""))) as $p | .jobs[] | select(.name as $n | any($p[]; . as $x | $n | startswith($x))) | select(.conclusion == "cancelled" and ((.runner_name // "") == "") and ((.steps // []) | length) == 0) | .name')
+        if [ -z "$starved" ]; then
+          echo "The cancelled $LABEL job had a runner; read its log."
+          exit 0
+        fi
+        while IFS= read -r name; do
+          echo "::error title=No runner::$name was cancelled before any runner picked it up. $ADVICE"
+        done <<< "$starved"
+        exit 1

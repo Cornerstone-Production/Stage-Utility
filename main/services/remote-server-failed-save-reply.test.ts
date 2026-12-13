@@ -19,7 +19,10 @@ import { after, before, describe, it } from "node:test";
 import { serveOnSocket, type SocketServer } from "./fixtures/socket-server.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-const TMP = tempDataDir("stage-failed-save-reply-", { home: true });
+// A deep data folder, on any machine: scrub() cuts a logged value at 200 characters, and
+// a failed rename names two paths here. On a short tmpdir the file's name still fits and
+// the log assertion below passes whether or not the line was cut.
+const TMP = tempDataDir(`stage-failed-save-reply-${"deep-".repeat(32)}`, { home: true });
 
 const { RemoteServer } = await import("./remote-server.js");
 const { settingsStore } = await import("./settings-store.js");

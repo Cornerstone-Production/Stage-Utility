@@ -349,15 +349,6 @@ export class DataStore<T> {
   }
 
   /**
-   * Resolves once every write queued before this call has landed or failed. A save sits in the
-   * queue while an earlier one is written and only then moves the cache, so a load() before
-   * that returns a list older than one a writer has already put in memory.
-   */
-  settled(): Promise<void> {
-    return this.enqueue(async () => {});
-  }
-
-  /**
    * Atomic read-modify-write, serialized against other save/update calls on this
    * store. Use this instead of load()+save() to avoid a lost-update race when two
    * writers patch the same file concurrently.

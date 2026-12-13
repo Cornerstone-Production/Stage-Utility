@@ -54,7 +54,7 @@ export function AdvancedTabBar({
             <span
               data-signal="host-names"
               aria-hidden="true"
-              className="grid h-4 min-w-4 place-items-center rounded-full bg-accent px-1 text-[10px] font-semibold tabular-nums text-white"
+              className="grid h-4 min-w-4 place-items-center rounded-full bg-accent px-1 text-[10px] font-semibold tabular-nums text-on-accent"
             >
               {names}
             </span>

@@ -289,7 +289,7 @@ describe("createScreen — the sidebar listing", () => {
 
 describe("createScreen — a write that fails part-way is taken back", () => {
   it("removes the screen AND the view it made, and says what it undid", async () => {
-    const restore = failNext("setViewShowInSidebar", "disk full");
+    const restore = failNext("commitViewPatch", "disk full");
     try {
       await assert.rejects(
         () => stageController.createScreen({ name: "Doomed", newView: "control", showInSidebar: false }),
@@ -315,11 +315,13 @@ describe("createScreen — a write that fails part-way is taken back", () => {
     // Lands in memory, then fails: the state a controller write is in when its
     // save fails. The step that failed has to be undone too, not only the ones
     // before it.
+    // The step and its undo both patch the view: only the step fails.
     const proto = Object.getPrototypeOf(stageController) as Record<string, (...a: unknown[]) => Promise<unknown>>;
-    const real = proto.setViewShowInSidebar;
-    (stageController as unknown as Record<string, unknown>).setViewShowInSidebar = async (id: string, v: boolean) => {
-      await real.call(stageController, id, v);
-      throw new Error("late failure");
+    const real = proto.commitViewPatch;
+    let calls = 0;
+    (stageController as unknown as Record<string, unknown>).commitViewPatch = async (...args: unknown[]) => {
+      await real.apply(stageController, args);
+      if (++calls === 1) throw new Error("late failure");
     };
     try {
       await assert.rejects(
@@ -327,7 +329,7 @@ describe("createScreen — a write that fails part-way is taken back", () => {
         ScreenWriteError,
       );
     } finally {
-      delete (stageController as unknown as Record<string, unknown>).setViewShowInSidebar;
+      delete (stageController as unknown as Record<string, unknown>).commitViewPatch;
     }
     assert.equal(outputs().some((o) => o.name === "Late"), false, "the screen was left behind");
     assert.notEqual(view("ctl-b").showInSidebar, false, "the failed create left the console hidden from the sidebar");

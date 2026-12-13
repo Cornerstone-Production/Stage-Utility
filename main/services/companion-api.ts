@@ -24,7 +24,7 @@
 // minutes; the picker's Refresh button busts it.
 
 import { fetchFailureMessage } from "./errors.js";
-import { scrub } from "./scrub.js";
+import { scrub, scrubCause } from "./scrub.js";
 import { OutageLog } from "./repeat-log.js";
 import {
   type ConnectionHealth,
@@ -270,7 +270,7 @@ class CompanionApi {
       // `base` is "" when getTarget itself failed, and "17/2/6 at " reads as a
       // truncated sentence — the coordinate alone is what is left to say.
       const detail = fetchFailureMessage(e, base ? `${loc.page}/${loc.row}/${loc.col} at ${base}` : where);
-      console.warn(`[companion] press ${where} failed: ${scrub(detail)}`);
+      console.warn(`[companion] press ${where} failed: ${scrubCause(detail)}`);
       return { ok: false, status: null, detail };
     }
   }
@@ -344,7 +344,7 @@ class CompanionApi {
       return { ok: true, buttons, pairs, build, customVariables, pages, pageViews, cachedAt: this.cache.at };
     } catch (e) {
       const reason = fetchFailureMessage(e, base);
-      console.warn(`[companion] export unavailable: ${scrub(reason)}`);
+      console.warn(`[companion] export unavailable: ${scrubCause(reason)}`);
       return { ok: false, reason };
     }
   }
@@ -600,7 +600,7 @@ class CompanionApi {
         } else {
           const error = "error" in result ? result.error : "";
           const d = this.variableOutages.fail(ref, error, Date.now());
-          if (d.log) console.warn(`[companion] page variable $(${ref}) not read, drawn as written: ${scrub(error)}${d.note}`);
+          if (d.log) console.warn(`[companion] page variable $(${ref}) not read, drawn as written: ${scrubCause(error)}${d.note}`);
         }
         return value;
       } finally {

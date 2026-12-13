@@ -14,17 +14,14 @@
 // unknown shape draws nothing at all.
 
 import { strict as assert } from "node:assert";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { installDom } from "../test-dom.js";
 import { NoStream } from "../test-fixtures/no-stream.js";
+import { tempDataDir } from "../../main/services/fixtures/temp-data-dir.js";
 
 // A real data directory, never the operator's.
-const dir = await fs.mkdtemp(path.join(os.tmpdir(), "su-timer-saved-"));
-process.env.STAGE_UTILITY_DATA = dir;
+tempDataDir("su-timer-saved-");
 
 const teardown = installDom();
 (globalThis as { EventSource?: unknown }).EventSource = NoStream;
@@ -47,7 +44,6 @@ const { layoutGroupsStore } = await import("@main/services/layout-groups-store")
 after(async () => {
   cleanup();
   teardown();
-  await fs.rm(dir, { recursive: true, force: true });
 });
 beforeEach(async () => {
   await viewsStore.save([] as never);

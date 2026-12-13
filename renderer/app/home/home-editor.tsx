@@ -97,7 +97,7 @@ export function CardChrome({
             title={`${SIZES[s].label} — ${SIZES[s].w}×${SIZES[s].h}`}
             className={cn(
               "grid h-5 min-w-6 place-items-center rounded-[5px] px-1 text-caption2 font-semibold transition-colors",
-              s === size ? "bg-accent text-white" : "text-fg-subtle hover:text-fg",
+              s === size ? "bg-accent text-on-accent" : "text-fg-subtle hover:text-fg",
             )}
           >
             {s.toUpperCase()}
@@ -217,7 +217,7 @@ export function AddWidgetSheet({
                           className={cn(
                             "rounded-md border px-1.5 py-1 text-caption2 font-semibold transition-colors",
                             s === defaultSize(t)
-                              ? "border-accent/50 text-accent hover:bg-accent hover:text-white"
+                              ? "border-accent/50 text-accent hover:bg-accent hover:text-on-accent"
                               : "border-line text-fg-subtle hover:border-fg-subtle hover:text-fg",
                           )}
                         >

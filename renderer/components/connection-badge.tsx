@@ -70,11 +70,15 @@ export function TargetBadge({
 export function ConnectionBadge({
   connection,
   message,
+  cause,
   inbound,
   labels,
 }: {
   connection: ConnectionState;
   message?: string | null;
+  /** The few words an error shows in place of its full `message`, which then
+   *  rides as the tooltip and accessible name. Only the error state reads it. */
+  cause?: string | null;
   labels?: ConnectionLabels;
   /** Nothing dials out, so "disconnected" would name a fault where there is
    *  only an empty room. A listener with no client yet is waiting, not down. */
@@ -102,7 +106,7 @@ export function ConnectionBadge({
         : connection === "error"
           ? {
               icon: <XCircleIcon className="size-3.5 text-red-10 shrink-0" />,
-              word: text ?? "Error",
+              word: cause?.trim() || text || "Error",
               tone: "text-red-10",
             }
           : {
@@ -118,7 +122,7 @@ export function ConnectionBadge({
   // copy of it; a bare "Connected" then adds nothing at all.
   const repeated = detail !== null && repeatsWord(detail, face.word);
   const shown = repeated ? detail.slice(face.word.length).replace(/^[\s.!]+/, "") || null : detail;
-  const full = repeated ? (shown ? detail : face.word) : detail ? `${face.word} — ${detail}` : face.word;
+  const full = connection === "error" ? (text ?? face.word) : repeated ? (shown ? detail : face.word) : detail ? `${face.word} — ${detail}` : face.word;
   // Only when something can actually be cut off. A tooltip that repeats the two
   // words already on screen is a floating box on every hover over every tile.
   const tooltip = connection === "error" || shown ? full : null;

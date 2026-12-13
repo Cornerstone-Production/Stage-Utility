@@ -356,7 +356,7 @@ describe("the release build selects the Xcode the CI selects", () => {
 
   it("is the same step, in the same place, in both workflows: after checkout, before the build", () => {
     // release.yml reads the action from the tagged tree it checked out (`./`), not from the
-    // commit whose workflow runs (`$/`): an hourly beta release runs main's workflow.
+    // commit whose workflow runs (`$/`): the action it uses is the one in the tree it builds.
     for (const [name, steps, build, ref] of [
       ["helper-macos.yml", job.steps ?? [], "./test.sh", SELECT_XCODE],
       ["release.yml", releaseHelper.steps ?? [], "build-app.sh", SELECT_XCODE.replace("$/", "./")],

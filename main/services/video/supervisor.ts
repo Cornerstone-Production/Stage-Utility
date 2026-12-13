@@ -21,7 +21,7 @@ import { promisify } from "node:util";
 
 import { errorMessage, isNotFound } from "../errors.js";
 import { OutageLog } from "../repeat-log.js";
-import { scrub } from "../scrub.js";
+import { scrubCause } from "../scrub.js";
 import { backoffMs, cleared } from "../timers.js";
 import { relayDir } from "./acquire.js";
 import { RelayLogWatcher } from "./relay-log.js";
@@ -390,7 +390,7 @@ export class RelaySupervisor extends EventEmitter {
    *  more when it works again (pidfileWorks). */
   private reportPidfileTrouble(op: PidfileOp, err: unknown): void {
     const result = this.bookkeepingOutage.fail(`relay-pidfile-${op}`, errorMessage(err), Date.now());
-    if (result.log) console.warn(`[video] could not ${op} relay.pid: ${scrub(errorMessage(err))}${result.note}`);
+    if (result.log) console.warn(`[video] could not ${op} relay.pid: ${scrubCause(errorMessage(err))}${result.note}`);
   }
 
   private pidfileWorks(op: PidfileOp): void {
@@ -462,7 +462,7 @@ export class RelaySupervisor extends EventEmitter {
         this.onExit(null, `could not start: ${errorMessage(err)}`);
         return;
       }
-      console.warn(`[video] the relay's own process reported an error: ${scrub(errorMessage(err))}`);
+      console.warn(`[video] the relay's own process reported an error: ${scrubCause(errorMessage(err))}`);
     });
     child.once("exit", (code: number | null, signal: NodeJS.Signals | null) => {
       // A second, independent layer beyond start()'s re-entrancy guard: if

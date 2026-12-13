@@ -43,7 +43,7 @@ import * as http from "http";
 import type { ProdcomChannelDTO, TranscriptLineDTO } from "../types/stage.js";
 import { broadcast, channelInDemand } from "./broadcaster.js";
 import { errorMessage } from "./errors.js";
-import { scrub } from "./scrub.js";
+import { scrub, scrubCause } from "./scrub.js";
 import { ConnectionLifecycle, type ConnState } from "./integration-base.js";
 import { DEFAULT_SETTLE_MS, OutageLog } from "./repeat-log.js";
 import { cleared, clearedInterval, trailing } from "./timers.js";
@@ -1455,7 +1455,7 @@ export class ProdComService extends ConnectionLifecycle {
       if (out.log) {
         console.warn(
           `[prodcom] could not check whether the ${scrub(promoted ? "promoted " : "")}websocket is missing transcript ` +
-            `lines (${scrub(page.error)}) — leaving it alone and asking again in ${scrub(quiet)}${scrub(out.note)}`,
+            `lines (${scrubCause(page.error)}) — leaving it alone and asking again in ${scrub(quiet)}${scrub(out.note)}`,
         );
       }
       this.armSilenceCheck();
@@ -2923,7 +2923,7 @@ export class ProdComService extends ConnectionLifecycle {
     const result = await this.backfill(host, port);
     if (result.error) {
       console.warn(
-        `[prodcom] backfill failed after ${scrub(result.pages)} page(s) (${scrub(result.error)}) — ` +
+        `[prodcom] backfill failed after ${scrub(result.pages)} page(s) (${scrubCause(result.error)}) — ` +
           `${scrub(result.added)} line(s) landed; the live stream is unaffected`,
       );
     } else if (result.added > 0 || result.pages > 1) {
@@ -2972,7 +2972,7 @@ export class ProdComService extends ConnectionLifecycle {
     if (this.wsDelivered) return;
     if (!page.ok) {
       console.warn(
-        `[prodcom] could not read the transcript's newest page (${scrub(page.error)}) — ` +
+        `[prodcom] could not read the transcript's newest page (${scrubCause(page.error)}) — ` +
           `the silence check reads it at its first window instead, so a websocket that delivers nothing ` +
           `is noticed a window later than usual`,
       );
@@ -3083,7 +3083,7 @@ export class ProdComService extends ConnectionLifecycle {
    *  say the same thing. */
   private logChannelFailure(error: string): void {
     console.warn(
-      `[prodcom] channel list unavailable (${scrub(error)}) — ` +
+      `[prodcom] channel list unavailable (${scrubCause(error)}) — ` +
         `captions fall back to per-channel colors chosen by the display`,
     );
   }
@@ -3207,7 +3207,7 @@ export class ProdComService extends ConnectionLifecycle {
   private logKeywordFailure(error: string): void {
     const held = this.globalSensitive.length + [...this.channelSensitive.values()].reduce((n, p) => n + p.length, 0);
     console.warn(
-      `[prodcom] keyword list unavailable (${scrub(error)}) — ` +
+      `[prodcom] keyword list unavailable (${scrubCause(error)}) — ` +
         (held > 0
           ? `still hiding ${scrub(held)} sensitive keyword(s) from the last successful read`
           : "no sensitive keywords are loaded, so nothing is being hidden on displays"),

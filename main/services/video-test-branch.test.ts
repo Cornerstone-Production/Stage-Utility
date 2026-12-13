@@ -9,12 +9,10 @@
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
 import { FakeSupervisor } from "./fixtures/fake-supervisor.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-process.env.STAGE_UTILITY_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "video-test-branch-"));
+tempDataDir("video-test-branch-");
 
 const { integrationManager } = await import("./integration-manager.js");
 const { videoService } = await import("./video/video-service.js");

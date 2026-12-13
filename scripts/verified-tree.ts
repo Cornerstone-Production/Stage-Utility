@@ -94,8 +94,8 @@ export async function findVerified({
   cwd: string;
   runs?: number;
 }): Promise<{ sha: string; url: string } | null> {
-  // Any event: beta releases by dispatch (the hourly job starts one), and a run on beta
-  // checks out and gates its own head_sha. A schedule run is on main and gates nothing.
+  // Any event: beta releases by dispatch (beta-release-wait.yml starts one), and a run on beta
+  // checks out and gates its own head_sha.
   const list = await getJson(`${api}/repos/${repo}/actions/workflows/release.yml/runs?branch=beta&per_page=${runs}`, token);
   for (const run of list.workflow_runs ?? []) {
     const trusted = trustedRun(run);

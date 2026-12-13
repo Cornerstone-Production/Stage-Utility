@@ -20,11 +20,7 @@ import { MAX_APP_NAME } from "@main/services/app-name";
 import { LOGO_LIMIT_LABEL, MAX_LOGO_BYTES } from "@main/types/limits";
 import { LOGO_REQUEST_PARAM, LOGO_REQUEST_VALUE } from "./branding-links";
 import { useLatestRef } from "../../lib/use-latest-ref";
-
-// Convenience presets for the brand accent (any org can also pick a custom hex).
-// Kept non-generic: a considered blue plus a few distinct hues. Semantic status
-// colors (green/red/amber) are separate and never themed.
-const ACCENT_PRESETS = ["#2e6691", "#3b82a6", "#5b9bd8", "#6e56cf", "#0d9488", "#c2410c"];
+import { ACCENT_PRESETS } from "../../lib/apply-accent";
 
 const ACCEPTED = "image/png,image/jpeg,image/svg+xml,image/webp";
 const ACCEPTED_TYPES = ACCEPTED.split(",");

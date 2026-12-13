@@ -143,7 +143,7 @@ declare global {
 
   // ── Wireless devices (main/types/devices.ts) ──
   type DeviceStatus = Devices.DeviceStatus;
-  type WirelessConnection = Devices.WirelessConnection;
+  type WirelessConnection = Devices.WirelessConnectionView;
 
   // ── Renderer-local ──
   // The backend returns this shape inline from stageController.getBrandingSource()

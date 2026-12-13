@@ -4,14 +4,11 @@
 // which a later case would have inherited by test order.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 import { test } from "node:test";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-sensource-stub-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+import { tempDataDir } from "./temp-data-dir.js";
+
+tempDataDir("stage-sensource-stub-", { home: true });
 
 const { sensourceService } = await import("../sensource-service.js");
 const { resetService, stubSchedulers } = await import("./sensource-stub.js");

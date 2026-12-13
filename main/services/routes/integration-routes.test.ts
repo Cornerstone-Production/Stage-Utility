@@ -117,3 +117,38 @@ test("a malformed JSON body is refused with a status of 400 and changes nothing"
   );
   assert.equal(wirelessManager.getMeterRate(), before);
 });
+
+// ── POST /api/wireless/connections/:id/trust-certificate ───────────────────
+// Trusting a certificate decides where the API password goes, so what the
+// route will not take is pinned here. The trusts that go through, and the one
+// the base station's own certificate refuses, are driven against a real
+// driver in device-credential-moves.test.ts.
+
+const FINGERPRINT = Array.from({ length: 32 }, (_, i) => (i * 7).toString(16).padStart(2, "0").toUpperCase()).join(":");
+
+test("a trust without a fingerprint, or with something else in its place, is refused", async () => {
+  for (const sha256 of [undefined, "", 42, FINGERPRINT.toLowerCase(), FINGERPRINT.slice(3), `${FINGERPRINT}:00`, FINGERPRINT.replace(/:/g, "")]) {
+    const out = await callRoute(integrationRoutes, "/api/wireless/connections/anything/trust-certificate", { method: "POST", body: { sha256 } });
+    assert.equal(out.status, 400, `${JSON.stringify(sha256)} was taken as a fingerprint`);
+    assert.match(String((out.json as { error: string }).error), /SHA-256 fingerprint/);
+  }
+});
+
+test("a trust for a connection that does not exist is a 404", async () => {
+  const out = await callRoute(integrationRoutes, "/api/wireless/connections/not-a-connection/trust-certificate", { method: "POST", body: { sha256: FINGERPRINT } });
+  assert.equal(out.status, 404);
+});
+
+test("a trust for a provider that remembers no certificate is refused", async () => {
+  const shure = (await wirelessManager.addConnection({ name: "Handhelds", providerId: "shure-ulxd" })).at(-1)!;
+  const out = await callRoute(integrationRoutes, `/api/wireless/connections/${shure.id}/trust-certificate`, { method: "POST", body: { sha256: FINGERPRINT } });
+  assert.equal(out.status, 409);
+  assert.match(String((out.json as { error: string }).error), /does not remember a certificate/);
+});
+
+test("a trust for a Spectera connection that is not running is refused", async () => {
+  const off = (await wirelessManager.addConnection({ name: "Base station", providerId: "sennheiser-spectera" })).at(-1)!;
+  const out = await callRoute(integrationRoutes, `/api/wireless/connections/${off.id}/trust-certificate`, { method: "POST", body: { sha256: FINGERPRINT } });
+  assert.equal(out.status, 409);
+  assert.match(String((out.json as { error: string }).error), /not running/);
+});
