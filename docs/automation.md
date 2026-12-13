@@ -812,7 +812,8 @@ arithmetic, so an item's time is one of two things:
   (Plan → Times) called `Doors` and the item called `Doors` is pinned to a real
   clock that holds even when the service runs long.
 - **Estimated** — otherwise, the service time plus the running total of item
-  lengths, anchored on the `SERVICE START` header. This matches the plan editor,
+  lengths, anchored on the `SERVICE START` header (a header whose title contains "service start", unless
+  PRE, POST, BEFORE or COUNTDOWN TO comes directly before it). This matches the plan editor,
   and it drifts exactly as the plan does: an item that runs four minutes long
   pushes everything after it four minutes late.
 

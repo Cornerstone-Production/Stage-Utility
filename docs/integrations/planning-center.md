@@ -110,7 +110,7 @@ moves off one.
 
 The **Pre-service countdown** option picks what the countdown counts to: *Plan
 start* (matches PCO's green timer, service time minus pre-service items above a
-"service start" header) or *Service start time*. People's photos are proxied at
+"service start" header) or *Service start time*. A header counts as the service start when its title contains "service start", "start of service" or "service begin", and as the service end when it contains "service end", "end of service" or "service dismiss"; a title where PRE, POST, BEFORE or COUNTDOWN TO comes directly before the phrase ("Pre-Service Start") does not. People's photos are proxied at
 the size each screen draws them (see [Photos](#photos)), and plan attachments
 (e.g. the stage plot) are proxied and cached so kiosk displays get a stable URL
 that always tracks the current plan.
@@ -324,7 +324,8 @@ PCO publishes no scheduled time on a plan item — an Item carries a title, a ty
 a length and a position, and its `item_times` stay empty until something actually
 goes live. Stage therefore derives an item clock, exactly as the plan editor does:
 the service time plus the running total of item lengths, anchored on the
-`SERVICE START` header.
+`SERVICE START` header (any header whose title contains "service start", unless PRE, POST,
+BEFORE or COUNTDOWN TO comes directly before it).
 
 **Plan times override it.** A `plan_time` whose name matches an item's title pins
 that item to a real clock instead. This is the way to make an item exact, and it
