@@ -369,6 +369,12 @@ const NOT_SCANNED = new Map<string, string>([
   ["data-store.ts", UNAUDITED],
   ["device-manager.ts", DEVICE],
   ["encryption.ts", UNAUDITED],
+  [
+    "history-export.ts",
+    "logs one line, when a date-bounded export leaves out undated baptisms, and " +
+      "interpolates only a count it computed itself — nothing a request could put a " +
+      "newline into. Audited, not just excused.",
+  ],
   // Writes the integrations' outage lines; the text is the subclass's, built
   // from what its device answered, under the same threat model as theirs.
   ["integration-base.ts", DEVICE],

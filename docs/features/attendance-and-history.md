@@ -956,7 +956,8 @@ service's own date in the app time zone, not the session's raw UTC timestamp, so
 a session recorded after 7pm still lands on the service's own day. A session with
 no linked service falls back to its own start time, zoned the same way; one whose
 start cannot be read has a blank `Date` and appears only in an export with no date
-range.
+range; a ranged export counts the ones it left out in an `Undated baptisms left out`
+row on the About sheet and says so on a `[history-export]` line in `/log`.
 
 Blank metric cells are normal: columns are the union across everything exported,
 so a service whose meter reported fewer metrics leaves the rest empty. Services

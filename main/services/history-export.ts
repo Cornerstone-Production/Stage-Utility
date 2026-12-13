@@ -191,21 +191,21 @@ export async function buildHistoryWorkbook(opts: HistoryExportOptions): Promise<
 
   // About sheet — always included so the file is self-describing. Label/value
   // pairs rather than a table, so it is built directly instead of via `sheet()`.
+  const aboutRow = (label: string, value: string): Row => [{ value: label, type: String, fontWeight: "bold" }, cell(value)];
+  const aboutRows: Row[] = [
+    aboutRow("Stage Utility", "Service history export"),
+    aboutRow("Generated", new Date().toISOString()),
+    aboutRow("Date range", `${from || "earliest"} → ${to || "latest"}`),
+    aboutRow("Sheets", include.join(", ") || "(none)"),
+    aboutRow("Services in range", String(tl.length || att.length)),
+  ];
   tabular.push(false);
   sheets.push({
     sheet: "About",
     columns: [{ width: 22 }, { width: 60 }],
     // Label/value pairs rather than a table, so nothing to freeze or filter.
     stickyRowsCount: 0,
-    data: (
-      [
-        ["Stage Utility", "Service history export"],
-        ["Generated", new Date().toISOString()],
-        ["Date range", `${from || "earliest"} → ${to || "latest"}`],
-        ["Sheets", include.join(", ") || "(none)"],
-        ["Services in range", String(tl.length || att.length)],
-      ] as const
-    ).map(([label, value]): Row => [{ value: label, type: String, fontWeight: "bold" }, cell(value)]),
+    data: aboutRows,
   });
 
   if (include.includes("services")) {
@@ -404,9 +404,18 @@ export async function buildHistoryWorkbook(opts: HistoryExportOptions): Promise<
       const date = baptismDate(b);
       return date === "" ? !from && !to : inRange(date, from, to);
     });
+    // Left out of a ranged export for want of a date: said on About and in the
+    // log, since a row that is simply absent reads as no one having been baptized.
+    const undated = (from || to) ? baptismSessions.filter((b) => baptismDate(b) === "").length : 0;
+    if (undated > 0) {
+      aboutRows.push(aboutRow("Undated baptisms left out", String(undated)));
+      console.warn(
+        `[history-export] ${undated} baptism session(s) with no readable start and no linked service left out of a date-bounded export`,
+      );
+    }
     const rows = sessions
       .flatMap((b) => b.people.map((p, i) => ({ b, p, n: i + 1 })))
-      .sort((a, z) => a.b.startedAt.localeCompare(z.b.startedAt) || a.n - z.n);
+      .sort((a, z) => (a.b.startedAt ?? "").localeCompare(z.b.startedAt ?? "") || a.n - z.n);
     tabular.push(true);
     sheets.push(
       sheet<(typeof rows)[number]>(
