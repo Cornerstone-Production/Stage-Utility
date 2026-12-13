@@ -234,7 +234,7 @@ others. See [Health from the screens](../integrations/video-feeds.md#health-from
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/api/integrations` | `{descriptors, states}`: each integration's settings schema, and its connection state |
-| POST | `/api/integrations/:id/config` | Update config: `{config: {…}}` (`400` when `config` is not an object). Secrets are encrypted. A body that changes where ProdCom, OBS, Smaart or ProVideoPlayer sends its credential (host, port, ProVideoPlayer's HTTPS) clears the stored one unless it carries it again; the state then shows the field empty. Answers the integration's state |
+| POST | `/api/integrations/:id/config` | Update config: `{config: {…}}` (`400` when `config` is not an object, or when Planning Center's `refreshIntervalMin` is not a whole number of minutes from 1 to 1440). Secrets are encrypted. A body that changes where ProdCom, OBS, Smaart or ProVideoPlayer sends its credential (host, port, ProVideoPlayer's HTTPS) clears the stored one unless it carries it again; the state then shows the field empty. Answers the integration's state |
 | POST | `/api/integrations/:id/enabled` | Enable / disable: `{enabled: boolean}`. Answers the integration's state |
 | POST | `/api/integrations/:id/test` | Test a connection |
 | POST | `/api/integrations/youtube/connect` | Start a device-flow attempt using the SAVED client ID and secret. `409` with `{error: "Save the client ID and secret first"}` when either is blank or mode is not `oauth`. Otherwise the status below |

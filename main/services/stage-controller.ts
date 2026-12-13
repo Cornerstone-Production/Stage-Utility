@@ -45,6 +45,7 @@ import {
   ICON_COLOR,
   ICON_GLYPH,
   MAX_TESTIMONY_KEYWORD,
+  PCO_REFRESH_MIN,
   RECONNECT_RANGES,
   TAPER_RANGES,
   clampAutoUpdateDay,
@@ -5978,8 +5979,8 @@ export class StageController {
     this.autoRefreshTimer = armInterval(
       () => void this.autoRefreshTick(),
       intervalMs,
-      // Planning Center's refresh interval is typed into a field no route holds to its menu.
-      { min: 60_000, max: 24 * 60 * 60_000, what: "[stage-controller] auto-refresh" },
+      // A value saved before the route held it to a range runs at the nearer end.
+      { min: PCO_REFRESH_MIN.min * 60_000, max: PCO_REFRESH_MIN.max * 60_000, what: "[stage-controller] auto-refresh" },
     );
     // The roster timer ticks at a fixed cadence but only does work inside a
     // service window, so it costs nothing the rest of the week (see

@@ -16,7 +16,7 @@ import * as youtubeConnect from "../youtube-connect.js";
 import { isRecord } from "../../types/is-record.js";
 import { answeringUnknownTarget } from "./unknown-target.js";
 import { SHA256_FINGERPRINT } from "../../providers/wireless/tls-certificate.js";
-import { METER_RATE_MS } from "../settings-rules.js";
+import { METER_RATE_MS, integrationConfigProblem } from "../settings-rules.js";
 import { OSC_CONFIG_RULES, parseTargetPatch, wrappedPatch } from "../target-list.js";
 
 
@@ -220,6 +220,11 @@ export async function integrationRoutes(c: RouteCtx): Promise<void> {
       const body = await readJsonObject(req);
       if (!isRecord(body.config)) {
         error(res, "body.config (object) required");
+        return;
+      }
+      const problem = integrationConfigProblem(id, body.config);
+      if (problem) {
+        error(res, problem);
         return;
       }
       const state = await integrationManager.setConfig(

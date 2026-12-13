@@ -63,6 +63,19 @@ test("a meter rate past the ceiling is refused, not saved", async () => {
   assert.equal(wirelessManager.getMeterRate(), before);
 });
 
+test("a Planning Center refresh interval outside 1 to 1440 minutes is refused, not saved", async () => {
+  // The field is a menu, but the route took any value, and one past about 35,000
+  // minutes overflowed the refresh timer into a pull every millisecond.
+  for (const refreshIntervalMin of ["40000", 40_000, 0, "-5", "often", 1441]) {
+    const out = await callRoute(integrationRoutes, "/api/integrations/planning-center/config", {
+      method: "POST",
+      body: { config: { refreshIntervalMin } },
+    });
+    assert.equal(out.status, 400, `${JSON.stringify(refreshIntervalMin)} should be refused`);
+    assert.match(String((out.json as { error: string }).error), /refreshIntervalMin.*1 to 1440/);
+  }
+});
+
 test("NaN and Infinity are refused", async () => {
   // JSON has no literal for either, so they arrive as raw tokens. Without the
   // isFinite check, Infinity reaches setInterval and NaN becomes a 0ms interval.

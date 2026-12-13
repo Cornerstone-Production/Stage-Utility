@@ -48,6 +48,7 @@ import {
   clampAutoUpdateDay,
   clampAutoUpdateHour,
   clampFields,
+  clampIntegrationConfig,
   clampMeterRate,
   clampOscFeedbackPort,
   clampSchedule,
@@ -233,17 +234,21 @@ const displays: KeyCheck = (v, k) => {
  * POST /api/integrations/:id/config, through the save's own foldConfigEntries:
  * a key of the shape config keys have, and never a credential, which that route
  * puts in secrets.bin and a restore cannot write. What it drops it logs, as on
- * a save. Imported lazily: integration-manager imports the settings store.
+ * a save. Planning Center's refresh interval is clamped to the range the route
+ * refuses past (integrationConfigProblem), so a backup holding one still
+ * restores. Imported lazily: integration-manager imports the settings store.
  */
 const integrationConfigs: KeyCheck = async (v, k) => {
   const all = asObject(v, k);
   safeKeys(all, k);
   const { foldConfigEntries, secretKeysFor } = await import("./integration-manager.js");
   return Object.fromEntries(
-    Object.entries(all).map(([id, config]) => [
-      id,
-      { ...foldConfigEntries(asObject(config, `${k}.${id}`), secretKeysFor(id), id).config },
-    ]),
+    Object.entries(all).map(([id, config]) => {
+      const folded = { ...foldConfigEntries(asObject(config, `${k}.${id}`), secretKeysFor(id), id).config };
+      const held = clampIntegrationConfig(id, folded);
+      if (held === null) refuse(`${k}.${id}.refreshIntervalMin is not a number of minutes`);
+      return [id, held];
+    }),
   );
 };
 

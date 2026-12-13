@@ -104,6 +104,42 @@ export function clampOscFeedbackPort(port: number): number {
   return clamp(Math.floor(port), 1, 65535);
 }
 
+/**
+ * Planning Center's refresh interval, `refreshIntervalMin`, in minutes. Its menu
+ * offers 5 to 120; a save or a restore takes a minute to a day. Past about
+ * 35,000 minutes the refresh timer would overflow into a pull every millisecond.
+ */
+export const PCO_REFRESH_MIN = { min: 1, max: 1440 } as const;
+
+/** A refreshIntervalMin as minutes: a whole number, or the digits the menu sends. NaN otherwise. */
+function refreshMinutes(v: unknown): number {
+  if (typeof v === "number") return Number.isInteger(v) ? v : NaN;
+  return typeof v === "string" && /^\d+$/.test(v.trim()) ? Number(v.trim()) : NaN;
+}
+
+/** Why an integration's config cannot be saved, or null. Only Planning
+ *  Center's refreshIntervalMin is held to a range; unset (null or "") runs at 60. */
+export function integrationConfigProblem(id: string, config: Record<string, unknown>): string | null {
+  if (id !== "planning-center" || !Object.hasOwn(config, "refreshIntervalMin")) return null;
+  const v = config.refreshIntervalMin;
+  if (v === null || v === "") return null;
+  const n = refreshMinutes(v);
+  return n >= PCO_REFRESH_MIN.min && n <= PCO_REFRESH_MIN.max
+    ? null
+    : `refreshIntervalMin must be a whole number of minutes, ${PCO_REFRESH_MIN.min} to ${PCO_REFRESH_MIN.max}`;
+}
+
+/** A restored integration config, its refreshIntervalMin clamped to the range
+ *  in the type it was saved as; null when that is not a number at all. */
+export function clampIntegrationConfig(id: string, config: Record<string, unknown>): Record<string, unknown> | null {
+  if (integrationConfigProblem(id, config) === null) return config;
+  const v = config.refreshIntervalMin;
+  const n = refreshMinutes(v);
+  if (Number.isNaN(n)) return null;
+  const held = clamp(n, PCO_REFRESH_MIN.min, PCO_REFRESH_MIN.max);
+  return { ...config, refreshIntervalMin: typeof v === "string" ? String(held) : held };
+}
+
 export function clampMeterRate(ms: number): number {
   return clamp(Math.floor(ms), METER_RATE_MS.min, METER_RATE_MS.max);
 }

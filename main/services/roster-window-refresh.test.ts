@@ -15,7 +15,8 @@
 // satisfied by a comment.
 
 import assert from "node:assert/strict";
-import { test, describe, beforeEach, afterEach } from "node:test";
+import { test, describe, beforeEach, afterEach, mock } from "node:test";
+import { captureConsole } from "./fixtures/capture-console.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("roster-window-", { home: true });
@@ -316,6 +317,30 @@ describe("roster refresh inside a service window", () => {
       null,
       "a config restore pauses background work; a roster timer left running would " +
         "write over the snapshot being laid down",
+    );
+  });
+
+  test("a refresh interval saved past a day runs daily, with one line saying so, not every millisecond", (t) => {
+    // A refresh of 40000 minutes is past 2^31-1 ms, which setInterval runs as 1 ms:
+    // a full plan, roster and photo pull from Planning Center a thousand times a second.
+    stageController.stopAutoRefresh();
+    mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+    t.after(() => {
+      stageController.stopAutoRefresh();
+      mock.timers.reset();
+    });
+    const lines = captureConsole(t, "log", "warn");
+    let refreshes = 0;
+    Object.assign(ctl, { autoRefreshTick: async () => void (refreshes += 1) });
+    t.after(() => delete (ctl as Record<string, unknown>).autoRefreshTick);
+    stageController.startAutoRefresh(40_000 * MIN);
+    for (let i = 0; i < 1000; i++) mock.timers.tick(1);
+    assert.equal(refreshes, 0, `refreshed ${refreshes} times in one second`);
+    mock.timers.tick(24 * 60 * MIN);
+    assert.equal(refreshes, 1, "the refresh stopped altogether");
+    assert.deepEqual(
+      lines.filter((l) => l.startsWith("[timers]")),
+      ["[timers] [stage-controller] auto-refresh: every 2400000000 ms is outside 60000..86400000 ms; running every 86400000 ms"],
     );
   });
 });

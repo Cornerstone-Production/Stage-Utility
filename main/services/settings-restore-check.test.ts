@@ -210,6 +210,18 @@ describe("settings.json restore check", () => {
     for (const line of lines) assert.doesNotMatch(line, /hunter22|ter22|admin/, line);
   });
 
+  test("a Planning Center refresh interval past a day restores at a day, in the type it was saved as", async () => {
+    const result = await settingsRestoreCheck({
+      integrationConfigs: { "planning-center": { refreshIntervalMin: "40000" }, obs: { refreshIntervalMin: "40000" } },
+    });
+    assert.ok(result.ok, !result.ok ? result.reason : "");
+    assert.deepEqual(result.value, {
+      integrationConfigs: { "planning-center": { refreshIntervalMin: "1440" }, obs: { refreshIntervalMin: "40000" } },
+    });
+    const junk = await settingsRestoreCheck({ integrationConfigs: { "planning-center": { refreshIntervalMin: "often" } } });
+    assert.equal(junk.ok, false, "a refresh interval that is not a number was restored");
+  });
+
   test("a meter rate under the floor restores at the floor", async () => {
     const result = await settingsRestoreCheck({ wirelessMeterRateMs: 0 });
     assert.ok(result.ok);
