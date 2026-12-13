@@ -883,7 +883,10 @@ from the server:
   stopped; a start or stop step that could not run while the relay
   was up (reading the feed list, say) and `the relay's start and stop steps
   are working again`; `could not read`, `write` or `remove relay.pid` and
-  `relay.pid can be read`, `written` or `removed again`.
+  `relay.pid can be read`, `written` or `removed again`; `could not tell
+  whether a relay left over from the last run (pid …) is still running` when
+  `ps` fails (the start goes on, and every start looks again) and `the check
+  for a relay left over from the last run is working again`.
 - `the relay is not answering`: a running relay whose API has not answered a
   status read for 10 seconds, and `the relay is answering again`.
 - `could not reconcile the relay`: its paths or publish users could not be
@@ -907,7 +910,10 @@ from the server:
   It shares the dial line's one-per-outage rule and its recovery, so a camera
   that is down writes one line whether the relay's dial or a check found it
   first, and `the device is answering again` once. The address is logged
-  without any username or password. `could not check the pulled feeds` when a
+  without any username or password, and a query value named like a credential
+  (password, token, key, sig, signature, secret and the rest, in any case,
+  including `authToken`-style names) is hidden too. A secret in the URL path
+  is not hidden, so do not put one there. `could not check the pulled feeds` when a
   round cannot read the feed list.
 - B-frames detected on a feed, with which setting to change.
 - A push feed's password rotating, and whether it dropped the device that
