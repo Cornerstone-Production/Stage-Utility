@@ -155,10 +155,7 @@ export async function buildPlanBundle(
 ): Promise<ViewBundle> {
   const { bundle, boards } = await buildPlan(opts, deps);
   const patch = bundle.sideData.patchVariants?.length ?? 0;
-  // The counts are built first and scrubbed as one string rather than
-  // interpolated raw. They are numbers and cannot forge a line, but the log
-  // scan's barrier is syntactic on purpose — an exemption for "obviously safe"
-  // is how a scan stops being a scan.
+  // Scrubbed as one string: the log scan is syntactic.
   const counts =
     `${bundle.views.length} views, ${boards} boards, ` +
     `patch ${patch ? "yes" : "no"}, presets ${bundle.sideData.presets?.length ?? 0}`;
@@ -167,12 +164,8 @@ export async function buildPlanBundle(
 }
 
 /**
- * What the dialog shows before the download.
- *
- * Built by the SAME code path with every section on, so the counts cannot
- * disagree with the file — INCLUDING the slots scope, which the caller passes.
- * Counted always at "type", the boards and rows line sat still while the
- * segmented control moved to "every type on those views" and the file grew.
+ * What the dialog shows before the download. Same path as the file, slots scope
+ * included, so the counts cannot disagree.
  */
 export async function planExportPreview(
   serviceTypeId: string,

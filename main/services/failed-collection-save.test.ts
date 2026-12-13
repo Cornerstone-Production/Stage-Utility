@@ -534,7 +534,7 @@ for (const w of withdrawals) {
 
 describe("beside an edit whose save is out", () => {
   it("a connection state reported meanwhile is kept when the edit lands", async (t) => {
-    internals<unknown>(rosstalkManager).targets = [rossTarget("a"), rossTarget("b")];
+    internals<unknown>(rosstalkManager).targets = [rossTarget("a"), rossTarget("b", true)];
     clearWithdrawals(rosstalkManager);
     const pending = holdSaves(t, rosstalkStore, "saveTargets");
     const call = rosstalkManager.updateTarget({ id: "b", patch: { name: "B2" } });

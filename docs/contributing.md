@@ -495,6 +495,8 @@ what it cannot run: no `enum`, `namespace` or constructor parameter property; a
 type-only import says `import type`; no path alias. A script run by `tsx` that imports
 `main/` is left out of that project and is checked by `tsconfig.json` alone.
 
+`npx tsx scripts/size-report.ts` reports code, comment and blank lines for the tracked source, by area, production and tests apart, with the 20 largest production files; `--json` prints the same as JSON and `--area N` lists one area's files, largest first.
+
 A relative import names its `.ts` file. tsc cannot hold the tooling to that: it
 resolves `./x.js` to `x.ts`, which plain Node does not. `scripts/tooling-imports.test.ts`
 does, for every file that project includes and every file they import.

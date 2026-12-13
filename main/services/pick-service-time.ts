@@ -22,8 +22,12 @@ export interface PickableTime {
   endsAt?: string | null;
 }
 
-export function pickServiceTime<T extends PickableTime>(services: T[], nowMs: number = Date.now()): T | null {
+export function pickServiceTime<T extends PickableTime>(all: T[], nowMs: number = Date.now()): T | null {
   const startOf = (t: T): number => Date.parse(t.startsAt);
+  // A time whose start does not parse has nothing to count down to and nothing to
+  // key a recording by, and its NaN breaks the sort below, so it could come out
+  // first. It is skipped, which also keeps it from ruling a real service out.
+  const services = all.filter((t) => Number.isFinite(startOf(t)));
 
   const finished = (t: T): boolean => {
     if (t.endsAt) {
@@ -31,9 +35,6 @@ export function pickServiceTime<T extends PickableTime>(services: T[], nowMs: nu
       if (Number.isFinite(end)) return end <= nowMs;
     }
     const start = startOf(t);
-    // An unparseable start is not evidence the service is over. Fail open: a
-    // stray time must never be able to rule out a service that is happening.
-    if (!Number.isFinite(start)) return false;
     return services.some((o) => o !== t && startOf(o) > start && startOf(o) <= nowMs);
   };
 

@@ -256,8 +256,8 @@ test("merge fills the gap without touching what this box already recorded", asyn
   const full = {
     ...(record("st1:pMerge:t1", "2026-10-04") as unknown as Record<string, unknown>),
     items: [
-      { itemId: "i1", title: "Welcome", sequence: 0, metrics: {}, maxSpl: 80, sampleCount: 1 },
-      { itemId: "i2", title: "Song", sequence: 1, metrics: {}, maxSpl: 95, sampleCount: 1 },
+      { itemId: "i1", title: "Welcome", sequence: 0, metrics: {}, maxSpl: 80, sampleCount: 1, startedAt: "2026-10-04T09:00:00.000Z", endedAt: "2026-10-04T09:05:00.000Z" },
+      { itemId: "i2", title: "Song", sequence: 1, metrics: {}, maxSpl: 95, sampleCount: 1, startedAt: "2026-10-04T09:05:00.000Z", endedAt: "2026-10-04T09:10:00.000Z" },
     ],
   };
   await splHistoryStore.upsert(full as never);
@@ -267,7 +267,7 @@ test("merge fills the gap without touching what this box already recorded", asyn
   // Now this box only has the second item, with its own figure, and only the later row.
   await splHistoryStore.upsert({
     ...full,
-    items: [{ itemId: "i2", title: "Song", sequence: 1, metrics: {}, maxSpl: 91, sampleCount: 1 }],
+    items: [{ itemId: "i2", title: "Song", sequence: 1, metrics: {}, maxSpl: 91, sampleCount: 1, startedAt: "2026-10-04T09:05:00.000Z", endedAt: "2026-10-04T09:10:00.000Z" }],
   } as never);
   await fs.writeFile(path.join(dir, "spl.csv"), "at,db\n09:05,91\n");
 
@@ -356,9 +356,13 @@ test("an attendance merge it could not align, or that left samples out, says so 
   const zip = await buildArchive();
   await attendanceStore.upsert({ ...base, attendanceBaseline: 500, samples: [sample(3), sample(4)] } as never);
 
-  const warned = await captureConsoleDuringAsync(["warn"], () => importArchive(zip, { merge: [key] }));
+  let res: Awaited<ReturnType<typeof importArchive>> | undefined;
+  const warned = await captureConsoleDuringAsync(["warn"], async () => {
+    res = await importArchive(zip, { merge: [key] });
+  });
   assert.ok(warned.some((w) => w.startsWith("[archive]") && w.includes("without aligning")), warned.join("\n"));
   assert.ok(warned.some((w) => w.startsWith("[archive]") && w.includes("left out 1 attendance sample")), warned.join("\n"));
+  assert.deepEqual(res?.samplesLeftOut, [{ serviceKey: key, count: 1 }]);
 });
 
 test("an import over a record whose baseline disagrees with the other box's is joined unshifted, and says why", async () => {

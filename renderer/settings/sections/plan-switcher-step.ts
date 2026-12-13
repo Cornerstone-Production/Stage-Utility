@@ -1,13 +1,4 @@
-// Where the plan switcher's arrows go. No React, no fetch, no DOM.
-//
-// The sequence the arrows walk is the one thing in this feature that decides
-// which board an operator ends up editing, and it differs per mode. Kept as
-// functions over plain data so both modes, both ends, and the Default entries
-// can be driven directly.
-//
-// The arrows DO NOT WRAP. Walking off the end of the list and reappearing at the
-// other end is how somebody editing next Sunday finds themselves on last
-// Wednesday without noticing; the arrow is disabled at the end instead.
+// Pure: where the plan switcher's arrows go. They do not wrap.
 
 /** Which board the editor is pointed at. `planId: null` = the type's default. */
 export interface EditingTarget {
@@ -31,7 +22,7 @@ export function sameTarget(a: EditingTarget, b: EditingTarget): boolean {
 }
 
 /** The stop for a service type's default board. */
-export function defaultEntry(serviceTypeId: string, serviceTypeName: string): SwitcherEntry {
+function defaultEntry(serviceTypeId: string, serviceTypeName: string): SwitcherEntry {
   return { serviceTypeId, serviceTypeName, planId: null, sortDate: null, dates: null, title: "Default" };
 }
 
@@ -46,27 +37,16 @@ function planEntry(p: UpcomingPlan): SwitcherEntry {
   };
 }
 
-/** The name this list carries for a service type, or the id when it carries none. */
+/** The name this list carries for a service type, or null. */
 export function typeName(plans: UpcomingPlan[], serviceTypeId: string | null): string | null {
   if (!serviceTypeId) return null;
   return plans.find((p) => p.serviceTypeId === serviceTypeId)?.serviceTypeName ?? null;
 }
 
 /**
- * The stops the arrows walk, in order.
- *
- * `within-type`: the chosen type's DEFAULT first, then its plans by date. The
- * default is a stop, not a separate control — an operator stepping back from the
- * earliest plan lands on the board every week comes back to, which is the whole
- * point of the mode.
- *
- * `upcoming`: every allowed type's plans by date and nothing else. Defaults are
- * reachable from the dropdown; putting one between two dates would break the
- * "these arrows walk the week" reading the mode exists for.
- *
- * `plans` arrives already sorted by the server. Not re-sorted here: the order
- * the arrows walk and the order the server's list is in must be the same, and
- * two sorts are two chances for them to differ.
+ * The stops the arrows walk, in order. `within-type`: the type's default, then its
+ * plans by date. `upcoming`: every allowed type's plans by date, no defaults (they
+ * are in the dropdown). Server order, not re-sorted.
  */
 export function switcherSequence(
   plans: UpcomingPlan[],
@@ -86,14 +66,9 @@ export function switcherSequence(
 export const UPCOMING_DROPDOWN_LIMIT = 10;
 
 /**
- * What the middle control's dropdown lists.
- *
- * In `upcoming` this is a WINDOW of the sequence with the current target in its
- * middle, held full at either end of the list, plus every type's default. The
- * window always contains the current target — a Select whose value is not among
- * its options renders empty, and an operator cannot tell that from "no plan
- * selected". It is centred rather than starting at the target so that, after
- * jumping ahead, the earlier dates are still in the dropdown to jump back to.
+ * What the middle control's dropdown lists. In `upcoming`, a window of the
+ * sequence centred on the current target (so it is always among the options and
+ * earlier dates stay reachable), plus every type's default.
  */
 export function switcherOptions(
   plans: UpcomingPlan[],
@@ -125,16 +100,8 @@ export function switcherOptions(
 }
 
 /**
- * One step along the sequence, or null when there is nowhere to go.
- *
- * Null is the signal to DISABLE the arrow. Returning the current target instead
- * would leave a button that looks live and does nothing, which this repo has
- * shipped before.
- *
- * A target that is not on the sequence at all — a default while in `upcoming`
- * mode, or a plan that has since dropped out of the window — is treated as
- * sitting immediately BEFORE its own type's first plan, so forward enters the
- * list at the type you were already editing rather than at the top of the week.
+ * One step along the sequence. Null disables the arrow. A target off the sequence
+ * sits just before its type's first plan.
  */
 export function stepTarget(
   plans: UpcomingPlan[],
