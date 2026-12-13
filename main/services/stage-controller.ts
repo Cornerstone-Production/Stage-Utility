@@ -1180,7 +1180,7 @@ export class StageController {
   // ── PCO credentials ───────────────────────────────────────────────────
 
   /** Listeners told when what the calendar grid is built from changed: the
-   *  Planning Center organization, or the zone its days are bucketed in. The
+   *  Planning Center credentials, or an operator's Refresh now. The
    *  broadcaster registers itself; the controller cannot import it (it imports
    *  the controller). */
   private readonly calendarInputListeners: ((reason: string) => void)[] = [];
@@ -3698,12 +3698,10 @@ export class StageController {
     const next = tz && tz.trim() ? tz.trim() : null;
     if (next !== null && !isValidTimeZone(next)) throw new Error(`Unknown time zone: ${next}`);
     console.log(`[stage-controller] setTimezone -> ${scrub(next ?? "follow host")} (host is ${scrub(hostTimeZone())})`);
-    const zoneBefore = appTimeZone();
     await this.commitSetting({ timezone: next });
     // After the save (which applies it too): a zone applied before a save that
     // failed moved every schedule while the setting stayed as it was.
     setAppTimeZone(next);
-    if (appTimeZone() !== zoneBefore) this.calendarInputsChanged("time zone change");
     this.state = { ...this.state, hostTimezone: hostTimeZone() };
     this.broadcast();
     return this.state;
@@ -5971,6 +5969,9 @@ export class StageController {
       // The Calendar client keeps its own cache (calendar and tag names, events)
       // and nothing else clears it, so a rename would otherwise show for 15 min.
       pcoCalendarService.clearCache();
+      // Cleared first: the walls' read below must not see the stale entries.
+      // Refresh now is a clean re-pull: the walls take it too.
+      this.calendarInputsChanged("refresh now");
     } else if (this.state.planId) pcoService.clearPlanCache(this.state.planId);
 
     void this.refreshServiceWindows(); // keep reconnect windows current with PCO

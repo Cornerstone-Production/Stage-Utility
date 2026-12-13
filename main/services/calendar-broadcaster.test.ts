@@ -30,6 +30,8 @@ tempDataDir("stage-cal-cast-", { home: true });
 const { calendarBroadcaster, CALENDAR_CHANNEL } = await import("./calendar-broadcaster.js");
 const { stageController } = await import("./stage-controller.js");
 const { addBroadcastListener, setSubscriberCheck } = await import("./broadcaster.js");
+const { settingsStore } = await import("./settings-store.js");
+const { captureConsole } = await import("./fixtures/capture-console.js");
 
 /** Every frame that actually went out, in order. */
 let frames: { channel: string; payload: unknown }[] = [];
@@ -400,5 +402,45 @@ describe("what the grid is built from changing", () => {
     await startedRead();
     setSubscriberCheck(() => true);
     assert.equal(reads, 0);
+  });
+
+  it("a secret rotated under the same app id refreshes the grid", async () => {
+    stageController.setPcoCredentials("app-1", "secret-1");
+    await startedRead();
+    reads = 0;
+    stageController.setPcoCredentials("app-1", "secret-2");
+    assert.equal(await startedRead(), true);
+    assert.equal(reads, 1);
+  });
+
+  it("Refresh now refreshes the grid; the unattended tick does not", async (t) => {
+    captureConsole(t, "log");
+    (stageController as unknown as { state: Record<string, unknown> }).state = {
+      ...stageController.getState(),
+      planMode: "manual",
+      planId: null,
+      serviceTypeId: null,
+      views: [{ id: "v-cal", name: "Office Calendar", kind: "calendar", createdAt: "" }],
+    };
+    await stageController.refresh(false);
+    assert.equal(await startedRead(), false);
+    await stageController.refresh(true);
+    await startedRead();
+    assert.equal(reads, 1);
+  });
+
+  it("any settings write that moves the zone refreshes the grid, not only the zone route", async () => {
+    // Every path in and out of settings funnels through syncTimeZone. A restore is
+    // not driven here: it writes the file and the process exits about a second
+    // later, so there is no live grid left to tell.
+    await settingsStore.patch({ timezone: "America/Chicago" });
+    await startedRead();
+    reads = 0;
+    await settingsStore.patch({ timezone: "Pacific/Auckland" });
+    assert.equal(await startedRead(), true);
+    assert.equal(reads, 1);
+    reads = 0;
+    await settingsStore.patch({ timezone: "Pacific/Auckland" });
+    assert.equal(await startedRead(), false);
   });
 });
