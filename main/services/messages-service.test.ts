@@ -407,6 +407,35 @@ describe("the alert expiring", () => {
     assert.ok(arms.mock.callCount() < 5, `the alert timer was armed ${arms.mock.callCount()} times in 500 ms`);
   });
 
+  // Node's timers run on the process's own elapsed time, which a wall-clock
+  // change does not move. mock.timers cannot show that: its timers run on its
+  // own Date, so setTime moves both. Here the timers are mocked and Date.now is
+  // a separate wall clock that the ticks advance and the test can set back.
+  for (const nudge of [false, true]) {
+    test(`an alert ends after its 30 seconds of real time when the clock is set back mid-alert${nudge ? ", with a send after" : ""}`, async (t) => {
+      mock.timers.reset();
+      mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+      let wall = TEN_AM;
+      t.mock.method(Date, "now", () => wall);
+      const tick = (ms: number) => {
+        wall += ms;
+        mock.timers.tick(ms);
+      };
+      const svc = await boot({ lastClearedDate: "2026-10-07", messages: [] });
+      const m = await svc.send({ to: [EVERYONE], text: "now", alert: true });
+      tick(10_000);
+      wall -= 40 * DAY;
+      if (nudge) await svc.send({ to: [EVERYONE], text: "again" });
+      frames.length = 0;
+      tick(ALERT_MS - 10_000 - 1);
+      assert.deepEqual(svc.state().alerts.map((a) => a.id), [m.id], "the alert ended early");
+      tick(1);
+      await until(() => svc.state().alerts.length === 0, "the alert is still up 30 s after it was sent");
+      assert.deepEqual(frames.at(-1)?.alerts, [], "the screens were not told it ended");
+      assert.equal(onDisk().messages.find((x) => x.id === m.id)?.alertUntil, wall, "the end was not saved, so a restart would bring it back");
+    });
+  }
+
   test("a stopped service arms nothing", async () => {
     const svc = await boot({ lastClearedDate: "2026-10-07", messages: [] });
     await svc.send({ to: [EVERYONE], text: "now", alert: true });
