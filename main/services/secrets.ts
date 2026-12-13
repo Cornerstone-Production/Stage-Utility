@@ -5,12 +5,12 @@
 import * as fs from "fs/promises";
 import * as path from "path";
 
-import { EncryptionKeyUnavailable, getEncryptionBackend } from "./encryption.js";
+import { EncryptionKeyUnavailable, getEncryptionBackend, keySource } from "./encryption.js";
 import { getUserDataPath } from "./app-paths.js";
 import { externKeyed } from "../types/extern-keyed.js";
 import { errorMessage, isNotFound } from "./errors.js";
 import { WriteQueue, atomicWrite } from "./write-queue.js";
-import { scrub, scrubError } from "./scrub.js";
+import { scrub, scrubCause, scrubError } from "./scrub.js";
 
 type SecretsBlob = Record<string, Record<string, string>>;
 
@@ -84,6 +84,8 @@ class SecretsStore {
   private loading: Promise<SecretsBlob> | null = null;
   /** The file on disk exists but could not be read — do not overwrite it blind. */
   private unreadable = false;
+  /** secrets.bin is there and the key cannot read it: every save fails with this. */
+  private keyProblem: EncryptionKeyUnavailable | null = null;
   /** Serialises saves. Integration config, wireless config and the boot-time
    *  migration all write this file, several from unauthenticated LAN routes. */
   private writes = new WriteQueue();
@@ -162,30 +164,25 @@ class SecretsStore {
       reportNonText(this.cache);
       return this.cache;
     } catch (err) {
-      // The file exists and did not yield secrets. Two very different causes look
-      // identical here: the ciphertext is damaged, OR the key is wrong or
-      // unusable (a $STAGE_UTILITY_KEY set on a box that already had an
-      // encryption.key, a key file short, unreadable or on a mount not yet up;
-      // encryption.ts never makes a new one while this file exists). In the key
-      // cases the file is intact and fixing the key recovers
-      // everything, so moving it aside now would turn a recoverable problem into a
-      // permanent one.
-      //
-      // So nothing is renamed here. The file stays exactly where it is, and the
-      // flag makes the NEXT save preserve it first — a save is the only moment
-      // where the old bytes were actually at risk.
-      // The key itself said why on [encryption] at boot, and a save cannot set
-      // the file aside: it fails before it touches it (writeBlob).
+      // The file exists and did not decrypt. A key that is wrong or unusable and
+      // damaged ciphertext look the same here, and in the key cases the file is
+      // intact and the right key recovers everything. So nothing is written while
+      // it exists: secrets read as unset and a save fails with the reason
+      // (writeBlob), never setting the file aside or writing it under this key.
       if (err instanceof EncryptionKeyUnavailable) {
-        return this.giveUp("secrets.bin is left untouched and its secrets read as unset until the encryption key is fixed (see the [encryption] line); then restart.");
+        // The key itself said why on [encryption] at boot.
+        this.keyProblem = err;
+      } else {
+        this.keyProblem = new EncryptionKeyUnavailable(
+          keySource(),
+          "does not decrypt secrets.bin (it was written under a different key, or is damaged)",
+          "Put back the key that wrote it and restart. To give up the stored credentials instead, move secrets.bin aside and restart.",
+          "nothing is saved under it while secrets.bin is there",
+        );
+        console.error(`[encryption] ${scrub(this.keyProblem.source, 4096)}: ${scrub(this.keyProblem.message, 2000)} (${scrubCause(errorMessage(err))})`);
       }
-      return this.giveUp(
-        "secrets.bin exists but could not be read — wrong or unavailable " +
-          "encryption key, or damaged ciphertext. Starting with no secrets; the file " +
-          "has been left untouched. Restore the original key and restart to recover " +
-          "in place. Re-entering credentials will set it aside as secrets.bin.unreadable-*.",
-        err,
-      );
+      this.cache = emptyBlob();
+      return this.cache;
     }
   }
 
@@ -199,6 +196,7 @@ class SecretsStore {
 
   /** Encrypt and write one blob. Throws on any failure; writes nothing else. */
   private async writeBlob(blob: SecretsBlob): Promise<void> {
+    if (this.keyProblem) throw this.keyProblem;
     const backend = getEncryptionBackend();
     const filePath = await this.getFilePath();
     // Encrypted before anything on disk is touched: a key that cannot be used

@@ -114,7 +114,9 @@ console.log(`[server] data directory: ${scrub(DATA_DIR)}`);
 try {
   await ensureEncryptionKey();
 } catch (err) {
-  if (err instanceof EncryptionKeyUnavailable) console.error(`[encryption] ${scrub(err.source)}: ${scrub(err.message, 2000)}`);
+  // The path whole (scrub's default cap cut it to `…/encryption.k…`): naming the
+  // file is what the line is for. A path and a sentence; no key material.
+  if (err instanceof EncryptionKeyUnavailable) console.error(`[encryption] ${scrub(err.source, 4096)}: ${scrub(err.message, 2000)}`);
   else console.error("[encryption] the key could not be loaded, so saved secrets are unavailable:", scrubError(err));
 }
 

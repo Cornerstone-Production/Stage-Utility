@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,8 +24,11 @@ const SECRETS = Buffer.from("ciphertext written under a key this server cannot u
  *  `seed`. Resolves with how it ended (its exit code, or "listening", killed
  *  then), what it printed, and the dir. */
 async function boot(seed: (dir: string) => void, env: Record<string, string> = {}) {
-  const dir = mkdtempSync(path.join(tmpdir(), "stage-encryption-boot-"));
-  dirs.push(dir);
+  const top = mkdtempSync(path.join(tmpdir(), "stage-encryption-boot-"));
+  dirs.push(top);
+  // A long path, as an install's data dir can be: the line's job is naming the file.
+  const dir = path.join(top, "a-data-directory-with-a-long-name-".repeat(5));
+  mkdirSync(dir);
   writeFileSync(path.join(dir, "secrets.bin"), SECRETS);
   seed(dir);
   const child = spawn(process.execPath, ["--import", "tsx", path.join(ROOT, "server.ts")], {
@@ -57,12 +60,13 @@ async function boot(seed: (dir: string) => void, env: Record<string, string> = {
   return { ended, output, dir };
 }
 
-function ranOn(r: { ended: number | "listening"; output: string; dir: string }, why: RegExp) {
+function ranOn(r: { ended: number | "listening"; output: string; dir: string }, why: RegExp, source = path.join(r.dir, "encryption.key")) {
   assert.equal(r.ended, "listening", `the server did not finish starting:\n${r.output.slice(-2000)}`);
   const said = r.output.split("\n").filter((l) => l.startsWith("[encryption]"));
   assert.equal(said.length, 1, said.join("\n") || r.output.slice(-2000));
   assert.match(said[0]!, /Saved secrets are unavailable/);
   assert.match(said[0]!, why);
+  assert.ok(said[0]!.startsWith(`[encryption] ${source}: `), `the line does not name the key whole:\n${said[0]}`);
   assert.deepEqual(readFileSync(path.join(r.dir, "secrets.bin")), SECRETS, "secrets.bin changed");
   assert.deepEqual(readdirSync(r.dir).filter((f) => f.startsWith("secrets.bin.")), [], "secrets.bin was set aside");
 }
@@ -81,6 +85,6 @@ describe("server.ts runs on with saved secrets unavailable when the key cannot b
   });
 
   test("a $STAGE_UTILITY_KEY that is not 32 bytes", async () => {
-    ranOn(await boot(() => {}, { STAGE_UTILITY_KEY: "dG9vIHNob3J0" }), /STAGE_UTILITY_KEY: .*decodes to 9 bytes, not 32/);
+    ranOn(await boot(() => {}, { STAGE_UTILITY_KEY: "dG9vIHNob3J0" }), /STAGE_UTILITY_KEY: .*decodes to 9 bytes, not 32/, "$STAGE_UTILITY_KEY");
   });
 });

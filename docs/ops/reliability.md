@@ -164,11 +164,12 @@ wrote it, so a wrong one makes every integration look disconnected at once —
 most often `$STAGE_UTILITY_KEY` set on a box that already has an
 `encryption.key`.
 
-The file is left untouched when it cannot be read, so **restore the original key
-and restart** and everything comes back in place. Re-entering credentials instead
-writes a new file and sets the old one aside as `secrets.bin.unreadable-*` — still
-recoverable with the right key, but only from that copy. Check `/log` first: the
-reason is logged at startup.
+The file is left untouched when it will not decrypt, so **restore the original key
+and restart** and everything comes back in place. Until then, saving a credential
+fails with the reason (`Saved secrets are unavailable: the encryption key does not
+decrypt secrets.bin …`): nothing is written under the wrong key and the file is never
+set aside. To give up the stored credentials instead, move `secrets.bin` aside and
+restart. `/log` says which on one `[encryption]` line at startup.
 
 A file that decrypts but holds something other than text where a credential
 belongs (a hand edit, a damaged write) reads that one credential as not set, and
@@ -184,7 +185,8 @@ key, is logged as that, and is treated like an unreadable one.
 
 With a `secrets.bin` in the data directory, the server never makes a new key: one
 would make every stored credential unreadable. So when the key file is missing,
-not 32 bytes or unreadable, or `$STAGE_UTILITY_KEY` does not decode to 32 bytes,
+not 32 bytes or unreadable, `$STAGE_UTILITY_KEY` does not decode to 32 bytes, or
+the key is 32 bytes but does not decrypt `secrets.bin` (a different key),
 the server starts and runs as usual with saved secrets unset: integrations that
 need a credential read as not configured, and saving a credential fails with the
 reason (`Saved secrets are unavailable: the encryption key …`). Nothing is written
@@ -199,8 +201,10 @@ names the key's file or variable and what to do:
   mount, and restart.
 
 With no `secrets.bin`, nothing was encrypted with the key, so a short or unreadable
-one is moved aside as `encryption.key.invalid-<time>` (kept, not deleted), a new key
-is generated, and one `[encryption]` line names both.
+key file is moved aside as `encryption.key.invalid-<time>` (kept, not deleted), a new
+key is generated, and one `[encryption]` line names both. A `$STAGE_UTILITY_KEY` that
+does not decode to 32 bytes is never replaced, `secrets.bin` or not: secrets stay
+unavailable, as above, until the variable is fixed and the server restarted.
 
 ### When a credential will not save
 

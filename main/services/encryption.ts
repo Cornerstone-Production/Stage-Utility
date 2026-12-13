@@ -58,10 +58,19 @@ export class EncryptionKeyUnavailable extends Error {
     readonly source: string,
     problem: string,
     todo: string,
+    why = "nothing is saved under a new key while secrets.bin is there",
   ) {
-    super(`Saved secrets are unavailable: the encryption key ${problem}, and nothing is saved under a new key while secrets.bin is there. ${todo}`);
+    super(`Saved secrets are unavailable: the encryption key ${problem}, and ${why}. ${todo}`);
     this.name = "EncryptionKeyUnavailable";
   }
+}
+
+/** Where the key comes from, for a log line: the variable, or the key file's path. */
+export function keySource(): string {
+  if (process.env.STAGE_UTILITY_KEY?.trim()) return "$STAGE_UTILITY_KEY";
+  return process.env.STAGE_UTILITY_KEY_FILE?.trim()
+    ? path.resolve(process.env.STAGE_UTILITY_KEY_FILE.trim())
+    : path.join(getUserDataPath(), "encryption.key");
 }
 
 async function loadOrCreateKey(): Promise<Buffer> {
@@ -70,9 +79,7 @@ async function loadOrCreateKey(): Promise<Buffer> {
   if (inline) return parseInlineKey(inline);
 
   // 2. Operator-chosen key file (outside the data dir), else 3. the default.
-  const keyFile = process.env.STAGE_UTILITY_KEY_FILE?.trim()
-    ? path.resolve(process.env.STAGE_UTILITY_KEY_FILE.trim())
-    : path.join(getUserDataPath(), "encryption.key");
+  const keyFile = keySource();
 
   let key: Buffer | null = null;
   let unusable: { problem: string; todo: string } | null = null;
@@ -134,6 +141,7 @@ function parseInlineKey(value: string): Buffer {
       "$STAGE_UTILITY_KEY",
       `in $STAGE_UTILITY_KEY decodes to ${key.length} bytes, not 32`,
       "Set it to a 32-byte key as base64 (`openssl rand -base64 32`) or hex (64 characters), and restart.",
+      "a key set in $STAGE_UTILITY_KEY is never replaced by a new one",
     );
   }
   return key;

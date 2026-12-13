@@ -105,6 +105,23 @@ describe("the encryption key", () => {
     });
   }
 
+  test("a $STAGE_UTILITY_KEY that is not 32 bytes, on a fresh install, says why without blaming a secrets.bin", async () => {
+    await fresh();
+    process.env.STAGE_UTILITY_KEY = "dG9vIHNob3J0";
+    const mod = (await import(`./encryption.js?case=inline-${n++}`)) as typeof import("./encryption.js");
+    try {
+      await assert.rejects(mod.getEncryptionBackend().encrypt("x"), (err: Error & { source?: string }) => {
+        assert.equal(err.source, "$STAGE_UTILITY_KEY");
+        assert.match(err.message, /decodes to 9 bytes, not 32/);
+        assert.doesNotMatch(err.message, /secrets\.bin/, "there is no secrets.bin to blame");
+        assert.match(err.message, /never replaced/);
+        return true;
+      });
+    } finally {
+      delete process.env.STAGE_UTILITY_KEY;
+    }
+  });
+
   test("a key write that fails partway leaves no short key behind", async () => {
     // The disk fills ten bytes into the key. Written in place, that left a
     // ten-byte encryption.key that stopped every later boot.
