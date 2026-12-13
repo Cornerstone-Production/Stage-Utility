@@ -13,12 +13,31 @@
 // check coerces it too. Shape checks a save gets from its request parsing
 // (this field is a list, that one text) are applied as refusals. The one rule
 // deliberately stricter than any save is config-snapshot's cap on how many
-// files and images a bundle may list. Checks may be async, so one can import
+// files and images a bundle may list. A check may instead keep, clamp or drop one
+// bad field and restore the rest, saying so on a [config-snapshot] line
+// (restoredAround): the ServiceCue stores do, so one bad field never refuses a
+// whole backup. Checks may be async, so one can import
 // its rules lazily where a static import would be a cycle.
 
 import { errorMessage } from "./errors.js";
 import { isRecord } from "../types/is-record.js";
 import { isSafeKey } from "./safe-key.js";
+import { scrub } from "./scrub.js";
+
+/**
+ * Say that a restore went around one bad field rather than refusing the backup: which
+ * field (`what`), the value it held, and what was done with it (`outcome`: "kept as it
+ * is, for the reader to skip", "dropped"). The value is cut and scrubbed.
+ */
+export function restoredAround(what: string, value: unknown, outcome: string): void {
+  let shown: string;
+  try {
+    shown = JSON.stringify(value) ?? String(value);
+  } catch {
+    shown = String(value);
+  }
+  console.warn(`[config-snapshot] restore: ${scrub(what)} was ${scrub(shown.slice(0, 120))}; ${scrub(outcome)}`);
+}
 
 export type RestoreResult = { ok: true; value: unknown } | { ok: false; reason: string };
 export type RestoreCheck = (raw: unknown) => RestoreResult | Promise<RestoreResult>;

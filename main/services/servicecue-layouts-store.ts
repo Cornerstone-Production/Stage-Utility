@@ -5,10 +5,11 @@
 
 import type { ServiceCueLayout } from "../types/stage.js";
 import { DataStore } from "./data-store.js";
-import { checked, namedEntries, optional, refuse } from "./restore-check.js";
+import { asArray, checked, restoredAround } from "./restore-check.js";
+import { isRecord } from "../types/is-record.js";
 import { RepeatLog } from "./repeat-log.js";
 import { scrub } from "./scrub.js";
-import { knownFields, layoutsSizeRefusal, reservedBy, splitStored, withKnownFields } from "./servicecue-layout-shape.js";
+import { knownFields, layoutProblem, layoutsSizeRefusal, reservedBy, splitStored, withKnownFields } from "./servicecue-layout-shape.js";
 import { SERVICECUE_LOG_TAG } from "./servicecue-legacy-names.js";
 import { announceServiceCueListsSaved } from "./servicecue-lists-changed.js";
 import { serviceCueRolesStore } from "./servicecue-roles-store.js";
@@ -21,20 +22,34 @@ import { assignSlugs, isSlug, LayoutNameRefused, prepareLayoutsImport, prepareLa
 // is cheap to add; a wrong one that looks broken is not.
 const store = new DataStore<ServiceCueLayout[]>("servicecue-layouts.json", [], "config", {
   renamedFrom: { filename: "scriptview-layouts.json", logTag: SERVICECUE_LOG_TAG },
-  // Each layout an id and a name. A slug is the address a screen is pinned to, so a
-  // malformed one is refused here rather than replaced on load. Any other field of the
-  // wrong type (columns that are not a list) restores as it is: the reader skips that
-  // layout and keeps it on disk (splitStored), as it does one already there, so a backup
-  // of an install that holds one still restores the rest.
-  restoreCheck: checked((raw) => {
-    namedEntries(raw, "the ServiceCue layouts").forEach((l, i) => {
-      if (l.slug !== undefined && !isSlug(l.slug)) {
-        refuse(`ServiceCue layout ${i + 1}'s slug must be lower-case letters, digits and single hyphens`);
+  // One bad field never refuses the backup: a malformed slug or autoNamed is dropped (a
+  // slug is then given again from the name, as for a layout that never had one), and an
+  // entry the reader cannot take is restored as it is, for the reader to skip and keep
+  // (splitStored). Each is said on a [config-snapshot] line. Only a file that is not a
+  // list is refused.
+  restoreCheck: checked((raw) =>
+    asArray(raw, "the ServiceCue layouts").map((entry, i) => {
+      const what = `servicecue-layouts.json layout ${i + 1}`;
+      if (!isRecord(entry)) {
+        restoredAround(what, entry, "kept as it is, for the reader to skip");
+        return entry;
       }
-      optional(l.autoNamed, "boolean", `ServiceCue layout ${i + 1}'s autoNamed`);
-    });
-    return raw;
-  }),
+      let l: Record<string, unknown> = entry;
+      if (l.slug !== undefined && !isSlug(l.slug)) {
+        restoredAround(`${what}'s slug`, l.slug, "dropped; the layout is given an address from its name");
+        const { slug: _slug, ...rest } = l;
+        l = rest;
+      }
+      if (l.autoNamed !== undefined && typeof l.autoNamed !== "boolean") {
+        restoredAround(`${what}'s autoNamed`, l.autoNamed, "dropped");
+        const { autoNamed: _flag, ...rest } = l;
+        l = rest;
+      }
+      const problem = layoutProblem(l, what);
+      if (problem) restoredAround(what, problem, "kept as it is, for the reader to skip");
+      return l;
+    }),
+  ),
 });
 
 store.onSaved(announceServiceCueListsSaved);

@@ -3,7 +3,7 @@
 
 import type { ServiceCueConfig } from "../types/stage.js";
 import { DataStore } from "./data-store.js";
-import { asArray, asObject, checked } from "./restore-check.js";
+import { asObject, checked, restoredAround } from "./restore-check.js";
 import { RepeatLog } from "./repeat-log.js";
 import { scrub } from "./scrub.js";
 import { SERVICECUE_LOG_TAG } from "./servicecue-legacy-names.js";
@@ -52,11 +52,22 @@ export const serviceCueConfigStore = new DataStore<ServiceCueConfig>(
   "config",
   {
     renamedFrom: { filename: "scriptview-config.json", logTag: SERVICECUE_LOG_TAG },
-    // The service type ids, and nothing else of the file. One that is not a Planning
-    // Center id is restored as it is and left out on read (readableConfig).
+    // The service type ids, and nothing else of the file. One bad field never refuses the
+    // backup: ids that are not a list restore as none, and an id that is not text is
+    // dropped, each said on a [config-snapshot] line. Text that is not a Planning Center id
+    // is restored as it is and left out on read (readableConfig). Only a file that is not
+    // an object is refused.
     restoreCheck: checked((raw) => {
       const file = asObject(raw, "the ServiceCue config");
-      return { serviceTypeIds: asArray(file.serviceTypeIds, "serviceTypeIds").map(String) };
+      if (!Array.isArray(file.serviceTypeIds)) {
+        restoredAround("servicecue-config.json serviceTypeIds", file.serviceTypeIds, "restored as no service types");
+        return { serviceTypeIds: [] };
+      }
+      const ids = file.serviceTypeIds.filter((id): id is string => typeof id === "string");
+      if (ids.length !== file.serviceTypeIds.length) {
+        restoredAround("servicecue-config.json serviceTypeIds", file.serviceTypeIds.filter((id) => typeof id !== "string"), "dropped, as they are not text");
+      }
+      return { serviceTypeIds: ids };
     }),
   },
 );

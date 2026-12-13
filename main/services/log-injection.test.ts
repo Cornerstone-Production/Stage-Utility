@@ -175,6 +175,9 @@ const REQUEST_FACING = [
   // Its one line carries the error text a route's reply was shortened from, which
   // can be anything a request caused: scrubbed at the logger.
   "reply-error.ts",
+  // restoredAround names a field and the value it held in a restored bundle, which
+  // POST /api/config/import takes from anyone on the LAN.
+  "restore-check.ts",
   // Names a wireless connection or a feed out of a restored bundle, which
   // POST /api/config/import takes from anyone on the LAN.
   "restore-credentials.ts",
@@ -633,6 +636,9 @@ function requestFacingFiles(): string[] {
     // Its one line carries the error text a route's reply was shortened from, which
     // can be anything a request caused: scrubbed at the logger.
     path.join(HERE, "reply-error.ts"),
+    // restoredAround names a field and its value out of a bundle that
+    // POST /api/config/import takes from anyone on the LAN.
+    path.join(HERE, "restore-check.ts"),
     // Its lines name a wireless connection or a feed out of a bundle that
     // POST /api/config/import takes from anyone on the LAN.
     path.join(HERE, "restore-credentials.ts"),

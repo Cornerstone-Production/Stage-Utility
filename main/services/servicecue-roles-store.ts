@@ -5,14 +5,28 @@ import type { CategoryRole } from "../types/servicecue-roles.js";
 import { DataStore } from "./data-store.js";
 import { firstFree } from "./first-free.js";
 import { slugText } from "./slug.js";
-import { asArray, checked } from "./restore-check.js";
+import { asArray, checked, restoredAround } from "./restore-check.js";
 import { isRecord } from "../types/is-record.js";
 import { SERVICECUE_LOG_TAG } from "./servicecue-legacy-names.js";
 import { announceServiceCueListsSaved } from "./servicecue-lists-changed.js";
 
 const store = new DataStore<CategoryRole[]>("servicecue-roles.json", [], "config", {
   renamedFrom: { filename: "scriptview-roles.json", logTag: SERVICECUE_LOG_TAG },
-  restoreCheck: checked((raw) => cleanRoles(asArray(raw, "the roles"))),
+  // One bad role or member never refuses the backup: cleanRoles keeps what a save keeps, and
+  // anything it leaves out is said on a [config-snapshot] line. Only a file that is not a
+  // list is refused.
+  restoreCheck: checked((raw) => {
+    const list = asArray(raw, "the roles");
+    const out = cleanRoles(list);
+    const kept = new Set(out.map((r) => r.id));
+    list.forEach((r, i) => {
+      if (!isRecord(r) || typeof r.id !== "string" || !kept.has(r.id)) restoredAround(`servicecue-roles.json role ${i + 1}`, r, "dropped: a role needs a text id and a name");
+      else if (Array.isArray(r.members) && r.members.some((m) => typeof m !== "string")) {
+        restoredAround(`servicecue-roles.json role ${i + 1}'s members`, r.members.filter((m) => typeof m !== "string"), "dropped, as they are not text");
+      }
+    });
+    return out;
+  }),
 });
 
 store.onSaved(announceServiceCueListsSaved);

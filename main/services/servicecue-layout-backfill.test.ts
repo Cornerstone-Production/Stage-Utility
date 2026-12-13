@@ -121,10 +121,12 @@ describe("a restored layouts file", () => {
     assert.deepEqual(await check(raw), { ok: true, value: raw });
   });
 
-  test("with a slug no address could be, or a flag that is not true or false, is refused", async () => {
+  test("with a slug no address could be, or a flag that is not true or false, restores without it", async () => {
+    // One bad field never refuses a backup: the field is dropped, said on [config-snapshot],
+    // and the layout is given an address from its name as one that never had a slug is.
     for (const bad of [{ slug: "Not A Slug" }, { slug: "" }, { slug: 5 }, { slug: "a/b" }, { autoNamed: "yes" }, { autoNamed: 1 }]) {
       const result = await check([{ id: "1", name: "A", order: 0, ...bad }]);
-      assert.equal(result.ok, false, JSON.stringify(bad));
+      assert.deepEqual(result, { ok: true, value: [{ id: "1", name: "A", order: 0 }] }, JSON.stringify(bad));
     }
   });
 });
