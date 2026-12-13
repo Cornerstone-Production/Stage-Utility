@@ -89,6 +89,7 @@ import type { AutoUpdateSettings, ChargerBayDTO, DisplayInfo, LayoutDTO, Output,
 import { CHARGER_BAYS_CHANNEL, WIRELESS_STATUS_CHANNEL, type DeviceStatus } from "../types/devices.js";
 import { broadcast, channelHasSubscribers, channelInDemand } from "./broadcaster.js";
 import { pcoService } from "./pco-service.js";
+import { PcoNotConfigured } from "./pco-path.js";
 import { presetsStore } from "./presets-store.js";
 import { PrepTagBook } from "./pco-prep-tags.js";
 import { resolveSlots, stripResolvedFields, unrosteredPersonIds, type AvatarFit } from "./slot-resolver.js";
@@ -1678,7 +1679,7 @@ export class StageController {
    * rejects the action (e.g. the account isn't a live controller).
    */
   async controlLive(direction: "next" | "previous"): Promise<void> {
-    if (!this.pcoAppId || !this.pcoSecret) throw new Error("Planning Center not configured");
+    if (!this.pcoAppId || !this.pcoSecret) throw new PcoNotConfigured();
     if (!this.state.serviceTypeId || !this.state.planId) throw new Error("No plan selected");
     await pcoService.controlLive(
       this.pcoAppId,
@@ -2263,7 +2264,7 @@ export class StageController {
     attachmentId: string,
     opts?: { fresh?: boolean; version?: string },
   ): Promise<{ url: string; contentType: string | null }> {
-    if (!this.pcoAppId || !this.pcoSecret) throw new Error("Planning Center not configured");
+    if (!this.pcoAppId || !this.pcoSecret) throw new PcoNotConfigured();
     if (!this.state.serviceTypeId || !this.state.planId) throw new Error("No plan selected");
     return pcoService.openAttachment(
       this.pcoAppId,
@@ -6417,7 +6418,7 @@ export class StageController {
 
   private assertPco(): void {
     if (!this.pcoAppId || !this.pcoSecret) {
-      throw new Error("PCO not configured — add App ID and Secret in Integrations settings");
+      throw new PcoNotConfigured();
     }
   }
 
