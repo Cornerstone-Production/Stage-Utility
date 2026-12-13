@@ -4236,7 +4236,6 @@ export class StageController {
   // way savePreset reads them, so a custom view's one widget counts.
   async overwritePreset(id: string, target: string, explicitSlots?: Slot[], newBoardId?: string): Promise<SlotPreset[]> {
     if (newBoardId !== undefined) this.boardFor("board", newBoardId);
-    if (!(await presetsStore.load()).find((p) => p.id === id)) throw new Error(`Preset ${id} not found`);
     let rawSlots: Slot[];
     if (explicitSlots !== undefined) {
       rawSlots = explicitSlots;
@@ -4249,9 +4248,11 @@ export class StageController {
     }
     console.log(`[stage-controller] overwritePreset ${scrub(id)} (${scrub(rawSlots.length)} slots)`);
     const slots = stripResolvedFields(rawSlots).map((s) => ({ ...s, id: randomUUID() }));
-    return presetsStore.update((presets) =>
-      presets.map((p) => (p.id === id ? { ...p, slots, ...(newBoardId !== undefined ? { boardId: newBoardId } : {}) } : p)),
-    );
+    // Checked on the list the write is built on: a delete landing first is a 404.
+    return presetsStore.update((presets) => {
+      if (!presets.some((p) => p.id === id)) throw new SlotsNotFoundError(`Preset ${id} not found`, 404);
+      return presets.map((p) => (p.id === id ? { ...p, slots, ...(newBoardId !== undefined ? { boardId: newBoardId } : {}) } : p));
+    });
   }
 
   // ── Views (content) ─────────────────────────────────────────────────
