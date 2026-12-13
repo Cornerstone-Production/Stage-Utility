@@ -38,7 +38,8 @@ The same web interface runs an action, so an automation rule can start and stop 
 recording: the **REAPER transport** action (Record, Stop, Play) needs nothing set
 up beyond this integration's host and port. REAPER's Record is a toggle, so the
 action reads the transport first and sends nothing when REAPER is already
-recording.
+recording. Transport actions run one at a time, so two record cues fired together
+press the toggle once.
 
 **Record refuses when the transport cannot be read.** Anything that answers the
 request with an HTTP 200 that is not a TRANSPORT line — a captive-portal

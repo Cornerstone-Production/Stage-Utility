@@ -286,6 +286,9 @@ describe("the poll's connection verdict", () => {
     reaperService.setConnectionListener(() => {});
     reaperService.configure("", 0);
     reaperService.stop();
+    // The stubs are own properties on the singleton; deleting them restores the prototype's.
+    delete (poll as Partial<Poll>).scheduleIn;
+    delete (poll as Partial<Poll>).scheduleReconnect;
   });
 
   /** Configure and drive ONE poll, with both schedulers stubbed out. */
@@ -329,6 +332,9 @@ describe("record is one press at a time, and never presses on a guess", () => {
     reaperService.setConnectionListener(() => {});
     reaperService.configure("", 0);
     reaperService.stop();
+    // The stubs are own properties on the singleton; deleting them restores the prototype's.
+    delete (poll as Partial<Poll>).scheduleIn;
+    delete (poll as Partial<Poll>).scheduleReconnect;
   });
 
   test("two record actions at once press the toggle once, so the recording keeps running", async () => {
@@ -364,6 +370,19 @@ describe("record is one press at a time, and never presses on a guess", () => {
       assert.equal(result.ok, false);
       assert.deepEqual(calls.map((c) => c.url), ["http://reaper.example:8080/_/TRANSPORT"], `pressed on ${JSON.stringify(body)}`);
     }
+  });
+
+  test("record on an already-recording machine polls at once so the indicator catches up", async () => {
+    const delays: number[] = [];
+    poll.scheduleIn = (ms) => { delays.push(ms); };
+    poll.scheduleReconnect = () => {};
+    stubReaper({ playstate: 5 });
+    reaperService.configure("reaper.example", 8080); // running: the poll is scheduled, not driven
+    await poll.connect();
+    delays.length = 0;
+    const result = await reaperService.transport("record");
+    assert.deepEqual(result, { ok: true, detail: "already recording" });
+    assert.deepEqual(delays, [0], "no immediate poll followed the already-recording answer");
   });
 
   test("a record action during an outage does not hide the recovery", async () => {
