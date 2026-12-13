@@ -228,8 +228,9 @@ export function recomputeAttendance(att: ServiceAttendance): RebaseSkipped | nul
   //   frame. Its first sample may be another machine's or another record's, so
   //   subtracting it shifts the rest by a number that is not their offset, and
   //   moving its baseline makes the next join read the wrong one.
-  // - A record with no baseline (one from before baselines existed) holds RAW
-  //   counts: the recorder reads a null baseline that way. Re-basing it throws
+  // - A record with no baseline (one from before baselines existed, or merged
+  //   with one) holds RAW counts: the recorder reads a null baseline on a
+  //   record with samples that way too, and stamps 0 when it resumes one. Re-basing it throws
   //   the raw counts away with nowhere to record the offset, and inventing a
   //   baseline gives the next merge a frame to shift the other record by.
   // Nothing to re-base in a record with no samples either.
