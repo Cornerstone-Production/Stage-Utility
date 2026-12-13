@@ -148,7 +148,7 @@ export function partitionMilestones(raw: unknown): {
   return { valid, skipped, skippedRows };
 }
 
-/** The one log line this subsystem has. `scrub` because the label is operator
+/** Log each entry skipped on the way in. `scrub` because the label is operator
  *  input and `/log` is one record per line — a newline in it would forge one. */
 function reportSkipped(skipped: string[]): void {
   for (const label of skipped) {
@@ -184,10 +184,10 @@ const writes = new WriteQueue();
  * list changed before a save that failed read as saved until the next restart
  * dropped it. `change` answers null to change nothing.
  */
-function commit(change: (current: HistoryMilestone[]) => HistoryMilestone[] | null): Promise<HistoryMilestone[] | null> {
+function commit<R extends HistoryMilestone[] | null>(change: (current: HistoryMilestone[]) => R): Promise<R> {
   return writes.enqueue(async () => {
     const next = change(cache);
-    if (!next) return null;
+    if (next === null) return next;
     try {
       await store.save([...next, ...unreadable]);
     } catch (err) {
@@ -195,7 +195,7 @@ function commit(change: (current: HistoryMilestone[]) => HistoryMilestone[] | nu
       throw err;
     }
     cache = next;
-    return cache;
+    return next;
   });
 }
 
@@ -237,7 +237,7 @@ export const historyMilestonesStore = {
       label,
       serviceTypeId,
     };
-    return (await commit((current) => [...current.filter((m) => m.id !== entry.id), entry].sort(byDateDesc))) ?? cache;
+    return commit((current) => [...current.filter((m) => m.id !== entry.id), entry].sort(byDateDesc));
   },
 
   /**

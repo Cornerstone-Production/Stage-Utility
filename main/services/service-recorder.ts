@@ -570,14 +570,18 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
     this.persistTimer = setTimeout(() => {
       this.persistTimer = null;
       if (!this.dirty || !this.current) return;
-      this.dirty = false;
-      // Inside a timer, so nothing upstream can catch this. Losing a debounced
-      // write costs the samples since the last one; an unhandled rejection here
-      // would cost the server.
-      void this.store
-        .upsert(this.current)
-        .catch((err) => console.error(`[${this.label}] persist failed: ${scrubError(err)}`));
+      this.persistNow(this.current);
     }, this.persistDebounceMs);
+  }
+
+  /** Write the open record now. Never throws: nothing upstream of a timer or a
+   *  live tick can catch it. A failed write costs the samples since the last
+   *  one, and the next persist tries again. */
+  private persistNow(record: T): void {
+    this.dirty = false;
+    void this.store
+      .upsert(record)
+      .catch((err) => console.error(`[${this.label}] persist failed: ${scrubError(err)}`));
   }
 
   /**
@@ -1095,6 +1099,9 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
       this.unsaved.delete(key); // open again: saved by the debounced persist from here
       this.current = resumed;
       this.current.endedAt = null; // reopened
+      // Saved now rather than on the debounce: the store hands out copies, so
+      // until this lands History lists the record as it was closed.
+      this.persistNow(this.current);
     } else {
       this.current = this.createRecord(
         {

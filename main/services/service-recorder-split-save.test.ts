@@ -404,6 +404,22 @@ describe("a failed save at the service split", { skip: asRoot && "chmod does not
     assert.equal(current?.startedAt, "2026-10-18T18:10:01.000Z", "resumed a record deleted in History meanwhile");
   });
 
+  // The store hands out copies, so a resumed record is not the one History
+  // lists until it is saved. Saved at the resume, not on the debounce (4 s, or
+  // 60 s for SPL), or History showed it closed meanwhile. No timer is advanced.
+  it("lists a resumed record as reopened without waiting for the debounce", async () => {
+    const key1 = `75953:${planId}:occ-a`;
+    await tick("2026-10-18T14:00:00.000Z", "occ-a", "doors");
+    await tick("2026-10-18T16:05:00.000Z", "occ-b", "welcome"); // occ-a closed and saved
+    await drainStores();
+    assert.notEqual((await serviceTimelineStore.list()).find((r) => r.serviceKey === key1)?.endedAt, null);
+    await tick("2026-10-18T18:10:00.000Z", "occ-a", "doors");
+    await tick("2026-10-18T18:10:01.000Z", "occ-a", "doors");
+    assert.equal(serviceTimelineRecorder.getCurrent()?.serviceKey, key1, "did not resume");
+    await drainStores();
+    assert.equal((await serviceTimelineStore.list()).find((r) => r.serviceKey === key1)?.endedAt, null);
+  });
+
   it("resumes the edited record when an edit lands while it is being resumed", async (t) => {
     const key1 = `75953:${planId}:occ-a`;
     await tick("2026-10-18T14:00:00.000Z", "occ-a", "doors");

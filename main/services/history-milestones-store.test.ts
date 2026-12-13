@@ -150,6 +150,20 @@ describe("writing one", () => {
     },
   );
 
+  test("two saves at once both keep their entry", async () => {
+    // Each change is built from the list as the last one left it, one at a
+    // time: two built from the same list each saved without the other's.
+    await Promise.all([
+      historyMilestonesStore.save({ date: "2026-05-03", label: "Both A", serviceTypeId: null }),
+      historyMilestonesStore.save({ date: "2026-05-17", label: "Both B", serviceTypeId: null }),
+    ]);
+    const fresh = await import(`./history-milestones-store.js?both=${Date.now()}`);
+    await fresh.historyMilestonesStore.init();
+    for (const list of [historyMilestonesStore.all(), fresh.historyMilestonesStore.all()]) {
+      assert.deepEqual(list.filter((m: { label: string }) => m.label.startsWith("Both")).map((m: { label: string }) => m.label).sort(), ["Both A", "Both B"]);
+    }
+  });
+
   test("removing one leaves the rest", async () => {
     const before = historyMilestonesStore.all().length;
     const after = await historyMilestonesStore.remove("a");

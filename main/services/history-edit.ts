@@ -153,7 +153,9 @@ function forgetAll(...serviceKeys: string[]): void {
  * The edits below each read their records with get(), which hands out copies,
  * and write them back. Run one at a time, so an edit arriving while another is
  * saving reads the record after that save rather than before it, and does not
- * save over it: two checkboxes clicked in quick succession both stick.
+ * save over it: two checkboxes clicked in quick succession both stick. Delete
+ * runs on the same queue, or an edit read before it would write the deleted
+ * record back after it.
  */
 const edits = new WriteQueue();
 function oneEditAtATime<A extends unknown[], R>(edit: (...args: A) => Promise<R>): (...args: A) => Promise<R> {
@@ -175,7 +177,7 @@ function oneEditAtATime<A extends unknown[], R>(edit: (...args: A) => Promise<R>
  * it for a service with no record. Removing an operator's raw samples is a
  * bigger decision than "delete this recording" asks for.
  */
-export async function deleteServiceRecords(
+export const deleteServiceRecords = oneEditAtATime(async function deleteServiceRecords(
   serviceKey: string,
 ): Promise<{ deleted: boolean; records: string[] }> {
   await assertEditable("deleted", serviceKey);
@@ -194,7 +196,7 @@ export async function deleteServiceRecords(
   if (failed) throw failed.reason;
   const records = stores.filter((_, i) => (gone[i] as PromiseFulfilledResult<boolean>).value).map(([name]) => name as string);
   return { deleted: records.length > 0, records };
-}
+});
 
 /** The ramp/taper windows the recorder samples with, in ms. */
 async function taperMs(): Promise<{ pre: number; post: number }> {

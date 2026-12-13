@@ -26,6 +26,7 @@ const { attendanceStore } = await import("./attendance-store.js");
 const { splHistoryStore } = await import("./spl-history-store.js");
 const { serviceTimelineStore } = await import("./service-timeline-store.js");
 const {
+  deleteServiceRecords,
   editServiceWindow,
   mergeServiceRecords,
   rebuildServiceRecords,
@@ -221,6 +222,24 @@ describe("a history edit whose save lands", () => {
     await Promise.all([setItemCounted("fs-both", "a", false), setItemCounted("fs-both", "b", false)]);
     const after = await serviceTimelineStore.get("fs-both");
     assert.deepEqual(after?.items.map((i) => i.counted), [false, false]);
+  });
+
+  it("does not lose an edit made while a merge into the same record runs", async () => {
+    await seed(serviceTimelineStore, timeline("fs-merge-q-tgt"));
+    const src = timeline("fs-merge-q-src");
+    src.items = [{ ...src.items[1]!, itemId: "c", title: "Close", sequence: 1, startedAt: iso(40), endedAt: iso(45) }];
+    await seed(serviceTimelineStore, src);
+    await Promise.all([setItemCounted("fs-merge-q-tgt", "a", false), mergeServiceRecords("fs-merge-q-src", "fs-merge-q-tgt")]);
+    const after = await serviceTimelineStore.get("fs-merge-q-tgt");
+    assert.deepEqual(after?.items.map((i) => [i.itemId, i.counted ?? null]), [["a", false], ["b", null], ["c", null]]);
+  });
+
+  it("deletes a record for good while an edit to it is saving", async () => {
+    await seed(serviceTimelineStore, timeline("fs-del"));
+    const [, del] = await Promise.all([setItemCounted("fs-del", "a", false), deleteServiceRecords("fs-del")]);
+    assert.equal(del.deleted, true);
+    serviceTimelineStore.invalidate(); // from disk: the edit's save must not have written it back
+    assert.equal(await serviceTimelineStore.get("fs-del"), null);
   });
 
   it("reads back edited", async () => {
