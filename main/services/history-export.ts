@@ -166,7 +166,7 @@ export async function buildHistoryWorkbook(opts: HistoryExportOptions): Promise<
     attendanceStore.listStrict(),
     serviceTimelineStore.listStrict(),
     splHistoryStore.listStrict(),
-    baptismStore.listSessions(),
+    baptismStore.listSessionsStrict(),
   ]);
 
   const att = attendance.filter((a) => inRange(a.serviceDate, from, to));
