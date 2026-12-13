@@ -468,7 +468,7 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
         continue;
       }
       // A field of the wrong type would be stored and then skipped by every read: say so here instead.
-      const problem = layoutProblem(l, 0);
+      const problem = layoutProblem(l, `Layout "${l.name}"`);
       if (problem) {
         skipped.push(`ServiceCue layout "${l.name}": a field is not valid`);
         console.warn(`[view-import] skipped ServiceCue layout "${scrub(l.name)}": ${scrub(problem)}`);

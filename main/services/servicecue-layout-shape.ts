@@ -52,12 +52,11 @@ const FIELDS = new Map<string, Check>(Object.entries(FIELD_CHECKS));
 const LEGACY_ROW_COLOR = "rowColour";
 
 /**
- * Why `raw` cannot be read as layout number `i + 1`, or null when it can: a known field
+ * Why `raw` cannot be read as a layout, or null when it can, naming it as `which`: a known field
  * of the wrong type or size. A field the table does not name is not a problem: a layout
  * saved by another build can carry one, and every reader and save drops it (knownFields).
  */
-export function layoutProblem(raw: unknown, i: number): string | null {
-  const which = `Layout ${i + 1}`;
+export function layoutProblem(raw: unknown, which: string): string | null {
   if (!isRecord(raw) || typeof raw.id !== "string" || typeof raw.name !== "string") return `${which} needs an id and a name.`;
   for (const [key, value] of Object.entries(raw)) {
     const check = FIELDS.get(key) ?? (key === LEGACY_ROW_COLOR ? FIELD_CHECKS.rowColor : undefined);
@@ -71,7 +70,7 @@ export function layoutsRefusal(raw: unknown): string | null {
   if (!Array.isArray(raw)) return "body.layouts (array) required";
   if (raw.length > MAX_LAYOUTS) return `At most ${MAX_LAYOUTS} layouts.`;
   for (const [i, l] of raw.entries()) {
-    const problem = layoutProblem(l, i);
+    const problem = layoutProblem(l, `Layout ${i + 1}`);
     if (problem) return problem;
   }
   return null;
@@ -100,7 +99,9 @@ export function splitStored(list: readonly unknown[]): { readable: Record<string
   const unreadable: unknown[] = [];
   const problems: string[] = [];
   list.forEach((entry, i) => {
-    const problem = layoutProblem(entry, i);
+    // Named by id rather than place, so the once-per-outage line is not news again each time a layout is added ahead of it.
+    const id = isRecord(entry) && typeof entry.id === "string" ? `"${entry.id.slice(0, MAX_LAYOUT_TEXT)}"` : `${i + 1}`;
+    const problem = layoutProblem(entry, `Stored layout ${id}`);
     if (problem) {
       unreadable.push(entry);
       problems.push(problem);

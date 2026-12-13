@@ -45,6 +45,23 @@ describe("a ServiceCue layout already stored in a shape no reader takes", () => 
   });
 });
 
+describe("the line about a stored layout the reader skips", () => {
+  it("is not written again when layouts are added ahead of it", async () => {
+    // Runs after the first read, which wrote it once.
+    const warn = mock.method(console, "warn", () => undefined);
+    try {
+      for (const n of [2, 3]) {
+        const layouts = Array.from({ length: n }, (_, i) => ({ id: `ahead${i}`, name: `Ahead ${i}`, order: i, columnRoles: [] }));
+        await callRoute(serviceCueRoutes, "/api/servicecue/layouts", { method: "POST", body: { layouts } });
+        await callRoute(serviceCueRoutes, "/api/servicecue/layouts");
+      }
+      assert.deepEqual(warn.mock.calls.map((c) => String(c.arguments[0])).filter((l) => l.includes("no reader takes")), []);
+    } finally {
+      warn.mock.restore();
+    }
+  });
+});
+
 describe("a view pinned to a stored layout the reader skips", () => {
   it("keeps its pin through a save of the layouts", async () => {
     await applyViewBundle({
