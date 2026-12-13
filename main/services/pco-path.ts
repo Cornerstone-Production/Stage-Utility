@@ -3,25 +3,27 @@
 // The services API is addressed by ids spliced into the path:
 // /service_types/<id>/plans/<id>/items. Most of those ids come from a request
 // (?serviceTypeId=, ?planId=, a body field), and the URL carries the operator's
-// App ID and secret. An id of `1/../../../people/v2/people?x=` is then a request
-// for another endpoint made with the church's credentials; `1/plans`, `1?x=` and
-// `1%2F2` do the same inside Services. The check is made where the string is built:
-// a path is written with the `pcoUrl` tag, and the tag takes nothing that has not been
-// through `pcoId` (a value that must look like a PCO id), `pcoAttachmentId` (the
-// one other shape Planning Center issues, an attachment id) or `pcoSegment` (a
-// fixed word of the code's own).
+// App ID and secret. An id of `1/../../../people/v2/people?x=` is then a
+// request for another endpoint made with the church's credentials; `1/plans`,
+// `1?x=` and `1%2F2` do the same inside Services. The check is made where the
+// string is built: a path is written with the `pcoUrl` tag, and the tag takes
+// nothing that has not been through `pcoId` (a value that must look like a PCO
+// id), `pcoAttachmentId` (the one other shape Planning Center issues, an
+// attachment id) or `pcoSegment` (a fixed word of the code's own).
 //
-// What the compiler enforces: `pcoUrl` returns a `PcoUrl`, a branded string, and
-// every credentialed request entry point in pco-service.ts takes a `PcoUrl`. A
-// plain string, including PCO_BASE + "/service_types/" + id, does not type-check
-// there. A `PcoUrl` is made in two places: the `pcoUrl` tag, and `pcoUrlOf` (a URL
-// object rebuilt on PCO's own origin, which pcoUrlFrom and pinnedToPco use for
-// strings from a response or a caller, and withOffset to re-set the query on our own).
+// What the compiler enforces: `pcoUrl` returns a `PcoUrl`, a branded string,
+// and every credentialed request entry point in pco-service.ts takes a
+// `PcoUrl`. A plain string, including PCO_BASE + "/service_types/" + id, does
+// not type-check there. A `PcoUrl` is made in two places: the `pcoUrl` tag, and
+// `pcoUrlOf` (a URL object rebuilt on PCO's own origin, which pcoUrlFrom and
+// pinnedToPco use for strings from a response or a caller, and withOffset to
+// re-set the query on our own).
 //
 // What it does not enforce: a cast (`as PcoUrl`) gets past any brand, and
 // `pcoUrlOf` keeps whatever path it is handed; only pcoUrlFrom refuses another
-// origin. pco-link-safety.test.ts scans the source for a cast and for PCO_BASE written into a string by hand, as
-// a backstop to the type and not a substitute for it.
+// origin. pco-link-safety.test.ts scans the source for a cast and for PCO_BASE
+// written into a string by hand, as a backstop to the type and not a substitute
+// for it.
 
 export const PCO_BASE = "https://api.planningcenteronline.com/services/v2";
 

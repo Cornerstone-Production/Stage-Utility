@@ -54,18 +54,18 @@ async function getCacheDir(): Promise<string> {
 
 /** The types an attachment is served as. Not image-files.ts's table: that one
  *  includes svg, which must never be served for an attachment. */
-const TYPES: readonly (readonly [ext: string, mime: string])[] = [
-  ["pdf", "application/pdf"],
-  ["png", "image/png"],
-  ["jpg", "image/jpeg"],
-  ["gif", "image/gif"],
-  ["webp", "image/webp"],
+const TYPES: readonly (readonly [ext: string, mime: string, needles: readonly string[]])[] = [
+  ["pdf", "application/pdf", ["pdf"]],
+  ["png", "image/png", ["png"]],
+  ["jpg", "image/jpeg", ["jpeg", "jpg"]],
+  ["gif", "image/gif", ["gif"]],
+  ["webp", "image/webp", ["webp"]],
 ];
 
 /** Best-effort file extension from the MIME type, falling back to the filename. */
 function extFor(contentType: string | null, filename: string): string {
   const ct = (contentType ?? "").toLowerCase();
-  const known = TYPES.find(([ext, mime]) => ct.includes(mime.split("/")[1]) || (ext === "jpg" && ct.includes("jpg")));
+  const known = TYPES.find((t) => t[2].some((n) => ct.includes(n)));
   if (known) return known[0];
   const m = filename.match(/\.(\w{2,5})$/);
   return m ? m[1].toLowerCase() : "bin";

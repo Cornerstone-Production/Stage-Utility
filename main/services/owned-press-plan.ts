@@ -103,13 +103,16 @@ export async function planOwnedPress(req: OwnedPressRequest, facts: OwnedPressFa
   // time and cleared later would otherwise leave the Button drawing the old label.
   const ruleName = chosenLabel(req.label) ?? pickName;
   const owned = ownedRuleFor(facts.rules, req.owner, req.cue);
-  const cue = owned ? calledCueName(owned.trigger) : "";
-  const sharer = owned ? otherUsers(facts, cue, req)[0] : undefined;
-  if (owned && !sharer) {
-    const trigger = { id: owned.trigger.id, params: { ...owned.trigger.params, says: pickName } };
-    return { kind: "update", id: owned.id, cue, patch: { name: ruleName, action: req.target.action, enabled: true, trigger } };
+  let handOver: { id: string; to: OwnedBy } | null = null;
+  if (owned) {
+    const cue = calledCueName(owned.trigger);
+    const sharer = otherUsers(facts, cue, req)[0];
+    if (!sharer) {
+      const trigger = { id: owned.trigger.id, params: { ...owned.trigger.params, says: pickName } };
+      return { kind: "update", id: owned.id, cue, patch: { name: ruleName, action: req.target.action, enabled: true, trigger } };
+    }
+    handOver = { id: owned.id, to: { viewId: sharer.viewId, objectId: sharer.objectId } };
   }
-  const handOver = owned && sharer ? { id: owned.id, to: { viewId: sharer.viewId, objectId: sharer.objectId } } : null;
   const taken = namesTakenForNewCue(facts.rules, await facts.manifest());
   // The label first, the pick's name when the label has no letters in it.
   const newCue = deriveCueName(slugForNewCue(ruleName) ? ruleName : req.target.name, taken, BUTTON_CUE);
