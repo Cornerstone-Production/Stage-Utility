@@ -1905,7 +1905,6 @@ class PcoService {
     planId: string,
     countdownTarget: "plan-start" | "service-time" = "plan-start",
   ): Promise<PcoLiveDTO> {
-    const serverNow = new Date().toISOString();
     const json = await this.request(
       pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/plans/${pcoId("planId", planId)}/live?include=current_item_time`,
       appId,
@@ -1990,6 +1989,10 @@ class PcoService {
     const planTimesDto = planTimes
       .filter((t) => t.timeType === "service" || t.timeType === "rehearsal")
       .map((t) => ({ id: t.id, name: t.name, timeType: t.timeType, startsAt: t.startsAt }));
+
+    // Stamped when the answer is built: clients measure their clock offset from it, so
+    // taken before the reads it would arrive as old as they were slow.
+    const serverNow = new Date().toISOString();
 
     if (it && typeof liveStartAt === "string" && liveStartAt && planItem) {
       // "Full Item Length" = the *plan item's* length (ItemTime.length is often 0)
