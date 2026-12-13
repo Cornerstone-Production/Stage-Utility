@@ -5,7 +5,7 @@
 import * as fs from "fs/promises";
 import * as path from "path";
 
-import { getEncryptionBackend } from "./encryption.js";
+import { EncryptionKeyUnavailable, getEncryptionBackend } from "./encryption.js";
 import { getUserDataPath } from "./app-paths.js";
 import { externKeyed } from "../types/extern-keyed.js";
 import { errorMessage, isNotFound } from "./errors.js";
@@ -71,6 +71,12 @@ function putSlot(blob: SecretsBlob, id: string, text: Record<string, string>): s
   return dropped;
 }
 
+/** Where the encrypted secrets live. encryption.ts reads it to tell a fresh
+ *  install, which may get a new key, from one whose secrets a new key would lose. */
+export function secretsFilePath(): string {
+  return path.join(getUserDataPath(), "secrets.bin");
+}
+
 class SecretsStore {
   private cache: SecretsBlob | null = null;
   private filePath: string | null = null;
@@ -86,7 +92,7 @@ class SecretsStore {
     if (!this.filePath) {
       const userDataPath = getUserDataPath();
       await fs.mkdir(userDataPath, { recursive: true });
-      this.filePath = path.join(userDataPath, "secrets.bin");
+      this.filePath = secretsFilePath();
     }
     return this.filePath;
   }
@@ -157,17 +163,22 @@ class SecretsStore {
       return this.cache;
     } catch (err) {
       // The file exists and did not yield secrets. Two very different causes look
-      // identical here: the ciphertext is damaged, OR the key is the wrong one
-      // (a $STAGE_UTILITY_KEY set on a box that already had an encryption.key, a
-      // different key file restored). A key that is short, unreadable or missing
-      // stops boot before this (ensureEncryptionKey), so it never gets here. In
-      // the key case the file is intact and fixing the key recovers
+      // identical here: the ciphertext is damaged, OR the key is wrong or
+      // unusable (a $STAGE_UTILITY_KEY set on a box that already had an
+      // encryption.key, a key file short, unreadable or on a mount not yet up;
+      // encryption.ts never makes a new one while this file exists). In the key
+      // cases the file is intact and fixing the key recovers
       // everything, so moving it aside now would turn a recoverable problem into a
       // permanent one.
       //
       // So nothing is renamed here. The file stays exactly where it is, and the
       // flag makes the NEXT save preserve it first — a save is the only moment
       // where the old bytes were actually at risk.
+      // The key itself said why on [encryption] at boot, and a save cannot set
+      // the file aside: it fails before it touches it (writeBlob).
+      if (err instanceof EncryptionKeyUnavailable) {
+        return this.giveUp("secrets.bin is left untouched and its secrets read as unset until the encryption key is fixed (see the [encryption] line); then restart.");
+      }
       return this.giveUp(
         "secrets.bin exists but could not be read — wrong or unavailable " +
           "encryption key, or damaged ciphertext. Starting with no secrets; the file " +
@@ -190,6 +201,13 @@ class SecretsStore {
   private async writeBlob(blob: SecretsBlob): Promise<void> {
     const backend = getEncryptionBackend();
     const filePath = await this.getFilePath();
+    // Encrypted before anything on disk is touched: a key that cannot be used
+    // (EncryptionKeyUnavailable) fails the save here, with secrets.bin where it
+    // was, so fixing the key recovers every credential in place.
+    const json = JSON.stringify(blob);
+    const body = (await backend.isAvailable())
+      ? await backend.encrypt(json)
+      : Buffer.from(json, "utf-8");
 
     // The load could not read the existing file, and we are about to write over
     // it. THIS is the moment the old bytes are at risk, so preserve them now
@@ -219,10 +237,6 @@ class SecretsStore {
       }
     }
 
-    const json = JSON.stringify(blob);
-    const body = (await backend.isAvailable())
-      ? await backend.encrypt(json)
-      : Buffer.from(json, "utf-8");
     // Atomic, and with a uniquely-named scratch file — see write-queue.ts.
     await atomicWrite(filePath, body, { mode: 0o600 });
   }

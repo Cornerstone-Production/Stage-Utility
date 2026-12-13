@@ -11,10 +11,6 @@
 //   3. (default)               — $DATA_DIR/encryption.key (mode 0o600),
 //      generated automatically on first use.
 //
-// A key file is only generated when it is absent and there is no secrets.bin.
-// One that is short or unreadable, or missing beside a secrets.bin, is refused:
-// boot stops (ensureEncryptionKey) rather than make every credential unreadable.
-//
 // Whatever the source, the running service must be able to read the key
 // unattended at boot, so it shares the service user's trust domain — see
 // SECURITY.md for the threat model. All secret storage goes through
@@ -29,6 +25,7 @@ import * as path from "path";
 import { getUserDataPath } from "./app-paths.js";
 import { errnoCode, isNotFound } from "./errors.js";
 import { fileExists } from "./file-exists.js";
+import { secretsFilePath } from "./secrets.js";
 import { atomicWrite } from "./write-queue.js";
 
 export interface EncryptionBackend {
@@ -48,6 +45,25 @@ function getKey(): Promise<Buffer> {
   return _keyPromise;
 }
 
+/**
+ * The key cannot be used. Secrets stay unset, and a save that needs one fails with
+ * this message, which goes back to the browser and so names no path; `source` (the
+ * key's file, or the variable) is for the log line.
+ */
+export class EncryptionKeyUnavailable extends Error {
+  /** What a route answers: the server cannot save this now, which is not a bug in it. */
+  readonly status = 503;
+
+  constructor(
+    readonly source: string,
+    problem: string,
+    todo: string,
+  ) {
+    super(`Saved secrets are unavailable: the encryption key ${problem}, and nothing is saved under a new key while secrets.bin is there. ${todo}`);
+    this.name = "EncryptionKeyUnavailable";
+  }
+}
+
 async function loadOrCreateKey(): Promise<Buffer> {
   // 1. Inline key from the environment — used directly, never written to disk.
   const inline = process.env.STAGE_UTILITY_KEY?.trim();
@@ -57,49 +73,55 @@ async function loadOrCreateKey(): Promise<Buffer> {
   const keyFile = process.env.STAGE_UTILITY_KEY_FILE?.trim()
     ? path.resolve(process.env.STAGE_UTILITY_KEY_FILE.trim())
     : path.join(getUserDataPath(), "encryption.key");
-  const secretsFile = path.join(getUserDataPath(), "secrets.bin");
-  // A new key makes every credential in secrets.bin unreadable, so one is only
-  // ever generated when there is no key file at all and nothing was encrypted.
-  const refuse = (what: string, todo: string) =>
-    new Error(`[encryption] ${keyFile} ${what}. Not starting: a new key would make every stored credential unreadable. ${todo}`);
 
-  let key: Buffer;
+  let key: Buffer | null = null;
+  let unusable: { problem: string; todo: string } | null = null;
   try {
     key = await fs.readFile(keyFile);
+    if (key.length !== 32) unusable = { problem: `file is ${key.length} bytes, not 32`, todo: "Put the original key file back and restart." };
   } catch (err: unknown) {
     if (!isNotFound(err)) {
-      throw refuse(
-        `could not be read (${errnoCode(err) ?? "error"})`,
-        "Fix its permissions (the service user must be able to read it) or the mount it is on, and restart.",
-      );
+      unusable = {
+        problem: `file could not be read (${errnoCode(err) ?? "error"})`,
+        todo: "Fix its permissions (the service user must be able to read it) or the mount it is on, and restart.",
+      };
     }
-    if (await fileExists(secretsFile)) {
-      throw refuse(
-        `is missing, but ${secretsFile} is there, encrypted with the key it held`,
-        "Put the key file back (from this machine's backup) and restart. To give up the stored credentials instead, move secrets.bin aside and restart.",
-      );
-    }
-    key = crypto.randomBytes(32);
-    // Atomic: a crash or a full disk part-way through leaves no key file, rather
-    // than a short one that stops every later start.
-    await atomicWrite(keyFile, key, { mode: 0o600 });
-    console.log(`[encryption] generated new key → ${keyFile}`);
+  }
+  if (key !== null && unusable === null) {
+    // Tighten perms on a key written before mode 0o600 was enforced (a no-op on
+    // filesystems that don't honour POSIX modes). Not fatal: the key still works.
+    void fs.chmod(keyFile, 0o600).catch((err: unknown) => {
+      console.warn(`[encryption] could not restrict ${keyFile} to its owner (${errnoCode(err) ?? "error"}); anyone who can read it can decrypt secrets.bin.`);
+    });
     return key;
   }
-  if (key.length !== 32) {
-    throw refuse(
-      `is ${key.length} bytes, not 32, so it is not a key`,
-      (await fileExists(secretsFile))
-        ? "Put the original key file back and restart."
-        : "Put the original key file back and restart; or, as there is no secrets.bin, nothing was encrypted with it: delete it and restart to generate a new one.",
-    );
+  // A new key makes every credential in secrets.bin unreadable, so with one there
+  // nothing is generated. Without one nothing was encrypted, so a new key is.
+  if (await fileExists(secretsFilePath())) {
+    throw unusable
+      ? new EncryptionKeyUnavailable(keyFile, unusable.problem, unusable.todo)
+      : new EncryptionKeyUnavailable(
+          keyFile,
+          "file is missing",
+          "Put the key file back (from this machine's backup) and restart. To give up the stored credentials instead, move secrets.bin aside and restart.",
+        );
   }
-  // Tighten perms on a key written before mode 0o600 was enforced (a no-op on
-  // filesystems that don't honour POSIX modes). Not fatal: the key still works.
-  void fs.chmod(keyFile, 0o600).catch((err: unknown) => {
-    console.warn(`[encryption] could not restrict ${keyFile} to its owner (${errnoCode(err) ?? "error"}); anyone who can read it can decrypt secrets.bin.`);
-  });
-  return key;
+  let aside: string | null = null;
+  if (unusable) {
+    // Kept, not deleted: it is somebody's file, and the line below says where.
+    aside = `${keyFile}.invalid-${Date.now()}`;
+    await fs.rename(keyFile, aside);
+  }
+  const fresh = crypto.randomBytes(32);
+  // Atomic: a crash or a full disk part-way through leaves no key file, rather
+  // than a short one that stops every later start.
+  await atomicWrite(keyFile, fresh, { mode: 0o600 });
+  console.log(
+    unusable
+      ? `[encryption] ${keyFile}: the key ${unusable.problem}; with no secrets.bin nothing was encrypted with it, so it was kept as ${aside} and a new key generated`
+      : `[encryption] generated new key → ${keyFile}`,
+  );
+  return fresh;
 }
 
 // Decode a $STAGE_UTILITY_KEY value (base64 or hex) into a 32-byte key.
@@ -108,9 +130,10 @@ function parseInlineKey(value: string): Buffer {
   const isHex = value.length === 64 && /^[0-9a-fA-F]+$/.test(value);
   const key = Buffer.from(value, isHex ? "hex" : "base64");
   if (key.length !== 32) {
-    throw new Error(
-      `[encryption] $STAGE_UTILITY_KEY must decode to 32 bytes (got ${key.length}); ` +
-        `provide a 32-byte key as base64 (e.g. \`openssl rand -base64 32\`) or hex (64 chars).`,
+    throw new EncryptionKeyUnavailable(
+      "$STAGE_UTILITY_KEY",
+      `in $STAGE_UTILITY_KEY decodes to ${key.length} bytes, not 32`,
+      "Set it to a 32-byte key as base64 (`openssl rand -base64 32`) or hex (64 characters), and restart.",
     );
   }
   return key;
@@ -143,10 +166,9 @@ const backend: EncryptionBackend = {
 };
 
 /**
- * Load the key, or generate it on a fresh install, and throw if it cannot be
- * used. Called at boot before anything reads secrets, so a key that is short,
- * unreadable or missing beside a secrets.bin stops the server with a line naming
- * the file, rather than running on with every credential unreadable.
+ * Load the key, or generate it on a fresh install, at boot, so a key that cannot be
+ * used is said on /log before anything reads secrets. Throws what getKey() will:
+ * the server runs on with secrets unset, and a save that needs one fails with it.
  */
 export async function ensureEncryptionKey(): Promise<void> {
   await getKey();

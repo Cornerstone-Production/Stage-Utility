@@ -1,11 +1,11 @@
-// A key that cannot be used stops the server at boot. encryption.test.ts proves
-// the key loader refuses; only server.ts turns that refusal into not starting, so
-// this runs the real server.ts on an empty data dir and watches what it does:
-// exit 1 with the [encryption] line, or carry on to listening, which is the bug.
+// A key that cannot be used does not stop the server: it runs on with saved
+// secrets unset, says why on one [encryption] line, and writes nothing under a
+// new key while secrets.bin is there. This runs the real server.ts on an empty
+// data dir with each bad key, until it is listening.
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,11 +18,15 @@ after(() => {
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
 });
 
-/** Boot server.ts on a fresh data dir set up by `seed`. Resolves with how it
- *  ended: its exit code, or "listening" (killed) if it got that far. */
+const SECRETS = Buffer.from("ciphertext written under a key this server cannot use");
+
+/** Boot server.ts on a fresh data dir holding a secrets.bin, set up further by
+ *  `seed`. Resolves with how it ended (its exit code, or "listening", killed
+ *  then), what it printed, and the dir. */
 async function boot(seed: (dir: string) => void, env: Record<string, string> = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), "stage-encryption-boot-"));
   dirs.push(dir);
+  writeFileSync(path.join(dir, "secrets.bin"), SECRETS);
   seed(dir);
   const child = spawn(process.execPath, ["--import", "tsx", path.join(ROOT, "server.ts")], {
     cwd: ROOT,
@@ -38,36 +42,45 @@ async function boot(seed: (dir: string) => void, env: Record<string, string> = {
     stdio: ["ignore", "pipe", "pipe"],
   });
   let output = "";
-  return new Promise<{ ended: number | "listening"; output: string }>((resolve) => {
+  const ended = await new Promise<number | "listening">((resolve) => {
     const onData = (chunk: Buffer) => {
       output += chunk.toString();
       if (/listening on/.test(output)) {
         child.kill("SIGKILL");
-        resolve({ ended: "listening", output });
+        resolve("listening");
       }
     };
     child.stdout.on("data", onData);
     child.stderr.on("data", onData);
-    child.on("exit", (code) => resolve({ ended: code ?? -1, output }));
+    child.on("exit", (code) => resolve(code ?? -1));
   });
+  return { ended, output, dir };
 }
 
-const refused = (r: { ended: number | "listening"; output: string }, file: RegExp) => {
-  assert.equal(r.ended, 1, `the server did not refuse to start:\n${r.output.slice(-2000)}`);
-  const line = r.output.split("\n").find((l) => l.startsWith("[encryption]") && file.test(l));
-  assert.ok(line, `no [encryption] line saying why:\n${r.output.slice(-2000)}`);
-};
+function ranOn(r: { ended: number | "listening"; output: string; dir: string }, why: RegExp) {
+  assert.equal(r.ended, "listening", `the server did not finish starting:\n${r.output.slice(-2000)}`);
+  const said = r.output.split("\n").filter((l) => l.startsWith("[encryption]"));
+  assert.equal(said.length, 1, said.join("\n") || r.output.slice(-2000));
+  assert.match(said[0]!, /Saved secrets are unavailable/);
+  assert.match(said[0]!, why);
+  assert.deepEqual(readFileSync(path.join(r.dir, "secrets.bin")), SECRETS, "secrets.bin changed");
+  assert.deepEqual(readdirSync(r.dir).filter((f) => f.startsWith("secrets.bin.")), [], "secrets.bin was set aside");
+}
 
-describe("server.ts refuses to start on a key it cannot use", { timeout: 120_000 }, () => {
-  test("a short key file", async () => {
-    refused(await boot((d) => writeFileSync(path.join(d, "encryption.key"), Buffer.alloc(10, 1))), /encryption\.key is 10 bytes/);
+describe("server.ts runs on with saved secrets unavailable when the key cannot be used", { timeout: 120_000 }, () => {
+  test("a short key file beside a secrets.bin", async () => {
+    const r = await boot((d) => writeFileSync(path.join(d, "encryption.key"), Buffer.alloc(10, 1)));
+    ranOn(r, /encryption\.key: .*file is 10 bytes, not 32/);
+    assert.equal(readFileSync(path.join(r.dir, "encryption.key")).length, 10, "the key was replaced");
   });
 
   test("a missing key beside a secrets.bin", async () => {
-    refused(await boot((d) => writeFileSync(path.join(d, "secrets.bin"), "encrypted with a key that is gone")), /encryption\.key is missing/);
+    const r = await boot(() => {});
+    ranOn(r, /encryption\.key: .*file is missing/);
+    assert.ok(!readdirSync(r.dir).includes("encryption.key"), "a new key was generated");
   });
 
   test("a $STAGE_UTILITY_KEY that is not 32 bytes", async () => {
-    refused(await boot(() => {}, { STAGE_UTILITY_KEY: "dG9vIHNob3J0" }), /STAGE_UTILITY_KEY must decode to 32 bytes/);
+    ranOn(await boot(() => {}, { STAGE_UTILITY_KEY: "dG9vIHNob3J0" }), /STAGE_UTILITY_KEY: .*decodes to 9 bytes, not 32/);
   });
 });

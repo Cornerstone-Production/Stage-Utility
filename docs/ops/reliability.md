@@ -180,25 +180,27 @@ planning-center.secret (number) from secrets.bin: the save replaced its slot`);
 saving a different integration's credential keeps it. A file that is not a JSON object at all is damaged whatever the
 key, is logged as that, and is treated like an unreadable one.
 
-### When the server will not start: the encryption key
+### When the encryption key cannot be used
 
-The server stops at startup, rather than generate a key that would make every
-stored credential unreadable, when the key file is:
+With a `secrets.bin` in the data directory, the server never makes a new key: one
+would make every stored credential unreadable. So when the key file is missing,
+not 32 bytes or unreadable, or `$STAGE_UTILITY_KEY` does not decode to 32 bytes,
+the server starts and runs as usual with saved secrets unset: integrations that
+need a credential read as not configured, and saving a credential fails with the
+reason (`Saved secrets are unavailable: the encryption key …`). Nothing is written
+and `secrets.bin` is left exactly as it was. One `[encryption]` line at startup
+names the key's file or variable and what to do:
 
-- **missing while `secrets.bin` is there** — often a key file on a mount that was
-  not up at boot. Put the key file back and restart; to give up the stored
-  credentials instead, move `secrets.bin` aside and restart.
-- **not 32 bytes** — put the original back. With no `secrets.bin`, nothing was
-  encrypted with it: delete it and restart to generate a new one.
-- **unreadable** — fix its permissions (the service user must read it) or its mount.
+- **missing** — often a key file on a mount that was not up at boot. Put the key
+  file back and restart; to give up the stored credentials instead, move
+  `secrets.bin` aside and restart.
+- **not 32 bytes** — put the original back and restart.
+- **unreadable** — fix its permissions (the service user must read it) or its
+  mount, and restart.
 
-A `$STAGE_UTILITY_KEY` that does not decode to 32 bytes stops startup the same
-way; fix the variable.
-
-The reason is the last `[encryption]` line of `server.log` in the data
-directory (on Linux, also `journalctl -u stage-utility`), naming the file and
-what to do; `/log` shows it once the server is back. The service manager keeps
-retrying, so the server starts by itself once the key is fixed.
+With no `secrets.bin`, nothing was encrypted with the key, so a short or unreadable
+one is moved aside as `encryption.key.invalid-<time>` (kept, not deleted), a new key
+is generated, and one `[encryption]` line names both.
 
 ### When a credential will not save
 
@@ -567,5 +569,9 @@ interval it missed.
 `secrets.bin` so the service can decrypt unattended at boot, which means it travels
 with any copy of the directory. To separate them, set `STAGE_UTILITY_KEY_FILE` to a
 path you control, or `STAGE_UTILITY_KEY` to a raw 32-byte key in the environment
-(`openssl rand -base64 32`), in which case no key file is written. Threat model is
-in [SECURITY.md](../../SECURITY.md).
+(`openssl rand -base64 32`), in which case no key file is written. On a box that
+already has a `secrets.bin`, move the existing `encryption.key` to that path first
+(or put its bytes in `STAGE_UTILITY_KEY`): a new key cannot read the stored
+credentials, and until the key is where the setting points they stay unavailable
+— see [When the encryption key cannot be used](#when-the-encryption-key-cannot-be-used).
+Threat model is in [SECURITY.md](../../SECURITY.md).

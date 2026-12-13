@@ -67,7 +67,7 @@ process.on("uncaughtException", (err) => {
 });
 
 import { getUserDataPath } from "./main/services/app-paths.js";
-import { ensureEncryptionKey } from "./main/services/encryption.js";
+import { EncryptionKeyUnavailable, ensureEncryptionKey } from "./main/services/encryption.js";
 import { SYSTEM_DATA_DIRS, wrongDataDirWarning } from "./main/services/port-holder.js";
 import { deviceManager } from "./main/services/device-manager.js";
 import { baptismTimerService } from "./main/services/baptism-timer-service.js";
@@ -75,7 +75,6 @@ import { messagesService } from "./main/services/messages-service.js";
 import { homeSnoozes } from "./main/services/home-snoozes.js";
 import { trendsPrefs } from "./main/services/trends-prefs.js";
 import { scrub, scrubError } from "./main/services/scrub.js";
-import { errorMessage } from "./main/services/errors.js";
 import { backupScheduler } from "./main/services/backup-scheduler.js";
 import { configSnapshot } from "./main/services/config-snapshot.js";
 import { integrationManager } from "./main/services/integration-manager.js";
@@ -109,17 +108,14 @@ const DATA_DIR = getUserDataPath();
 await fs.mkdir(DATA_DIR, { recursive: true });
 console.log(`[server] data directory: ${scrub(DATA_DIR)}`);
 
-// Before anything reads secrets: a key that cannot be used stops the server here,
-// on a line that names the file and what to do, rather than serving with every
-// credential unreadable or generating a key that makes them so for good.
+// Before anything reads secrets, so a key that cannot be used is said on /log. The
+// server runs on: saved secrets stay unset, and a save that needs one fails with
+// the reason. Nothing is written under a new key while secrets.bin is there.
 try {
   await ensureEncryptionKey();
 } catch (err) {
-  const message = errorMessage(err);
-  if (message.startsWith("[encryption]")) console.error(scrub(message, 2000));
-  else console.error("[encryption] the key could not be loaded; not starting:", scrubError(err));
-  exitForRestart(100, 1);
-  await new Promise<never>(() => {});
+  if (err instanceof EncryptionKeyUnavailable) console.error(`[encryption] ${scrub(err.source)}: ${scrub(err.message, 2000)}`);
+  else console.error("[encryption] the key could not be loaded, so saved secrets are unavailable:", scrubError(err));
 }
 
 // A second copy started by hand (or a leftover service unit) from the home-dir

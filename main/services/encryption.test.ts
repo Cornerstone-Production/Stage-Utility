@@ -44,54 +44,66 @@ describe("the encryption key", () => {
     await encrypt();
   });
 
-  test("a missing key beside an existing secrets.bin is refused, not replaced", async () => {
+  test("a missing key beside an existing secrets.bin makes secrets unavailable, and is not replaced", async () => {
     await fs.writeFile(SECRETS, "encrypted with a key that is gone");
     const { keyFile, encrypt } = await fresh();
-    await assert.rejects(encrypt(), (err: Error) => {
-      assert.match(err.message, /^\[encryption\] /);
-      assert.ok(err.message.includes(keyFile), err.message);
-      assert.match(err.message, /secrets\.bin/);
+    await assert.rejects(encrypt(), (err: Error & { source?: string }) => {
+      assert.equal(err.name, "EncryptionKeyUnavailable");
+      assert.equal(err.source, keyFile);
+      assert.match(err.message, /^Saved secrets are unavailable: the encryption key file is missing/);
       assert.match(err.message, /put the key file back/i);
       return true;
     });
     assert.equal(await exists(keyFile), false, "no new key was generated over the secrets");
   });
 
-  for (const withSecrets of [false, true]) {
-    test(`a short key file is refused with what to do, and left as it is (secrets.bin ${withSecrets ? "present" : "absent"})`, async () => {
-      if (withSecrets) await fs.writeFile(SECRETS, "encrypted");
+  /** Make the key file at `keyFile` unusable the way `how` says. Returns its bytes. */
+  async function spoil(keyFile: string, how: "short" | "unreadable"): Promise<Buffer> {
+    const bytes = how === "short" ? Buffer.alloc(10, 7) : Buffer.alloc(32, 7);
+    await fs.writeFile(keyFile, bytes);
+    if (how === "unreadable") await fs.chmod(keyFile, 0o000);
+    return bytes;
+  }
+  const unreadableSkip = process.platform === "win32" || process.getuid?.() === 0;
+  const why = { short: /10 bytes/, unreadable: /EACCES/ } as const;
+
+  for (const how of ["short", "unreadable"] as const) {
+    test(`a ${how} key file beside a secrets.bin makes secrets unavailable with what to do, and is left as it is`, { skip: how === "unreadable" && unreadableSkip }, async () => {
+      await fs.writeFile(SECRETS, "encrypted");
       const { keyFile, encrypt } = await fresh();
-      await fs.writeFile(keyFile, Buffer.alloc(10, 7));
-      await assert.rejects(encrypt(), (err: Error) => {
-        assert.match(err.message, /^\[encryption\] /);
-        assert.ok(err.message.includes(keyFile), err.message);
-        assert.match(err.message, /10 bytes/);
-        assert.match(err.message, /put the original key file back/i);
-        // Deleting it is only safe advice when nothing was encrypted with it.
-        assert.equal(/delete it/i.test(err.message), !withSecrets, err.message);
-        return true;
+      const bytes = await spoil(keyFile, how);
+      try {
+        await assert.rejects(encrypt(), (err: Error & { source?: string }) => {
+          assert.equal(err.name, "EncryptionKeyUnavailable");
+          assert.equal(err.source, keyFile);
+          assert.match(err.message, /^Saved secrets are unavailable/);
+          assert.match(err.message, why[how]);
+          assert.match(err.message, how === "short" ? /put the original key file back/i : /permissions/i);
+          return true;
+        });
+      } finally {
+        await fs.chmod(keyFile, 0o600);
+      }
+      assert.deepEqual(await fs.readFile(keyFile), bytes, "the key is untouched, not regenerated");
+    });
+
+    test(`a ${how} key file with no secrets.bin is kept aside and a new key generated, said once`, { skip: how === "unreadable" && unreadableSkip }, async () => {
+      const { keyFile, encrypt } = await fresh();
+      const bytes = await spoil(keyFile, how);
+      const lines = await captureConsoleDuringAsync(["log", "warn", "error"], async () => {
+        await encrypt();
       });
-      assert.equal((await fs.readFile(keyFile)).length, 10, "the short key is untouched, not regenerated");
+      assert.equal((await fs.readFile(keyFile)).length, 32, "a new key is in place");
+      const aside = (await fs.readdir(TMP)).filter((f) => f.startsWith(`${path.basename(keyFile)}.invalid-`));
+      assert.equal(aside.length, 1, "the old key is kept, not deleted");
+      await fs.chmod(path.join(TMP, aside[0]!), 0o600);
+      assert.deepEqual(await fs.readFile(path.join(TMP, aside[0]!)), bytes);
+      const said = lines.filter((l) => l.startsWith("[encryption]"));
+      assert.equal(said.length, 1, said.join("\n"));
+      assert.match(said[0]!, why[how]);
+      assert.ok(said[0]!.includes(aside[0]!), `the line names where the old key went: ${said[0]}`);
     });
   }
-
-  test("an unreadable key file is refused with what to do, and no key is generated", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async () => {
-    const { keyFile, encrypt } = await fresh();
-    await fs.writeFile(keyFile, Buffer.alloc(32, 7));
-    await fs.chmod(keyFile, 0o000);
-    try {
-      await assert.rejects(encrypt(), (err: Error) => {
-        assert.match(err.message, /^\[encryption\] /);
-        assert.ok(err.message.includes(keyFile), err.message);
-        assert.match(err.message, /EACCES/);
-        assert.match(err.message, /permissions/i);
-        return true;
-      });
-    } finally {
-      await fs.chmod(keyFile, 0o600);
-    }
-    assert.deepEqual(await fs.readFile(keyFile), Buffer.alloc(32, 7), "the key is untouched");
-  });
 
   test("a key write that fails partway leaves no short key behind", async () => {
     // The disk fills ten bytes into the key. Written in place, that left a
