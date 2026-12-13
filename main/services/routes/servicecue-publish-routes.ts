@@ -49,6 +49,7 @@ import {
 } from "../servicecue-deploy-store.js";
 import { TOKEN_CHECK_TRIES, type GenerateOutcome, type PublishSettingsDTO, type PublishTestResult, type TokenProgress } from "../../types/servicecue-publish-status.js";
 import { type RouteCtx, json, error, readJsonObject } from "./context.js";
+import { armTimeout } from "../timers.js";
 
 /** The token stored for the page at `url`, masked. */
 async function maskedToken(url: string): Promise<string> {
@@ -98,7 +99,7 @@ async function waitForPage(origin: PublishOrigin, token: string, onTry: (n: numb
     const started = Date.now();
     const answer = await testPage(origin, token, { timeoutMs: TOKEN_CHECK.timeoutMs, quiet: true });
     if (answer.ok || tries >= TOKEN_CHECK.tries) return { answer, tries };
-    await new Promise((resolve) => setTimeout(resolve, Math.max(0, TOKEN_CHECK.waitMs - (Date.now() - started))));
+    await new Promise<void>((resolve) => armTimeout(resolve, Math.max(0, TOKEN_CHECK.waitMs - (Date.now() - started))));
   }
 }
 

@@ -234,7 +234,7 @@ others. See [Health from the screens](../integrations/video-feeds.md#health-from
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/api/integrations` | `{descriptors, states}`: each integration's settings schema, and its connection state |
-| POST | `/api/integrations/:id/config` | Update config: `{config: {…}}` (`400` when `config` is not an object). Secrets are encrypted. A body that changes where ProdCom, OBS, Smaart or ProVideoPlayer sends its credential (host, port, ProVideoPlayer's HTTPS) clears the stored one unless it carries it again; the state then shows the field empty. Answers the integration's state |
+| POST | `/api/integrations/:id/config` | Update config: `{config: {…}}` (`400` when `config` is not an object, or when Planning Center's `refreshIntervalMin` is not a whole number of minutes from 1 to 1440). Secrets are encrypted. A body that changes where ProdCom, OBS, Smaart or ProVideoPlayer sends its credential (host, port, ProVideoPlayer's HTTPS) clears the stored one unless it carries it again; the state then shows the field empty. Answers the integration's state |
 | POST | `/api/integrations/:id/enabled` | Enable / disable: `{enabled: boolean}`. Answers the integration's state |
 | POST | `/api/integrations/:id/test` | Test a connection |
 | POST | `/api/integrations/youtube/connect` | Start a device-flow attempt using the SAVED client ID and secret. `409` with `{error: "Save the client ID and secret first"}` when either is blank or mode is not `oauth`. Otherwise the status below |
@@ -248,7 +248,7 @@ others. See [Health from the screens](../integrations/video-feeds.md#health-from
 | GET | `/api/integrations/wireless/channels` | Bindable channels — `{id, label, deviceType}` per configured channel, whether or not it has ever reported. For pickers; `deviceType` is what lets one offer mics without charger bays |
 | GET | `/api/integrations/wireless/statuses` | Live telemetry — full `DeviceStatus` per RF channel (RF, battery, runtime, frequency, audio). Chargers excluded. For widgets |
 | GET | `/api/integrations/wireless/chargers` | Every charger bay, `ChargerBayDTO[]` (battery, charging, cycles, health, temperature, time to full, fault, storage mode), the snapshot `wireless:chargers` also carries |
-| GET / POST | `/api/wireless/meter-rate` | Get / set the polling interval, `{ms}`; `POST` takes a non-negative number (`400` otherwise) and answers the value in force, never below `100` |
+| GET / POST | `/api/wireless/meter-rate` | Get / set the polling interval, `{ms}`; `POST` takes a number from `0` to `60000` (`400` otherwise) and answers the value in force, never below `100` |
 
 `PATCH /api/wireless/connections/:id` also accepts `POST`, and takes either the
 fields themselves or `{patch: {…}}`. The same is true of `/api/osc/targets/:id`.
@@ -259,7 +259,7 @@ string with text in it, `enabled` a boolean and `config` an object, or the edit 
 refused with `400` and nothing is stored. An OSC or RossTalk `config` also holds
 only its own fields (`host` text, `port` an integer 1 to 65535, RossTalk's
 `family` `carbonite` or `ultrix`, OSC's `subscribeAddress` text and
-`subscribeIntervalSec` a positive number); a wireless connection's `config` is
+`subscribeIntervalSec` a number from 1 to 60); a wireless connection's `config` is
 whatever its provider declares. An id the list does not hold answers `404` on an
 update or a remove, and on a wireless or RossTalk test (an OSC test answers `{ok: false}`).
 

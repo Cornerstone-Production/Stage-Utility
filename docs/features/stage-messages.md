@@ -84,6 +84,11 @@ out, or is cleared, the server sends the state again without it, so a screen tha
 keeps no timer of its own still stops showing it. Each message carries its own
 `alertUntil` and `clearedAt`.
 
+An alert ends after 30 seconds of the server's running time, whatever its wall
+clock does: if the clock is set back while one runs, the server moves its
+`alertUntil` to the moment it ended and saves that. An alert read back from disk
+runs at most 30 seconds from when it was sent and from start-up.
+
 ### The day's thread
 
 The day's messages are kept in `messages.json`, so a restart in the middle of a

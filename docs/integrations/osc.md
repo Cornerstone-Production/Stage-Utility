@@ -12,7 +12,7 @@ manager uses Node's built-in `dgram` plus a hand-rolled OSC codec.
 - **Targets** are a separately managed list (like wireless), each with a name,
   host and port, so the integration descriptor itself carries no config fields.
   An optional per-target subscribe/keepalive message (e.g. an X32 `/xremote`)
-  can be sent on connect and repeated at an interval.
+  can be sent on connect and repeated at an interval of 1 to 60 seconds.
 - **Send:** a button POSTs to `/api/osc/send` with `{ targetId, address, args }`;
   the manager encodes and sends it over one shared UDP socket. A target that is
   switched off is sent nothing: the request fails with `osc:send — target

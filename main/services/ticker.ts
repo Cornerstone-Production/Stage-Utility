@@ -39,7 +39,7 @@
 // server.ts's unhandledRejection handler and is written to /log — a visible,
 // once-per-occurrence trace, with the reading still running.
 
-import { cleared } from "./timers.js";
+import { armTimeout, cleared } from "./timers.js";
 
 /** The outcome alphabet most tick bodies want: it did the work, or it could not
  *  this time. `Ticker` does not care which — both re-arm — but the delay may. */
@@ -96,7 +96,7 @@ export class Ticker<Outcome = TickOutcome> {
   arm(delayMs: number): void {
     if (!this.opts.wanted()) return;
     this.cancel();
-    this.timer = setTimeout(() => void this.run(), delayMs);
+    this.timer = armTimeout(() => void this.run(), delayMs);
   }
 
   /** Drop the pending tick. A tick already RUNNING still re-arms unless

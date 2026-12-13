@@ -91,7 +91,8 @@ const CASES: Record<string, Case> = {
   splVisibleMetrics: { bad: "laeq", says: "list" },
   taperWindow: { in: { preMin: 30.4, postMin: 400, extra: 1 }, out: { preMin: 30, postMin: 240 } },
   timezone: { bad: "Mars/Olympus_Mons", says: "time zone" },
-  wirelessMeterRateMs: { in: 0, out: 100 },
+  // Clamped, not refused (TIMER_RESTORES below has the other shapes).
+  wirelessMeterRateMs: { in: 3e9, out: 60_000 },
 };
 
 /** Further rules, beyond the one case per key above: values a setter refuses. */
@@ -206,6 +207,43 @@ describe("settings.json restore check", () => {
     const lines = warnings.filter((w) => w.includes("[config-snapshot]") && w.includes("publicUrl"));
     assert.equal(lines.length, bad.length, warnings.join("\n"));
     for (const line of lines) assert.doesNotMatch(line, /hunter22|ter22|admin/, line);
+  });
+
+  // A timer setting in a backup is never a reason to refuse the restore: beta
+  // stored whatever a route was sent, so old backups hold any of these. A number
+  // in any form is rounded and clamped; anything else is left out, so it runs at
+  // its default. Either way one [config-snapshot] line says so, and every other
+  // key restores.
+  const TIMER_RESTORES: readonly [what: string, setting: Record<string, unknown>, restored: Record<string, unknown>, line: string | null][] = [
+    ["a PCO refresh past a day", { integrationConfigs: { "planning-center": { refreshIntervalMin: "40000" } } }, { integrationConfigs: { "planning-center": { refreshIntervalMin: "1440" } } }, 'integrationConfigs.planning-center.refreshIntervalMin held "40000"; restored as "1440"'],
+    ["a PCO refresh of 2.5", { integrationConfigs: { "planning-center": { refreshIntervalMin: 2.5 } } }, { integrationConfigs: { "planning-center": { refreshIntervalMin: 3 } } }, "integrationConfigs.planning-center.refreshIntervalMin held 2.5; restored as 3"],
+    ["a PCO refresh of \"2.5\"", { integrationConfigs: { "planning-center": { refreshIntervalMin: "2.5" } } }, { integrationConfigs: { "planning-center": { refreshIntervalMin: "3" } } }, 'integrationConfigs.planning-center.refreshIntervalMin held "2.5"; restored as "3"'],
+    ["a PCO refresh of \"-5\"", { integrationConfigs: { "planning-center": { refreshIntervalMin: "-5" } } }, { integrationConfigs: { "planning-center": { refreshIntervalMin: "1" } } }, 'integrationConfigs.planning-center.refreshIntervalMin held "-5"; restored as "1"'],
+    ["a PCO refresh of \"abc\"", { integrationConfigs: { "planning-center": { refreshIntervalMin: "abc", host: "x" } } }, { integrationConfigs: { "planning-center": { host: "x" } } }, 'integrationConfigs.planning-center.refreshIntervalMin held "abc", which is not a number; left out, so it runs at its default'],
+    ["a PCO refresh of true", { integrationConfigs: { "planning-center": { refreshIntervalMin: true } } }, { integrationConfigs: { "planning-center": {} } }, "integrationConfigs.planning-center.refreshIntervalMin held true, which is not a number; left out, so it runs at its default"],
+    ["a PCO refresh in range", { integrationConfigs: { "planning-center": { refreshIntervalMin: "60" } } }, { integrationConfigs: { "planning-center": { refreshIntervalMin: "60" } } }, null],
+    ["another integration's field of that name", { integrationConfigs: { obs: { refreshIntervalMin: "abc" } } }, { integrationConfigs: { obs: { refreshIntervalMin: "abc" } } }, null],
+    ["a meter rate past the ceiling", { wirelessMeterRateMs: 3e9 }, { wirelessMeterRateMs: 60_000 }, "wirelessMeterRateMs held 3000000000; restored as 60000"],
+    ["a meter rate of 2.5", { wirelessMeterRateMs: 250.5 }, { wirelessMeterRateMs: 251 }, "wirelessMeterRateMs held 250.5; restored as 251"],
+    ["a meter rate of \"250\"", { wirelessMeterRateMs: "250" }, { wirelessMeterRateMs: 250 }, 'wirelessMeterRateMs held "250"; restored as 250'],
+    ["a meter rate of \"abc\"", { wirelessMeterRateMs: "abc" }, {}, 'wirelessMeterRateMs held "abc", which is not a number; left out, so it runs at its default'],
+    ["a meter rate of null", { wirelessMeterRateMs: null }, {}, "wirelessMeterRateMs held null, which is not a number; left out, so it runs at its default"],
+    ["a meter rate in range", { wirelessMeterRateMs: 500 }, { wirelessMeterRateMs: 500 }, null],
+  ];
+  for (const [what, setting, restored, line] of TIMER_RESTORES) {
+    test(`${what} restores, with the rest of the backup`, async (t) => {
+      const warnings = captureConsole(t as TestContext, "warn");
+      const result = await settingsRestoreCheck({ ...setting, showQr: true });
+      assert.ok(result.ok, `the whole restore was refused: ${!result.ok ? result.reason : ""}`);
+      assert.deepEqual(result.value, { ...restored, showQr: true });
+      assert.deepEqual(warnings, line === null ? [] : [`[config-snapshot] settings.json: ${line}`]);
+    });
+  }
+
+  test("a meter rate under the floor restores at the floor", async () => {
+    const result = await settingsRestoreCheck({ wirelessMeterRateMs: 0 });
+    assert.ok(result.ok);
+    assert.deepEqual(result.value, { wirelessMeterRateMs: 100 });
   });
 
   test("a key no code reads is dropped", async () => {

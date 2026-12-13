@@ -45,6 +45,7 @@ import {
   ICON_COLOR,
   ICON_GLYPH,
   MAX_TESTIMONY_KEYWORD,
+  PCO_REFRESH_MIN,
   RECONNECT_RANGES,
   TAPER_RANGES,
   clampAutoUpdateDay,
@@ -117,7 +118,7 @@ import { recheckServerId } from "./kiosk-responder.js";
 import { sameDuplicateCheck } from "./kiosk-duplicate-check.js";
 import { clampTextSize, isStorableTextSize, MAX_TEXT_SIZE, MIN_TEXT_SIZE } from "../types/text-size.js";
 import { DEFAULT_VIDEO_MODE, isRotation, isVideoMode, ROTATIONS, VIDEO_MODES } from "../types/output-format.js";
-import { cleared } from "./timers.js";
+import { armInterval, cleared } from "./timers.js";
 
 const PRIMARY_DISPLAY_ID = "display-1";
 
@@ -6050,9 +6051,12 @@ export class StageController {
     this.stopAutoRefresh();
     console.log(`[stage-controller] auto-refresh every ${scrub(Math.round(intervalMs / 60000))} min`);
     this.autoRefreshIntervalMs = intervalMs;
-    this.autoRefreshTimer = setInterval(() => {
-      void this.autoRefreshTick();
-    }, intervalMs);
+    this.autoRefreshTimer = armInterval(
+      () => void this.autoRefreshTick(),
+      intervalMs,
+      // A value saved before the route held it to a range runs at the nearer end.
+      { min: PCO_REFRESH_MIN.min * 60_000, max: PCO_REFRESH_MIN.max * 60_000, what: "[stage-controller] auto-refresh" },
+    );
     // The roster timer ticks at a fixed cadence but only does work inside a
     // service window, so it costs nothing the rest of the week (see
     // rosterRefreshTick).
