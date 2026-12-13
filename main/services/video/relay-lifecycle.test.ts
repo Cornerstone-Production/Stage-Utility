@@ -16,7 +16,8 @@ import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-relay-lifecycle-");
 
-const { RelayLifecycle, relayConnectionState } = await import("./relay-lifecycle.js");
+const { RelayLifecycle, relayConnectionState, REAL_DEPS } = await import("./relay-lifecycle.js");
+const { relayDir } = await import("./acquire.js");
 const { videoService } = await import("./video-service.js");
 const { videoFeedsStore, loadFeedsFile: loadRealFeedsFile } = await import("./feed-store.js");
 const { restartDelayMs } = await import("./supervisor.js");
@@ -1573,6 +1574,45 @@ test("saving ffmpeg's path while the RTSP port is busy does not restart a relay 
   assert.equal(supervisors.length, 1, "the live relay was restarted for nothing");
   assert.equal(supervisors[0]!.stopCalls, 0);
   assert.equal(logs.some((l) => l.includes("restarting to turn")), false, JSON.stringify(logs));
+});
+
+// The real leftover check runs before every start attempt. Built fresh each
+// time, it forgot it had already said relay.pid could not be read, and said it
+// again on every retry.
+test("the real leftover check says a relay.pid it cannot read once, not once per attempt", async (t: TestContext) => {
+  const pidfile = path.join(relayDir(), "relay.pid");
+  await fs.mkdir(pidfile, { recursive: true }); // a directory: EISDIR on read
+  const warned = captureConsole(t, "warn");
+  try {
+    await REAL_DEPS.stopLeftover("mediamtx");
+    await REAL_DEPS.stopLeftover("mediamtx");
+  } finally {
+    await fs.rm(pidfile, { recursive: true, force: true });
+  }
+  assert.equal(warned.filter((l) => l.startsWith("[video] could not read relay.pid:")).length, 1, JSON.stringify(warned));
+});
+
+// relay-lifecycle runs the leftover check itself just before every start, so
+// the supervisor it starts must not run it again and say the same thing twice.
+test("on a host whose ps cannot run, a start says it could not check for a leftover once", async (t: TestContext) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await fs.mkdir(relayDir(), { recursive: true });
+  const pidfile = path.join(relayDir(), "relay.pid");
+  await fs.writeFile(pidfile, "4242", "utf8");
+  const warned = captureConsole(t, "warn");
+  const pathWas = process.env.PATH;
+  process.env.PATH = ""; // no ps, and no relay binary either: the spawn fails, which is fine here
+  const supervisor = REAL_DEPS.makeSupervisor();
+  try {
+    await REAL_DEPS.stopLeftover("mediamtx");
+    await supervisor.start("mediamtx", path.join(relayDir(), "mediamtx.yml"));
+  } finally {
+    process.env.PATH = pathWas;
+    await supervisor.stop();
+    await fs.rm(pidfile, { force: true });
+  }
+  const lines = warned.filter((l) => l.includes("could not tell whether a relay left over"));
+  assert.equal(lines.length, 1, JSON.stringify(warned));
 });
 
 // A stop that has to be retried before each start must not reset the start's
