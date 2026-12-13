@@ -174,7 +174,7 @@ class PatchStore {
    */
   async loadStrict(): Promise<PatchFile> {
     const raw = await this.store.loadStrict();
-    if (this.store.loadedFromCorrupt && raw === EMPTY) throw new StoreReadError("patch.json", null, "was damaged and set aside, and nothing has been saved since");
+    if (this.store.servingDefaultsForCorrupt) throw new StoreReadError("patch.json", null, "was damaged and set aside, and nothing has been saved since");
     return this.read(raw);
   }
 
@@ -191,10 +191,21 @@ class PatchStore {
    * and a view import that saved variants without one left them all on the old patch.
    */
   async save(file: PatchFile): Promise<PatchFile> {
-    let next!: PatchFile;
+    return (await this.update(() => file))!;
+  }
+
+  /**
+   * Change the patch file as save() does, from the one committed when `change` runs, inside
+   * the store's queue: `change` gets a copy and returns the new file, or null for nothing to
+   * write (null is returned, and nothing is stamped or broadcast).
+   */
+  async update(change: (file: PatchFile) => PatchFile | null): Promise<PatchFile | null> {
+    let next = null as PatchFile | null;
     let before: PatchFile = EMPTY;
     let seq = 0;
     await this.store.update((prev) => {
+      const file = change(this.read(prev));
+      if (file === null) return prev;
       before = prev;
       seq = ++this.saves;
       // Stamped after the file it replaces, whatever the clock says: newest() orders by the stamp, and a save in the
@@ -203,6 +214,7 @@ class PatchStore {
       next = { ...file, updatedAt: new Date(Math.min(LAST_STAMP_MS, Math.max(Date.now(), stampMs(prev.updatedAt) + 1))).toISOString() };
       return next;
     });
+    if (next === null) return null;
     this.lastSaved = next;
     const replaced = this.read(before);
     const taken = [...this.unfollowed.keys()].sort((a, b) => a - b);

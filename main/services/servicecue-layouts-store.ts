@@ -50,9 +50,12 @@ async function load(): Promise<ServiceCueLayout[]> {
   const out = { layouts: assignSlugs(migrated.layouts), roles: migrated.roles };
   // Runs on every load rather than behind a version stamp, so it must be idempotent —
   // only persist when it actually changed something.
+  // Each written only if it is still what was read: a save that landed since was
+  // built by the newer code and needs no migrating, and the next load checks again.
   if (JSON.stringify(out.layouts) !== JSON.stringify(list)) {
-    await store.save(out.layouts);
-    await serviceCueRolesStore.save(out.roles);
+    const unchangedSince = <V>(read: V, next: V) => (current: V) => (JSON.stringify(current) === JSON.stringify(read) ? next : current);
+    await store.update(unchangedSince(raw, out.layouts));
+    await serviceCueRolesStore.update(unchangedSince(roles, out.roles));
     console.log("[servicecue-layouts] migrated saved layouts (category names to roles, URL slugs)");
   }
   return out.layouts;
@@ -65,17 +68,21 @@ export const serviceCueLayoutsStore = {
    *  prepareLayoutsSave). Throws LayoutNameRefused, having written nothing, for a name
    *  the rules refuse. */
   async save(layouts: ServiceCueLayout[]): Promise<ServiceCueLayout[]> {
-    const out = prepareLayoutsSave(layouts, await load());
-    await store.save(out);
-    return out;
+    await load(); // migrates what is stored first, if it needs it
+    return store.update((current) => prepareLayoutsSave(layouts, assignSlugs(Array.isArray(current) ? current : [])));
   },
 
   /** Appends layouts from an export file, whose ids the caller has checked are new. Never
    *  refuses: a name already here is changed to a free one, and `renamed` says which (see
    *  prepareLayoutsImport). */
   async importLayouts(incoming: ServiceCueLayout[]): Promise<{ from: string; to: string }[]> {
-    const { layouts, renamed } = prepareLayoutsImport(incoming, await load());
-    await store.save(layouts);
+    await load(); // migrates what is stored first, if it needs it
+    let renamed: { from: string; to: string }[] = [];
+    await store.update((current) => {
+      const out = prepareLayoutsImport(incoming, assignSlugs(Array.isArray(current) ? current : []));
+      renamed = out.renamed;
+      return out.layouts;
+    });
     return renamed;
   },
 };

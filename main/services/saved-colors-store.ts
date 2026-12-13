@@ -59,18 +59,19 @@ export const savedColorsStore = {
    * twice — the same gesture, and the operator plainly wants it to hand.
    */
   async add(color: string): Promise<{ colors: string[]; dropped: string | null }> {
-    const next = [color, ...cache.filter((c) => c !== color)];
-    const dropped = next.length > MAX_SAVED_COLORS ? next[next.length - 1] : null;
-    cache = next.slice(0, MAX_SAVED_COLORS);
-    await store.save(cache);
+    let dropped: string | null = null;
+    cache = await store.update((current) => {
+      const next = [color, ...current.filter((c) => typeof c === "string" && c !== color)];
+      dropped = next.length > MAX_SAVED_COLORS ? next[next.length - 1]! : null;
+      return next.slice(0, MAX_SAVED_COLORS);
+    });
     return { colors: cache, dropped };
   },
 
   /** Forget one. Awaited, like every write of the operator's own work: a save
    *  that silently failed would read as saved until the next restart. */
   async remove(color: string): Promise<string[]> {
-    cache = cache.filter((c) => c !== color);
-    await store.save(cache);
+    cache = await store.update((current) => current.filter((c) => typeof c === "string" && c !== color));
     return cache;
   },
 };

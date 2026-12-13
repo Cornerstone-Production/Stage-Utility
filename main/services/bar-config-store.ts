@@ -186,7 +186,7 @@ export const barConfigStore = {
     // `items` — overwrites the kept value with undefined, and normalising then
     // turned it into an empty list. Saving a phone set wiped the desktop bar and
     // every operator's arrangement with it. Guarded in bar-config-store.test.ts.
-    cache = normalize({
+    const saved = normalize({
       items: next.items ?? cache.items,
       mobileItems: next.mobileItems ?? cache.mobileItems,
       // Re-stamped on every write, not carried from `cache`. What this file now
@@ -196,7 +196,9 @@ export const barConfigStore = {
       // operator had just dragged off.
       schema: SCHEMA,
     });
-    await store.save(cache);
+    // Served once it is on disk: a save that fails leaves the bar as it was.
+    await store.save(saved);
+    cache = saved;
     return cache;
   },
 };

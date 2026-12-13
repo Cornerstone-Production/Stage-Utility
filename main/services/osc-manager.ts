@@ -125,8 +125,8 @@ class OscManager {
    * settings.json, without marking the targets. A target off there was off on
    * purpose, so it stays off and is saved with the mark; then the flag goes. A
    * step that fails is said and left for the next start, which runs it again, and
-   * the targets are off in memory meanwhile, the store's list included: a boot
-   * step has nobody above it to throw to.
+   * the targets are off in memory meanwhile: a boot step has nobody above it to
+   * throw to.
    */
   private async bridgeBeta4(settings: SettingsData, cfgs: OscTargetConfig[], switchedOn: OscTargetConfig[]): Promise<OscTargetConfig[]> {
     if (settings.oscTargetsSwitchedOn !== true) {
@@ -139,12 +139,12 @@ class OscManager {
       return cfgs;
     }
     const off = new Set(switchedOn.map((t) => t.id));
-    // Off in the store's own list first (cfgs IS its cache), so a save that fails
-    // and is rolled back to it leaves the same answer an export would read.
-    for (const c of cfgs) if (off.has(c.id)) c.enabled = false;
+    const keepOff = (list: OscTargetConfig[]) => list.map((c) => (off.has(c.id) ? { ...c, enabled: false } : c));
+    // Off in memory whatever the save does; the store says off once it is on disk.
+    cfgs = keepOff(cfgs);
     if (off.size > 0) {
       try {
-        await oscStore.save(cfgs);
+        await oscStore.update(keepOff);
       } catch (err) {
         console.warn(`[osc] the targets switched off on 1.29.1-beta.4 are kept off, but that was not saved, so it runs again at the next start: ${scrubCause(errorMessage(err))}`);
         return cfgs;

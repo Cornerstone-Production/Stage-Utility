@@ -13,7 +13,8 @@ type Writer = (file: unknown, data: Data, ...rest: unknown[]) => Promise<void>;
 type Opener = (file: unknown, ...rest: unknown[]) => Promise<{ writeFile: (data: Data, ...rest: unknown[]) => Promise<void> }>;
 
 const head = (data: Data) => (typeof data === "string" ? data.slice(0, 3) : data.subarray(0, 3));
-const enospc = () => Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+/** The error a full disk throws. */
+export const enospc = (): Error => Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
 
 /**
  * Tear every write to a path `which` accepts: three bytes land, then it throws

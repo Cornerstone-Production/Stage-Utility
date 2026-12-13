@@ -68,8 +68,13 @@ export const serviceCueRolesStore = {
     const raw = await store.load();
     return Array.isArray(raw) ? raw : [];
   },
+  /** Replace the whole list: the settings page's save, which sends all of it. */
   async save(roles: CategoryRole[]): Promise<void> {
     await store.save(roles);
+  },
+  /** Change the list from the one committed when `change` runs. */
+  async update(change: (roles: CategoryRole[]) => CategoryRole[]): Promise<CategoryRole[]> {
+    return store.update((raw) => change(Array.isArray(raw) ? raw : []));
   },
   /** Why saves to the roles are refused: see DataStore.refusingSaves(). */
   refusingSaves() {

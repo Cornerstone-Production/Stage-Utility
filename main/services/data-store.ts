@@ -198,7 +198,17 @@ export class DataStore<T> {
     return this.filePath;
   }
 
+  /**
+   * The last committed value, as a copy the caller may edit freely. Changing the
+   * store goes through update(): a value read here and handed to save() loses any
+   * save that lands in between.
+   */
   async load(): Promise<T> {
+    return structuredClone(await this.read());
+  }
+
+  /** The committed value itself, read from disk the first time. Never handed out. */
+  private async read(): Promise<T> {
     if (this.cache !== null) return this.cache;
     const generation = this.generation;
     const filePath = await this.getFilePath();
@@ -217,7 +227,7 @@ export class DataStore<T> {
     // these bytes stale: installing them would put an older value over the
     // newer one, and the next save, built on it, would erase the newer from
     // disk. Serve what is there now, or read again if reload() emptied it.
-    if (this.generation !== generation) return this.cache ?? this.load();
+    if (this.generation !== generation) return this.cache ?? this.read();
     if (this.cache !== null) return this.cache;
     if (readError !== null) {
       // Served, not cached, and saves refused: the secrets.bin model. The
@@ -263,15 +273,10 @@ export class DataStore<T> {
           : `[data-store] ${this.filename} could not be parsed (corrupt) and could not be moved aside; starting fresh — copy ${this.filename} somewhere safe before the next save replaces it.`,
         scrubError(err),
       );
-      // A save's file can land between the defaults being installed above and
-      // the quarantine rename running: it is the SAVED file, not the corrupt one,
-      // that the rename then moves aside, and disk is left with no store file
-      // though memory serves the save. So when a write was under way or has begun
-      // since, rewrite what the store serves once that write is done. Counted by
-      // writes, not read off the cache: a save is served only after its file is
-      // flushed, which can be after the rename here. Waiting on the queue cannot
-      // wait on itself: a write only runs during the rename when the queue is free,
-      // so a load running inside the queue never gets here.
+      // A save that landed before the rename ran had its file moved aside, not
+      // the corrupt one: rewrite what is served once that write is done. Counted
+      // by writes, because a save is served only after its flush, which can come
+      // after the rename. No self-wait: a read inside the queue sees no write.
       if (this.writesBegun !== writesBefore) {
         await this.enqueue(async () => {
           const rescued = this.cache;
@@ -347,6 +352,8 @@ export class DataStore<T> {
     return value;
   }
 
+  /** Replace the whole value, for a writer that did not read it first. One that
+   *  did uses update(). */
   async save(data: T): Promise<void> {
     await this.enqueue(() => this.writeRaw(data));
   }
@@ -363,19 +370,30 @@ export class DataStore<T> {
    */
   async update(mutate: (current: T) => T): Promise<T> {
     return this.enqueue(async () => {
-      const current = await this.load();
+      const current = await this.read();
       const draft = structuredClone(current);
       const next = mutate(draft);
-      if (next === current || (next === draft && JSON.stringify(draft) === JSON.stringify(current))) return current;
+      const unchanged = next === current || (next === draft && JSON.stringify(draft) === JSON.stringify(current));
+      if (unchanged) return structuredClone(current);
       await this.writeRaw(next);
-      return next;
+      return structuredClone(next);
     });
   }
 
-  /** Reload from disk, discarding the in-memory cache. */
+  /** Reload from disk, discarding the in-memory cache. Queued behind any write,
+   *  so it never reads a file mid-save. */
   async reload(): Promise<T> {
-    this.generation++;
-    this.cache = null;
-    return this.load();
+    const value = await this.enqueue(async () => {
+      this.generation++;
+      this.cache = null;
+      return this.read();
+    });
+    return structuredClone(value);
+  }
+
+  /** Whether the file would not parse and nothing has been saved over the
+   *  defaults this process serves in its place. */
+  get servingDefaultsForCorrupt(): boolean {
+    return this.corruptLoad && this.cache === this.defaultValue;
   }
 }

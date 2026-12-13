@@ -953,8 +953,10 @@ export class StageController {
     }
 
     if (storedOutputs && storedOutputs.length > 0 && storedViews.length > 0) {
-      const { views, changed } = retuneEmbedFontSize(storedViews);
-      if (changed > 0) await viewsStore.save(views);
+      const views = await viewsStore.update((current) => {
+        const retuned = retuneEmbedFontSize(current);
+        return retuned.changed > 0 ? retuned.views : current;
+      });
       return this.applySurfaceMigration(views, storedOutputs);
     }
 
@@ -2094,18 +2096,19 @@ export class StageController {
       console.log(`[servicecue] could not make roles for service type ${scrub(serviceTypeId)}: ${scrubCause(errorMessage(err))}`);
       throw err;
     }
-    const roles = await serviceCueRolesStore.load();
-    const covered = new Set(roles.flatMap((r) => r.members.map((m) => m.trim().toLowerCase())));
-    const missing = cats.filter((c) => !covered.has(c.trim().toLowerCase()));
-    if (missing.length === 0) {
+    let added: CategoryRole[] = [];
+    const next = await serviceCueRolesStore.update((roles) => {
+      const covered = new Set(roles.flatMap((r) => r.members.map((m) => m.trim().toLowerCase())));
+      const missing = cats.filter((c) => !covered.has(c.trim().toLowerCase()));
+      added = missing.length ? seedRoles(missing, roles.map((r) => r.id)) : [];
+      return added.length ? [...roles, ...added] : roles;
+    });
+    if (added.length === 0) {
       // Said, because "Make a role for each" doing nothing is otherwise silent: Planning
       // Center not connected reads as no categories at all.
       console.log(`[servicecue] made no roles for service type ${scrub(serviceTypeId)}: ${cats.length ? `all ${scrub(cats.length)} of its categories are in a role` : "Planning Center listed no categories for it"}`);
-      return roles;
+      return next;
     }
-    const added = seedRoles(missing, roles.map((r) => r.id));
-    const next = [...roles, ...added];
-    await serviceCueRolesStore.save(next);
     console.log(`[servicecue] made ${scrub(added.length)} role(s) for service type ${scrub(serviceTypeId)}: ${added.map((r) => scrub(r.name)).join(", ")}`);
     this.broadcast();
     return next;
@@ -4113,7 +4116,6 @@ export class StageController {
   }
 
   private async savePresetOf(boardId: string | null, what: string, name: string): Promise<SlotPreset[]> {
-    const presets = await presetsStore.load();
     const rawSlots = boardId ? (this.rawSlotsByBoard.get(boardId) ?? (await this.rawFor(boardId))) : [];
     // REFUSE rather than save nothing. This used to be `?? []`, so a target with
     // no entry in rawSlotsByView — every custom view, whose slots live per layout
@@ -4132,9 +4134,7 @@ export class StageController {
       createdAt: new Date().toISOString(),
       ...(boardId ? { boardId } : {}),
     };
-    const updated = [...presets, newPreset];
-    await presetsStore.save(updated);
-    return updated;
+    return presetsStore.update((presets) => [...presets, newPreset]);
   }
 
   /**
@@ -4178,10 +4178,7 @@ export class StageController {
 
   async deletePreset(id: string): Promise<SlotPreset[]> {
     console.log(`[stage-controller] deletePreset ${scrub(id)}`);
-    const presets = await presetsStore.load();
-    const updated = presets.filter((p) => p.id !== id);
-    await presetsStore.save(updated);
-    return updated;
+    return presetsStore.update((presets) => presets.filter((p) => p.id !== id));
   }
 
   /** Add a saved layout from data. `boardId` records the board it came from, so
@@ -4189,7 +4186,6 @@ export class StageController {
    *  as a pointer at nothing. */
   async importPreset(name: string, slots: Slot[], boardId?: string): Promise<SlotPreset[]> {
     if (boardId !== undefined) this.boardFor("board", boardId);
-    const presets = await presetsStore.load();
     const newPreset: SlotPreset = {
       id: randomUUID(),
       name: name.trim() || "Imported",
@@ -4198,38 +4194,34 @@ export class StageController {
       ...(boardId !== undefined ? { boardId } : {}),
     };
     console.log(`[stage-controller] importPreset "${scrub(newPreset.name)}" (${scrub(newPreset.slots.length)} slots)`);
-    const updated = [...presets, newPreset];
-    await presetsStore.save(updated);
-    return updated;
+    return presetsStore.update((presets) => [...presets, newPreset]);
   }
 
   /** Reorder the preset bank to match `orderedIds` (unknown ids ignored, missing
    *  ones appended) — mirrors reorderViews. */
   async reorderPresets(orderedIds: string[]): Promise<SlotPreset[]> {
-    const presets = await presetsStore.load();
-    const byId = new Map(presets.map((p) => [p.id, p]));
-    const reordered: SlotPreset[] = [];
-    for (const id of orderedIds) {
-      const p = byId.get(id);
-      if (p) {
-        reordered.push(p);
-        byId.delete(id);
+    const reordered = await presetsStore.update((presets) => {
+      const byId = new Map(presets.map((p) => [p.id, p]));
+      const out: SlotPreset[] = [];
+      for (const id of orderedIds) {
+        const p = byId.get(id);
+        if (p) {
+          out.push(p);
+          byId.delete(id);
+        }
       }
-    }
-    for (const p of byId.values()) reordered.push(p);
+      for (const p of byId.values()) out.push(p);
+      return out;
+    });
     console.log(`[stage-controller] reorderPresets → ${scrub(reordered.map((p) => p.id).join(", "))}`);
-    await presetsStore.save(reordered);
     return reordered;
   }
 
   async renamePreset(id: string, name: string): Promise<SlotPreset[]> {
-    const presets = await presetsStore.load();
     const trimmed = name.trim();
-    if (!trimmed) return presets;
+    if (!trimmed) return presetsStore.load();
     console.log(`[stage-controller] renamePreset ${scrub(id)} → "${scrub(trimmed)}"`);
-    const updated = presets.map((p) => (p.id === id ? { ...p, name: trimmed } : p));
-    await presetsStore.save(updated);
-    return updated;
+    return presetsStore.update((presets) => presets.map((p) => (p.id === id ? { ...p, name: trimmed } : p)));
   }
 
   /** Replace a preset's slots with the target view's current slots (a "save over"
@@ -4244,8 +4236,7 @@ export class StageController {
   // way savePreset reads them, so a custom view's one widget counts.
   async overwritePreset(id: string, target: string, explicitSlots?: Slot[], newBoardId?: string): Promise<SlotPreset[]> {
     if (newBoardId !== undefined) this.boardFor("board", newBoardId);
-    const presets = await presetsStore.load();
-    if (!presets.find((p) => p.id === id)) throw new Error(`Preset ${id} not found`);
+    if (!(await presetsStore.load()).find((p) => p.id === id)) throw new Error(`Preset ${id} not found`);
     let rawSlots: Slot[];
     if (explicitSlots !== undefined) {
       rawSlots = explicitSlots;
@@ -4257,13 +4248,10 @@ export class StageController {
       throw new SlotsNotFoundError("A saved layout cannot be overwritten with no slots.", 400);
     }
     console.log(`[stage-controller] overwritePreset ${scrub(id)} (${scrub(rawSlots.length)} slots)`);
-    const updated = presets.map((p) =>
-      p.id === id
-        ? { ...p, slots: stripResolvedFields(rawSlots).map((s) => ({ ...s, id: randomUUID() })), ...(newBoardId !== undefined ? { boardId: newBoardId } : {}) }
-        : p,
+    const slots = stripResolvedFields(rawSlots).map((s) => ({ ...s, id: randomUUID() }));
+    return presetsStore.update((presets) =>
+      presets.map((p) => (p.id === id ? { ...p, slots, ...(newBoardId !== undefined ? { boardId: newBoardId } : {}) } : p)),
     );
-    await presetsStore.save(updated);
-    return updated;
   }
 
   // ── Views (content) ─────────────────────────────────────────────────

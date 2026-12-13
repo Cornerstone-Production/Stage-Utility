@@ -750,11 +750,15 @@ work is efficient from the start rather than optimised later.
 - **Serialise once per broadcast**, not once per client, and throttle
   high-frequency or O(n) payloads and drop frames that change nothing.
 - **Persist through `DataStore`.** It writes atomically and durably (temp file,
-  fsync, rename, directory fsync), serves readers only what has landed, hands
-  `update()` mutators a copy, and, when a file will not parse, moves it aside as
-  `.corrupt-<ts>` rather than treating it as empty and overwriting it. Never
-  hand-roll file writes. Each store declares itself `"config"` or `"runtime"` in
-  its constructor, which is what decides whether backups carry it.
+  fsync, rename, directory fsync), serves readers only what has landed, as a
+  copy, and hands `update()` mutators a copy. A change built on what the store
+  holds goes through `update()`, which runs it on the committed value in the
+  store's queue; `save()` is for a whole value that did not come from a read, and
+  `load()` then `save()` loses any save in between. When a file will not parse,
+  it moves it aside as `.corrupt-<ts>` rather than treating it as empty and
+  overwriting it. Never hand-roll file writes. Each store declares itself
+  `"config"` or `"runtime"` in its constructor, which is what decides whether
+  backups carry it.
 - **Key request-derived lookups with `Map`.** A store indexed by anything that
   arrives in a request (a view, display, plan or service-type id) holds a `Map`
   in memory and converts to a plain object only at the disk boundary.

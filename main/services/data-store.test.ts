@@ -27,6 +27,7 @@ process.env.STAGE_UTILITY_DATA = DATA_DIR;
 process.env.HOME = path.join(TMP, "home");
 
 const { DataStore } = await import("./data-store.js");
+const { enospc } = await import("./fixtures/tear-writes.js");
 
 after(async () => {
   await fs.rm(TMP, { recursive: true, force: true });
@@ -502,7 +503,7 @@ describe("the cache holds only what has landed on disk", () => {
       if (taken || args[1] !== file || !String(args[0]).endsWith(".tmp")) return real(...args);
       taken = true;
       reached();
-      if (await gate) throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+      if (await gate) throw enospc();
       return real(...args);
     };
     syncBuiltinESMExports();
@@ -520,6 +521,77 @@ describe("the cache holds only what has landed on disk", () => {
   const OLD: Doc = { count: 1, items: ["old"] };
   const NEW: Doc = { count: 2, items: ["new"] };
 
+  test("reload() after a restore rewrote the file returns what the restore wrote, though an older read finishes first", async () => {
+    // A first read parked on the pre-restore bytes; the restore rewrites the
+    // file; reload() reads the new one. The older read finishing first must not
+    // install its bytes, or reload() answers with what the restore replaced.
+    const { store, file } = freshStore();
+    await fs.mkdir(DATA_DIR, { recursive: true });
+    await fs.writeFile(file, JSON.stringify(OLD), "utf8");
+    const realRead = fsp.readFile!;
+    const parked: { reached: Promise<void>; release: () => void }[] = [];
+    const gates: { open: () => void; wait: Promise<void>; reached: () => void }[] = [];
+    for (let i = 0; i < 2; i++) {
+      let open!: () => void;
+      let reached!: () => void;
+      const wait = new Promise<void>((r) => (open = r));
+      const reachedP = new Promise<void>((r) => (reached = r));
+      gates.push({ open, wait, reached });
+      parked.push({ reached: reachedP, release: open });
+    }
+    let calls = 0;
+    fsp.readFile = async (...args: unknown[]) => {
+      if (args[0] !== file || calls >= gates.length) return realRead(...args);
+      const gate = gates[calls++]!;
+      const bytes = await realRead(...args);
+      gate.reached();
+      await gate.wait;
+      return bytes;
+    };
+    syncBuiltinESMExports();
+    try {
+      const first = store.load();
+      await parked[0]!.reached; // holds the pre-restore bytes
+      await fs.writeFile(file, JSON.stringify(NEW), "utf8"); // the restore
+      const reloading = store.reload();
+      await parked[1]!.reached; // holds the restored bytes
+      parked[0]!.release(); // the older read finishes first
+      await first;
+      parked[1]!.release();
+      assert.deepEqual(await reloading, NEW, "reload() answered with the bytes the restore replaced");
+    } finally {
+      fsp.readFile = realRead;
+      syncBuiltinESMExports();
+    }
+    assert.deepEqual(await store.load(), NEW);
+  });
+
+  test("reload() waits for a write in flight, so it never lands in the middle of one", async () => {
+    const { store, file } = freshStore();
+    await store.save(OLD);
+    const write = holdWrite(file);
+    try {
+      const saving = store.save(NEW);
+      await write.reached;
+      const reloading = store.reload();
+      await new Promise((r) => setImmediate(r));
+      write.land();
+      await saving;
+      assert.deepEqual(await reloading, NEW, "reload() read the file while the save was still on its way");
+    } finally {
+      write.restore();
+    }
+  });
+
+  test("load() hands out a copy: editing what it returned changes nothing the store serves or saves", async () => {
+    const { store, file } = freshStore();
+    await store.save(OLD);
+    (await store.load()).items.push("edited");
+    assert.deepEqual(await store.load(), OLD);
+    await store.update((c) => c); // nothing changed, so nothing written
+    assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")), OLD);
+  });
+
   test("a reload() while a save is in flight does not let the next update erase that save", async () => {
     // The cache was set before the write landed; reload() emptied it mid-write,
     // re-read the old bytes, and nothing put the save back once it landed. The
@@ -530,9 +602,9 @@ describe("the cache holds only what has landed on disk", () => {
     try {
       const saving = store.save(NEW);
       await write.reached;
-      await store.reload();
+      const reloading = store.reload();
       write.land();
-      await saving;
+      await Promise.all([saving, reloading]);
     } finally {
       write.restore();
     }
@@ -598,38 +670,54 @@ describe("the cache holds only what has landed on disk", () => {
     });
   }
 
-  test("a save's listeners are told what the store held before it, even when a reload read the new file first", async () => {
-    // The file is in place at the rename, before the save is served. A reload()
-    // in that gap reads the new bytes; the listener must still get the old value
-    // as `previous`, or a check comparing the two (button-ownership's orphan
-    // scan) sees no change.
+  test("a save's listeners are told what the store held before it, even when a read installed the new file first", async () => {
+    // The file is in place at the rename, before the save is served. A first
+    // read that reaches the disk in that gap installs the new bytes; the listener
+    // must still get what the store held when the save began as `previous`, or a
+    // check comparing the two (button-ownership's orphan scan) sees no change.
     const { store, file } = freshStore();
-    await store.save(OLD);
+    await fs.mkdir(DATA_DIR, { recursive: true });
+    await fs.writeFile(file, JSON.stringify(OLD), "utf8");
     const told: [Doc | null, Doc][] = [];
     store.onSaved((previous, next) => told.push([previous, next]));
-    const real = fsp.rename!;
-    let parked!: () => void;
-    const parkedP = new Promise<void>((r) => (parked = r));
-    let go!: () => void;
-    const goP = new Promise<void>((r) => (go = r));
+    const realRead = fsp.readFile!;
+    const realRename = fsp.rename!;
+    let readReached!: () => void;
+    const readReachedP = new Promise<void>((r) => (readReached = r));
+    let readGo!: () => void;
+    const readGoP = new Promise<void>((r) => (readGo = r));
+    let renamed!: () => void;
+    const renamedP = new Promise<void>((r) => (renamed = r));
+    let landGo!: () => void;
+    const landGoP = new Promise<void>((r) => (landGo = r));
+    fsp.readFile = async (...args: unknown[]) => {
+      if (args[0] !== file) return realRead(...args);
+      readReached();
+      await readGoP; // parked BEFORE reading
+      return realRead(...args);
+    };
     fsp.rename = async (...args: unknown[]) => {
-      await real(...args);
+      await realRename(...args);
       if (args[1] !== file) return;
-      parked();
-      await goP;
+      renamed();
+      await landGoP; // the file is in place; the save is not yet served
     };
     syncBuiltinESMExports();
     try {
+      const first = store.load();
+      await readReachedP;
       const saving = store.save(NEW);
-      await parkedP;
-      assert.deepEqual(await store.reload(), NEW, "precondition: the reload read the landed file");
-      go();
+      await renamedP;
+      readGo(); // reads the saved bytes and installs them
+      assert.deepEqual(await first, NEW, "precondition: the first read found the landed file");
+      landGo();
       await saving;
     } finally {
-      fsp.rename = real;
+      fsp.readFile = realRead;
+      fsp.rename = realRename;
       syncBuiltinESMExports();
     }
-    assert.deepEqual(told, [[OLD, NEW]]);
+    assert.deepEqual(told, [[null, NEW]]);
   });
 
   test("two updates queued while a write is held both land, in order", async () => {
