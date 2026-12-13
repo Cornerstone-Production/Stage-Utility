@@ -31,6 +31,7 @@ const {
   recalcAttendance,
   ServiceIsLiveError,
   setItemTimes,
+  rebuildServiceRecords,
   WindowTrimsDataError,
 } = await import("./history-edit.js");
 const { applyItemTimeEdits } = await import("./history-item-times.js");
@@ -1326,5 +1327,44 @@ describe("Recalculate on a record it cannot re-base", () => {
     const after = (await attendanceStore.get("unal-rc"))!;
     assert.deepEqual(after.samples.map((s) => s.attendance), [30, 40, 50]);
     assert.equal(after.attendanceBaseline, 100);
+  });
+});
+
+// Window edit and rebuild re-derive the figures the same way Recalculate does,
+// and say the same thing, once the record is saved and not before: a refused
+// edit changes nothing, so it reports nothing re-derived.
+describe("window edit and rebuild on a record they cannot re-base", () => {
+  const legacy = (key: string) => ({ ...record(key, 0, [500, 520, 540], 0), attendanceBaseline: null }) as never;
+  const notRebased = (lines: string[], key: string, action: string) =>
+    lines.filter((l) => l.startsWith(`[history] ${key}: ${action} `) && l.includes("not re-based"));
+
+  it("a window edit leaves a legacy record's raw counts and says so once", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    await attendanceStore.upsert(legacy("legacy-we"));
+    await editServiceWindow("legacy-we", { startedAt: new Date(T0 - 60_000).toISOString() });
+    const after = (await attendanceStore.get("legacy-we"))!;
+    assert.deepEqual(after.samples.map((s) => s.attendance), [500, 520, 540]);
+    assert.equal(after.attendanceBaseline, null);
+    assert.equal(notRebased(lines, "legacy-we", "window edit").length, 1, lines.join("\n"));
+  });
+
+  it("a refused window edit reports nothing re-derived", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    // Three hours of readings, cut to the first ten minutes: the taper keeps
+    // the early ones and the trim drops the rest, so samples remain to re-derive.
+    const raws = Array.from({ length: 180 }, (_, i) => 500 + i);
+    await attendanceStore.upsert({ ...record("legacy-wr", 0, raws, 0), attendanceBaseline: null } as never);
+    await assert.rejects(() => editServiceWindow("legacy-wr", { endedAt: new Date(T0 + 10 * 60_000).toISOString() }), WindowTrimsDataError);
+    assert.deepEqual(notRebased(lines, "legacy-wr", "window edit"), [], lines.join("\n"));
+  });
+
+  it("a rebuild leaves a record joined without aligning as stored and says so once", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    await attendanceStore.upsert({ ...record("unal-rb", 100, [130, 140, 150], 0), attendanceUnaligned: true } as never);
+    await rebuildServiceRecords("unal-rb");
+    const after = (await attendanceStore.get("unal-rb"))!;
+    assert.deepEqual(after.samples.map((s) => s.attendance), [30, 40, 50]);
+    assert.equal(after.attendanceBaseline, 100);
+    assert.equal(notRebased(lines, "unal-rb", "rebuild").length, 1, lines.join("\n"));
   });
 });

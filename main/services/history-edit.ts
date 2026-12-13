@@ -359,11 +359,12 @@ export const editServiceWindow = oneEditAtATime(async function editServiceWindow
   }
 
   const att = rewindow(await attendanceStore.get(serviceKey));
+  let attSkipped: RebaseSkipped | null = null;
   if (att) {
     const before = att.samples.length;
     att.samples = rewindowSamples(att, await taperMs());
     trim.samples = before - att.samples.length;
-    recompute(att, "window edit");
+    attSkipped = recomputeAttendance(att);
   }
 
   const spl = rewindow(await splHistoryStore.get(serviceKey));
@@ -401,6 +402,7 @@ export const editServiceWindow = oneEditAtATime(async function editServiceWindow
   if (att) {
     await attendanceStore.upsert(att);
     broadcast("attendance:history", att);
+    sayNotRebased(serviceKey, "window edit", attSkipped);
   }
   if (spl) {
     await splHistoryStore.upsert(spl);
@@ -588,17 +590,16 @@ const REBASE_SKIPPED: Record<RebaseSkipped, string> = {
 };
 
 /**
- * recomputeAttendance, and one line on the log when it left the samples and
- * the baseline as stored. Every History action that re-derives a record's
- * figures goes through here, so the reason reads the same from each.
+ * One line on the log when recomputeAttendance left a record's samples and
+ * baseline as stored. Called once the record is saved, so an edit refused or a
+ * write that failed does not report a change that never landed. Every History
+ * action that re-derives a record's figures says it here, in the same words.
  */
-function recompute(att: ServiceAttendance, action: string): void {
-  const skipped = recomputeAttendance(att);
-  if (skipped) {
-    console.log(
-      `[history] ${scrub(att.serviceKey)}: ${scrub(action)} re-derived the attendance figures; samples not re-based: ${scrub(REBASE_SKIPPED[skipped])}`,
-    );
-  }
+function sayNotRebased(serviceKey: string, action: string, skipped: RebaseSkipped | null): void {
+  if (!skipped) return;
+  console.log(
+    `[history] ${scrub(serviceKey)}: ${scrub(action)} re-derived the attendance figures; samples not re-based: ${scrub(REBASE_SKIPPED[skipped])}`,
+  );
 }
 
 /** Re-derive attendance aggregates from the current samples (no window change) —
@@ -608,9 +609,10 @@ export const recalcAttendance = oneEditAtATime(async function recalcAttendance(s
   forgetAll(serviceKey); // see editServiceWindow
   const att = await attendanceStore.get(serviceKey);
   if (!att) return;
-  recompute(att, "Recalculate");
+  const skipped = recomputeAttendance(att);
   await attendanceStore.upsert(att);
   broadcast("attendance:history", att);
+  sayNotRebased(serviceKey, "Recalculate", skipped);
 });
 
 /**
@@ -817,13 +819,14 @@ export const rebuildServiceRecords = oneEditAtATime(async function rebuildServic
     // exists, so it is `rebuilt` whenever it is here.
     const att = await attendanceStore.get(serviceKey);
     if (att) {
-      recompute(att, "rebuild");
+      const skipped = recomputeAttendance(att);
       outcome.attendance = { rebuilt: true, items: att.samples.length, missing: false };
       pending.push({
         name: "attendance",
         write: async () => {
           await attendanceStore.upsert(att);
           broadcast("attendance:history", att);
+          sayNotRebased(serviceKey, "rebuild", skipped);
         },
       });
     }
@@ -1757,8 +1760,9 @@ export const mergeServiceRecords = oneEditAtATime(async function mergeServiceRec
     if (srcAt.attendanceUnaligned || aligned.frames === "unknown") tgtAt.attendanceUnaligned = true;
     tgtAt.endedAt = laterEnd(tgtAt.endedAt, srcAt.endedAt);
     tgtAt.totalAttendance = Math.max(tgtAt.totalAttendance, srcAt.totalAttendance);
-    recompute(tgtAt, "merge");
+    const skipped = recomputeAttendance(tgtAt);
     await attendanceStore.upsert(tgtAt);
+    sayNotRebased(targetKey, "merge", skipped);
     await deleteAnnounced(attendanceStore, ATTENDANCE_REMOVED_CHANNEL, sourceKey);
     broadcast("attendance:history", tgtAt);
     outcome.merged.push("attendance");
