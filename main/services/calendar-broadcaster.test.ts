@@ -429,6 +429,36 @@ describe("what the grid is built from changing", () => {
     assert.equal(reads, 1);
   });
 
+  it("Refresh now's wall refresh reads after the calendar cache was cleared", async (t) => {
+    captureConsole(t, "log");
+    (stageController as unknown as { state: Record<string, unknown> }).state = {
+      ...stageController.getState(),
+      planMode: "manual",
+      planId: null,
+      serviceTypeId: null,
+      views: [{ id: "v-cal", name: "Office Calendar", kind: "calendar", createdAt: "" }],
+    };
+    const { pcoCalendarService } = await import("./pco-calendar-service.js");
+    let cleared = false;
+    const realClear = pcoCalendarService.clearCache.bind(pcoCalendarService);
+    pcoCalendarService.clearCache = () => {
+      cleared = true;
+      realClear();
+    };
+    let clearedAtRead: boolean | null = null;
+    answer = () => {
+      clearedAtRead ??= cleared;
+      return grid([]);
+    };
+    try {
+      await stageController.refresh(true);
+      await startedRead();
+    } finally {
+      pcoCalendarService.clearCache = realClear;
+    }
+    assert.equal(clearedAtRead, true, "the walls read the calendar client's stale cache");
+  });
+
   it("any settings write that moves the zone refreshes the grid, not only the zone route", async () => {
     // Every path in and out of settings funnels through syncTimeZone. A restore is
     // not driven here: it writes the file and the process exits about a second
