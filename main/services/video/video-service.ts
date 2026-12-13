@@ -49,7 +49,7 @@ import { probeFeed, type ProbeResult } from "./probe.js";
 import { InFlight } from "./in-flight.js";
 import { ProbeScheduler } from "./probe-scheduler.js";
 import { PULL_START_TIMEOUT_MS, pullSource } from "./reconcile-plan.js";
-import { withoutCredentials } from "./redact-url.js";
+import { urlWithoutCredentials } from "./redact-url.js";
 import { RelayLogWatcher, type RelayLogEvent } from "./relay-log.js";
 import { RelayReconcileError, type RelayFeed, type RelayPath, type VideoRelay } from "./relay.js";
 import { flushSeen, forgetSeen, lastSeenAt, loadSeen, noteSeen } from "./seen-store.js";
@@ -1342,7 +1342,7 @@ class VideoService {
       const decision = this.dialOutage.fail(feed.id, "dial", now);
       if (decision.log) {
         console.warn(
-          `[video] ${scrub(feed.name)}: nothing from ${scrub(withoutCredentials(url))} within ` +
+          `[video] ${scrub(feed.name)}: nothing from ${scrub(urlWithoutCredentials(url))} within ` +
             `${scrub(PULL_START_TIMEOUT_MS / 1000)} s of the relay asking — check the device is on and the address and path are right${scrub(decision.note)}`,
         );
       }
@@ -1364,14 +1364,14 @@ class VideoService {
    *
    * The line is built whole and scrubbed whole: the reason names the camera's
    * host, and the feed name came off an HTTP body. The address goes through
-   * withoutCredentials(); the probe itself never puts a credential in a reason.
+   * urlWithoutCredentials(); the probe itself never puts a credential in a reason.
    */
   private reportProbe(feed: VideoFeed, result: ProbeResult, now: number): void {
     if (result.state === "failed") {
       if (feed.source.kind !== "pull") return;
       const decision = this.dialOutage.fail(feed.id, "dial", now);
       if (!decision.log) return;
-      const line = `${feed.name}: ${result.reason} (${withoutCredentials(feed.source.url)})${decision.note}`;
+      const line = `${feed.name}: ${result.reason} (${urlWithoutCredentials(feed.source.url)})${decision.note}`;
       console.warn(`[video] ${scrub(line)}`);
     } else if (result.state === "ready") {
       this.reportDeviceAnswering(feed, now);

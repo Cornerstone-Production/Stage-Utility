@@ -49,7 +49,7 @@ function stubFetch(): void {
       statusText: "OK",
       headers: new Headers(headers),
       json: async () => ({ data: [], included: [] }),
-      text: async () => "{}",
+      text: async () => JSON.stringify({ data: [], included: [] }),
     } as unknown as Response;
   }) as typeof fetch;
 }
@@ -186,7 +186,7 @@ describe("PCO rate headroom", () => {
         statusText: served > 1 ? "OK" : "Too Many Requests",
         headers: new Headers(served > 1 ? rate(5) : { ...rate(100), "Retry-After": "0" }),
         json: async () => ({ data: [], included: [] }),
-        text: async () => "{}",
+        text: async () => JSON.stringify({ data: [], included: [] }),
       } as unknown as Response;
     }) as typeof fetch;
 

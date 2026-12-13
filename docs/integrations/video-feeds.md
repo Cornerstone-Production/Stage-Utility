@@ -878,7 +878,9 @@ from the server:
   written, and `saving the last-seen time is working again`.
 - The relay's own bookkeeping failing, each once per outage and once more
   when it works again: `could not stop the relay` and `stopping the relay is
-  working again`; a start or stop step that could not run while the relay
+  working again`. A relay that would not stop reads as failing with that
+  reason, is stopped again on the backoff, and nothing starts until it has
+  stopped; a start or stop step that could not run while the relay
   was up (reading the feed list, say) and `the relay's start and stop steps
   are working again`; `could not read`, `write` or `remove relay.pid` and
   `relay.pid can be read`, `written` or `removed again`.
@@ -905,7 +907,10 @@ from the server:
   It shares the dial line's one-per-outage rule and its recovery, so a camera
   that is down writes one line whether the relay's dial or a check found it
   first, and `the device is answering again` once. The address is logged
-  without any username or password. `could not check the pulled feeds` when a
+  without any username or password, and a query value named like a credential
+  (password, token, key, sig, signature, secret and the rest, in any case,
+  including `authToken`-style names) is hidden too. A secret in the URL path
+  is not hidden, so do not put one there. `could not check the pulled feeds` when a
   round cannot read the feed list.
 - B-frames detected on a feed, with which setting to change.
 - A push feed's password rotating, and whether it dropped the device that

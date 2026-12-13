@@ -71,6 +71,12 @@ const REQUEST_FACING = [
   // press started being surfaced on /log, which is when it acquired the
   // exposure.
   "action-invoke.ts",
+  // Its import and export lines name service keys, session ids and reasons
+  // out of the archive uploaded to POST /api/archive/inspect and /import.
+  "archive/archive-bundle.ts",
+  // Its refusal line names entry names, service keys and session ids out of
+  // the archive uploaded to POST /api/archive/inspect and /import, scrubbed.
+  "archive/archive-unzip.ts",
   // Its one warning names the serviceKey GET /api/baptism/lane was asked for,
   // verbatim off the query string.
   "archive/baptism-lane.ts",
@@ -341,7 +347,6 @@ const UNAUDITED =
 const NOT_SCANNED = new Map<string, string>([
   ["app-paths.ts", UNAUDITED],
   ["app-root.ts", UNAUDITED],
-  ["archive/archive-bundle.ts", UNAUDITED],
   ["archive/csv-appender.ts", UNAUDITED],
   // Its one line reports a failed save of automation-log.json itself — a
   // filesystem error (ENOSPC, EACCES) — never an entry's ruleName/detail/caller,
@@ -481,6 +486,12 @@ function requestFacingFiles(): string[] {
     // logged nothing at all until a refused press started being surfaced on
     // /log, which is when it acquired the exposure.
     path.join(HERE, "action-invoke.ts"),
+    // Its import and export lines name service keys, session ids and reasons
+    // out of an uploaded archive.
+    path.join(HERE, "archive/archive-bundle.ts"),
+    // Its refusal line names entry names, service keys and session ids out of
+    // the archive uploaded to POST /api/archive/inspect and /import.
+    path.join(HERE, "archive/archive-unzip.ts"),
     // Names the service keys it moves arrival counts between; see REQUEST_FACING.
     path.join(HERE, "attendance-recorder.ts"),
     // Rule names are typed into an HTTP body and action detail carries whatever a

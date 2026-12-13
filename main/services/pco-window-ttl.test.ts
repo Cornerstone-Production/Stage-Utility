@@ -61,7 +61,7 @@ describe("MEDIUM cache TTL inside a service window", () => {
         statusText: "OK",
         headers: new Headers(),
         json: async () => ({ data: [], included: [] }),
-        text: async () => "{}",
+        text: async () => JSON.stringify({ data: [], included: [] }),
       } as unknown as Response;
     }) as typeof fetch;
     pcoService.clearCache();

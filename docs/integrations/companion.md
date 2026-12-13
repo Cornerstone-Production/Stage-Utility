@@ -1053,6 +1053,8 @@ a Companion variable id, and anything else may not resolve.
 
 Production marks the talkback vocalist in Planning Center by adding a marker to
 their note for that event, alongside the slot number they already use: `4 TB`.
+The slot is the first number in the note, read with the marker itself left out, so a
+marker that carries digits (`IEM2`) still gives the slot in `IEM2 4`: four.
 
 In Stage Utility, on the **Automation** page:
 

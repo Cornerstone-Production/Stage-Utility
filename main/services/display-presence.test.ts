@@ -70,6 +70,23 @@ describe("what is published is bounded", () => {
     }
   });
 
+  it("heartbeats for made-up ids neither grow the broadcast, bump rev, nor are held", () => {
+    setKnownOutputIds(() => new Set(["out-a"]));
+    try {
+      displayHeartbeat("out-a");
+      const rev = presenceSnapshot().rev;
+      const frames = sent.length;
+      for (let i = 0; i < 300; i++) displayHeartbeat(`made-up-${i}`);
+      assert.equal(sent.length, frames, "a made-up id broadcast displays:presence");
+      assert.equal(presenceSnapshot().rev, rev, "a made-up id bumped rev");
+      assert.deepEqual(presenceSnapshot().connected, ["out-a"], "a made-up id counted as connected");
+      setKnownOutputIds(null); // publishes everything held, so what is held shows
+      assert.equal(presenceSnapshot().connected.some((k) => k.startsWith("made-up-")), false, "a made-up id was held");
+    } finally {
+      setKnownOutputIds(null);
+    }
+  });
+
   it("an id longer than 128 characters is ignored", () => {
     displayHeartbeat("x".repeat(129));
     assert.equal(seenAt(presenceSnapshot(), "x".repeat(129)), undefined);
@@ -77,7 +94,7 @@ describe("what is published is bounded", () => {
     assert.ok(seenAt(presenceSnapshot(), "x".repeat(128)) !== undefined);
   });
 
-  it("the sweep drops a stray id once it is past the TTL, and keeps a known output", () => {
+  it("a stray id is never held, past the TTL or before it, and a known output is kept", () => {
     mock.timers.enable({ apis: ["Date"], now: 1_000_000_000_000 });
     setKnownOutputIds(() => new Set(["out-a"]));
     try {

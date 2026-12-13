@@ -286,6 +286,9 @@ describe("the poll's connection verdict", () => {
     reaperService.setConnectionListener(() => {});
     reaperService.configure("", 0);
     reaperService.stop();
+    // The stubs are own properties on the singleton; deleting them restores the prototype's.
+    delete (poll as Partial<Poll>).scheduleIn;
+    delete (poll as Partial<Poll>).scheduleReconnect;
   });
 
   /** Configure and drive ONE poll, with both schedulers stubbed out. */
@@ -317,5 +320,89 @@ describe("the poll's connection verdict", () => {
       "a machine whose transport could not be read was reported as connected",
     );
     assert.match(reports[0].message ?? "", /was not REAPER's transport/);
+  });
+});
+
+describe("record is one press at a time, and never presses on a guess", () => {
+  type Poll = { connect: () => Promise<void>; scheduleIn: (ms: number) => void; scheduleReconnect: () => void };
+  const poll = reaperService as unknown as Poll;
+
+  afterEach(() => {
+    reaperDeps.fetch = realFetch;
+    reaperService.setConnectionListener(() => {});
+    reaperService.configure("", 0);
+    reaperService.stop();
+    // The stubs are own properties on the singleton; deleting them restores the prototype's.
+    delete (poll as Partial<Poll>).scheduleIn;
+    delete (poll as Partial<Poll>).scheduleReconnect;
+  });
+
+  test("two record actions at once press the toggle once, so the recording keeps running", async () => {
+    // GUARD. A REAPER that is stopped, whose Record toggle (1013) flips it.
+    let recording = false;
+    const presses: string[] = [];
+    reaperDeps.fetch = (async (input: unknown) => {
+      const url = String(input);
+      await new Promise((r) => setTimeout(r, 5)); // a real round trip: both reads land before either press
+      let body = "";
+      if (url.endsWith("/TRANSPORT")) body = line(recording ? 5 : 0);
+      else if (url.endsWith("/1013")) {
+        presses.push(url);
+        recording = !recording;
+      }
+      return { ok: true, status: 200, text: async () => body } as unknown as Response;
+    }) as typeof fetch;
+    configured();
+
+    const results = await Promise.all([reaperService.transport("record"), reaperService.transport("record")]);
+
+    assert.equal(results.every((r) => r.ok), true);
+    assert.equal(presses.length, 1, "the second record pressed the toggle and stopped the recording");
+    assert.equal(recording, true);
+  });
+
+  test("a playstate that is empty or not a number is unread, so Record does not press", async () => {
+    for (const body of ["TRANSPORT\t\t12.5\t0\t0:12.500", "TRANSPORT\tabc\t12.5", "TRANSPORT\t \t12.5"]) {
+      assert.equal(parseTransport(body).read, false, JSON.stringify(body));
+      stubReaper({ transportBody: body });
+      configured();
+      const result = await reaperService.transport("record");
+      assert.equal(result.ok, false);
+      assert.deepEqual(calls.map((c) => c.url), ["http://reaper.example:8080/_/TRANSPORT"], `pressed on ${JSON.stringify(body)}`);
+    }
+  });
+
+  test("record on an already-recording machine polls at once so the indicator catches up", async () => {
+    const delays: number[] = [];
+    poll.scheduleIn = (ms) => { delays.push(ms); };
+    poll.scheduleReconnect = () => {};
+    stubReaper({ playstate: 5 });
+    reaperService.configure("reaper.example", 8080); // running: the poll is scheduled, not driven
+    await poll.connect();
+    delays.length = 0;
+    const result = await reaperService.transport("record");
+    assert.deepEqual(result, { ok: true, detail: "already recording" });
+    assert.deepEqual(delays, [0], "no immediate poll followed the already-recording answer");
+  });
+
+  test("a record action during an outage does not hide the recovery", async () => {
+    // GUARD. transport() used to publish its own read as connected, so the poll's
+    // "was it down?" check passed and the badge stayed on "Can't reach" for good.
+    const reports: { state: string }[] = [];
+    poll.scheduleIn = () => {};
+    poll.scheduleReconnect = () => {};
+    reaperService.setConnectionListener((state) => reports.push({ state }));
+    reaperDeps.fetch = (async () => {
+      throw new Error("fetch failed");
+    }) as typeof fetch;
+    reaperService.configure("reaper.example", 8080);
+    await poll.connect();
+    assert.equal(reports.at(-1)?.state, "error");
+
+    stubReaper({ playstate: 0 });
+    await reaperService.transport("record");
+    await poll.connect();
+
+    assert.equal(reports.at(-1)?.state, "connected", "the outage never ended");
   });
 });

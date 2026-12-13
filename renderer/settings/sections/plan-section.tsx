@@ -20,6 +20,7 @@ import {
 import type { SectionProps } from "../types";
 import { ChecklistSources } from "./checklist-sources";
 import { ExportPlanDialog } from "./export-plan-dialog";
+import { nextAllowedTypes } from "./plan-allowed-types";
 
 export function PlanSection({
   stageState,
@@ -36,15 +37,7 @@ export function PlanSection({
   // Toggle which service types are "active" — the ones auto plan mode follows and
   // the manual picker is limited to. An empty allowed-list means "all active".
   function toggleActive(id: string, checked: boolean) {
-    let next: string[];
-    if (allowed.length === 0) {
-      next = checked ? [] : serviceTypes.map((st) => st.id).filter((sid) => sid !== id);
-    } else if (checked) {
-      next = [...allowed, id];
-      if (next.length === serviceTypes.length) next = []; // all on → normalize to "all active"
-    } else {
-      next = allowed.filter((sid) => sid !== id);
-    }
+    const next = nextAllowedTypes(allowed, serviceTypes, id, checked);
     handlers.handleSetAllowedServiceTypes(next).catch(() => {});
   }
 

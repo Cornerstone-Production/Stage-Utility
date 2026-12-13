@@ -55,3 +55,16 @@ export function withoutUnsafeKeys<T extends object>(obj: T): T {
   }
   return (clean ?? obj) as T;
 }
+
+/**
+ * Is this name safe as a field of a plain data object built from a file (a CSV
+ * column, a meter's metric name)?
+ *
+ * Narrower than isSafeKey: "prototype" is an ordinary name on an object that
+ * is not a function, and a meter or a CSV may use it. "__proto__" reaches the
+ * object's prototype on any write, and "constructor" reads as Object itself,
+ * so writing through `obj[name].x` lands on Object.
+ */
+export function isSafeFieldName(key: string): boolean {
+  return key !== "__proto__" && key !== "constructor";
+}
