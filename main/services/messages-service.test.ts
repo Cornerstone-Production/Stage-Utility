@@ -370,6 +370,31 @@ describe("the alert expiring", () => {
     for (let i = 0; i < 500; i++) mock.timers.tick(1);
   };
 
+  test("an alert stored to run for weeks ends with its 30 seconds, armed once", async (t) => {
+    const arms = t.mock.method(globalThis, "setTimeout");
+    const svc = await boot({
+      lastClearedDate: "2026-10-07",
+      messages: [stored({ id: hex(1), alert: true, at: TEN_AM - 1000, alertUntil: TEN_AM + 40 * DAY })],
+    });
+    halfSecond();
+    assert.ok(arms.mock.callCount() < 5, `the alert timer was armed ${arms.mock.callCount()} times in 500 ms`);
+    mock.timers.tick(ALERT_MS);
+    assert.deepEqual(svc.state().alerts, [], "the alert is still up a minute later");
+  });
+
+  test("an alert stamped ahead by a clock that was then set back ends 30 seconds after start", async (t) => {
+    const arms = t.mock.method(globalThis, "setTimeout");
+    const at = TEN_AM + 40 * DAY;
+    const svc = await boot({
+      lastClearedDate: "2026-10-07",
+      messages: [stored({ id: hex(1), alert: true, at, alertUntil: at + ALERT_MS })],
+    });
+    halfSecond();
+    assert.ok(arms.mock.callCount() < 5, `the alert timer was armed ${arms.mock.callCount()} times in 500 ms`);
+    mock.timers.tick(ALERT_MS);
+    assert.deepEqual(svc.state().alerts, [], "the alert is still up a minute later");
+  });
+
   test("the clock set back weeks while an alert runs does not spin its timer", async (t) => {
     mock.timers.reset();
     mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: TEN_AM });
