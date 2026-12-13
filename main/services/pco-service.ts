@@ -1875,6 +1875,25 @@ class PcoService {
   }
 
   /**
+   * One of getLive's side reads: a failure answers `fallback` and is reported once
+   * per outage, and any successful read, an empty answer included, closes the
+   * outage with its recovery line. Not rethrown: the live reading is what the
+   * caller asked for, and it is not failed for a read it can do without.
+   */
+  private async readOrDegrade<T>(read: Promise<T>, errors: RepeatLog, fallback: T): Promise<T> {
+    try {
+      const value = await read;
+      const recovered = errors.ok(Date.now());
+      if (recovered.line) console.log(scrub(recovered.line));
+      return value;
+    } catch (err) {
+      const decision = errors.fail(errorMessage(err), Date.now());
+      if (decision.line) console.warn(scrub(decision.line));
+      return fallback;
+    }
+  }
+
+  /**
    * Mirror PCO's green timer, which always counts DOWN. While a plan item is live
    * → that item's planned length from when it went live ("item" mode). Otherwise
    * → the time until the service starts ("preservice" mode, e.g. PCO's "6 days").
@@ -1920,17 +1939,11 @@ class PcoService {
     // Times that cannot be read leave the service time unknown, as no times did: the
     // live reading itself is what this answers, and it is not failed for them.
     // The line says once per outage what is lost, as the rundown's below does.
-    let timesRead = true;
-    const planTimes = await this.getPlanTimes(appId, secret, serviceTypeId, planId).catch((err: unknown) => {
-      timesRead = false;
-      const decision = this.liveTimesErrors.fail(errorMessage(err), Date.now());
-      if (decision.line) console.warn(scrub(decision.line));
-      return [] as PlanTime[];
-    });
-    if (timesRead) {
-      const recovered = this.liveTimesErrors.ok(Date.now());
-      if (recovered.line) console.log(scrub(recovered.line));
-    }
+    const planTimes = await this.readOrDegrade(
+      this.getPlanTimes(appId, secret, serviceTypeId, planId),
+      this.liveTimesErrors,
+      [] as PlanTime[],
+    );
     const serviceTime = this.pickServiceTime(planTimes.filter((t) => t.timeType === "service"));
     const serviceTimeId = serviceTime?.id ?? null;
     const serviceTimeStartsAt = serviceTime?.startsAt ?? null;
@@ -1958,17 +1971,11 @@ class PcoService {
     // Not rethrown: a rundown blip must not blank a running countdown, and the
     // caller (live-poller) has no better answer than "carry the last state",
     // which is what falling through already does.
-    const planItems = await this.listPlanItems(appId, secret, serviceTypeId, planId).catch(
-      (err: unknown) => {
-        const decision = this.rundownErrors.fail(errorMessage(err), Date.now());
-        if (decision.line) console.warn(scrub(decision.line));
-        return [] as PlanItemDTO[];
-      },
+    const planItems = await this.readOrDegrade(
+      this.listPlanItems(appId, secret, serviceTypeId, planId),
+      this.rundownErrors,
+      [] as PlanItemDTO[],
     );
-    if (planItems.length > 0) {
-      const recovered = this.rundownErrors.ok(Date.now());
-      if (recovered.line) console.log(scrub(recovered.line));
-    }
     // The live item, from the cached rundown. Both `title` and `lengthSec` used
     // to come off the `include=items` payload on this same request; they are the
     // same two PCO attributes (`title`, `length`) under listPlanItems' names.
