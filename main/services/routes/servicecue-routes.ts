@@ -192,8 +192,14 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
         error(res, "body.serviceTypeId (string) required");
         return;
       }
-      json(res, await stageController.seedServiceCueRoles(serviceTypeId));
-      servicecuePublisher.nudge();
+      try {
+        json(res, await stageController.seedServiceCueRoles(serviceTypeId));
+        servicecuePublisher.nudge();
+      } catch (err) {
+        // The same failure as the note categories above, so the same answer: 502, or
+        // 400 for an id Planning Center was never asked about, not the generic 500.
+        pcoReadFailed(res, "roles seed", err);
+      }
       return;
     }
 

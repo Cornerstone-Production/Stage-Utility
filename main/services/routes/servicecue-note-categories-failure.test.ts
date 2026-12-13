@@ -85,3 +85,37 @@ describe("GET /api/servicecue/note-categories", () => {
     }
   });
 });
+
+// Make a role for each reads the same categories, so it fails the same way: a Planning
+// Center read that cannot be done is the upstream's failure, not a 500 from this app.
+describe("POST /api/servicecue/roles/seed", () => {
+  const seed = (serviceTypeId: string) =>
+    callRoute(serviceCueRoutes, "/api/servicecue/roles/seed", { method: "POST", body: { serviceTypeId } });
+
+  it("answers 502 and logs [pco] when Planning Center cannot be read, as the note categories route does", async (t) => {
+    status = 401;
+    const lines = captureConsole(t, "warn", "log");
+    const res = await seed("100");
+    assert.equal(res.status, 502, JSON.stringify(res.json));
+    assert.match(lines.join("\n"), /\[pco\] roles seed read failed/);
+  });
+
+  it("answers 400 for an id that is not a Planning Center id, and asks nobody", async (t) => {
+    captureConsole(t, "warn", "log");
+    const res = await seed("../x");
+    assert.equal(res.status, 400, JSON.stringify(res.json));
+    assert.equal(asked, 0);
+  });
+
+  it("says Planning Center is not connected, not that it listed no categories", async (t) => {
+    ctl.pcoAppId = null;
+    ctl.pcoSecret = null;
+    const lines = captureConsole(t, "warn", "log");
+    const res = await seed("100");
+    assert.equal(res.status, 200, JSON.stringify(res.json));
+    assert.equal(asked, 0);
+    const said = lines.filter((l) => l.startsWith("[servicecue]")).join("\n");
+    assert.match(said, /Planning Center is not connected/);
+    assert.doesNotMatch(said, /listed no categories/);
+  });
+});
