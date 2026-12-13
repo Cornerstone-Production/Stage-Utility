@@ -83,18 +83,20 @@ describe("a view pinned to a stored layout the reader skips", () => {
 
 describe("reading the layouts after a save", () => {
   it("writes nothing: a read rewrites the file only when a migration or a slug changed it", async () => {
-    const r = await callRoute(serviceCueRoutes, "/api/servicecue/layouts", {
-      method: "POST",
-      body: { layouts: [{ id: "n1", name: "Layout 1", order: 0, columnRoles: [], showMaxSpl: false, autoNamed: true }] },
-    });
-    assert.equal(r.status, 200, r.body);
+    // Watched from before the save: the save's own orphan sweep reads the list, and a read that
+    // rewrote the file would do it there, inside the POST, where a watch opened after it misses it.
     const log = mock.method(console, "log", () => undefined);
     try {
+      const r = await callRoute(serviceCueRoutes, "/api/servicecue/layouts", {
+        method: "POST",
+        body: { layouts: [{ id: "n1", name: "Layout 1", order: 0, columnRoles: [], showMaxSpl: false, autoNamed: true }] },
+      });
+      assert.equal(r.status, 200, r.body);
       const before = readFileSync(file, "utf8");
       await callRoute(serviceCueRoutes, "/api/servicecue/layouts");
       await callRoute(serviceCueRoutes, "/api/servicecue/layouts");
       assert.equal(readFileSync(file, "utf8"), before, "a read wrote the layouts file");
-      assert.deepEqual(log.mock.calls.map((c) => String(c.arguments[0])).filter((l) => l.includes("migrated")), []);
+      assert.deepEqual(log.mock.calls.map((c) => String(c.arguments[0])).filter((l) => l.includes("migrated")), [], "a read after a save rewrote the file");
     } finally {
       log.mock.restore();
     }
