@@ -123,6 +123,13 @@ export function splitServiceType(items: readonly string[]): string[] {
   );
 }
 
+/** What a stored bar reads as today: normalised, and migrated if an older build wrote it. */
+function current(raw: unknown): BarConfig {
+  const saved = normalize(raw as BarConfig);
+  if (saved.schema === SCHEMA) return saved;
+  return { items: splitServiceType(saved.items), mobileItems: splitServiceType(saved.mobileItems), schema: SCHEMA };
+}
+
 export const barConfigStore = {
   /**
    * Load the saved bar, rewriting it if an older build wrote it.
@@ -140,11 +147,7 @@ export const barConfigStore = {
       return null;
     }
 
-    cache = {
-      items: splitServiceType(saved.items),
-      mobileItems: splitServiceType(saved.mobileItems),
-      schema: SCHEMA,
-    };
+    cache = current(saved);
     // Only when a bar actually changed. Every install crosses this once and most
     // of them have nothing to rewrite; a line on every start would be noise, and
     // a line on the one start that moved somebody's bar is the thing you want to
@@ -186,19 +189,20 @@ export const barConfigStore = {
     // `items` — overwrites the kept value with undefined, and normalising then
     // turned it into an empty list. Saving a phone set wiped the desktop bar and
     // every operator's arrangement with it. Guarded in bar-config-store.test.ts.
-    const saved = normalize({
-      items: next.items ?? cache.items,
-      mobileItems: next.mobileItems ?? cache.mobileItems,
-      // Re-stamped on every write, not carried from `cache`. What this file now
-      // holds is what the bar editor just saved against the current catalogue,
-      // whether or not `init` managed to write its stamp — and an unstamped save
-      // would be migrated on the next start, putting back a service type the
-      // operator had just dragged off.
-      schema: SCHEMA,
+    //
+    // Built inside the store's queue on what is committed then, so a save of the
+    // other list landing meanwhile is kept, and served once it is on disk.
+    cache = await store.update((raw) => {
+      const base = current(raw);
+      return normalize({
+        items: next.items ?? base.items,
+        mobileItems: next.mobileItems ?? base.mobileItems,
+        // Re-stamped on every write: what this file now holds is what the bar
+        // editor just saved against the current catalogue, whether or not `init`
+        // managed to write its stamp.
+        schema: SCHEMA,
+      });
     });
-    // Served once it is on disk: a save that fails leaves the bar as it was.
-    await store.save(saved);
-    cache = saved;
     return cache;
   },
 };
