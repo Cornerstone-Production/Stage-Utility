@@ -22,7 +22,7 @@ import {
 } from "./broadcaster.js";
 import { DEFAULT_SETTLE_MS, OutageLog } from "./repeat-log.js";
 import { serviceWindow } from "./service-window.js";
-import { backoffMs, cleared } from "./timers.js";
+import { armTimeout, backoffMs, cleared } from "./timers.js";
 
 /** Connection state as reported to the Integrations panel. */
 export type ConnState = "connected" | "error" | "disconnected";
@@ -267,7 +267,7 @@ export abstract class ConnectionLifecycle {
     // Never asked on the success itself: OutageLog measures from the last
     // FAILURE, so after a retry gap as long as the window the first success
     // would be "recovered" at once and the next failure a fresh outage.
-    this.settleTimer = setTimeout(() => {
+    this.settleTimer = armTimeout(() => {
       this.settleTimer = null;
       if (this.running) this.sayRecovered();
     }, this.outageSettleMs);
@@ -362,7 +362,7 @@ export abstract class ConnectionLifecycle {
   protected scheduleIn(delayMs: number): void {
     if (!this.running) return;
     this.clearReconnect();
-    this.reconnectTimer = setTimeout(() => void this.connect(), delayMs);
+    this.reconnectTimer = armTimeout(() => void this.connect(), delayMs);
     if (this.unrefReconnect) this.reconnectTimer.unref();
   }
 

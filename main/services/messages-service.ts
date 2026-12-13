@@ -24,8 +24,8 @@
 //
 // EVERY RUNNING ALERT IN THE STATE. `alerts` lists each message whose alert is
 // still running, newest first: two can run at once, to different groups, and a
-// screen draws the ones sent to its own groups. One timer is aimed at whichever
-// ends first, so each alert's end goes out as its own frame.
+// screen draws the ones sent to its own groups. Each running alert has its own
+// timer, so each alert's end goes out as its own frame (see armAlertTimers).
 
 import { randomBytes } from "node:crypto";
 
@@ -66,7 +66,7 @@ import { screenIsControlSurface } from "../types/views.js";
 import { walkLayoutObjects } from "./layout-walk.js";
 import { WriteQueue } from "./write-queue.js";
 import { toError } from "./errors.js";
-import { cleared } from "./timers.js";
+import { armTimeout, cleared } from "./timers.js";
 
 /** How often the date is compared against the day the thread was last cleared. */
 const CLEAR_CHECK_MS = 60_000;
@@ -227,9 +227,9 @@ export class MessagesService {
   private rev = 0;
   private running = false;
   private loaded = false;
-  private alertTimer: ReturnType<typeof setTimeout> | null = null;
-  /** The `alertUntil` the timer is aimed at. */
-  private alertTimerFor: number | null = null;
+  /** One timer per running alert, by message id, armed once when it is first
+   *  seen running and never moved: see armAlertTimers. */
+  private readonly alertTimers = new Map<string, NodeJS.Timeout>();
   /** The day the 200-message cap was last logged, so it says so once a day. */
   private capLoggedOn: string | null = null;
   /** Serialises every change to the thread: each builds the next list from the
@@ -282,7 +282,7 @@ export class MessagesService {
   async start(): Promise<StartFailure[]> {
     await this.ensureLoaded();
     this.running = true;
-    this.armAlertTimer();
+    this.armAlertTimers();
     const failures: StartFailure[] = [];
     try {
       await this.rollDay();
@@ -322,8 +322,8 @@ export class MessagesService {
   stop(): void {
     this.running = false;
     this.clock.cancel();
-    this.alertTimer = cleared(this.alertTimer);
-    this.alertTimerFor = null;
+    for (const timer of this.alertTimers.values()) cleared(timer);
+    this.alertTimers.clear();
   }
 
   // ── Changes ────────────────────────────────────────────────────────────
@@ -549,40 +549,64 @@ export class MessagesService {
     this.lastClearedDate = date;
   }
 
-  /** One frame to every screen, and the alert timer re-aimed at whatever runs now. */
+  /** One frame to every screen, and a timer for any alert that has none. */
   private publish(): void {
     this.rev++;
     broadcast(MESSAGES_CHANNEL, this.state());
-    this.armAlertTimer();
+    this.armAlertTimers();
   }
 
   /**
-   * One timer, aimed at the running alert that ends first, cleared before it is
-   * re-armed. When it fires that alert is over, so the state goes out again
-   * without it, and publishing re-aims the timer at the next one.
+   * A timer for each running alert, armed the first time it is seen running for
+   * what is left of it, never more than ALERT_MS, and not moved after. Node's
+   * timers count the process's own elapsed time, which a wall-clock change does
+   * not touch, so an alert ends within its 30 seconds of real time even when
+   * the clock is set back while it runs. A timer whose alert was cleared or
+   * dropped goes with it.
    */
-  private armAlertTimer(): void {
-    this.alertTimer = cleared(this.alertTimer);
-    this.alertTimerFor = null;
-    if (!this.running) return;
-    const ends = this.runningAlerts(Date.now()).map((m) => m.alertUntil).filter((t): t is number => t !== null);
-    if (ends.length === 0) return;
-    const soonest = Math.min(...ends);
-    this.alertTimerFor = soonest;
-    // At least 1 ms, and re-checked when it fires: a timer may run a hair early
-    // against Date.now(), and an alert that has not ended then is re-armed
-    // rather than announced over.
-    this.alertTimer = setTimeout(() => this.alertTimerFired(), Math.max(1, soonest - Date.now()));
-    this.alertTimer.unref();
+  private armAlertTimers(): void {
+    const running = this.running ? this.runningAlerts(Date.now()) : [];
+    const ids = new Set(running.map((m) => m.id));
+    for (const [id, timer] of this.alertTimers) {
+      if (ids.has(id)) continue;
+      cleared(timer);
+      this.alertTimers.delete(id);
+    }
+    for (const m of running) {
+      if (this.alertTimers.has(m.id) || m.alertUntil === null) continue;
+      const timer = armTimeout(() => void this.alertEnded(m.id), Math.max(1, Math.min(m.alertUntil - Date.now(), ALERT_MS)));
+      timer.unref();
+      this.alertTimers.set(m.id, timer);
+    }
   }
 
-  private alertTimerFired(): void {
-    this.alertTimer = null;
-    if (this.alertTimerFor !== null && this.alertTimerFor > Date.now()) {
-      this.armAlertTimer();
+  /**
+   * An alert's time is up. If the wall clock still calls it running (it was set
+   * back, or the timer ran a hair ahead of Date.now()), its end is moved to now
+   * and saved, so the screens and a restart both see it over. Either way the
+   * state goes out without it.
+   */
+  private async alertEnded(id: string): Promise<void> {
+    this.alertTimers.delete(id);
+    if (!this.messages.some((m) => m.id === id && isAlertRunning(m, Date.now()))) {
+      this.publish();
       return;
     }
-    this.publish();
+    await this.writes.enqueue(async () => {
+      const now = Date.now();
+      if (this.messages.some((m) => m.id === id && isAlertRunning(m, now))) {
+        const next = this.messages.map((m) => (m.id === id ? { ...m, alertUntil: now } : m));
+        try {
+          await this.persist(this.lastClearedDate, next);
+        } catch {
+          // persist() has written the failure to /log. The alert ends on the
+          // screens regardless; a restart within the day may show it again for
+          // up to 30 s (messages-store holds alertUntil to ALERT_MS on read).
+          this.messages = next;
+        }
+      }
+      this.publish();
+    });
   }
 
   /** Compare today's date, in the app time zone, with the day the thread was last cleared. */

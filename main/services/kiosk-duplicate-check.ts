@@ -19,7 +19,7 @@
 
 import type { DuplicateCheck, DuplicateServer } from "../types/kiosk.js";
 import { scrub } from "./scrub.js";
-import { cleared } from "./timers.js";
+import { armTimeout, cleared } from "./timers.js";
 
 const RECHECK_MS = 60_000;
 const REPLY_WINDOW_MS = 3_000;
@@ -146,7 +146,7 @@ function checkNow(): void {
     check = { state: "checking", at: Date.now() };
     report();
     // A newer round, a stop and a restart all clear this timer (checkNow, reset).
-    windowTimer = setTimeout(() => {
+    windowTimer = armTimeout(() => {
       windowTimer = null;
       countRound();
     }, o.replyWindowMs ?? REPLY_WINDOW_MS);
@@ -178,7 +178,7 @@ function finishRound(): void {
   inFlight = false;
   report();
   if (recheckTimer || duplicates.size === 0 || !opts) return;
-  recheckTimer = setTimeout(() => {
+  recheckTimer = armTimeout(() => {
     recheckTimer = null;
     checkNow();
   }, opts.recheckMs ?? RECHECK_MS);

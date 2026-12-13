@@ -757,16 +757,18 @@ class ConfigSnapshotService {
    */
   async apply(bundle: unknown, opts: RestoreOptions = KEEP_OWN_ID): Promise<string[]> {
     this.validate(bundle);
-    // Every file and image checked before anything is paused, cleared or
-    // written: a refusal leaves the box exactly as it was.
-    const checked = await this.checkBundle(bundle);
     // Not while saved secrets cannot be read: see secretsStore.restoreRefusal().
-    // Lazily, for the reason pauseBackgroundWriters is.
+    // First, before the field checks clamp or drop anything: this refuses the
+    // whole restore for the box, not for anything in the bundle. Lazily, for the
+    // reason pauseBackgroundWriters is.
     const refusal = await (await import("./secrets.js")).secretsStore.restoreRefusal();
     if (refusal) {
       console.warn(`[config-snapshot] ${scrub(refusal.message, 600)}`);
       throw refusal;
     }
+    // Every file and image checked before anything is paused, cleared or
+    // written: a refusal leaves the box exactly as it was.
+    const checked = await this.checkBundle(bundle);
 
     // Nothing may write config while a restore is landing. The process exits
     // ~1.2s after this returns, and inside that window the live poller ticks
