@@ -5998,8 +5998,12 @@ export class StageController {
     // unattended periodic tick only invalidates the active plan, so static
     // metadata (service types, note categories, team positions, other plans'
     // service times) stays cached instead of being re-fetched every interval.
-    if (full) pcoService.clearCache();
-    else if (this.state.planId) pcoService.clearPlanCache(this.state.planId);
+    if (full) {
+      pcoService.clearCache();
+      // The Calendar client keeps its own cache (calendar and tag names, events)
+      // and nothing else clears it, so a rename would otherwise show for 15 min.
+      pcoCalendarService.clearCache();
+    } else if (this.state.planId) pcoService.clearPlanCache(this.state.planId);
 
     void this.refreshServiceWindows(); // keep reconnect windows current with PCO
 
