@@ -1397,7 +1397,7 @@ class PcoService {
     // Cache the signed URL briefly so N kiosks showing the same plan file don't
     // each POST an `open`. A caller that just saw the link rejected asks for a
     // fresh one, which must not be answered from that cache.
-    const cacheKey = `attach-open:${attachmentId}:${opts?.version ?? ""}`;
+    const cacheKey = `attach-open:${appId}:${attachmentId}:${opts?.version ?? ""}`;
     if (!opts?.fresh) {
       const cached = this.cacheGet<{ url: string; contentType: string | null }>(cacheKey);
       if (cached) return cached;

@@ -120,3 +120,18 @@ describe("listPlanAttachments carries updated_at", () => {
     ]);
   });
 });
+
+// The signed link is a credential-scoped answer: switching to another Planning Center
+// organization must not be handed the old one's link for the same attachment id.
+describe("openAttachment's signed-link cache across accounts", () => {
+  test("a link opened for one account is not served to another", async () => {
+    const a = await pcoService.openAttachment("app-a", "secret", "11", "21", "31");
+    const b = await pcoService.openAttachment("app-b", "secret", "11", "21", "31");
+    assert.equal(posts, 2, "the second account was answered from the first account's cache");
+    assert.notEqual(b.url, a.url);
+
+    // Each account still has its own cached link.
+    await pcoService.openAttachment("app-a", "secret", "11", "21", "31");
+    assert.equal(posts, 2, "an account's own repeat must still come from cache");
+  });
+});
