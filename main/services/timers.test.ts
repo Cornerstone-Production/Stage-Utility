@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { readdirSync } from "node:fs";
+import path from "node:path";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
+import ts from "typescript";
 
+import { REPO, scanSource } from "./fixtures/ast-scan.js";
 
 import { captureConsole } from "./fixtures/capture-console.js";
 import { MAX_TIMER_MS, armInterval, armTimeout, cleared, clearedInterval, trailing } from "./timers.js";
@@ -160,3 +164,168 @@ describe("armTimeout and armInterval", () => {
   });
 });
 
+// ── Every raw timer in main/ has a delay the source proves is a constant ──────
+//
+// Parsed, not grepped: a comment or a string naming setTimeout is not a call.
+// A raw setTimeout or setInterval is fine when its delay is a number literal,
+// arithmetic on them, or a module-level `const` in the same file bound to one,
+// and comes to 0..MAX_TIMER_MS. Anything else
+// goes through armTimeout or armInterval, or is listed below with the reason it
+// is bounded anyway. So is setTimeout or setInterval handed on as a value
+// (`{ setTimeout }`, `const later = setTimeout`), which is how a raw timer would
+// slip past a scan of calls.
+
+/** Product source: no tests, no test fakes (`fixtures/`, `*-harness.ts`), no declarations. */
+function sourceFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(path.join(REPO, dir), { withFileTypes: true })) {
+    const rel = `${dir}/${entry.name}`;
+    if (entry.isDirectory()) {
+      if (entry.name !== "node_modules" && entry.name !== "fixtures") out.push(...sourceFiles(rel));
+    } else if (/\.tsx?$/.test(entry.name) && !/\.test\.tsx?$|\.d\.ts$|-harness\.ts$/.test(entry.name)) {
+      out.push(rel);
+    }
+  }
+  return out;
+}
+
+const TIMER = /^set(Timeout|Interval)$/;
+const ARITHMETIC = new Set([ts.SyntaxKind.AsteriskToken, ts.SyntaxKind.PlusToken, ts.SyntaxKind.MinusToken, ts.SyntaxKind.SlashToken]);
+
+/** `setTimeout`, `globalThis.setTimeout` or `global.setTimeout` (and the same for setInterval). */
+function isTimerName(e: ts.Expression): boolean {
+  if (ts.isIdentifier(e)) return TIMER.test(e.text);
+  return ts.isPropertyAccessExpression(e) && TIMER.test(e.name.text) && ts.isIdentifier(e.expression) && ["global", "globalThis"].includes(e.expression.text);
+}
+
+/** The number `e` fixes, or null: a literal, arithmetic on literals, or a
+ *  module-level const bound to one whose name nothing else in the file declares
+ *  (a parameter or a local of the same name would be what the call reads). */
+function constantValue(e: ts.Expression, consts: ReadonlyMap<string, ts.Expression | null>, seen = new Set<string>()): number | null {
+  if (ts.isNumericLiteral(e)) return Number(e.text);
+  if (ts.isParenthesizedExpression(e)) return constantValue(e.expression, consts, seen);
+  if (ts.isBinaryExpression(e) && ARITHMETIC.has(e.operatorToken.kind)) {
+    const [a, b] = [constantValue(e.left, consts, seen), constantValue(e.right, consts, seen)];
+    if (a === null || b === null) return null;
+    const op = e.operatorToken.kind;
+    return op === ts.SyntaxKind.AsteriskToken ? a * b : op === ts.SyntaxKind.PlusToken ? a + b : op === ts.SyntaxKind.MinusToken ? a - b : a / b;
+  }
+  if (!ts.isIdentifier(e) || seen.has(e.text)) return null;
+  const bound = consts.get(e.text);
+  return bound ? constantValue(bound, consts, new Set([...seen, e.text])) : null;
+}
+
+/** A delay Node holds as given: a constant from 0 to MAX_TIMER_MS. A constant
+ *  past it is the bug itself, written out. */
+function safeConstantDelay(e: ts.Expression, consts: ReadonlyMap<string, ts.Expression | null>): boolean {
+  const v = constantValue(e, consts);
+  return v !== null && v >= 0 && v <= MAX_TIMER_MS;
+}
+
+/** Every name declared in `file`: module-level consts with their initialiser,
+ *  and null for a name declared any other way or more than once. */
+function declaredNames(file: string, text?: string): Map<string, ts.Expression | null> {
+  const names = new Map<string, ts.Expression | null>();
+  const declares = (n: ts.Node): n is ts.NamedDeclaration =>
+    ts.isVariableDeclaration(n) || ts.isParameter(n) || ts.isBindingElement(n) || ts.isFunctionDeclaration(n) || ts.isClassDeclaration(n) || ts.isImportSpecifier(n) || ts.isImportClause(n) || ts.isNamespaceImport(n);
+  for (const { node } of scanSource(file, declares, text)) {
+    const d = node as ts.NamedDeclaration;
+    if (!d.name || !ts.isIdentifier(d.name)) continue;
+    const moduleConst =
+      ts.isVariableDeclaration(d) && d.initializer && ts.isVariableDeclarationList(d.parent) && (d.parent.flags & ts.NodeFlags.Const) !== 0 && ts.isSourceFile(d.parent.parent.parent);
+    names.set(d.name.text, !names.has(d.name.text) && moduleConst ? d.initializer! : null);
+  }
+  return names;
+}
+
+/** Every raw timer in `file` whose delay is not a constant Node can hold, and every timer handed on as a value. */
+function rawTimersIn(file: string, text?: string): string[] {
+  const consts = declaredNames(file, text);
+  const calls = scanSource(
+    file,
+    (n) => ts.isCallExpression(n) && isTimerName(n.expression) && n.arguments.length > 1 && !safeConstantDelay(n.arguments[1], consts),
+    text,
+  ).map(({ node, at }) => {
+    const call = node as ts.CallExpression;
+    return `${at}: ${call.expression.getText()}(…, ${call.arguments[1].getText().replace(/\s+/g, " ")})`;
+  });
+  const values = scanSource(
+    file,
+    (n) => {
+      if (!ts.isIdentifier(n) || !TIMER.test(n.text)) return false;
+      const p = n.parent;
+      if (ts.isCallExpression(p) && p.expression === n) return false; // a call, above
+      if (ts.isPropertyAccessExpression(p) && p.name === n) return ts.isIdentifier(p.expression) && ["global", "globalThis"].includes(p.expression.text) && !(ts.isCallExpression(p.parent) && p.parent.expression === p);
+      if ((ts.isPropertyAssignment(p) || ts.isPropertySignature(p) || ts.isMethodDeclaration(p) || ts.isPropertyDeclaration(p)) && p.name === n) return false; // a key named setTimeout
+      if (ts.isTypeQueryNode(p) || ts.isQualifiedName(p)) return false; // ReturnType<typeof setTimeout>
+      return true;
+    },
+    text,
+  ).map(({ node, at }) => `${at}: ${node.parent.getText().replace(/\s+/g, " ").slice(0, 60)} (as a value)`);
+  return [...calls, ...values];
+}
+
+// Each entry: the timer, then why its delay is bounded. Sorted, one per line:
+// two branches adding different entries merge without a conflict, and an add
+// plus a remove is not the same as no change. A multiset: two equal timers in
+// one function are two entries.
+const SEAM = "a test's seam for the timer; its one caller passes a constant";
+const ALLOWED: readonly (readonly [site: string, reason: string])[] = [
+  ["main/services/calendar-broadcaster.ts:start: setInterval(…, REFRESH_MS)", "CALENDAR_REFRESH_MS, a constant in types/calendar.ts"],
+  ["main/services/cue-live.ts:setInterval: setInterval(…, ms)", SEAM + " (CUES_POLL_MS)"],
+  ["main/services/obs-service.ts:startKeepalive: setInterval(…, this.anchorKeepaliveMs)", "ANCHOR_KEEPALIVE_MS, shortened only by a test's subclass"],
+  ["main/services/remote-server.ts:start: setInterval(…, SSE_HEARTBEAT_MS)", "a constant in types/sse.ts"],
+  ["main/services/servicecue-publisher.ts:begin: setInterval(…, this.timings.heartbeatMs)", "DEFAULT_TIMINGS (30 s), shortened only by a test"],
+  ["main/services/timers.ts:armInterval: setInterval(…, every)", "the helper: clamped to 1 ms..MAX_TIMER_MS above"],
+  ["main/services/timers.ts:armTimeout: setInterval(…, Number.isFinite(steps) ? Math.ceil(wait / steps) : MAX_TIMER_MS)", "the helper: each step is at most MAX_TIMER_MS"],
+  ["main/services/timers.ts:armTimeout: setTimeout(…, wait)", "the helper: only when wait is 0..MAX_TIMER_MS"],
+  ["main/services/video/video-service.ts:setInterval: setInterval(…, ms)", SEAM + " (STATUS_POLL_MS)"],
+  ["main/services/video/video-service.ts:setInterval: setInterval(…, ms)", SEAM + " (PROBE_INTERVAL_MS, through probe-scheduler.ts)"],
+];
+
+describe("every raw timer in main/ has a constant delay", () => {
+  test("every other one is listed, with its reason", () => {
+    const found = [...sourceFiles("main"), "server.ts"].flatMap((f) => rawTimersIn(f)).sort();
+    const sites = ALLOWED.map(([site]) => site);
+    assert.deepEqual(found, sites, "route a stored, configured or computed delay through armTimeout or armInterval (timers.ts)");
+    assert.deepEqual(sites, [...sites].sort(), "ALLOWED is not sorted");
+  });
+
+  test("the scan sees each shape it claims to, and nothing in a comment or a string", () => {
+    const sample = `
+      // setTimeout(fn, ms)
+      const note = "setInterval(fn, ms)";
+      const STEP = 5_000;
+      const LONG = STEP * 12;
+      const MONTH = 30 * 24 * 60 * 60 * 1000;
+      const WAIT = 500;
+      let soft = 100;
+      const twice = 1;
+      function f(ms: number, timers: { setTimeout: typeof setTimeout }) {
+        const twice = ms;
+        setTimeout(fn, 250);
+        setTimeout(fn, 60 * 1000);
+        setInterval(fn, LONG);
+        setTimeout(fn);
+        timers.setTimeout(fn, ms);
+        setTimeout(fn, ms);
+        setInterval(fn, soft);
+        globalThis.setTimeout(fn, twice);
+        setInterval(fn, MONTH);
+        setTimeout(fn, -1);
+        const later = setTimeout;
+        return { setInterval };
+      }
+      const g = (WAIT: number) => setTimeout(fn, WAIT);`;
+    assert.deepEqual(rawTimersIn("sample.ts", sample), [
+      "sample.ts:f: setTimeout(…, ms)",
+      "sample.ts:f: setInterval(…, soft)",
+      "sample.ts:f: globalThis.setTimeout(…, twice)",
+      "sample.ts:f: setInterval(…, MONTH)",
+      "sample.ts:f: setTimeout(…, -1)",
+      "sample.ts:g: setTimeout(…, WAIT)",
+      "sample.ts:f: later = setTimeout (as a value)",
+      "sample.ts:f: setInterval (as a value)",
+    ]);
+  });
+});

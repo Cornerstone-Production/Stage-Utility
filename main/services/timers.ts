@@ -7,6 +7,8 @@
 // the same far deadline, loops every millisecond; an interval runs every
 // millisecond for good. A delay that is stored, configured or computed goes
 // through `armTimeout` or `armInterval` below, which cannot be handed that.
+// timers.test.ts holds every raw setTimeout and setInterval in main/ to a
+// delay the source proves is a constant.
 
 import { clamp } from "./clamp.js";
 import { scrub } from "./scrub.js";
