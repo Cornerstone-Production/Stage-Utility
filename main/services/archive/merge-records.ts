@@ -17,7 +17,7 @@
 // timestamp, so the samples needed to recompute it properly are retained.)
 
 import type { AttendanceSample } from "../../types/history.js";
-import { alignAttendance, attendanceStats, finiteOrNull, inServiceSamples, type FrameShift } from "../attendance-aggregate.js";
+import { alignAttendance, attendanceStats, finiteOrNull, frameOffset, inServiceSamples, type FrameShift } from "../attendance-aggregate.js";
 
 /** Union two arrays of objects by a key field, keeping the local entry on a clash. */
 export function mergeByKey<T>(mine: T[], theirs: T[], key: (v: T) => string | null | undefined): T[] {
@@ -115,11 +115,15 @@ interface AttendanceRecord {
 /** What an attendance merge produced, and what it could not do. */
 export interface MergedAttendanceRecord {
   record: AttendanceRecord;
-  /** "unknown" when one side had no usable baseline, and "implausible" when
-   *  the two baselines cannot both be right (see framesDisagree):
-   *  either way the two series were joined as they stood, unshifted. Returned
-   *  so the import can say so. */
+  /** "unknown" when a baseline is present but not a number, and
+   *  "implausible" when the two baselines cannot both be right (see
+   *  framesDisagree) or one side already holds recordings joined without
+   *  aligning: either way the two series were joined as they stood,
+   *  unshifted. Returned so the import can say so. */
   frames: "aligned" | "unknown" | "implausible";
+  /** One side's attendance was converted to raw counts to join a record
+   *  with no baseline (see alignAttendance). */
+  convertedToRaw?: boolean;
   /** For "implausible": the numbers that gave it away. */
   implausible?: string;
   /** Incoming samples left out because they were not readings: no string
@@ -168,8 +172,10 @@ const PAIR_MS = 15_000;
  * later fixed-code edit re-based is not recognised without an overlap.
  */
 export function framesDisagree(mine: AttendanceRecord, theirs: AttendanceRecord): string | null {
-  const mineBase = finiteOrNull(mine.attendanceBaseline);
-  const theirBase = finiteOrNull(theirs.attendanceBaseline);
+  // A record with no baseline holds raw counts: its frame is 0, and an overlap
+  // that contradicts that is caught here like any other wrong baseline.
+  const mineBase = frameOffset(mine);
+  const theirBase = frameOffset(theirs);
   if (mineBase == null || theirBase == null) return null;
   const a = rawSeries(mine, mineBase);
   const b = rawSeries(theirs, theirBase);
@@ -321,7 +327,7 @@ export function mergeAttendanceRecord(mine: AttendanceRecord, theirs: Attendance
   };
   const totals = [mine.totalAttendance, theirs.totalAttendance].map(finiteOrNull).filter((v): v is number => v != null);
   if (totals.length) out.totalAttendance = Math.max(...totals);
-  const done = { record: out, frames: aligned.frames, skippedSamples };
+  const done = { record: out, frames: aligned.frames, skippedSamples, ...(aligned.convertedToRaw ? { convertedToRaw: true } : {}) };
 
   if (inServiceSamples(aligned.samples).length === 0) return done;
 

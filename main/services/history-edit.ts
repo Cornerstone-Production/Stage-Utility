@@ -8,7 +8,7 @@
 import { ATTENDANCE_REMOVED_CHANNEL, TIMELINE_REMOVED_CHANNEL, type AttendanceSample } from "../types/history.js";
 import type { BaptismSession, ServiceAttendance, ServiceItemTimeEdit, ServiceTimeline } from "../types/stage.js";
 import { serviceDirPath } from "./archive/archive-paths.js";
-import { alignAttendance, recomputeAttendance } from "./attendance-aggregate.js";
+import { alignAttendance, recomputeAttendance, type RebaseSkipped } from "./attendance-aggregate.js";
 import { readArchiveRows } from "./archive/archive-rows.js";
 import { mergeItemRuns } from "./archive/merge-records.js";
 import { rebuildSplRecord, rebuildTimelineRecord } from "./archive/rebuild.js";
@@ -359,11 +359,12 @@ export const editServiceWindow = oneEditAtATime(async function editServiceWindow
   }
 
   const att = rewindow(await attendanceStore.get(serviceKey));
+  let attSkipped: RebaseSkipped | null = null;
   if (att) {
     const before = att.samples.length;
     att.samples = rewindowSamples(att, await taperMs());
     trim.samples = before - att.samples.length;
-    recomputeAttendance(att);
+    attSkipped = recomputeAttendance(att);
   }
 
   const spl = rewindow(await splHistoryStore.get(serviceKey));
@@ -401,6 +402,7 @@ export const editServiceWindow = oneEditAtATime(async function editServiceWindow
   if (att) {
     await attendanceStore.upsert(att);
     broadcast("attendance:history", att);
+    sayNotRebased(serviceKey, "window edit", attSkipped);
   }
   if (spl) {
     await splHistoryStore.upsert(spl);
@@ -581,6 +583,25 @@ export const setItemTimes = oneEditAtATime(async function setItemTimes(
   return out;
 });
 
+/** Why a record's samples were left in their stored frame, for the log. */
+const REBASE_SKIPPED: Record<RebaseSkipped, string> = {
+  "no-baseline": "it has no baseline, so its samples are raw counts",
+  unaligned: "it holds attendance joined without aligning (an archive import or a History merge), so no one baseline describes its samples",
+};
+
+/**
+ * One line on the log when recomputeAttendance left a record's samples and
+ * baseline as stored. Called once the record is saved, so an edit refused or a
+ * write that failed does not report a change that never landed. Every History
+ * action that re-derives a record's figures says it here, in the same words.
+ */
+function sayNotRebased(serviceKey: string, action: string, skipped: RebaseSkipped | null): void {
+  if (!skipped) return;
+  console.log(
+    `[history] ${scrub(serviceKey)}: ${scrub(action)} re-derived the attendance figures; samples not re-based: ${scrub(REBASE_SKIPPED[skipped])}`,
+  );
+}
+
 /** Re-derive attendance aggregates from the current samples (no window change) —
  *  for when the stored peak/min look stale but the samples are fine. */
 export const recalcAttendance = oneEditAtATime(async function recalcAttendance(serviceKey: string): Promise<void> {
@@ -588,9 +609,10 @@ export const recalcAttendance = oneEditAtATime(async function recalcAttendance(s
   forgetAll(serviceKey); // see editServiceWindow
   const att = await attendanceStore.get(serviceKey);
   if (!att) return;
-  recomputeAttendance(att);
+  const skipped = recomputeAttendance(att);
   await attendanceStore.upsert(att);
   broadcast("attendance:history", att);
+  sayNotRebased(serviceKey, "Recalculate", skipped);
 });
 
 /**
@@ -797,13 +819,14 @@ export const rebuildServiceRecords = oneEditAtATime(async function rebuildServic
     // exists, so it is `rebuilt` whenever it is here.
     const att = await attendanceStore.get(serviceKey);
     if (att) {
-      recomputeAttendance(att);
+      const skipped = recomputeAttendance(att);
       outcome.attendance = { rebuilt: true, items: att.samples.length, missing: false };
       pending.push({
         name: "attendance",
         write: async () => {
           await attendanceStore.upsert(att);
           broadcast("attendance:history", att);
+          sayNotRebased(serviceKey, "rebuild", skipped);
         },
       });
     }
@@ -1724,21 +1747,28 @@ export const mergeServiceRecords = oneEditAtATime(async function mergeServiceRec
     const aligned = alignAttendance(tgtAt, srcAt);
     if (aligned.frames === "unknown") {
       console.warn(
-        `[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: one record's attendance has no baseline, ` +
-          "so the two were merged without aligning them.",
+        `[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: one record already holds attendance joined without aligning, ` +
+          "or has a baseline that is not a number, so the two were merged without aligning them.",
       );
     }
     tgtAt.attendanceBaseline = aligned.attendanceBaseline;
     tgtAt.samples = aligned.samples;
     // Samples joined unaligned stay in more than one frame whichever record
     // they now sit in: the mark goes with them, and a join this merge could
-    // not align (one side has no baseline) is marked the same way, so a later
-    // archive import never aligns on it.
+    // not align is marked the same way, so a later merge or import never
+    // moves them.
     if (srcAt.attendanceUnaligned || aligned.frames === "unknown") tgtAt.attendanceUnaligned = true;
     tgtAt.endedAt = laterEnd(tgtAt.endedAt, srcAt.endedAt);
     tgtAt.totalAttendance = Math.max(tgtAt.totalAttendance, srcAt.totalAttendance);
-    recomputeAttendance(tgtAt);
+    const skipped = recomputeAttendance(tgtAt);
     await attendanceStore.upsert(tgtAt);
+    if (aligned.convertedToRaw) {
+      console.log(
+        `[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: attendance converted to raw counts to join a recording with no start count; ` +
+          "its figures now read as the day's running total.",
+      );
+    }
+    sayNotRebased(targetKey, "merge", skipped);
     await deleteAnnounced(attendanceStore, ATTENDANCE_REMOVED_CHANNEL, sourceKey);
     broadcast("attendance:history", tgtAt);
     outcome.merged.push("attendance");
