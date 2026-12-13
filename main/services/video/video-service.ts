@@ -1637,9 +1637,23 @@ class VideoService {
    */
   private readonly mintingPassword = new Map<string, Promise<string>>();
 
-  private async pushPassword(feed: VideoFeed): Promise<string> {
+  /** Feeds already told they get no password now (see pushPassword). */
+  private readonly mintRefusedLogged = new Set<string>();
+
+  /** The push feed's publish password, minted if none is stored; null when
+   *  none can be minted now (secrets.bin cannot be read or is damaged: a write
+   *  of this server's own accord waits), and the feed is not given to the relay. */
+  private async pushPassword(feed: VideoFeed): Promise<string | null> {
     const secrets = await secretsStore.getSecrets(feedSecretSlot(feed.id));
     if (secrets.password) return secrets.password;
+    const notNow = await secretsStore.notNow();
+    if (notNow !== null) {
+      if (!this.mintRefusedLogged.has(feed.id)) {
+        this.mintRefusedLogged.add(feed.id);
+        console.warn(`[video] ${scrub(feed.name)}: no publish password is stored and none is made now, so it takes no stream: ${scrub(notNow, 600)}`);
+      }
+      return null;
+    }
     const inFlight = this.mintingPassword.get(feed.id);
     if (inFlight) return inFlight;
     const mint = (async () => {
@@ -1692,7 +1706,8 @@ class VideoService {
       if (s.kind === "pull") {
         out.push({ id: feed.id, kind: "pull", source: pullSource(s.url, s.username, await this.storedPassword(feed.id)), ...listen });
       } else {
-        out.push({ id: feed.id, kind: "push", password: await this.pushPassword(feed), ...listen });
+        const password = await this.pushPassword(feed);
+        if (password !== null) out.push({ id: feed.id, kind: "push", password, ...listen });
       }
     }
     return { feeds: out, audio };
@@ -1979,6 +1994,10 @@ class VideoService {
     const feed = feeds.find((f) => f.id === id);
     if (!feed || feed.source.kind !== "push") return null;
     const pw = await this.pushPassword(feed);
+    if (pw === null) {
+      await secretsStore.assertWritable(); // the reason, when it is the key or the file
+      return null;
+    }
     const lan = getLanIp();
     const protocol = protocolOverride ?? feed.source.protocol;
     if (protocol === "srt") {
@@ -2054,6 +2073,12 @@ class VideoService {
     const parsed = parseFeedInput(body, this.allowedKinds());
     if (!parsed.ok) return { ok: false, error: parsed.error };
 
+    // A pull or push feed is refused before it is stored while secrets.bin cannot
+    // be used: its password cannot be stored, and a password left in its slot by
+    // an earlier feed of the same id cannot be read to be cleared. Refused means
+    // nothing changed.
+    if (parsed.source.kind === "pull" || parsed.source.kind === "push") await secretsStore.assertWritable();
+
     // The id is chosen INSIDE the store's queued update, against the list as
     // it stands at that moment. Chosen from a read taken before it, two adds
     // of one name in flight together both saw the same list and both took the
@@ -2126,6 +2151,10 @@ class VideoService {
     const stored = existing.source.kind === "pull" ? await this.storedPassword(id) : undefined;
     const targetBefore = pullCredentialTarget(existing.source);
     const targetAfter = pullCredentialTarget(patched.source);
+    // A move of the address its password was entered for is refused while
+    // secrets.bin cannot be read: the password cannot be cleared, and once the key
+    // is fixed it would go to the new address.
+    if (credentialTargetMoved(targetBefore, targetAfter)) await secretsStore.assertWritable();
     const movedAway = stored !== undefined && credentialTargetMoved(targetBefore, targetAfter);
     const parsed = parseFeedInput(patched, this.allowedKinds(), movedAway ? undefined : stored);
     if (!parsed.ok) return { ok: false, error: parsed.error };
@@ -2142,6 +2171,11 @@ class VideoService {
     // after a crash) dialled the new address with it. A store write that fails
     // puts the password back, since the feed is still at its old address.
     const clearedForMove = movedAway && existing.source.kind === "pull" && feed.source.kind === "pull";
+    // Refused before anything is written while secrets.bin cannot be used, when
+    // this change would set or clear the feed's password.
+    const kindChangesSecret =
+      existing.source.kind !== feed.source.kind && [existing.source.kind, feed.source.kind].some((k) => k === "pull" || k === "push");
+    if (clearedForMove || kindChangesSecret || parsed.password !== undefined) await secretsStore.assertWritable();
     if (clearedForMove) await this.clearFeedSecret(id);
 
     // The feed store write happens BEFORE updateFeedSecret().
@@ -2278,8 +2312,11 @@ class VideoService {
     const { feeds } = await loadFeedsFile();
     if (!feeds.some((f) => f.id === id)) return false;
 
+    // Refused before the feed goes while secrets.bin cannot be read: its slot
+    // cannot be cleared, and a feed made later under the same id would inherit it.
+    await secretsStore.assertWritable();
     await videoFeedsStore.update((current) => ({ ...current, feeds: feedsOf(current).filter((f) => f.id !== id) }));
-    await this.clearFeedSecret(id);
+    if (Object.keys(await secretsStore.getSecrets(feedSecretSlot(id))).length > 0) await this.clearFeedSecret(id);
     await this.forgetFeedRuntime(id);
     // A feed put back under a reserved id is the same warning again, not a repeat.
     this.reservedIdLogged.delete(id);
@@ -2422,6 +2459,9 @@ class VideoService {
     // gives. Worked out from `seen`, which the plans were built from; a feed
     // the write below then leaves alone, or a write that fails, gets its
     // password back.
+    // Refused before anything is written while secrets.bin cannot be read: the
+    // passwords this import sets, clears or leaves on a moved address cannot be.
+    await secretsStore.assertWritable();
     const clearedForMove = new Map<string, { password: string; before: CredentialTarget | null; after: CredentialTarget | null }>();
     for (const plan of plans) {
       const id = plan.preview.id;

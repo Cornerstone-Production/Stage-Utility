@@ -412,7 +412,12 @@ export function normaliseSlotsFile(raw: unknown): { file: SlotsFile; migrated: s
 async function loadNormalised(): Promise<SlotsFile> {
   const { file, migrated } = normaliseSlotsFile(await store.load());
   if (migrated) {
-    await store.save(serialiseSlotsFile(file));
+    // Migrated from the file committed when the write runs, which a save since
+    // has already brought up to date.
+    await store.update((current) => {
+      const now = normaliseSlotsFile(current);
+      return now.migrated ? serialiseSlotsFile(now.file) : current;
+    });
     console.log(`[slots-store] migrated ${migrated}`);
   }
   return file;

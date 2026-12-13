@@ -57,6 +57,19 @@ store.onSaved(announceServiceCueListsSaved);
 /** Said once per distinct set of unreadable layouts, not on every read: load() runs on every GET and publish cycle. */
 const unreadableLog = new RepeatLog("[servicecue-layouts] skipped stored layouts no reader takes, kept on disk:");
 
+/** A stored list split as the reader takes it (splitStored), and what the entries no
+ *  reader takes reserve. Pure, so the writes below can do it inside update(). */
+function splitList(raw: unknown): { readable: Record<string, unknown>[]; unreadable: unknown[]; problems: string[]; reserved: Reserved } {
+  const { readable, unreadable, problems } = splitStored(Array.isArray(raw) ? raw : []);
+  return { readable, unreadable, problems, reserved: reservedBy(unreadable) };
+}
+
+/** The readable layouts of a stored list as the reader returns them: slugged around the
+ *  reserved ones, and only the fields a layout has. Pure. */
+function storedLayouts(readable: Record<string, unknown>[], reserved: Reserved): ServiceCueLayout[] {
+  return assignSlugs(readable as unknown as ServiceCueLayout[], reserved.slugs).map((l) => knownFields(l as unknown as Record<string, unknown>));
+}
+
 /**
  * The layouts that can be read, and the stored entries that cannot (splitStored). Every
  * write below puts the unreadable ones back after the rest, untouched: the reader leaves
@@ -64,9 +77,7 @@ const unreadableLog = new RepeatLog("[servicecue-layouts] skipped stored layouts
  */
 async function read(): Promise<{ layouts: ServiceCueLayout[]; unreadable: unknown[]; reserved: Reserved }> {
   const raw: unknown = await store.load();
-  const list: unknown[] = Array.isArray(raw) ? raw : [];
-  const { readable, unreadable, problems } = splitStored(list);
-  const reserved = reservedBy(unreadable);
+  const { readable, unreadable, problems, reserved } = splitList(raw);
   const said = problems.length ? unreadableLog.fail(problems.join(" "), Date.now()) : unreadableLog.ok(Date.now());
   if (said.line) console.warn(scrub(said.line));
   const roles = await serviceCueRolesStore.load();
@@ -80,16 +91,51 @@ async function read(): Promise<{ layouts: ServiceCueLayout[]; unreadable: unknow
   const migrated = migrateLayouts(readable as unknown as ServiceCueLayout[], roles);
   const slugged = assignSlugs(migrated.layouts, reserved.slugs);
   // Runs on every load rather than behind a version stamp, so it must be idempotent —
-  // only persist when the migration or the slugs actually changed something. A field a
-  // layout does not have is left out of what is returned, not written away on a read:
-  // the next save drops it, and says so (withKnownFields).
-  if (JSON.stringify(slugged) !== JSON.stringify(readable)) {
-    await store.save([...slugged, ...(unreadable as ServiceCueLayout[])]);
-    await serviceCueRolesStore.save(migrated.roles);
-    console.log("[servicecue-layouts] migrated saved layouts (category names to roles, URL slugs)");
+  // only persist when the migration or the slugs actually changed something. Compared
+  // before knownFields: a field a layout does not have is left out of what is
+  // returned, not written away on a read; the next save drops it, and says so
+  // (withKnownFields).
+  if (JSON.stringify(slugged) === JSON.stringify(readable)) {
+    return { layouts: slugged.map((l) => knownFields(l as unknown as Record<string, unknown>)), unreadable, reserved };
   }
-  const layouts = slugged.map((l) => knownFields(l as unknown as Record<string, unknown>));
-  return { layouts, unreadable, reserved };
+  // Roles first, migrated against the roles committed when that write runs; then
+  // the layouts, only if still what was read (a save since was built by the newer
+  // code) and only if every role they name is still stored at that moment. A
+  // layout with columnRoles reads as migrated and is never repaired, so a roles
+  // save landing between the two writes means migrating again, not writing. The
+  // unreadable entries go back untouched after the rest.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let layouts = slugged;
+    await serviceCueRolesStore.update((current) => {
+      const now = migrateLayouts(readable as unknown as ServiceCueLayout[], current);
+      layouts = assignSlugs(now.layouts, reserved.slugs);
+      return now.roles;
+    });
+    let outcome: "wrote" | "changed" | "roles moved" = "wrote";
+    await store.update((current) => {
+      if (JSON.stringify(current) !== JSON.stringify(raw)) {
+        outcome = "changed";
+        return current;
+      }
+      const stored = new Set((serviceCueRolesStore.peek() ?? []).map((r) => r.id));
+      const named = layouts.flatMap((l) => [...(l.columnRoles ?? []), ...(l.accentRole ? [l.accentRole] : [])]);
+      if (named.some((id) => !stored.has(id))) {
+        outcome = "roles moved";
+        return current;
+      }
+      return [...layouts, ...(unreadable as ServiceCueLayout[])];
+    });
+    if (outcome === "wrote") {
+      console.log("[servicecue-layouts] migrated saved layouts (category names to roles, URL slugs)");
+      return { layouts: layouts.map((l) => knownFields(l as unknown as Record<string, unknown>)), unreadable, reserved };
+    }
+    if (outcome === "changed") {
+      const now = splitList(await store.load());
+      return { layouts: storedLayouts(now.readable, now.reserved), unreadable: now.unreadable, reserved: now.reserved };
+    }
+  }
+  console.warn("[servicecue-layouts] the roles kept changing during the layouts migration; it runs again on the next read");
+  return { layouts: assignSlugs(readable.map(knownFields), reserved.slugs), unreadable, reserved };
 }
 
 async function load(): Promise<ServiceCueLayout[]> {
@@ -107,24 +153,36 @@ export const serviceCueLayoutsStore = {
 
   /** Saves the list and returns it as stored, with the slugs the server decided (see
    *  prepareLayoutsSave). Throws LayoutNameRefused, having written nothing, for a name
-   *  the rules refuse. */
+   *  the rules refuse or a list too big. Built inside the store's queue on the list
+   *  committed then, the unreadable entries put back after it untouched. */
   async save(layouts: ServiceCueLayout[]): Promise<ServiceCueLayout[]> {
-    const { layouts: stored, unreadable, reserved } = await read();
+    await read(); // migrates what is stored first, if it needs it
     const incoming = withKnownFields(layouts as unknown as Record<string, unknown>[], "a layout save");
-    const tooBig = layoutsSizeRefusal(incoming, stored);
-    if (tooBig) throw new LayoutNameRefused(tooBig);
-    const out = prepareLayoutsSave(incoming, stored, reserved);
-    await store.save([...out, ...(unreadable as ServiceCueLayout[])]);
+    let out: ServiceCueLayout[] = [];
+    await store.update((current) => {
+      const { readable, unreadable, reserved } = splitList(current);
+      const stored = storedLayouts(readable, reserved);
+      const tooBig = layoutsSizeRefusal(incoming, stored);
+      if (tooBig) throw new LayoutNameRefused(tooBig);
+      out = prepareLayoutsSave(incoming, stored, reserved);
+      return [...out, ...(unreadable as ServiceCueLayout[])];
+    });
     return out;
   },
 
   /** Appends layouts from an export file, whose ids the caller has checked are new. Never
    *  refuses: a name already here is changed to a free one, and `renamed` says which (see
-   *  prepareLayoutsImport). */
+   *  prepareLayoutsImport). Built inside the store's queue, as save() is. */
   async importLayouts(incoming: ServiceCueLayout[]): Promise<{ from: string; to: string }[]> {
-    const { layouts: stored, unreadable, reserved } = await read();
-    const { layouts, renamed } = prepareLayoutsImport(withKnownFields(incoming as unknown as Record<string, unknown>[], "a layout import"), stored, reserved);
-    await store.save([...layouts, ...(unreadable as ServiceCueLayout[])]);
+    await read(); // migrates what is stored first, if it needs it
+    const known = withKnownFields(incoming as unknown as Record<string, unknown>[], "a layout import");
+    let renamed: { from: string; to: string }[] = [];
+    await store.update((current) => {
+      const { readable, unreadable, reserved } = splitList(current);
+      const out = prepareLayoutsImport(known, storedLayouts(readable, reserved), reserved);
+      renamed = out.renamed;
+      return [...out.layouts, ...(unreadable as ServiceCueLayout[])];
+    });
     return renamed;
   },
 };

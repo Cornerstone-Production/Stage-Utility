@@ -832,9 +832,9 @@ describe("patch variants", () => {
 
   test("a patch save that fails on a file names no file on the server in the report the browser reads", async () => {
     await blankPatch();
-    const store = patchStore as unknown as { save: unknown };
-    const real = store.save;
-    store.save = async () => { throw new Error("EACCES: permission denied, open '/srv/stage-utility/patch.json'"); };
+    const store = patchStore as unknown as { update: unknown };
+    const real = store.update;
+    store.update = async () => { throw new Error("EACCES: permission denied, open '/srv/stage-utility/patch.json'"); };
     try {
       const report = await applyViewBundle(withVariant());
       const line = report.skipped.find((k) => k.startsWith("patch variants — could not be saved"));
@@ -842,7 +842,7 @@ describe("patch variants", () => {
       assert.ok(!line.includes("/srv/stage-utility"), `the report names a path: ${line}`);
       assert.match(line, /EACCES/, "the code is lost");
     } finally {
-      store.save = real;
+      store.update = real;
     }
   });
 
@@ -852,11 +852,21 @@ describe("patch variants", () => {
     // reporting "added" for a variant that never reached disk is the other half
     // of the same lie.
     await blankPatch();
-    const store = patchStore as unknown as { save: unknown };
-    const real = store.save;
-    store.save = async () => { throw new Error("disk full"); };
+    const store = patchStore as unknown as { update: unknown };
+    const real = store.update;
+    // Runs the merge, as the real update does, so the outcomes are claimed, and
+    // then fails the write: the report must take them back.
+    store.update = async (change: (f: unknown) => unknown) => {
+      change(await patchStore.load());
+      throw new Error("disk full");
+    };
+    const logged: string[] = [];
+    const realLog = console.log;
+    console.log = (...args: unknown[]) => void logged.push(args.map(String).join(" "));
     try {
       const report = await applyViewBundle(withVariant());
+      console.log = realLog;
+      assert.ok(!logged.some((l) => /patch variant .*: added/.test(l)), `/log says a variant was added that was never saved:\n${logged.join("\n")}`);
       assert.equal(report.views.length, 1, "the views were rolled back over a patch save");
       assert.ok(
         report.skipped.some((k) => k === "patch variants — could not be saved: disk full"),
@@ -867,16 +877,21 @@ describe("patch variants", () => {
         "the report claims a variant was added that was never saved",
       );
     } finally {
-      store.save = real;
+      console.log = realLog;
+      store.update = real;
     }
   });
 
   test("a patch saved while the stage plot points could not follow it keeps its outcomes, and says so", async () => {
     await blankPatch();
     const { PatchLinksNotUpdated } = await import("./patch-store.js");
-    const store = patchStore as unknown as { save: unknown };
-    const real = store.save;
-    store.save = async () => { throw new PatchLinksNotUpdated(new Error("stageplots.json is damaged")); };
+    const store = patchStore as unknown as { update: unknown };
+    const real = store.update;
+    // Runs the merge, as the real update does, and then fails the way it can.
+    store.update = async (change: (f: unknown) => unknown) => {
+      change(await patchStore.load());
+      throw new PatchLinksNotUpdated(new Error("stageplots.json is damaged"));
+    };
     const quiet = console.error;
     console.error = () => undefined;
     try {
@@ -884,7 +899,7 @@ describe("patch variants", () => {
       assert.ok(report.skipped.some((k) => k.startsWith("patch variants — saved, but the stage plot connection points")), JSON.stringify(report.skipped));
       assert.ok(report.patchVariants.some((p) => p.outcome === "added"), "a saved variant was dropped from the report");
     } finally {
-      store.save = real;
+      store.update = real;
       console.error = quiet;
     }
   });
@@ -962,9 +977,9 @@ describe("presets", () => {
 
   test("a preset save that fails on a file names no file on the server in the report the browser reads", async () => {
     await presetsStore.save([p("p1", "Mine")] as never);
-    const store = presetsStore as unknown as { save: unknown };
-    const real = store.save;
-    store.save = async () => { throw new Error("EACCES: permission denied, open '/srv/stage-utility/presets.json'"); };
+    const store = presetsStore as unknown as { update: unknown };
+    const real = store.update;
+    store.update = async () => { throw new Error("EACCES: permission denied, open '/srv/stage-utility/presets.json'"); };
     try {
       const report = await applyViewBundle(planBundle({}, { slots: {}, presets: [p("p2", "New")] }));
       const line = report.skipped.find((k) => k.startsWith("presets — could not be saved"));
@@ -972,7 +987,7 @@ describe("presets", () => {
       assert.ok(!line.includes("/srv/stage-utility"), `the report names a path: ${line}`);
       assert.match(line, /EACCES/, "the code is lost");
     } finally {
-      store.save = real;
+      store.update = real;
     }
   });
 
@@ -981,9 +996,13 @@ describe("presets", () => {
     // save that never happened, so it must still be counted. p2 would have been
     // added, and was not.
     await presetsStore.save([p("p1", "Mine")] as never);
-    const store = presetsStore as unknown as { save: unknown };
-    const real = store.save;
-    store.save = async () => { throw new Error("disk full"); };
+    const store = presetsStore as unknown as { update: unknown };
+    const real = store.update;
+    // Runs the merge, as the real update does, and then fails the write.
+    store.update = async (merge: (list: unknown) => unknown) => {
+      merge(await presetsStore.load());
+      throw new Error("disk full");
+    };
     try {
       const report = await applyViewBundle(
         planBundle({}, { slots: {}, presets: [p("p1", "From the file"), p("p2", "New")] }),
@@ -995,7 +1014,7 @@ describe("presets", () => {
       );
       assert.deepEqual(report.presets, { added: 0, kept: 1, replaced: 0 });
     } finally {
-      store.save = real;
+      store.update = real;
     }
   });
 

@@ -476,6 +476,12 @@ const NOT_SCANNED = new Map<string, string>([
       "route). The same shape as a device or provider talking back, since a LAN publisher's " +
       "stream key could in principle reach MediaMTX's own log — not audited line by line.",
   ],
+  [
+    "write-queue.ts",
+    "logs one line, once per error code, when a directory refuses an fsync: the directory " +
+      "of a file its caller writes (a store, a record, a backup), scrubbed, and an errno code. " +
+      "Audited, not just excused.",
+  ],
   ["youtube-service.ts", DEVICE],
 ]);
 

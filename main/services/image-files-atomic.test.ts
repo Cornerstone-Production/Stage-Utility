@@ -9,9 +9,9 @@
 import assert from "node:assert/strict";
 import * as crypto from "node:crypto";
 import fsp from "node:fs/promises";
-import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { before, describe, it } from "node:test";
+import { tearing } from "./fixtures/tear-writes.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("image-files-atomic-");
@@ -27,22 +27,6 @@ const PNG = Buffer.from(
 const DATA_URL = `data:image/png;base64,${PNG.toString("base64")}`;
 const HASH = crypto.createHash("sha256").update(PNG).digest("hex").slice(0, 16);
 
-/** Run `body` with fs.writeFile tearing: it writes 3 bytes, then throws. */
-async function tearing(body: () => Promise<void>): Promise<void> {
-  const real = fsp.writeFile;
-  fsp.writeFile = (async (file: Parameters<typeof real>[0], data: Buffer) => {
-    await real(file, data.subarray(0, 3));
-    throw new Error("ENOSPC: no space left on device");
-  }) as unknown as typeof real;
-  syncBuiltinESMExports();
-  try {
-    await body();
-  } finally {
-    fsp.writeFile = real;
-    syncBuiltinESMExports();
-  }
-}
-
 /** What is in `dir`, scratch files included. */
 const ls = async (dir: string) => (await fsp.readdir(path.join(TMP, dir)).catch(() => [])).sort();
 
@@ -53,7 +37,7 @@ describe("a failed image write", () => {
   });
 
   it("saveImage leaves nothing at the final name or beside it, and the next call writes it whole", async () => {
-    await tearing(async () => {
+    await tearing(() => true, async () => {
       await assert.rejects(saveImage("branding-images", DATA_URL), /ENOSPC/);
     });
     assert.deepEqual(await ls("branding-images"), [], "a torn file or its scratch was left");
@@ -64,7 +48,7 @@ describe("a failed image write", () => {
   it("restoreImage leaves nothing behind", async () => {
     await fsp.rm(path.join(TMP, "branding-images"), { recursive: true, force: true });
     await fsp.mkdir(path.join(TMP, "branding-images"), { recursive: true });
-    await tearing(async () => {
+    await tearing(() => true, async () => {
       await assert.rejects(restoreImage("branding-images", `${HASH}.png`, PNG), /ENOSPC/);
     });
     assert.deepEqual(await ls("branding-images"), []);
@@ -72,7 +56,7 @@ describe("a failed image write", () => {
   });
 
   it("saveLayoutImage leaves nothing behind", async () => {
-    await tearing(async () => {
+    await tearing(() => true, async () => {
       await assert.rejects(saveLayoutImage(DATA_URL), /ENOSPC/);
     });
     assert.deepEqual(await ls("layout-images"), []);
@@ -81,7 +65,7 @@ describe("a failed image write", () => {
   it("saveLayoutImageBytes does not mistake a torn file for the image on the next import", async () => {
     // It used to write under the final name with `wx`, so a write that died halfway
     // left a short file, and the next import saw EEXIST and answered "already here".
-    await tearing(async () => {
+    await tearing(() => true, async () => {
       await assert.rejects(saveLayoutImageBytes(`${HASH}.png`, PNG), /ENOSPC/);
     });
     assert.deepEqual(await ls("layout-images"), []);

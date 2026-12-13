@@ -84,6 +84,22 @@ describe("the context bar's two saved orders", () => {
     assert.deepEqual(saved().items, ["plan", "spacer", "recording"]);
   });
 
+  test("the two lists saved at the same moment both land", async () => {
+    // Each save builds on what the store holds. Built from a cache that moves only
+    // once a write lands, the second save started during the first one's write and
+    // erased its list, both answering 200.
+    await save({ items: ["clock"], mobileItems: ["clock"] });
+    const [a, b] = await Promise.all([
+      save({ items: ["plan", "spacer"] }),
+      save({ mobileItems: ["live-timer"] }),
+    ]);
+    assert.equal(a.status, 200);
+    assert.equal(b.status, 200);
+    const onDisk = JSON.parse(fs.readFileSync(path.join(DIR, "bar-config.json"), "utf8"));
+    assert.deepEqual([onDisk.items, onDisk.mobileItems], [["plan", "spacer"], ["live-timer"]], "a list saved at the same moment was lost");
+    assert.deepEqual([saved().items, saved().mobileItems], [["plan", "spacer"], ["live-timer"]]);
+  });
+
   test("a body naming neither list is refused", async () => {
     const out = await save({});
     assert.equal(out.status, 400);

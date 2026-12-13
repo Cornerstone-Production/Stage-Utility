@@ -67,6 +67,7 @@ process.on("uncaughtException", (err) => {
 });
 
 import { getUserDataPath } from "./main/services/app-paths.js";
+import { EncryptionKeyUnavailable, ensureEncryptionKey } from "./main/services/encryption.js";
 import { SYSTEM_DATA_DIRS, wrongDataDirWarning } from "./main/services/port-holder.js";
 import { deviceManager } from "./main/services/device-manager.js";
 import { baptismTimerService } from "./main/services/baptism-timer-service.js";
@@ -101,11 +102,23 @@ import { stageplotsPublisher } from "./main/services/stageplots-publish-instance
 // ── Data directory ────────────────────────────────────────────────────────────
 //
 // Secrets are encrypted with AES-256-GCM via main/services/encryption.ts, using
-// a key file auto-generated in this directory on first run.
+// a key file generated in this directory on a fresh install.
 
 const DATA_DIR = getUserDataPath();
 await fs.mkdir(DATA_DIR, { recursive: true });
 console.log(`[server] data directory: ${scrub(DATA_DIR)}`);
+
+// Before anything reads secrets, so a key that cannot be used is said on /log. The
+// server runs on: saved secrets stay unset, and a save that needs one fails with
+// the reason. Nothing is written under a new key while secrets.bin is there.
+try {
+  await ensureEncryptionKey();
+} catch (err) {
+  // The path whole (scrub's default cap cut it to `…/encryption.k…`): naming the
+  // file is what the line is for. A path and a sentence; no key material.
+  if (err instanceof EncryptionKeyUnavailable) console.error(`[encryption] ${scrub(err.source, 4096)}: ${scrub(err.message, 2000)}`);
+  else console.error("[encryption] the key could not be loaded, so saved secrets are unavailable:", scrubError(err));
+}
 
 // A second copy started by hand (or a leftover service unit) from the home-dir
 // default, alongside a real install that already has one, has silently raced

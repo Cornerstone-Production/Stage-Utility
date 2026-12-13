@@ -491,7 +491,7 @@ describe("OSC targets are switched on", () => {
     await oscManager.whenListening();
   });
 
-  test("when the bridge cannot save, the store's list reads off, so an export carries them off, and the flag stays", async (t) => {
+  test("when the bridge cannot save, the file still says off, so an export carries them off, and the flag stays", async (t) => {
     captureConsole(t, "log");
     const warned = captureConsole(t, "warn");
     const OFF = "bcbcbcbc-0000-4000-8000-00000000000e";
@@ -505,7 +505,10 @@ describe("OSC targets are switched on", () => {
     } finally {
       await fs.chmod(TMP, 0o755);
     }
-    assert.equal((await oscStore.load()).find((x) => x.id === OFF)?.enabled, false, "the store's list shows beta.4's off ON after the failed save");
+    // An export reads the file, which the failed save left as it was: off.
+    const onDisk = JSON.parse(await fs.readFile(path.join(TMP, "osc-targets.json"), "utf8")) as { id: string; enabled: boolean }[];
+    assert.equal(onDisk.find((x) => x.id === OFF)?.enabled, false, "the file shows beta.4's off ON after the failed save");
+    assert.equal(oscManager.listTargets().find((x) => x.id === OFF)?.enabled, false, "the running targets show beta.4's off ON");
     assert.equal((await settingsStore.load()).oscTargetsSwitchedOn, true, "the flag went with the targets unsaved");
     assert.ok(warned.some((l) => l.includes("runs again at the next start")), `no [osc] warning: ${warned.join("|")}`);
     await oscManager.whenListening();

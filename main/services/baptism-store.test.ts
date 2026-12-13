@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { describe, it, beforeEach } from "node:test";
 
 import type { BaptismSession } from "../types/stage.js";
-import { captureLog } from "./baptism-save-harness.js";
+import { captureLog, dropSessions } from "./baptism-save-harness.js";
 import { captureConsole } from "./fixtures/capture-console.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -29,7 +29,7 @@ const session = (n: number): BaptismSession =>
 describe("baptism sessions", () => {
   beforeEach(async () => {
     await baptismStore.addSessions([]); // ensure the store is loaded
-    for (const s of await baptismStore.listSessions()) await baptismStore.deleteSession(s.id);
+    await dropSessions(baptismStore, null);
   });
 
   it("a live append does not truncate a restored history", async () => {
@@ -150,7 +150,7 @@ describe("baptism sessions", () => {
 describe("addSession is idempotent by id", () => {
   beforeEach(async () => {
     await baptismStore.addSessions([]); // ensure the store is loaded
-    for (const s of await baptismStore.listSessions()) await baptismStore.deleteSession(s.id);
+    await dropSessions(baptismStore, null);
   });
 
   it("replaces a session carrying an id already stored", async () => {
@@ -273,7 +273,7 @@ describe("mergeRebuilt never evicts, even at the cap", () => {
       const nowUpdated = all.find((s) => s.id === updateId);
       assert.equal(nowUpdated?.finishedAt, "2026-01-02T01:00:00.000Z", "the update must still land even though the store is at the cap");
     } finally {
-      for (const f of filler) await baptismStore.deleteSession(f.id);
+      await dropSessions(baptismStore, filler.map((f) => f.id));
       await baptismStore.deleteSession(keptId);
       await baptismStore.deleteSession(updateId);
     }
@@ -316,7 +316,7 @@ describe("mergeRebuilt never evicts, even at the cap", () => {
       assert.ok(all.some((s) => s.id === firstNewId), "the first new session must actually be in the store");
       assert.ok(!all.some((s) => s.id === secondNewId), "the second new session must not be in the store");
     } finally {
-      for (const f of filler) await baptismStore.deleteSession(f.id);
+      await dropSessions(baptismStore, filler.map((f) => f.id));
       await baptismStore.deleteSession(keptId);
       await baptismStore.deleteSession(firstNewId);
       await baptismStore.deleteSession(secondNewId);
@@ -372,7 +372,7 @@ describe("mergeRebuilt keeps storage newest-first, so eviction takes the oldest"
       assert.ok(ids.has(restoredId), `the just-restored ${restoredId} was evicted while sessions from 2020 were kept`);
       assert.ok(!ids.has(filler[0]!.id), "the oldest filler session (2020-01-01) should be the one evicted instead");
     } finally {
-      for (const f of filler) await baptismStore.deleteSession(f.id);
+      await dropSessions(baptismStore, filler.map((f) => f.id));
       await baptismStore.deleteSession(restoredId);
       await baptismStore.deleteSession(liveId);
     }

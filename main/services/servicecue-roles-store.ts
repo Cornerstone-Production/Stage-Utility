@@ -55,6 +55,15 @@ const isText = (v: unknown): v is string => typeof v === "string";
  * already holds as it is saves back, so nothing an older build stored or seeded is refused
  * for its length. A field a role does not have is not a refusal; cleanRoles drops it.
  */
+/** A roles save refused by rolesRefusal, thrown from inside the store's queue so the
+ *  check reads the roles committed when the save runs. Nothing is written. */
+export class RolesRefused extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RolesRefused";
+  }
+}
+
 export function rolesRefusal(raw: unknown, stored: readonly CategoryRole[]): string | null {
   if (!Array.isArray(raw)) return "body.roles (array) required";
   if (raw.length > MAX_ROLES && raw.length > stored.length) return `At most ${MAX_ROLES} roles.`;
@@ -128,8 +137,18 @@ export const serviceCueRolesStore = {
     const raw = await store.load();
     return Array.isArray(raw) ? raw : [];
   },
+  /** Replace the whole list: the settings page's save, which sends all of it. */
   async save(roles: CategoryRole[]): Promise<void> {
     await store.save(roles);
+  },
+  /** Change the list from the one committed when `change` runs. */
+  async update(change: (roles: CategoryRole[]) => CategoryRole[]): Promise<CategoryRole[]> {
+    return store.update((raw) => change(Array.isArray(raw) ? raw : []));
+  },
+  /** The committed roles now, or null before the first read: see DataStore.peek(). */
+  peek(): CategoryRole[] | null {
+    const raw = store.peek();
+    return raw === null ? null : Array.isArray(raw) ? raw : [];
   },
   /** Why saves to the roles are refused: see DataStore.refusingSaves(). */
   refusingSaves() {

@@ -23,7 +23,10 @@ import * as fs from "fs/promises";
 import * as path from "path";
 
 import { getUserDataPath } from "./app-paths.js";
-import { isNotFound } from "./errors.js";
+import { errnoCode, isNotFound } from "./errors.js";
+import { fileExists } from "./file-exists.js";
+import { secretsFilePath } from "./secrets.js";
+import { atomicWrite } from "./write-queue.js";
 
 export interface EncryptionBackend {
   /** Returns true if encryption is supported in this environment. */
@@ -42,33 +45,90 @@ function getKey(): Promise<Buffer> {
   return _keyPromise;
 }
 
+/**
+ * The key cannot be used. Secrets stay unset, and a save that needs one fails with
+ * this message, which goes back to the browser and so names no path; `source` (the
+ * key's file, or the variable) is for the log line.
+ */
+export class EncryptionKeyUnavailable extends Error {
+  /** What a route answers: the server cannot save this now, which is not a bug in it. */
+  readonly status = 503;
+
+  constructor(
+    readonly source: string,
+    problem: string,
+    todo: string,
+    why = "nothing is saved under a new key while secrets.bin is there",
+  ) {
+    super(`Saved secrets are unavailable: the encryption key ${problem}, and ${why}. ${todo}`);
+    this.name = "EncryptionKeyUnavailable";
+  }
+}
+
+/** Where the key comes from, for a log line: the variable, or the key file's path. */
+export function keySource(): string {
+  if (process.env.STAGE_UTILITY_KEY?.trim()) return "$STAGE_UTILITY_KEY";
+  return process.env.STAGE_UTILITY_KEY_FILE?.trim()
+    ? path.resolve(process.env.STAGE_UTILITY_KEY_FILE.trim())
+    : path.join(getUserDataPath(), "encryption.key");
+}
+
 async function loadOrCreateKey(): Promise<Buffer> {
   // 1. Inline key from the environment — used directly, never written to disk.
   const inline = process.env.STAGE_UTILITY_KEY?.trim();
   if (inline) return parseInlineKey(inline);
 
   // 2. Operator-chosen key file (outside the data dir), else 3. the default.
-  const keyFile = process.env.STAGE_UTILITY_KEY_FILE?.trim()
-    ? path.resolve(process.env.STAGE_UTILITY_KEY_FILE.trim())
-    : path.join(getUserDataPath(), "encryption.key");
+  const keyFile = keySource();
 
+  let key: Buffer | null = null;
+  let unusable: { problem: string; todo: string } | null = null;
   try {
-    const key = await fs.readFile(keyFile);
-    if (key.length !== 32) {
-      throw new Error(`[encryption] key at ${keyFile} is ${key.length} bytes; expected 32`);
-    }
-    // Best-effort: tighten perms on a key written before mode 0o600 was enforced
-    // (and a no-op on filesystems/OSes that don't honour POSIX modes).
-    void fs.chmod(keyFile, 0o600).catch(() => {});
-    return key;
+    key = await fs.readFile(keyFile);
+    if (key.length !== 32) unusable = { problem: `file is ${key.length} bytes, not 32`, todo: "Put the original key file back and restart." };
   } catch (err: unknown) {
-    if (!isNotFound(err)) throw err;
-    // Key file doesn't exist yet — generate and save.
-    const key = crypto.randomBytes(32);
-    await fs.writeFile(keyFile, key, { mode: 0o600 });
-    console.log(`[encryption] generated new key → ${keyFile}`);
+    if (!isNotFound(err)) {
+      unusable = {
+        problem: `file could not be read (${errnoCode(err) ?? "error"})`,
+        todo: "Fix its permissions (the service user must be able to read it) or the mount it is on, and restart.",
+      };
+    }
+  }
+  if (key !== null && unusable === null) {
+    // Tighten perms on a key written before mode 0o600 was enforced (a no-op on
+    // filesystems that don't honour POSIX modes). Not fatal: the key still works.
+    void fs.chmod(keyFile, 0o600).catch((err: unknown) => {
+      console.warn(`[encryption] could not restrict ${keyFile} to its owner (${errnoCode(err) ?? "error"}); anyone who can read it can decrypt secrets.bin.`);
+    });
     return key;
   }
+  // A new key makes every credential in secrets.bin unreadable, so with one there
+  // nothing is generated. Without one nothing was encrypted, so a new key is.
+  if (await fileExists(secretsFilePath())) {
+    throw unusable
+      ? new EncryptionKeyUnavailable(keyFile, unusable.problem, unusable.todo)
+      : new EncryptionKeyUnavailable(
+          keyFile,
+          "file is missing",
+          "Put the key file back (from this machine's backup) and restart. To give up the stored credentials instead, move secrets.bin aside and restart.",
+        );
+  }
+  let aside: string | null = null;
+  if (unusable) {
+    // Kept, not deleted: it is somebody's file, and the line below says where.
+    aside = `${keyFile}.invalid-${Date.now()}`;
+    await fs.rename(keyFile, aside);
+  }
+  const fresh = crypto.randomBytes(32);
+  // Atomic: a crash or a full disk part-way through leaves no key file, rather
+  // than a short one that stops every later start.
+  await atomicWrite(keyFile, fresh, { mode: 0o600 });
+  console.log(
+    unusable
+      ? `[encryption] ${keyFile}: the key ${unusable.problem}; with no secrets.bin nothing was encrypted with it, so it was kept as ${aside} and a new key generated`
+      : `[encryption] generated new key → ${keyFile}`,
+  );
+  return fresh;
 }
 
 // Decode a $STAGE_UTILITY_KEY value (base64 or hex) into a 32-byte key.
@@ -77,9 +137,11 @@ function parseInlineKey(value: string): Buffer {
   const isHex = value.length === 64 && /^[0-9a-fA-F]+$/.test(value);
   const key = Buffer.from(value, isHex ? "hex" : "base64");
   if (key.length !== 32) {
-    throw new Error(
-      `[encryption] $STAGE_UTILITY_KEY must decode to 32 bytes (got ${key.length}); ` +
-        `provide a 32-byte key as base64 (e.g. \`openssl rand -base64 32\`) or hex (64 chars).`,
+    throw new EncryptionKeyUnavailable(
+      "$STAGE_UTILITY_KEY",
+      `in $STAGE_UTILITY_KEY decodes to ${key.length} bytes, not 32`,
+      "Set it to a 32-byte key as base64 (`openssl rand -base64 32`) or hex (64 characters), and restart.",
+      "a key set in $STAGE_UTILITY_KEY is never replaced by a new one",
     );
   }
   return key;
@@ -110,6 +172,15 @@ const backend: EncryptionBackend = {
     return decipher.update(encrypted).toString("utf8") + decipher.final("utf8");
   },
 };
+
+/**
+ * Load the key, or generate it on a fresh install, at boot, so a key that cannot be
+ * used is said on /log before anything reads secrets. Throws what getKey() will:
+ * the server runs on with secrets unset, and a save that needs one fails with it.
+ */
+export async function ensureEncryptionKey(): Promise<void> {
+  await getKey();
+}
 
 /** Return the active encryption backend. */
 export function getEncryptionBackend(): EncryptionBackend {

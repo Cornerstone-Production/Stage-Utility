@@ -5,12 +5,12 @@
 import * as fs from "fs/promises";
 import * as path from "path";
 
-import { getEncryptionBackend } from "./encryption.js";
+import { EncryptionKeyUnavailable, getEncryptionBackend, keySource } from "./encryption.js";
 import { getUserDataPath } from "./app-paths.js";
 import { externKeyed } from "../types/extern-keyed.js";
 import { errorMessage, isNotFound } from "./errors.js";
 import { WriteQueue, atomicWrite } from "./write-queue.js";
-import { scrub, scrubError } from "./scrub.js";
+import { scrub, scrubCause, scrubError } from "./scrub.js";
 
 type SecretsBlob = Record<string, Record<string, string>>;
 
@@ -71,6 +71,34 @@ function putSlot(blob: SecretsBlob, id: string, text: Record<string, string>): s
   return dropped;
 }
 
+/** Where the encrypted secrets live. encryption.ts reads it to tell a fresh
+ *  install, which may get a new key, from one whose secrets a new key would lose. */
+export function secretsFilePath(): string {
+  return path.join(getUserDataPath(), "secrets.bin");
+}
+
+/**
+ * Saved secrets cannot be used and nothing is written while secrets.bin is there: a
+ * save fails with this. A 503 whose message names no path, for the browser;
+ * `source` is the file, for the log.
+ */
+export class SecretsUnavailable extends Error {
+  readonly status = 503;
+  constructor(
+    readonly source: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "SecretsUnavailable";
+  }
+}
+
+/** The one [encryption] line for a secrets.bin that cannot be used, path whole. */
+function sayUnavailable(err: { source: string; message: string }, cause?: unknown): void {
+  const why = cause === undefined ? "" : ` (${scrubCause(errorMessage(cause))})`;
+  console.error(`[encryption] ${scrub(err.source, 4096)}: ${scrub(err.message, 2000)}${why}`);
+}
+
 class SecretsStore {
   private cache: SecretsBlob | null = null;
   private filePath: string | null = null;
@@ -78,6 +106,9 @@ class SecretsStore {
   private loading: Promise<SecretsBlob> | null = null;
   /** The file on disk exists but could not be read — do not overwrite it blind. */
   private unreadable = false;
+  /** secrets.bin is there and cannot be read (the key, or the file): every save
+   *  fails with this, and nothing renames or writes the file. */
+  private unavailable: EncryptionKeyUnavailable | SecretsUnavailable | null = null;
   /** Serialises saves. Integration config, wireless config and the boot-time
    *  migration all write this file, several from unauthenticated LAN routes. */
   private writes = new WriteQueue();
@@ -86,7 +117,7 @@ class SecretsStore {
     if (!this.filePath) {
       const userDataPath = getUserDataPath();
       await fs.mkdir(userDataPath, { recursive: true });
-      this.filePath = path.join(userDataPath, "secrets.bin");
+      this.filePath = secretsFilePath();
     }
     return this.filePath;
   }
@@ -118,19 +149,20 @@ class SecretsStore {
       }
       // Anything else — EACCES after a restore changed ownership, EIO on a dying
       // card, EPERM on a data dir mounted late — means a file we could not read,
-      // NOT the absence of secrets. This used to rethrow, which was worse than the
-      // bug it guarded: getSecrets is awaited unguarded inside
-      // integrationManager.init(), itself a top-level await, so an unreadable file
-      // stopped the appliance booting at all and it kept dying on every supervisor
-      // restart. Degrade the way an undecryptable file does — empty, loudly, file
-      // untouched — and let the `unreadable` flag protect the bytes on the next
-      // save. That flag is what preserves the data; rejecting here never did.
-      return this.giveUp(
-        `secrets.bin could not be read (${(err as NodeJS.ErrnoException)?.code ?? "error"}). ` +
-          "Starting with no secrets; the file has been left untouched. Fix the " +
-          "permissions or the mount and restart to recover in place.",
-        err,
+      // NOT the absence of secrets, and quite possibly a good one. Rejecting here
+      // once stopped the appliance booting (getSecrets is awaited inside
+      // integrationManager.init(), a top-level await). So: secrets read as unset,
+      // and a save is refused, never renaming or writing the file, so fixing the
+      // permissions and restarting recovers everything in place.
+      const code = (err as NodeJS.ErrnoException)?.code ?? "error";
+      this.unavailable = new SecretsUnavailable(
+        filePath,
+        `Saved secrets are unavailable: secrets.bin could not be read (${code}), and nothing is saved over it while it is there. ` +
+          "Fix its permissions (the service user must be able to read it) or the mount it is on, and restart.",
       );
+      sayUnavailable(this.unavailable);
+      this.cache = emptyBlob();
+      return this.cache;
     }
 
     const backend = getEncryptionBackend();
@@ -143,8 +175,8 @@ class SecretsStore {
         (await backend.isAvailable()) ? await backend.decrypt(raw) : raw.toString("utf-8"),
       );
       // A file that is not an object at all (a number, an array) used to become
-      // an empty blob that the next save overwrote. It is damage, not a key
-      // problem, and says so: unreadable, kept aside before a save.
+      // an empty blob that the next save overwrote. The key is right (it
+      // decrypted), so it is damage: the next save sets it aside by rename first.
       if (!isRecord(parsed)) {
         return this.giveUp(
           `secrets.bin decrypts but is not a JSON object (it holds ${Array.isArray(parsed) ? "a list" : kindOf(parsed)}), ` +
@@ -156,29 +188,29 @@ class SecretsStore {
       reportNonText(this.cache);
       return this.cache;
     } catch (err) {
-      // The file exists and did not yield secrets. Two very different causes look
-      // identical here: the ciphertext is damaged, OR the key is wrong/missing
-      // (a malformed $STAGE_UTILITY_KEY, a key file on a mount that is not up yet,
-      // a key file that is not 32 bytes — encryption.ts even generates a fresh key
-      // when the file is absent, which fails the auth tag on a perfectly good
-      // file). In the key cases the file is intact and fixing the key recovers
-      // everything, so moving it aside now would turn a recoverable problem into a
-      // permanent one.
-      //
-      // So nothing is renamed here. The file stays exactly where it is, and the
-      // flag makes the NEXT save preserve it first — a save is the only moment
-      // where the old bytes were actually at risk.
-      return this.giveUp(
-        "secrets.bin exists but could not be read — wrong or unavailable " +
-          "encryption key, or damaged ciphertext. Starting with no secrets; the file " +
-          "has been left untouched. Restore the original key and restart to recover " +
-          "in place. Re-entering credentials will set it aside as secrets.bin.unreadable-*.",
-        err,
-      );
+      // The file exists and did not decrypt. A key that is wrong or unusable and
+      // damaged ciphertext look the same here, and in the key cases the file is
+      // intact and the right key recovers everything. So nothing is written while
+      // it exists: secrets read as unset and a save fails with the reason
+      // (writeBlob), never setting the file aside or writing it under this key.
+      if (err instanceof EncryptionKeyUnavailable) {
+        // The key itself said why on [encryption] at boot.
+        this.unavailable = err;
+      } else {
+        this.unavailable = new EncryptionKeyUnavailable(
+          keySource(),
+          "does not decrypt secrets.bin (it was written under a different key, or is damaged)",
+          "Put back the key that wrote it and restart. To give up the stored credentials instead, move secrets.bin aside and restart.",
+          "nothing is saved under it while secrets.bin is there",
+        );
+        sayUnavailable(this.unavailable, err);
+      }
+      this.cache = emptyBlob();
+      return this.cache;
     }
   }
 
-  /** The file exists and did not yield secrets: start empty, leave it alone, and flag it so the next save sets it aside first. */
+  /** The file decrypts but is damaged: start empty, leave it alone, and flag it so the next save sets it aside first. */
   private giveUp(message: string, err?: unknown): SecretsBlob {
     this.unreadable = true;
     console.error(`[secrets] ${message}`, ...(err === undefined ? [] : [scrubError(err)]));
@@ -188,41 +220,37 @@ class SecretsStore {
 
   /** Encrypt and write one blob. Throws on any failure; writes nothing else. */
   private async writeBlob(blob: SecretsBlob): Promise<void> {
+    if (this.unavailable) throw this.unavailable;
     const backend = getEncryptionBackend();
     const filePath = await this.getFilePath();
-
-    // The load could not read the existing file, and we are about to write over
-    // it. THIS is the moment the old bytes are at risk, so preserve them now
-    // rather than on the read — an operator who fixes the key and restarts never
-    // reaches here, and gets their secrets back in place.
-    if (this.unreadable) {
-      const kept = `${filePath}.unreadable-${Date.now()}`;
-      try {
-        await fs.rename(filePath, kept);
-        console.error(
-          `[secrets] kept the unreadable secrets.bin as ${kept} before writing a new one.`,
-        );
-        // Cleared only once the old bytes are SAFELY ASIDE. It used to clear
-        // whether the rename worked or not, which spent the one-time
-        // preservation on a rename that had not happened: the file was still
-        // sitting there unreadable and the next save would overwrite it.
-        this.unreadable = false;
-      } catch (err) {
-        // Genuinely best-effort — the write below still proceeds, because an
-        // operator re-entering a credential is how they recover from this and
-        // refusing the save would strand them. But it is said out loud, and the
-        // flag stays set so the next save tries again.
-        console.error(
-          `[secrets] could not set the unreadable secrets.bin aside as ${kept}: ` +
-            `${scrub(errorMessage(err), 1000)}. Writing the new file over it.`,
-        );
-      }
-    }
-
+    // Encrypted before anything on disk is touched: a key that cannot be used
+    // (EncryptionKeyUnavailable) fails the save here, with secrets.bin where it
+    // was, so fixing the key recovers every credential in place.
     const json = JSON.stringify(blob);
     const body = (await backend.isAvailable())
       ? await backend.encrypt(json)
       : Buffer.from(json, "utf-8");
+
+    // The file is damaged (see giveUp) and this save would replace it: set it
+    // aside by rename first. A rename that fails refuses the save; nothing is
+    // ever written over it.
+    if (this.unreadable) {
+      const kept = `${filePath}.unreadable-${Date.now()}`;
+      try {
+        await fs.rename(filePath, kept);
+      } catch (err) {
+        const refusal = new SecretsUnavailable(
+          filePath,
+          `Saved secrets are unavailable: secrets.bin is damaged and could not be set aside (${(err as NodeJS.ErrnoException)?.code ?? "error"}), ` +
+            "and nothing is written over it. Move it aside by hand and save again.",
+        );
+        sayUnavailable(refusal);
+        throw refusal;
+      }
+      this.unreadable = false;
+      console.error(`[encryption] ${scrub(filePath, 4096)}: damaged, so it was kept as ${scrub(kept, 4096)} before a new one was written.`);
+    }
+
     // Atomic, and with a uniquely-named scratch file — see write-queue.ts.
     await atomicWrite(filePath, body, { mode: 0o600 });
   }
@@ -289,23 +317,48 @@ class SecretsStore {
   }
 
   /**
-   * Is the file on disk present but unreadable — a wrong key, or damaged bytes?
-   *
-   * For a caller that would write of its OWN accord rather than because the
-   * operator asked it to. An operator-initiated save must still go through:
-   * re-entering a credential is how someone recovers from this, and persist()
-   * sets the old bytes aside as secrets.bin.unreadable-* first so nothing is
-   * lost. But a save nobody asked for spends that one-time preservation on the
-   * operator's behalf, and after it the old file is no longer IN PLACE — so
-   * fixing the key and restarting stops recovering on its own, which is the
-   * whole point of not renaming on the read.
-   *
-   * The boot-time credential migration in integration-manager is that caller.
-   * Loads first, because "unreadable" is not known until something has tried.
+   * Why a write nobody asked for should not happen now, or null. For the boot-time
+   * credential migration in integration-manager, which would write of its own
+   * accord: while secrets.bin cannot be read (the key, or the file) every save is
+   * refused anyway, and while it is damaged the first save sets it aside, which
+   * should be the operator's save, not one made on their behalf. Loads first,
+   * because neither is known until something has tried.
    */
-  async isUnreadable(): Promise<boolean> {
+  async notNow(): Promise<string | null> {
     await this.load();
-    return this.unreadable;
+    if (this.unavailable) return this.unavailable.message;
+    if (this.unreadable) return "secrets.bin is damaged; a credential saved in Settings sets it aside first";
+    return null;
+  }
+
+  /**
+   * Why a config restore must not run now, or null. A restore clears every stored
+   * credential it would move to a new address before it writes (restore-credentials.ts);
+   * while secrets.bin cannot be read nothing can be cleared, and the restored addresses
+   * would inherit credentials entered for others once the key is fixed. Refused whole,
+   * before anything is paused or written, so the same restore succeeds once the key is
+   * fixed and the server restarted, with no other step.
+   */
+  async restoreRefusal(): Promise<(Error & { status: number }) | null> {
+    await this.load();
+    const u = this.unavailable;
+    if (!u) return null;
+    const what = u.source.startsWith("$") ? u.source : path.basename(u.source);
+    const fix = what === "secrets.bin" ? "Fix secrets.bin's permissions or the mount it is on" : `Fix the encryption key (${what})`;
+    return Object.assign(
+      new Error(
+        `The restore was refused: the encryption key cannot be read (${what}), so the stored credentials this restore would ` +
+          `move to new addresses cannot be cleared first. ${fix} and restart, then restore this backup again.`,
+      ),
+      { status: 503 },
+    );
+  }
+
+  /** Throws the reason saves are refused, if they are: for a caller about to
+   *  write something else that only makes sense with the secret beside it. */
+  async assertWritable(): Promise<void> {
+    await this.load();
+    if (this.unavailable) throw this.unavailable;
   }
 
   /** Set one field. Throws if the save did not reach disk, having changed

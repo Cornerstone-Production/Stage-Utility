@@ -6,7 +6,7 @@
 // credential to fix it, and that save destroys the rest permanently.
 
 import assert from "node:assert/strict";
-import { describe, it, before } from "node:test";
+import { after, describe, it, before } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { captureConsole, captureConsoleDuringAsync } from "./fixtures/capture-console.js";
@@ -81,25 +81,28 @@ describe("secrets store", () => {
       assert.deepEqual(await keptFiles(), [], "nothing should be set aside on a read");
     });
 
-    it("preserves the old bytes at the moment a save would destroy them", async () => {
-      // Re-entering one credential used to overwrite the file holding the others.
-      await secretsStore.setSecrets("planning-center", { appId: "new", secret: "new" });
-      const kept = await keptFiles();
-      assert.equal(kept.length, 1, "expected the old file to be set aside exactly once");
-      assert.equal(
-        await fs.readFile(path.join(TMP, kept[0]!), "utf8"),
-        UNREADABLE,
-        "the preserved copy must be the original bytes, byte for byte",
+    it("fails a save with the reason, rather than setting the file aside and writing a new one", async () => {
+      // The key may be what is wrong and the file perfectly good: a save under
+      // this key, with the old file set aside, made "fix the key and restart"
+      // recover nothing new since. So the save fails, saying why, and nothing moves.
+      await assert.rejects(
+        secretsStore.setSecrets("planning-center", { appId: "new", secret: "new" }),
+        (err: Error & { status?: number }) => {
+          assert.match(err.message, /^Saved secrets are unavailable: the encryption key does not decrypt secrets\.bin/);
+          assert.equal(err.status, 503);
+          return true;
+        },
       );
+      assert.equal(await fs.readFile(BIN, "utf8"), UNREADABLE, "the file must not be modified");
+      assert.deepEqual(await keptFiles(), [], "nothing is set aside");
     });
 
-    it("writes the new secrets normally once the old file is preserved", async () => {
-      assert.deepEqual(await secretsStore.getSecrets("planning-center"), { appId: "new", secret: "new" });
-    });
-
-    it("does not set the file aside again on the next save", async () => {
-      await secretsStore.setSecrets("obs", { password: "p" });
-      assert.equal((await keptFiles()).length, 1, "one preserved copy, not one per save");
+    after(async () => {
+      // Out of this state for the cases below: as if the right key came back.
+      const internals = secretsStore as unknown as { cache: unknown; unavailable: unknown };
+      internals.cache = null;
+      internals.unavailable = null;
+      await fs.rm(BIN, { force: true });
     });
   });
 
@@ -133,7 +136,8 @@ describe("secrets store", () => {
       if (asRoot) return t.skip("mode bits do not apply to root");
       // Fixing the permissions and restarting must recover in place.
       (secretsStore as unknown as { cache: unknown; unreadable: boolean }).cache = null;
-      (secretsStore as unknown as { unreadable: boolean }).unreadable = false;
+      (secretsStore as unknown as { unreadable: boolean; unavailable: unknown }).unreadable = false;
+      (secretsStore as unknown as { unavailable: unknown }).unavailable = null;
       assert.deepEqual(await secretsStore.getSecrets("planning-center"), { appId: "keep-me" });
     });
   });
@@ -187,7 +191,7 @@ describe("secrets store", () => {
       const lines = captureConsole(t, "error");
       await reload(5);
       assert.deepEqual(await secretsStore.getSecrets("good"), {});
-      assert.equal(await secretsStore.isUnreadable(), true);
+      assert.match((await secretsStore.notNow()) ?? "", /damaged/);
       const text = lines.join("\n");
       assert.match(text, /not a JSON object/);
       assert.doesNotMatch(text, /encryption key/, `a damaged file read as a key problem:\n${text}`);

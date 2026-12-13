@@ -16,6 +16,9 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
+import { errnoCode } from "./errors.js";
+import { scrub } from "./scrub.js";
+
 /** Serialises calls so a store's read-modify-write cannot interleave. */
 export class WriteQueue {
   private chain: Promise<unknown> = Promise.resolve();
@@ -66,25 +69,36 @@ export class KeyedQueue {
 
 let counter = 0;
 
+/** Directory-sync failure codes already said, so a filesystem that refuses every one says so once. */
+const dirSyncRefused = new Set<string>();
+
 /**
- * Write `data` to `filePath` atomically.
+ * Write `data` to `filePath` atomically and durably.
  *
- * rename(2) is atomic on a single filesystem, so a reader never sees a partial
- * file and an interrupted write leaves the previous file fully intact. The temp
- * name carries the pid and a counter so two processes or two concurrent writers
- * cannot collide on it.
+ * The data goes to a temp file, which is fsynced before rename(2) replaces the
+ * target: rename is atomic on one filesystem, so a reader never sees a partial
+ * file, and the fsync is what makes that also true across a power cut. Without
+ * it the rename can reach the card before the data, leaving an empty file. The
+ * directory is fsynced after, so the rename itself survives one too.
+ *
+ * The temp name carries the pid and a counter so two processes or two
+ * concurrent writers cannot collide on it.
  */
 export async function atomicWrite(
   filePath: string,
   data: string | Uint8Array,
   opts: { mode?: number } = {},
 ): Promise<void> {
-  const tmp = path.join(
-    path.dirname(filePath),
-    `.${path.basename(filePath)}.${process.pid}.${++counter}.tmp`,
-  );
+  const dir = path.dirname(filePath);
+  const tmp = path.join(dir, `.${path.basename(filePath)}.${process.pid}.${++counter}.tmp`);
   try {
-    await fs.writeFile(tmp, data, opts.mode != null ? { mode: opts.mode } : undefined);
+    const fh = await fs.open(tmp, "w", opts.mode);
+    try {
+      await fh.writeFile(data);
+      await fh.sync();
+    } finally {
+      await fh.close();
+    }
     await fs.rename(tmp, filePath);
   } catch (err) {
     // Never leave scratch behind on a failed write — on a full disk that is the
@@ -92,4 +106,52 @@ export async function atomicWrite(
     await fs.rm(tmp, { force: true }).catch(() => {});
     throw err;
   }
+  await syncDirectory(dir);
+}
+
+/**
+ * What fsync on a directory answers on a filesystem that does not do it: EINVAL
+ * (Linux, for one that cannot sync this kind of file: some FUSE and network
+ * mounts), ENOTSUP / EOPNOTSUPP (FUSE), EISDIR (a platform that will not open a
+ * directory to sync it). ext4, vfat and APFS sync directories; Windows cannot
+ * open one, so it is skipped before trying. A directory the process may write
+ * but not read (EACCES, EPERM on the open) cannot be flushed either.
+ */
+const DIR_SYNC_UNSUPPORTED = new Set(["EINVAL", "ENOTSUP", "EOPNOTSUPP", "EISDIR"]);
+const DIR_OPEN_REFUSED = new Set(["EACCES", "EPERM"]);
+
+/**
+ * fsync `dir`, so a rename into it survives a power cut. A directory that cannot
+ * be flushed is said on [atomic-write], once per code, and does not fail the
+ * write, which has landed. Any other failure (EIO: the card) is thrown.
+ */
+async function syncDirectory(dir: string): Promise<void> {
+  if (process.platform === "win32") return;
+  let fh: fs.FileHandle;
+  try {
+    fh = await fs.open(dir, "r");
+  } catch (err) {
+    if (!DIR_OPEN_REFUSED.has(errnoCode(err) ?? "")) throw err;
+    return dirNotFlushed(dir, err);
+  }
+  try {
+    try {
+      await fh.sync();
+    } finally {
+      await fh.close();
+    }
+  } catch (err) {
+    if (!DIR_SYNC_UNSUPPORTED.has(errnoCode(err) ?? "")) throw err;
+    dirNotFlushed(dir, err);
+  }
+}
+
+function dirNotFlushed(dir: string, err: unknown): void {
+  const code = errnoCode(err) ?? "error";
+  if (dirSyncRefused.has(code)) return;
+  dirSyncRefused.add(code);
+  console.warn(
+    `[atomic-write] could not flush the directory ${scrub(dir)} after a write (${code}); the write landed, ` +
+      "but a power cut soon after one could undo it. Said once.",
+  );
 }

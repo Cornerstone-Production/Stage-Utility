@@ -124,19 +124,22 @@ export const notesStore = {
   async set(objectId: string, content: NotesContent): Promise<void> {
     assertSafeObjectId(objectId);
     if (!loaded) await notesStore.init();
-    cache.set(objectId, content);
-    await store.save(toFile(cache));
+    const file = await store.update((current) => toFile(new Map(Object.entries(current)).set(objectId, content)));
+    cache = new Map(Object.entries(file));
   },
 
   /** Forget an object's content — called when the object itself is deleted, so
    *  notes.json does not accumulate orphans for every object ever created. */
   async forget(objectIds: readonly string[]): Promise<void> {
     if (!loaded) await notesStore.init();
-    let changed = false;
-    for (const id of objectIds) {
-      if (cache.delete(id)) changed = true;
-    }
-    if (!changed) return;
-    await store.save(toFile(cache));
+    const file = await store.update((current) => {
+      const next = new Map(Object.entries(current));
+      let changed = false;
+      for (const id of objectIds) {
+        if (next.delete(id)) changed = true;
+      }
+      return changed ? toFile(next) : current;
+    });
+    cache = new Map(Object.entries(file));
   },
 };
