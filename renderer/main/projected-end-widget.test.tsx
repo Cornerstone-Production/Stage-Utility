@@ -137,6 +137,21 @@ describe("an object that never set the option", () => {
   });
 });
 
+describe("a live edit to the item on air", () => {
+  // The widget is the one caller of servicePacing in the app: this is what fails
+  // if it stops handing Planning Center Live's reading in.
+  const song = (lengthSec: number) => ({ ...LIVE, currentItemId: "song", label: "Song", lengthSec });
+
+  test("an extension in Live moves the drift at once", () => {
+    // 2:00 behind, and the song stretched from 20:00 to 25:00 as it starts.
+    assert.equal(draw({ type: "service-pacing" }, { serviceTimeline: TIMELINE, pcoLive: song(1500) }), "+7:00");
+  });
+
+  test("a cut wins the time back", () => {
+    assert.equal(draw({ type: "service-pacing" }, { serviceTimeline: TIMELINE, pcoLive: song(1080) }), "0:00");
+  });
+});
+
 describe("with the projected end turned on", () => {
   test("the value is the wall-clock time the plan runs out", () => {
     // 15:00Z + 5:00 + 20:00 + 30:00 = 15:55Z.
