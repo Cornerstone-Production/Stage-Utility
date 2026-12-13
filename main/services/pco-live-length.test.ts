@@ -33,6 +33,8 @@ interface State {
   /** Item.length on the plan rundown. */
   itemLength: number;
   title: string;
+  /** The plan item Live is on. */
+  liveItem: string;
 }
 
 let st: State;
@@ -49,7 +51,7 @@ function body(url: string): unknown {
           id: st.itemTimeId,
           type: "ItemTime",
           attributes: { length: 0, live_start_at: st.liveStartAt, length_offset: st.lengthOffset },
-          relationships: { item: { data: { id: "item-2", type: "Item" } } },
+          relationships: { item: { data: { id: st.liveItem, type: "Item" } } },
         },
       ],
     };
@@ -82,7 +84,7 @@ beforeEach(() => {
   pcoService.clearCache();
   // A plan of its own per test, so no reading carries over between them.
   planId = String(9000 + ++plan);
-  st = { itemTimeId: "it-77", liveStartAt: LIVE_START, lengthOffset: 0, itemLength: 300, title: "Announcements" };
+  st = { itemTimeId: "it-77", liveStartAt: LIVE_START, lengthOffset: 0, itemLength: 300, title: "Announcements", liveItem: "item-2" };
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const text = JSON.stringify(body(String(input)));
     return new Response(text, { status: 200, headers: { "content-type": "application/json" } });
@@ -215,7 +217,15 @@ describe("the [pco] line for a live length change", () => {
     ]);
   });
 
-  test("a new item, or the same item aired again, is not a change", async () => {
+  test("the next item going live is not a change", async () => {
+    await poll();
+    st.liveItem = "item-3"; // Message, 30:00, with the same airing start
+    st.itemTimeId = "it-78";
+    await poll();
+    assert.deepEqual(lengthLines(), []);
+  });
+
+  test("the same item aired again is not a change", async () => {
     await poll();
     st.itemTimeId = "it-78";
     st.lengthOffset = -60;
