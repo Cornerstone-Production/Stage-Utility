@@ -16,16 +16,21 @@ const store = new DataStore<CategoryRole[]>("servicecue-roles.json", [], "config
   // anything it leaves out is said on a [config-snapshot] line. Only a file that is not a
   // list is refused.
   restoreCheck: checked((raw) => {
-    const list = asArray(raw, "the roles");
-    const out = cleanRoles(list);
-    const kept = new Set(out.map((r) => r.id));
-    list.forEach((r, i) => {
-      if (!isRecord(r) || typeof r.id !== "string" || !kept.has(r.id)) restoredAround(`servicecue-roles.json role ${i + 1}`, r, "dropped: a role needs a text id and a name");
-      else if (Array.isArray(r.members) && r.members.some((m) => typeof m !== "string")) {
-        restoredAround(`servicecue-roles.json role ${i + 1}'s members`, r.members.filter((m) => typeof m !== "string"), "dropped, as they are not text");
+    // Each entry judged by itself, so a dropped role is said even when a kept one has its id.
+    return asArray(raw, "the roles").flatMap((r, i) => {
+      const what = `servicecue-roles.json role ${i + 1}`;
+      const kept = cleanRoles([r]);
+      if (!kept.length) {
+        restoredAround(what, r, "dropped: a role needs a text id and a name");
+        return [];
       }
+      const members = (r as Record<string, unknown>).members;
+      if (members !== undefined && !Array.isArray(members)) restoredAround(`${what}'s members`, members, "restored as none, as they are not a list");
+      else if (Array.isArray(members) && members.some((m) => typeof m !== "string")) {
+        restoredAround(`${what}'s members`, members.filter((m) => typeof m !== "string"), "dropped, as they are not text");
+      }
+      return kept;
     });
-    return out;
   }),
 });
 

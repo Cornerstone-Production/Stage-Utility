@@ -30,6 +30,10 @@ import { scrub } from "./scrub.js";
  * is, for the reader to skip", "dropped"). The value is cut and scrubbed.
  */
 export function restoredAround(what: string, value: unknown, outcome: string): void {
+  if (value === undefined) {
+    console.warn(`[config-snapshot] restore: ${scrub(what)} is missing; ${scrub(outcome)}`);
+    return;
+  }
   let shown: string;
   try {
     shown = JSON.stringify(value) ?? String(value);
