@@ -178,14 +178,19 @@ export function recomputeAttendance(att: ServiceAttendance): void {
   // Per-service attendance = value − first sample (the count when this window
   // began), so a service not reset off the prior one reads its own count; on a
   // trim, the new first in-window sample re-baselines automatically.
-  const base = s.length ? s[0].attendance : 0;
+  // A first reading that is not a number (an import is not validated) re-bases
+  // nothing, rather than turning every sample into NaN or a string sum.
+  const base = (s.length ? finiteOrNull(s[0].attendance) : null) ?? 0;
   // attendanceBaseline is the RAW daily counter at this record's start — that is
   // what the recorder writes and what a merge needs to convert between two
   // records' frames. Advancing it by the same amount the samples are about to be
   // re-based by keeps raw = sample + baseline true.
   // A record with no samples has nothing to re-base, and its baseline stays as
-  // it is: null stays null rather than becoming a 0 that reads as a frame.
-  if (s.length) att.attendanceBaseline = (att.attendanceBaseline ?? 0) + base;
+  // it is. So does one with no baseline: null stays null rather than becoming
+  // the first reading, a number that reads as a frame, which the next merge
+  // would align the other record against and shift it by its whole baseline.
+  const baseline = finiteOrNull(att.attendanceBaseline);
+  if (s.length && baseline != null) att.attendanceBaseline = baseline + base;
   if (base !== 0) for (const x of s) x.attendance -= base;
   Object.assign(att, attendanceStats(s));
 }
