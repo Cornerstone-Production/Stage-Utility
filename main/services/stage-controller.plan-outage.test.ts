@@ -557,6 +557,79 @@ describe("a service running past its planned end", () => {
     assert.equal(ctl.state.rolloverHeld, null, "the hold of a plan no longer followed stayed on the state");
   });
 
+  // The end is read over the network, and the followed plan can change while it
+  // is: an operator picks another plan, or the scan moves on. What it says is
+  // about the plan it was asked for, not the one followed when it answers.
+  describe("when the followed plan changes while its end is read", () => {
+    /** Starts a tick on p-held, switches to p-new while the end read is out, then
+     *  answers it: p-held ended ninety minutes ago. */
+    async function switchMidRead(): Promise<void> {
+      let answer!: (iso: string) => void;
+      let first = true;
+      pco.getServiceEnd = async (_a: string, _s: string, _t: string, planId: string) => {
+        if (!first) return planId === "p-held" ? LONG_END() : null;
+        first = false;
+        return new Promise<string>((resolve) => (answer = resolve));
+      };
+      const tick = stageController.maybeAutoAdvance();
+      await new Promise((resolve) => setImmediate(resolve));
+      ctl.state = { ...ctl.state, planId: "p-new", planTitle: "New plan", planDates: "Nov 23" };
+      answer(LONG_END());
+      await tick;
+    }
+
+    it("puts no hold on the state for the plan it left", async (t) => {
+      captureConsole(t, "log", "warn", "error");
+      ctl.lastLive = liveReading("item", STARTED());
+      ctl.state = { ...ctl.state, rolloverHeld: null };
+      await switchMidRead();
+      assert.equal(ctl.state.rolloverHeld, null, `a hold was recorded for the abandoned plan: ${JSON.stringify(ctl.state.rolloverHeld)}`);
+    });
+
+    /** A rollover from p-held, which ended and is not live, with the scan's read of
+     *  the service types held while `meanwhile` runs. */
+    async function rolloverWhile(meanwhile: () => void): Promise<void> {
+      let release: (() => void) | null = null;
+      const types = [{ id: "1", name: "Sunday" }, { id: "2", name: "Wednesday" }];
+      pco.listServiceTypes = () => new Promise((resolve) => (release = () => resolve(types)));
+      ctl.lastLive = liveReading("none", STARTED());
+      const tick = stageController.maybeAutoAdvance();
+      for (let i = 0; i < 50 && !release; i++) await new Promise((resolve) => setImmediate(resolve));
+      assert.ok(release, "the rollover never read the service types, so this proves nothing");
+      meanwhile();
+      (release as () => void)();
+      await tick;
+      pco.listServiceTypes = async () => types;
+    }
+
+    it("leaves a plan the operator picks while the scan reads Planning Center", async (t) => {
+      captureConsole(t, "log", "warn", "error");
+      await rolloverWhile(() => {
+        ctl.state = { ...ctl.state, planId: "p-new", planTitle: "New plan", planDates: "Nov 23" };
+      });
+      assert.equal(ctl.state.planId, "p-new", "the rollover overwrote the plan the operator picked while it read");
+    });
+
+    it("applies nothing once auto mode is turned off during the scan, and rolls over when it is back on", async (t) => {
+      captureConsole(t, "log", "warn", "error");
+      await rolloverWhile(() => {
+        ctl.state = { ...ctl.state, planMode: "manual" };
+      });
+      assert.equal(ctl.state.planId, "p-held", "the rollover moved the plan after auto mode was turned off");
+      ctl.state = { ...ctl.state, planMode: "auto" };
+      await stageController.maybeAutoAdvance();
+      assert.equal(ctl.state.planId, "p-wed", "back in auto mode, the ended plan was never rolled over from");
+    });
+
+    it("does not roll over from the plan just chosen", async (t) => {
+      captureConsole(t, "log", "warn", "error");
+      ctl.lastLive = liveReading("none", STARTED());
+      await switchMidRead();
+      assert.equal(ctl.state.planId, "p-new", "the end of the plan left behind rolled the screens off the one just chosen");
+      assert.equal(ctl.autoAdvancedFromPlanId, null, "a rollover was spent on the plan left behind");
+    });
+  });
+
   it("is not rolled over from on a stale live reading still near now", async (t) => {
     captureConsole(t, "log", "warn", "error");
     ctl.lastLive = liveReading("item", STARTED());

@@ -6,16 +6,11 @@
 //   X-PCO-API-Request-Rate-Period   the window, in seconds
 //   X-PCO-API-Request-Rate-Count    requests used in the window so far
 //
-// The client read none of them. It reacted only to a 429 that had already
-// happened, honouring Retry-After — which is a fine last resort and a poor first
-// one: by then a display has already missed a countdown tick.
-//
 // They cannot be replaced by a constant. PCO's documentation says applications
 // "should never hard-code rate limit values" because the limit is dynamic and
 // per-endpoint, and PCO staff say on the record to rely on these headers; one
 // reported endpoint answered with a limit of 10 where the documented default is
-// 100. Anything in this repository reasoning in prose about "well under 100 per
-// 20s" is reasoning about a number PCO does not promise.
+// 100.
 //
 // NOT ETag / If-Modified-Since. A 304 counts against the same quota, so a
 // conditional request spends the scarce thing (a request) to save the plentiful
@@ -97,12 +92,8 @@ export class PcoRateLimit {
   private last: RateObservation | null = null;
   private holding = false;
 
-  /**
-   * How long an observation is believed, in ms. Past this the app stops holding
-   * back on it: the window it described has moved on, and throttling for an
-   * episode that ended is worse than not throttling at all.
-   */
   constructor(
+    /** Windows an observation is believed for; past that the window it described has moved on. */
     private readonly stalePeriods: number,
     private readonly defaultPeriodSec: number,
     private readonly tightAt: number,
@@ -177,8 +168,7 @@ export class PcoRateLimit {
   }
 }
 
-/** One line an operator can read, from a status. Shared by the log line and the
- *  /log health strip so the two cannot describe the same state differently. */
+/** One line an operator can read, from a status. */
 export function describeRate(s: RateStatus): string {
   const window = s.periodSec > 0 ? `${s.periodSec}s` : "window";
   return `${s.count}/${s.limit} requests used in PCO's ${window}`;

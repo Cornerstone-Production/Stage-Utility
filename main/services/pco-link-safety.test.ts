@@ -675,10 +675,16 @@ describe("no response-body URL is followed", () => {
       );
     }
 
-    const callers = body.filter((l) => /\bthis\.pcoFetch\(/.test(l));
-    assert.equal(callers.length, 3, `expected 3 pcoFetch callers, found ${callers.length}:\n  ${callers.join("\n  ")}`);
+    // pcoSend is pcoFetch's one caller (it reads the body inside the time limit);
+    // the GET loop and the two POSTs go through it.
+    const callers = body.filter((l) => /\bthis\.pco(Fetch|Send)\(/.test(l)).map((l) => l.trim());
+    assert.deepEqual(
+      callers.map((c) => c.match(/this\.(pco\w+)\(/)![1]).sort(),
+      ["pcoFetch", "pcoSend", "pcoSend", "pcoSend"],
+      `expected pcoSend as pcoFetch's one caller and 3 pcoSend callers, found:\n  ${callers.join("\n  ")}`,
+    );
     for (const c of callers) {
-      assert.match(c, /pcoFetch\(url\b/, `pcoFetch takes something other than the checked url: ${c.trim()}`);
+      assert.match(c, /pco(Fetch|Send)\(url\b/, `${c} takes something other than the checked url`);
     }
   });
 });

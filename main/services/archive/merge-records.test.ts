@@ -28,6 +28,14 @@ test("mergeByKey takes only what is missing, keeping the local entry on a clash"
   );
 });
 
+test("fillMissingFields takes an uploaded __proto__ field as a field, not as the result's prototype", () => {
+  const theirs = JSON.parse('{"__proto__": {"polluted": true}, "b": 2}') as Record<string, unknown>;
+  const out = fillMissingFields({ a: 1, b: null } as Record<string, unknown>, theirs);
+  assert.equal(Object.getPrototypeOf(out), Object.prototype);
+  assert.equal((out as { polluted?: unknown }).polluted, undefined);
+  assert.equal(out.b, 2);
+});
+
 test("fillMissingFields never replaces a value this box actually has", () => {
   const out = fillMissingFields({ a: 1, b: null, c: undefined }, { a: 99, b: 2, c: 3 } as never);
   assert.deepEqual(out, { a: 1, b: 2, c: 3 });

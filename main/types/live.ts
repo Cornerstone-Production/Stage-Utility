@@ -3,10 +3,9 @@
 // What each integration is reporting right now: PCO Live, ProPresenter, Smaart,
 // OBS, REAPER, SenSource. Every one of these is a snapshot broadcast on the SSE
 // stream, never persisted.
-//
-// Split out of stage.ts, which had grown to 1,509 lines. Every name is still
-// re-exported from stage.ts, so no import anywhere had to change.
 
+import type { ConnectionState } from "./integrations.js";
+import type { ProSection, ProTimer } from "./views.js";
 
 export interface PcoLiveDTO {
   mode: "item" | "preservice" | "none";
@@ -78,17 +77,9 @@ export interface PlanTimeDTO {
 /**
  * The published-snapshot version every StatusIntegration stamps on what it sends.
  *
- * A status hook hydrates with a one-shot read and subscribes to a change-driven
- * channel. When a push landed before the read resolved, the older read overwrote
- * the newer push, and — because these channels broadcast only on change — the
- * wrong value then stuck until the next real change. `rev` is bumped only when a
- * frame actually goes out, and both the hydrate read (`getLatest()`) and the
- * pushed frame carry it, so a client can drop a read that is older than a push it
- * already applied.
- *
- * Optional, and additive on purpose: it is a field an existing consumer that has
- * never heard of it simply does not read. Nothing else about these payloads moved.
- * A client that sees no `rev` behaves exactly as it did before.
+ * `rev` lets a client drop a hydrate read older than a push it already applied:
+ * channels send only on change, so a stale read would stick. Absent means the
+ * old behaviour.
  */
 export interface RevisionedStatus {
   /** Monotonic per integration, from 0. Comparable only within one channel and
@@ -193,11 +184,8 @@ export interface ObsStatusDTO extends RevisionedStatus {
    * An ANCHOR, not a clock: OBS's `outputDuration` (milliseconds recorded) as it
    * stood at `recordSampledAt`. Null when not recording.
    *
-   * This used to be a formatted "HH:MM:SS" string refreshed by a 1 Hz poll,
-   * which meant an SSE frame per second to every connected browser for the whole
-   * length of a recording. The anchor is re-read only when OBS says the record
-   * state changed and on a slow keepalive; the display interpolates. Exactly the
-   * trade `PvpLayerDTO.anchorElapsedSec` makes, for the same reason.
+   * Re-read on a record-state change and a slow keepalive; the display
+   * interpolates (as `PvpLayerDTO.anchorElapsedSec`).
    *
    * `recordPaused` is the rate: a paused recording holds at the anchor rather
    * than creeping forward. Read both through
@@ -288,11 +276,6 @@ export interface YouTubeStatusDTO extends StreamStatusDTO {
   scheduledStartAt: string | null;
 }
 
-/** Live people counts from the SenSource Vea integration (pushed on
- *  "people:count"). Counts are polled (SenSource has no real-time endpoint) and
- *  computed from today's traffic: attendance = Σins, occupancy = Σins − Σouts
- *  (clamped ≥0). `zones` is the per-zone breakdown; `total` sums the selected
- *  zones. `null` numbers mean "no data yet". */
 export interface PeopleZoneCount {
   id: string;
   name: string;
@@ -306,6 +289,11 @@ export interface PeopleHistoryPoint {
   attendance: number;
   occupancy: number;
 }
+/** Live people counts from the SenSource Vea integration (pushed on
+ *  "people:count"). Counts are polled (SenSource has no real-time endpoint) and
+ *  computed from today's traffic: attendance = Σins, occupancy = Σins − Σouts
+ *  (clamped ≥0). `zones` is the per-zone breakdown; `total` sums the selected
+ *  zones. `null` numbers mean "no data yet". */
 export interface PeopleCountDTO extends RevisionedStatus {
   connected: boolean;
   /** ISO timestamp of the last successful poll, or null. */
@@ -340,5 +328,3 @@ export interface PeopleCountDTO extends RevisionedStatus {
    *  In-memory only — resets when the server restarts. */
   history?: PeopleHistoryPoint[];
 }
-
-/** Running max/mean of one Smaart metric over an item (e.g. "LAeq 10"). */

@@ -14,6 +14,7 @@ import { sampleArchive } from "./archive/sample-archive.js";
 import { addLeqSample } from "./spl-leq.js";
 import { broadcast } from "./broadcaster.js";
 import { errorMessage } from "./errors.js";
+import { isSafeFieldName } from "./safe-key.js";
 import { scrub, scrubCause, scrubError } from "./scrub.js";
 import { smaartService } from "./smaart-service.js";
 import { splHistoryStore } from "./spl-history-store.js";
@@ -196,7 +197,8 @@ class SplRecorder extends ItemRecorder<ServiceSplHistory> {
         title: title ?? "",
         itemType,
         sequence: this.nextSequence++,
-        metrics: {},
+        // Keyed by the meter's metric names: no prototype for one to reach.
+        metrics: Object.create(null) as SplItemHistory["metrics"],
         maxSpl: null,
         sampleCount: 0,
         startedAt: nowIso,
@@ -204,7 +206,12 @@ class SplRecorder extends ItemRecorder<ServiceSplHistory> {
       };
       this.current.items.push(item);
     }
-    if (!item.metrics) item.metrics = {}; // resumed legacy record
+    // A resumed record's metrics came off disk as a plain object: copied onto
+    // one with no prototype, so a meter's "toString" is a metric, not
+    // Object.prototype.toString. (Absent on a resumed legacy record.)
+    if (!item.metrics || Object.getPrototypeOf(item.metrics) !== null) {
+      item.metrics = Object.assign(Object.create(null) as SplItemHistory["metrics"], item.metrics);
+    }
 
     if (sample) {
       if (this.current.meterId == null) {
@@ -216,7 +223,10 @@ class SplRecorder extends ItemRecorder<ServiceSplHistory> {
       // energy-weighted (see spl-leq.ts): a plain average of decibels understates
       // a dynamic item badly, and for LAeq/LCeq it would be an average of averages.
       for (const [key, v] of Object.entries(sample.metrics)) {
-        let st = item.metrics[key];
+        // Passed over: an import refuses a record holding either name, and a
+        // box's own export must import (archive-check.ts).
+        if (!isSafeFieldName(key)) continue;
+        let st = Object.hasOwn(item.metrics, key) ? item.metrics[key] : undefined;
         if (!st) {
           st = { max: null, avg: null, leq: null, count: 0 };
           item.metrics[key] = st;

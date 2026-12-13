@@ -6,7 +6,7 @@
 // "3 new, 41 already here" catches an archive from the wrong box while it is still
 // a click away, where a confirmation dialog would be dismissed unread.
 
-import { buildArchive, importArchive, inspectArchive } from "../archive/archive-bundle.js";
+import { exportArchive, importArchive, inspectArchive } from "../archive/archive-bundle.js";
 import { ServiceNotSavedError } from "../history-edit.js";
 import { BodyTooLargeError, json, readRawBody, type RouteCtx, replyFailure } from "./context.js";
 import { zonedDateKey } from "../app-timezone.js";
@@ -31,12 +31,14 @@ function failUpload(res: RouteCtx["res"], err: unknown): void {
 
 export async function archiveRoutes({ req, res, pathname, method }: RouteCtx): Promise<void> {
   if (method === "GET" && pathname === "/api/archive/export") {
-    const zip = await buildArchive();
+    const { zip, findings } = await exportArchive();
     const fname = archiveExportFilename(Date.now());
     res.writeHead(200, {
       "Content-Type": "application/zip",
       "Content-Disposition": attachmentDisposition(fname),
       "Content-Length": String(zip.byteLength),
+      // How many records an import of it would flag or refuse; the log names each.
+      "X-Archive-Findings": String(findings.length),
     });
     res.end(Buffer.from(zip));
     return;

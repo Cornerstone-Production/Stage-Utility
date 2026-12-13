@@ -198,6 +198,19 @@ describe("mapping an instance", () => {
     assert.equal(event.churchCenterUrl, "https://example.church.center/events/1");
   });
 
+  it("trims text fields, and reads blank or non-text ones as absent", async () => {
+    stub([
+      instance("e1", { name: "  Padded Name  ", location: "   ", church_center_url: 5 }),
+      instance("e2", { name: "   ", location: "  Hall  " }),
+    ]);
+    const [a, b] = await pcoCalendarService.listEventInstances("app", "secret", WINDOW);
+    assert.equal(a.name, "Padded Name");
+    assert.equal(a.location, null);
+    assert.equal(a.churchCenterUrl, null);
+    assert.equal(b.name, "Untitled");
+    assert.equal(b.location, "Hall");
+  });
+
   it("drops an instance with no start rather than drawing a blank square", async () => {
     stub([instance("e1", { starts_at: null, published_starts_at: null }), instance("e2", {})]);
     const events = await pcoCalendarService.listEventInstances("app", "secret", WINDOW);

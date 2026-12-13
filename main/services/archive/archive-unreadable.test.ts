@@ -62,7 +62,8 @@ describe("readArchiveRows", () => {
       "spl.csv": "at,a\n2026-10-18T14:00:00Z,1\n",
       "spl.3.csv": "at,a,b\n2026-10-18T14:20:00Z,3,3\n",
     });
-    assert.deepEqual(await readArchiveRows(dir, "spl"), [
+    // Spread: a row has no prototype (archive-rows.ts), and deepEqual compares them.
+    assert.deepEqual((await readArchiveRows(dir, "spl"))?.map((r) => ({ ...r })), [
       { at: "2026-10-18T14:00:00Z", a: "1" },
       { at: "2026-10-18T14:20:00Z", a: "3", b: "3" },
     ]);
@@ -71,7 +72,7 @@ describe("readArchiveRows", () => {
   it("still answers null for a source that was never recorded, and reads past a missing first file", async () => {
     const dir = await dirWith({ "spl.2.csv": "at,a\n2026-10-18T14:10:00Z,2\n" });
     assert.equal(await readArchiveRows(dir, "baptism"), null);
-    assert.deepEqual(await readArchiveRows(dir, "spl"), [{ at: "2026-10-18T14:10:00Z", a: "2" }]);
+    assert.deepEqual((await readArchiveRows(dir, "spl"))?.map((r) => ({ ...r })), [{ at: "2026-10-18T14:10:00Z", a: "2" }]);
   });
 });
 

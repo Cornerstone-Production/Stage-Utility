@@ -949,6 +949,8 @@ the day you exported.
 
 | Sheet | Shape |
 |---|---|
+| `Services` | one row per service: timing, items and attendance figures, in the order the services started |
+| `PCO items` | one row per plan item: planned and actual length, in the order the services started, with a `Service time` column |
 | `SPL` | one row per plan item, every metric side by side |
 | `SPL data` | one row per item per metric — the shape a PivotTable wants |
 | `Attendance` | per service |
@@ -956,7 +958,8 @@ the day you exported.
 
 Both SPL sheets are real tables, so *Insert → PivotTable* opens with the range
 already filled in. A `Service time` column distinguishes a 9am from an 11am on the
-same date.
+same date; the `PCO items` sheet has one too, and it and `Services` list the day's
+services in the order they started, each service's rows together.
 
 The Baptisms sheet's `History` link is absolute — built from the host you exported
 from — and always points at the read-only `/history` page, never

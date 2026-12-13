@@ -1,13 +1,8 @@
 // Exporting one service type's setup.
 //
-// A checklist over the plan export, and a plain anchor to download it. An
-// anchor, not a fetch-and-blob: the browser takes the filename from
-// Content-Disposition and middle-click behaves — the same reason the layout
-// editor's Export is one.
-//
-// The counts come from /api/plans/export/preview, which is the export code path
-// with everything on. Nothing here counts anything itself, so what the dialog
-// promises and what the file holds cannot drift apart.
+// A checklist over the plan export, and a plain anchor to download it, so the
+// browser names the file from Content-Disposition. The counts come from the
+// preview of the export path, so they cannot drift from the file.
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -69,9 +64,7 @@ export function ExportPlanDialog({
   const [patch, setPatch] = useState(true);
   const [presets, setPresets] = useState(false);
 
-  // The scope is IN the key: the counts differ between the two, so flipping the
-  // segmented control has to refetch. Left out, the boards and rows line sat
-  // still while the file the Download link points at grew.
+  // `slots` changes the counts, so it is in the key.
   const preview = useQuery({
     queryKey: ["plans:exportPreview", chosen, slots],
     queryFn: () => invoke<PlanExportPreview>("plans:exportPreview", { serviceTypeId: chosen, slots }),
@@ -81,8 +74,7 @@ export function ExportPlanDialog({
 
   const data = preview.data;
   const hasPatch = (data?.patchVariants.length ?? 0) > 0;
-  // Nothing to download, and the server would answer 400 — the anchor must not
-  // navigate to an error page.
+  // Never navigate the anchor to a 400.
   const ready = !!data && !preview.isFetching && !preview.error;
 
   return (
@@ -201,9 +193,7 @@ export function ExportPlanDialog({
               </a>
             </Button>
           ) : (
-            // A disabled ANCHOR is still clickable, so the not-ready state is a
-            // button instead: a Download that navigates to a 400 is worse than
-            // one that is plainly not offered yet.
+            // A disabled anchor is still clickable, so not-ready is a button.
             <Button variant="accent" size="small" disabled>
               <DownloadIcon className="size-3.5" /> Download
             </Button>
