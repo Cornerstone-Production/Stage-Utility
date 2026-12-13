@@ -446,7 +446,7 @@ connected and a church that is quiet costs nothing while it waits.
 | Asset names | 1 to 100 of `A-Za-z0-9._-`, not only dots |
 | Manifest | at most 5,000 docs and 5,000 assets |
 | `version` in a heartbeat | 1 to 64 characters |
-| Publishing token | at least 32 characters |
+| Publishing token | at least 32 characters; the app takes at most 512 |
 | `plans-upcoming` | 60 days |
 | Keys under one StagePlots secret | 100 |
 
