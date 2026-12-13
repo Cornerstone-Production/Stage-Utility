@@ -25,6 +25,7 @@ import { holdStoredNumber } from "./settings-rules.js";
 import { notesStore } from "./notes-store.js";
 import { adoptLegacyViewFields, bundledServiceCueLayouts } from "./servicecue-legacy-names.js";
 import { serviceCueLayoutsStore } from "./servicecue-layouts-store.js";
+import { layoutProblem } from "./servicecue-layout-shape.js";
 import { oscManager } from "./osc-manager.js";
 import { logSwitchedOn, readAsSwitchedOn } from "./osc-store.js";
 import { rosstalkManager } from "./rosstalk-manager.js";
@@ -483,7 +484,8 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
 
   const svIncoming = bundledServiceCueLayouts(bundle.sideData);
   const svAfter = await serviceCueLayoutsStore.load();
-  const svHave = new Set(svAfter.map((l) => l.id));
+  // A stored layout the reader skips still holds its id: an imported one must not take it.
+  const svHave = new Set([...svAfter.map((l) => l.id), ...(await serviceCueLayoutsStore.unreadableIds())]);
   if (svIncoming.length) {
     // One pass, in the same shape as SavedList.addMissing: `svHave` has to grow
     // as we go. Filtering the add-list up front instead let two incoming presets
@@ -493,6 +495,13 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
     for (const l of svIncoming) {
       if (!isRecord(l) || typeof l.id !== "string" || typeof l.name !== "string") {
         skipped.push("a ServiceCue layout with no id or name");
+        continue;
+      }
+      // A field of the wrong type would be stored and then skipped by every read: say so here instead.
+      const problem = layoutProblem(l, `Layout "${l.name}"`);
+      if (problem) {
+        skipped.push(`ServiceCue layout "${l.name}": a field is not valid`);
+        console.warn(`[view-import] skipped ServiceCue layout "${scrub(l.name)}": ${scrub(problem)}`);
         continue;
       }
       // A local preset of the same id wins, like a target does — but say so,

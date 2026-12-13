@@ -386,6 +386,26 @@ describe("a bundle carrying two ServiceCue presets with one id", () => {
     assert.equal(said.some((k) => k.includes('ServiceCue layout "Here" — kept the one already here')), true);
     assert.equal(said.some((k) => /imported as .*that name was taken here/.test(k)), true, JSON.stringify(said));
   });
+
+  test("skips a layout whose fields are not their type, and drops a field a layout does not have", async () => {
+    // Stored, a layout with columns that are not a list stopped every read and save of the
+    // layouts; the import says so and leaves it out instead.
+    const { serviceCueLayoutsStore } = await import("./servicecue-layouts-store.js");
+    await serviceCueLayoutsStore.save([]);
+    const report = await applyViewBundle(bundle({
+      sideData: {
+        slots: {}, notes: {},
+        serviceCueLayouts: [
+          { id: "jam", name: "Jam", order: 0, columns: "Audio" },
+          { id: "extra", name: "Extra", order: 1, columnRoles: [], lanAddress: "192.0.2.10" },
+        ],
+      },
+    }));
+    assert.equal(report.skipped.some((k) => k === 'ServiceCue layout "Jam": a field is not valid'), true, JSON.stringify(report.skipped));
+    const saved = await serviceCueLayoutsStore.load();
+    assert.deepEqual(saved.map((l) => l.id), ["extra"]);
+    assert.equal("lanAddress" in saved[0], false, "an imported field a layout does not have was stored");
+  });
 });
 
 // ── Plan exports ────────────────────────────────────────────────────────────

@@ -43,6 +43,8 @@ import { isMain } from "./is-main.ts";
  */
 export const WORKER_TESTS = [
   "main/services/routes/servicecue-deploy-routes.test.ts",
+  "main/services/routes/servicecue-layouts-shape.test.ts",
+  "main/services/routes/servicecue-layouts-stored.test.ts",
   "main/services/routes/servicecue-publish-routes.test.ts",
   "main/services/routes/stageplots-routes.test.ts",
   "main/services/secret-compare.test.ts",

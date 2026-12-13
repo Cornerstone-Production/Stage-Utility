@@ -384,7 +384,7 @@ export function useStageState(): UseStageStateResult {
  *
  * Not connected is a state, not a failure, so while this is false those reads
  * are not made and the screen says to connect it: without credentials the
- * service types answer 502 and the rest answer empty (STYLE_GUIDE, "Not
+ * service types answer 400 and the rest answer empty (STYLE_GUIDE, "Not
  * connected is a state"). A stage state that could not be read counts as
  * connected — the reads are tried and say for themselves whether they fail,
  * rather than the screen waiting for ever on a state that is not coming.

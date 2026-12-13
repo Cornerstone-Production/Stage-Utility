@@ -54,7 +54,7 @@ describe("parsePublishUrl", () => {
 
 describe("checkPublishToken", () => {
   it("takes printable ASCII with no space, of at least 32 characters", () => {
-    for (const token of ["x".repeat(PUBLISH_MIN_TOKEN_LENGTH), "Ab1-_.~!#$%&'()*+,/:;<=>?@[]^`{|}" + "z".repeat(20), "!".repeat(64)]) {
+    for (const token of ["x".repeat(PUBLISH_MIN_TOKEN_LENGTH), "x".repeat(512), "Ab1-_.~!#$%&'()*+,/:;<=>?@[]^`{|}" + "z".repeat(20), "!".repeat(64)]) {
       assert.equal(checkPublishToken(token), null, token);
     }
   });
@@ -67,6 +67,8 @@ describe("checkPublishToken", () => {
       ["a".repeat(40) + "\n", /no spaces/],
       ["a".repeat(20) + "—" + "b".repeat(20), /letters, digits and punctuation/],
       ["a".repeat(20) + "é" + "b".repeat(20), /letters, digits and punctuation/],
+      // Sent in an Authorization header on every push: one this long is refused by an edge before the Worker sees it.
+      ["x".repeat(513), /at most 512 characters/],
     ];
     for (const [token, message] of cases) {
       const why = checkPublishToken(token);

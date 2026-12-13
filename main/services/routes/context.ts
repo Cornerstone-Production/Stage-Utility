@@ -12,7 +12,7 @@ import * as zlib from "node:zlib";
 import { errorMessage } from "../errors.js";
 import { logShortened, replyMessage, replyStatus, replyText } from "../reply-error.js";
 import { isRecord } from "../../types/is-record.js";
-import { PcoUrlRefused } from "../pco-path.js";
+import { PcoNotConfigured, PcoUrlRefused } from "../pco-path.js";
 import { isCrossOrigin } from "../http-origin.js";
 import { scrub, scrubCause } from "../scrub.js";
 
@@ -171,9 +171,10 @@ export function refuseCrossOrigin(c: Pick<RouteCtx, "req" | "res" | "method" | "
  */
 export function pcoReadFailed(res: http.ServerResponse, what: string, err: unknown): void {
   const message = errorMessage(err);
-  // The caller named something that is not a Planning Center id: its mistake, not
-  // an outage, and PCO was never asked. 400, and the message names the parameter.
-  if (err instanceof PcoUrlRefused) {
+  // The caller named something that is not a Planning Center id, or Planning Center is
+  // not set up: the caller's mistake or the operator's setup, not an outage, and PCO was
+  // never asked. 400, and the message says which.
+  if (err instanceof PcoUrlRefused || err instanceof PcoNotConfigured) {
     console.warn(`[pco] ${scrub(what)} read refused: ${scrubCause(message)}`);
     error(res, message, 400);
     return;

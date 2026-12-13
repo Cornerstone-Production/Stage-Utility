@@ -53,7 +53,10 @@ import {
   landingTypes,
   liveFingerprint,
   mergePlans,
+  publicConfig,
+  publicLayout,
   publicLive,
+  publicRole,
   publicSpl,
   publicState,
   startOfToday,
@@ -778,15 +781,13 @@ export class ServiceCuePublisher {
     if (config.ok) {
       run.known.landingIds = landingTypeIds(config.value);
       run.haveConfig = true;
-      await this.put(run, "servicecue-config", JSON.stringify(config.value));
+      await this.put(run, "servicecue-config", JSON.stringify(publicConfig(config.value)));
     }
     if (layouts.ok) {
       run.counts.layouts = layouts.value.length;
-      // autoNamed is the editor's (whether a layout's first rename moves its address); the
-      // page never reads it, so it does not leave the building.
-      await this.put(run, "servicecue-layouts", JSON.stringify(layouts.value.map(({ autoNamed: _a, ...l }) => l)));
+      await this.put(run, "servicecue-layouts", JSON.stringify(layouts.value.map(publicLayout)));
     }
-    if (roles.ok) await this.put(run, "servicecue-roles", JSON.stringify(roles.value));
+    if (roles.ok) await this.put(run, "servicecue-roles", JSON.stringify(roles.value.map(publicRole)));
     run.known.pcoConfigured = !!source.state().pcoConfigured;
   }
 

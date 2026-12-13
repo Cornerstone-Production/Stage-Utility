@@ -146,8 +146,9 @@ const BAD: Record<string, { value: unknown; says: string }> = {
   "rosstalk-targets.json": { value: [{ id: "rt1", name: 5, enabled: false, config: {} }], says: "name" },
   "saved-colors.json": { value: ["#ff0000", 42], says: "list of text" },
   "scores-favourites.json": { value: { favourites: "nfl" }, says: "favourites" },
-  "servicecue-config.json": { value: { serviceTypeIds: "123" }, says: "serviceTypeIds" },
-  "servicecue-layouts.json": { value: [{ id: "l1", name: "Default", columnRoles: "role-audio" }], says: "columnRoles" },
+  "servicecue-config.json": { value: ["123"], says: "object" },
+  // Only a file that is not a list: a bad field in one layout restores around it.
+  "servicecue-layouts.json": { value: { layouts: [] }, says: "list" },
   "servicecue-publish.json": { value: { enabled: true, url: "http://cue.example.org" }, says: "https" },
   "servicecue-roles.json": { value: { roles: [] }, says: "list" },
   "settings.json": { value: { ...(GOOD["settings.json"] as object), accentColor: "red" }, says: "accentColor" },
@@ -240,6 +241,42 @@ describe("config restore checks", () => {
       assert.equal(out, "applied", `a pin of ${JSON.stringify(pin)} made the backup unrestorable`);
       assert.deepEqual(((await readOnDisk("wireless-connections.json")) as { tlsPin?: unknown }[])[0]?.tlsPin, pin);
     }
+  });
+
+  test("restores a backup whose ServiceCue files each hold one bad field, around the field, and says so", async () => {
+    // One bad field never refuses a whole backup: every other file, and every other part of
+    // these three, restores, and each bad field is named on a [config-snapshot] line.
+    const layouts = [
+      { id: "l1", name: "Default", order: 0, columnRoles: ["role-audio"] },
+      { id: "l2", name: "Odd", order: 1, slug: "Not A Slug", autoNamed: "yes", columnRoles: "oops" },
+    ];
+    const files = {
+      ...GOOD,
+      "servicecue-config.json": { serviceTypeIds: ["123", { a: 1 }] },
+      "servicecue-layouts.json": layouts,
+      "servicecue-roles.json": [{ id: "role-audio", name: "Audio", members: ["Audio", { x: 1 }] }, { name: "No id" }],
+    };
+    const warned: string[] = [];
+    const warn = console.warn;
+    console.warn = (line: unknown) => void warned.push(String(line));
+    try {
+      await configSnapshot.apply(bundleOf(files));
+    } finally {
+      console.warn = warn;
+    }
+    assert.deepEqual(await readOnDisk("servicecue-config.json"), { serviceTypeIds: ["123"] });
+    assert.deepEqual(await readOnDisk("servicecue-layouts.json"), [layouts[0], { id: "l2", name: "Odd", order: 1, columnRoles: "oops" }]);
+    assert.deepEqual(await readOnDisk("servicecue-roles.json"), [{ id: "role-audio", name: "Audio", members: ["Audio"] }]);
+    assert.deepEqual(await readOnDisk("presets.json"), GOOD["presets.json"], "a file beside them did not restore");
+    const said = warned.filter((l) => l.startsWith("[config-snapshot] restore: servicecue-")).map((l) => l.replace(/ was .*/, ""));
+    assert.deepEqual(said.sort(), [
+      "[config-snapshot] restore: servicecue-config.json serviceTypeIds",
+      "[config-snapshot] restore: servicecue-layouts.json layout 2",
+      "[config-snapshot] restore: servicecue-layouts.json layout 2's autoNamed",
+      "[config-snapshot] restore: servicecue-layouts.json layout 2's slug",
+      "[config-snapshot] restore: servicecue-roles.json role 1's members",
+      "[config-snapshot] restore: servicecue-roles.json role 2",
+    ]);
   });
 
   for (const [name, bad] of Object.entries(BAD)) {

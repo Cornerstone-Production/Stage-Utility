@@ -91,6 +91,7 @@ import type { AutoUpdateSettings, ChargerBayDTO, DisplayInfo, LayoutDTO, Output,
 import { CHARGER_BAYS_CHANNEL, WIRELESS_STATUS_CHANNEL, type DeviceStatus } from "../types/devices.js";
 import { broadcast, channelHasSubscribers, channelInDemand } from "./broadcaster.js";
 import { pcoService } from "./pco-service.js";
+import { PcoNotConfigured } from "./pco-path.js";
 import { presetsStore } from "./presets-store.js";
 import { PrepTagBook } from "./pco-prep-tags.js";
 import { resolveSlots, stripResolvedFields, unrosteredPersonIds, type AvatarFit } from "./slot-resolver.js";
@@ -104,7 +105,7 @@ import { slotsStore, describeSlotsTarget, type SlotsOverride, type SlotsTarget, 
 import { viewsStore } from "./views-store.js";
 import { serviceCueLayoutsStore } from "./servicecue-layouts-store.js";
 import { LayoutNameRefused } from "./servicecue-slug.js";
-import { serviceCueConfigStore } from "./servicecue-config-store.js";
+import { readableConfig, serviceCueConfigStore } from "./servicecue-config-store.js";
 import { serviceWindow, DEFAULT_RECONNECT_SCHEDULE } from "./service-window.js";
 import { autoApplyDecision, migrateAutoUpdate, scheduledTimesThisWeek, type AutoApplyDecision } from "./auto-apply-gate.js";
 import { updater } from "./updater.js";
@@ -1711,7 +1712,7 @@ export class StageController {
    * rejects the action (e.g. the account isn't a live controller).
    */
   async controlLive(direction: "next" | "previous"): Promise<void> {
-    if (!this.pcoAppId || !this.pcoSecret) throw new Error("Planning Center not configured");
+    if (!this.pcoAppId || !this.pcoSecret) throw new PcoNotConfigured();
     if (!this.state.serviceTypeId || !this.state.planId) throw new Error("No plan selected");
     await pcoService.controlLive(
       this.pcoAppId,
@@ -2068,7 +2069,8 @@ export class StageController {
       if (err instanceof LayoutNameRefused) console.log(`[servicecue] refused a layout save: ${scrubCause(err.message)}`);
       throw err;
     }
-    const live = new Set(layouts.map((l) => l.id));
+    // A stored layout the reader skips is still the operator's, so a view pinned to it keeps its pin.
+    const live = new Set([...layouts.map((l) => l.id), ...(await serviceCueLayoutsStore.unreadableIds())]);
     await this.viewWrites.enqueue(async () => {
       const orphaned = this.state.views.filter(
         (v) => v.serviceCueLayoutId && !live.has(v.serviceCueLayoutId),
@@ -2090,11 +2092,12 @@ export class StageController {
   }
 
   async getServiceCueConfig(): Promise<ServiceCueConfig> {
-    return serviceCueConfigStore.load();
+    return readableConfig(await serviceCueConfigStore.load());
   }
 
+  /** Ids the caller has checked (serviceTypeIdsRefusal); a repeat is stored once. */
   async setServiceCueConfig(serviceTypeIds: string[]): Promise<ServiceCueConfig> {
-    const config: ServiceCueConfig = { serviceTypeIds };
+    const config: ServiceCueConfig = { serviceTypeIds: [...new Set(serviceTypeIds)] };
     await serviceCueConfigStore.save(config);
     return config;
   }
@@ -2295,7 +2298,7 @@ export class StageController {
     attachmentId: string,
     opts?: { fresh?: boolean; version?: string },
   ): Promise<{ url: string; contentType: string | null }> {
-    if (!this.pcoAppId || !this.pcoSecret) throw new Error("Planning Center not configured");
+    if (!this.pcoAppId || !this.pcoSecret) throw new PcoNotConfigured();
     if (!this.state.serviceTypeId || !this.state.planId) throw new Error("No plan selected");
     return pcoService.openAttachment(
       this.pcoAppId,
@@ -6495,7 +6498,7 @@ export class StageController {
 
   private assertPco(): void {
     if (!this.pcoAppId || !this.pcoSecret) {
-      throw new Error("PCO not configured — add App ID and Secret in Integrations settings");
+      throw new PcoNotConfigured();
     }
   }
 
