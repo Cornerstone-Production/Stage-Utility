@@ -29,5 +29,6 @@ export function isServiceStartHeader(title: string): boolean {
  *  "live" (operators often park on a trailing buffer), so recording should stop. */
 export function isServiceEndHeader(title: string): boolean {
   const t = normalize(title);
-  return t === "SERVICE END" || t.includes("SERVICE END") || t.includes("END OF SERVICE") || t.includes("SERVICE DISMISS");
+  // Anchored at the front, like the start header: "Pre-Service End" is not the end.
+  return /^(SERVICE END|END OF SERVICE|SERVICE DISMISS)/.test(t);
 }

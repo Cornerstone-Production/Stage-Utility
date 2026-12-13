@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { isServiceStartHeader } from "./pco-plan-markers.js";
+import { isServiceEndHeader, isServiceStartHeader } from "./pco-plan-markers.js";
 
 describe("isServiceStartHeader", () => {
   it("accepts the service start header however it is written", () => {
@@ -35,6 +35,20 @@ describe("isServiceStartHeader", () => {
       "",
     ]) {
       assert.equal(isServiceStartHeader(title), false, title);
+    }
+  });
+});
+
+describe("isServiceEndHeader", () => {
+  it("accepts the service end header however it is written", () => {
+    for (const title of ["SERVICE END", "Service End", "** SERVICE END **", "Service End 10:45", "SERVICE ENDS", "End of Service", "SERVICE DISMISSAL"]) {
+      assert.equal(isServiceEndHeader(title), true, title);
+    }
+  });
+
+  it("refuses a header that only mentions the service end", () => {
+    for (const title of ["Pre-Service End", "Countdown to service end", "Before service end", "Service order", ""]) {
+      assert.equal(isServiceEndHeader(title), false, title);
     }
   });
 });
