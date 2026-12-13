@@ -20,7 +20,7 @@ import { servicecuePublisher } from "../servicecue-publisher-instance.js";
 import { LayoutNameRefused } from "../servicecue-slug.js";
 import { layoutsRefusal } from "../servicecue-layout-shape.js";
 import { serviceTypeIdsRefusal } from "../servicecue-config-store.js";
-import { rolesRefusal } from "../servicecue-roles-store.js";
+import { RolesRefused } from "../servicecue-roles-store.js";
 import { scrub, scrubCause } from "../scrub.js";
 import { errorMessage } from "../errors.js";
 
@@ -186,13 +186,23 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
 
     if (method === "POST" && pathname === "/api/servicecue/roles") {
       const body = await readJsonObject(req);
-      const refusal = rolesRefusal(body.roles, await stageController.listServiceCueRoles());
-      if (refusal) {
-        console.warn(`[servicecue] refused a roles save: ${scrub(refusal)}`);
-        error(res, refusal);
+      // The shape is refused here, before the save: the rest of rolesRefusal reads the
+      // stored roles, so it runs inside the save, on the roles committed then.
+      if (!Array.isArray(body.roles)) {
+        console.warn("[servicecue] refused a roles save: body.roles (array) required");
+        error(res, "body.roles (array) required");
         return;
       }
-      json(res, await stageController.saveServiceCueRoles(body.roles as CategoryRole[]));
+      let saved: CategoryRole[];
+      try {
+        saved = await stageController.saveServiceCueRoles(body.roles);
+      } catch (err) {
+        if (!(err instanceof RolesRefused)) throw err;
+        console.warn(`[servicecue] refused a roles save: ${scrub(err.message)}`);
+        error(res, err.message);
+        return;
+      }
+      json(res, saved);
       servicecuePublisher.nudge();
       return;
     }

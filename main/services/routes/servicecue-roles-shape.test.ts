@@ -60,6 +60,24 @@ describe("a role stored past a limit", () => {
   });
 });
 
+describe("two roles saves at once", () => {
+  const LONG = "L".repeat(600);
+  it("each is checked against the roles committed when it runs, not a read taken before the other landed", async () => {
+    // Stored past the limit, so a save keeping the long name as it is passes.
+    await serviceCueRolesStore.save([{ id: "long", name: LONG, members: [] }]);
+    // One save renames it short; the other, sent at the same moment from the same
+    // page, still carries the long name. Against the roles committed when it runs
+    // (renamed), the long name is new, and refused.
+    const [rename, stale] = await Promise.all([
+      post([{ id: "long", name: "Short", members: [] }]),
+      post([{ id: "long", name: LONG, members: [] }]),
+    ]);
+    assert.equal(rename.status, 200);
+    assert.equal(stale.status, 400, "a 600-character name was saved over the rename, checked against a read from before it");
+    assert.deepEqual((await serviceCueRolesStore.load()).map((r) => r.name), ["Short"]);
+  });
+});
+
 describe("cleanRoles, which a restore runs", () => {
   it("leaves out a member that is not text rather than writing what String() makes of it", () => {
     assert.deepEqual(cleanRoles([{ id: "r", name: "R", members: ["a", { x: 1 }, 7, null] }]), [{ id: "r", name: "R", members: ["a"] }]);

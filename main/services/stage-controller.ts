@@ -112,7 +112,7 @@ import { updater } from "./updater.js";
 import { announceIfNew } from "./update/announce.js";
 import { validateSlug } from "./reserved-slugs.js";
 import { WriteQueue } from "./write-queue.js";
-import { cleanRoles, serviceCueRolesStore, seedRoles } from "./servicecue-roles-store.js";
+import { cleanRoles, RolesRefused, rolesRefusal, serviceCueRolesStore, seedRoles } from "./servicecue-roles-store.js";
 import type { CategoryRole } from "../types/servicecue-roles.js";
 import type { DuplicateCheck } from "../types/kiosk.js";
 import { recheckServerId } from "./kiosk-responder.js";
@@ -2111,9 +2111,16 @@ export class StageController {
     return serviceCueRolesStore.load();
   }
 
-  async saveServiceCueRoles(roles: CategoryRole[]): Promise<CategoryRole[]> {
-    const clean = cleanRoles(roles ?? []);
-    await serviceCueRolesStore.save(clean);
+  /** Replace the roles with the settings page's list, checked (rolesRefusal) against the
+   *  roles committed when the save runs, inside the store's queue: a check against a read
+   *  taken before it judged a list another save had since replaced. Throws RolesRefused,
+   *  having written nothing. */
+  async saveServiceCueRoles(roles: unknown): Promise<CategoryRole[]> {
+    const clean = await serviceCueRolesStore.update((current) => {
+      const refusal = rolesRefusal(roles, current);
+      if (refusal) throw new RolesRefused(refusal);
+      return cleanRoles(roles as CategoryRole[]);
+    });
     this.broadcast();
     return clean;
   }
