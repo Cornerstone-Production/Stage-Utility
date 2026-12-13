@@ -6,6 +6,7 @@
 
 import type { ServiceSplHistory, SplServiceSummary } from "../types/stage.js";
 import { KeyedRecordStore } from "./keyed-record-store.js";
+import { isSafeKey } from "./safe-key.js";
 import { combineLeq } from "./spl-leq.js";
 import { settingsStore } from "./settings-store.js";
 
@@ -60,6 +61,7 @@ class SplHistoryStore extends KeyedRecordStore<ServiceSplHistory> {
       if (r.metricKey) keys.add(r.metricKey);
       const metrics: Record<string, { leq: number | null; max: number | null; count: number }> = {};
       for (const key of keys) {
+        if (!isSafeKey(key)) continue; // assigned into `metrics` below
         const parts = r.items.map((it) => {
           const stat = it.metrics?.[key];
           if (stat) return { leq: stat.leq ?? null, max: stat.max ?? null, count: stat.count ?? 0 };

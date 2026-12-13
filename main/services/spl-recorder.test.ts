@@ -123,6 +123,18 @@ describe("spl-recorder: a re-run item gets its own entry", () => {
     assert.equal(second.metrics[METRIC]!.count, 1);
   });
 
+  it("passes over a meter metric named after the prototype chain", () => {
+    // As Smaart's JSON arrives: JSON.parse makes "__proto__" an own key.
+    const sample = { meterId: "m1", metrics: JSON.parse('{"__proto__": 90, "prototype": 91, "SPL A Slow": 80}') as Record<string, number> };
+    try {
+      rec.recordSample("doors", "Doors", "item", sample, Date.now());
+      assert.equal(({} as { max?: unknown }).max, undefined, "Object.prototype gained max");
+      assert.deepEqual(Object.keys(rec.current!.items.at(-1)!.metrics), [METRIC]);
+    } finally {
+      for (const f of ["max", "count", "leq", "avg"]) delete (Object.prototype as Record<string, unknown>)[f];
+    }
+  });
+
   it("keeps the two entries separate over a whole second run", () => {
     rec.current!.items = [firstRun(new Date(Date.now() - 90 * 60_000).toISOString())];
     for (const v of [70, 82, 75]) rec.recordSample("doors", "Doors", "item", meter(v), Date.now());

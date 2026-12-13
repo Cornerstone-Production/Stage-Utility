@@ -518,12 +518,36 @@ test("a real archive still imports as it did", async () => {
 
 // ── Raw rows ──
 
-test("a CSV column named __proto__ is read back like any other", async () => {
+test("a CSV column named after the prototype chain is passed over, the rest of the row kept", async () => {
   const dir = path.join(dataDir, "proto-rows");
   await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(path.join(dir, "spl.csv"), "at,__proto__,db\n2026-11-01T09:00:00.000Z,x,90\n");
+  await fs.writeFile(path.join(dir, "spl.csv"), "at,__proto__,constructor,prototype,db\n2026-11-01T09:00:00.000Z,x,y,z,90\n");
   const rows = (await readArchiveRows(dir, "spl"))!;
-  assert.equal(rows.length, 1);
-  assert.deepEqual(Object.keys(rows[0]!), ["at", "__proto__", "db"]);
-  assert.equal(rows[0]!["__proto__"], "x");
+  assert.deepEqual(rows, [{ at: "2026-11-01T09:00:00.000Z", db: "90" }]);
+});
+
+test("a Rebuild over metric columns named __proto__ and prototype leaves Object.prototype alone", async (t) => {
+  captureConsole(t, "log", "warn", "error");
+  const key = "st1:pProto:t1";
+  const { serviceDirPath } = await import("./archive-paths.js");
+  const { rebuildServiceRecords } = await import("../history-edit.js");
+  await splHistoryStore.upsert(splRecord({ serviceKey: key }) as never);
+  const dir = serviceDirPath(key, DATE);
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(path.join(dir, "spl.csv"), `at,itemId,item,__proto__,prototype,LAeq 10\n${DATE}T09:00:00.000Z,i1,Welcome,88,89,90\n`);
+  try {
+    await rebuildServiceRecords(key);
+    assert.equal(({} as { max?: unknown }).max, undefined, "Object.prototype gained max");
+    assert.equal(({} as { count?: unknown }).count, undefined, "Object.prototype gained count");
+    assert.deepEqual(Object.keys((await splHistoryStore.get(key))!.items[0]!.metrics), ["LAeq 10"]);
+    // And the box's export of it still imports.
+    const zip = await buildArchive();
+    await forget(key);
+    const res = await importArchive(zip);
+    assert.ok(res.added.includes(key));
+  } finally {
+    for (const f of ["max", "count", "leq", "avg"]) delete (Object.prototype as Record<string, unknown>)[f];
+    await forget(key);
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });
