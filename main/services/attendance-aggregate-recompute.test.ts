@@ -36,13 +36,17 @@ test("a legacy record with no baseline keeps its raw counts: nothing is re-based
   assert.equal(att.peakAttendance, 540);
 });
 
-test("a merge after the recompute does not shift the other record by its whole baseline", () => {
+// A record with no baseline is in the raw frame, so a merge after the
+// recompute converts the other record to raw counts: its reading 10 on a
+// baseline of 500 is raw 510, and the result keeps no baseline.
+test("a merge after the recompute puts the other record in the raw frame", () => {
   const mine = record(null, [40, 100]);
   recomputeAttendance(mine);
   const other = { ...record(500, [10, 20]), samples: [{ t: "2026-10-04T15:00:00.000Z", attendance: 10, occupancy: 0 }] };
   const aligned = alignAttendance(mine, other);
-  assert.equal(aligned.frames, "unknown", "no baseline is no frame to align on");
-  assert.equal(aligned.samples.find((s) => s.t === "2026-10-04T15:00:00.000Z")!.attendance, 10);
+  assert.equal(aligned.frames, "aligned");
+  assert.equal(aligned.attendanceBaseline, null, "a baseline was invented for raw counts");
+  assert.deepEqual(aligned.samples.map((s) => s.attendance), [40, 100, 510]);
 });
 
 test("a known baseline advances by the first sample, as before", () => {

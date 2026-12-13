@@ -351,8 +351,9 @@ test("an attendance merge it could not align, or that left samples out, says so 
     totalAttendance: 0, peakAttendance: 0, peakOccupancy: 300, minOccupancy: 300, lastAttendance: 0, lastOccupancy: 300,
   };
   const sample = (min: number) => ({ t: `2026-10-19T09:${String(min).padStart(2, "0")}:07.000Z`, attendance: min, occupancy: 300 });
-  // The archive's copy: no baseline, and one sample that is not a reading.
-  await attendanceStore.upsert({ ...base, attendanceBaseline: null, samples: [sample(1), { t: "2026-10-19T09:02:07.000Z", occupancy: 300 }] } as never);
+  // The archive's copy: a baseline that is not a number, and one sample that
+  // is not a reading.
+  await attendanceStore.upsert({ ...base, attendanceBaseline: "520", samples: [sample(1), { t: "2026-10-19T09:02:07.000Z", occupancy: 300 }] } as never);
   const zip = await buildArchive();
   await attendanceStore.upsert({ ...base, attendanceBaseline: 500, samples: [sample(3), sample(4)] } as never);
 

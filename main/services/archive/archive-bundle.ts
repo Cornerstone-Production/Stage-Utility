@@ -568,10 +568,10 @@ export async function importArchive(
             `${scrub(implausible ?? "the two baselines cannot both be right")}.`,
         );
       }
-      // "unknown": one side has no baseline at all.
+      // "unknown": a baseline that is not a number.
       if (frames === "unknown") {
         console.warn(
-          `[archive] import into ${scrub(key)}: one side's attendance has no baseline, ` +
+          `[archive] import into ${scrub(key)}: one side's attendance baseline is not a number, ` +
             "so the two recordings were merged without aligning them.",
         );
       }

@@ -427,9 +427,9 @@ test("an incoming sample that is not a reading is left out and counted, and no f
 
 test("a merge that could not align keeps this box's baseline rather than adopting the other's", () => {
   const a = { ...boxRecord(0, 10, 0, () => 300), attendanceBaseline: null };
-  const b = boxRecord(5, 15, 7, () => 300);
+  const b = { ...boxRecord(5, 15, 7, () => 300), attendanceUnaligned: true as const };
   const { record, frames } = mergeAttendanceRecord(a, b);
-  assert.equal(frames, "unknown");
+  assert.equal(frames, "implausible");
   assert.equal(record.attendanceBaseline, null, "a known baseline stamped on a mixed series makes the next merge shift it");
 });
 
@@ -610,11 +610,13 @@ test("a join it would not align marks the record, and the mark is never aligned 
   assert.deepEqual(mergeAttendanceRecord(x2.record, y1.record).record, x2.record);
 });
 
-test("a join with no baseline on one side is marked, and importing it again changes nothing", () => {
+// A null baseline says the samples are raw counts. These are not (they start
+// at 0 where this box read 510), and the overlap shows it: joined as stored.
+test("a no-baseline side whose counts are not raw is marked, and importing it again changes nothing", () => {
   const a = boxRecord(0, 10, 0, () => 300);
   const b = { ...boxRecord(5, 15, 7, () => 300), attendanceBaseline: null };
   const once = mergeAttendanceRecord(a, b);
-  assert.equal(once.frames, "unknown");
+  assert.equal(once.frames, "implausible");
   assert.equal(once.record.attendanceUnaligned, true);
   assert.deepEqual(mergeAttendanceRecord(once.record, b).record, once.record);
 });
@@ -679,37 +681,66 @@ test("importing the same archive twice changes nothing, over many generated pair
   }
 });
 
-// Either way round, an import joins a pair it cannot put on one frame exactly
-// as the two records stored it: a null baseline (raw counts), or a record
-// already marked as holding more than one frame. The result keeps this box's
-// baseline and is marked, and the Recalculate an operator runs on it next
-// re-derives its figures and re-bases nothing.
-test("an import joins an unaligned pair the same way in both directions, and Recalculate leaves the join alone", () => {
-  const byStamp = (r: { samples?: { t: string; attendance: number }[] }) =>
-    Object.fromEntries((r.samples ?? []).map((s) => [s.t, s.attendance]));
+// Either way round, an import keeps every raw count recoverable: raw =
+// sample + baseline, a null baseline meaning the samples are raw. A record with
+// no baseline is the raw frame, so the other side is converted to raw counts.
+// A marked record is the one case it cannot promise: the pair joins as stored
+// and stays marked. The figures are taken over the one frame, and the
+// Recalculate an operator runs next loses nothing either.
+test("an import keeps both sides' raw counts recoverable, either way round", () => {
+  type AttendanceIn = Parameters<typeof mergeAttendanceRecord>[0];
+  const raws = (r: AttendanceIn) =>
+    Object.fromEntries((r.samples ?? []).map((s) => [s.t, s.attendance + ((r.attendanceBaseline as number | null) ?? 0)]));
   const legacy = (r: ReturnType<typeof boxRecord>) => ({
     ...r,
     attendanceBaseline: null,
     samples: r.samples.map((s) => ({ ...s, attendance: s.attendance + r.attendanceBaseline })),
+    peakAttendance: r.peakAttendance + r.attendanceBaseline,
+    lastAttendance: r.lastAttendance + r.attendanceBaseline,
   });
-  type AttendanceIn = Parameters<typeof mergeAttendanceRecord>[0];
-  const pairs: [string, () => [AttendanceIn, AttendanceIn]][] = [
-    ["no baseline + a numeric one", () => [legacy(boxRecord(0, 5, 0, () => 300)), boxRecord(10, 15, 7, () => 300)]],
-    ["unaligned + a numeric one", () => [{ ...boxRecord(0, 5, 0, () => 300), attendanceUnaligned: true as const }, boxRecord(10, 15, 7, () => 300)]],
-    ["no baseline on either", () => [legacy(boxRecord(0, 5, 0, () => 300)), legacy(boxRecord(10, 15, 7, () => 300))]],
+  const pairs: [string, () => [AttendanceIn, AttendanceIn], boolean][] = [
+    ["no baseline (earlier) + a numeric one", () => [legacy(boxRecord(0, 5, 0, () => 300)), boxRecord(10, 15, 7, () => 300)], false],
+    ["no baseline (later) + a numeric one", () => [legacy(boxRecord(10, 15, 7, () => 300)), boxRecord(0, 5, 0, () => 300)], false],
+    ["no baseline on either", () => [legacy(boxRecord(0, 5, 0, () => 300)), legacy(boxRecord(10, 15, 7, () => 300))], false],
+    ["marked + a numeric one", () => [{ ...boxRecord(0, 5, 0, () => 300), attendanceUnaligned: true as const }, boxRecord(10, 15, 7, () => 300)], true],
   ];
-  for (const [name, make] of pairs) {
+  const stored = (r: AttendanceIn) => Object.fromEntries((r.samples ?? []).map((s) => [s.t, s.attendance]));
+  for (const [name, make, markedAfter] of pairs) {
     const [a, b] = make();
-    const expected = { ...byStamp(a), ...byStamp(b) };
+    const read = markedAfter ? stored : raws;
+    const expected = { ...read(a), ...read(b) };
     for (const [dir, mine, theirs] of [["A into B", b, a], ["B into A", a, b]] as const) {
       const { record } = mergeAttendanceRecord(structuredClone(mine), structuredClone(theirs));
-      assert.deepEqual(byStamp(record), expected, `${name}, ${dir}: samples moved`);
-      assert.equal(record.attendanceBaseline, mine.attendanceBaseline, `${name}, ${dir}: this box's baseline moved`);
-      assert.equal(record.attendanceUnaligned, true, `${name}, ${dir}: joined two frames without marking them`);
+      assert.deepEqual(read(record), expected, `${name}, ${dir}: raw counts lost`);
+      assert.equal(record.attendanceUnaligned === true, markedAfter, `${name}, ${dir}: marked ${record.attendanceUnaligned}`);
+      if (!markedAfter) {
+        assert.equal(record.peakAttendance, rawAt(15), `${name}, ${dir}: peak taken across frames`);
+      }
       const recalced = structuredClone(record) as unknown as ServiceAttendance;
       recomputeAttendance(recalced);
-      assert.deepEqual(byStamp(recalced), expected, `${name}, ${dir}: Recalculate re-based the join`);
-      assert.equal(recalced.attendanceBaseline, mine.attendanceBaseline, `${name}, ${dir}: Recalculate moved the baseline`);
+      assert.deepEqual(read(recalced as never), expected, `${name}, ${dir}: Recalculate lost raw counts`);
     }
+  }
+});
+
+test("importing a legacy archive twice changes nothing", () => {
+  const mine = boxRecord(0, 10, 0, () => 300);
+  const b = boxRecord(5, 15, 7, () => 300);
+  const theirs = { ...b, attendanceBaseline: null, samples: b.samples.map((s) => ({ ...s, attendance: s.attendance + b.attendanceBaseline })) };
+  const once = mergeAttendanceRecord(structuredClone(mine), structuredClone(theirs));
+  const twice = mergeAttendanceRecord(structuredClone(once.record), structuredClone(theirs));
+  assert.deepEqual(twice.record, once.record);
+});
+
+// The figures over a join with a legacy record are taken in one frame, the raw
+// one: the later box's raw 530 is the peak, not this box's raw 510 standing
+// beside the other box's re-based 10.
+test("the figures over a join with a legacy record are taken in one frame", () => {
+  const b = boxRecord(0, 5, 0, () => 300);
+  const legacy = { ...b, attendanceBaseline: null, samples: b.samples.map((s) => ({ ...s, attendance: s.attendance + b.attendanceBaseline })), peakAttendance: rawAt(5), lastAttendance: rawAt(5) };
+  for (const [mine, theirs] of [[legacy, boxRecord(10, 15, 7, () => 300)], [boxRecord(10, 15, 7, () => 300), legacy]] as const) {
+    const { record } = mergeAttendanceRecord(structuredClone(mine), structuredClone(theirs));
+    assert.equal(record.peakAttendance, rawAt(15), "peak taken across frames");
+    assert.equal(record.lastAttendance, rawAt(15), "last taken across frames");
   }
 });

@@ -82,8 +82,10 @@ count never rises above, what either machine recorded itself, and the last
 reading is the later machine's own.
 
 A pair is joined as it stands, unshifted, when its start counts cannot be
-trusted: one has none (a recording too old to carry it), or the two cannot
-both be right. A record last edited on v1.9.3 or v1.9.4 can carry a start
+trusted: one is not a number, one record already holds recordings joined
+without aligning, or the two cannot both be right. A record with no start count
+(a recording too old to carry it) holds raw counts, so the other is converted to
+raw counts to join it, and the result has no start count. A record last edited on v1.9.3 or v1.9.4 can carry a start
 count of 0 that is not true. Where the two recordings overlap, both machines
 read one counter, so their counts must agree there; this machine's copies of
 the archive's own readings, taken by an earlier import, are not counted as
@@ -91,8 +93,8 @@ agreement. Where they do not overlap, a record whose start count is 0 while
 its daily total sits well above its counts is not aligned on; that also
 catches a genuine 0 whose tail was trimmed. A wrong start count that a later
 edit re-based is not caught without an overlap. A record joined unshifted (by
-an import, or by History's **Merge** when one side has no start count or is
-already marked) is marked, and no later import aligns on it, so importing an archive twice, or
+an import, or by History's **Merge** when one side is already marked or its
+start count is not a number) is marked, and no later import aligns on it, so importing an archive twice, or
 passing archives back and forth between machines, changes nothing more. A
 third machine's archive can show a disagreement the first two did not; the
 record is then marked, and no sample or figure moves. An

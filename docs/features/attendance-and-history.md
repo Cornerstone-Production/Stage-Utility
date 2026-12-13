@@ -871,13 +871,17 @@ continuous service rather than restarting at the seam. Each merged record ends
 at the later of the two recordings' ends.
 
 A recording with no start count (one older than start counts) holds the raw
-daily counts, and one already joined without aligning (by an archive import or
-an earlier merge) holds counts from more than one start. Neither gives the other
-recording a start to be re-expressed against, so a merge with either joins the
-two as each stored them, whichever way round, keeps the target's start count
-and marks the result as joined without aligning. **Recalculate**, **Edit times**
-and **Rebuild from raw** re-derive such a record's peak, lowest and last and
-leave its samples and start count as stored, and say so on a `[history]` line:
+daily counts. Merged with a recording that has one, whichever way round, the
+other recording is converted to raw counts too, so the merged record has no
+start count, its figures read as the day's running total, and every count
+either recording held can still be read off it. A recording already joined
+without aligning (by an archive import or an earlier merge) holds counts from
+more than one start, so a merge with it joins the two as each stored them,
+keeps the target's start count and stays marked; the other recording's counts
+are then not exactly recoverable. **Recalculate**, **Edit times** and
+**Rebuild from raw** re-derive the peak, lowest and last of a record with no
+start count, or one joined without aligning, leave its samples and start count
+as stored, and say so on a `[history]` line:
 
 ```
 [history] 100:200:1001: Recalculate re-derived the attendance figures; samples not re-based: it has no baseline, so its samples are raw counts

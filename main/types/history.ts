@@ -165,7 +165,8 @@ export interface ServiceAttendance {
   samples: AttendanceSample[];
   /** Raw cumulative attendance (SenSource Σ-entries, a running daily total) captured
    *  when this record's first sample landed. Per-service attendance = raw − baseline.
-   *  null until the first sample. */
+   *  null until the first sample, and on a record from before baselines existed
+   *  (or merged with one), whose samples are then the raw counts themselves. */
   attendanceBaseline: number | null;
   /** Latest raw cumulative attendance = the building's running total across ALL of
    *  the day's services (kept alongside the per-service figure). */
@@ -182,10 +183,11 @@ export interface ServiceAttendance {
   lastOccupancy: number;
   /**
    * Set when two recordings were joined into this record WITHOUT putting the
-   * two on one start: by an archive import of another machine's recording (one
-   * side had no baseline, or the two baselines could not both be right), or by
-   * a History merge (one side had no baseline, or the record merged from
-   * carried this mark). Its samples are then in more than one frame, and
+   * two on one start: by an archive import of another machine's recording (a
+   * baseline that is not a number, or two that could not both be right), or by
+   * a History merge (a baseline that is not a number, or either record carried
+   * this mark). A null baseline is not a reason: it is the raw frame, and the
+   * other side is converted to raw counts to join it. Its samples are then in more than one frame, and
    * attendanceBaseline describes only some of them. A later import never
    * aligns on such a record; it joins as it stands again, so importing twice
    * changes nothing. Arrival counts are never moved out of it (see

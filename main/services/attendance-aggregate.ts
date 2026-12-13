@@ -47,23 +47,35 @@ function byTime(a: AttendanceSample, b: AttendanceSample): number {
 /** Converts a value from one record's frame into another's. */
 export type FrameShift = (v: number) => number;
 
+/**
+ * Where a record's samples sit: raw daily counter = sample + this. A baseline
+ * that is null or absent means the samples ARE raw counts (a record from before
+ * baselines existed), so the raw frame, 0. One that is present but not a finite
+ * number (an unvalidated import) is no frame at all: null.
+ */
+export function frameOffset(r: AttendanceFrame): number | null {
+  const b = r.attendanceBaseline;
+  return b === null || b === undefined ? 0 : finiteOrNull(b);
+}
+
 /** Two series in one frame, and how each record's values convert into it. */
 export interface AlignedAttendance {
   /** Both series, shifted into one frame, oldest first. Every sample is a new
    *  object, so re-basing the result cannot reach into either input record —
    *  the stores hand out their live records. */
   samples: AttendanceSample[];
-  /** The raw counter the merged samples are measured from. */
+  /** The raw counter the merged samples are measured from; null when they
+   *  are raw counts. */
   attendanceBaseline: number | null;
   /**
-   * "aligned": both series are in one frame — both baselines were known and
-   * both are in the earlier one, or one side had no samples to place.
-   * "unknown": both sides have samples and one has no usable baseline, or is
-   * marked attendanceUnaligned (its baseline describes only some of its
-   * samples), so neither was shifted. The result is what the two records held, side by
-   * side, and the caller says so. Its baseline is `into`'s, never adopted
-   * from `from`: stamping a known baseline on a mixed series would make the
-   * next merge of it shift samples that were never in that frame.
+   * "aligned": both series are in one frame, so each sample's raw count is
+   * sample + baseline, or one side had no samples to place.
+   * "unknown": both sides have samples and one is marked attendanceUnaligned
+   * (its baseline describes only some of its samples) or has a baseline that
+   * is present but not a number, so neither was shifted. The result is what
+   * the two records held, side by side, with `into`'s baseline, and the
+   * caller marks it and says so. The raw counts of the side whose baseline
+   * was not kept are then not recoverable: no one number describes them all.
    */
   frames: "aligned" | "unknown";
   /** Converts a value recorded in `into`'s frame into the merged one. */
@@ -75,14 +87,26 @@ export interface AlignedAttendance {
 /**
  * Put two recordings of one service's attendance into ONE frame and union them.
  *
- * Both are shifted into the EARLIER of the two baselines, not into `into`'s.
+ * Every sample keeps sample + baseline, its raw daily count, so each record's
+ * raw counts read back exactly off the result, whichever way round it ran.
+ * Both are shifted into the EARLIER of the two frames, not into `into`'s.
  * `into` is not necessarily the later record — History offers every same-day
  * recording as a merge target, and an archive's box may have started first —
  * and shifting into the later frame makes an offset negative, which a clamp at
  * zero would turn into deleted attendees. A common floor makes both shifts
- * non-negative, so a bad offset surfaces as a wrong number rather than as lost
- * data. The shift is exact: both baselines are the raw daily counter at their
- * own record's start, so their difference IS the offset.
+ * non-negative. The shift is exact: both baselines are the raw daily counter
+ * at their own record's start, so their difference IS the offset.
+ *
+ * A record with no baseline holds raw counts, which is the earliest frame
+ * there is: the other side is converted to raw counts and the result keeps no
+ * baseline, rather than an invented 0. Dropping the other side's baseline
+ * instead, as both merges did, lost its raw counts for good.
+ *
+ * A side marked attendanceUnaligned is not aligned on, whichever side it is:
+ * its samples are in more than one frame, so no one shift is right for them,
+ * and a baseline the other side brings is not checked against it (the archive
+ * import's framesDisagree cannot judge a mixed record either). The pair is
+ * joined as stored; the archive import checks the mark before it gets here.
  *
  * A sample stamped at the same instant on both sides is kept once, `into`'s.
  * A sample whose attendance is not a number is carried as it is, never shifted:
@@ -95,34 +119,33 @@ export interface AlignedAttendance {
  * archive/merge-records.ts) and does not align such a pair. History's merge
  * does not: it is the repair tool, and has always trusted the baseline.
  *
- * A side marked attendanceUnaligned is not aligned on either, whichever side
- * it is: its samples are in more than one frame, so no one shift is right for
- * them, and shifting the other side into its baseline is a guess. The archive
- * import checks the mark before it gets here; History's merge relies on this.
- *
  * A side with no samples contributes no frame, whatever its baseline: there is
  * nothing of its to place, and a baseline on an empty record (an Edit times on
  * a record that never got a reading used to stamp 0 there) says nothing.
  */
 export function alignAttendance(into: AttendanceFrame, from: AttendanceFrame): AlignedAttendance {
-  const intoBase = finiteOrNull(into.attendanceBaseline);
-  const fromBase = finiteOrNull(from.attendanceBaseline);
   const intoList = Array.isArray(into.samples) ? into.samples : [];
   const fromList = Array.isArray(from.samples) ? from.samples : [];
+  const baselineOf = (r: AttendanceFrame) => finiteOrNull(r.attendanceBaseline);
 
   let base: number | null;
   let intoBy = 0;
   let fromBy = 0;
   let frames: AlignedAttendance["frames"] = "aligned";
+  const intoOff = frameOffset(into);
+  const fromOff = frameOffset(from);
   if (!intoList.length || !fromList.length) {
-    base = intoList.length ? intoBase : fromBase;
-  } else if (intoBase != null && fromBase != null && !into.attendanceUnaligned && !from.attendanceUnaligned) {
-    base = Math.min(intoBase, fromBase);
-    intoBy = intoBase - base;
-    fromBy = fromBase - base;
-  } else {
-    base = intoBase;
+    base = baselineOf(intoList.length ? into : from);
+  } else if (intoOff == null || fromOff == null || into.attendanceUnaligned || from.attendanceUnaligned) {
+    base = baselineOf(into);
     frames = "unknown";
+  } else {
+    // The earlier frame; on a tie the raw one, so no baseline is invented.
+    const frame = intoOff !== fromOff ? (intoOff < fromOff ? into : from) : baselineOf(into) == null ? into : from;
+    const frameOff = frame === into ? intoOff : fromOff;
+    base = baselineOf(frame);
+    intoBy = intoOff - frameOff;
+    fromBy = fromOff - frameOff;
   }
 
   const shifted = (list: AttendanceSample[], n: number) =>

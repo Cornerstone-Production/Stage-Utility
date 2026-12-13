@@ -1747,16 +1747,16 @@ export const mergeServiceRecords = oneEditAtATime(async function mergeServiceRec
     const aligned = alignAttendance(tgtAt, srcAt);
     if (aligned.frames === "unknown") {
       console.warn(
-        `[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: one record's attendance has no baseline, ` +
-          "or already holds attendance joined without aligning, so the two were merged without aligning them.",
+        `[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: one record already holds attendance joined without aligning, ` +
+          "or has a baseline that is not a number, so the two were merged without aligning them.",
       );
     }
     tgtAt.attendanceBaseline = aligned.attendanceBaseline;
     tgtAt.samples = aligned.samples;
     // Samples joined unaligned stay in more than one frame whichever record
     // they now sit in: the mark goes with them, and a join this merge could
-    // not align (one side has no baseline) is marked the same way, so a later
-    // archive import never aligns on it.
+    // not align is marked the same way, so a later merge or import never
+    // moves them.
     if (srcAt.attendanceUnaligned || aligned.frames === "unknown") tgtAt.attendanceUnaligned = true;
     tgtAt.endedAt = laterEnd(tgtAt.endedAt, srcAt.endedAt);
     tgtAt.totalAttendance = Math.max(tgtAt.totalAttendance, srcAt.totalAttendance);
