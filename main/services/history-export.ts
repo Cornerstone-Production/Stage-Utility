@@ -16,6 +16,7 @@ import { appTimeZone, zonedDateKey } from "./app-timezone.js";
 import { isCalendarDate } from "./calendar-date.js";
 import { safeFilename } from "./export-filename.js";
 import { originFromHost } from "./http-origin.js";
+import { scrub } from "./scrub.js";
 
 import { attendanceStore } from "./attendance-store.js";
 import { serviceTimelineStore } from "./service-timeline-store.js";
@@ -213,21 +214,21 @@ export async function buildHistoryWorkbook(opts: HistoryExportOptions): Promise<
 
   // About sheet — always included so the file is self-describing. Label/value
   // pairs rather than a table, so it is built directly instead of via `sheet()`.
+  const aboutRow = (label: string, value: string): Row => [{ value: label, type: String, fontWeight: "bold" }, cell(value)];
+  const aboutRows: Row[] = [
+    aboutRow("Stage Utility", "Service history export"),
+    aboutRow("Generated", new Date().toISOString()),
+    aboutRow("Date range", `${from || "earliest"} → ${to || "latest"}`),
+    aboutRow("Sheets", include.join(", ") || "(none)"),
+    aboutRow("Services in range", String(serviceRows.length)),
+  ];
   tabular.push(false);
   sheets.push({
     sheet: "About",
     columns: [{ width: 22 }, { width: 60 }],
     // Label/value pairs rather than a table, so nothing to freeze or filter.
     stickyRowsCount: 0,
-    data: (
-      [
-        ["Stage Utility", "Service history export"],
-        ["Generated", new Date().toISOString()],
-        ["Date range", `${from || "earliest"} → ${to || "latest"}`],
-        ["Sheets", include.join(", ") || "(none)"],
-        ["Services in range", String(serviceRows.length)],
-      ] as const
-    ).map(([label, value]): Row => [{ value: label, type: String, fontWeight: "bold" }, cell(value)]),
+    data: aboutRows,
   });
 
   if (include.includes("services")) {
@@ -407,13 +408,32 @@ export async function buildHistoryWorkbook(opts: HistoryExportOptions): Promise<
     // `startedAt` ISO string — that string is UTC, so a session after 19:00
     // Chicago read as the next day and fell outside a date-bounded export that
     // should have included it. Falls back to the session's own startedAt,
-    // zoned, only for a session no service record names.
-    const baptismDate = (b: (typeof baptismSessions)[number]): string =>
-      timelineByKey.get(b.serviceKey ?? "")?.serviceDate ?? zonedDateKey(Date.parse(b.startedAt ?? "") || Date.now());
-    const sessions = baptismSessions.filter((b) => inRange(baptismDate(b), from, to));
+    // zoned, only for a session no service record names. A start that cannot be
+    // read gives no date at all: dating it "today" put a session from months ago
+    // in whichever export was made today. An undated session is in an export
+    // with no bounds, and in none that has one, since nothing places it in range.
+    const baptismDate = (b: (typeof baptismSessions)[number]): string => {
+      const linked = timelineByKey.get(b.serviceKey ?? "")?.serviceDate;
+      if (linked) return linked;
+      const startedMs = Date.parse(b.startedAt ?? "");
+      return Number.isFinite(startedMs) ? zonedDateKey(startedMs) : "";
+    };
+    const sessions = baptismSessions.filter((b) => {
+      const date = baptismDate(b);
+      return date === "" ? !from && !to : inRange(date, from, to);
+    });
+    // Left out of a ranged export for want of a date: said on About and in the
+    // log, since a row that is simply absent reads as no one having been baptized.
+    const undated = (from || to) ? baptismSessions.filter((b) => baptismDate(b) === "").length : 0;
+    if (undated > 0) {
+      aboutRows.push(aboutRow("Undated baptisms left out", String(undated)));
+      console.warn(
+        `[history-export] ${scrub(undated)} baptism session(s) with no readable start and no linked service left out of a date-bounded export`,
+      );
+    }
     const rows = sessions
       .flatMap((b) => b.people.map((p, i) => ({ b, p, n: i + 1 })))
-      .sort((a, z) => a.b.startedAt.localeCompare(z.b.startedAt) || a.n - z.n);
+      .sort((a, z) => (a.b.startedAt ?? "").localeCompare(z.b.startedAt ?? "") || a.n - z.n);
     tabular.push(true);
     sheets.push(
       sheet<(typeof rows)[number]>(
