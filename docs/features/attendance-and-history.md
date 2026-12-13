@@ -870,6 +870,19 @@ against a common start before they are joined; the merged trend reads as one
 continuous service rather than restarting at the seam. Each merged record ends
 at the later of the two recordings' ends.
 
+A recording with no start count (one older than start counts) holds the raw
+daily counts, and one already joined without aligning (by an archive import or
+an earlier merge) holds counts from more than one start. Neither gives the other
+recording a start to be re-expressed against, so a merge with either joins the
+two as each stored them, whichever way round, keeps the target's start count
+and marks the result as joined without aligning. **Recalculate**, **Edit times**
+and **Rebuild from raw** re-derive such a record's peak, lowest and last and
+leave its samples and start count as stored, and say so on a `[history]` line:
+
+```
+[history] 100:200:1001: Recalculate re-derived the attendance figures; samples not re-based: it has no baseline, so its samples are raw counts
+```
+
 ## Attendance metrics
 
 **Attendance** is people in the room. **Entries** is the door count, which

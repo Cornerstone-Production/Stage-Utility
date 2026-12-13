@@ -8,7 +8,7 @@
 import { ATTENDANCE_REMOVED_CHANNEL, TIMELINE_REMOVED_CHANNEL, type AttendanceSample } from "../types/history.js";
 import type { BaptismSession, ServiceAttendance, ServiceItemTimeEdit, ServiceTimeline } from "../types/stage.js";
 import { serviceDirPath } from "./archive/archive-paths.js";
-import { alignAttendance, recomputeAttendance } from "./attendance-aggregate.js";
+import { alignAttendance, recomputeAttendance, type RebaseSkipped } from "./attendance-aggregate.js";
 import { readArchiveRows } from "./archive/archive-rows.js";
 import { mergeItemRuns } from "./archive/merge-records.js";
 import { rebuildSplRecord, rebuildTimelineRecord } from "./archive/rebuild.js";
@@ -351,7 +351,7 @@ export async function editServiceWindow(
     const before = att.samples.length;
     att.samples = rewindowSamples(att, await taperMs());
     trim.samples = before - att.samples.length;
-    recomputeAttendance(att);
+    recompute(att, "window edit");
   }
 
   const spl = rewindow(await splHistoryStore.get(serviceKey));
@@ -569,6 +569,26 @@ export async function setItemTimes(
   return out;
 }
 
+/** Why a record's samples were left in their stored frame, for the log. */
+const REBASE_SKIPPED: Record<RebaseSkipped, string> = {
+  "no-baseline": "it has no baseline, so its samples are raw counts",
+  unaligned: "it holds attendance joined without aligning (an archive import or a History merge), so no one baseline describes its samples",
+};
+
+/**
+ * recomputeAttendance, and one line on the log when it left the samples and
+ * the baseline as stored. Every History action that re-derives a record's
+ * figures goes through here, so the reason reads the same from each.
+ */
+function recompute(att: ServiceAttendance, action: string): void {
+  const skipped = recomputeAttendance(att);
+  if (skipped) {
+    console.log(
+      `[history] ${scrub(att.serviceKey)}: ${scrub(action)} re-derived the attendance figures; samples not re-based: ${scrub(REBASE_SKIPPED[skipped])}`,
+    );
+  }
+}
+
 /** Re-derive attendance aggregates from the current samples (no window change) —
  *  for when the stored peak/min look stale but the samples are fine. */
 export async function recalcAttendance(serviceKey: string): Promise<void> {
@@ -576,7 +596,7 @@ export async function recalcAttendance(serviceKey: string): Promise<void> {
   forgetAll(serviceKey); // see editServiceWindow
   const att = await attendanceStore.get(serviceKey);
   if (!att) return;
-  recomputeAttendance(att);
+  recompute(att, "Recalculate");
   await attendanceStore.upsert(att);
   broadcast("attendance:history", att);
 }
@@ -790,7 +810,7 @@ export async function rebuildServiceRecords(serviceKey: string): Promise<Rebuild
       // reader in this process looking at re-based samples that were never
       // saved, and the next restart silently undid them.
       const next: ServiceAttendance = structuredClone(att);
-      recomputeAttendance(next);
+      recompute(next, "rebuild");
       outcome.attendance = { rebuilt: true, items: next.samples.length, missing: false };
       pending.push({
         name: "attendance",
@@ -1718,7 +1738,7 @@ export async function mergeServiceRecords(sourceKey: string, targetKey: string):
     if (aligned.frames === "unknown") {
       console.warn(
         `[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: one record's attendance has no baseline, ` +
-          "so the two were merged without aligning them.",
+          "or already holds attendance joined without aligning, so the two were merged without aligning them.",
       );
     }
     tgtAt.attendanceBaseline = aligned.attendanceBaseline;
@@ -1730,7 +1750,7 @@ export async function mergeServiceRecords(sourceKey: string, targetKey: string):
     if (srcAt.attendanceUnaligned || aligned.frames === "unknown") tgtAt.attendanceUnaligned = true;
     tgtAt.endedAt = laterEnd(tgtAt.endedAt, srcAt.endedAt);
     tgtAt.totalAttendance = Math.max(tgtAt.totalAttendance, srcAt.totalAttendance);
-    recomputeAttendance(tgtAt);
+    recompute(tgtAt, "merge");
     await attendanceStore.upsert(tgtAt);
     await deleteAnnounced(attendanceStore, ATTENDANCE_REMOVED_CHANNEL, sourceKey);
     broadcast("attendance:history", tgtAt);

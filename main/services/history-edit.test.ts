@@ -1237,3 +1237,94 @@ describe("merging attendance the frames cannot align", () => {
     assert.deepEqual(ts, [at(0), at(1), at(2), at(3)]);
   });
 });
+
+// ── Merging either way, when the two records are not in one known frame ─────
+//
+// A null baseline means the samples are raw counts; a record marked
+// attendanceUnaligned holds more than one frame. Neither is a frame the other
+// record can be shifted into, so the merge joins the samples as each record
+// stored them, keeps the target's baseline, and marks the result. The
+// recompute after it re-derives the figures and re-bases nothing: re-basing a
+// numeric-baseline target by a raw first sample from a legacy source shifted
+// every sample hundreds of people negative, while the same merge the other way
+// round left them alone.
+describe("merging either way when the frames differ", () => {
+  /** stamp → attendance, the comparable shape of a merged record. */
+  const byStamp = (r: ServiceAttendance) => Object.fromEntries(r.samples.map((s) => [s.t, s.attendance]));
+  const legacy = (key: string, raws: number[], startMin: number) =>
+    ({ ...record(key, 0, raws, startMin), attendanceBaseline: null }) as ServiceAttendance;
+  const unaligned = (key: string, baseline: number, raws: number[], startMin: number) =>
+    ({ ...record(key, baseline, raws, startMin), attendanceUnaligned: true }) as ServiceAttendance;
+
+  /** Merge `src` into `tgt` through the real stores; the stored target. */
+  async function merge(src: ServiceAttendance, tgt: ServiceAttendance, t: Parameters<typeof captureConsole>[0]) {
+    captureConsole(t, "warn", "log");
+    await attendanceStore.upsert(structuredClone(src));
+    await attendanceStore.upsert(structuredClone(tgt));
+    await mergeServiceRecords(src.serviceKey, tgt.serviceKey);
+    const out = await attendanceStore.get(tgt.serviceKey);
+    assert.equal(await attendanceStore.get(src.serviceKey), null, "the source was not removed");
+    return out!;
+  }
+
+  const pairs: [string, () => [ServiceAttendance, ServiceAttendance]][] = [
+    // The legacy record is the EARLIER one, so a re-base by the first sample
+    // takes its raw 500 off everything.
+    ["no baseline + a numeric one", () => [legacy("dir-a", [500, 520, 540], 0), record("dir-b", 540, [540, 560, 580], 10)]],
+    ["unaligned + a numeric one", () => [unaligned("dir-a", 100, [130, 140, 150], 0), record("dir-b", 500, [500, 520, 540], 10)]],
+    ["no baseline on either", () => [legacy("dir-a", [500, 520], 0), legacy("dir-b", [600, 620], 10)]],
+  ];
+
+  for (const [name, make] of pairs) {
+    it(`${name}: either way, every sample keeps the value its own record stored`, async (t) => {
+      const [a1, b1] = make();
+      const expected = { ...byStamp(a1), ...byStamp(b1) };
+
+      const aIntoB = await merge(a1, b1, t);
+      assert.deepEqual(byStamp(aIntoB), expected, `A into B moved samples: ${aIntoB.samples.map((s) => s.attendance).join(", ")}`);
+      assert.equal(aIntoB.attendanceBaseline, b1.attendanceBaseline, "A into B moved the target's baseline");
+      assert.equal(aIntoB.attendanceUnaligned, true, "A into B joined two frames without marking them");
+      // And Recalculate afterwards leaves it exactly as the merge did.
+      await recalcAttendance(b1.serviceKey);
+      const recalced = (await attendanceStore.get(b1.serviceKey))!;
+      assert.deepEqual(byStamp(recalced), expected, "Recalculate re-based a merged record");
+      assert.equal(recalced.attendanceBaseline, b1.attendanceBaseline, "Recalculate moved a merged record's baseline");
+
+      const [a2, b2] = make();
+      const bIntoA = await merge(b2, a2, t);
+      assert.deepEqual(byStamp(bIntoA), expected, `B into A moved samples: ${bIntoA.samples.map((s) => s.attendance).join(", ")}`);
+      assert.equal(bIntoA.attendanceBaseline, a2.attendanceBaseline, "B into A moved the target's baseline");
+      assert.equal(bIntoA.attendanceUnaligned, true, "B into A joined two frames without marking them");
+    });
+  }
+
+  it("two known frames still align, as before", async (t) => {
+    const out = await merge(record("dir-a", 100, [100, 120, 150], 0), record("dir-b", 150, [150, 300, 550], 20), t);
+    assert.equal(out.samples.at(-1)!.attendance, 450);
+    assert.equal(out.attendanceBaseline, 100);
+    assert.equal(out.attendanceUnaligned, undefined);
+  });
+});
+
+describe("Recalculate on a record it cannot re-base", () => {
+  it("leaves a legacy record's raw counts and null baseline as stored, and says so once", async (t) => {
+    const lines = captureConsole(t, "log");
+    await attendanceStore.upsert({ ...record("legacy-rc", 0, [500, 520, 540], 0), attendanceBaseline: null } as never);
+    await recalcAttendance("legacy-rc");
+    const after = (await attendanceStore.get("legacy-rc"))!;
+    assert.deepEqual(after.samples.map((s) => s.attendance), [500, 520, 540]);
+    assert.equal(after.attendanceBaseline, null);
+    assert.equal(after.peakAttendance, 540);
+    const said = lines.filter((l) => l.startsWith("[history]") && l.includes("legacy-rc") && l.includes("not re-based"));
+    assert.equal(said.length, 1, lines.join("\n"));
+  });
+
+  it("leaves a record joined without aligning exactly as stored", async (t) => {
+    captureConsole(t, "log");
+    await attendanceStore.upsert({ ...record("unal-rc", 100, [130, 140, 150], 0), attendanceUnaligned: true } as never);
+    await recalcAttendance("unal-rc");
+    const after = (await attendanceStore.get("unal-rc"))!;
+    assert.deepEqual(after.samples.map((s) => s.attendance), [30, 40, 50]);
+    assert.equal(after.attendanceBaseline, 100);
+  });
+});

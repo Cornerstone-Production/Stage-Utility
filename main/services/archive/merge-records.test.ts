@@ -1,7 +1,9 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 
+import { recomputeAttendance } from "../attendance-aggregate.js";
 import { encodeRow, parseRows } from "../csv.js";
+import type { ServiceAttendance } from "../../types/history.js";
 import {
   fillMissingFields,
   mergeAttendanceRecord,
@@ -665,6 +667,41 @@ test("importing the same archive twice changes nothing, over many generated pair
       const twice = mergeAttendanceRecord(once.record, theirs);
       assert.equal(twice.frames, once.frames, `case ${i}: a re-import decided differently`);
       assert.deepEqual(twice.record, once.record, `case ${i}`);
+    }
+  }
+});
+
+// Either way round, an import joins a pair it cannot put on one frame exactly
+// as the two records stored it: a null baseline (raw counts), or a record
+// already marked as holding more than one frame. The result keeps this box's
+// baseline and is marked, and the Recalculate an operator runs on it next
+// re-derives its figures and re-bases nothing.
+test("an import joins an unaligned pair the same way in both directions, and Recalculate leaves the join alone", () => {
+  const byStamp = (r: { samples?: { t: string; attendance: number }[] }) =>
+    Object.fromEntries((r.samples ?? []).map((s) => [s.t, s.attendance]));
+  const legacy = (r: ReturnType<typeof boxRecord>) => ({
+    ...r,
+    attendanceBaseline: null,
+    samples: r.samples.map((s) => ({ ...s, attendance: s.attendance + r.attendanceBaseline })),
+  });
+  type AttendanceIn = Parameters<typeof mergeAttendanceRecord>[0];
+  const pairs: [string, () => [AttendanceIn, AttendanceIn]][] = [
+    ["no baseline + a numeric one", () => [legacy(boxRecord(0, 5, 0, () => 300)), boxRecord(10, 15, 7, () => 300)]],
+    ["unaligned + a numeric one", () => [{ ...boxRecord(0, 5, 0, () => 300), attendanceUnaligned: true as const }, boxRecord(10, 15, 7, () => 300)]],
+    ["no baseline on either", () => [legacy(boxRecord(0, 5, 0, () => 300)), legacy(boxRecord(10, 15, 7, () => 300))]],
+  ];
+  for (const [name, make] of pairs) {
+    const [a, b] = make();
+    const expected = { ...byStamp(a), ...byStamp(b) };
+    for (const [dir, mine, theirs] of [["A into B", b, a], ["B into A", a, b]] as const) {
+      const { record } = mergeAttendanceRecord(structuredClone(mine), structuredClone(theirs));
+      assert.deepEqual(byStamp(record), expected, `${name}, ${dir}: samples moved`);
+      assert.equal(record.attendanceBaseline, mine.attendanceBaseline, `${name}, ${dir}: this box's baseline moved`);
+      assert.equal(record.attendanceUnaligned, true, `${name}, ${dir}: joined two frames without marking them`);
+      const recalced = structuredClone(record) as unknown as ServiceAttendance;
+      recomputeAttendance(recalced);
+      assert.deepEqual(byStamp(recalced), expected, `${name}, ${dir}: Recalculate re-based the join`);
+      assert.equal(recalced.attendanceBaseline, mine.attendanceBaseline, `${name}, ${dir}: Recalculate moved the baseline`);
     }
   }
 });

@@ -57,3 +57,24 @@ test("a first sample that is not a number advances nothing and poisons nothing",
   recomputeAttendance(att);
   assert.equal(att.attendanceBaseline, 100);
 });
+
+// A record marked attendanceUnaligned holds samples from more than one frame,
+// and its baseline describes only some of them. Re-basing it by its first
+// sample shifts the other frame's samples too, and moving its baseline makes
+// the next join read the wrong offset. Its figures are re-derived; nothing
+// else moves.
+test("a record joined without aligning keeps its samples and its baseline exactly as stored", () => {
+  const att = { ...record(100, [30, 40, 50]), attendanceUnaligned: true as const };
+  const reason = recomputeAttendance(att);
+  assert.equal(att.attendanceBaseline, 100, "the baseline of a mixed-frame record moved");
+  assert.deepEqual(att.samples.map((s) => s.attendance), [30, 40, 50], "a mixed-frame record was re-based");
+  assert.equal(att.peakAttendance, 50, "the figures are still re-derived");
+  assert.equal(att.lastAttendance, 50);
+  assert.equal(reason, "unaligned");
+});
+
+test("Recalculate says why it did not re-base, and says nothing when it did", () => {
+  assert.equal(recomputeAttendance(record(null, [500, 520])), "no-baseline");
+  assert.equal(recomputeAttendance(record(100, [40, 100])), null);
+  assert.equal(recomputeAttendance(record(null, [])), null, "nothing to re-base is not a skipped re-base");
+});
