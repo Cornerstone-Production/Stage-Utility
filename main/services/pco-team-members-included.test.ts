@@ -17,7 +17,10 @@ describe("team members: included nodes", () => {
     svc.pcoFetch = realFetch;
   });
 
-  it("a Person and a Team with the same id each keep their own attributes", async () => {
+  /** One member pointing at Person 7 and Team 7, the two included nodes in the order given. */
+  async function read(order: "person-first" | "team-first") {
+    const person = { type: "Person", id: "7", attributes: { photo_thumbnail_url: "https://avatars.planningcenteronline.com/uploads/person/7/a.jpg?g=224x224%23" } };
+    const team = { type: "Team", id: "7", attributes: { name: "Band" } };
     const body = {
       data: [
         {
@@ -27,14 +30,18 @@ describe("team members: included nodes", () => {
           relationships: { person: { data: { type: "Person", id: "7" } }, team: { data: { type: "Team", id: "7" } } },
         },
       ],
-      included: [
-        { type: "Person", id: "7", attributes: { photo_thumbnail_url: "https://avatars.planningcenteronline.com/uploads/person/7/a.jpg?g=224x224%23" } },
-        { type: "Team", id: "7", attributes: { name: "Band" } },
-      ],
+      included: order === "person-first" ? [person, team] : [team, person],
     };
     svc.pcoFetch = async () => new Response(JSON.stringify(body), { status: 200 });
     const [member] = await pcoService.listTeamMembers("app", "secret", "11", "21");
-    assert.equal(member?.teamName, "Band");
-    assert.match(member?.photoUrl ?? "", /person\/7\/a\.jpg/);
-  });
+    return member;
+  }
+
+  for (const order of ["person-first", "team-first"] as const) {
+    it(`a Person and a Team with the same id each keep their own attributes (${order})`, async () => {
+      const member = await read(order);
+      assert.equal(member?.teamName, "Band");
+      assert.match(member?.photoUrl ?? "", /person\/7\/a\.jpg/);
+    });
+  }
 });

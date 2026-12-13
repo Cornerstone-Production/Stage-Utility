@@ -1942,7 +1942,7 @@ class PcoService {
     // no session at all, falls through to the preservice countdown below.)
     const currentRef = live?.relationships?.["current_item_time"]?.data;
     const currentId = currentRef && !Array.isArray(currentRef) ? currentRef.id : null;
-    const it = currentId ? included.find((n) => n.id === currentId) : null;
+    const it = currentId ? included.find((n) => n.type === "ItemTime" && n.id === currentId) : null;
     const liveStartAt = it?.attributes?.live_start_at;
     const itemRef = it?.relationships?.["item"]?.data;
     const itemId = itemRef && !Array.isArray(itemRef) ? itemRef.id : null;
