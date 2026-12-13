@@ -37,9 +37,8 @@ export const MAX_TESTIMONY_KEYWORD = 80;
 
 /**
  * The wireless metering interval's range. Under 100 ms is a busy loop that
- * floods the LAN with polls. Over a minute, a pack going flat or out of range is
- * not seen for too long, and much further on the value no longer fits a timer:
- * Node runs a delay past 2^31-1 ms as 1 ms. Shure documents METER_RATE as five
+ * floods the LAN with polls; over a minute, a pack going flat or out of range is
+ * not seen for too long. Shure documents METER_RATE as five
  * digits, 100 to 99999 ms, for its MXA and SLX-D lines; the ceiling sits inside
  * that (unchecked against ULX-D, Axient and PSM, which take the same command).
  */
@@ -106,8 +105,7 @@ export function clampOscFeedbackPort(port: number): number {
 
 /**
  * Planning Center's refresh interval, `refreshIntervalMin`, in minutes. Its menu
- * offers 5 to 120; a save or a restore takes a minute to a day. Past about
- * 35,000 minutes the refresh timer would overflow into a pull every millisecond.
+ * offers 5 to 120; a save or a restore takes a minute to a day.
  */
 export const PCO_REFRESH_MIN = { min: 1, max: 1440 } as const;
 

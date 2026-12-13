@@ -85,9 +85,7 @@ class WirelessManager {
   async init(): Promise<void> {
     console.log("[wireless] init");
     const settings = await settingsStore.load();
-    // Held to the range a save is, without rewriting the file: a rate saved
-    // before the ceiling existed runs at the ceiling, and says so, until the
-    // operator sets one.
+    // Not written back: the operator's saved value stays until they set one.
     const saved = settings.wirelessMeterRateMs;
     this.meterRateMs = typeof saved === "number" && Number.isFinite(saved) ? clampMeterRate(saved) : 1000;
     if (saved !== undefined && saved !== this.meterRateMs) {
@@ -161,9 +159,6 @@ class WirelessManager {
   }
 
   async setMeterRate(ms: number): Promise<{ ms: number }> {
-    // Floored, not just made non-negative. The route accepts any number >= 0,
-    // and 0 has no meaning here — it becomes setInterval(poll, 0), a busy loop
-    // that pegs a core on a Pi and floods the LAN with device polls.
     const next = clampMeterRate(ms);
     console.log(`[wireless] setMeterRate → ${scrub(next)}ms`);
     await settingsStore.patch({ wirelessMeterRateMs: next });

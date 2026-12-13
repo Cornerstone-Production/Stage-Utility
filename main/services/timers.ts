@@ -16,25 +16,17 @@ import { scrub } from "./scrub.js";
 /** The longest delay Node keeps as given. */
 export const MAX_TIMER_MS = 2_147_483_647; // 2 ** 31 - 1
 
-// A NaN delay is a bug upstream, never data (JSON cannot hold NaN), and Node
-// would run it as 1 ms. It is not thrown: these are armed from timer callbacks
-// and a Ticker's re-arm, where a throw is an uncaught exception that restarts
-// the server, or a poller stopped with nothing to say why. Each arm below picks
-// the answer that cannot loop, and says so on /log.
-
 /**
  * `setTimeout(fn, ms)` for a delay that is not a constant. Returns a handle
  * `cleared`, `clearTimeout` and `.unref()` take as they take any timer's.
  *
- * - Up to MAX_TIMER_MS: a plain setTimeout.
- * - Longer: waits the whole delay, in equal steps no longer than MAX_TIMER_MS,
- *   and calls `fn` once, at the end. Never early. The handle is an interval
- *   under the hood (one handle for every step, so a caller holding it can still
- *   clear it); Node clears either kind through either clear function, but a
- *   test mocking only `setTimeout` must also mock `setInterval` to drive one.
- * - Negative (a deadline already past): 0, so `fn` runs on the next turn.
+ * - Past MAX_TIMER_MS: waits the whole delay in equal steps and calls `fn` once,
+ *   never early. The handle is an interval, so a test mocking only `setTimeout`
+ *   must also mock `setInterval` to drive one.
+ * - Negative (a deadline already past): runs on the next turn.
  * - Infinity or NaN: never calls `fn`, and logs a `[timers]` error naming the
- *   caller's file and line. The handle can still be cleared.
+ *   caller's file and line. Not thrown: these are armed from timer callbacks and
+ *   a Ticker's re-arm, where a throw restarts the server or stops the poller.
  */
 export function armTimeout(fn: () => void, ms: number): NodeJS.Timeout {
   if (Number.isNaN(ms) || ms === Infinity) {
