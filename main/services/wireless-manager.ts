@@ -91,10 +91,14 @@ class WirelessManager {
     const saved = settings.wirelessMeterRateMs;
     this.meterRateMs = typeof saved === "number" && Number.isFinite(saved) ? clampMeterRate(saved) : 1000;
     if (saved !== undefined && saved !== this.meterRateMs) {
-      console.warn(
-        `[wireless] the saved meter rate of ${scrub(saved)} ms is outside ${scrub(METER_RATE_MS.min)}..${scrub(METER_RATE_MS.max)} ms; ` +
-          `running at ${scrub(this.meterRateMs)} ms until it is set again`,
-      );
+      if (typeof saved === "number" && Number.isFinite(saved)) {
+        console.warn(
+          `[wireless] the saved meter rate of ${scrub(saved)} ms is outside ${scrub(METER_RATE_MS.min)}..${scrub(METER_RATE_MS.max)} ms; ` +
+            `running at ${scrub(this.meterRateMs)} ms until it is set again`,
+        );
+      } else {
+        console.warn(`[wireless] the saved meter rate ${scrub(JSON.stringify(saved) ?? String(saved))} is not a number; using ${scrub(this.meterRateMs)} ms`);
+      }
     }
     deviceManager.setMeterRate(this.meterRateMs);
 

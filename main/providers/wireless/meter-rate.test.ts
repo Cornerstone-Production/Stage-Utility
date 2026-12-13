@@ -22,6 +22,7 @@ writeFileSync(SETTINGS, JSON.stringify({ wirelessMeterRateMs: 3e9 }));
 
 const { SennheiserEwDx } = await import("./sennheiser-ewdx.js");
 const { wirelessManager } = await import("../../services/wireless-manager.js");
+const { settingsStore } = await import("../../services/settings-store.js");
 
 describe("a meter rate saved past the ceiling", () => {
   it("runs at the ceiling, says so once, and leaves the saved value alone", async (t) => {
@@ -33,6 +34,17 @@ describe("a meter rate saved past the ceiling", () => {
       ["[wireless] the saved meter rate of 3000000000 ms is outside 100..60000 ms; running at 60000 ms until it is set again"],
     );
     assert.equal(JSON.parse(readFileSync(SETTINGS, "utf8")).wirelessMeterRateMs, 3e9, "the operator's saved value was rewritten");
+  });
+
+  it("a saved rate that is not a number runs at 1000 ms and says it is not a number", async (t) => {
+    await settingsStore.patch({ wirelessMeterRateMs: null as unknown as number });
+    const lines = captureConsole(t, "log", "warn");
+    await wirelessManager.init();
+    assert.equal(wirelessManager.getMeterRate(), 1000);
+    assert.deepEqual(
+      lines.filter((l) => l.includes("saved meter rate")),
+      ["[wireless] the saved meter rate null is not a number; using 1000 ms"],
+    );
   });
 });
 
