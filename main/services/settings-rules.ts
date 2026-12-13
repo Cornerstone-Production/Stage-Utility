@@ -129,15 +129,16 @@ export function integrationConfigProblem(id: string, config: Record<string, unkn
     : `refreshIntervalMin must be a whole number of minutes, ${PCO_REFRESH_MIN.min} to ${PCO_REFRESH_MIN.max}`;
 }
 
-/** A restored integration config, its refreshIntervalMin clamped to the range
- *  in the type it was saved as; null when that is not a number at all. */
-export function clampIntegrationConfig(id: string, config: Record<string, unknown>): Record<string, unknown> | null {
-  if (integrationConfigProblem(id, config) === null) return config;
-  const v = config.refreshIntervalMin;
-  const n = refreshMinutes(v);
-  if (Number.isNaN(n)) return null;
-  const held = clamp(n, PCO_REFRESH_MIN.min, PCO_REFRESH_MIN.max);
-  return { ...config, refreshIntervalMin: typeof v === "string" ? String(held) : held };
+/** Planning Center's refreshIntervalMin held to PCO_REFRESH_MIN. */
+export function clampPcoRefresh(min: number): number {
+  return clamp(min, PCO_REFRESH_MIN.min, PCO_REFRESH_MIN.max);
+}
+
+/** A number as a backup may hold one, whatever a route once took: a finite
+ *  number, or a numeric string with an optional sign and fraction. NaN otherwise. */
+export function storedNumber(v: unknown): number {
+  if (typeof v === "number") return Number.isFinite(v) ? v : NaN;
+  return typeof v === "string" && /^\s*[-+]?\d+(\.\d+)?\s*$/.test(v) ? Number(v) : NaN;
 }
 
 export function clampMeterRate(ms: number): number {

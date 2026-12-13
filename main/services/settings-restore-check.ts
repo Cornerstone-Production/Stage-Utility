@@ -48,15 +48,16 @@ import {
   clampAutoUpdateDay,
   clampAutoUpdateHour,
   clampFields,
-  clampIntegrationConfig,
   clampMeterRate,
   clampOscFeedbackPort,
+  clampPcoRefresh,
   clampSchedule,
   isHex6,
   isHttpBaseUrl,
   isIconKey,
   normalizeBaseUrl,
   normalizeCaptionColor,
+  storedNumber,
 } from "./settings-rules.js";
 
 type KeyCheck = (value: unknown, key: string) => unknown;
@@ -234,9 +235,8 @@ const displays: KeyCheck = (v, k) => {
  * POST /api/integrations/:id/config, through the save's own foldConfigEntries:
  * a key of the shape config keys have, and never a credential, which that route
  * puts in secrets.bin and a restore cannot write. What it drops it logs, as on
- * a save. Planning Center's refresh interval is clamped to the range the route
- * refuses past (integrationConfigProblem), so a backup holding one still
- * restores. Imported lazily: integration-manager imports the settings store.
+ * a save. Planning Center's refresh interval goes through timerSetting.
+ * Imported lazily: integration-manager imports the settings store.
  */
 const integrationConfigs: KeyCheck = async (v, k) => {
   const all = asObject(v, k);
@@ -245,12 +245,38 @@ const integrationConfigs: KeyCheck = async (v, k) => {
   return Object.fromEntries(
     Object.entries(all).map(([id, config]) => {
       const folded = { ...foldConfigEntries(asObject(config, `${k}.${id}`), secretKeysFor(id), id).config };
-      const held = clampIntegrationConfig(id, folded);
-      if (held === null) refuse(`${k}.${id}.refreshIntervalMin is not a number of minutes`);
-      return [id, held];
+      const refresh = folded.refreshIntervalMin;
+      if (id === "planning-center" && Object.hasOwn(folded, "refreshIntervalMin") && refresh !== null && refresh !== "") {
+        const held = timerSetting(refresh, `${k}.${id}.refreshIntervalMin`, clampPcoRefresh, true);
+        if (held === LEFT_OUT) delete folded.refreshIntervalMin;
+        else folded.refreshIntervalMin = held;
+      }
+      return [id, folded];
     }),
   );
 };
+
+/** A key a check leaves out of the restored settings, so it runs at its default. */
+const LEFT_OUT = Symbol("left out");
+
+/**
+ * A timer setting in a backup. Never refused: before the ranges existed a route
+ * stored whatever it was sent, so an old backup can hold anything, and refusing
+ * one setting refused the whole restore. A number in any form a route took is
+ * rounded and held to `hold` (a string stays a string when `keepString`);
+ * anything else is LEFT_OUT. Either change is one [config-snapshot] line.
+ */
+function timerSetting(v: unknown, where: string, hold: (n: number) => number, keepString = false): unknown {
+  const n = storedNumber(v);
+  if (Number.isNaN(n)) {
+    console.warn(`[config-snapshot] settings.json: ${scrub(where)} held ${scrub(JSON.stringify(v) ?? String(v))}, which is not a number; left out, so it runs at its default`);
+    return LEFT_OUT;
+  }
+  const held = hold(Math.round(n));
+  const out = keepString && typeof v === "string" ? String(held) : held;
+  if (out !== v) console.warn(`[config-snapshot] settings.json: ${scrub(where)} held ${scrub(JSON.stringify(v))}; restored as ${scrub(JSON.stringify(out))}`);
+  return out;
+}
 
 const integrationEnabled: KeyCheck = (v, k) => {
   const map = asObject(v, k);
@@ -435,7 +461,7 @@ const KEYS: { [K in keyof Required<SettingsData>]: KeyCheck } = {
   integrationEnabled,
   splVisibleMetrics: texts,
   oscFeedbackPort: (v, k) => clampOscFeedbackPort(number(v, k)),
-  wirelessMeterRateMs: (v, k) => clampMeterRate(number(v, k)),
+  wirelessMeterRateMs: (v, k) => timerSetting(v, k, clampMeterRate),
   // Start-up migrations that have run: see above.
   layoutDefaultsCleaned: bool,
   cardHairlineRaised: bool,
@@ -458,7 +484,8 @@ export const settingsRestoreCheck = checked(async (raw) => {
       dropped.push(key);
       continue;
     }
-    out[key] = await KEYS[key as keyof SettingsData](value, key);
+    const checked = await KEYS[key as keyof SettingsData](value, key);
+    if (checked !== LEFT_OUT) out[key] = checked;
   }
   const iconProblem = iconSetProblem(out);
   if (iconProblem) refuse(iconProblem);
