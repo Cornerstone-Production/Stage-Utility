@@ -7,20 +7,38 @@
 // reason). A real v1.21.1 binary given a malformed pull source echoed the
 // whole credentialed URL back, garbled by its own Go formatting, in both.
 
-/** One word of a query parameter's name that marks its value a credential.
- *  Whole words only: a name is split on `_`, `-` and `.`, so `access_token`,
- *  `x-api-key` and `client_secret` match, while bypass=, compass=, keyframe=
- *  and author= (which merely contain one) are left alone. */
-const CREDENTIAL_WORD =
-  "pass|password|passwd|pwd|passphrase|secret|token|auth|authorization|key|apikey|sig|signature";
-const CREDENTIAL_NAME = `(?:[\\w.-]*[_.-])?(?:${CREDENTIAL_WORD})(?:[_.-][\\w.-]*)?`;
+/** A query parameter's name is split into words (on `_`, `-`, `.` and a
+ *  lowercase-to-uppercase step, after percent-decoding), and its value is a
+ *  credential when any word is one of these (or the name run together is one,
+ *  as `PassWord` is) ... */
+const ANY_WORD = new Set([
+  "password", "passwd", "pwd", "passphrase", "secret", "token", "signature", "sig", "apikey", "authorization",
+  "credential", "credentials",
+]);
+/** ... or when the LAST word is one of these: `streamKey`, `wmsAuthSign`,
+ *  `user_pass`, but not `auth_mode` or `key_frame`, whose last word says what
+ *  the value is. Whole words only, so bypass, keyframe, author, passive,
+ *  sigma and tokens are left alone. */
+const LAST_WORD = new Set(["key", "auth", "pass", "sign"]);
 
-/** How far a credential's value runs. Inside free text (an error line) a space
- *  or quote ends it, because the words after it are not part of it. In a string
- *  that is known to be one address, only `&` or `#` ends it, so a passphrase or
- *  password with a space in it is taken whole. */
-const FREE_TEXT_VALUE = "[^&#\\s'\"]+";
-const WHOLE_URL_VALUE = "[^&#]+";
+function isCredentialName(raw: string): boolean {
+  let name = raw;
+  try {
+    name = decodeURIComponent(raw);
+  } catch {
+    // A malformed escape: match the name as written.
+  }
+  const words = name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").split(/[\s_.-]+/).filter(Boolean).map((w) => w.toLowerCase());
+  const last = words[words.length - 1];
+  return words.some((w) => ANY_WORD.has(w)) || ANY_WORD.has(words.join("")) || (last !== undefined && LAST_WORD.has(last));
+}
+
+/** How far a credential's value runs: to the next `&`, `;`, `#`, or, in free
+ *  text, a quote or the end of the line. Not to the next space, since a value
+ *  may hold one and the words after it cannot be told apart; taking the rest
+ *  of a log line is the safe side. */
+const FREE_TEXT_VALUE = "[^&;#'\"\\r\\n]+";
+const WHOLE_URL_VALUE = "[^&;#]+";
 
 /** `://` through the LAST `@` before whitespace. A password may hold a raw `@`,
  *  `?`, `#` or `/` (earlier patterns stopped at the first `?`, `#`, then `/`, and
@@ -37,7 +55,7 @@ const WHOLE_URL_USERINFO = /:\/\/[^\r\n]*@/g;
 
 interface Patterns {
   userinfo: RegExp;
-  /** A query parameter with a credential's name, through the end of its value. */
+  /** A query parameter, `<sep><name>=<value>`; redacted when its name says credential. */
   query: RegExp;
   /** The password segment of an SRT streamid, `publish:<path>:<user>:<pass>`
    *  or `read:...`, with its colons literal or percent-encoded. */
@@ -46,15 +64,15 @@ interface Patterns {
 
 const patterns = (value: string, userinfo: RegExp): Patterns => ({
   userinfo,
-  query: new RegExp(`([?&]${CREDENTIAL_NAME}=)${value}`, "gi"),
-  streamid: new RegExp(`(streamid=(?:publish|read)(?::|%3A)[^:&\\s'"%]*(?::|%3A)[^:&\\s'"%]*(?::|%3A))${value}`, "gi"),
+  query: new RegExp(`([?&;#])([^=&;#\\s]+)=(${value})`, "g"),
+  streamid: new RegExp(`(streamid=(?:publish|read)(?::|%3A)[^:&;\\s'"%]*(?::|%3A)[^:&;\\s'"%]*(?::|%3A))${value}`, "gi"),
 });
 
 const FREE_TEXT = patterns(FREE_TEXT_VALUE, FREE_TEXT_USERINFO);
 const WHOLE_URL = patterns(WHOLE_URL_VALUE, WHOLE_URL_USERINFO);
 
 const strip = (text: string, p: Patterns): string =>
-  text.replace(p.userinfo, "://").replace(p.query, "$1<redacted>").replace(p.streamid, "$1<redacted>");
+  text.replace(p.userinfo, "://").replace(p.query, (m, sep: string, name: string) => (isCredentialName(name) ? `${sep}${name}=<redacted>` : m)).replace(p.streamid, "$1<redacted>");
 
 /** Strips every credential a relay URL can carry out of `text`: a
  *  `://user:pass@` userinfo segment is removed outright, and a query value

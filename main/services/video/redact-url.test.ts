@@ -250,9 +250,39 @@ test("leaves a streamid with no password, and words that only end in pass, alone
   assert.equal(withoutCredentials(text), text);
 });
 
-test("leaves non-secret parameters, and words that only contain a credential word, alone", () => {
-  const text = "srt://h:9000?mode=caller&latency=200&keyframe=1&monkey=2&bypass=1&author=me&signal=3";
-  assert.equal(withoutCredentials(text), text);
+const SECRET_NAMES = [
+  "authToken", "accessToken", "streamKey", "apiToken", "wmsAuthSign", "passKey", "api_key", "x-api-key", "client_secret",
+  "p%61ssword", "Credentials", "credential", "authorization", "PassWord",
+];
+for (const n of SECRET_NAMES) {
+  for (const [sep, form] of [["?", "a"], ["&", "b"], [";", "c"], ["#", "d"]] as const) {
+    test(`hides ${n} after ${sep} (${form})`, () => {
+      const text = sep === "?" ? `rtsp://192.0.2.5/s?${n}=SeCrEt9&fps=30` : `rtsp://192.0.2.5/s?x=1${sep}${n}=SeCrEt9&fps=30`;
+      for (const out of [withoutCredentials(text), urlWithoutCredentials(text)]) {
+        assert.equal(out.includes("SeCrEt9"), false, out);
+        assert.ok(out.includes("fps=30") || sep === "#", out);
+      }
+    });
+  }
+}
+
+test("the camelCase set from the review, in one address", () => {
+  const url = "rtsp://192.0.2.5/s?authToken=X1&accessToken=X2&streamKey=X3&apiToken=X4&wmsAuthSign=X5&passKey=X6";
+  assert.equal(urlWithoutCredentials(url), "rtsp://192.0.2.5/s?authToken=<redacted>&accessToken=<redacted>&streamKey=<redacted>&apiToken=<redacted>&wmsAuthSign=<redacted>&passKey=<redacted>");
+});
+
+for (const n of ["auth_mode", "key_frame", "keyint", "author", "passthrough", "tokens", "passes", "passive", "sigma", "monkey", "bypass", "keyframe"]) {
+  test(`keeps ${n}`, () => {
+    const text = `rtsp://192.0.2.5/s?${n}=basic&fps=30`;
+    assert.equal(withoutCredentials(text), text);
+    assert.equal(urlWithoutCredentials(text), text);
+  });
+}
+
+test("free text: a secret with raw spaces, as a relay error echoes it, leaves no tail", () => {
+  const out = withoutCredentials("dial rtsp://192.0.2.5/s?password=two words here&fps=30: connection refused");
+  assert.equal(out, "dial rtsp://192.0.2.5/s?password=<redacted>&fps=30: connection refused");
+  assert.equal(withoutCredentials("bad url rtsp://h/s?token=a b c d"), "bad url rtsp://h/s?token=<redacted>");
 });
 
 // A whole address, as the feed log lines hold it: nothing else in the string,

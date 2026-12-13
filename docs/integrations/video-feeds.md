@@ -905,7 +905,10 @@ from the server:
   It shares the dial line's one-per-outage rule and its recovery, so a camera
   that is down writes one line whether the relay's dial or a check found it
   first, and `the device is answering again` once. The address is logged
-  without any username or password. `could not check the pulled feeds` when a
+  without any username or password, and a query value named like a credential
+  (password, token, key, sig, signature, secret and the rest, in any case,
+  including `authToken`-style names) is hidden too. A secret in the URL path
+  is not hidden, so do not put one there. `could not check the pulled feeds` when a
   round cannot read the feed list.
 - B-frames detected on a feed, with which setting to change.
 - A push feed's password rotating, and whether it dropped the device that

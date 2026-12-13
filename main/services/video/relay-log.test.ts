@@ -156,4 +156,14 @@ describe("RelayLogWatcher", () => {
     const e = w.line("2026/10/22 21:01:10 INF [path cam-listen] runOnDemand command exited: command exited with code 1");
     deepEqual(e, { kind: "listen-exited", feedId: "cam", reason: "command exited with code 1", lastOutput: null });
   });
+
+  it("a converter's last line hides credentials after ; and in camelCase names", () => {
+    const w = new RelayLogWatcher();
+    w.line("2026/10/22 21:00:42 INF [path cam-listen] runOnDemand command started");
+    w.line("http://h/a.ts?x=1;token=SeCrEt1&accessToken=SeCrEt2: Connection refused");
+    const e = w.line("2026/10/22 21:01:10 INF [path cam-listen] runOnDemand command exited: command exited with code 1");
+    const out = (e as { lastOutput: string | null }).lastOutput ?? "";
+    strictEqual(out.includes("SeCrEt1") || out.includes("SeCrEt2"), false, out);
+    strictEqual(out.includes("<redacted>"), true, out);
+  });
 });
