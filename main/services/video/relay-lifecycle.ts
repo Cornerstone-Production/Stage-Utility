@@ -768,7 +768,7 @@ export class RelayLifecycle {
         const delay = restartDelayMs(this.attempt);
         this.attempt++;
         videoService.setPreAttachStatus({ state: "failing", reason, kind: "spawn", retryAt: Date.now() + delay });
-        this.retryTimer = setTimeout(() => this.enqueue(() => this.reconcileWanted()), delay);
+        this.retryTimer = armTimeout(() => this.enqueue(() => this.reconcileWanted()), delay);
         this.retryTimer.unref?.();
         return false;
       }
