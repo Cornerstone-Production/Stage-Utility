@@ -22,7 +22,7 @@ const { attendanceStore } = await import("./attendance-store.js");
 
 const DATE = "2026-10-04";
 
-function record(serviceKey: string, startsAt: string, titles: string[]) {
+function record(serviceKey: string, startsAt: string, titles: string[], date = DATE, startedAt = startsAt) {
   return {
     serviceKey,
     serviceTypeId: "st1",
@@ -30,10 +30,10 @@ function record(serviceKey: string, startsAt: string, titles: string[]) {
     planId: serviceKey,
     planTitle: serviceKey,
     seriesTitle: null,
-    serviceDate: DATE,
+    serviceDate: date,
     serviceTimeId: serviceKey,
     serviceTimeStartsAt: startsAt,
-    startedAt: startsAt,
+    startedAt,
     endedAt: null,
     items: titles.map((title, i) => ({
       itemId: `${serviceKey}-${i}`,
@@ -47,7 +47,18 @@ function record(serviceKey: string, startsAt: string, titles: string[]) {
   };
 }
 
+const TIE = "2026-10-11";
+const SCHEDULED = "2026-10-18";
+
 before(async () => {
+  // Same day, same start: only the key is left to keep each service's rows together.
+  await serviceTimelineStore.upsert(record("b-svc", "2026-10-11T14:00:00.000Z", ["B1", "B2"], TIE));
+  await serviceTimelineStore.upsert(record("a-svc", "2026-10-11T14:00:00.000Z", ["A1", "A2"], TIE));
+  // "slow" was scheduled first but only started recording at 18:00; "quick" was
+  // scheduled later and started on time. The scheduled time orders them.
+  await serviceTimelineStore.upsert(record("slow", "2026-10-18T14:00:00.000Z", [], SCHEDULED, "2026-10-18T18:00:00.000Z"));
+  await serviceTimelineStore.upsert(record("quick", "2026-10-18T16:00:00.000Z", [], SCHEDULED, "2026-10-18T16:05:00.000Z"));
+
   // The later service is written first, and the store lists newest first anyway.
   await serviceTimelineStore.upsert(record("late", "2026-10-04T16:00:00.000Z", ["L1", "L2"]));
   await serviceTimelineStore.upsert(record("early", "2026-10-04T14:00:00.000Z", ["E1", "E2"]));
@@ -65,8 +76,8 @@ before(async () => {
   } as never);
 });
 
-async function rowsOf(include: ("services" | "items")[], sheet: string) {
-  const sheets = await readXlsxFile(await buildHistoryWorkbook({ include, from: DATE, to: DATE }));
+async function rowsOf(include: ("services" | "items")[], sheet: string, date = DATE) {
+  const sheets = await readXlsxFile(await buildHistoryWorkbook({ include, from: date, to: date }));
   const [headerRow, ...rest] = sheets.find((s) => s.sheet === sheet)!.data;
   const headers = headerRow.map((h) => String(h ?? ""));
   return rest.map((r) => Object.fromEntries(headers.map((h, i) => [h, r[i] ?? null])));
@@ -89,6 +100,22 @@ describe("two services on one day", () => {
     assert.deepEqual(
       rows.map((r) => r["Plan"]),
       ["early", "late", "noon"],
+    );
+  });
+
+  test("services that share a day and a start keep their own items together, by key", async () => {
+    const rows = await rowsOf(["items"], "PCO items", TIE);
+    assert.deepEqual(
+      rows.map((r) => r["Item"]),
+      ["A1", "A2", "B1", "B2"],
+    );
+  });
+
+  test("the scheduled time orders services, not when each began recording", async () => {
+    const rows = await rowsOf(["services"], "Services", SCHEDULED);
+    assert.deepEqual(
+      rows.map((r) => r["Plan"]),
+      ["slow", "quick"],
     );
   });
 });

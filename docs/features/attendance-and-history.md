@@ -936,6 +936,8 @@ the day you exported.
 
 | Sheet | Shape |
 |---|---|
+| `Services` | one row per service: timing, items and attendance figures, in the order the services started |
+| `PCO items` | one row per plan item: planned and actual length, in the order the services started, with a `Service time` column |
 | `SPL` | one row per plan item, every metric side by side |
 | `SPL data` | one row per item per metric — the shape a PivotTable wants |
 | `Attendance` | per service |
