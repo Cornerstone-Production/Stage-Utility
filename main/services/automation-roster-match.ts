@@ -31,14 +31,25 @@ export type RosterMatch =
  * part of a longer word. The marker itself is escaped — an operator types free text
  * here and it must never become a pattern.
  */
-function hasMarker(notes: string, marker: string): boolean {
+function markerPattern(marker: string, flags: string): RegExp {
   const esc = marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(^|[^a-z])${esc}([^a-z]|$)`, "i").test(notes);
+  return new RegExp(`(?<![a-z])${esc}(?![a-z])`, flags);
 }
 
-/** The first standalone integer in the note ("4 TB" and "TB 4" both give 4). */
-function slotOf(notes: string): number | null {
-  const m = /(^|[^0-9])(\d{1,2})([^0-9]|$)/.exec(notes);
+function hasMarker(notes: string, marker: string): boolean {
+  return markerPattern(marker, "i").test(notes);
+}
+
+/**
+ * The first standalone integer in the note ("4 TB" and "TB 4" both give 4), read
+ * with the marker blanked out: a marker may carry digits of its own ("IEM2",
+ * "M1"), and "IEM2 4" is slot four, not slot two.
+ *
+ * The marker is blanked to a space, not removed, so "1TB2" stays two numbers.
+ */
+function slotOf(notes: string, marker: string): number | null {
+  const blanked = notes.replace(markerPattern(marker, "gi"), " ");
+  const m = /(^|[^0-9])(\d{1,2})([^0-9]|$)/.exec(blanked);
   const n = m ? Number(m[2]) : Number.NaN;
   return Number.isInteger(n) ? n : null;
 }
@@ -69,7 +80,7 @@ export function matchRoster(
   }
 
   const only = hits[0];
-  const slot = slotOf((only.notes ?? "").trim());
+  const slot = slotOf((only.notes ?? "").trim(), marker);
   if (slot === null) {
     return { ok: false, reason: `${only.name} is marked "${marker}" but their note has no number` };
   }
