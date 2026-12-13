@@ -883,7 +883,10 @@ from the server:
   stopped; a start or stop step that could not run while the relay
   was up (reading the feed list, say) and `the relay's start and stop steps
   are working again`; `could not read`, `write` or `remove relay.pid` and
-  `relay.pid can be read`, `written` or `removed again`.
+  `relay.pid can be read`, `written` or `removed again`; `could not tell
+  whether a relay left over from the last run (pid …) is still running` when
+  `ps` fails (the start goes on, and every start looks again) and `the check
+  for a relay left over from the last run is working again`.
 - `the relay is not answering`: a running relay whose API has not answered a
   status read for 10 seconds, and `the relay is answering again`.
 - `could not reconcile the relay`: its paths or publish users could not be

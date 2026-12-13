@@ -117,6 +117,9 @@ const REQUEST_FACING = [
   // Its rebuild lines name a serviceKey, which arrives verbatim in an HTTP
   // body, and rebuildTimelineRecord reaches it with plan item titles.
   "history-edit.ts",
+  // Its one line names how many undated baptisms a date-bounded export left out,
+  // from POST/GET /api/history/export's range; scrubbed at the logger.
+  "history-export.ts",
   // Its orphaned-edit warning names a serviceKey and the item ids inside it.
   "history-item-times.ts",
   // Its one line names a milestone LABEL, typed into an HTTP body by the
@@ -560,6 +563,9 @@ function requestFacingFiles(): string[] {
     // Its one line — a pair whose two halves press the same Companion button
     // with no state variable bound — names the pair's base, which is a cue name
     // typed into an HTTP body.
+    // Its one line counts the undated baptisms a date-bounded export left out; the
+    // range comes off the export request's query string.
+    path.join(HERE, "history-export.ts"),
     // Its orphaned-edit warning names a serviceKey and the item ids inside it.
     // Both come from Planning Center over HTTP, and the itemId can also arrive
     // directly in a POST /api/history/item-times body.
