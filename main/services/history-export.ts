@@ -127,6 +127,21 @@ function itemLabel(title: string, itemType?: string | null): string {
   return itemType === "song" ? `SONG: ${title}` : title;
 }
 
+/** Services in the order they happened: by day, then when each began (its
+ *  scheduled time, else when it was recorded), then by key so two that share
+ *  both still keep their rows together rather than interleaving. */
+function byServiceStart(
+  a: { serviceDate: string; serviceTimeStartsAt?: string | null; startedAt?: string | null; serviceKey: string },
+  b: typeof a,
+): number {
+  const start = (r: typeof a) => r.serviceTimeStartsAt ?? r.startedAt ?? "";
+  return (
+    a.serviceDate.localeCompare(b.serviceDate) ||
+    start(a).localeCompare(start(b)) ||
+    a.serviceKey.localeCompare(b.serviceKey)
+  );
+}
+
 /** A sheet is its bold header row followed by one row per record. */
 function sheet<T>(name: string, columns: Column<T>[], rows: T[]) {
   return {
@@ -189,9 +204,7 @@ export async function buildHistoryWorkbook(opts: HistoryExportOptions): Promise<
   const byKey = new Map<string, { t?: Timeline; a?: Attendance }>();
   for (const t of tl) (byKey.get(t.serviceKey) ?? byKey.set(t.serviceKey, {}).get(t.serviceKey)!).t = t;
   for (const a of att) (byKey.get(a.serviceKey) ?? byKey.set(a.serviceKey, {}).get(a.serviceKey)!).a = a;
-  const serviceRows = [...byKey.values()].sort((x, y) =>
-    (x.t?.serviceDate ?? x.a?.serviceDate ?? "").localeCompare(y.t?.serviceDate ?? y.a?.serviceDate ?? ""),
-  );
+  const serviceRows = [...byKey.values()].sort((x, y) => byServiceStart((x.t ?? x.a)!, (y.t ?? y.a)!));
 
   const sheets: ReturnType<typeof sheet>[] = [];
   // Which sheets are datasets. The About page is label/value pairs, so it gets no
@@ -276,13 +289,14 @@ export async function buildHistoryWorkbook(opts: HistoryExportOptions): Promise<
     // One row per PCO plan item (timing).
     const rows = tl
       .flatMap((t) => t.items.map((it) => ({ t, it })))
-      .sort((a, b) => a.t.serviceDate.localeCompare(b.t.serviceDate) || a.it.sequence - b.it.sequence);
+      .sort((a, b) => byServiceStart(a.t, b.t) || a.it.sequence - b.it.sequence);
     tabular.push(true);
     sheets.push(
       sheet<(typeof rows)[number]>(
         "PCO items",
         [
           { header: "Date", width: 12, value: ({ t }) => t.serviceDate },
+          { header: "Service time", width: 13, value: ({ t }) => serviceTimeLabel(t.serviceTimeStartsAt) },
           { header: "Service type", width: 20, value: ({ t }) => t.serviceTypeName ?? t.serviceTypeId ?? "" },
           { header: "#", width: 6, value: ({ it }) => it.sequence },
           { header: "Item", width: 32, value: ({ it }) => it.title },
