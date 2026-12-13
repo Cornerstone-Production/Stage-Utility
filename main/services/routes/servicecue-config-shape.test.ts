@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, it } from "node:test";
+import { describe, it, mock } from "node:test";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 const dir = tempDataDir("stage-servicecue-config-shape-", { home: true });
@@ -41,8 +41,11 @@ describe("the ServiceCue landing page settings", () => {
   });
 
   it("store a repeated id once, and ignore a field the settings do not have", async () => {
+    const warn = mock.method(console, "warn", () => undefined);
     const r = await post({ serviceTypeIds: ["300", "100", "300"], lanAddress: "192.0.2.10" });
+    warn.mock.restore();
     assert.equal(r.status, 200, r.body);
     assert.deepEqual(stored(), { serviceTypeIds: ["300", "100"] });
+    assert.deepEqual(warn.mock.calls.map((c) => String(c.arguments[0])), ["[servicecue] a landing page save ignored fields the settings do not have: lanAddress"]);
   });
 });

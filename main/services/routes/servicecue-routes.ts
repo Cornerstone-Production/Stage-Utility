@@ -60,7 +60,11 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
 
     if (method === "POST" && pathname === "/api/servicecue/config") {
       const body = await readJsonObject(req);
-      // Only serviceTypeIds is read: any other field of the body is not stored.
+      // Only serviceTypeIds is read: any other field of the body is not stored, and is said.
+      const extra = Object.keys(body).filter((k) => k !== "serviceTypeIds");
+      if (extra.length) {
+        console.warn(`[servicecue] a landing page save ignored fields the settings do not have: ${scrub(extra.slice(0, 10).map((k) => k.slice(0, 40)).join(", "))}`);
+      }
       const refusal = serviceTypeIdsRefusal(body.serviceTypeIds);
       if (refusal) {
         console.warn(`[servicecue] refused a landing page save: ${scrub(refusal)}`);
