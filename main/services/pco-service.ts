@@ -11,6 +11,7 @@ import { isServiceEndHeader, isServiceStartHeader } from "./pco-plan-markers.js"
 import { PcoRateLimit, describeRate, readRateHeaders, type RateStatus } from "./pco-rate-limit.js";
 import { parsePrepTagName, type TaggedPeople } from "./pco-prep-tags.js";
 import { pickServiceTime } from "./pick-service-time.js";
+import { projectedEndShiftSec } from "./projected-end-shift.js";
 import { OutageLog, RepeatLog } from "./repeat-log.js";
 import { serviceWindow } from "./service-window.js";
 
@@ -888,28 +889,24 @@ class PcoService {
     const last = this.liveLengths.get(key);
     this.liveLengths.delete(key);
     this.liveLengths.set(key, next);
-    // A handful of plans are ever read; keep the newest few.
     if (this.liveLengths.size > 16) this.liveLengths.delete(this.liveLengths.keys().next().value!);
     if (!last || last.itemId !== next.itemId || last.liveStartAt !== next.liveStartAt) return;
-    if (last.lengthSec === next.lengthSec && last.planLen === next.planLen && last.offset === next.offset) return;
+    if (last.planLen === next.planLen && last.offset === next.offset) return;
     const len = (s: number | null) => (s == null ? "none" : formatHms(s, { negative: "minus" }));
-    const off = (s: number) => formatSignedHms(s);
     // "a -> b" for a value that moved, the value alone for one that did not.
     const moved = (from: string, to: string) => (from === to ? to : `${from} -> ${to}`);
     const over = next.lengthSec != null && next.lengthSec <= 0 ? "; no length left, the timer reads as over" : "";
-    // What the edit does to Service pacing (renderer/main/service-pacing.ts): the
-    // move in the item's projected end, max(elapsed, length) before and after.
-    // The change only — the drift itself is the timeline's, not this reading's.
+    // The shift only: the drift itself is the recorded timeline's, not this reading's.
     let pacing = "";
     const elapsedSec = (nowMs - Date.parse(next.liveStartAt)) / 1000;
     if (last.lengthSec != null && next.lengthSec != null && Number.isFinite(elapsedSec)) {
-      const shift = Math.max(elapsedSec, next.lengthSec) - Math.max(elapsedSec, last.lengthSec);
+      const shift = projectedEndShiftSec(elapsedSec, last.lengthSec, next.lengthSec);
       pacing = `; pacing ${formatSignedHms(shift, { zero: "±0:00" })}`;
     }
     console.log(
       `[pco] live item "${scrub(title)}" length ${scrub(len(last.lengthSec))} -> ${scrub(len(next.lengthSec))} ` +
         `(Item.length ${scrub(moved(len(last.planLen), len(next.planLen)))}, ` +
-        `Live offset ${scrub(moved(off(last.offset), off(next.offset)))})${scrub(pacing)}${scrub(over)}`,
+        `Live offset ${scrub(moved(formatSignedHms(last.offset), formatSignedHms(next.offset)))})${scrub(pacing)}${scrub(over)}`,
     );
   }
 
@@ -2183,9 +2180,6 @@ class PcoService {
       const offset =
         typeof it.attributes.length_offset === "number" ? it.attributes.length_offset : 0;
       const adjLen = planLen + offset;
-      // Null only for an item with no length at all. An offset that cuts the item
-      // to 0:00 or below is a length that has run out: the timer counts on past
-      // zero into over, as Planning Center shows it, rather than counting up.
       const lengthSec = planLen > 0 || offset !== 0 ? adjLen : null;
       this.noteLiveLength(`${serviceTypeId}/${planId}`, planItem.title, { itemId: planItem.id, liveStartAt, lengthSec, planLen, offset }, Date.now());
       // Service-ended: the church marks the end with a "SERVICE END" header; once the

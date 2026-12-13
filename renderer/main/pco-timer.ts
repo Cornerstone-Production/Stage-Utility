@@ -35,8 +35,6 @@ export function computePcoTimer(pcoLive: PcoLiveDTO | null, serverNow: number): 
     if (pcoLive.lengthSec == null) {
       // Live item with no set length (e.g. a pre-service item) — count UP elapsed so
       // it still reads as live instead of reverting to the service-start countdown.
-      // A length of 0 or below is not this: Live's length offset cut it, and it
-      // counts down past zero into over below.
       return { mode: "item", label: pcoLive.label, seconds: elapsed, over: false, countUp: true };
     }
     const remaining = pcoLive.lengthSec - elapsed;
