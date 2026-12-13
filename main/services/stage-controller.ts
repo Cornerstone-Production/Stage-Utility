@@ -2085,15 +2085,16 @@ export class StageController {
    *
    * Only ever ADDS. Never merges (that guess is the operator's to make) and never
    * removes (a role may cover a category from a different service type).
+   *
+   * `cats` is what the service type defines, read by the caller so that a failed
+   * Planning Center read is told apart from a failed save.
    */
-  async seedServiceCueRoles(serviceTypeId: string): Promise<CategoryRole[]> {
+  async seedServiceCueRoles(serviceTypeId: string, cats: string[]): Promise<CategoryRole[]> {
     if (!this.pcoAppId || !this.pcoSecret) {
       // Said, because "Make a role for each" doing nothing is otherwise silent.
       console.log(`[servicecue] made no roles for service type ${scrub(serviceTypeId)}: Planning Center is not connected`);
       return serviceCueRolesStore.load();
     }
-    // A failed read is the route's to answer: 502, or 400 for an id Planning Center was never asked.
-    const cats = await this.listServiceCueNoteCategories(serviceTypeId);
     const roles = await serviceCueRolesStore.load();
     const covered = new Set(roles.flatMap((r) => r.members.map((m) => m.trim().toLowerCase())));
     const missing = cats.filter((c) => !covered.has(c.trim().toLowerCase()));

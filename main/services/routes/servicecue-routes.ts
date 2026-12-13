@@ -192,14 +192,18 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
         error(res, "body.serviceTypeId (string) required");
         return;
       }
+      let cats: string[];
       try {
-        json(res, await stageController.seedServiceCueRoles(serviceTypeId));
-        servicecuePublisher.nudge();
+        cats = await stageController.listServiceCueNoteCategories(serviceTypeId);
       } catch (err) {
-        // The same failure as the note categories above, so the same answer: 502, or
+        // The same failure as the note categories below, so the same answer: 502, or
         // 400 for an id Planning Center was never asked about, not the generic 500.
+        // Only this read: a failed save is this app's, and stays a 500.
         pcoReadFailed(res, "roles seed", err);
+        return;
       }
+      json(res, await stageController.seedServiceCueRoles(serviceTypeId, cats));
+      servicecuePublisher.nudge();
       return;
     }
 

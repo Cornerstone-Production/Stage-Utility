@@ -8,7 +8,7 @@
 // pcoService; only the network is stubbed.
 
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("stage-note-cats-", { home: true });
@@ -18,6 +18,7 @@ const { stageController } = await import("../stage-controller.js");
 const { pcoService } = await import("../pco-service.js");
 const { callRoute } = await import("./route-harness.js");
 const { captureConsole } = await import("../fixtures/capture-console.js");
+const { serviceCueRolesStore } = await import("../servicecue-roles-store.js");
 
 type Mutable = { pcoAppId: string | null; pcoSecret: string | null };
 const ctl = stageController as unknown as Mutable;
@@ -45,6 +46,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   globalThis.fetch = realFetch;
+  mock.restoreAll();
 });
 
 describe("GET /api/servicecue/note-categories", () => {
@@ -117,5 +119,14 @@ describe("POST /api/servicecue/roles/seed", () => {
     const said = lines.filter((l) => l.startsWith("[servicecue]")).join("\n");
     assert.match(said, /Planning Center is not connected/);
     assert.doesNotMatch(said, /listed no categories/);
+  });
+
+  it("does not call a failed save a Planning Center outage: no 502, no [pco] line", async (t) => {
+    mock.method(serviceCueRolesStore, "save", async () => {
+      throw new Error("ENOSPC: no space left on device");
+    });
+    const lines = captureConsole(t, "warn", "log");
+    await assert.rejects(() => seed("100"), /ENOSPC/, "the save failure was answered as something else");
+    assert.doesNotMatch(lines.join("\n"), /\[pco\]/);
   });
 });
