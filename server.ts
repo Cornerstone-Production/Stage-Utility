@@ -67,6 +67,7 @@ process.on("uncaughtException", (err) => {
 });
 
 import { getUserDataPath } from "./main/services/app-paths.js";
+import { ensureEncryptionKey } from "./main/services/encryption.js";
 import { SYSTEM_DATA_DIRS, wrongDataDirWarning } from "./main/services/port-holder.js";
 import { deviceManager } from "./main/services/device-manager.js";
 import { baptismTimerService } from "./main/services/baptism-timer-service.js";
@@ -74,6 +75,7 @@ import { messagesService } from "./main/services/messages-service.js";
 import { homeSnoozes } from "./main/services/home-snoozes.js";
 import { trendsPrefs } from "./main/services/trends-prefs.js";
 import { scrub, scrubError } from "./main/services/scrub.js";
+import { errorMessage } from "./main/services/errors.js";
 import { backupScheduler } from "./main/services/backup-scheduler.js";
 import { configSnapshot } from "./main/services/config-snapshot.js";
 import { integrationManager } from "./main/services/integration-manager.js";
@@ -101,11 +103,24 @@ import { stageplotsPublisher } from "./main/services/stageplots-publish-instance
 // ── Data directory ────────────────────────────────────────────────────────────
 //
 // Secrets are encrypted with AES-256-GCM via main/services/encryption.ts, using
-// a key file auto-generated in this directory on first run.
+// a key file generated in this directory on a fresh install.
 
 const DATA_DIR = getUserDataPath();
 await fs.mkdir(DATA_DIR, { recursive: true });
 console.log(`[server] data directory: ${scrub(DATA_DIR)}`);
+
+// Before anything reads secrets: a key that cannot be used stops the server here,
+// on a line that names the file and what to do, rather than serving with every
+// credential unreadable or generating a key that makes them so for good.
+try {
+  await ensureEncryptionKey();
+} catch (err) {
+  const message = errorMessage(err);
+  if (message.startsWith("[encryption]")) console.error(scrub(message, 2000));
+  else console.error("[encryption] the key could not be loaded; not starting:", scrubError(err));
+  exitForRestart(100, 1);
+  await new Promise<never>(() => {});
+}
 
 // A second copy started by hand (or a leftover service unit) from the home-dir
 // default, alongside a real install that already has one, has silently raced

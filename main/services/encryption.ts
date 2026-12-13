@@ -11,6 +11,10 @@
 //   3. (default)               — $DATA_DIR/encryption.key (mode 0o600),
 //      generated automatically on first use.
 //
+// A key file is only generated when it is absent and there is no secrets.bin.
+// One that is short or unreadable, or missing beside a secrets.bin, is refused:
+// boot stops (ensureEncryptionKey) rather than make every credential unreadable.
+//
 // Whatever the source, the running service must be able to read the key
 // unattended at boot, so it shares the service user's trust domain — see
 // SECURITY.md for the threat model. All secret storage goes through
@@ -23,7 +27,9 @@ import * as fs from "fs/promises";
 import * as path from "path";
 
 import { getUserDataPath } from "./app-paths.js";
-import { isNotFound } from "./errors.js";
+import { errnoCode, isNotFound } from "./errors.js";
+import { fileExists } from "./file-exists.js";
+import { atomicWrite } from "./write-queue.js";
 
 export interface EncryptionBackend {
   /** Returns true if encryption is supported in this environment. */
@@ -51,24 +57,49 @@ async function loadOrCreateKey(): Promise<Buffer> {
   const keyFile = process.env.STAGE_UTILITY_KEY_FILE?.trim()
     ? path.resolve(process.env.STAGE_UTILITY_KEY_FILE.trim())
     : path.join(getUserDataPath(), "encryption.key");
+  const secretsFile = path.join(getUserDataPath(), "secrets.bin");
+  // A new key makes every credential in secrets.bin unreadable, so one is only
+  // ever generated when there is no key file at all and nothing was encrypted.
+  const refuse = (what: string, todo: string) =>
+    new Error(`[encryption] ${keyFile} ${what}. Not starting: a new key would make every stored credential unreadable. ${todo}`);
 
+  let key: Buffer;
   try {
-    const key = await fs.readFile(keyFile);
-    if (key.length !== 32) {
-      throw new Error(`[encryption] key at ${keyFile} is ${key.length} bytes; expected 32`);
-    }
-    // Best-effort: tighten perms on a key written before mode 0o600 was enforced
-    // (and a no-op on filesystems/OSes that don't honour POSIX modes).
-    void fs.chmod(keyFile, 0o600).catch(() => {});
-    return key;
+    key = await fs.readFile(keyFile);
   } catch (err: unknown) {
-    if (!isNotFound(err)) throw err;
-    // Key file doesn't exist yet — generate and save.
-    const key = crypto.randomBytes(32);
-    await fs.writeFile(keyFile, key, { mode: 0o600 });
+    if (!isNotFound(err)) {
+      throw refuse(
+        `could not be read (${errnoCode(err) ?? "error"})`,
+        "Fix its permissions (the service user must be able to read it) or the mount it is on, and restart.",
+      );
+    }
+    if (await fileExists(secretsFile)) {
+      throw refuse(
+        `is missing, but ${secretsFile} is there, encrypted with the key it held`,
+        "Put the key file back (from this machine's backup) and restart. To give up the stored credentials instead, move secrets.bin aside and restart.",
+      );
+    }
+    key = crypto.randomBytes(32);
+    // Atomic: a crash or a full disk part-way through leaves no key file, rather
+    // than a short one that stops every later start.
+    await atomicWrite(keyFile, key, { mode: 0o600 });
     console.log(`[encryption] generated new key → ${keyFile}`);
     return key;
   }
+  if (key.length !== 32) {
+    throw refuse(
+      `is ${key.length} bytes, not 32, so it is not a key`,
+      (await fileExists(secretsFile))
+        ? "Put the original key file back and restart."
+        : "Put the original key file back and restart; or, as there is no secrets.bin, nothing was encrypted with it: delete it and restart to generate a new one.",
+    );
+  }
+  // Tighten perms on a key written before mode 0o600 was enforced (a no-op on
+  // filesystems that don't honour POSIX modes). Not fatal: the key still works.
+  void fs.chmod(keyFile, 0o600).catch((err: unknown) => {
+    console.warn(`[encryption] could not restrict ${keyFile} to its owner (${errnoCode(err) ?? "error"}); anyone who can read it can decrypt secrets.bin.`);
+  });
+  return key;
 }
 
 // Decode a $STAGE_UTILITY_KEY value (base64 or hex) into a 32-byte key.
@@ -110,6 +141,16 @@ const backend: EncryptionBackend = {
     return decipher.update(encrypted).toString("utf8") + decipher.final("utf8");
   },
 };
+
+/**
+ * Load the key, or generate it on a fresh install, and throw if it cannot be
+ * used. Called at boot before anything reads secrets, so a key that is short,
+ * unreadable or missing beside a secrets.bin stops the server with a line naming
+ * the file, rather than running on with every credential unreadable.
+ */
+export async function ensureEncryptionKey(): Promise<void> {
+  await getKey();
+}
 
 /** Return the active encryption backend. */
 export function getEncryptionBackend(): EncryptionBackend {

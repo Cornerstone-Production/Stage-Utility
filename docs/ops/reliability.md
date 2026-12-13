@@ -140,7 +140,7 @@ machine's history rather than how you set it up:
 | `update-track`, `update-progress.json`, `update-result.json`, `update-live.log`, `update-restart-pending` | the updater's own state: the track this install follows, and the files an update in flight and one waiting for its restart leave |
 | `server.log`, `update.log` | log history, replayed into `/log` on boot |
 | `secrets.bin` | integration and wireless credentials and the ServiceCue publishing token, AES-256-GCM encrypted |
-| `encryption.key` | 32-byte key, generated on first run, mode `600` |
+| `encryption.key` | 32-byte key, generated on a fresh install (no key and no `secrets.bin`), mode `600` |
 | `snapshots/`, `backups/` | saved config snapshots, and what the scheduler wrote |
 
 Which half a file lands in is declared where the file is defined and checked by
@@ -160,9 +160,9 @@ this app did not write is left alone.
 ### When credentials all read as "not configured"
 
 Usually the key, not the file. `secrets.bin` is only readable with the key that
-wrote it, so a wrong or missing one makes every integration look disconnected at
-once — most often `$STAGE_UTILITY_KEY` set on a box that already has an
-`encryption.key`, or a key file on a mount that was not up at boot.
+wrote it, so a wrong one makes every integration look disconnected at once —
+most often `$STAGE_UTILITY_KEY` set on a box that already has an
+`encryption.key`.
 
 The file is left untouched when it cannot be read, so **restore the original key
 and restart** and everything comes back in place. Re-entering credentials instead
@@ -179,6 +179,26 @@ logs it, once the write lands, naming the key (`[secrets] dropped
 planning-center.secret (number) from secrets.bin: the save replaced its slot`);
 saving a different integration's credential keeps it. A file that is not a JSON object at all is damaged whatever the
 key, is logged as that, and is treated like an unreadable one.
+
+### When the server will not start: the encryption key
+
+The server stops at startup, rather than generate a key that would make every
+stored credential unreadable, when the key file is:
+
+- **missing while `secrets.bin` is there** — often a key file on a mount that was
+  not up at boot. Put the key file back and restart; to give up the stored
+  credentials instead, move `secrets.bin` aside and restart.
+- **not 32 bytes** — put the original back. With no `secrets.bin`, nothing was
+  encrypted with it: delete it and restart to generate a new one.
+- **unreadable** — fix its permissions (the service user must read it) or its mount.
+
+A `$STAGE_UTILITY_KEY` that does not decode to 32 bytes stops startup the same
+way; fix the variable.
+
+The reason is the last `[encryption]` line of `server.log` in the data
+directory (on Linux, also `journalctl -u stage-utility`), naming the file and
+what to do; `/log` shows it once the server is back. The service manager keeps
+retrying, so the server starts by itself once the key is fixed.
 
 ### When a credential will not save
 

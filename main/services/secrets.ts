@@ -157,11 +157,11 @@ class SecretsStore {
       return this.cache;
     } catch (err) {
       // The file exists and did not yield secrets. Two very different causes look
-      // identical here: the ciphertext is damaged, OR the key is wrong/missing
-      // (a malformed $STAGE_UTILITY_KEY, a key file on a mount that is not up yet,
-      // a key file that is not 32 bytes — encryption.ts even generates a fresh key
-      // when the file is absent, which fails the auth tag on a perfectly good
-      // file). In the key cases the file is intact and fixing the key recovers
+      // identical here: the ciphertext is damaged, OR the key is the wrong one
+      // (a $STAGE_UTILITY_KEY set on a box that already had an encryption.key, a
+      // different key file restored). A key that is short, unreadable or missing
+      // stops boot before this (ensureEncryptionKey), so it never gets here. In
+      // the key case the file is intact and fixing the key recovers
       // everything, so moving it aside now would turn a recoverable problem into a
       // permanent one.
       //
