@@ -5160,7 +5160,6 @@ export class StageController {
   async renameOutput(id: string, name: string): Promise<StageState> {
     const trimmed = name.trim();
     if (!trimmed) throw new Error("outputs:rename — name must be non-empty");
-    this.requireOutput(id, "outputs:rename");
     return this.commitOutputPatch(
       id,
       { name: trimmed },
@@ -5193,26 +5192,36 @@ export class StageController {
    * same synchronous turn as the assignment, and throws to refuse. A check run
    * before the call joined the queue is a check on a state that may be gone by
    * the time the write lands: two screens both found /wing free and both took
-   * it.
+   * it. The screen itself is looked up there too, check or not: a rename queued
+   * behind a remove of the same screen logged the rename and answered 200 having
+   * written nothing.
+   *
+   * `patch` as a function is built from the screen in that same turn, and null
+   * writes, logs and broadcasts nothing: for a value read off the screen or off
+   * another store (an "already so" compare, the message groups that exist), which
+   * read before the queue answered for a state another write had already changed.
    */
   private async commitOutputPatch(
     id: string,
-    patch: Partial<Output>,
-    logLine: string,
+    patch: Partial<Output> | ((current: Output) => Partial<Output> | null),
+    logLine: string | (() => string),
     check?: (output: Output) => void,
   ): Promise<StageState> {
-    await this.outputWrites.enqueue(async () => {
-      if (check) {
-        const current = this.state.outputs.find((o) => o.id === id);
-        if (!current) throw new Error(`output ${id} not found`);
-        check(current);
-      }
-      console.log(scrub(logLine, 400));
-      const outputs = this.state.outputs.map((o) => (o.id === id ? { ...o, ...patch } : o));
+    const wrote = await this.outputWrites.enqueue(async () => {
+      const current = this.state.outputs.find((o) => o.id === id);
+      if (!current) throw new Error(`output ${id} not found`);
+      check?.(current);
+      const next = typeof patch === "function" ? patch(current) : patch;
+      if (!next) return false;
+      console.log(scrub(typeof logLine === "function" ? logLine() : logLine, 400));
+      const outputs = this.state.outputs.map((o) => (o.id === id ? { ...o, ...next } : o));
       await this.commitOutputs(outputs);
+      return true;
     });
-    this.recomputeResolved();
-    this.broadcast();
+    if (wrote) {
+      this.recomputeResolved();
+      this.broadcast();
+    }
     return this.state;
   }
 
@@ -5226,7 +5235,6 @@ export class StageController {
    * that page instead of the display.
    */
   async setOutputSlug(id: string, slug: string): Promise<StageState> {
-    this.requireOutput(id, "outputs:slug");
     const trimmed = slug.trim().toLowerCase();
     return this.commitOutputPatch(
       id,
@@ -5685,7 +5693,6 @@ export class StageController {
 
   /** Toggle (or set) a full black blackout on an output, independent of its View. */
   async setOutputBlackout(id: string, blackout: boolean): Promise<StageState> {
-    this.requireOutput(id, "outputs:setBlackout");
     return this.commitOutputPatch(
       id,
       { blackout },
@@ -5696,7 +5703,6 @@ export class StageController {
   /** Lock/unlock an output's kiosk chrome (hides the QR/settings + home logo links
    *  so a handed-out display link can't navigate away). */
   async setOutputLocked(id: string, locked: boolean): Promise<StageState> {
-    this.requireOutput(id, "outputs:setLocked");
     return this.commitOutputPatch(
       id,
       { locked },
@@ -5708,7 +5714,6 @@ export class StageController {
    *  display: a stage-facing wall wants the strip back, another screen wants the
    *  context. Independent of the lock, which keeps the bar and strips its links. */
   async setOutputHideTopBar(id: string, hideTopBar: boolean): Promise<StageState> {
-    this.requireOutput(id, "outputs:setHideTopBar");
     return this.commitOutputPatch(
       id,
       { hideTopBar },
@@ -5720,7 +5725,6 @@ export class StageController {
    *  struggling Pi on WebRTC only, at the cost of any feed that needs HLS
    *  (B-frames) refusing to play here at all. */
   async setOutputAllowHls(id: string, allowHls: boolean): Promise<StageState> {
-    this.requireOutput(id, "outputs:setAllowHls");
     return this.commitOutputPatch(
       id,
       { allowHls },
@@ -5741,17 +5745,23 @@ export class StageController {
       throw new Error("outputs:setGroups — groups must be an array of group ids");
     }
     await messagingStore.init();
-    const config = messagingStore.get().groups;
-    const known = new Set(config.map((g) => g.id));
-    const missing = groups.find((g) => !known.has(g));
-    if (missing !== undefined) {
-      throw new Error(`outputs:setGroups — no message group has the id ${missing}`);
-    }
-    const chosen = config.filter((g) => groups.includes(g.id));
+    let names = "";
     return this.commitOutputPatch(
       id,
-      { groups: chosen.map((g) => g.id) },
-      `[stage-controller] setOutputGroups output=${scrub(id)} → ${scrub(chosen.map((g) => g.name).join(", ") || "no groups")}`,
+      // Against the groups as they are in the write's turn: one deleted while this
+      // waited would be written on dangling, after the strip a delete runs.
+      () => {
+        const config = messagingStore.get().groups;
+        const known = new Set(config.map((g) => g.id));
+        const missing = groups.find((g) => !known.has(g));
+        if (missing !== undefined) {
+          throw new Error(`outputs:setGroups — no message group has the id ${missing}`);
+        }
+        const chosen = config.filter((g) => groups.includes(g.id));
+        names = chosen.map((g) => g.name).join(", ");
+        return { groups: chosen.map((g) => g.id) };
+      },
+      () => `[stage-controller] setOutputGroups output=${scrub(id)} → ${scrub(names || "no groups")}`,
     );
   }
 
@@ -5818,15 +5828,13 @@ export class StageController {
    *  a display opened with `?text=` on every boot would otherwise rewrite the
    *  settings file and log a line each time. */
   async setOutputTextSize(id: string, textSize: unknown): Promise<StageState> {
-    const current = this.requireOutput(id, "outputs:setTextSize");
     if (!isStorableTextSize(textSize)) {
       throw new Error(`outputs:setTextSize — textSize must be a number from ${MIN_TEXT_SIZE} to ${MAX_TEXT_SIZE}`);
     }
     const size = clampTextSize(textSize);
-    if (current.textSize === size) return this.state;
     return this.commitOutputPatch(
       id,
-      { textSize: size },
+      (current) => (current.textSize === size ? null : { textSize: size }),
       `[stage-controller] setOutputTextSize output=${scrub(id)} → ${scrub(size)}%`,
     );
   }
@@ -5838,14 +5846,12 @@ export class StageController {
    * absent.
    */
   async setOutputRotation(id: string, rotation: unknown): Promise<StageState> {
-    const current = this.requireOutput(id, "outputs:setRotation");
     if (!isRotation(rotation)) {
       throw new Error(`outputs:setRotation — rotation must be one of ${ROTATIONS.join(", ")}`);
     }
-    if ((current.rotation ?? 0) === rotation) return this.state;
     return this.commitOutputPatch(
       id,
-      { rotation },
+      (current) => ((current.rotation ?? 0) === rotation ? null : { rotation }),
       `[stage-controller] setOutputRotation output=${scrub(id)} → ${scrub(rotation)}`,
     );
   }
@@ -5856,14 +5862,12 @@ export class StageController {
    * when the screen already has that mode, the default counting for absent.
    */
   async setOutputVideoMode(id: string, videoMode: unknown): Promise<StageState> {
-    const current = this.requireOutput(id, "outputs:setVideoMode");
     if (!isVideoMode(videoMode)) {
       throw new Error(`outputs:setVideoMode — videoMode must be one of ${VIDEO_MODES.join(", ")}`);
     }
-    if ((current.videoMode ?? DEFAULT_VIDEO_MODE) === videoMode) return this.state;
     return this.commitOutputPatch(
       id,
-      { videoMode },
+      (current) => ((current.videoMode ?? DEFAULT_VIDEO_MODE) === videoMode ? null : { videoMode }),
       `[stage-controller] setOutputVideoMode output=${scrub(id)} → ${scrub(videoMode)}`,
     );
   }
