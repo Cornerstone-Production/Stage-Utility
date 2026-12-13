@@ -21,7 +21,8 @@ import { LayoutNameRefused } from "../servicecue-slug.js";
 import { layoutsRefusal } from "../servicecue-layout-shape.js";
 import { serviceTypeIdsRefusal } from "../servicecue-config-store.js";
 import { rolesRefusal } from "../servicecue-roles-store.js";
-import { scrub } from "../scrub.js";
+import { scrub, scrubCause } from "../scrub.js";
+import { errorMessage } from "../errors.js";
 
 export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
   const { req, res, pathname, url, method } = c;
@@ -166,7 +167,9 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
       }
       try {
         json(res, await parseXlsx(b64));
-      } catch {
+      } catch (err) {
+        // Still the caller's 400 (the cause is nearly always the file), but said, so a fault in the reader can be told from a bad file.
+        console.warn(`[patch] .xlsx import failed: ${scrubCause(errorMessage(err))}`);
         error(res, "Couldn't parse that .xlsx file");
       }
       return;
