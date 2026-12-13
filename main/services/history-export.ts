@@ -184,6 +184,15 @@ export async function buildHistoryWorkbook(opts: HistoryExportOptions): Promise<
   type Timeline = (typeof tl)[number];
   type Attendance = (typeof att)[number];
 
+  // One row per service — union of timeline + attendance keyed by serviceKey.
+  // Built before the About sheet, which counts exactly these.
+  const byKey = new Map<string, { t?: Timeline; a?: Attendance }>();
+  for (const t of tl) (byKey.get(t.serviceKey) ?? byKey.set(t.serviceKey, {}).get(t.serviceKey)!).t = t;
+  for (const a of att) (byKey.get(a.serviceKey) ?? byKey.set(a.serviceKey, {}).get(a.serviceKey)!).a = a;
+  const serviceRows = [...byKey.values()].sort((x, y) =>
+    (x.t?.serviceDate ?? x.a?.serviceDate ?? "").localeCompare(y.t?.serviceDate ?? y.a?.serviceDate ?? ""),
+  );
+
   const sheets: ReturnType<typeof sheet>[] = [];
   // Which sheets are datasets. The About page is label/value pairs, so it gets no
   // table — Excel would happily make one and name its columns after the first row.
@@ -203,19 +212,13 @@ export async function buildHistoryWorkbook(opts: HistoryExportOptions): Promise<
         ["Generated", new Date().toISOString()],
         ["Date range", `${from || "earliest"} → ${to || "latest"}`],
         ["Sheets", include.join(", ") || "(none)"],
-        ["Services in range", String(tl.length || att.length)],
+        ["Services in range", String(serviceRows.length)],
       ] as const
     ).map(([label, value]): Row => [{ value: label, type: String, fontWeight: "bold" }, cell(value)]),
   });
 
   if (include.includes("services")) {
-    // One row per service — union of timeline + attendance keyed by serviceKey.
-    const byKey = new Map<string, { t?: Timeline; a?: Attendance }>();
-    for (const t of tl) (byKey.get(t.serviceKey) ?? byKey.set(t.serviceKey, {}).get(t.serviceKey)!).t = t;
-    for (const a of att) (byKey.get(a.serviceKey) ?? byKey.set(a.serviceKey, {}).get(a.serviceKey)!).a = a;
-    const rows = [...byKey.values()].sort((x, y) =>
-      (x.t?.serviceDate ?? x.a?.serviceDate ?? "").localeCompare(y.t?.serviceDate ?? y.a?.serviceDate ?? ""),
-    );
+    const rows = serviceRows;
     // A service is present if either store saw it, so the shared fields read
     // from whichever arrived — timeline first.
     const meta = (r: { t?: Timeline; a?: Attendance }) => (r.t ?? r.a)!;
