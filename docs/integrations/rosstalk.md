@@ -55,9 +55,11 @@ recall/save, transition rate/type, crosspoint, clip load, fade to black, sequenc
 
 **Ultrix:** route crosspoint, fire salvo, clock control (run/stop/pause/end).
 
-Plus a **raw** escape hatch on both, for anything Ross adds later. Raw input has its
-line terminators stripped, so one raw entry is always exactly one command — a pasted
-string containing CR/LF cannot smuggle a second command onto the wire.
+Plus a **raw** escape hatch on both, for anything Ross adds later. Raw input has every
+control character (CR, LF, NUL, ESC and the rest) stripped, so one raw entry is always
+exactly one command. Typed parameters (clip name, transition type, levels) are trimmed,
+then refused, not stripped, if a control character remains inside them, so a cue never
+loads a different clip than the one named.
 
 ## Simulate mode
 

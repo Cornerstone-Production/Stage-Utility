@@ -43,45 +43,17 @@ export type CalendarApiVersion = (typeof CALENDAR_API_VERSIONS)[number];
 /**
  * The Calendar API version this client is written against.
  *
- * A VERSION STRING IS PER PRODUCT. Take it from that product's own version list
- * and nowhere else — not from a sibling client in this repository, not from
- * another PCO product's docs. PCO resolves an `X-PCO-API-Version: YYYY-MM-DD`
- * header to the newest published version at or BEFORE the date, silently, with
- * no error and no warning, so a date that means "current" in one product means
- * "whatever that product shipped before this date" in another.
+ * A version string is per product: take it from Calendar's own version list. PCO
+ * resolves an `X-PCO-API-Version: YYYY-MM-DD` header to the newest published
+ * version at or BEFORE the date, silently, so a date that means "current" in one
+ * product means something older in another.
  *
- * That is not hypothetical. This constant said `2018-11-01` for a year, copied
- * from Services with a comment reasoning that one app should state one contract
- * date. Calendar has never published 2018-11-01. Every Calendar request this app
- * made therefore resolved to 2018-08-01 — Calendar's FIRST version, five
- * revisions behind current — while Services, reading the identical string,
- * correctly got its own newest. Nothing failed and nothing logged. The comment
- * that stood here told the next reader exactly how to bump it, and nobody did,
- * because the shared-date reasoning read as a reason not to.
- *
- * The TYPE is the guard: `CalendarApiVersion` is a union of CALENDAR_API_VERSIONS,
+ * The type is the guard: `CalendarApiVersion` is a union of CALENDAR_API_VERSIONS,
  * so pasting Services' date here does not compile. pco-api-version.test.ts checks
- * both products at runtime by running PCO's own resolution rule over each list —
- * a pin that does not resolve to itself is a pin that is not in force.
+ * that each product's pin resolves to itself.
  *
- * Deliberately an exact date, never a "newest" sentinel: a floating request lets
- * a PCO release change field names, defaults or pagination under a running
- * install with no change here.
- *
- * Chosen 2026-09-11: 2026-06-22, Calendar's newest. Its changelog entry is the
- * only one of the five that changes behaviour rather than renaming a field —
- * "Booking and conflict endpoints now redact event data for users without access
- * to the event… clients may receive BookedEvent, BookedEventInstance and
- * BookedEventTime stubs in place of the full Event / EventInstance / EventTime
- * resources on affected traversals". It does not reach the three reads below:
- * they are the top-level `event_instances`, `calendars` and `tags` collections,
- * none of which is a booking or conflict endpoint and none of which traverses
- * from one. Checked further against the published vertex docs — EventInstance
- * and Tag are documented identically at 2022-07-07 and 2026-06-22, and every
- * attribute and include this file reads (`name`, `starts_at`, `ends_at`,
- * `published_starts_at`, `published_ends_at`, `all_day_event`, `location`,
- * `church_center_url`, `include=tags`, `include=tag_group`, `order=position`,
- * `where[starts_at]`, `where[ends_at]`) is present at 2026-06-22.
+ * An exact date, never a "newest" sentinel: a floating request lets a PCO release
+ * change field names, defaults or pagination under a running install.
  *
  * To bump: read CALENDAR's version list at
  * https://api.planningcenteronline.com/calendar/v2/documentation, add the date to
@@ -90,41 +62,14 @@ export type CalendarApiVersion = (typeof CALENDAR_API_VERSIONS)[number];
  */
 export const CALENDAR_API_VERSION: CalendarApiVersion = "2026-06-22";
 
-/**
- * Its own cache, not the /services/v2 client's.
- *
- * That client bounds its cache at 200 entries and evicts oldest-first. A month
- * grid browsed back and forth writes an entry per window per filter set, so
- * sharing the map would let idle calendar browsing evict the service types, plan
- * items and plan times the live path depends on — the one code path that must
- * not get slower while a service is running. Two maps cost about fifteen lines;
- * one shared map costs the live path its cache at the worst possible moment.
- */
+/** Its own cache map, so calendar browsing cannot evict the live path's entries. */
 const MAX_CACHE_ENTRIES = 200;
-/**
- * Event instances: an operator moves an event and expects to see it move.
- *
- * DERIVED from the broadcaster's refresh period, and strictly shorter than it.
- * The two were written out separately as three minutes each, and a cache entry
- * is stamped when its read COMPLETES — so the timer tick three minutes later
- * landed a few hundred milliseconds inside the entry and was served it. Every
- * other tick did a real read: the true interval was six minutes while two files
- * and the docs said three. A minute of headroom is far more than the read itself
- * can take (the request budget is well under that), so every tick is now a real
- * read, and this cache goes on absorbing the ad-hoc reads it is there for —
- * a browser opening the calendar, a second view with the same filters.
- */
+/** Event instances: shorter than CALENDAR_REFRESH_MS. Entries are stamped when the
+ *  read completes, so an equal TTL would serve the next tick stale. */
 const TTL_EVENTS_MS = CALENDAR_REFRESH_MS - 60_000;
 /** Calendars and tags: an org's vocabulary, effectively static within a session. */
 const TTL_METADATA_MS = 15 * 60_000;
-/**
- * How long an EMPTY answer is held.
- *
- * Not a failure TTL — a failed request throws out of these readers and never
- * reaches the cache at all. This covers the request that succeeded and returned
- * nothing, which is far more likely to be a blip than an org with no calendars,
- * and holding that for the metadata TTL would make one blip look permanent.
- */
+/** A failure never reaches the cache; this holds an empty success briefly. */
 const TTL_EMPTY_MS = 30_000;
 
 const PER_PAGE = 100;
@@ -139,9 +84,7 @@ interface CacheEntry<T> {
 
 /** A non-empty trimmed string, or null. */
 function trimmedOrNull(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  return trimmed === "" ? null : trimmed;
+  return typeof value === "string" ? value.trim() || null : null;
 }
 
 /** `#rrggbb` lowercased, or null for anything that is not one. PCO's tag colours

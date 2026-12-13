@@ -199,6 +199,7 @@ describe("buildHistoryWorkbook", () => {
     ]);
     assert.deepEqual((await sheetOf(buf, "PCO items")).headers, [
       "Date",
+      "Service time",
       "Service type",
       "#",
       "Item",

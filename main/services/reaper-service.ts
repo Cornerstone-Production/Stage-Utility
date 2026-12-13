@@ -87,7 +87,11 @@ export function parseTransport(body: string): TransportRead {
   const line = body.split("\n").find((l) => l.startsWith("TRANSPORT")) ?? "";
   const f = line.split("\t");
   if (f[0] !== "TRANSPORT" || f.length < 2) return { read: false, status: { ...OFFLINE, connected: true } };
-  const playstate = Number(f[1]);
+  // An empty or non-numeric playstate is not an answer: Number("") is 0, which
+  // would read as "stopped" and let Record press its toggle on a machine that may
+  // be rolling.
+  const playstate = f[1].trim() === "" ? NaN : Number(f[1]);
+  if (!Number.isFinite(playstate)) return { read: false, status: { ...OFFLINE, connected: true } };
   const recording = (playstate & 4) === 4;
   const secs = f.length > 2 && f[2] !== "" ? Number(f[2]) : NaN;
   return {
@@ -192,9 +196,19 @@ class ReaperService extends StatusIntegration<ReaperStatusDTO> {
    * ended the recording costs the service.
    */
   async transport(command: ReaperTransportCommand): Promise<{ ok: boolean; detail: string }> {
+    // One action at a time, each reading the transport inside its own turn: two
+    // records racing both read "not recording" and the second press stops it.
+    const turn = this.transportTurn.then(() => this.runTransport(command));
+    this.transportTurn = turn.then(() => undefined, () => undefined);
+    return turn;
+  }
+
+  /** The tail of the transport queue. */
+  private transportTurn: Promise<void> = Promise.resolve();
+
+  private async runTransport(command: ReaperTransportCommand): Promise<{ ok: boolean; detail: string }> {
     const { host, port } = this;
     if (!host || !port) return { ok: false, detail: "REAPER is not configured" };
-    const run = this.run;
     try {
       if (command === "record") {
         const { read, status } = parseTransport(await this.fetchTransport(host, port));
@@ -206,15 +220,13 @@ class ReaperService extends StatusIntegration<ReaperStatusDTO> {
           console.warn(`[reaper] transport record refused: ${detail}`);
           return { ok: false, detail };
         }
-        // The read is fresher than `last`, whatever the poll cadence is — keep
-        // it, so the indicator and the cue state do not wait for the next tick.
-        // Past the refusal, so an unreadable answer never publishes a confident
-        // "not recording" over a machine that may well be.
-        // The run, so a read of a host the operator has since moved away from
-        // is not published as the new one's.
-        if (this.current(run)) this.emitIfChanged(status);
+        // The read is NOT published. Publishing it set connected=true, so after an
+        // outage connect()'s "was it down?" check passed and the recovery was never
+        // reported. The state belongs to the poll alone; the one scheduled below
+        // refreshes the indicator.
         if (status.recording) {
           console.log("[reaper] transport record -> already recording");
+          if (this.running) this.scheduleIn(0);
           return { ok: true, detail: "already recording" };
         }
       }
