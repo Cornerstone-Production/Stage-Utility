@@ -62,6 +62,15 @@ describe("a layout an older build stored over a size limit", () => {
     assert.equal(r.status, 200, r.body);
   });
 
+  it("takes a column added beside a stored over-limit one, and refuses a new over-limit column", async () => {
+    const got = await list();
+    const over = got.find((l) => l.id === "over")!;
+    const added = await save(got.map((l) => (l.id === "over" ? { ...l, columnRoles: [...(over.columnRoles ?? []), "role-audio"] } : l)));
+    assert.equal(added.status, 200, added.body.slice(0, 200));
+    const tooLong = await save(got.map((l) => (l.id === "over" ? { ...l, columnRoles: [...(over.columnRoles ?? []), "role-" + "y".repeat(600)] } : l)));
+    assert.equal(tooLong.status, 400, "a new 605-character column was taken");
+  });
+
   it("is still refused as a new value: a name past the limit on a layout the save adds", async () => {
     const r = await save([...(await list()), { id: "new", name: "N".repeat(201), order: 3 }]);
     assert.equal(r.status, 400, r.body);

@@ -60,20 +60,20 @@ const FIELD_CHECKS = {
 } satisfies Record<keyof ServiceCueLayout, Check>;
 
 const within = (max: number): Check => (v) => typeof v !== "string" || v.length <= max;
-const listWithin: Check = (v) => !Array.isArray(v) || (v.length <= MAX_LAYOUT_COLUMNS && v.every(within(MAX_LAYOUT_COLUMN_TEXT)));
 
-/** The size of each field that has one, checked only on a value a save changes. Sorted. */
+/** The size of each text field that has one, checked only on a value a save changes. Sorted. */
 const SIZE_CHECKS: Partial<Record<keyof ServiceCueLayout, Check>> = {
   accentDepartment: within(MAX_LAYOUT_COLUMN_TEXT),
   accentRole: within(MAX_LAYOUT_COLUMN_TEXT),
-  columnRoles: listWithin,
-  columns: listWithin,
   id: within(MAX_LAYOUT_TEXT),
   name: within(MAX_LAYOUT_TEXT),
   slug: within(MAX_LAYOUT_TEXT),
 };
 
 const FIELDS = new Map<string, Check>(Object.entries(FIELD_CHECKS));
+/** The list fields, sized item by item: a column the stored list already holds is not checked. */
+const LIST_FIELDS = ["columnRoles", "columns"] as const;
+
 /** The field `rowColor` shipped as; migrateLayouts renames it, and the reader still takes it. */
 const LEGACY_ROW_COLOR = "rowColour";
 
@@ -116,6 +116,13 @@ export function layoutsSizeRefusal(incoming: readonly ServiceCueLayout[], stored
       if (value === undefined || fits(value)) continue;
       if (key === "id" ? prev !== undefined : prev !== undefined && sameJson(value, prev[key])) continue;
       return `Layout ${i + 1}'s ${key} is too long.`;
+    }
+    for (const key of LIST_FIELDS) {
+      const value = l[key];
+      if (!Array.isArray(value)) continue;
+      const had = prev && Array.isArray(prev[key]) ? (prev[key] as unknown[]) : [];
+      if (value.length > MAX_LAYOUT_COLUMNS && value.length > had.length) return `Layout ${i + 1} has more than ${MAX_LAYOUT_COLUMNS} ${key}.`;
+      if (value.some((c) => c.length > MAX_LAYOUT_COLUMN_TEXT && !had.includes(c))) return `Layout ${i + 1}'s ${key} has one longer than ${MAX_LAYOUT_COLUMN_TEXT} characters.`;
     }
   }
   return null;
