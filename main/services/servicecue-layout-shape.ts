@@ -77,10 +77,10 @@ export function layoutsRefusal(raw: unknown): string | null {
   return null;
 }
 
-/** The fields of a readable layout that the type names, `rowColour` carried as `rowColor`; anything else is dropped. */
+/** The fields of a readable layout that the type names, in the order it has them, `rowColour` carried as `rowColor`; anything else is dropped. */
 export function knownFields(raw: Record<string, unknown>): ServiceCueLayout {
   const out: Record<string, unknown> = {};
-  for (const key of FIELDS.keys()) if (raw[key] !== undefined) out[key] = raw[key];
+  for (const [key, value] of Object.entries(raw)) if (FIELDS.has(key) && value !== undefined) out[key] = value;
   if (out.rowColor === undefined && raw[LEGACY_ROW_COLOR] !== undefined) out.rowColor = raw[LEGACY_ROW_COLOR];
   return out as unknown as ServiceCueLayout;
 }

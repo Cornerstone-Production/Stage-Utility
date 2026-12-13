@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, it } from "node:test";
+import { describe, it, mock } from "node:test";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 const dir = tempDataDir("stage-servicecue-layout-shape-", { home: true });
@@ -20,6 +20,8 @@ const { serviceCueRoutes } = await import("./servicecue-routes.js");
 const { appSource, servicecuePublisher } = await import("../servicecue-publisher-instance.js");
 const { publicLayout } = await import("../servicecue-publish-docs.js");
 const { callRoute } = await import("./route-harness.js");
+const { stageController } = await import("../stage-controller.js");
+const { applyViewBundle } = await import("../view-import.js");
 servicecuePublisher.nudge = () => undefined;
 
 const stored = () => JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>[];
@@ -40,6 +42,45 @@ describe("a ServiceCue layout already stored in a shape no reader takes", () => 
     const saved = await callRoute(serviceCueRoutes, "/api/servicecue/layouts", { method: "POST", body: { layouts: got.json } });
     assert.equal(saved.status, 200, saved.body);
     assert.deepEqual(stored().find((l) => l.id === "bad"), JAMMED, "the save dropped the operator's unreadable layout");
+  });
+});
+
+describe("a view pinned to a stored layout the reader skips", () => {
+  it("keeps its pin through a save of the layouts", async () => {
+    await applyViewBundle({
+      kind: "stage-utility-view", version: 1, appVersion: "1.0.0",
+      createdAt: "2026-08-17T00:00:00.000Z", source: { server: "Elsewhere" },
+      views: [{ id: "view-1", name: "Pinned", kind: "script", createdAt: 0, serviceCueLayoutId: "bad" }],
+      sideData: { slots: {}, notes: {} },
+      targets: { osc: [], rosstalk: [] },
+      images: {},
+    } as never);
+    const pinned = () => stageController.getState().views.find((v) => v.name === "Pinned")?.serviceCueLayoutId;
+    assert.equal(pinned(), "bad", "the import did not keep the pin, so this test holds nothing");
+    const got = await callRoute(serviceCueRoutes, "/api/servicecue/layouts");
+    const saved = await callRoute(serviceCueRoutes, "/api/servicecue/layouts", { method: "POST", body: { layouts: got.json } });
+    assert.equal(saved.status, 200, saved.body);
+    assert.equal(pinned(), "bad", "the save cleared a pin to a layout still on disk");
+  });
+});
+
+describe("reading the layouts after a save", () => {
+  it("writes nothing: a read rewrites the file only when a migration or a slug changed it", async () => {
+    const r = await callRoute(serviceCueRoutes, "/api/servicecue/layouts", {
+      method: "POST",
+      body: { layouts: [{ id: "n1", name: "Layout 1", order: 0, columnRoles: [], showMaxSpl: false, autoNamed: true }] },
+    });
+    assert.equal(r.status, 200, r.body);
+    const log = mock.method(console, "log", () => undefined);
+    try {
+      const before = readFileSync(file, "utf8");
+      await callRoute(serviceCueRoutes, "/api/servicecue/layouts");
+      await callRoute(serviceCueRoutes, "/api/servicecue/layouts");
+      assert.equal(readFileSync(file, "utf8"), before, "a read wrote the layouts file");
+      assert.deepEqual(log.mock.calls.map((c) => String(c.arguments[0])).filter((l) => l.includes("migrated")), []);
+    } finally {
+      log.mock.restore();
+    }
   });
 });
 

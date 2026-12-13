@@ -2036,7 +2036,8 @@ export class StageController {
       if (err instanceof LayoutNameRefused) console.log(`[servicecue] refused a layout save: ${scrubCause(err.message)}`);
       throw err;
     }
-    const live = new Set(layouts.map((l) => l.id));
+    // A stored layout the reader skips is still the operator's, so a view pinned to it keeps its pin.
+    const live = new Set([...layouts.map((l) => l.id), ...(await serviceCueLayoutsStore.unreadableIds())]);
     await this.viewWrites.enqueue(async () => {
       const orphaned = this.state.views.filter(
         (v) => v.serviceCueLayoutId && !live.has(v.serviceCueLayoutId),
