@@ -14,7 +14,7 @@ import { sampleArchive } from "./archive/sample-archive.js";
 import { addLeqSample } from "./spl-leq.js";
 import { broadcast } from "./broadcaster.js";
 import { errorMessage } from "./errors.js";
-import { isSafeKey } from "./safe-key.js";
+import { isSafeFieldName } from "./safe-key.js";
 import { scrub, scrubCause, scrubError } from "./scrub.js";
 import { smaartService } from "./smaart-service.js";
 import { splHistoryStore } from "./spl-history-store.js";
@@ -218,8 +218,8 @@ class SplRecorder extends ItemRecorder<ServiceSplHistory> {
       // a dynamic item badly, and for LAeq/LCeq it would be an average of averages.
       for (const [key, v] of Object.entries(sample.metrics)) {
         // Meter-supplied, and written through below: "__proto__" would write
-        // onto Object.prototype.
-        if (!isSafeKey(key)) continue;
+        // onto Object.prototype, "constructor" onto Object.
+        if (!isSafeFieldName(key)) continue;
         let st = item.metrics[key];
         if (!st) {
           st = { max: null, avg: null, leq: null, count: 0 };

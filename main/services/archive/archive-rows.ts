@@ -12,7 +12,7 @@ import * as path from "node:path";
 import { StoreReadError } from "../data-store.js";
 import { isNotFound } from "../errors.js";
 import { parseRows } from "../csv.js";
-import { isSafeKey } from "../safe-key.js";
+import { isSafeFieldName } from "../safe-key.js";
 
 /** A parsed row keyed by its file's header. Key order is the header's order. */
 export type ArchiveRow = Record<string, string>;
@@ -47,10 +47,16 @@ export async function readArchiveRows(dir: string, base: string): Promise<Archiv
     const rows = parseRows(text);
     if (rows.length < 2) continue;
     const header = rows[0];
-    // A column named after the prototype chain is passed over: every reader
-    // indexes an object by these names, and Rebuild writes through one.
-    const columns = header.flatMap((h, idx) => (isSafeKey(h) ? [[h, idx] as const] : []));
-    for (const r of rows.slice(1)) out.push(Object.fromEntries(columns.map(([h, idx]) => [h, r[idx] ?? ""])));
+    // Keyed by the file's own column names, so a row has no prototype for one
+    // to reach. A column named __proto__ or constructor is passed over as
+    // well: Rebuild writes a metric record per column into the stored item,
+    // and an import refuses a record holding either name.
+    const columns = header.flatMap((h, idx) => (isSafeFieldName(h) ? [[h, idx] as const] : []));
+    for (const r of rows.slice(1)) {
+      const rec: ArchiveRow = Object.create(null);
+      for (const [h, idx] of columns) rec[h] = r[idx] ?? "";
+      out.push(rec);
+    }
   }
   return found ? out : null;
 }

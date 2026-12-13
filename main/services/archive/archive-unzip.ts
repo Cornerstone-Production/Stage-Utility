@@ -105,7 +105,7 @@ function tooBig(name: string | null, limits: UnzipLimits): ArchiveRefusedError {
  * Throws ArchiveRefusedError for a refusal and fflate's own error for a file
  * that is not a readable zip.
  */
-export function unzipBounded(zip: Uint8Array, limits: UnzipLimits = ARCHIVE_UNZIP_LIMITS): Record<string, Uint8Array> {
+export function unzipBounded(zip: Uint8Array, limits: UnzipLimits = ARCHIVE_UNZIP_LIMITS): Map<string, Uint8Array> {
   let declared = 0;
   let packed = 0;
   let count = 0;
@@ -131,7 +131,8 @@ export function unzipBounded(zip: Uint8Array, limits: UnzipLimits = ARCHIVE_UNZI
   });
   if (packed > zip.length) throw new Error("the entries claim more bytes than the zip holds");
 
-  const files: Record<string, Uint8Array> = {};
+  // A Map: entry names are the uploader's, and one may be __proto__.
+  const files = new Map<string, Uint8Array>();
   const open = new Set<string>();
   let total = 0;
   let failure: unknown = null;
@@ -179,7 +180,7 @@ export function unzipBounded(zip: Uint8Array, limits: UnzipLimits = ARCHIVE_UNZI
         out.set(c, at);
         at += c.length;
       }
-      files[file.name] = out;
+      files.set(file.name, out);
       open.delete(file.name);
     };
     file.start();

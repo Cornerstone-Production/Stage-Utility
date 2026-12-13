@@ -28,7 +28,7 @@ import type {
   ServiceSplHistory,
   ServiceTimeline,
 } from "../../types/stage.js";
-import { isSafeKey } from "../safe-key.js";
+import { isSafeFieldName } from "../safe-key.js";
 
 /** Where in a value it is wrong, and what it should have been. */
 interface Fault {
@@ -114,7 +114,7 @@ function unsafeKey(v: unknown, at = ""): string | null {
   }
   if (!isRecord(v)) return null;
   for (const [k, child] of Object.entries(v)) {
-    if (!isSafeKey(k)) return `${at ? `${at}.` : ""}${k}`;
+    if (!isSafeFieldName(k)) return `${at ? `${at}.` : ""}${k}`;
     const f = unsafeKey(child, at ? `${at}.${k}` : k);
     if (f) return f;
   }
@@ -230,12 +230,15 @@ function say(f: Fault): string {
   return `${f.at ? `${f.at} is not` : "it is not"} ${f.wants}`;
 }
 
-/** Why a manifest refuses the archive, or null. Its kind and version are
- *  checked by the caller, which names the config snapshot. */
+/** Why a manifest refuses the archive, or null: the refusals a record has, and
+ *  nothing more. A serviceDate or dir that is not text is only ever coerced
+ *  (archive-paths.ts), and an export copies a record's serviceDate here as it
+ *  is, so refusing it would refuse a box's own backup. Its kind and version
+ *  are checked by the caller, which names the config snapshot. */
 export function manifestFault(m: Record<string, unknown>): string | null {
   const bad = unsafeKey(m);
   if (bad) return `manifest.json: ${say({ at: bad, wants: "a key allowed in a manifest" })}`;
-  const f = shape({ services: listOf(shape({ serviceKey: id, serviceDate: text, dir: maybe(text) })) })(m);
+  const f = shape({ services: listOf(shape({ serviceKey: id })) })(m);
   return f && `manifest.json: ${say(f)}`;
 }
 
@@ -280,7 +283,7 @@ export function keyedRecords<F extends KeyedStoreFile>(name: F, file: unknown): 
   const kept: KeyedStoreRecord[F][] = [];
   const flagged: Flagged[] = [];
   for (const [key, record] of Object.entries(services)) {
-    if (!isSafeKey(key)) return { refuse: `${name}: a service is filed under a key not allowed in a record` };
+    if (!isSafeFieldName(key)) return { refuse: `${name}: a service is filed under a key not allowed in a record` };
     const broken = breaks(record, lists, true);
     if (broken) return { refuse: `${name}, service ${quoted(key)}: ${say(broken)}` };
     const f = check(record);

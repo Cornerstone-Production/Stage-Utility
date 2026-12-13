@@ -212,14 +212,14 @@ test("the tightest-packing real file, the timeline store, still unpacks", () => 
   const body = strToU8(JSON.stringify({ services }, null, 2));
   const zip = zipSync({ "stores/service-timeline.json": [body, { level: 6 }] });
   assert.ok(body.length / zip.length > 25, `ratio ${body.length / zip.length}`);
-  assert.equal(unzipBounded(zip)["stores/service-timeline.json"]!.length, body.length);
+  assert.equal(unzipBounded(zip).get("stores/service-timeline.json")!.length, body.length);
 });
 
 test("an archive under the caps unpacks byte for byte", () => {
   const body = new Uint8Array(3 * MB).map((_, i) => (i * 7919) % 251);
   const out = unzipBounded(zipSync({ "a/b.bin": body, "c.txt": strToU8("x") }), { total: 4 * MB, entry: 4 * MB, ratio: 1e9, entries: 1e6 });
-  assert.deepEqual(Object.keys(out).sort(), ["a/b.bin", "c.txt"]);
-  assert.deepEqual(out["a/b.bin"], body);
+  assert.deepEqual([...out.keys()].sort(), ["a/b.bin", "c.txt"]);
+  assert.deepEqual(out.get("a/b.bin"), body);
 });
 
 // ── Manifest ──
@@ -377,7 +377,7 @@ test("300,000 entries its directory does not list are refused at once", async (t
 test("an archive of 300,000 empty entries is refused at once", async (t) => {
   const zip = emptyEntries(300_000);
   // Readable as a zip, so the refusal is the count's and not a parse failure.
-  assert.equal(Object.keys(unzipBounded(emptyEntries(50), { ...ARCHIVE_UNZIP_LIMITS })).length, 50);
+  assert.equal(unzipBounded(emptyEntries(50), { ...ARCHIVE_UNZIP_LIMITS }).size, 50);
   const started = performance.now();
   await refused(t, zip, /That archive holds more than 10000 files/);
   assert.ok(performance.now() - started < 3000, `${performance.now() - started} ms`);
@@ -486,6 +486,36 @@ test("a box's own odd records, as the boot repair and a Rebuild over a torn row 
   await fs.rm(dir, { recursive: true, force: true });
 });
 
+test("odd values imported, exported and imported again are never refused", async (t) => {
+  captureConsole(t, "log", "warn", "error");
+  const a = "st1:pRound1:t1";
+  const b = "st1:pRound2:t1";
+  // Two services, so the export sorts them by a serviceDate that is a number.
+  const zip = zipSync({
+    "manifest.json": manifest([
+      { serviceKey: a, serviceDate: 20261101, dir: 7 },
+      { serviceKey: b, serviceDate: 20261102, dir: null },
+    ]),
+    "stores/spl-history.json": strToU8(JSON.stringify({ services: {
+      [a]: splRecord({ serviceKey: a, serviceDate: 20261101, items: [null] }),
+      [b]: splRecord({ serviceKey: b, serviceDate: 20261102, startedAt: "around nine" }),
+    } })),
+    "stores/attendance-history.json": strToU8(JSON.stringify({ services: {
+      [a]: attendanceRecord({ serviceKey: a, serviceDate: 20261101, samples: [{ t: "soon", attendance: "many" }] }),
+    } })),
+  });
+  const first = await importArchive(zip);
+  assert.deepEqual(first.added.sort(), [a, b]);
+  const flaggedFirst = first.recordsFlagged.map((f) => [f.file, f.key]).sort();
+  const { zip: again, findings } = await exportArchive();
+  assert.ok(!findings.some((f) => f.includes("would refuse")), findings.join("\n"));
+  await forget(a, b);
+  const second = await importArchive(again);
+  assert.deepEqual(second.added.sort(), [a, b]);
+  assert.deepEqual(second.recordsFlagged.filter((f) => f.key === a || f.key === b).map((f) => [f.file, f.key]).sort(), flaggedFirst);
+  await forget(a, b);
+});
+
 test("an archive exported by the build before these checks imports whole", async () => {
   // fixtures/archive-before-checks.zip: buildArchive at cd0e5125, from a data
   // dir holding one service of each record kind, the boot repair's odd shapes,
@@ -528,36 +558,59 @@ test("a real archive still imports as it did", async () => {
 
 // ── Raw rows ──
 
-test("a CSV column named after the prototype chain is passed over, the rest of the row kept", async () => {
+test("columns named __proto__, constructor and prototype go through import, Rebuild and export without touching Object.prototype", async (t) => {
+  captureConsole(t, "log", "warn", "error");
+  const key = "st1:pProto:t1";
+  const { serviceDirName } = await import("./archive-paths.js");
+  const { rebuildServiceRecords } = await import("../history-edit.js");
+  const dir = serviceDirName(key, DATE);
+  const csv = `at,itemId,item,__proto__,constructor,prototype,LAeq 10\n${DATE}T09:00:00.000Z,i1,Welcome,88,89,90,91\n`;
+  const zip = zipSync({
+    "manifest.json": manifest([{ serviceKey: key, serviceDate: DATE, dir }]),
+    "stores/spl-history.json": strToU8(JSON.stringify({ services: { [key]: splRecord({ serviceKey: key }) } })),
+    [`archive/${dir}/spl.csv`]: strToU8(csv),
+    // An entry named for the prototype chain, too: the import keys its files by name.
+    [`archive/${dir}/__proto__`]: strToU8("x"),
+  });
+  const untouched = () => {
+    for (const f of ["max", "count", "leq", "avg"]) assert.equal((Object.prototype as Record<string, unknown>)[f], undefined, `Object.prototype gained ${f}`);
+    assert.equal(({}).constructor, Object);
+    assert.equal((Object as unknown as Record<string, unknown>).max, undefined, "Object gained max");
+  };
+  try {
+    assert.ok((await importArchive(zip)).added.includes(key));
+    untouched();
+    await rebuildServiceRecords(key);
+    untouched();
+    const metrics = (await splHistoryStore.get(key))!.items[0]!.metrics;
+    assert.deepEqual(Object.keys(metrics).sort(), ["LAeq 10", "prototype"]);
+    assert.equal(metrics.prototype!.max, 90);
+
+    // The box's export of it imports back, the prototype metric with it.
+    const { zip: again, findings } = await exportArchive();
+    untouched();
+    assert.ok(!findings.some((f) => f.includes(key)), findings.join("\n"));
+    await forget(key);
+    const res = await importArchive(again);
+    assert.ok(res.added.includes(key));
+    assert.equal((await splHistoryStore.get(key))!.items[0]!.metrics.prototype!.max, 90);
+    untouched();
+  } finally {
+    for (const f of ["max", "count", "leq", "avg"]) {
+      delete (Object.prototype as Record<string, unknown>)[f];
+      delete (Object as unknown as Record<string, unknown>)[f];
+    }
+    await forget(key);
+    await fs.rm(path.join(dataDir, "archive", dir), { recursive: true, force: true });
+  }
+});
+
+test("a CSV column named __proto__ or constructor is passed over, the rest of the row kept", async () => {
   const dir = path.join(dataDir, "proto-rows");
   await fs.mkdir(dir, { recursive: true });
   await fs.writeFile(path.join(dir, "spl.csv"), "at,__proto__,constructor,prototype,db\n2026-11-01T09:00:00.000Z,x,y,z,90\n");
   const rows = (await readArchiveRows(dir, "spl"))!;
-  assert.deepEqual(rows, [{ at: "2026-11-01T09:00:00.000Z", db: "90" }]);
-});
-
-test("a Rebuild over metric columns named __proto__ and prototype leaves Object.prototype alone", async (t) => {
-  captureConsole(t, "log", "warn", "error");
-  const key = "st1:pProto:t1";
-  const { serviceDirPath } = await import("./archive-paths.js");
-  const { rebuildServiceRecords } = await import("../history-edit.js");
-  await splHistoryStore.upsert(splRecord({ serviceKey: key }) as never);
-  const dir = serviceDirPath(key, DATE);
-  await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(path.join(dir, "spl.csv"), `at,itemId,item,__proto__,prototype,LAeq 10\n${DATE}T09:00:00.000Z,i1,Welcome,88,89,90\n`);
-  try {
-    await rebuildServiceRecords(key);
-    assert.equal(({} as { max?: unknown }).max, undefined, "Object.prototype gained max");
-    assert.equal(({} as { count?: unknown }).count, undefined, "Object.prototype gained count");
-    assert.deepEqual(Object.keys((await splHistoryStore.get(key))!.items[0]!.metrics), ["LAeq 10"]);
-    // And the box's export of it still imports.
-    const zip = await buildArchive();
-    await forget(key);
-    const res = await importArchive(zip);
-    assert.ok(res.added.includes(key));
-  } finally {
-    for (const f of ["max", "count", "leq", "avg"]) delete (Object.prototype as Record<string, unknown>)[f];
-    await forget(key);
-    await fs.rm(dir, { recursive: true, force: true });
-  }
+  assert.equal(rows.length, 1);
+  assert.deepEqual({ ...rows[0] }, { at: "2026-11-01T09:00:00.000Z", prototype: "z", db: "90" });
+  assert.equal(Object.getPrototypeOf(rows[0]), null);
 });

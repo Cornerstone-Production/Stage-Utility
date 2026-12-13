@@ -123,15 +123,19 @@ describe("spl-recorder: a re-run item gets its own entry", () => {
     assert.equal(second.metrics[METRIC]!.count, 1);
   });
 
-  it("passes over a meter metric named after the prototype chain", () => {
+  it("passes over a meter metric named __proto__ or constructor, and keeps one named prototype", () => {
     // As Smaart's JSON arrives: JSON.parse makes "__proto__" an own key.
-    const sample = { meterId: "m1", metrics: JSON.parse('{"__proto__": 90, "prototype": 91, "SPL A Slow": 80}') as Record<string, number> };
+    const sample = { meterId: "m1", metrics: JSON.parse('{"__proto__": 90, "constructor": 92, "prototype": 91, "SPL A Slow": 80}') as Record<string, number> };
     try {
       rec.recordSample("doors", "Doors", "item", sample, Date.now());
       assert.equal(({} as { max?: unknown }).max, undefined, "Object.prototype gained max");
-      assert.deepEqual(Object.keys(rec.current!.items.at(-1)!.metrics), [METRIC]);
+      assert.equal((Object as unknown as { max?: unknown }).max, undefined, "Object gained max");
+      assert.deepEqual(Object.keys(rec.current!.items.at(-1)!.metrics).sort(), [METRIC, "prototype"].sort());
     } finally {
-      for (const f of ["max", "count", "leq", "avg"]) delete (Object.prototype as Record<string, unknown>)[f];
+      for (const f of ["max", "count", "leq", "avg"]) {
+        delete (Object.prototype as Record<string, unknown>)[f];
+        delete (Object as unknown as Record<string, unknown>)[f];
+      }
     }
   });
 

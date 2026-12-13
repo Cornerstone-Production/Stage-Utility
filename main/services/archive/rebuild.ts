@@ -22,7 +22,7 @@ import type {
 import { slugText } from "../slug.js";
 import { addLeqSample } from "../spl-leq.js";
 import { SERVICE_GAP_MS, closeTimelineItem, isStepBackTo, lastItemEntry, stampItemEnds } from "../service-recorder.js";
-import { isSafeKey } from "../safe-key.js";
+import { isSafeFieldName } from "../safe-key.js";
 import { scrub } from "../scrub.js";
 import { carryItemTimeEdits, logOrphanedItemTimeEdits } from "../history-item-times.js";
 import { serviceDirPath } from "./archive-paths.js";
@@ -78,7 +78,8 @@ export async function rebuildSplItems(
         title: row.item ?? "",
         itemType: null,
         sequence: sequence++,
-        metrics: {},
+        // Keyed by the CSV's column names: no prototype for one to reach.
+        metrics: Object.create(null) as SplItemHistory["metrics"],
         maxSpl: null,
         sampleCount: 0,
         startedAt: row.at || new Date(0).toISOString(),
@@ -93,8 +94,8 @@ export async function rebuildSplItems(
     // Every column that is not one of the three fixed ones is a metric.
     for (const [key, raw] of Object.entries(row)) {
       if (key === "at" || key === "itemId" || key === "item") continue;
-      // Written through below: "__proto__" would write onto Object.prototype.
-      if (!isSafeKey(key)) continue;
+      // See readArchiveRows: an import refuses a record holding either name.
+      if (!isSafeFieldName(key)) continue;
       if (raw === "") continue;
       const v = Number(raw);
       if (!Number.isFinite(v)) continue;

@@ -168,7 +168,7 @@ async function localServices(): Promise<Map<string, { serviceDate: string; label
   return out;
 }
 
-async function readDirInto(root: string, prefix: string, into: Record<string, Uint8Array>): Promise<void> {
+async function readDirInto(root: string, prefix: string, into: Map<string, Uint8Array>): Promise<void> {
   let entries: Dirent[];
   try {
     entries = await fs.readdir(root, { withFileTypes: true });
@@ -186,7 +186,7 @@ async function readDirInto(root: string, prefix: string, into: Record<string, Ui
       continue;
     }
     try {
-      into[`${prefix}${e.name}`] = new Uint8Array(await fs.readFile(full));
+      into.set(`${prefix}${e.name}`, new Uint8Array(await fs.readFile(full)));
     } catch (err) {
       throw unreadableArchiveFile(root, e.name, err);
     }
@@ -204,24 +204,25 @@ export async function buildArchive(): Promise<Uint8Array> {
  * rather than on the day they restore from it.
  */
 export async function exportArchive(): Promise<{ zip: Uint8Array; findings: string[] }> {
-  const files: Record<string, Uint8Array> = {};
+  // A Map: entry names come from file names on disk, which an import wrote.
+  const files = new Map<string, Uint8Array>();
   await readDirInto(archiveRoot(), "archive/", files);
 
   // Built from the stores rather than read off disk, so the bundle format stays
   // the same shape regardless of how the stores lay themselves out. (They are one
   // file per service now; they used to be one document for all of them.)
   const encode = (v: unknown) => strToU8(JSON.stringify(v, null, 2));
-  files["stores/spl-history.json"] = encode({ services: byKey(await splHistoryStore.listStrict()) });
-  files["stores/attendance-history.json"] = encode({ services: byKey(await attendanceStore.listStrict()) });
+  files.set("stores/spl-history.json", encode({ services: byKey(await splHistoryStore.listStrict()) }));
+  files.set("stores/attendance-history.json", encode({ services: byKey(await attendanceStore.listStrict()) }));
   // RAW records, deliberately — including `itemTimeEdits` rather than the times
   // they resolve to. This bundle round-trips back into the store, so baking an
   // operator's item time correction into the items would make it permanent and
   // take Reset (and a rebuild from events.csv) with it. The History workbook
   // does the opposite and exports the effective times, because that one is a
   // report, not a backup.
-  files["stores/service-timeline.json"] = encode({ services: byKey(await serviceTimelineStore.listStrict()) });
+  files.set("stores/service-timeline.json", encode({ services: byKey(await serviceTimelineStore.listStrict()) }));
   try {
-    files["stores/baptism.json"] = new Uint8Array(await fs.readFile(path.join(getUserDataPath(), "baptism.json")));
+    files.set("stores/baptism.json", new Uint8Array(await fs.readFile(path.join(getUserDataPath(), "baptism.json"))));
   } catch (err) {
     if (!isNotFound(err)) throw new StoreReadError("baptism.json", err); // else nothing recorded yet
   }
@@ -230,10 +231,11 @@ export async function exportArchive(): Promise<{ zip: Uint8Array; findings: stri
   const services: ArchiveServiceMeta[] = [...local.entries()]
     .map(([serviceKey, { serviceDate, label }]) => {
       const dir = serviceDirName(serviceKey, serviceDate);
-      const hasRaw = Object.keys(files).some((n) => n.startsWith(`archive/${dir}/`));
+      const hasRaw = [...files.keys()].some((n) => n.startsWith(`archive/${dir}/`));
       return { serviceKey, serviceDate, label, dir: hasRaw ? dir : null };
     })
-    .sort((a, b) => a.serviceDate.localeCompare(b.serviceDate) || a.serviceKey.localeCompare(b.serviceKey));
+    // String(): a record's serviceDate is stored as it came, and may not be text.
+    .sort((a, b) => String(a.serviceDate).localeCompare(String(b.serviceDate)) || a.serviceKey.localeCompare(b.serviceKey));
 
   const manifest: ArchiveManifest = {
     kind: ARCHIVE_KIND,
@@ -242,23 +244,26 @@ export async function exportArchive(): Promise<{ zip: Uint8Array; findings: stri
     createdAt: new Date().toISOString(),
     services,
   };
-  files["manifest.json"] = strToU8(JSON.stringify(manifest, null, 2));
+  files.set("manifest.json", strToU8(JSON.stringify(manifest, null, 2)));
 
   const findings = exportFindings(files);
   for (const f of findings) console.warn(`[archive] export: ${f}`);
-  return { zip: zipSync(files, { level: 6 }), findings };
+  // zipSync takes an object: one with no prototype, for the same reason.
+  const entries: Record<string, Uint8Array> = Object.create(null);
+  for (const [name, bytes] of files) entries[name] = bytes;
+  return { zip: zipSync(entries, { level: 6 }), findings };
 }
 
 /** What importing these files would flag or refuse: open()'s checks, run on
  *  the bytes the zip will hold. */
-function exportFindings(files: Record<string, Uint8Array>): string[] {
+function exportFindings(files: Map<string, Uint8Array>): string[] {
   const out: string[] = [];
-  const entries = Object.keys(files).length;
+  const entries = files.size;
   if (entries > ARCHIVE_UNZIP_LIMITS.entries) {
     out.push(`it holds ${entries} files, and an import refuses more than ${ARCHIVE_UNZIP_LIMITS.entries}`);
   }
   const parse = (name: string): unknown => {
-    const raw = files[`stores/${name}`];
+    const raw = files.get(`stores/${name}`);
     if (!raw) return null;
     try {
       return JSON.parse(new TextDecoder().decode(raw));
@@ -290,7 +295,7 @@ function looksLikeConfigSnapshot(bytes: Uint8Array): boolean {
 /** An archive unpacked and checked: the records to write, and those of them
  *  flagged. See archive-check.ts. */
 interface Bundle {
-  files: Record<string, Uint8Array>;
+  files: Map<string, Uint8Array>;
   manifest: ArchiveManifest;
   spl: ServiceSplHistory[];
   attendance: ServiceAttendance[];
@@ -307,7 +312,7 @@ interface Bundle {
  * one import takes.
  */
 function open(zip: Uint8Array): Bundle {
-  let files: Record<string, Uint8Array>;
+  let files: Map<string, Uint8Array>;
   try {
     files = unzipBounded(zip);
   } catch (err) {
@@ -321,7 +326,7 @@ function open(zip: Uint8Array): Bundle {
         : "That file is not a readable zip.",
     );
   }
-  const raw = files["manifest.json"];
+  const raw = files.get("manifest.json");
   if (!raw) throw refuseArchive("That archive has no manifest — it was not produced by Stage Utility.");
   let manifest: unknown;
   try {
@@ -379,8 +384,8 @@ function refused(fault: string): Error {
 
 /** Parse a store member, refusing rather than importing nothing from a corrupt
  *  one. Null when the archive does not carry it. */
-function requireStore(files: Record<string, Uint8Array>, name: string): unknown {
-  const raw = files[`stores/${name}`];
+function requireStore(files: Map<string, Uint8Array>, name: string): unknown {
+  const raw = files.get(`stores/${name}`);
   if (!raw) return null;
   try {
     return JSON.parse(new TextDecoder().decode(raw));
@@ -600,7 +605,7 @@ export async function importArchive(
     // can write. It stays a plain string match against the zip's entry names.
     const prefix = `archive/${s.dir}/`;
     const dirName = serviceDirName(s.serviceKey, s.serviceDate);
-    for (const [name, bytes] of Object.entries(files)) {
+    for (const [name, bytes] of files) {
       if (!name.startsWith(prefix)) continue;
       // basename() alone is not a safe filename. An entry ending in `/..` yields
       // "..", whose join is the archive ROOT — which isInside accepts, and writing

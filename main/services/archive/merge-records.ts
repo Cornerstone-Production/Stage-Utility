@@ -70,7 +70,11 @@ export function fillMissingFields<T extends Record<string, unknown>>(mine: T, th
   const out = { ...mine };
   for (const [k, v] of Object.entries(theirs)) {
     if (skip.includes(k)) continue;
-    if (out[k] === null || out[k] === undefined) (out as Record<string, unknown>)[k] = v;
+    // Defined, not assigned: `theirs` is uploaded, and assigning a "__proto__"
+    // key would set out's prototype rather than a field.
+    if (!Object.hasOwn(out, k) || out[k] === null || out[k] === undefined) {
+      Object.defineProperty(out, k, { value: v, writable: true, enumerable: true, configurable: true });
+    }
   }
   return out;
 }
