@@ -41,6 +41,18 @@ export class PcoUrlRefused extends Error {
   }
 }
 
+/**
+ * Planning Center has no App ID or secret yet. A 400 wherever it reaches a reply: it is
+ * the operator's setup, not this app failing (500) or Planning Center being down (502).
+ */
+export class PcoNotConfigured extends Error {
+  readonly status = 400;
+  constructor(message = "Planning Center is not configured: add its App ID and secret in Integrations.") {
+    super(message);
+    this.name = "PcoNotConfigured";
+  }
+}
+
 /** Held only by this module, so nothing outside it can make a PcoPathPart. */
 const CHECKED = Symbol("checked by pcoId, pcoAttachmentId or pcoSegment");
 

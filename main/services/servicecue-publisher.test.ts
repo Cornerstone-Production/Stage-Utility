@@ -13,6 +13,8 @@ import { FakeReceiver, waitFor } from "./fixtures/publish-receiver.js";
 import { fixtureSource, fixtureState, PLANS } from "./fixtures/publish-source.js";
 import { framesOf, freezeClock, harness, installPublisherHooks, lastPut, logs, MANUAL, passTime, publishAll, sleep, TOKEN } from "./fixtures/publisher-harness.js";
 import { backoffMs, ServiceCuePublisher } from "./servicecue-publisher.js";
+import type { ServiceCueConfig, ServiceCueLayout } from "../types/stage.js";
+import type { CategoryRole } from "../types/servicecue-roles.js";
 
 installPublisherHooks();
 
@@ -88,6 +90,30 @@ describe("what a cycle sends", () => {
     const sent = JSON.parse(lastPut(h, "servicecue-layouts")!) as Record<string, unknown>[];
     assert.deepEqual(sent.map((l) => l.slug), ["audio", "layout-2"]);
     assert.deepEqual(sent.filter((l) => "autoNamed" in l).map((l) => l.id), [], "autoNamed left the building");
+  });
+
+  // Seeded on the source, not posted: the routes refuse these, and this holds the publisher's
+  // own allowlist, which is what stops a field that reached a store some other way (a file
+  // saved before the routes checked, a field added later for the editor).
+  it("sends only the allowlisted fields of the layouts, the landing page settings and the roles", async () => {
+    const h = await harness();
+    h.source.data.layouts = [
+      { id: "svl1", name: "Audio", slug: "audio", order: 0, columnRoles: ["r1"], rowColor: "pco", showClock: false, lanAddress: "192.0.2.10", pcoSecret: "hunter2" } as ServiceCueLayout,
+      { id: "svl2", name: "Band", order: 1, columns: ["Band"], accentDepartment: "Band" } as ServiceCueLayout,
+    ];
+    h.source.config = async () => ({ serviceTypeIds: ["100", "[object Object]", "200", "100"], lanAddress: "192.0.2.10" }) as ServiceCueConfig;
+    h.source.roles = async () => [{ id: "r1", name: "Audio", members: ["Audio"], lanAddress: "192.0.2.10" } as CategoryRole];
+    await publishAll(h);
+    const sent = (key: string) => lastPut(h, key)!;
+    for (const key of ["servicecue-layouts", "servicecue-config", "servicecue-roles"]) {
+      assert.doesNotMatch(sent(key), /lanAddress|192\.0\.2\.10|pcoSecret|hunter2|object Object/, `${key} carried a field nobody allowlisted`);
+    }
+    assert.deepEqual(JSON.parse(sent("servicecue-layouts")), [
+      { id: "svl1", name: "Audio", slug: "audio", order: 0, columnRoles: ["r1"], rowColor: "pco", showClock: false },
+      { id: "svl2", name: "Band", order: 1 },
+    ]);
+    assert.deepEqual(JSON.parse(sent("servicecue-config")), { serviceTypeIds: ["100", "200"] });
+    assert.deepEqual(JSON.parse(sent("servicecue-roles")), [{ id: "r1", name: "Audio", members: ["Audio"] }]);
   });
 
   it("sends a document again only when its text changed, and the edited one alone", async () => {

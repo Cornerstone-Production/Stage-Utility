@@ -11,7 +11,9 @@ How it works is in [ServiceCue publishing protocol](../reference/servicecue-publ
 
 **Anyone with the link, and the link is not a secret.** There is no login.
 
-- Everything ServiceCue shows is public: the service types, the layouts, the plans in
+- Everything ServiceCue shows is public: the service types, the layouts (each one's
+  name, address, order, columns, row coloring and the column it follows, and show toggles), the category roles (each one's name and the
+  Planning Center note categories it covers), the plans in
   the plan switcher (from the last 7 days through the next 60 days, so last week's
   rundowns stay public for up to 7 days), the live item, whether the service has passed its
   SERVICE END header, the countdown and the clock, and the whole rundown

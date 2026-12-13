@@ -91,6 +91,9 @@ export async function publishAll(h: Harness): Promise<void> {
 /** What a channel's frames said, in order. */
 export const framesOf = (h: Harness, channel: string) => h.page.frames().filter((f) => f.channel === channel);
 
+/** The document the Worker under the fake page holds under `key`: what it was sent and accepted, unlike lastPut, which is any PUT whatever the answer. */
+export const acceptedDoc = (h: Harness, key: string): string | undefined => h.page.docs.get(key);
+
 /** The text of the last document PUT under `key`, or, for the three the page keeps from frames, what it holds. */
 export const lastPut = (h: Harness, key: string) => h.page.puts().filter((p) => p.key === key).at(-1)?.body;
 

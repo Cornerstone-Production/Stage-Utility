@@ -61,7 +61,7 @@ export function findLayout<T extends Pick<ServiceCueLayout, "id" | "name" | "slu
  * reserved for its first owner BEFORE any suffix is handed out, so a shadowed "audio"
  * cannot take `audio-2` from a layout called "Audio 2", which that address opened.
  */
-export function assignSlugs(layouts: ServiceCueLayout[]): ServiceCueLayout[] {
+export function assignSlugs(layouts: ServiceCueLayout[], reserved: Iterable<string> = []): ServiceCueLayout[] {
   const visit = layouts.map((_, i) => i).sort((a, b) => layouts[a].order - layouts[b].order || a - b);
   const taken = new Set<string>([ALL_COLUMNS_SLUG]);
   const slugs = new Map<number, string>();
@@ -74,6 +74,9 @@ export function assignSlugs(layouts: ServiceCueLayout[]): ServiceCueLayout[] {
     const have = layouts[i].slug;
     if (isSlug(have) && !taken.has(have)) claim(i, have);
   }
+  // Reserved only now: a layout here that already holds an address keeps it, so an address
+  // a skipped stored layout also holds never moves a public page. It is taken from the rest.
+  for (const slug of reserved) taken.add(slug);
   for (const i of visit) {
     const base = slugify(layouts[i].name);
     if (!slugs.has(i) && !taken.has(base)) claim(i, base);
@@ -103,21 +106,34 @@ const ALL_COLUMNS_KEY = layoutNameKey("All columns");
  *  save adds or changes, so a store that already holds two same-named layouts can
  *  still be reordered or edited until one is renamed. The list's shape is the
  *  route's to check: every entry here has a string id and name. */
-export function layoutNameRefusal(incoming: ServiceCueLayout[], stored: ServiceCueLayout[]): string | null {
+export function layoutNameRefusal(incoming: ServiceCueLayout[], stored: ServiceCueLayout[], reserved: Reserved = NONE_RESERVED): string | null {
+  const reservedKeys = new Set(reserved.names.map(layoutNameKey));
   const before = new Map(stored.map((l) => [l.id, l.name]));
   for (const l of incoming) {
     if (before.get(l.id) === l.name) continue;
     if (!l.name.trim()) return "A layout needs a name.";
     const key = layoutNameKey(l.name);
     if (key === ALL_COLUMNS_KEY) return `"${l.name.trim()}" is the built-in All columns layout. Pick another name.`;
+    if (reservedKeys.has(key)) return `A stored layout this build cannot read is called "${l.name.trim()}". Pick another name.`;
     const clash = incoming.find((o) => o.id !== l.id && layoutNameKey(o.name) === key);
     if (clash) return `There is already a layout called "${clash.name.trim()}". Layout names must differ, ignoring case and punctuation.`;
   }
   return null;
 }
 
-/** A save refused over a layout's name; the route answers it with a 400. */
+/** A save refused over a layout's name, id or size; the route answers it with a 400. */
 export class LayoutNameRefused extends Error {}
+
+/**
+ * What stored layouts the reader skips still hold: their ids, names and addresses stay
+ * taken, so that once one is repaired no other layout has its name, address or id.
+ */
+export interface Reserved {
+  ids: readonly string[];
+  names: readonly string[];
+  slugs: readonly string[];
+}
+export const NONE_RESERVED: Reserved = { ids: [], names: [], slugs: [] };
 
 /**
  * The list a save stores: `incoming` checked against the naming rules, and each layout's
@@ -128,8 +144,10 @@ export class LayoutNameRefused extends Error {}
  * fixed. The flag is taken from the caller only for a layout that is not stored yet.
  * Throws LayoutNameRefused.
  */
-export function prepareLayoutsSave(incoming: ServiceCueLayout[], stored: ServiceCueLayout[]): ServiceCueLayout[] {
-  const refusal = layoutNameRefusal(incoming, stored);
+export function prepareLayoutsSave(incoming: ServiceCueLayout[], stored: ServiceCueLayout[], reserved: Reserved = NONE_RESERVED): ServiceCueLayout[] {
+  const taken = incoming.find((l) => reserved.ids.includes(l.id));
+  if (taken) throw new LayoutNameRefused(`A stored layout this build cannot read has the id "${taken.id.slice(0, 60)}".`);
+  const refusal = layoutNameRefusal(incoming, stored, reserved);
   if (refusal) throw new LayoutNameRefused(refusal);
   const byId = new Map(stored.map((l) => [l.id, l]));
   return assignSlugs(
@@ -140,6 +158,7 @@ export function prepareLayoutsSave(incoming: ServiceCueLayout[], stored: Service
       if (prev.autoNamed && l.name !== prev.name) return rest;
       return { ...rest, ...(prev.slug ? { slug: prev.slug } : {}), ...(prev.autoNamed ? { autoNamed: true } : {}) };
     }),
+    reserved.slugs,
   );
 }
 
@@ -154,11 +173,12 @@ export function prepareLayoutsSave(incoming: ServiceCueLayout[], stored: Service
 export function prepareLayoutsImport(
   incoming: ServiceCueLayout[],
   stored: ServiceCueLayout[],
+  reserved: Reserved = NONE_RESERVED,
 ): { layouts: ServiceCueLayout[]; renamed: { from: string; to: string }[] } {
-  const keys = new Set([ALL_COLUMNS_KEY, ...stored.map((l) => layoutNameKey(l.name))]);
+  const keys = new Set([ALL_COLUMNS_KEY, ...stored.map((l) => layoutNameKey(l.name)), ...reserved.names.map(layoutNameKey)]);
   // assignSlugs settles a clash by `order`, and an imported layout may sort first: a slug
   // a layout here already has is dropped up front, so an import never moves one.
-  const slugsHere = new Set(stored.map(layoutSlug));
+  const slugsHere = new Set([...stored.map(layoutSlug), ...reserved.slugs]);
   const renamed: { from: string; to: string }[] = [];
   const added = incoming.map((l) => {
     const { autoNamed: _flag, slug, ...rest } = l;
@@ -168,5 +188,5 @@ export function prepareLayoutsImport(
     if (name !== l.name.trim()) renamed.push({ from: l.name, to: name });
     return { ...rest, name, ...(isSlug(slug) && !slugsHere.has(slug) ? { slug } : {}) };
   });
-  return { layouts: assignSlugs([...stored, ...added]), renamed };
+  return { layouts: assignSlugs([...stored, ...added], reserved.slugs), renamed };
 }

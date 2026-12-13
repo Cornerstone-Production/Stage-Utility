@@ -18,8 +18,11 @@ import { toCsv } from "../patch-export-csv.js";
 import { toXlsx } from "../patch-export-xlsx.js";
 import { servicecuePublisher } from "../servicecue-publisher-instance.js";
 import { LayoutNameRefused } from "../servicecue-slug.js";
-import { isRecord } from "../../types/is-record.js";
-import { scrub } from "../scrub.js";
+import { layoutsRefusal } from "../servicecue-layout-shape.js";
+import { serviceTypeIdsRefusal } from "../servicecue-config-store.js";
+import { rolesRefusal } from "../servicecue-roles-store.js";
+import { scrub, scrubCause } from "../scrub.js";
+import { errorMessage } from "../errors.js";
 
 export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
   const { req, res, pathname, url, method } = c;
@@ -31,12 +34,12 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
 
     if (method === "POST" && pathname === "/api/servicecue/layouts") {
       const body = await readJsonObject(req);
-      if (!Array.isArray(body.layouts)) {
-        error(res, "body.layouts (array) required");
-        return;
-      }
-      if (!body.layouts.every((l) => isRecord(l) && typeof l.id === "string" && typeof l.name === "string")) {
-        error(res, "Each layout needs an id and a name.");
+      // A known field of the wrong type or size is refused; one a layout does not have is
+      // dropped by the save, and said (withKnownFields).
+      const refusal = layoutsRefusal(body.layouts);
+      if (refusal) {
+        console.warn(`[servicecue] refused a layout save: ${scrub(refusal)}`);
+        error(res, refusal);
         return;
       }
       try {
@@ -57,11 +60,18 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
 
     if (method === "POST" && pathname === "/api/servicecue/config") {
       const body = await readJsonObject(req);
-      if (!Array.isArray(body.serviceTypeIds)) {
-        error(res, "body.serviceTypeIds (array) required");
+      // Only serviceTypeIds is read: any other field of the body is not stored, and is said.
+      const extra = Object.keys(body).filter((k) => k !== "serviceTypeIds");
+      if (extra.length) {
+        console.warn(`[servicecue] a landing page save ignored fields the settings do not have: ${scrub(extra.slice(0, 10).map((k) => k.slice(0, 40)).join(", "))}`);
+      }
+      const refusal = serviceTypeIdsRefusal(body.serviceTypeIds);
+      if (refusal) {
+        console.warn(`[servicecue] refused a landing page save: ${scrub(refusal)}`);
+        error(res, refusal);
         return;
       }
-      json(res, await stageController.setServiceCueConfig(body.serviceTypeIds.map(String)));
+      json(res, await stageController.setServiceCueConfig(body.serviceTypeIds as string[]));
       servicecuePublisher.nudge();
       return;
     }
@@ -161,7 +171,9 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
       }
       try {
         json(res, await parseXlsx(b64));
-      } catch {
+      } catch (err) {
+        // Still the caller's 400 (the cause is nearly always the file), but said, so a fault in the reader can be told from a bad file.
+        console.warn(`[patch] .xlsx import failed: ${scrubCause(errorMessage(err))}`);
         error(res, "Couldn't parse that .xlsx file");
       }
       return;
@@ -174,8 +186,10 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
 
     if (method === "POST" && pathname === "/api/servicecue/roles") {
       const body = await readJsonObject(req);
-      if (!Array.isArray(body.roles)) {
-        error(res, "body.roles (array) required");
+      const refusal = rolesRefusal(body.roles, await stageController.listServiceCueRoles());
+      if (refusal) {
+        console.warn(`[servicecue] refused a roles save: ${scrub(refusal)}`);
+        error(res, refusal);
         return;
       }
       json(res, await stageController.saveServiceCueRoles(body.roles as CategoryRole[]));

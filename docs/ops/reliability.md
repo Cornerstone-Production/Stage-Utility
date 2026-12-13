@@ -492,7 +492,17 @@ says, as a branding upload is checked, while a layout image is held to only what
 a layout upload checks, which has never included its contents. If any file or
 image breaks a rule, the whole restore is refused with each one and the reason,
 and nothing on the machine changes: nothing is written, no stored credential is
-cleared, and nothing that runs in the background is paused. Once the files pass, the
+cleared, and nothing that runs in the background is paused.
+
+The ServiceCue layouts, landing page settings and category roles are the exception:
+one bad field in them never refuses the restore. A field that fails its check is
+dropped (a malformed layout address or `autoNamed`, a service type id or a role member
+that is not text, a role with no id or name), restored as empty (service type ids or
+members that are not a list), or kept as stored for the reader to skip (a layout whose
+columns are not a list). Each is named, with the value it held, on a `[config-snapshot]`
+line, and every other part of the backup restores. Only a file whose top level is the
+wrong type (layouts or roles that are not a list, settings that are not an object) is
+refused. Once the files pass, the
 live poller, the stage controller's timers, the stage plots publisher, writes to the
 screen bindings and the late save of a removed or switched-off target or rule
 ([When a target or rule will not save](#when-a-target-or-rule-will-not-save)) are
