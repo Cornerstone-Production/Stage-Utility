@@ -18,7 +18,7 @@ writeFileSync(file, JSON.stringify([{ id: "a", name: "A", order: 0, columnRoles:
 
 const { serviceCueRoutes } = await import("./servicecue-routes.js");
 const { appSource, servicecuePublisher } = await import("../servicecue-publisher-instance.js");
-const { harness, installPublisherHooks, lastPut, publishAll } = await import("../fixtures/publisher-harness.js");
+const { acceptedDoc, harness, installPublisherHooks, publishAll } = await import("../fixtures/publisher-harness.js");
 installPublisherHooks();
 const { callRoute } = await import("./route-harness.js");
 const { stageController } = await import("../stage-controller.js");
@@ -32,7 +32,7 @@ async function published(): Promise<string> {
   const h = await harness();
   h.source.layouts = () => appSource.layouts();
   await publishAll(h);
-  return lastPut(h, "servicecue-layouts")!;
+  return acceptedDoc(h, "servicecue-layouts") ?? assert.fail("the page did not accept the layouts document");
 }
 
 describe("a ServiceCue layout already stored in a shape no reader takes", () => {

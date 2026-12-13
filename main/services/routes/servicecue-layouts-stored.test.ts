@@ -27,7 +27,7 @@ const { appSource, servicecuePublisher } = await import("../servicecue-publisher
 const { callRoute } = await import("./route-harness.js");
 const { stageController } = await import("../stage-controller.js");
 const { applyViewBundle } = await import("../view-import.js");
-const { harness, installPublisherHooks, lastPut, publishAll } = await import("../fixtures/publisher-harness.js");
+const { acceptedDoc, harness, installPublisherHooks, publishAll } = await import("../fixtures/publisher-harness.js");
 installPublisherHooks();
 servicecuePublisher.nudge = () => undefined;
 
@@ -40,7 +40,7 @@ async function published(): Promise<Layout[]> {
   const h = await harness();
   h.source.layouts = () => appSource.layouts();
   await publishAll(h);
-  return JSON.parse(lastPut(h, "servicecue-layouts")!) as Layout[];
+  return JSON.parse(acceptedDoc(h, "servicecue-layouts") ?? assert.fail("the page did not accept the layouts document")) as Layout[];
 }
 
 const bundle = (layouts: unknown[], views: unknown[] = [{ id: "view-1", name: "Imported", kind: "script", createdAt: 0 }]) =>
