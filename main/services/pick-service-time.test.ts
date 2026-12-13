@@ -85,6 +85,19 @@ describe("mixed and degenerate input", () => {
     assert.ok(pickServiceTime(junk, Date.parse(at("14:30"))) !== null);
   });
 
+  it("never picks a time whose start does not parse over the real next service", () => {
+    // The row has no start to count down to or to key a recording by, and its NaN
+    // start broke the sort, so it could come out first.
+    const junk = t("st-junk", "not a date");
+    assert.equal(pickServiceTime([junk, NINE], Date.parse(at("14:30")))?.id, "st-9");
+    assert.equal(pickServiceTime([NINE, junk, ELEVEN], Date.parse(at("16:15")))?.id, "st-11");
+    assert.equal(pickServiceTime([junk, NINE, ELEVEN], Date.parse(at("18:00")))?.id, "st-11");
+  });
+
+  it("returns null when no time has a start that parses", () => {
+    assert.equal(pickServiceTime([t("st-junk", "not a date")], Date.parse(at("14:30"))), null);
+  });
+
   it("does not care what order PCO returned them in", () => {
     const reversed = [ELEVEN, NINE];
     assert.equal(pickServiceTime(reversed, Date.parse(at("16:15")))?.id, "st-11");
