@@ -105,8 +105,18 @@ describe("the projection", () => {
   });
 
   test("falls back to the rundown's length when Live carries none", () => {
-    const l = live({ lengthSec: 0 });
+    const l = live({ lengthSec: null });
     assert.equal(projectedServiceEndMs(l, PLAN, T0), T0 + 55 * 60 * 1000);
+  });
+
+  test("an item cut to 0:00 or below in Live ends now, not at its planned length", () => {
+    // Live's length offset can take the item to nothing. That is over, so the
+    // rest of the plan runs from now; falling back to the rundown's 5:00 would
+    // project the cut item as still running.
+    const now = T0 + 120_000;
+    for (const lengthSec of [0, -30]) {
+      assert.equal(projectedServiceEndMs(live({ lengthSec }), PLAN, now), now + (1200 + 1800) * 1000, `lengthSec ${lengthSec}`);
+    }
   });
 
   test("treats a later item with no length as zero rather than refusing", () => {

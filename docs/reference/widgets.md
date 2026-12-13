@@ -134,7 +134,9 @@ the plan runs out instead of the drift figure. The drift moves under it when
 length, so it works with no recording running — but where it cannot answer it
 shows a dash rather than a time: no service live, the service already past its
 SERVICE END marker, or a plan whose lengths are not filled in. Items Planning
-Center marks as post-service are left out. The time renders in the app's time zone
+Center marks as post-service are left out. The live item's length includes any
+time added or taken off in Planning Center Live; one cut to 0:00 or below counts as
+over, so the rest of the plan runs from now. The time renders in the app's time zone
 and 12/24-hour setting ([Settings → Advanced](../ops/install-and-config.md#time-zone)),
 so a screen driven from a UTC server still reads the venue's clock.
 

@@ -1,7 +1,8 @@
 // Shared PCO timer logic for the dashboard + stage display. Mirrors PCO's green
 // timer: ALWAYS counts down — to the service start before service ("preservice"),
 // then each item's length while live ("item"). Goes negative (counts past 0) when
-// an item runs over, exactly like PCO. Nothing ever counts up.
+// an item runs over, exactly like PCO, including an item whose length an operator
+// cut to 0:00 or below in Live. Only an item with no length at all counts up.
 
 import { formatHms } from "../../main/services/duration-format.js";
 import { inLiveItem, serviceRunning } from "../../main/services/live-service-gate.js";
@@ -14,7 +15,8 @@ export interface PcoTimer {
    *  `countUp`, this is elapsed seconds (positive, increasing) instead. */
   seconds: number;
   over: boolean;
-  /** True for a live item with no known length — `seconds` counts UP (elapsed). */
+  /** True for a live item with no length at all (`lengthSec` null) — `seconds`
+   *  counts UP (elapsed). A length of 0 or below is over, not this. */
   countUp: boolean;
 }
 
@@ -30,9 +32,11 @@ export function computePcoTimer(pcoLive: PcoLiveDTO | null, serverNow: number): 
   if (pcoLive.mode === "item") {
     if (!serviceRunning(pcoLive) || !pcoLive.liveStartAt) return null;
     const elapsed = (serverNow - Date.parse(pcoLive.liveStartAt)) / 1000;
-    if (pcoLive.lengthSec == null || pcoLive.lengthSec <= 0) {
+    if (pcoLive.lengthSec == null) {
       // Live item with no set length (e.g. a pre-service item) — count UP elapsed so
       // it still reads as live instead of reverting to the service-start countdown.
+      // A length of 0 or below is not this: Live's length offset cut it, and it
+      // counts down past zero into over below.
       return { mode: "item", label: pcoLive.label, seconds: elapsed, over: false, countUp: true };
     }
     const remaining = pcoLive.lengthSec - elapsed;
@@ -131,11 +135,11 @@ export function projectedServiceEndMs(
   if (!Number.isFinite(startMs)) return null;
 
   // PCO Live's length first: it is the rundown's plus the operator's live
-  // length_offset, so it is when the item really ends. The rundown's own length
+  // length_offset, so it is when the item really ends — at 0 or below, the item
+  // is already over and the projection runs from now. The rundown's own length
   // is the fallback for a Live answer that carries none.
-  const live = pcoLive.lengthSec ?? 0;
-  const current = live > 0 ? live : items[idx].lengthSec;
-  if (!(current > 0)) return null;
+  const current = pcoLive.lengthSec ?? items[idx].lengthSec;
+  if (pcoLive.lengthSec == null && !(current > 0)) return null;
 
   let restSec = 0;
   for (let i = idx + 1; i < items.length; i++) {

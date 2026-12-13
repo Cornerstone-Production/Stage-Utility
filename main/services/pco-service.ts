@@ -4,6 +4,7 @@
 import type { PcoAttachmentDTO, PcoItemTypeColor, PcoLiveDTO, PersonCardDTO, PlanDTO, PlanItemDTO, ServiceTypeDTO, TeamMemberDTO, TeamPositionDTO } from "../types/stage.js";
 import { scheduleItems } from "./automation-item-schedule.js";
 import { setAvatarGeometry } from "./avatar-geometry.js";
+import { formatHms, formatSignedHms } from "./duration-format.js";
 import { errorMessage, fetchFailureMessage } from "./errors.js";
 import type { PlanNoteDTO } from "./plan-note-checklist.js";
 import { isServiceEndHeader, isServiceStartHeader } from "./pco-plan-markers.js";
@@ -730,6 +731,17 @@ function toItemColors(raw: unknown, custom: boolean): PcoItemTypeColor[] {
   return out;
 }
 
+/** One live reading of an item's length, and the two PCO values it was made of. */
+interface LiveLengthReading {
+  itemId: string;
+  liveStartAt: string;
+  lengthSec: number | null;
+  /** The rundown's Item.length. */
+  planLen: number;
+  /** Live's ItemTime length_offset. */
+  offset: number;
+}
+
 class PcoService {
   /** One-shot: log the Live session's available actions the first time we drive it. */
   private static loggedLiveActions = false;
@@ -770,6 +782,13 @@ class PcoService {
   /** The live reading's plan times: without them the service time (the countdown
    *  target, and which of the day's services a recorder files under) is unknown. */
   private readonly liveTimesErrors = new RepeatLog("[pco] plan times unavailable to the live reading; the service time is unknown until they read:");
+  /**
+   * The live item's length as last read, per plan, with the two PCO values it is
+   * made of: a change while the same airing runs (an operator editing the item's
+   * length in Live) is logged once, naming which of the two moved.
+   * Per plan because getLive also reads plans other than the followed one.
+   */
+  private readonly liveLengths = new Map<string, LiveLengthReading>();
   /**
    * What PCO last said about our quota. Read from the three rate headers on
    * EVERY response, including failures — see pco-rate-limit.ts for why a constant
@@ -857,6 +876,30 @@ class PcoService {
 
   clearCache(): void {
     this.cache.clear();
+  }
+
+  /**
+   * Log a change to the live item's length within one airing, once per change.
+   * Both raw values are printed — the rundown's Item.length and Live's
+   * length_offset — because which of them a Live edit moves is what the reading
+   * of the length depends on.
+   */
+  private noteLiveLength(key: string, title: string, next: LiveLengthReading): void {
+    const last = this.liveLengths.get(key);
+    this.liveLengths.delete(key);
+    this.liveLengths.set(key, next);
+    // A handful of plans are ever read; keep the newest few.
+    if (this.liveLengths.size > 16) this.liveLengths.delete(this.liveLengths.keys().next().value!);
+    if (!last || last.itemId !== next.itemId || last.liveStartAt !== next.liveStartAt) return;
+    if (last.lengthSec === next.lengthSec && last.planLen === next.planLen && last.offset === next.offset) return;
+    const len = (s: number | null) => (s == null ? "none" : formatHms(s, { negative: "minus" }));
+    const off = (s: number) => formatSignedHms(s);
+    const over = next.lengthSec != null && next.lengthSec <= 0 ? "; no length left, the timer reads as over" : "";
+    console.log(
+      `[pco] live item "${scrub(title)}" length ${scrub(len(last.lengthSec))} -> ${scrub(len(next.lengthSec))} ` +
+        `(Item.length ${scrub(len(last.planLen))} -> ${scrub(len(next.planLen))}, ` +
+        `Live offset ${scrub(off(last.offset))} -> ${scrub(off(next.offset))})${scrub(over)}`,
+    );
   }
 
   /**
@@ -2129,6 +2172,11 @@ class PcoService {
       const offset =
         typeof it.attributes.length_offset === "number" ? it.attributes.length_offset : 0;
       const adjLen = planLen + offset;
+      // Null only for an item with no length at all. An offset that cuts the item
+      // to 0:00 or below is a length that has run out: the timer counts on past
+      // zero into over, as Planning Center shows it, rather than counting up.
+      const lengthSec = planLen > 0 || offset !== 0 ? adjLen : null;
+      this.noteLiveLength(`${serviceTypeId}/${planId}`, planItem.title, { itemId: planItem.id, liveStartAt, lengthSec, planLen, offset });
       // Service-ended: the church marks the end with a "SERVICE END" header; once the
       // live controller reaches/passes it (operators park on a trailing buffer item
       // like "Stream Buffer"/"End of Service"), the service is over. Only trip on an
@@ -2144,7 +2192,7 @@ class PcoService {
         mode: "item",
         currentItemId: itemId,
         label: planItem.title,
-        lengthSec: adjLen > 0 ? adjLen : null,
+        lengthSec,
         liveStartAt,
         targetAt: null,
         serverNow,
