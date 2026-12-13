@@ -90,13 +90,16 @@ export const ROSSTALK_CONFIG_RULES: Record<string, ConfigFieldRule> = {
   family: ["carbonite", "ultrix"],
 };
 
+/** An OSC target's subscribe cadence in seconds, as its panel offers it. */
+export const OSC_SUBSCRIBE_SEC = { min: 1, max: 60 } as const;
+
 /** The config fields OSC targets keep. */
 export const OSC_CONFIG_RULES: Record<string, ConfigFieldRule> = {
   host: "string",
   port: "port",
   subscribeAddress: "string",
   // A timer's cadence, as the panel offers it.
-  subscribeIntervalSec: { min: 1, max: 60 },
+  subscribeIntervalSec: OSC_SUBSCRIBE_SEC,
 };
 
 function ruleText(rule: ConfigFieldRule): string {
