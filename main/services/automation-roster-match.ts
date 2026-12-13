@@ -33,7 +33,12 @@ export type RosterMatch =
  */
 function markerPattern(marker: string, flags: string): RegExp {
   const esc = marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(?<![a-z])${esc}(?![a-z])`, flags);
+  // A digit on the marker's own edge is part of it, so a digit beside that edge
+  // means a longer number ("M10" is not "M1"). A letter edge keeps the letters-only
+  // boundary above, because digits legitimately abut "TB" in "4TB".
+  const before = /^\d/.test(marker) ? "(?<![a-z0-9])" : "(?<![a-z])";
+  const after = /\d$/.test(marker) ? "(?![a-z0-9])" : "(?![a-z])";
+  return new RegExp(`${before}${esc}${after}`, flags);
 }
 
 function hasMarker(notes: string, marker: string): boolean {

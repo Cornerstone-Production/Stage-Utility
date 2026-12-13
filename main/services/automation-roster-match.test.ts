@@ -51,6 +51,19 @@ describe("matchRoster", () => {
     assert.equal(twice.slot, 7);
   });
 
+  it("does not find a marker with digits inside a longer number", () => {
+    // "M1" is not in "M10", and "IEM2" is not in "IEM24": reading them as the
+    // marker gave slot 0 and slot 4 for people who are not marked at all.
+    assert.equal(matchRoster([m("A", "M10 3")], { marker: "M1" }).ok, false);
+    assert.equal(matchRoster([m("A", "IEM24")], { marker: "IEM2" }).ok, false);
+    // A digit may still abut the other side of a marker that ends in one.
+    const r = matchRoster([m("A", "4 M1")], { marker: "M1" });
+    assert.ok(r.ok);
+    assert.equal(r.slot, 4);
+    // And a marker that starts with a digit is not found after one.
+    assert.equal(matchRoster([m("A", "12ND 4")], { marker: "2ND" }).ok, false);
+  });
+
   it("refuses a note whose only number is the marker's own", () => {
     const r = matchRoster([m("A", "IEM2")], { marker: "IEM2" });
     assert.equal(r.ok, false);
