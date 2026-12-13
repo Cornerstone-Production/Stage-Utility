@@ -87,6 +87,11 @@ the same shapes back. The keys, sorted:
 | `state` | `/api/state` |
 
 `<typeId>` and `<planId>` are Planning Center ids: 1 to 20 digits, nothing else.
+The app cuts three docs to what the page reads before it sends them, so a field the
+editor keeps for itself never leaves: `servicecue-config` is the landing page's service
+type ids alone, `servicecue-layouts` each layout's id, name, address (`slug`), order,
+columns, row color and show toggles, and `servicecue-roles` each role's id, name and
+member category names (`servicecue-publish-docs.ts`).
 `plans-upcoming` is answered for exactly that query and no other.
 
 Three docs are also frames (below), and are checked on arrival: `pco-live` and
