@@ -89,21 +89,28 @@ export interface SupervisedChild extends EventEmitter {
 export type SpawnImpl = (binary: string, args: string[]) => SupervisedChild;
 
 /**
- * A running pid's command line, or null if it is not running (or `ps` is
- * unavailable). The real implementation shells out; every test injects a
- * fake so the suite never depends on, or signals, a real host process.
+ * A running pid's command line, or null if it is not running. Rejects when it
+ * cannot tell. The real implementation shells out; every test injects a fake
+ * so the suite never depends on, or signals, a real host process.
  */
 export type PsLookup = (pid: number) => Promise<string | null>;
+
+/** Whether a failed `ps -p` means "no such process": exit 1 with nothing on
+ *  either stream. Anything else (no `ps`, a busybox one refusing the options,
+ *  a killed one) says nothing about the pid. */
+export function psSaysNotRunning(err: unknown): boolean {
+  const e = err as { code?: unknown; stdout?: unknown; stderr?: unknown };
+  return e?.code === 1 && !String(e.stdout ?? "").trim() && !String(e.stderr ?? "").trim();
+}
 
 async function realPsLookup(pid: number): Promise<string | null> {
   try {
     const { stdout } = await execFileAsync("ps", ["-p", String(pid), "-o", "command="]);
     const text = stdout.trim();
     return text.length > 0 ? text : null;
-  } catch {
-    // No such pid, or `ps` itself is unavailable — either way there is
-    // nothing running to report, which is the caller's "do nothing" case.
-    return null;
+  } catch (err) {
+    if (psSaysNotRunning(err)) return null;
+    throw err;
   }
 }
 
@@ -287,7 +294,7 @@ export class RelaySupervisor extends EventEmitter {
     this.binary = binary;
     this.configPath = configPath;
     this.beforeRespawn = beforeRespawn ?? null;
-    this.run++;
+    const run = ++this.run;
     this.stopping = false;
     this.attempt = 0;
     this.setStatus({ state: "starting" });
@@ -305,9 +312,9 @@ export class RelaySupervisor extends EventEmitter {
         const result = this.bookkeepingOutage.ok("relay-leftover-kill", Date.now());
         if (result.log) console.log(`[video] the relay left over from the last run is gone${result.note}`);
       }
-      // A stop() that raced ahead of stopLeftover()'s await already cleared
-      // stopWaiters and set state "off"; honor it rather than spawning anyway.
-      if (this.stopping) return;
+      // A stop() that raced ahead of stopLeftover()'s await already set state
+      // "off", and a start() after it began a run of its own: this one is over.
+      if (run !== this.run) return;
       this.spawnChild();
     } catch (err) {
       this.setStatus({ state: "off" });
@@ -366,7 +373,28 @@ export class RelaySupervisor extends EventEmitter {
     const pid = Number(text.trim());
     if (!Number.isInteger(pid) || pid <= 0) return { kind: "none" };
     const running = async () => (await this.psImpl(pid))?.includes(binary) === true;
-    if (!(await running())) return { kind: "none" };
+    // A lookup that fails is unknown, not "not running". It does not hold the
+    // start: a leftover still holding the ports fails the port check, which
+    // retries on its backoff, and every start looks again.
+    let found: boolean;
+    try {
+      found = await running();
+    } catch (err) {
+      const result = this.bookkeepingOutage.fail("relay-leftover-check", errorMessage(err), Date.now());
+      if (result.log) {
+        console.warn(
+          `[video] could not tell whether a relay left over from the last run (pid ${pid}) is still running: ` +
+            `${scrubCause(errorMessage(err))}; trying again at the next start${result.note}`,
+        );
+      }
+      return { kind: "none" };
+    }
+    const checked = this.bookkeepingOutage.ok("relay-leftover-check", Date.now());
+    if (checked.log) console.log(`[video] the check for a relay left over from the last run is working again${checked.note}`);
+    if (!found) return { kind: "none" };
+    // After a signal, a lookup that fails is read as still running: waited
+    // out, then escalated, never reported as stopped.
+    const stillRunning = () => running().catch(() => true);
     for (const signal of ["SIGTERM", "SIGKILL"] as const) {
       try {
         this.killPid(pid, signal);
@@ -374,7 +402,7 @@ export class RelaySupervisor extends EventEmitter {
         return { kind: "would-not-stop", pid, error: errorMessage(err) };
       }
       for (let waited = 0; waited < LEFTOVER_EXIT_WAIT_MS; waited += LEFTOVER_POLL_MS) {
-        if (!(await running())) {
+        if (!(await stillRunning())) {
           console.log(`[video] stopped a relay left over from the last run (pid ${pid})`);
           return { kind: "stopped", pid };
         }
@@ -570,4 +598,13 @@ export class RelaySupervisor extends EventEmitter {
       this.onExit(null, `could not start: ${errorMessage(err)}`);
     }
   }
+}
+
+/** The leftover check relay-lifecycle.ts runs before every start, on one
+ *  supervisor for the life of the process: its once-per-outage lines are kept
+ *  on the instance, and a new one per attempt said them again every retry. */
+let leftoverChecker: RelaySupervisor | null = null;
+export function stopLeftoverRelay(binary: string): Promise<LeftoverResult> {
+  leftoverChecker ??= new RelaySupervisor();
+  return leftoverChecker.stopLeftover(binary);
 }

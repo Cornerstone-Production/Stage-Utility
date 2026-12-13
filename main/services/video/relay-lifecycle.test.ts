@@ -16,7 +16,8 @@ import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-relay-lifecycle-");
 
-const { RelayLifecycle, relayConnectionState } = await import("./relay-lifecycle.js");
+const { RelayLifecycle, relayConnectionState, REAL_DEPS } = await import("./relay-lifecycle.js");
+const { relayDir } = await import("./acquire.js");
 const { videoService } = await import("./video-service.js");
 const { videoFeedsStore, loadFeedsFile: loadRealFeedsFile } = await import("./feed-store.js");
 const { restartDelayMs } = await import("./supervisor.js");
@@ -1543,4 +1544,20 @@ test("saving ffmpeg's path while the RTSP port is busy does not restart a relay 
   assert.equal(supervisors.length, 1, "the live relay was restarted for nothing");
   assert.equal(supervisors[0]!.stopCalls, 0);
   assert.equal(logs.some((l) => l.includes("restarting to turn")), false, JSON.stringify(logs));
+});
+
+// The real leftover check runs before every start attempt. Built fresh each
+// time, it forgot it had already said relay.pid could not be read, and said it
+// again on every retry.
+test("the real leftover check says a relay.pid it cannot read once, not once per attempt", async (t: TestContext) => {
+  const pidfile = path.join(relayDir(), "relay.pid");
+  await fs.mkdir(pidfile, { recursive: true }); // a directory: EISDIR on read
+  const warned = captureConsole(t, "warn");
+  try {
+    await REAL_DEPS.stopLeftover("mediamtx");
+    await REAL_DEPS.stopLeftover("mediamtx");
+  } finally {
+    await fs.rm(pidfile, { recursive: true, force: true });
+  }
+  assert.equal(warned.filter((l) => l.startsWith("[video] could not read relay.pid:")).length, 1, JSON.stringify(warned));
 });
