@@ -147,7 +147,8 @@ const BAD: Record<string, { value: unknown; says: string }> = {
   "saved-colors.json": { value: ["#ff0000", 42], says: "list of text" },
   "scores-favourites.json": { value: { favourites: "nfl" }, says: "favourites" },
   "servicecue-config.json": { value: { serviceTypeIds: "123" }, says: "serviceTypeIds" },
-  "servicecue-layouts.json": { value: [{ id: "l1", name: "Default", columnRoles: "role-audio" }], says: "columnRoles" },
+  // A layout whose columns are not a list restores, for the reader to skip; a slug a screen could not be pinned to does not.
+  "servicecue-layouts.json": { value: [{ id: "l1", name: "Default", slug: "Not A Slug" }], says: "slug" },
   "servicecue-publish.json": { value: { enabled: true, url: "http://cue.example.org" }, says: "https" },
   "servicecue-roles.json": { value: { roles: [] }, says: "list" },
   "settings.json": { value: { ...(GOOD["settings.json"] as object), accentColor: "red" }, says: "accentColor" },
