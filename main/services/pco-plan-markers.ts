@@ -18,7 +18,9 @@ function normalize(title: string): string {
  *  "service time" sits at), so items above it are pre-service. */
 export function isServiceStartHeader(title: string): boolean {
   const t = normalize(title);
-  return t === "SERVICE START" || t.includes("SERVICE START") || t.includes("START OF SERVICE") || t.includes("SERVICE BEGIN");
+  // Anchored at the front: "Pre-Service Start" and "Countdown to service start"
+  // contain the words and are items above the service, not its start.
+  return /^(SERVICE START|START OF SERVICE|SERVICE BEGIN)/.test(t);
 }
 
 /** True when a header title marks the END of the service — items at/after it are
