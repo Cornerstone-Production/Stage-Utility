@@ -66,6 +66,13 @@ class CalendarBroadcaster {
   /** Whether any of the coalesced callers needed the subscriber gate skipped. */
   private pendingForce = false;
 
+  constructor() {
+    // A new organization's events, or the same events in another zone's day
+    // buckets, are not what the walls hold. Not forced: with no wall showing a
+    // calendar there is nothing to repaint, and the gate still applies.
+    stageController.onCalendarInputsChange((reason) => this.refreshInBackground(reason));
+  }
+
   /** Latest grids by view id — the hello burst's snapshot, so a display opened
    *  mid-month is not blank until something happens to change. */
   getLatest(): Record<string, CalendarGrid> {

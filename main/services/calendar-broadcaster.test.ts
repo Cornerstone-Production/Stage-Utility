@@ -330,3 +330,75 @@ describe("two refreshes at once", () => {
     }
   });
 });
+
+describe("what the grid is built from changing", () => {
+  // The grid is built under one Planning Center organization and one zone's day
+  // buckets. Connecting or clearing credentials, or moving the app time zone,
+  // left the walls on the old grid for up to three minutes. Driven through the
+  // real controller setters; only the read of Planning Center is replaced.
+  const ctl = stageController as unknown as {
+    pcoAppId: string | null;
+    pcoSecret: string | null;
+    refreshServiceWindows: () => Promise<void>;
+  };
+
+  /** The read a change started, if one did. refresh() sets inFlight synchronously. */
+  async function startedRead(): Promise<boolean> {
+    const running = (calendarBroadcaster as unknown as { inFlight: Promise<unknown> | null }).inFlight;
+    if (!running) return false;
+    await running;
+    return true;
+  }
+
+  beforeEach(() => {
+    ctl.refreshServiceWindows = async () => {};
+    ctl.pcoAppId = null;
+    ctl.pcoSecret = null;
+  });
+
+  it("connecting credentials refreshes the grid once", async () => {
+    stageController.setPcoCredentials("app-1", "secret-1");
+    assert.equal(await startedRead(), true);
+    assert.equal(reads, 1);
+    assert.equal(frames.length, 1);
+  });
+
+  it("clearing credentials refreshes the grid once", async () => {
+    stageController.setPcoCredentials("app-1", "secret-1");
+    await startedRead();
+    reads = 0;
+    stageController.setPcoCredentials(null, null);
+    assert.equal(await startedRead(), true);
+    assert.equal(reads, 1);
+  });
+
+  it("applying the same credentials again refreshes nothing", async () => {
+    stageController.setPcoCredentials("app-1", "secret-1");
+    await startedRead();
+    reads = 0;
+    stageController.setPcoCredentials("app-1", "secret-1", "service-time");
+    assert.equal(await startedRead(), false);
+    assert.equal(reads, 0);
+  });
+
+  it("changing the app time zone refreshes the grid once; saving the same zone again does not", async () => {
+    await stageController.setTimezone("America/Chicago");
+    await startedRead();
+    reads = 0;
+    await stageController.setTimezone("America/New_York");
+    assert.equal(await startedRead(), true);
+    assert.equal(reads, 1);
+    reads = 0;
+    await stageController.setTimezone("America/New_York");
+    assert.equal(await startedRead(), false);
+    assert.equal(reads, 0);
+  });
+
+  it("a change does not force past the subscriber gate", async () => {
+    setSubscriberCheck(() => false);
+    stageController.setPcoCredentials("app-2", "secret-2");
+    await startedRead();
+    setSubscriberCheck(() => true);
+    assert.equal(reads, 0);
+  });
+});

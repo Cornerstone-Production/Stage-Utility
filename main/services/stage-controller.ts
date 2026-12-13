@@ -58,6 +58,7 @@ import {
 import { plural } from "./plural.js";
 import { createHash, randomUUID } from "crypto";
 import { scrub, scrubCause, scrubError } from "./scrub.js";
+import { secretsMatch } from "./secret-compare.js";
 import { appTimeZone, clockWithDayOf, hostTimeZone, isValidTimeZone, setAppTimeZone, startOfZonedDay, zonedDateKey, zonedParts } from "./app-timezone.js";
 import { buildGrid, gridWindow, monthAnchor } from "./calendar-grid.js";
 import { errorMessage } from "./errors.js";
@@ -1178,7 +1179,22 @@ export class StageController {
 
   // ── PCO credentials ───────────────────────────────────────────────────
 
+  /** Listeners told when what the calendar grid is built from changed: the
+   *  Planning Center organization, or the zone its days are bucketed in. The
+   *  broadcaster registers itself; the controller cannot import it (it imports
+   *  the controller). */
+  private readonly calendarInputListeners: ((reason: string) => void)[] = [];
+
+  onCalendarInputsChange(listener: (reason: string) => void): void {
+    this.calendarInputListeners.push(listener);
+  }
+
+  private calendarInputsChanged(reason: string): void {
+    for (const listener of this.calendarInputListeners) listener(reason);
+  }
+
   setPcoCredentials(appId: string | null, secret: string | null, countdownTarget?: "plan-start" | "service-time"): void {
+    const changed = appId !== this.pcoAppId || !secretsMatch(secret ?? "", this.pcoSecret ?? "");
     this.pcoAppId = appId;
     this.pcoSecret = secret;
     // Every person read under the old credentials may not hold under the new ones.
@@ -1187,6 +1203,7 @@ export class StageController {
     if (countdownTarget) this.pcoCountdownTarget = countdownTarget;
     this.state = { ...this.state, pcoConfigured: !!(appId && secret) };
     void this.refreshServiceWindows(); // creds (re)applied — (re)compute reconnect windows
+    if (changed) this.calendarInputsChanged("planning center credentials");
     // No broadcast here — called as part of IntegrationManager's setConfig which broadcasts separately.
   }
 
@@ -3681,10 +3698,12 @@ export class StageController {
     const next = tz && tz.trim() ? tz.trim() : null;
     if (next !== null && !isValidTimeZone(next)) throw new Error(`Unknown time zone: ${next}`);
     console.log(`[stage-controller] setTimezone -> ${scrub(next ?? "follow host")} (host is ${scrub(hostTimeZone())})`);
+    const zoneBefore = appTimeZone();
     await this.commitSetting({ timezone: next });
     // After the save (which applies it too): a zone applied before a save that
     // failed moved every schedule while the setting stayed as it was.
     setAppTimeZone(next);
+    if (appTimeZone() !== zoneBefore) this.calendarInputsChanged("time zone change");
     this.state = { ...this.state, hostTimezone: hostTimeZone() };
     this.broadcast();
     return this.state;
