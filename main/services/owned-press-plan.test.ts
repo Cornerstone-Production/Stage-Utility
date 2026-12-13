@@ -81,6 +81,13 @@ describe("planOwnedPress", () => {
     assert.equal(plan.kind === "add" && plan.handOver?.to.objectId, "o2");
   });
 
+  it("treats a rule the Button owns under another command name as its own, and hands it over when shared", async () => {
+    const plan = await planOwnedPress(request({ cue: "btn_zzz" }), facts([ownedRule("btn_a")], [["btn_a", [OTHER].map(use)]]));
+    assert.equal(plan.kind, "add");
+    if (plan.kind !== "add") return;
+    assert.deepEqual(plan.handOver, { id: "r1", to: OTHER });
+  });
+
   it("does not ask for the manifest on an update", async () => {
     const f = facts([ownedRule("btn_old")]);
     f.manifest = () => {

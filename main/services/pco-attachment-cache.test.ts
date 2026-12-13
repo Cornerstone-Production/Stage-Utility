@@ -526,6 +526,8 @@ describe("the extension a cached file gets, and the type it is served as", () =>
     ["image/jpg", "x", "jpg"],
     ["image/gif", "x", "gif"],
     ["image/webp", "x", "webp"],
+    ["application/x-pdf", "x", "pdf"],
+    ["image/pjpeg", "x", "jpg"],
     ["application/octet-stream", "Plot.PNG", "png"],
     [null, "scan.jpeg", "jpeg"],
     [null, "noextension", "bin"],
