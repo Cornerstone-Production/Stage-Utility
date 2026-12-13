@@ -108,24 +108,42 @@ function claiming(files: Record<string, Uint8Array>, claim: number): Uint8Array 
 }
 
 /**
+ * A zip of already-deflated bodies, written stored and then relabelled deflate,
+ * so a test can hand the inflater any bytes. Each entry claims to unpack to
+ * `claim` bytes, or to its own length when there is none.
+ */
+function deflatedZip(bodies: Record<string, Uint8Array>, claim?: number): Uint8Array {
+  const files: Record<string, [Uint8Array, { level: 0 }] | Uint8Array> = { "manifest.json": manifest() };
+  for (const [name, body] of Object.entries(bodies)) files[name] = [body, { level: 0 }];
+  const zip = zipSync(files);
+  const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+  for (let i = 0; i + 4 <= zip.length; i++) {
+    const sig = view.getUint32(i, true);
+    const isBody = (nameAt: number, nameLen: number) =>
+      new TextDecoder().decode(zip.subarray(nameAt, nameAt + nameLen)) in bodies;
+    if (sig === 0x04034b50 && isBody(i + 30, view.getUint16(i + 26, true))) {
+      view.setUint16(i + 8, 8, true);
+      if (claim !== undefined) view.setUint32(i + 22, claim, true);
+    }
+    if (sig === 0x02014b50 && isBody(i + 46, view.getUint16(i + 28, true))) {
+      view.setUint16(i + 10, 8, true);
+      if (claim !== undefined) view.setUint32(i + 24, claim, true);
+    }
+  }
+  return zip;
+}
+
+/**
  * A zip whose one entry claims to be small, inflates to `inflates` bytes of
  * zeros, and then turns to garbage. Inflating it all ends in a corrupt-data
- * error; stopping at the cap ends in the cap's refusal. So which error comes
- * back says how far it was inflated.
+ * error; stopping at a cap ends in the cap's refusal. So which error comes back
+ * says how far it was inflated.
  */
 function lyingBomb(inflates: number): Uint8Array {
   const deflated = deflateSync(new Uint8Array(inflates));
   const body = new Uint8Array(deflated.length - 8 + 64).fill(0xff);
   body.set(deflated.subarray(0, deflated.length - 8));
-  // Stored, so zipSync writes the bytes as they are; then relabelled deflate.
-  const zip = zipSync({ "manifest.json": manifest(), "archive/x/spl.csv": [body, { level: 0 }] });
-  const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
-  for (let i = 0; i + 4 <= zip.length; i++) {
-    const sig = view.getUint32(i, true);
-    if (sig === 0x04034b50) view.setUint16(i + 8, 8, true);
-    if (sig === 0x02014b50) view.setUint16(i + 10, 8, true);
-  }
-  return zip;
+  return deflatedZip({ "archive/x/spl.csv": body });
 }
 
 // ── Size ──
@@ -147,12 +165,12 @@ test("an entry claiming to unpack past the per-entry cap is refused, naming it",
 test("an entry that lies about its size is stopped at the cap, not inflated to the end", () => {
   // 64 MB of zeros under a header claiming a few KB, against a 1 MB cap. Read
   // to the end, it is the garbage after them that fails it.
-  const limits = { total: 1 * MB, entry: 1 * MB };
+  const limits = { total: 1 * MB, entry: 1 * MB, ratio: 1e9 };
   assert.throws(() => unzipBounded(lyingBomb(64 * MB), limits), /spl\.csv in that archive unpacks to more than 1 MB/);
 });
 
 test("the total cap counts what is inflated, not what the entries claim", () => {
-  const limits = { total: 3 * MB, entry: 2 * MB };
+  const limits = { total: 3 * MB, entry: 2 * MB, ratio: 1e9 };
   const zip = claiming(
     { a: new Uint8Array(1.5 * MB), b: new Uint8Array(1.5 * MB), c: new Uint8Array(1.5 * MB) },
     10,
@@ -160,9 +178,45 @@ test("the total cap counts what is inflated, not what the entries claim", () => 
   assert.throws(() => unzipBounded(zip, limits), /That archive unpacks to more than 3 MB/);
 });
 
+test("an entry that packs far tighter than real data is stopped while it inflates", () => {
+  // Honest about its size and under every byte cap: 64 MB of zeros, which no
+  // recorded file compresses like. Read to the end, the garbage after them
+  // fails it instead.
+  const big = { total: 1024 * MB, entry: 1024 * MB, ratio: 100 };
+  assert.throws(() => unzipBounded(lyingBomb(64 * MB), big), /spl\.csv in that archive packs more tightly than any real one/);
+});
+
+test("eight entries just under the per-entry cap, 1 MB zipped, are refused before they reach 1 GB", async (t) => {
+  // Deflated once and listed eight times, each claiming its true 127 MB.
+  const zeros = deflateSync(new Uint8Array(127 * MB));
+  const zip = deflatedZip(Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`archive/x/f${i}.csv`, zeros])), 127 * MB);
+  assert.ok(zip.length < 2 * MB, `${zip.length}`);
+  const before = process.memoryUsage().arrayBuffers;
+  await refused(t, zip, /f0\.csv in that archive packs more tightly than any real one/);
+  assert.ok(process.memoryUsage().arrayBuffers - before < 256 * MB, "it unpacked most of a gigabyte first");
+});
+
+test("the tightest-packing real file, the timeline store, still unpacks", () => {
+  // Pretty-printed JSON of near-identical records: the highest ratio a heavy
+  // install's archive was measured at (about 34 to 1 at 468 services).
+  const services: Record<string, unknown> = {};
+  for (let n = 0; n < 200; n++) {
+    const key = `1234567:${87654321 + n}:${99887766 + n}`;
+    const at = (s: number) => new Date(Date.parse("2024-01-07T14:30:00Z") + n * 2e8 + s * 1000).toISOString();
+    services[key] = {
+      serviceKey: key, serviceDate: at(0).slice(0, 10), startedAt: at(0), endedAt: at(9000), planTitle: "Advent Week 2",
+      items: Array.from({ length: 40 }, (_, i) => ({ itemId: `10000${i}`, title: "Worship Set: Opening Song Title", sequence: i, plannedLengthSec: 300, startedAt: at(i * 225), endedAt: at(i * 225 + 225), actualDurationSec: 225, preService: false })),
+    };
+  }
+  const body = strToU8(JSON.stringify({ services }, null, 2));
+  const zip = zipSync({ "stores/service-timeline.json": [body, { level: 6 }] });
+  assert.ok(body.length / zip.length > 25, `ratio ${body.length / zip.length}`);
+  assert.equal(unzipBounded(zip)["stores/service-timeline.json"]!.length, body.length);
+});
+
 test("an archive under the caps unpacks byte for byte", () => {
   const body = new Uint8Array(3 * MB).map((_, i) => (i * 7919) % 251);
-  const out = unzipBounded(zipSync({ "a/b.bin": body, "c.txt": strToU8("x") }), { total: 4 * MB, entry: 4 * MB });
+  const out = unzipBounded(zipSync({ "a/b.bin": body, "c.txt": strToU8("x") }), { total: 4 * MB, entry: 4 * MB, ratio: 1e9 });
   assert.deepEqual(Object.keys(out).sort(), ["a/b.bin", "c.txt"]);
   assert.deepEqual(out["a/b.bin"], body);
 });

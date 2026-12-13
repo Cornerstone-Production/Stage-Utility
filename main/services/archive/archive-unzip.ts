@@ -16,6 +16,14 @@
 //
 // The largest single entry is stores/spl-history.json, at most about 56 KB a
 // service, 26 MB; ENTRY is four times that, rounded up.
+//
+// RATIO stops what the byte caps allow: eight 127 MB entries of zeros zip to
+// 1 MB and pass both, then fill a gigabyte. Measured on that heavy archive,
+// deflate level 6 as the export writes it: spl.csv 6.5 to 1 (19 for a meter
+// reading one constant metric), attendance.csv 7 (15 in an empty room),
+// events.csv 12, baptism.csv 10, manifest.json 12, the spl, attendance and
+// baptism stores 12 to 14, and service-timeline.json 34, the highest. Zeros
+// pack about 1000 to 1. 100 is three times the highest real file.
 
 import { Unzip, UnzipInflate, unzipSync } from "fflate";
 
@@ -29,9 +37,15 @@ export interface UnzipLimits {
   total: number;
   /** Any one entry, unpacked. */
   entry: number;
+  /** Any one entry, unpacked, per byte it takes in the zip. */
+  ratio: number;
 }
 
-export const ARCHIVE_UNZIP_LIMITS: UnzipLimits = { total: 1024 * MB, entry: 128 * MB };
+export const ARCHIVE_UNZIP_LIMITS: UnzipLimits = { total: 1024 * MB, entry: 128 * MB, ratio: 100 };
+
+/** Unpacked bytes any entry may have beyond its ratio, so a small file that
+ *  happens to pack well is not refused for it. */
+const RATIO_SLACK = 4 * 1024;
 
 /** Compressed bytes handed to the inflater at a time. Deflate's best ratio is
  *  about 1032 to 1, so a cap is overrun by at most about 16 MB before the count
@@ -53,6 +67,12 @@ export function refuseArchive(reason: string): ArchiveRefusedError {
   return new ArchiveRefusedError(reason);
 }
 
+function tooTight(name: string, limits: UnzipLimits): ArchiveRefusedError {
+  return refuseArchive(
+    `${scrub(name, 120)} in that archive packs more tightly than any real one (over ${limits.ratio} to 1). Nothing was imported.`,
+  );
+}
+
 function tooBig(name: string | null, limits: UnzipLimits): ArchiveRefusedError {
   return refuseArchive(
     name === null
@@ -68,22 +88,32 @@ function tooBig(name: string | null, limits: UnzipLimits): ArchiveRefusedError {
  * so an honest bomb is refused at once; it is also what throws on a file that is
  * not a zip. The second inflates for real, a slice at a time, and counts what
  * comes out: a declared size is the uploader's claim, and an entry that lies
- * about it is stopped at the cap rather than after.
+ * about it is stopped at the cap rather than after. So is one that unpacks to
+ * more than `limits.ratio` times the bytes it takes in the zip, counted the
+ * same way.
  *
  * Throws ArchiveRefusedError for a refusal and fflate's own error for a file
  * that is not a readable zip.
  */
 export function unzipBounded(zip: Uint8Array, limits: UnzipLimits = ARCHIVE_UNZIP_LIMITS): Record<string, Uint8Array> {
   let declared = 0;
+  let packed = 0;
+  // Each entry's size in the zip, by name, for one written with its sizes after
+  // its data (the stream reads those only at the end). Their sum cannot pass
+  // the zip's own length, so a lie here cannot buy a bigger ratio allowance.
+  const packedSizes = new Map<string, number[]>();
   unzipSync(zip, {
     filter: ({ name, size, originalSize, compression }) => {
       const unpacked = compression === 0 ? size : originalSize;
       if (unpacked > limits.entry) throw tooBig(name, limits);
       declared += unpacked;
       if (declared > limits.total) throw tooBig(null, limits);
+      packed += size;
+      packedSizes.set(name, [...(packedSizes.get(name) ?? []), size]);
       return false;
     },
   });
+  if (packed > zip.length) throw new Error("the entries claim more bytes than the zip holds");
 
   const files: Record<string, Uint8Array> = {};
   const open = new Set<string>();
@@ -94,6 +124,10 @@ export function unzipBounded(zip: Uint8Array, limits: UnzipLimits = ARCHIVE_UNZI
     open.add(file.name);
     const chunks: Uint8Array[] = [];
     let size = 0;
+    // The stream's own count where the header gives it, else the directory's.
+    const listed = packedSizes.get(file.name)?.shift() ?? 0;
+    const inZip = typeof file.size === "number" && file.size >= 0 ? Math.min(file.size, listed || file.size) : listed;
+    const allowed = inZip * limits.ratio + RATIO_SLACK;
     file.ondata = (err, chunk, final) => {
       if (failure) return;
       if (err) {
@@ -104,6 +138,11 @@ export function unzipBounded(zip: Uint8Array, limits: UnzipLimits = ARCHIVE_UNZI
       total += chunk.length;
       if (size > limits.entry || total > limits.total) {
         failure = tooBig(size > limits.entry ? file.name : null, limits);
+        file.terminate();
+        return;
+      }
+      if (size > allowed) {
+        failure = tooTight(file.name, limits);
         file.terminate();
         return;
       }

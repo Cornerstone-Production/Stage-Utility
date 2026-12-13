@@ -112,8 +112,10 @@ An archive is refused whole, with nothing written, when:
 - it would unpack to more than 1 GB, or any one file in it to more than 128 MB.
   Three services a week for three years is about 210 MB at the size above, and
   about 730 MB if every service ran two and a half hours of sound; its largest
-  file, the sound history, is at most about 26 MB. The size is counted as the
-  archive is unpacked, not taken from what the archive says about itself.
+  file, the sound history, is at most about 26 MB. A file that unpacks to more
+  than 100 times its size in the zip is refused too: the most a real one packs
+  is about 34 to 1. Both are counted as the archive is unpacked, not taken from
+  what the archive says about itself.
 - its manifest or any record in it is not the shape this machine stores: a
   service key that is empty or not text, a time that does not parse, a list that
   is not a list, a number that is not finite. Inspect refuses it before the import
