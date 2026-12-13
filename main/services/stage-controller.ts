@@ -2100,21 +2100,21 @@ export class StageController {
    *
    * Only ever ADDS. Never merges (that guess is the operator's to make) and never
    * removes (a role may cover a category from a different service type).
+   *
+   * `cats` is what the service type defines, read by the caller so that a failed
+   * Planning Center read is told apart from a failed save.
    */
-  async seedServiceCueRoles(serviceTypeId: string): Promise<CategoryRole[]> {
-    let cats: string[];
-    try {
-      cats = await this.listServiceCueNoteCategories(serviceTypeId);
-    } catch (err) {
-      console.log(`[servicecue] could not make roles for service type ${scrub(serviceTypeId)}: ${scrubCause(errorMessage(err))}`);
-      throw err;
+  async seedServiceCueRoles(serviceTypeId: string, cats: string[]): Promise<CategoryRole[]> {
+    if (!this.pcoAppId || !this.pcoSecret) {
+      // Said, because "Make a role for each" doing nothing is otherwise silent.
+      console.log(`[servicecue] made no roles for service type ${scrub(serviceTypeId)}: Planning Center is not connected`);
+      return serviceCueRolesStore.load();
     }
     const roles = await serviceCueRolesStore.load();
     const covered = new Set(roles.flatMap((r) => r.members.map((m) => m.trim().toLowerCase())));
     const missing = cats.filter((c) => !covered.has(c.trim().toLowerCase()));
     if (missing.length === 0) {
-      // Said, because "Make a role for each" doing nothing is otherwise silent: Planning
-      // Center not connected reads as no categories at all.
+      // Said, because "Make a role for each" doing nothing is otherwise silent.
       console.log(`[servicecue] made no roles for service type ${scrub(serviceTypeId)}: ${cats.length ? `all ${scrub(cats.length)} of its categories are in a role` : "Planning Center listed no categories for it"}`);
       return roles;
     }

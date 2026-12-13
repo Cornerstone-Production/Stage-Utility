@@ -8,7 +8,7 @@
 // pcoService; only the network is stubbed.
 
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("stage-note-cats-", { home: true });
@@ -18,6 +18,7 @@ const { stageController } = await import("../stage-controller.js");
 const { pcoService } = await import("../pco-service.js");
 const { callRoute } = await import("./route-harness.js");
 const { captureConsole } = await import("../fixtures/capture-console.js");
+const { serviceCueRolesStore } = await import("../servicecue-roles-store.js");
 
 type Mutable = { pcoAppId: string | null; pcoSecret: string | null };
 const ctl = stageController as unknown as Mutable;
@@ -45,6 +46,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   globalThis.fetch = realFetch;
+  mock.restoreAll();
 });
 
 describe("GET /api/servicecue/note-categories", () => {
@@ -83,5 +85,48 @@ describe("GET /api/servicecue/note-categories", () => {
     } finally {
       Date.now = realNow;
     }
+  });
+});
+
+// Make a role for each reads the same categories, so it fails the same way: a Planning
+// Center read that cannot be done is the upstream's failure, not a 500 from this app.
+describe("POST /api/servicecue/roles/seed", () => {
+  const seed = (serviceTypeId: string) =>
+    callRoute(serviceCueRoutes, "/api/servicecue/roles/seed", { method: "POST", body: { serviceTypeId } });
+
+  it("answers 502 and logs [pco] when Planning Center cannot be read, as the note categories route does", async (t) => {
+    status = 401;
+    const lines = captureConsole(t, "warn", "log");
+    const res = await seed("100");
+    assert.equal(res.status, 502, JSON.stringify(res.json));
+    assert.match(lines.join("\n"), /\[pco\] roles seed read failed/);
+  });
+
+  it("answers 400 for an id that is not a Planning Center id, and asks nobody", async (t) => {
+    captureConsole(t, "warn", "log");
+    const res = await seed("../x");
+    assert.equal(res.status, 400, JSON.stringify(res.json));
+    assert.equal(asked, 0);
+  });
+
+  it("says Planning Center is not connected, not that it listed no categories", async (t) => {
+    ctl.pcoAppId = null;
+    ctl.pcoSecret = null;
+    const lines = captureConsole(t, "warn", "log");
+    const res = await seed("100");
+    assert.equal(res.status, 200, JSON.stringify(res.json));
+    assert.equal(asked, 0);
+    const said = lines.filter((l) => l.startsWith("[servicecue]")).join("\n");
+    assert.match(said, /Planning Center is not connected/);
+    assert.doesNotMatch(said, /listed no categories/);
+  });
+
+  it("does not call a failed save a Planning Center outage: no 502, no [pco] line", async (t) => {
+    mock.method(serviceCueRolesStore, "save", async () => {
+      throw new Error("ENOSPC: no space left on device");
+    });
+    const lines = captureConsole(t, "warn", "log");
+    await assert.rejects(() => seed("100"), /ENOSPC/, "the save failure was answered as something else");
+    assert.doesNotMatch(lines.join("\n"), /\[pco\]/);
   });
 });
