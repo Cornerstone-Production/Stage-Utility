@@ -71,8 +71,10 @@ control / telemetry (Shure networked gear uses TCP 2202).
 toggle → **Add connection** → pick the provider, name it, and enter Device IP,
 TCP Port, and Number of Channels (Number of Bays for an SBC charger: two per
 SBC220, up to four linked behind one IP) → enable it → **Test connection**. The global
-meter rate is set once and applies to all wireless gear; it defaults to 1000 ms, is never
-below 100 ms, and changing it reconnects every connection.
+meter rate is set once and applies to all wireless gear; it defaults to 1000 ms, runs
+from 100 ms to 60 000 ms (one minute), and changing it reconnects every connection. A
+rate saved past a minute before that ceiling existed is left in the settings and run at
+one minute, with a `[wireless]` line on `/log` at start-up, until it is set again.
 
 **On a layout:** add object → wireless:
 - **Wireless summary** — online count (`online/total`), the lowest battery %, and

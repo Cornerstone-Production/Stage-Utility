@@ -35,8 +35,15 @@ export function normalizeCaptionColor(color: string): string {
 /** The longest keyword that starts the baptism testimonies by itself. */
 export const MAX_TESTIMONY_KEYWORD = 80;
 
-/** The shortest wireless metering interval: 0 would be a busy loop. */
-const MIN_METER_RATE_MS = 100;
+/**
+ * The wireless metering interval's range. Under 100 ms is a busy loop that
+ * floods the LAN with polls. Over a minute, a pack going flat or out of range is
+ * not seen for too long, and much further on the value no longer fits a timer:
+ * Node runs a delay past 2^31-1 ms as 1 ms. Shure documents METER_RATE as five
+ * digits, 100 to 99999 ms, for its MXA and SLX-D lines; the ceiling sits inside
+ * that (unchecked against ULX-D, Axient and PSM, which take the same command).
+ */
+export const METER_RATE_MS = { min: 100, max: 60_000 } as const;
 
 /**
  * A user-entered base URL: trimmed, `http://` when it names no scheme, no
@@ -98,7 +105,7 @@ export function clampOscFeedbackPort(port: number): number {
 }
 
 export function clampMeterRate(ms: number): number {
-  return Math.max(MIN_METER_RATE_MS, Math.floor(ms));
+  return clamp(Math.floor(ms), METER_RATE_MS.min, METER_RATE_MS.max);
 }
 
 /** The automatic-backup schedule as setSchedule stores it. */

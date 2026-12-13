@@ -18,7 +18,7 @@ import { broadcast } from "./broadcaster.js";
 import { deviceManager, failureFields } from "./device-manager.js";
 import { secretsStore } from "./secrets.js";
 import { settingsStore } from "./settings-store.js";
-import { clampMeterRate } from "./settings-rules.js";
+import { METER_RATE_MS, clampMeterRate } from "./settings-rules.js";
 import {
   allCredentialKeys,
   foldSecrets,
@@ -85,7 +85,17 @@ class WirelessManager {
   async init(): Promise<void> {
     console.log("[wireless] init");
     const settings = await settingsStore.load();
-    this.meterRateMs = settings.wirelessMeterRateMs ?? 1000;
+    // Held to the range a save is, without rewriting the file: a rate saved
+    // before the ceiling existed runs at the ceiling, and says so, until the
+    // operator sets one.
+    const saved = settings.wirelessMeterRateMs;
+    this.meterRateMs = typeof saved === "number" && Number.isFinite(saved) ? clampMeterRate(saved) : 1000;
+    if (saved !== undefined && saved !== this.meterRateMs) {
+      console.warn(
+        `[wireless] the saved meter rate of ${scrub(saved)} ms is outside ${scrub(METER_RATE_MS.min)}..${scrub(METER_RATE_MS.max)} ms; ` +
+          `running at ${scrub(this.meterRateMs)} ms until it is set again`,
+      );
+    }
     deviceManager.setMeterRate(this.meterRateMs);
 
     const configs = await wirelessStore.load();

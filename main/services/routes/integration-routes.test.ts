@@ -52,6 +52,17 @@ test("a negative meter rate is refused", async () => {
   assert.equal(out.status, 400);
 });
 
+test("a meter rate past the ceiling is refused, not saved", async () => {
+  // 3e9 ms was once saved, and setInterval ran it as 1 ms.
+  const before = wirelessManager.getMeterRate();
+  for (const ms of [60_001, 3e9]) {
+    const out = await callRoute(integrationRoutes, "/api/wireless/meter-rate", { method: "POST", body: { ms } });
+    assert.equal(out.status, 400, `${ms} should be refused`);
+    assert.match(String((out.json as { error: string }).error), /at most 60000/);
+  }
+  assert.equal(wirelessManager.getMeterRate(), before);
+});
+
 test("NaN and Infinity are refused", async () => {
   // JSON has no literal for either, so they arrive as raw tokens. Without the
   // isFinite check, Infinity reaches setInterval and NaN becomes a 0ms interval.

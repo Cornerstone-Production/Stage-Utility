@@ -91,7 +91,9 @@ const CASES: Record<string, Case> = {
   splVisibleMetrics: { bad: "laeq", says: "list" },
   taperWindow: { in: { preMin: 30.4, postMin: 400, extra: 1 }, out: { preMin: 30, postMin: 240 } },
   timezone: { bad: "Mars/Olympus_Mons", says: "time zone" },
-  wirelessMeterRateMs: { in: 0, out: 100 },
+  // Clamped, not refused: a backup from an install that saved 3e9 before the
+  // ceiling existed still restores, at a rate a timer can hold.
+  wirelessMeterRateMs: { in: 3e9, out: 60_000 },
 };
 
 /** Further rules, beyond the one case per key above: values a setter refuses. */
@@ -206,6 +208,12 @@ describe("settings.json restore check", () => {
     const lines = warnings.filter((w) => w.includes("[config-snapshot]") && w.includes("publicUrl"));
     assert.equal(lines.length, bad.length, warnings.join("\n"));
     for (const line of lines) assert.doesNotMatch(line, /hunter22|ter22|admin/, line);
+  });
+
+  test("a meter rate under the floor restores at the floor", async () => {
+    const result = await settingsRestoreCheck({ wirelessMeterRateMs: 0 });
+    assert.ok(result.ok);
+    assert.deepEqual(result.value, { wirelessMeterRateMs: 100 });
   });
 
   test("a key no code reads is dropped", async () => {
