@@ -14,7 +14,7 @@ import { clamp } from "./clamp.js";
 import { scrub } from "./scrub.js";
 
 /** The longest delay Node keeps as given. */
-export const MAX_TIMER_MS = 2 ** 31 - 1;
+export const MAX_TIMER_MS = 2_147_483_647; // 2 ** 31 - 1
 
 // A NaN delay is a bug upstream, never data (JSON cannot hold NaN), and Node
 // would run it as 1 ms. It is not thrown: these are armed from timer callbacks
@@ -39,19 +39,17 @@ export const MAX_TIMER_MS = 2 ** 31 - 1;
 export function armTimeout(fn: () => void, ms: number): NodeJS.Timeout {
   if (Number.isNaN(ms) || ms === Infinity) {
     console.error(`[timers] a timeout was asked to wait ${scrub(String(ms))} ms; it will never fire (${scrub(callerLine())})`);
+    return setInterval(() => {}, MAX_TIMER_MS);
   }
-  const wait = Number.isNaN(ms) ? Infinity : Math.max(0, ms);
+  const wait = Math.max(0, ms);
   if (wait <= MAX_TIMER_MS) return setTimeout(fn, wait);
   const steps = Math.ceil(wait / MAX_TIMER_MS);
   let left = steps;
-  const handle = setInterval(
-    () => {
-      if (--left > 0) return;
-      clearInterval(handle);
-      fn();
-    },
-    Number.isFinite(steps) ? Math.ceil(wait / steps) : MAX_TIMER_MS,
-  );
+  const handle = setInterval(() => {
+    if (--left > 0) return;
+    clearInterval(handle);
+    fn();
+  }, Math.ceil(wait / steps));
   return handle;
 }
 

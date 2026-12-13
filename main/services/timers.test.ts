@@ -329,7 +329,7 @@ const ALLOWED: readonly (readonly [site: string, reason: string])[] = [
   ["main/services/remote-server.ts:start: setInterval(…, SSE_HEARTBEAT_MS)", "a constant in types/sse.ts"],
   ["main/services/servicecue-publisher.ts:begin: setInterval(…, this.timings.heartbeatMs)", "DEFAULT_TIMINGS (30 s), shortened only by a test"],
   ["main/services/timers.ts:armInterval: setInterval(…, every)", "the helper: clamped to 1 ms..MAX_TIMER_MS above"],
-  ["main/services/timers.ts:armTimeout: setInterval(…, Number.isFinite(steps) ? Math.ceil(wait / steps) : MAX_TIMER_MS)", "the helper: each step is at most MAX_TIMER_MS"],
+  ["main/services/timers.ts:armTimeout: setInterval(…, Math.ceil(wait / steps))", "the helper: each step is at most MAX_TIMER_MS"],
   ["main/services/timers.ts:armTimeout: setTimeout(…, wait)", "the helper: only when wait is 0..MAX_TIMER_MS"],
   ["main/services/video/video-service.ts:setInterval: setInterval(…, ms)", SEAM + " (STATUS_POLL_MS)"],
   ["main/services/video/video-service.ts:setInterval: setInterval(…, ms)", SEAM + " (PROBE_INTERVAL_MS, through probe-scheduler.ts)"],
