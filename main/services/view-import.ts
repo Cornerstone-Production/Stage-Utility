@@ -455,7 +455,8 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
 
   const svIncoming = bundledServiceCueLayouts(bundle.sideData);
   const svAfter = await serviceCueLayoutsStore.load();
-  const svHave = new Set(svAfter.map((l) => l.id));
+  // A stored layout the reader skips still holds its id: an imported one must not take it.
+  const svHave = new Set([...svAfter.map((l) => l.id), ...(await serviceCueLayoutsStore.unreadableIds())]);
   if (svIncoming.length) {
     // One pass, in the same shape as SavedList.addMissing: `svHave` has to grow
     // as we go. Filtering the add-list up front instead let two incoming presets

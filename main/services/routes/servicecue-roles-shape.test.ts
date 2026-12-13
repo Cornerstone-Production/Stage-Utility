@@ -22,8 +22,9 @@ describe("POST /api/servicecue/roles", () => {
       { id: "r", name: "R", members: "Audio" },
       { id: "r", name: "R", members: [null] },
       { id: 5, name: "R", members: [] },
-      { id: "r", name: "N".repeat(201), members: [] },
-      { id: "r", name: "R", members: ["M".repeat(201)] },
+      { id: "r", name: "N".repeat(501), members: [] },
+      { id: "i".repeat(201), name: "R", members: [] },
+      { id: "r", name: "R", members: ["M".repeat(501)] },
       { id: "r", name: "R", members: Array.from({ length: 201 }, (_, i) => `m${i}`) },
     ]) {
       const r = await post([role]);

@@ -17,28 +17,40 @@ const store = new DataStore<CategoryRole[]>("servicecue-roles.json", [], "config
 
 store.onSaved(announceServiceCueListsSaved);
 
-/** At most this many roles, members in a role, and characters in a role's id, name or member. */
+/** At most this many roles in a save that adds to the list, and members in a role. */
 export const MAX_ROLES = 500;
 export const MAX_ROLE_MEMBERS = 200;
-export const MAX_ROLE_TEXT = 200;
+/** At most this many characters in a role's id. Opaque, and made from a name cut to fit (idFor). */
+export const MAX_ROLE_ID = 200;
+/** At most this many characters in a role's name or a member. Past any Planning Center
+ *  category name: a member is matched to a category whole, so it is never cut. */
+export const MAX_ROLE_TEXT = 500;
 
-const roleText = (v: unknown): v is string => typeof v === "string" && v.length <= MAX_ROLE_TEXT;
+const isText = (v: unknown): v is string => typeof v === "string";
 
 /**
- * Why POST /api/servicecue/roles refuses this list, or null: at most MAX_ROLES roles, each
- * with a text id and name and a list of text members, within the bounds above. A field a role
- * does not have is not a refusal; cleanRoles drops it.
+ * Why POST /api/servicecue/roles refuses this list, or null.
+ *
+ * Its shape always: a list of roles, each with a text id and name and, when it has members,
+ * a list of text. Its sizes (MAX_* above) only for what the save changes: a role `stored`
+ * already holds as it is saves back, so nothing an older build stored or seeded is refused
+ * for its length. A field a role does not have is not a refusal; cleanRoles drops it.
  */
-export function rolesRefusal(raw: unknown): string | null {
+export function rolesRefusal(raw: unknown, stored: readonly CategoryRole[]): string | null {
   if (!Array.isArray(raw)) return "body.roles (array) required";
-  if (raw.length > MAX_ROLES) return `At most ${MAX_ROLES} roles.`;
+  if (raw.length > MAX_ROLES && raw.length > stored.length) return `At most ${MAX_ROLES} roles.`;
+  const before = new Map(stored.map((r) => [r.id, r]));
   for (const [i, r] of raw.entries()) {
     const which = `Role ${i + 1}`;
-    if (!isRecord(r) || !roleText(r.id) || !roleText(r.name)) return `${which} needs an id and a name of at most ${MAX_ROLE_TEXT} characters.`;
-    if (r.members === undefined) continue;
-    if (!Array.isArray(r.members) || r.members.length > MAX_ROLE_MEMBERS || !r.members.every(roleText)) {
-      return `${which}'s members must be a list of at most ${MAX_ROLE_MEMBERS} category names, each at most ${MAX_ROLE_TEXT} characters.`;
-    }
+    if (!isRecord(r) || !isText(r.id) || !isText(r.name)) return `${which} needs an id and a name.`;
+    if (r.members !== undefined && (!Array.isArray(r.members) || !r.members.every(isText))) return `${which}'s members must be a list of category names.`;
+    const prev = before.get(r.id);
+    if (!prev && r.id.length > MAX_ROLE_ID) return `${which}'s id is longer than ${MAX_ROLE_ID} characters.`;
+    if (r.name.length > MAX_ROLE_TEXT && r.name !== prev?.name) return `${which}'s name is longer than ${MAX_ROLE_TEXT} characters.`;
+    const members = (r.members ?? []) as string[];
+    const had = new Set(prev?.members ?? []);
+    if (members.length > MAX_ROLE_MEMBERS && members.length > had.size) return `${which} has more than ${MAX_ROLE_MEMBERS} members.`;
+    if (members.some((m) => m.length > MAX_ROLE_TEXT && !had.has(m))) return `${which} has a member longer than ${MAX_ROLE_TEXT} characters.`;
   }
   return null;
 }
@@ -63,7 +75,9 @@ export function cleanRoles(roles: readonly unknown[]): CategoryRole[] {
  *  loses its category, and two names can reduce to one id ("A&V", "A V"), so the bare
  *  id may already belong to another role. */
 export function idFor(name: string, taken: Set<string>): string {
-  const base = `role-${slugText(name)}`;
+  // Cut so that the id, with "role-" and a numeric suffix, is within MAX_ROLE_ID. The name and
+  // its member are kept whole: they are what matches a Planning Center category.
+  const base = `role-${slugText(name, { max: 190 })}`;
   const id = firstFree(base, (s) => taken.has(s));
   taken.add(id);
   return id;

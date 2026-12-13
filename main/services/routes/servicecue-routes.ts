@@ -186,7 +186,7 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
 
     if (method === "POST" && pathname === "/api/servicecue/roles") {
       const body = await readJsonObject(req);
-      const refusal = rolesRefusal(body.roles);
+      const refusal = rolesRefusal(body.roles, await stageController.listServiceCueRoles());
       if (refusal) {
         console.warn(`[servicecue] refused a roles save: ${scrub(refusal)}`);
         error(res, refusal);

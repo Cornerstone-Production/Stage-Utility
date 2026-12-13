@@ -1,30 +1,42 @@
 // servicecue-layout-shape.ts — what a stored ServiceCue layout may hold.
 //
 // One table, keyed by every field of ServiceCueLayout, so a field added to the type does
-// not compile until it is given a check here. The save route refuses a layout that fails
-// it and drops a field the table does not name; the store's reader skips a stored one that
-// fails it, so a single bad entry can never stop every read and save of the list.
+// not compile until it is given a check here. Two kinds of rule:
+//
+//   - its SHAPE (the type of each field): the save route refuses a layout that breaks it,
+//     and the store's reader skips a stored one that does, so one bad entry can never stop
+//     every read and save of the list;
+//   - its SIZE (how long a text or list may be): checked only on a save, and only on a value
+//     the save changes. A layout stored by an older build over a size still reads, publishes
+//     and saves back as it is.
+//
+// A field the table does not name is dropped by every save, and said (withKnownFields).
 
 import type { ServiceCueLayout } from "../types/stage.js";
 import { isRecord } from "../types/is-record.js";
+import { sameJson } from "./canonical-json.js";
+import type { Reserved } from "./servicecue-slug.js";
 import { scrub } from "./scrub.js";
 
-/** At most this many layouts in one save. */
+/** At most this many layouts in a save that adds to the list. */
 export const MAX_LAYOUTS = 200;
-/** At most this many characters in a layout's id, name, slug or any role or category name. */
+/** At most this many characters in a layout's id, name or slug. */
 export const MAX_LAYOUT_TEXT = 200;
+/** At most this many characters in a role id or category name a layout names. Past any
+ *  Planning Center category name, since those are matched whole and never cut. */
+export const MAX_LAYOUT_COLUMN_TEXT = 500;
 /** At most this many columns in a layout. */
 export const MAX_LAYOUT_COLUMNS = 200;
 
 type Check = (v: unknown) => boolean;
 
-const text: Check = (v) => typeof v === "string" && v.length <= MAX_LAYOUT_TEXT;
+const text: Check = (v) => typeof v === "string";
 const textOrNull: Check = (v) => v === null || text(v);
-const textList: Check = (v) => Array.isArray(v) && v.length <= MAX_LAYOUT_COLUMNS && v.every(text);
+const textList: Check = (v) => Array.isArray(v) && v.every(text);
 const flag: Check = (v) => typeof v === "boolean";
 const ROW_COLORS: readonly unknown[] = ["pco", "category", "none"];
 
-/** Sorted, one field to a line. */
+/** The shape of each field. Sorted, one field to a line. */
 const FIELD_CHECKS = {
   accentDepartment: textOrNull,
   accentRole: textOrNull,
@@ -47,14 +59,28 @@ const FIELD_CHECKS = {
   slug: text,
 } satisfies Record<keyof ServiceCueLayout, Check>;
 
+const within = (max: number): Check => (v) => typeof v !== "string" || v.length <= max;
+const listWithin: Check = (v) => !Array.isArray(v) || (v.length <= MAX_LAYOUT_COLUMNS && v.every(within(MAX_LAYOUT_COLUMN_TEXT)));
+
+/** The size of each field that has one, checked only on a value a save changes. Sorted. */
+const SIZE_CHECKS: Partial<Record<keyof ServiceCueLayout, Check>> = {
+  accentDepartment: within(MAX_LAYOUT_COLUMN_TEXT),
+  accentRole: within(MAX_LAYOUT_COLUMN_TEXT),
+  columnRoles: listWithin,
+  columns: listWithin,
+  id: within(MAX_LAYOUT_TEXT),
+  name: within(MAX_LAYOUT_TEXT),
+  slug: within(MAX_LAYOUT_TEXT),
+};
+
 const FIELDS = new Map<string, Check>(Object.entries(FIELD_CHECKS));
 /** The field `rowColor` shipped as; migrateLayouts renames it, and the reader still takes it. */
 const LEGACY_ROW_COLOR = "rowColour";
 
 /**
- * Why `raw` cannot be read as a layout, or null when it can, naming it as `which`: a known field
- * of the wrong type or size. A field the table does not name is not a problem: a layout
- * saved by another build can carry one, and every reader and save drops it (knownFields).
+ * Why `raw` cannot be read as a layout, or null when it can, naming it as `which`: no text
+ * id and name, or a known field of the wrong type. A field the table does not name is not a
+ * problem: a layout saved by another build can carry one, and every save drops it.
  */
 export function layoutProblem(raw: unknown, which: string): string | null {
   if (!isRecord(raw) || typeof raw.id !== "string" || typeof raw.name !== "string") return `${which} needs an id and a name.`;
@@ -65,13 +91,32 @@ export function layoutProblem(raw: unknown, which: string): string | null {
   return null;
 }
 
-/** Why a save's list is refused, or null: a list of at most MAX_LAYOUTS layouts, each passing layoutProblem. */
+/** Why a save's list is refused for its shape, or null: a list, each entry passing layoutProblem. */
 export function layoutsRefusal(raw: unknown): string | null {
   if (!Array.isArray(raw)) return "body.layouts (array) required";
-  if (raw.length > MAX_LAYOUTS) return `At most ${MAX_LAYOUTS} layouts.`;
   for (const [i, l] of raw.entries()) {
     const problem = layoutProblem(l, `Layout ${i + 1}`);
     if (problem) return problem;
+  }
+  return null;
+}
+
+/**
+ * Why a save of `incoming` (already passing layoutsRefusal) is refused for a size, or null.
+ * A value the stored layout of the same id already has is not checked, so what an older
+ * build stored saves back as it is; and the count only when the save makes the list longer.
+ */
+export function layoutsSizeRefusal(incoming: readonly ServiceCueLayout[], stored: readonly ServiceCueLayout[]): string | null {
+  if (incoming.length > MAX_LAYOUTS && incoming.length > stored.length) return `At most ${MAX_LAYOUTS} layouts.`;
+  const before = new Map(stored.map((l) => [l.id, l as unknown as Record<string, unknown>]));
+  for (const [i, l] of incoming.entries()) {
+    const prev = before.get(l.id);
+    for (const [key, fits] of Object.entries(SIZE_CHECKS)) {
+      const value = (l as unknown as Record<string, unknown>)[key];
+      if (value === undefined || fits(value)) continue;
+      if (key === "id" ? prev !== undefined : prev !== undefined && sameJson(value, prev[key])) continue;
+      return `Layout ${i + 1}'s ${key} is too long.`;
+    }
   }
   return null;
 }
@@ -108,6 +153,12 @@ export function splitStored(list: readonly unknown[]): { readable: Record<string
     } else readable.push(entry as Record<string, unknown>);
   });
   return { readable, unreadable, problems };
+}
+
+/** The ids, names and well-formed addresses the unreadable entries still hold (Reserved). */
+export function reservedBy(unreadable: readonly unknown[]): Reserved {
+  const text = (key: string) => unreadable.flatMap((e) => (isRecord(e) && typeof e[key] === "string" ? [e[key]] : []));
+  return { ids: text("id"), names: text("name"), slugs: text("slug").filter((slug) => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) };
 }
 
 /** The names of dropped fields a log line shows, and how many characters of each. */

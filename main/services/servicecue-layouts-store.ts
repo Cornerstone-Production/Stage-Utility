@@ -5,16 +5,15 @@
 
 import type { ServiceCueLayout } from "../types/stage.js";
 import { DataStore } from "./data-store.js";
-import { isRecord } from "../types/is-record.js";
 import { checked, namedEntries, optional, refuse } from "./restore-check.js";
 import { RepeatLog } from "./repeat-log.js";
 import { scrub } from "./scrub.js";
-import { knownFields, splitStored, withKnownFields } from "./servicecue-layout-shape.js";
+import { knownFields, layoutsSizeRefusal, reservedBy, splitStored, withKnownFields } from "./servicecue-layout-shape.js";
 import { SERVICECUE_LOG_TAG } from "./servicecue-legacy-names.js";
 import { announceServiceCueListsSaved } from "./servicecue-lists-changed.js";
 import { serviceCueRolesStore } from "./servicecue-roles-store.js";
 import { migrateLayouts } from "./servicecue-layout-migration.js";
-import { assignSlugs, isSlug, prepareLayoutsImport, prepareLayoutsSave } from "./servicecue-slug.js";
+import { assignSlugs, isSlug, LayoutNameRefused, prepareLayoutsImport, prepareLayoutsSave, type Reserved } from "./servicecue-slug.js";
 
 // No starter layouts. They used to hardcode category names — "Audio", "Stage Manager",
 // "MD + Playback Tech" — which only exist in some churches, and in this org only in some
@@ -48,10 +47,11 @@ const unreadableLog = new RepeatLog("[servicecue-layouts] skipped stored layouts
  * write below puts the unreadable ones back after the rest, untouched: the reader leaves
  * them out, and nothing deletes them.
  */
-async function read(): Promise<{ layouts: ServiceCueLayout[]; unreadable: unknown[] }> {
+async function read(): Promise<{ layouts: ServiceCueLayout[]; unreadable: unknown[]; reserved: Reserved }> {
   const raw: unknown = await store.load();
   const list: unknown[] = Array.isArray(raw) ? raw : [];
   const { readable, unreadable, problems } = splitStored(list);
+  const reserved = reservedBy(unreadable);
   const said = problems.length ? unreadableLog.fail(problems.join(" "), Date.now()) : unreadableLog.ok(Date.now());
   if (said.line) console.warn(scrub(said.line));
   const roles = await serviceCueRolesStore.load();
@@ -60,10 +60,10 @@ async function read(): Promise<{ layouts: ServiceCueLayout[]; unreadable: unknow
   // failed a read, its save is refused, so the migration would stop half-way.
   // Slugs are only added to what is returned, never written, for the same reason.
   if (store.refusingSaves() || serviceCueRolesStore.refusingSaves()) {
-    return { layouts: assignSlugs(readable.map(knownFields)), unreadable };
+    return { layouts: assignSlugs(readable.map(knownFields), reserved.slugs), unreadable, reserved };
   }
   const migrated = migrateLayouts(readable as unknown as ServiceCueLayout[], roles);
-  const slugged = assignSlugs(migrated.layouts);
+  const slugged = assignSlugs(migrated.layouts, reserved.slugs);
   // Runs on every load rather than behind a version stamp, so it must be idempotent —
   // only persist when the migration or the slugs actually changed something. A field a
   // layout does not have is left out of what is returned, not written away on a read:
@@ -74,7 +74,7 @@ async function read(): Promise<{ layouts: ServiceCueLayout[]; unreadable: unknow
     console.log("[servicecue-layouts] migrated saved layouts (category names to roles, URL slugs)");
   }
   const layouts = slugged.map((l) => knownFields(l as unknown as Record<string, unknown>));
-  return { layouts, unreadable };
+  return { layouts, unreadable, reserved };
 }
 
 async function load(): Promise<ServiceCueLayout[]> {
@@ -87,15 +87,18 @@ export const serviceCueLayoutsStore = {
   /** The ids of stored entries the reader leaves out (splitStored). A view pinned to one
    *  keeps its pin: the layout is still on disk, waiting to be repaired. */
   async unreadableIds(): Promise<string[]> {
-    return (await read()).unreadable.flatMap((l) => (isRecord(l) && typeof l.id === "string" ? [l.id] : []));
+    return [...(await read()).reserved.ids];
   },
 
   /** Saves the list and returns it as stored, with the slugs the server decided (see
    *  prepareLayoutsSave). Throws LayoutNameRefused, having written nothing, for a name
    *  the rules refuse. */
   async save(layouts: ServiceCueLayout[]): Promise<ServiceCueLayout[]> {
-    const { layouts: stored, unreadable } = await read();
-    const out = prepareLayoutsSave(withKnownFields(layouts as unknown as Record<string, unknown>[], "a layout save"), stored);
+    const { layouts: stored, unreadable, reserved } = await read();
+    const incoming = withKnownFields(layouts as unknown as Record<string, unknown>[], "a layout save");
+    const tooBig = layoutsSizeRefusal(incoming, stored);
+    if (tooBig) throw new LayoutNameRefused(tooBig);
+    const out = prepareLayoutsSave(incoming, stored, reserved);
     await store.save([...out, ...(unreadable as ServiceCueLayout[])]);
     return out;
   },
@@ -104,8 +107,8 @@ export const serviceCueLayoutsStore = {
    *  refuses: a name already here is changed to a free one, and `renamed` says which (see
    *  prepareLayoutsImport). */
   async importLayouts(incoming: ServiceCueLayout[]): Promise<{ from: string; to: string }[]> {
-    const { layouts: stored, unreadable } = await read();
-    const { layouts, renamed } = prepareLayoutsImport(withKnownFields(incoming as unknown as Record<string, unknown>[], "a layout import"), stored);
+    const { layouts: stored, unreadable, reserved } = await read();
+    const { layouts, renamed } = prepareLayoutsImport(withKnownFields(incoming as unknown as Record<string, unknown>[], "a layout import"), stored, reserved);
     await store.save([...layouts, ...(unreadable as ServiceCueLayout[])]);
     return renamed;
   },
