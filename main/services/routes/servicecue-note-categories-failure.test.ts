@@ -122,7 +122,8 @@ describe("POST /api/servicecue/roles/seed", () => {
   });
 
   it("does not call a failed save a Planning Center outage: no 502, no [pco] line", async (t) => {
-    mock.method(serviceCueRolesStore, "save", async () => {
+    // Seeding adds through update(), on the roles committed when it runs.
+    mock.method(serviceCueRolesStore, "update", async () => {
       throw new Error("ENOSPC: no space left on device");
     });
     const lines = captureConsole(t, "warn", "log");
