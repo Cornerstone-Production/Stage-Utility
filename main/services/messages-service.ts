@@ -66,7 +66,7 @@ import { screenIsControlSurface } from "../types/views.js";
 import { walkLayoutObjects } from "./layout-walk.js";
 import { WriteQueue } from "./write-queue.js";
 import { toError } from "./errors.js";
-import { cleared } from "./timers.js";
+import { armTimeout, cleared } from "./timers.js";
 
 /** How often the date is compared against the day the thread was last cleared. */
 const CLEAR_CHECK_MS = 60_000;
@@ -572,7 +572,7 @@ export class MessagesService {
     // At least 1 ms, and re-checked when it fires: a timer may run a hair early
     // against Date.now(), and an alert that has not ended then is re-armed
     // rather than announced over.
-    this.alertTimer = setTimeout(() => this.alertTimerFired(), Math.max(1, soonest - Date.now()));
+    this.alertTimer = armTimeout(() => this.alertTimerFired(), Math.max(1, soonest - Date.now()));
     this.alertTimer.unref();
   }
 

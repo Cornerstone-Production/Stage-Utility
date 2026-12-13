@@ -20,8 +20,9 @@ import type { ConnectionState } from "../../types/integrations.js";
 import type { CertificateEvent, DeviceStatus, Failure } from "../../types/devices.js";
 import { channelHasSubscribers } from "../../services/broadcaster.js";
 import { serviceWindow } from "../../services/service-window.js";
-import { cleared } from "../../services/timers.js";
+import { armInterval, armTimeout, cleared } from "../../services/timers.js";
 import { OutageLog } from "../../services/repeat-log.js";
+import { METER_RATE_MS } from "../../services/settings-rules.js";
 
 /**
  * Per-channel telemetry, shared by every driver.
@@ -109,6 +110,10 @@ export type OutageKey = "link" | "subscribe" | "frame";
 
 /** The SSE channel the wireless panel listens on — see reconnectDelayMs. */
 const WIRELESS_CHANNEL = "wireless:connections-changed";
+
+/** The cadences a link's own timers may run at: the meter rate's range, which
+ *  also takes every fixed ping, poll and heartbeat a driver runs. */
+const LINK_INTERVAL_MS = METER_RATE_MS;
 
 /** The failure every driver reports for an empty address. */
 export const NO_ADDRESS: Failure = { cause: "No address set", detail: "No address is set · add it under Wireless Gear" };
@@ -206,7 +211,7 @@ export abstract class DeviceProviderBase {
    *  cannot silently shadow it. */
   protected queueReconnect(rawMs: number, fn: () => void): void {
     if (this.reconnectTimer) return;
-    this.reconnectTimer = setTimeout(() => {
+    this.reconnectTimer = armTimeout(() => {
       this.reconnectTimer = null;
       fn();
     }, this.reconnectDelayMs(rawMs));
@@ -227,12 +232,13 @@ export abstract class DeviceProviderBase {
   // driver remembers to stop. A driver asks for a timer by name;
   // stopLinkTimers() ends every one of them.
 
-  /** Run `fn` every `ms` while this link is up. A second call under the same
-   *  `name` replaces the first, so a reconnect cannot stack two. */
+  /** Run `fn` every `ms` while this link is up, held to LINK_INTERVAL_MS. A
+   *  second call under the same `name` replaces the first, so a reconnect cannot
+   *  stack two. */
   protected every(name: string, ms: number, fn: () => void): void {
     const prev = this.intervals.get(name);
     if (prev) clearInterval(prev);
-    this.intervals.set(name, setInterval(fn, ms));
+    this.intervals.set(name, armInterval(fn, ms, { ...LINK_INTERVAL_MS, what: `${this.logTag()} ${name}` }));
   }
 
   /**
@@ -242,7 +248,7 @@ export abstract class DeviceProviderBase {
    */
   protected armWatchdog(ms: number, onSilent: () => void): void {
     this.watchdog = cleared(this.watchdog);
-    this.watchdog = setTimeout(() => {
+    this.watchdog = armTimeout(() => {
       this.watchdog = null;
       onSilent();
     }, ms);

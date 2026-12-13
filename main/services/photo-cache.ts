@@ -13,6 +13,7 @@ import { pruneCacheDir } from "./cache-prune.js";
 import { readCapped } from "./capped-download.js";
 import { scrub, scrubCause, scrubError } from "./scrub.js";
 import { atomicWrite } from "./write-queue.js";
+import { armTimeout } from "./timers.js";
 
 // Photos are small; keep ~90 days of them, capped at 250 MB.
 const MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
@@ -145,7 +146,7 @@ const SIZED_WAIT_MS = 1500;
 function within<T>(p: Promise<T>, ms: number): Promise<T | null> {
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<null>((resolve) => {
-    timer = setTimeout(() => resolve(null), ms);
+    timer = armTimeout(() => resolve(null), ms);
   });
   return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
 }

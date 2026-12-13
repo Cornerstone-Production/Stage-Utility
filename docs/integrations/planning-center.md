@@ -48,7 +48,8 @@ it off does not slow either of them down; the lead and tail under it still shape
 the window.
 
 `stage-controller.ts` owns the synced state and re-pulls the plan/roster/photos
-on the configured **Refresh interval** (5 min–2 h). Two things run faster than
+on the configured **Refresh interval** (5 min–2 h; a value set outside the menu
+through the API runs at 1 minute to 1 day, with a `[timers]` line). Two things run faster than
 that setting: the live countdown, which updates continuously, and the **team
 roster**, which is re-pulled once a minute while a service window is open so a
 last-minute substitution reaches a stage display in about a minute rather than

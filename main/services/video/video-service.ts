@@ -20,7 +20,7 @@ import { scrub, scrubCause } from "../scrub.js";
 import { secretsStore } from "../secrets.js";
 import { serverPort } from "../server-port.js";
 import { stageController } from "../stage-controller.js";
-import { cleared } from "../timers.js";
+import { armTimeout, cleared } from "../timers.js";
 import { walkLayoutObjects } from "../layout-walk.js";
 import { viewsStore } from "../views-store.js";
 import { audioFieldsOf, resolveAudioFields } from "./audio-input.js";
@@ -2716,7 +2716,7 @@ class VideoService {
     this.screenExpiryTimer = cleared(this.screenExpiryTimer);
     const nextAt = this.playbackHealth.nextExpiryAt(now);
     if (nextAt === null) return; // nothing held — no timer, per its own contract
-    const timer = setTimeout(() => this.onScreenExpiry(), Math.max(0, nextAt - now));
+    const timer = armTimeout(() => this.onScreenExpiry(), Math.max(0, nextAt - now));
     timer.unref();
     this.screenExpiryTimer = timer;
   }

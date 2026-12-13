@@ -1,7 +1,84 @@
-// timers.ts — clearing a timer held in a nullable field, and how long to wait
-// before the next try.
+// timers.ts — arming a timer whose delay is not a constant, clearing a timer held
+// in a nullable field, and how long to wait before the next try.
+//
+// Node keeps a timer's delay in a signed 32-bit integer. Anything over
+// MAX_TIMER_MS (about 24.8 days) is quietly replaced by 1 ms, with only a
+// process warning: a one-shot fires at once and, if its callback re-arms from
+// the same far deadline, loops every millisecond; an interval runs every
+// millisecond for good. A delay that is stored, configured or computed goes
+// through `armTimeout` or `armInterval` below, which cannot be handed that.
 
-/** Clears the `setTimeout` handle `timer` if one is set, and returns null to store in its place:
+import { clamp } from "./clamp.js";
+import { scrub } from "./scrub.js";
+
+/** The longest delay Node keeps as given. */
+export const MAX_TIMER_MS = 2 ** 31 - 1;
+
+// A NaN delay is a bug upstream, never data (JSON cannot hold NaN), and Node
+// would run it as 1 ms. It is not thrown: these are armed from timer callbacks
+// and a Ticker's re-arm, where a throw is an uncaught exception that restarts
+// the server, or a poller stopped with nothing to say why. Each arm below picks
+// the answer that cannot loop, and says so on /log.
+
+/**
+ * `setTimeout(fn, ms)` for a delay that is not a constant. Returns a handle
+ * `cleared`, `clearTimeout` and `.unref()` take as they take any timer's.
+ *
+ * - Up to MAX_TIMER_MS: a plain setTimeout.
+ * - Longer: waits the whole delay, in equal steps no longer than MAX_TIMER_MS,
+ *   and calls `fn` once, at the end. Never early. The handle is an interval
+ *   under the hood (one handle for every step, so a caller holding it can still
+ *   clear it); Node clears either kind through either clear function, but a
+ *   test mocking only `setTimeout` must also mock `setInterval` to drive one.
+ * - Negative (a deadline already past): 0, so `fn` runs on the next turn.
+ * - Infinity: never calls `fn`. The handle can still be cleared.
+ * - NaN: never calls `fn`, like Infinity, and logs an error naming the caller.
+ */
+export function armTimeout(fn: () => void, ms: number): NodeJS.Timeout {
+  if (Number.isNaN(ms)) {
+    const caller = new Error().stack?.split("\n")[2]?.trim() ?? "unknown";
+    console.error(`[timers] a timeout was asked to wait NaN ms; it will not fire (${scrub(caller)})`);
+  }
+  const wait = Number.isNaN(ms) ? Infinity : Math.max(0, ms);
+  if (wait <= MAX_TIMER_MS) return setTimeout(fn, wait);
+  const steps = Math.ceil(wait / MAX_TIMER_MS);
+  let left = steps;
+  const handle = setInterval(
+    () => {
+      if (--left > 0) return;
+      clearInterval(handle);
+      fn();
+    },
+    Number.isFinite(steps) ? Math.ceil(wait / steps) : MAX_TIMER_MS,
+  );
+  return handle;
+}
+
+/** The range a repeating timer may run in, and what the log line calls it. */
+export interface IntervalRange {
+  min: number;
+  max: number;
+  /** Fixed text naming the timer, for the `[timers]` line a clamp writes. */
+  what: string;
+}
+
+/**
+ * `setInterval(fn, ms)` for a cadence that is not a constant, held to `range`
+ * (and to 1 ms..MAX_TIMER_MS whatever the range says). A cadence outside it is
+ * clamped to the nearer end, Infinity and NaN to `max` (the slowest the
+ * caller allows), and the clamp is logged on a `[timers]` line.
+ */
+export function armInterval(fn: () => void, ms: number, range: IntervalRange): NodeJS.Timeout {
+  const lo = Math.max(1, range.min);
+  const hi = Math.min(MAX_TIMER_MS, range.max);
+  const every = Number.isNaN(ms) ? hi : clamp(ms, lo, hi);
+  if (every !== ms) {
+    console.warn(`[timers] ${scrub(range.what)}: every ${scrub(String(ms))} ms is outside ${scrub(lo)}..${scrub(hi)} ms; running every ${scrub(every)} ms`);
+  }
+  return setInterval(fn, every);
+}
+
+/** Clears the `setTimeout` (or `timeout`) handle `timer` if one is set, and returns null to store in its place:
  *  `this.retryTimer = cleared(this.retryTimer)`. */
 export function cleared(timer: NodeJS.Timeout | null): null {
   if (timer) clearTimeout(timer);
@@ -50,7 +127,7 @@ export function trailing(ms: number, flush: () => void): Trailing {
     schedule(): boolean {
       dirty = true;
       if (timer) return false;
-      timer = setTimeout(() => {
+      timer = armTimeout(() => {
         timer = null;
         if (!dirty) return;
         dirty = false;

@@ -41,7 +41,7 @@ import {
   type HomeSnooze,
   type HomeSnoozesState,
 } from "../types/home-snoozes.js";
-import { cleared } from "./timers.js";
+import { armTimeout, cleared } from "./timers.js";
 
 interface SnoozeFile {
   snoozes: HomeSnooze[];
@@ -57,8 +57,6 @@ export class SnoozeRefused extends Error {
 
 const store = new DataStore<SnoozeFile>("home-snoozes.json", { snoozes: [] }, "runtime");
 
-// setTimeout takes a signed 32-bit number of milliseconds.
-const MAX_TIMER_MS = 2 ** 31 - 1;
 /** How long an owed save waits before it is tried again. */
 export const SAVE_RETRY_MS = 30_000;
 
@@ -91,8 +89,13 @@ export class HomeSnoozes {
     const now = Date.now();
     for (const s of file.snoozes ?? []) {
       if (typeof s?.key !== "string" || !SNOOZE_KEY.test(s.key) || !isSeverity(s.severity)) continue;
-      if (s.expiresAt !== null && s.expiresAt <= now) continue;
-      this.snoozes.set(s.key, { key: s.key, severity: s.severity, at: Number(s.at) || now, expiresAt: s.expiresAt ?? null });
+      const expiresAt = s.expiresAt ?? null;
+      // An expiry that is not a time is a hand edit, and is skipped. One past
+      // the 7-day backstop, which no snooze is given, is held to it.
+      if (expiresAt !== null && (typeof expiresAt !== "number" || !Number.isFinite(expiresAt))) continue;
+      if (expiresAt !== null && expiresAt <= now) continue;
+      const held = expiresAt === null ? null : Math.min(expiresAt, now + SNOOZE_BACKSTOP_MS);
+      this.snoozes.set(s.key, { key: s.key, severity: s.severity, at: Number(s.at) || now, expiresAt: held });
     }
     this.loaded = true;
     this.armExpiry();
@@ -192,8 +195,7 @@ export class HomeSnoozes {
     this.expiry = cleared(this.expiry);
     const times = [...this.snoozes.values()].flatMap((s) => (s.expiresAt === null ? [] : [s.expiresAt]));
     if (times.length === 0) return;
-    const wait = Math.min(MAX_TIMER_MS, Math.max(0, Math.min(...times) - Date.now()));
-    this.expiry = setTimeout(() => void this.lapse(), wait);
+    this.expiry = armTimeout(() => void this.lapse(), Math.min(...times) - Date.now());
     this.expiry.unref?.();
   }
 

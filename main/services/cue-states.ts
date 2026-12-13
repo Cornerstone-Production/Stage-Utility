@@ -45,6 +45,7 @@ import { errorMessage } from "./errors.js";
 import { companionApi, type VariableResult } from "./companion-api.js";
 import { scrub } from "./scrub.js";
 import type { Rule } from "../types/automation.js";
+import { armTimeout } from "./timers.js";
 
 /**
  * How long one answer is served for.
@@ -224,7 +225,7 @@ export const cueStatesDeps: {
   read: async (variable) =>
     isAppStateRef(variable) ? readAppState(variable) : companionApi.readVariable(variable),
   setTimeout: (fn, ms) => {
-    const t = setTimeout(fn, ms);
+    const t = armTimeout(fn, ms);
     // A re-read that lasts eight seconds must never be what keeps the process
     // alive, and it must never delay a shutdown.
     t.unref();

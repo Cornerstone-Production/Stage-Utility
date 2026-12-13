@@ -31,7 +31,7 @@ import type { ProPresenterStatusDTO, ProSection, ProTimer, PropInstancesDTO, Pro
 import { broadcast } from "./broadcaster.js";
 import { StatusIntegration } from "./integration-base.js";
 import { createSseReader, keepSocketAlive } from "./sse-reader.js";
-import { backoffMs, cleared } from "./timers.js";
+import { armTimeout, backoffMs, cleared } from "./timers.js";
 import { scrubCause } from "./scrub.js";
 
 /** Fallback poll only — see streamFallback. Exported so the case that pins the
@@ -1197,7 +1197,7 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
 
   private armSustainTimer(): void {
     this.clearSustainTimer();
-    this.sustainTimer = setTimeout(() => {
+    this.sustainTimer = armTimeout(() => {
       this.sustainTimer = null;
       // Held long enough to count. Only now is the back-off forgiven, and only
       // now does a silent run stop being a run.
@@ -1213,7 +1213,7 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
   /** Restart the silence watchdog — the primary liveness check. See STREAM_IDLE_MS. */
   private armIdleWatchdog(): void {
     this.clearIdleWatchdog();
-    this.idleTimer = setTimeout(() => {
+    this.idleTimer = armTimeout(() => {
       this.idleTimer = null;
       this.endStream(`no heartbeat for ${Math.round(this.streamIdleMs / 1000)}s`);
     }, this.streamIdleMs);

@@ -27,7 +27,7 @@ import { runLengthSec } from "./history-item-times.js";
 import { inLiveItem, serviceDateKey, serviceRunning, shouldRecordLive } from "./live-service-gate.js";
 import { scrub, scrubError } from "./scrub.js";
 import { stageController } from "./stage-controller.js";
-import { cleared } from "./timers.js";
+import { armTimeout, cleared } from "./timers.js";
 
 /**
  * A gap between live-item ticks shorter than this = still the SAME service.
@@ -567,7 +567,7 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
   protected schedulePersist(): void {
     this.dirty = true;
     if (this.persistTimer) return;
-    this.persistTimer = setTimeout(() => {
+    this.persistTimer = armTimeout(() => {
       this.persistTimer = null;
       if (!this.dirty || !this.current) return;
       this.dirty = false;
@@ -619,7 +619,7 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
 
   private scheduleRetry(): void {
     if (this.retryTimer) return;
-    this.retryTimer = setTimeout(() => {
+    this.retryTimer = armTimeout(() => {
       this.retryTimer = null;
       void this.retryUnsaved();
     }, this.persistDebounceMs);

@@ -18,7 +18,7 @@ import type { OscArg, OscFeedbackDTO, OscTarget, OscTargetConfig } from "../type
 import { broadcast } from "./broadcaster.js";
 import { decodePacket, encodeMessage } from "./osc-codec.js";
 import { logSwitchedOn, oscStore, takeSwitchedOnByRead } from "./osc-store.js";
-import { trailing } from "./timers.js";
+import { armInterval, trailing } from "./timers.js";
 import { settingsStore, type SettingsData } from "./settings-store.js";
 import { SavedList } from "./saved-list.js";
 import { configOf, idleTarget, newTargetName, requireTarget } from "./target-list.js";
@@ -34,6 +34,8 @@ export const oscDeps: { lookup: (hostname: string) => Promise<string[]> } = {
 /** How often hostname-configured targets are re-resolved. Consoles sit on DHCP,
  *  and a stale map is a target's feedback quietly falling back to the wildcard. */
 const RESOLVE_INTERVAL_MS = 5 * 60_000;
+/** A target's subscribe cadence, as its panel offers it: 1 to 60 s. */
+const SUBSCRIBE_INTERVAL_MS = { min: 1000, max: 60_000 };
 
 /**
  * How many arguments of one message are stored.
@@ -373,7 +375,7 @@ class OscManager {
     const intervalMs = Math.max(1, Math.floor(t.config.subscribeIntervalSec ?? 9)) * 1000;
     const fire = () => void this.sendRaw(host, port, encodeMessage(addr, [])).catch(() => {});
     fire();
-    this.subTimers.set(t.id, setInterval(fire, intervalMs));
+    this.subTimers.set(t.id, armInterval(fire, intervalMs, { ...SUBSCRIBE_INTERVAL_MS, what: "[osc] subscribe" }));
   }
 
   private clearSubTimers(): void {

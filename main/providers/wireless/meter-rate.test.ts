@@ -3,13 +3,15 @@
 // signed 32-bit integer and runs anything longer as 1 ms, so a rate of 3e9 ms
 // polled every receiver a thousand times a second, for good.
 //
-// Real path: the manager reading a saved rate at start, over a data dir that
-// holds nothing else, so no connection dials a device.
+// Real path: the manager reading a saved rate at start, and a Sennheiser
+// driver's connect() and link timers, under node:test's mock timers, which
+// overflow exactly as Node does. The driver is given no address, so it opens
+// no socket, and send() is stubbed: nothing reaches a device.
 
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
 
 import { captureConsole } from "../../services/fixtures/capture-console.js";
 import { tempDataDir } from "../../services/fixtures/temp-data-dir.js";
@@ -18,6 +20,7 @@ const DATA = tempDataDir("meter-rate-");
 const SETTINGS = join(DATA, "settings.json");
 writeFileSync(SETTINGS, JSON.stringify({ wirelessMeterRateMs: 3e9 }));
 
+const { SennheiserEwDx } = await import("./sennheiser-ewdx.js");
 const { wirelessManager } = await import("../../services/wireless-manager.js");
 
 describe("a meter rate saved past the ceiling", () => {
@@ -30,5 +33,25 @@ describe("a meter rate saved past the ceiling", () => {
       ["[wireless] the saved meter rate of 3000000000 ms is outside 100..60000 ms; running at 60000 ms until it is set again"],
     );
     assert.equal(JSON.parse(readFileSync(SETTINGS, "utf8")).wirelessMeterRateMs, 3e9, "the operator's saved value was rewritten");
+  });
+});
+
+describe("a Sennheiser driver handed a meter rate Node cannot hold", () => {
+  beforeEach(() => mock.timers.enable({ apis: ["setTimeout", "setInterval"] }));
+  afterEach(() => mock.timers.reset());
+
+  it("polls at the ceiling, not every millisecond", async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    const p = new SennheiserEwDx();
+    let polls = 0;
+    Object.assign(p, { send: () => {}, onPoll: () => (polls += 1) });
+    await p.connect({ meterRateMs: 3e9 });
+    (p as unknown as { startTimers: () => void }).startTimers();
+    assert.equal(polls, 1, "the first poll goes out at once");
+    for (let i = 0; i < 1000; i++) mock.timers.tick(1);
+    assert.equal(polls, 1, `polled ${polls - 1} more times in one second`);
+    mock.timers.tick(59_000);
+    assert.equal(polls, 2, "the poll stopped altogether");
+    await p.disconnect();
   });
 });

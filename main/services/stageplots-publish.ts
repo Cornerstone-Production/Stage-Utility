@@ -64,7 +64,7 @@ import { plural } from "./plural.js";
 import { replyText } from "./reply-error.js";
 import { scrub } from "./scrub.js";
 import { createPushClient, mayHaveLanded, type PushClient, type PushFailure, type PushResult } from "./servicecue-publish-client.js";
-import { backoffMs, cleared } from "./timers.js";
+import { armTimeout, backoffMs, cleared } from "./timers.js";
 import { docHash } from "./servicecue-publish-docs.js";
 import type { PublishOrigin } from "./servicecue-publish-rules.js";
 import { resolvePlot } from "./stageplots-doc.js";
@@ -487,7 +487,7 @@ export class StagePlotsPublisher {
   /** Read the patch again after the backoff, while it cannot be read. Nothing waits on it, so it never holds a run or settle(). */
   private retryPatchLater(): void {
     if (this.stopped || this.patchRetryTimer) return;
-    this.patchRetryTimer = setTimeout(() => {
+    this.patchRetryTimer = armTimeout(() => {
       this.patchRetryTimer = null;
       if (this.stopped || !this.patchDown) return;
       if (this.paused) return this.retryPatchLater();
@@ -560,7 +560,7 @@ export class StagePlotsPublisher {
     let fire!: () => void;
     this.timerDone = new Promise((resolve) => (fire = resolve));
     this.fireTimer = fire;
-    this.timer = setTimeout(() => {
+    this.timer = armTimeout(() => {
       this.timer = null;
       this.fireTimer = null;
       void this.republishAll().finally(fire);
@@ -906,7 +906,7 @@ export class StagePlotsPublisher {
     if (this.republishRetryTimer || this.stopped) return;
     const ms = retryWait(++this.republishFailures, this.deps.republishRetry);
     say("log", [], `${plural(this.failing.size, "published venue")} the page did not take ${this.failing.size === 1 ? "is" : "are"} sent again in ${Math.round(ms / 1000)} s, and on every change before that`);
-    this.republishRetryTimer = setTimeout(() => {
+    this.republishRetryTimer = armTimeout(() => {
       this.republishRetryTimer = null;
       void this.republishAll();
     }, ms);
@@ -1102,7 +1102,7 @@ export class StagePlotsPublisher {
       await this.tellCard();
     }
     if (this.landingRetryTimer || this.stopped) return;
-    this.landingRetryTimer = setTimeout(
+    this.landingRetryTimer = armTimeout(
       () => {
         this.landingRetryTimer = null;
         void this.syncLanding();

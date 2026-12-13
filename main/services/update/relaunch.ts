@@ -22,6 +22,7 @@ import { detectInstallKind, type InstallKind } from "./install-kind.js";
 import { FORMULA, kickstartLabel, serviceLabel } from "./homebrew-strategy.js";
 import { launchctlProbe, resolveDaemonLabel, type LabelProbe } from "./launchd-label.js";
 import type { SpawnPlan } from "./strategy.js";
+import { armTimeout } from "../timers.js";
 
 /** What exitForRestart set up, and — when it could not — why not. */
 export interface RelaunchPrep {
@@ -153,7 +154,7 @@ export function exitForRestart(delayMs: number, code = 0): RelaunchPrep {
         "manager is known for this install kind. Start it again by hand.",
     );
   }
-  setTimeout(() => process.exit(code), delayMs);
+  armTimeout(() => process.exit(code), delayMs);
   return prep;
 }
 

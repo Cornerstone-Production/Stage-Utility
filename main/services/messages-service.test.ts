@@ -361,6 +361,27 @@ describe("the alert expiring", () => {
     assert.deepEqual(frames[0].alerts, []);
   });
 
+  // A delay past 2^31-1 ms is run by Node (and by mock.timers) as 1 ms. These
+  // count the alert timer's arms: a loop shows as hundreds in half a second.
+  // One millisecond per tick, because a single tick(500) runs a timer armed
+  // inside it only once.
+  const DAY = 24 * 60 * MIN;
+  const halfSecond = () => {
+    for (let i = 0; i < 500; i++) mock.timers.tick(1);
+  };
+
+  test("the clock set back weeks while an alert runs does not spin its timer", async (t) => {
+    mock.timers.reset();
+    mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: TEN_AM });
+    const svc = await boot({ lastClearedDate: "2026-10-07", messages: [] });
+    await svc.send({ to: [EVERYONE], text: "now", alert: true });
+    const arms = t.mock.method(globalThis, "setTimeout");
+    mock.timers.setTime(TEN_AM - 40 * DAY);
+    await svc.send({ to: [EVERYONE], text: "again" });
+    halfSecond();
+    assert.ok(arms.mock.callCount() < 5, `the alert timer was armed ${arms.mock.callCount()} times in 500 ms`);
+  });
+
   test("a stopped service arms nothing", async () => {
     const svc = await boot({ lastClearedDate: "2026-10-07", messages: [] });
     await svc.send({ to: [EVERYONE], text: "now", alert: true });

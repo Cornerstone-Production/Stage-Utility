@@ -18,6 +18,7 @@ import { scrub, scrubCause } from "./scrub.js";
 import { errorMessage } from "./errors.js";
 import { replyText } from "./reply-error.js";
 import { integrationManager } from "./integration-manager.js";
+import { armTimeout } from "./timers.js";
 
 const DEVICE_CODE_URL = "https://oauth2.googleapis.com/device/code";
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -63,7 +64,7 @@ export const youtubeConnectDeps: {
   now: () => Date.now(),
   fetch: (...args: Parameters<typeof fetch>) => fetch(...args),
   schedule: (fn, ms) => {
-    const t = setTimeout(fn, ms);
+    const t = armTimeout(fn, ms);
     t.unref();
     return () => clearTimeout(t);
   },

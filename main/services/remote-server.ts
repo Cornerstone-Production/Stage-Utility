@@ -116,7 +116,7 @@ import { serviceCueListsState } from "./servicecue-lists-changed.js";
 import { calendarBroadcaster, CALENDAR_CHANNEL } from "./calendar-broadcaster.js";
 import { plural } from "./plural.js";
 import { SSE_HEARTBEAT_FRAME, SSE_HEARTBEAT_MS } from "../types/sse.js";
-import { cleared, clearedInterval } from "./timers.js";
+import { armTimeout, cleared, clearedInterval } from "./timers.js";
 
 /**
  * The folders of uploads served as they are stored, each with its reader. A
@@ -859,7 +859,7 @@ export class RemoteServer {
           `[remote-server] port ${PORT} in use, retrying in ${RETRY_MS / 1000}s ` +
             `(${Math.round(waited / 1000)}s so far). Holder: ${rawPortHolder(PORT)}`,
         );
-        await new Promise((r) => setTimeout(r, RETRY_MS));
+        await new Promise<void>((r) => armTimeout(r, RETRY_MS));
       }
     }
   }
@@ -946,7 +946,7 @@ export class RemoteServer {
       // never give up, so 80 is reclaimed the moment it frees up.
       const next = attempt + 1;
       const delay = next <= 5 ? 1000 : next <= 15 ? 5000 : 30000;
-      this.friendlyRetryTimer = setTimeout(() => this.bindFriendlyPort(trackConn, next), delay);
+      this.friendlyRetryTimer = armTimeout(() => this.bindFriendlyPort(trackConn, next), delay);
       this.friendlyRetryTimer.unref?.();
     });
     friendly.listen(FRIENDLY_PORT, "0.0.0.0", () => {
