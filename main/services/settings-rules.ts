@@ -4,7 +4,7 @@
 // restore (settings-restore-check.ts), so the two cannot drift apart. Pure: no
 // store, no I/O.
 
-import { clamp, inRange } from "./clamp.js";
+import { clamp, inRange, type Range } from "./clamp.js";
 import { isSafeKey } from "./safe-key.js";
 
 /** A `#rrggbb` colour, either case. */
@@ -129,16 +129,22 @@ export function integrationConfigProblem(id: string, config: Record<string, unkn
     : `refreshIntervalMin must be a whole number of minutes, ${PCO_REFRESH_MIN.min} to ${PCO_REFRESH_MIN.max}`;
 }
 
-/** Planning Center's refreshIntervalMin held to PCO_REFRESH_MIN. */
-export function clampPcoRefresh(min: number): number {
-  return clamp(min, PCO_REFRESH_MIN.min, PCO_REFRESH_MIN.max);
-}
-
 /** A number as a backup may hold one, whatever a route once took: a finite
  *  number, or a numeric string with an optional sign and fraction. NaN otherwise. */
 export function storedNumber(v: unknown): number {
   if (typeof v === "number") return Number.isFinite(v) ? v : NaN;
   return typeof v === "string" && /^\s*[-+]?\d+(\.\d+)?\s*$/.test(v) ? Number(v) : NaN;
+}
+
+/** What a stored number comes to in `range`: rounded and clamped, with whether
+ *  that changed what was stored, or left out when it is not a number at all. */
+export type HeldNumber = { kind: "left-out" } | { kind: "held"; value: number; changed: boolean };
+
+export function holdStoredNumber(v: unknown, range: Range): HeldNumber {
+  const n = storedNumber(v);
+  if (Number.isNaN(n)) return { kind: "left-out" };
+  const value = clamp(Math.round(n), range.min, range.max);
+  return { kind: "held", value, changed: value !== v };
 }
 
 export function clampMeterRate(ms: number): number {

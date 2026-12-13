@@ -20,9 +20,8 @@ import { slotsStore, type NewBoard } from "./slots-store.js";
 import { stripResolvedFields } from "./slot-resolver.js";
 import { PatchLinksNotUpdated, patchStore } from "./patch-store.js";
 import { presetsStore } from "./presets-store.js";
-import { clamp } from "./clamp.js";
 import { scrub, scrubCause } from "./scrub.js";
-import { storedNumber } from "./settings-rules.js";
+import { holdStoredNumber } from "./settings-rules.js";
 import { notesStore } from "./notes-store.js";
 import { adoptLegacyViewFields, bundledServiceCueLayouts } from "./servicecue-legacy-names.js";
 import { serviceCueLayoutsStore } from "./servicecue-layouts-store.js";
@@ -180,17 +179,17 @@ function assertBundle(b: unknown): asserts b is ViewBundle {
 function holdSubscribeInterval(entry: unknown): unknown {
   if (!isRecord(entry) || !isRecord(entry.config) || !Object.hasOwn(entry.config, "subscribeIntervalSec")) return entry;
   const v = entry.config.subscribeIntervalSec;
-  const n = storedNumber(v);
+  const held = holdStoredNumber(v, OSC_SUBSCRIBE_SEC);
   const config = { ...entry.config };
   const who = `OSC target "${String(entry.name ?? entry.id)}"`;
-  if (Number.isNaN(n)) {
+  if (held.kind === "left-out") {
     delete config.subscribeIntervalSec;
     console.log(`[view-import] ${scrub(who)}: subscribe interval ${scrub(JSON.stringify(v) ?? String(v))} is not a number; imported unset, so it runs at 9 s`);
   } else {
-    config.subscribeIntervalSec = clamp(Math.round(n), OSC_SUBSCRIBE_SEC.min, OSC_SUBSCRIBE_SEC.max);
-    if (config.subscribeIntervalSec !== v) {
+    config.subscribeIntervalSec = held.value;
+    if (held.changed) {
       console.log(
-        `[view-import] ${scrub(who)}: subscribe interval ${scrub(JSON.stringify(v))} s is not a whole number of seconds from ${scrub(OSC_SUBSCRIBE_SEC.min)} to ${scrub(OSC_SUBSCRIBE_SEC.max)}; imported as ${scrub(config.subscribeIntervalSec)}`,
+        `[view-import] ${scrub(who)}: subscribe interval ${scrub(JSON.stringify(v))} s is not a whole number of seconds from ${scrub(OSC_SUBSCRIBE_SEC.min)} to ${scrub(OSC_SUBSCRIBE_SEC.max)}; imported as ${scrub(held.value)}`,
       );
     }
   }
