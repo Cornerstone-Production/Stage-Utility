@@ -95,7 +95,8 @@ an import, or by History's **Merge** when one side has no start count) is
 marked, and no later import aligns on it, so importing an archive twice, or
 passing archives back and forth between machines, changes nothing more. A
 third machine's archive can show a disagreement the first two did not; the
-record is then marked, and no sample or figure moves. The import logs an
+record is then marked, and no sample or figure moves. An
+archive sample that is not a reading is left out. The import logs an
 `[archive]` line for each of these. Records imported before this alignment
 existed are left as they are.
 
@@ -116,15 +117,20 @@ An archive is refused whole, with nothing written, when:
   than 100 times its size in the zip is refused too: the most a real one packs
   is about 34 to 1. Both are counted as the archive is unpacked, not taken from
   what the archive says about itself.
-- its manifest or any record in it is not the shape this machine stores: a
-  service key that is empty or not text, a time that does not parse, a list that
-  is not a list, a number that is not finite. Inspect refuses it before the import
-  is offered, naming the file, the service and the field.
+- something in it would corrupt a store or break what reads it: a manifest that
+  is not a list of services, a record that is not an object, a service key that
+  is empty or not text, a key such as `__proto__` or `constructor` anywhere in
+  a record, or a list in a record (items, samples, people) that is not a list.
+  Inspect refuses it before the import is offered, naming the file, the service
+  and the field.
 
-Each refusal is one `[archive]` line in the log, naming the reason and the
-service key, never the record's contents.
-While a service record on this machine cannot be read, download, inspect and
-import all refuse, rather than leaving that service out or taking it for new.
+A record whose fields are not what this machine stores (a time that does not
+parse, a number that is not finite, an item that is not an item) is left out
+and the rest imports; the import names each one on screen and in the log.
+Anything a machine writes into its own history, including the odd shapes a
+crash repair or a Rebuild from damaged raw files can leave, imports back as it
+was. Each refusal, and each record left out, is one `[archive]` line in the log
+naming the reason and the service key, never the record's contents.
 
 Baptism sessions (`baptism.json`) restore separately from the per-service choice
 above: every session in the archive merges into the local list by id, whatever is

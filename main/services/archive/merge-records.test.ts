@@ -396,7 +396,7 @@ test("a ramp-only recording's stored 0 is not a floor once shifted", () => {
   assert.equal(out.peakAttendance, 4, "the ramp's stored 0, shifted by 40, became a peak of 40");
 });
 
-test("an incoming sample that is not a reading is left out, and no figure is poisoned", () => {
+test("an incoming sample that is not a reading is left out and counted, and no figure is poisoned", () => {
   const a = boxRecord(0, 10, 0, () => 300);
   const b = boxRecord(5, 15, 7, () => 300);
   const bad = [
@@ -404,8 +404,9 @@ test("an incoming sample that is not a reading is left out, and no figure is poi
     { t: "2026-07-26T09:05:40.000Z", occupancy: 300 },
     null,
   ];
-  const { record } = mergeAttendanceRecord(a, { ...b, samples: [...b.samples, ...bad] as never });
+  const { record, skippedSamples } = mergeAttendanceRecord(a, { ...b, samples: [...b.samples, ...bad] as never });
 
+  assert.equal(skippedSamples, 3);
   assert.equal(record.samples!.length, a.samples.length + b.samples.length);
   for (const f of ["peakAttendance", "peakOccupancy", "minOccupancy", "lastAttendance", "lastOccupancy"] as const) {
     assert.ok(Number.isFinite(record[f]), `${f} is ${String(record[f])}`);

@@ -38,14 +38,17 @@ import {
   baptismSessions,
   keyedRecords,
   manifestFault,
+  type Checked,
   type KeyedStoreFile,
   type KeyedStoreRecord,
+  type LeftOut,
 } from "./archive-check.js";
 import { atomicWrite } from "../write-queue.js";
 import { assertSaved } from "../history-edit.js";
 import { repairArrivedRecords } from "../reconcile-records.js";
 import { encodeRow, parseRows } from "../csv.js";
 import {
+  isReading,
   mergeAttendanceRecord,
   mergeCsv,
   mergeSplRecord,
@@ -114,6 +117,14 @@ export interface ImportResult {
    * the time anyone notices. Empty on a clean import.
    */
   rawFilesFailed: { file: string; reason: string }[];
+  /**
+   * Records and baptism sessions in the archive that were not written, because
+   * their fields are not what the store keeps (archive-check.ts), each named by
+   * its file and serviceKey or session id. Empty on a clean import.
+   */
+  recordsLeftOut: LeftOut[];
+  /** Attendance samples left out because they were not readings, per service. */
+  samplesLeftOut: { serviceKey: string; count: number }[];
   /**
    * Item time corrections a MERGE could not keep, per service.
    *
@@ -234,8 +245,8 @@ function looksLikeConfigSnapshot(bytes: Uint8Array): boolean {
   return head.includes('"stage-utility-config"');
 }
 
-/** An archive unpacked and checked: every record in it is the shape its store
- *  holds, or `open` threw. */
+/** An archive unpacked and checked: the records to write, and those the
+ *  import leaves out. See archive-check.ts for which is which. */
 interface Bundle {
   files: Record<string, Uint8Array>;
   manifest: ArchiveManifest;
@@ -243,13 +254,15 @@ interface Bundle {
   attendance: ServiceAttendance[];
   timeline: ServiceTimeline[];
   sessions: BaptismSession[];
+  leftOut: LeftOut[];
 }
 
 /**
  * Unpack and check everything, so a caller reads only what passed. Throws a
- * readable reason, on an [archive] line, rather than half-reading: the import
- * writes nothing before this returns, so a fault anywhere refuses the whole
- * archive. inspect runs the same, so an archive it accepts is one import takes.
+ * readable reason, on an [archive] line, rather than half-reading, for what
+ * would corrupt a store: the import writes nothing before this returns, so that
+ * refuses the whole archive. inspect runs the same, so an archive it accepts is
+ * one import takes.
  */
 function open(zip: Uint8Array): Bundle {
   let files: Record<string, Uint8Array>;
@@ -291,26 +304,28 @@ function open(zip: Uint8Array): Bundle {
   const fault = manifestFault(m);
   if (fault) throw refused(fault);
 
+  const leftOut: LeftOut[] = [];
+  const take = <T>(got: Checked<T>): T[] => {
+    if ("refuse" in got) throw refused(got.refuse);
+    leftOut.push(...got.leftOut);
+    return got.kept;
+  };
   const keyed = <F extends KeyedStoreFile>(name: F): KeyedStoreRecord[F][] => {
     const file = requireStore(files, name);
-    if (file === null) return [];
-    const got = keyedRecords(name, file);
-    if ("fault" in got) throw refused(got.fault);
-    return got.records;
+    return file === null ? [] : take(keyedRecords(name, file));
   };
-  const baptisms = baptismSessions(requireStore(files, "baptism.json") ?? {});
-  if ("fault" in baptisms) throw refused(baptisms.fault);
   return {
     files,
     manifest: m as unknown as ArchiveManifest,
     spl: keyed("spl-history.json"),
     attendance: keyed("attendance-history.json"),
     timeline: keyed("service-timeline.json"),
-    sessions: baptisms.sessions,
+    sessions: take(baptismSessions(requireStore(files, "baptism.json") ?? {})),
+    leftOut,
   };
 }
 
-/** A record or manifest that is not the shape its store holds. */
+/** A record or manifest that would corrupt a store. */
 function refused(fault: string): Error {
   return refuseArchive(`That archive was not imported: in ${fault}. Nothing was written.`);
 }
@@ -442,6 +457,16 @@ export async function importArchive(
   const baptismRefused = freshSessions.length > 0 ? baptismStore.refusingSaves() : null;
   if (baptismRefused) throw baptismRefused;
 
+  for (const l of bundle.leftOut) {
+    console.warn(`[archive] import: left out ${scrub(l.key)} from ${l.file}, because ${scrub(l.reason)}.`);
+  }
+  const samplesLeftOut: { serviceKey: string; count: number }[] = [];
+  const leftOutSamples = (serviceKey: string, count: number) => {
+    if (count === 0) return;
+    samplesLeftOut.push({ serviceKey, count });
+    console.warn(`[archive] import into ${scrub(serviceKey)}: left out ${scrub(count)} attendance sample(s) that were not readings.`);
+  };
+
   // ── Write phase: everything below is known-good. ──
   // A merged service fills its gaps from the archive; a new or replaced one takes
   // the archive's record wholesale. See merge-records.ts for what "fill" means.
@@ -468,12 +493,26 @@ export async function importArchive(
     (r) => splHistoryStore.upsert(r),
     (a, b) => mergeSplRecord(a as never, b as never) as never,
   );
+  // A record taken whole keeps only its readings: the rule the merge applies to
+  // what it takes. A merge counts its own, below.
+  const readingsOnly = (r: ServiceAttendance): ServiceAttendance => {
+    if (!Array.isArray(r.samples)) return r;
+    const samples = r.samples.filter(isReading);
+    if (samples.length === r.samples.length) return r;
+    leftOutSamples(r.serviceKey, r.samples.length - samples.length);
+    return { ...r, samples };
+  };
+  const attendanceIn: ServiceAttendance[] = [];
+  for (const r of attendance) {
+    const merging = touchedKeys.has(r.serviceKey) && merge.has(r.serviceKey) && (await attendanceStore.get(r.serviceKey));
+    attendanceIn.push(merging || !touchedKeys.has(r.serviceKey) ? r : readingsOnly(r));
+  }
   await write(
-    attendance,
+    attendanceIn,
     (k) => attendanceStore.get(k),
     (r) => attendanceStore.upsert(r),
     (a, b) => {
-      const { record, frames, implausible } = mergeAttendanceRecord(a as never, b as never);
+      const { record, frames, implausible, skippedSamples } = mergeAttendanceRecord(a as never, b as never);
       const key = scrub((a as { serviceKey: string }).serviceKey);
       // Either way the two series were joined as they stood, unshifted: the
       // curve may step where they meet. "implausible": a baseline is wrong.
@@ -490,6 +529,7 @@ export async function importArchive(
             "so the two recordings were merged without aligning them.",
         );
       }
+      leftOutSamples((a as { serviceKey: string }).serviceKey, skippedSamples);
       return record as never;
     },
   );
@@ -618,6 +658,8 @@ export async function importArchive(
     replaced,
     baptismSessionsAdded,
     rawFilesFailed,
+    recordsLeftOut: bundle.leftOut,
+    samplesLeftOut,
     itemTimeEditsDropped,
     gapsRepaired,
     // Read by the browser (archive-routes.ts), so no path of the server's; the log above keeps it.

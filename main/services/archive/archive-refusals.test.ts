@@ -244,15 +244,35 @@ function withSpl(record: Record<string, unknown>): Uint8Array {
   });
 }
 
+/** Imported, with exactly `key`'s record left out of `file` for a reason
+ *  matching `reason`, named on an [archive] line. */
+async function leftOut(t: TestContext, zip: Uint8Array, file: string, key: string, reason: RegExp) {
+  const lines = captureConsole(t, "warn", "error");
+  await inspectArchive(zip);
+  const res = await importArchive(zip, { mode: "replace" });
+  assert.deepEqual(res.recordsLeftOut.map((l) => [l.file, l.key]), [[file, key]]);
+  assert.match(res.recordsLeftOut[0]!.reason, reason);
+  const said = `left out ${res.recordsLeftOut[0]!.key} from ${file}, because ${res.recordsLeftOut[0]!.reason}.`;
+  assert.ok(lines.some((l) => l === `[archive] import: ${said}`), lines.join("\n"));
+  assert.ok(!lines.some((l) => l.startsWith("[archive] refused")), lines.join("\n"));
+  return res;
+}
+
+async function forget(...keys: string[]): Promise<void> {
+  for (const k of keys) for (const store of [splHistoryStore, attendanceStore, serviceTimelineStore]) await store.delete(k);
+}
+
+// Refused: what would corrupt a store or break what reads it.
+
 test("a record with an empty serviceKey is refused, naming the file", async (t) => {
   await refused(t, withSpl(splRecord({ serviceKey: "" })), /spl-history\.json, service st1:pR:t1: serviceKey is not a nonempty string/);
 });
 
-test("a record whose items are not a list is refused", async (t) => {
+test("a record whose items are there and not a list is refused", async (t) => {
   await refused(t, withSpl(splRecord({ items: { 0: {} } })), /items is not a list/);
 });
 
-test("an attendance record whose samples are not a list is refused", async (t) => {
+test("an attendance record whose samples are there and not a list is refused", async (t) => {
   const zip = zipSync({
     "manifest.json": manifest(),
     "stores/attendance-history.json": strToU8(JSON.stringify({ services: { [KEY]: attendanceRecord({ samples: "lots" }) } })),
@@ -260,48 +280,138 @@ test("an attendance record whose samples are not a list is refused", async (t) =
   await refused(t, zip, /attendance-history\.json, service st1:pR:t1: samples is not a list/);
 });
 
-test("a number that is not finite is refused", async (t) => {
-  // JSON cannot say NaN (stringify writes null), but 1e999 parses to Infinity.
-  const text = JSON.stringify({ services: { [KEY]: attendanceRecord() } }).replace('"attendance":10', '"attendance":1e999');
-  assert.ok(text.includes("1e999"));
-  const zip = zipSync({ "manifest.json": manifest(), "stores/attendance-history.json": strToU8(text) });
-  await refused(t, zip, /samples\[0\]\.attendance is not a finite number/);
+test("a key that reaches the prototype chain is refused, anywhere in a record", async (t) => {
+  // Written as text: JSON.parse makes "__proto__" an own key, as an upload would.
+  const text = JSON.stringify({ services: { [KEY]: splRecord() } }).replace('"items":[]', '"items":[{"__proto__":{"polluted":true}}]');
+  await refused(t, zipSync({ "manifest.json": manifest(), "stores/spl-history.json": strToU8(text) }), /items\[0\]\.__proto__ is not a key allowed in a record/);
+  assert.equal(({} as { polluted?: unknown }).polluted, undefined);
 });
 
-test("a time that does not parse is refused", async (t) => {
-  await refused(t, withSpl(splRecord({ startedAt: "around nine" })), /startedAt is not a time/);
+test("a service filed under constructor is refused", async (t) => {
+  const zip = zipSync({ "manifest.json": manifest(), "stores/spl-history.json": strToU8(JSON.stringify({ services: { constructor: splRecord() } })) });
+  await refused(t, zip, /spl-history\.json: a service is filed under a key not allowed in a record/);
 });
 
-test("a bad record refuses the whole archive, the good one beside it included", async (t) => {
+test("a baptism session whose people are there and not a list is refused", async (t) => {
+  const session = { id: "bap-1", startedAt: `${DATE}T09:00:00.000Z`, finishedAt: `${DATE}T09:30:00.000Z`, people: 3, title: null, serviceTypeId: null, planId: null };
+  const zip = zipSync({ "manifest.json": manifest(), "stores/baptism.json": strToU8(JSON.stringify({ current: null, sessions: [session] })) });
+  await refused(t, zip, /baptism\.json, session bap-1: people is not a list/);
+});
+
+// Left out: one record, named; the rest of the archive imports.
+
+test("an attendance sample that is not a reading is left out and reported, not refused", async (t) => {
+  const lines = captureConsole(t, "warn");
+  const text = JSON.stringify({
+    services: {
+      [KEY]: attendanceRecord({
+        samples: [
+          { t: `${DATE}T09:01:00.000Z`, attendance: 10, occupancy: 9 },
+          { t: `${DATE}T09:02:00.000Z`, attendance: 11 },
+          { t: `${DATE}T09:03:00.000Z`, attendance: 12, occupancy: 9 },
+        ],
+      }),
+    },
+  }).replace('"attendance":12', '"attendance":1e999');
+  const res = await importArchive(zipSync({ "manifest.json": manifest(), "stores/attendance-history.json": strToU8(text) }));
+  assert.deepEqual(res.added, [KEY]);
+  assert.deepEqual(res.samplesLeftOut, [{ serviceKey: KEY, count: 2 }]);
+  assert.deepEqual(res.recordsLeftOut, []);
+  assert.deepEqual((await attendanceStore.get(KEY))?.samples, [{ t: `${DATE}T09:01:00.000Z`, attendance: 10, occupancy: 9 }]);
+  assert.ok(lines.some((l) => l.includes(`[archive] import into ${KEY}: left out 2 attendance sample(s)`)), lines.join("\n"));
+  await forget(KEY);
+});
+
+test("a record whose time does not parse is left out, the good one beside it imported", async (t) => {
   const other = "st1:pGood:t1";
   const zip = zipSync({
     "manifest.json": manifest([
       { serviceKey: other, serviceDate: DATE, dir: null },
       { serviceKey: KEY, serviceDate: DATE, dir: null },
     ]),
-    "stores/spl-history.json": strToU8(
-      JSON.stringify({ services: { [other]: splRecord({ serviceKey: other }), [KEY]: splRecord({ items: [{ itemId: "i1" }] }) } }),
-    ),
+    "stores/spl-history.json": strToU8(JSON.stringify({ services: { [other]: splRecord({ serviceKey: other }), [KEY]: splRecord({ startedAt: "around nine" }) } })),
   });
-  await refused(t, zip, /items\[0\]\.sequence is not a finite number/);
-  assert.equal(await splHistoryStore.get(other), null);
+  await leftOut(t, zip, "spl-history.json", KEY, /^startedAt is not a time$/);
+  assert.ok(await splHistoryStore.get(other));
+  assert.equal(await splHistoryStore.get(KEY), null);
+  await forget(other, KEY);
 });
 
-test("a refusal names a metric by position and cuts a long key, quoting nothing else of the record", async (t) => {
+test("an item that is not an item is left out with its record", async (t) => {
+  await leftOut(t, withSpl(splRecord({ items: [{ itemId: "i1" }] })), "spl-history.json", KEY, /items\[0\]\.sequence is not a finite number/);
+  await forget(KEY);
+});
+
+test("a reason names a metric by position and cuts a long key, quoting nothing else of the record", async (t) => {
   const long = `st1:${"p".repeat(200)}:t1`;
   const item = { itemId: "i1", title: "Welcome", sequence: 0, metrics: { "Secret Metric": { max: "loud" } }, startedAt: `${DATE}T09:00:00.000Z` };
   const zip = zipSync({
     "manifest.json": manifest([{ serviceKey: long, serviceDate: DATE, dir: null }]),
     "stores/spl-history.json": strToU8(JSON.stringify({ services: { [long]: splRecord({ serviceKey: long, items: [item] }) } })),
   });
-  await refused(t, zip, /service st1:p{76}…: items\[0\]\.metrics\[0\]\.max is not a finite number/);
-  await assert.rejects(() => inspectArchive(zip), (err: Error) => !err.message.includes("Secret") && !err.message.includes("p".repeat(100)));
+  const res = await leftOut(t, zip, "spl-history.json", `st1:${"p".repeat(76)}…`, /^items\[0\]\.metrics\[0\]\.max is not a finite number$/);
+  assert.ok(!JSON.stringify(res.recordsLeftOut).includes("Secret"));
+  await forget(long);
 });
 
-test("a baptism session whose people are not a list is refused", async (t) => {
-  const session = { id: "bap-1", startedAt: `${DATE}T09:00:00.000Z`, finishedAt: `${DATE}T09:30:00.000Z`, people: 3, title: null, serviceTypeId: null, planId: null };
-  const zip = zipSync({ "manifest.json": manifest(), "stores/baptism.json": strToU8(JSON.stringify({ current: null, sessions: [session] })) });
-  await refused(t, zip, /baptism\.json, session bap-1: people is not a list/);
+test("a baptism session that is not a session is left out", async (t) => {
+  const session = { id: "bap-2", startedAt: "later", finishedAt: `${DATE}T09:30:00.000Z`, people: [], title: null, serviceTypeId: null, planId: null };
+  const zip = zipSync({ "manifest.json": manifest([]), "stores/baptism.json": strToU8(JSON.stringify({ current: null, sessions: [session] })) });
+  const res = await leftOut(t, zip, "baptism.json", "bap-2", /^startedAt is not a time$/);
+  assert.equal(res.baptismSessionsAdded, 0);
+});
+
+// Everything a box writes into its own history imports back.
+
+test("a box's own odd records, as the boot repair and a Rebuild leave them, import back as they were", async (t) => {
+  captureConsole(t, "log", "warn", "error");
+  const keys = ["st1:pOdd1:t1", "st1:pOdd2:t1", "st1:pOdd3:t1", "st1:pOdd4:t1", "st1:pRebuilt:t1"];
+  // Closed items, so the gap repair an import runs leaves them alone.
+  const it = (itemId: string, startedAt: string) => ({ itemId, title: itemId, itemType: null, sequence: 0, metrics: {}, maxSpl: null, sampleCount: 0, startedAt, endedAt: `${DATE}T09:30:00.000Z` });
+  // As reconcile-repair.test.ts writes them: a null item, no items at all, an
+  // item start a damaged raw row left unreadable, and attendance with no samples.
+  await splHistoryStore.upsert(splRecord({ serviceKey: keys[0], items: [null, it("song", `${DATE}T09:00:00.000Z`)] }) as never);
+  const noItems = splRecord({ serviceKey: keys[1] });
+  delete noItems.items;
+  await splHistoryStore.upsert(noItems as never);
+  await serviceTimelineStore.upsert({ ...splRecord({ serviceKey: keys[2] }), items: [{ itemId: "m", title: "Message", sequence: 0, plannedLengthSec: 1800, startedAt: "not a time", endedAt: `${DATE}T09:30:00.000Z`, actualDurationSec: null }] } as never);
+  const noSamples = attendanceRecord({ serviceKey: keys[3] });
+  delete noSamples.samples;
+  await attendanceStore.upsert(noSamples as never);
+  // A record Rebuild made from raw rows, one of them damaged.
+  const { serviceDirPath } = await import("./archive-paths.js");
+  const { rebuildServiceRecords } = await import("../history-edit.js");
+  await splHistoryStore.upsert(splRecord({ serviceKey: keys[4] }) as never);
+  const dir = serviceDirPath(keys[4], DATE);
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(path.join(dir, "spl.csv"), `at,itemId,item,LAeq 10\n${DATE}T09:00:00.000Z,i1,Welcome,88\nnot a time,i2,Song,90\n`);
+  await rebuildServiceRecords(keys[4]);
+
+  const zip = await buildArchive();
+  const before = JSON.stringify(await Promise.all(keys.map(async (k) => [await splHistoryStore.get(k), await attendanceStore.get(k), await serviceTimelineStore.get(k)])));
+  await forget(...keys);
+  const res = await importArchive(zip);
+  for (const k of keys) assert.ok(res.added.includes(k), k);
+  assert.deepEqual(res.recordsLeftOut, []);
+  assert.deepEqual(res.samplesLeftOut, []);
+  const after = JSON.stringify(await Promise.all(keys.map(async (k) => [await splHistoryStore.get(k), await attendanceStore.get(k), await serviceTimelineStore.get(k)])));
+  assert.equal(after, before);
+  await forget(...keys);
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test("an archive exported by the build before these checks imports whole", async () => {
+  // fixtures/archive-before-checks.zip: buildArchive at cd0e5125, from a data
+  // dir holding one service of each record kind, the boot repair's odd shapes,
+  // a baptism session and raw CSVs.
+  const zip = new Uint8Array(await fs.readFile(path.join(import.meta.dirname, "../fixtures/archive-before-checks.zip")));
+  const res = await importArchive(zip);
+  assert.deepEqual(res.added, ["st1:pBeta:t1", "st1:pBetaOdd:t1"]);
+  assert.deepEqual(res.recordsLeftOut, []);
+  assert.deepEqual(res.samplesLeftOut, []);
+  assert.deepEqual(res.rawFilesFailed, []);
+  assert.equal(res.baptismSessionsAdded, 1);
+  await forget(...res.added);
 });
 
 test("a real archive still imports as it did", async () => {

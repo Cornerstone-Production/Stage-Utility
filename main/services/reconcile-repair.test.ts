@@ -530,11 +530,6 @@ describe("gaps something else hid, or brought in after the boot repair ran", () 
     await serviceTimelineStore.upsert(oldClosedTimeline(id));
     await splHistoryStore.upsert(oldClosedSpl(id));
     await attendanceStore.upsert(attendance(id, CRASH));
-    // This service alone: earlier tests leave deliberately malformed records
-    // behind, and an import refuses a whole archive over one of them.
-    for (const store of [serviceTimelineStore, splHistoryStore, attendanceStore]) {
-      for (const r of await store.list()) if (r.serviceKey !== id.serviceKey) await store.delete(r.serviceKey);
-    }
     const { buildArchive, importArchive } = await import("./archive/archive-bundle.js");
     const zip = await buildArchive();
     for (const store of [serviceTimelineStore, splHistoryStore, attendanceStore]) await store.delete(id.serviceKey);

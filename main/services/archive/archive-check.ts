@@ -1,13 +1,26 @@
-// archive-check.ts — the shape every record in an uploaded archive must have
-// before an import writes any of it.
+// archive-check.ts — what an import does with each record in an uploaded
+// archive: write it, leave it out, or refuse the whole archive.
 //
 // An archive is an upload, and its records were upserted exactly as they came:
-// the only gate was a truthy serviceKey. A record with samples that were not a
-// list, or a time that would not parse, landed in the operator's history and
-// broke whatever read it next. Each check here is the fields that store's readers
-// rely on: keys and ids are nonempty strings, times parse, lists are lists,
-// numbers are finite. A field added to a record after it first shipped is
-// optional here too, so an archive from an older install still imports.
+// the only gate was a truthy serviceKey. Two tiers now, so the import is no
+// stricter than it was for anything a real install can hold:
+//
+// - Refused, the whole archive: what would corrupt a store or break what reads
+//   it. A record that is not an object, a serviceKey that is empty or not text
+//   (it names the record's file), a key anywhere that reaches the prototype
+//   chain, a list field (items, samples, people, item time edits) that is there
+//   and is not a list.
+// - Left out, one record, named in the import result and on an [archive] line:
+//   a record of the right kind whose fields are not what the store keeps — a
+//   time that does not parse, a number that is not finite, an item that is not
+//   an item.
+//
+// Everything a box writes into its own history passes both: an item that is
+// null, a record with no items or no samples, an item time a damaged raw file
+// left unreadable (Rebuild copies it) all stay as they were. A field added to a
+// record after it first shipped is optional, so an older install's archive
+// imports. An attendance sample that is not a reading is neither: the import
+// leaves the sample out, as it always did on a merge.
 
 import { isRecord } from "../../types/is-record.js";
 import type {
@@ -16,6 +29,7 @@ import type {
   ServiceSplHistory,
   ServiceTimeline,
 } from "../../types/stage.js";
+import { isSafeKey } from "../safe-key.js";
 
 /** Where in a value it is wrong, and what it should have been. */
 interface Fault {
@@ -34,11 +48,10 @@ const rule =
 const text = rule("text", (v) => typeof v === "string");
 const id = rule("a nonempty string", (v) => typeof v === "string" && v.length > 0);
 const time = rule("a time", (v) => typeof v === "string" && Number.isFinite(Date.parse(v)));
-const day = rule("a YYYY-MM-DD date", (v) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v));
 const num = rule("a finite number", (v) => typeof v === "number" && Number.isFinite(v));
 const bool = rule("true or false", (v) => typeof v === "boolean");
 const yes = rule("true", (v) => v === true);
-const phase = rule('"pre" or "post"', (v) => v === "pre" || v === "post");
+const any: Check = () => null;
 
 const orNull =
   (c: Check): Check =>
@@ -79,7 +92,7 @@ function listOf(c: Check): Check {
 }
 
 /** An object of like values, named by position rather than by its keys: a
- *  key is the record's content, and a refusal names only where it is. */
+ *  key is the record's content, and a reason names only where it is. */
 function mapOf(c: Check): Check {
   return (v) => {
     if (!isRecord(v)) return { at: "", wants: "an object" };
@@ -92,10 +105,41 @@ function mapOf(c: Check): Check {
   };
 }
 
+/** The first key anywhere in `v` that reaches the prototype chain, as a path. */
+function unsafeKey(v: unknown, at = ""): string | null {
+  if (Array.isArray(v)) {
+    for (let i = 0; i < v.length; i++) {
+      const f = unsafeKey(v[i], `${at}[${i}]`);
+      if (f) return f;
+    }
+    return null;
+  }
+  if (!isRecord(v)) return null;
+  for (const [k, child] of Object.entries(v)) {
+    if (!isSafeKey(k)) return `${at ? `${at}.` : ""}${k}`;
+    const f = unsafeKey(child, at ? `${at}.${k}` : k);
+    if (f) return f;
+  }
+  return null;
+}
+
+/** What corrupts a store or breaks its readers, for a value whose list fields
+ *  are `lists`: refused with the whole archive. */
+function breaks(v: unknown, lists: readonly string[], keyed: boolean): Fault | null {
+  if (!isRecord(v)) return { at: "", wants: "an object" };
+  const bad = unsafeKey(v);
+  if (bad) return { at: bad, wants: "a key allowed in a record" };
+  if (keyed && id(v.serviceKey)) return { at: "serviceKey", wants: "a nonempty string" };
+  for (const field of lists) {
+    if (Object.hasOwn(v, field) && v[field] !== undefined && !Array.isArray(v[field])) return { at: field, wants: "a list" };
+  }
+  return null;
+}
+
 /** The fields the three keyed records share. */
 const head = {
   serviceKey: id,
-  serviceDate: day,
+  serviceDate: text,
   startedAt: time,
   endedAt: maybe(time),
   serviceTypeId: maybe(text),
@@ -108,30 +152,38 @@ const head = {
   openingItemId: maybe(text),
 };
 
+/** A run's start and end as an item keeps them: text, which a damaged raw row
+ *  can leave unreadable and Rebuild copies as it is. */
+const runTimes = { startedAt: text, endedAt: maybe(text) };
+
 const splRecord = shape({
   ...head,
   meterId: maybe(text),
   metricKey: maybe(text),
-  items: listOf(
-    shape({
-      itemId: text,
-      title: maybe(text),
-      sequence: num,
-      metrics: opt(mapOf(shape({ max: maybe(num), avg: maybe(num), leq: maybe(num), count: opt(num) }))),
-      maxSpl: maybe(num),
-      leqSpl: maybe(num),
-      itemType: maybe(text),
-      sampleCount: opt(num),
-      startedAt: time,
-      endedAt: maybe(time),
-    }),
+  items: opt(
+    listOf(
+      orNull(
+        shape({
+          itemId: text,
+          title: maybe(text),
+          sequence: num,
+          metrics: opt(mapOf(shape({ max: maybe(num), avg: maybe(num), leq: maybe(num), count: opt(num) }))),
+          maxSpl: maybe(num),
+          leqSpl: maybe(num),
+          itemType: maybe(text),
+          sampleCount: opt(num),
+          ...runTimes,
+        }),
+      ),
+    ),
   ),
 });
 
 const attendanceRecord = shape({
   ...head,
   serviceStartedAt: maybe(time),
-  samples: listOf(shape({ t: time, attendance: num, occupancy: num, phase: opt(phase) })),
+  // Each sample is checked as a reading where the import writes it; see isReading.
+  samples: opt(listOf(any)),
   attendanceBaseline: maybe(num),
   totalAttendance: maybe(num),
   peakAttendance: maybe(num),
@@ -145,19 +197,22 @@ const attendanceRecord = shape({
 const timelineRecord = shape({
   ...head,
   pacingResetAt: maybe(time),
-  items: listOf(
-    shape({
-      itemId: text,
-      title: maybe(text),
-      sequence: num,
-      plannedLengthSec: maybe(num),
-      startedAt: time,
-      endedAt: maybe(time),
-      actualDurationSec: maybe(num),
-      preService: opt(bool),
-      counted: opt(bool),
-      countedByOperator: opt(yes),
-    }),
+  items: opt(
+    listOf(
+      orNull(
+        shape({
+          itemId: text,
+          title: maybe(text),
+          sequence: num,
+          plannedLengthSec: maybe(num),
+          actualDurationSec: maybe(num),
+          preService: opt(bool),
+          counted: opt(bool),
+          countedByOperator: opt(yes),
+          ...runTimes,
+        }),
+      ),
+    ),
   ),
   itemTimeEdits: opt(
     listOf(shape({ itemId: text, sequence: num, startedAt: opt(time), endedAt: opt(time), editedAt: time })),
@@ -175,31 +230,30 @@ const baptismSession = shape({
   serviceKey: maybe(text),
 });
 
-const manifestServices = listOf(
-  shape({ serviceKey: id, serviceDate: day, label: maybe(text), dir: maybe(text) }),
-);
-
-/** A key or id out of the archive, as a refusal quotes it. */
+/** A key or id out of the archive, as a reason quotes it. */
 function quoted(key: string): string {
   return key.length > 80 ? `${key.slice(0, 80)}…` : key;
 }
 
-function say(where: string, f: Fault): string {
-  return `${where}: ${f.at ? `${f.at} is not` : "it is not"} ${f.wants}`;
+function say(f: Fault): string {
+  return `${f.at ? `${f.at} is not` : "it is not"} ${f.wants}`;
 }
 
-/** What is wrong with a manifest's version and service list, or null. Its kind
- *  is checked by the caller, which names the config snapshot. */
+/** Why a manifest refuses the archive, or null. Its kind and version are
+ *  checked by the caller, which names the config snapshot. */
 export function manifestFault(m: Record<string, unknown>): string | null {
-  const f = shape({ version: num, services: manifestServices })(m);
-  return f && say("manifest.json", f);
+  const bad = unsafeKey(m);
+  if (bad) return `manifest.json: ${say({ at: bad, wants: "a key allowed in a manifest" })}`;
+  const f = shape({ services: listOf(shape({ serviceKey: id, serviceDate: text, dir: maybe(text) })) })(m);
+  return f && `manifest.json: ${say(f)}`;
 }
 
-/** The three keyed store files an archive carries, and the record each holds. */
-export const KEYED_STORES = {
-  "spl-history.json": splRecord,
-  "attendance-history.json": attendanceRecord,
-  "service-timeline.json": timelineRecord,
+/** The three keyed store files an archive carries, each with the checks for
+ *  its record and the list fields that must be lists. */
+const KEYED_STORES = {
+  "spl-history.json": { check: splRecord, lists: ["items"] },
+  "attendance-history.json": { check: attendanceRecord, lists: ["samples"] },
+  "service-timeline.json": { check: timelineRecord, lists: ["items", "itemTimeEdits"] },
 } as const;
 
 export type KeyedStoreFile = keyof typeof KEYED_STORES;
@@ -210,38 +264,56 @@ export interface KeyedStoreRecord {
   "service-timeline.json": ServiceTimeline;
 }
 
-/**
- * The records out of one keyed store file (`{ services: { [key]: record } }`),
- * or a sentence naming the first that is wrong: the file, the service, the field.
- */
-export function keyedRecords<F extends KeyedStoreFile>(
-  name: F,
-  file: unknown,
-): { records: KeyedStoreRecord[F][] } | { fault: string } {
-  if (!isRecord(file)) return { fault: `${name}: it is not an object` };
-  const services = Object.hasOwn(file, "services") ? file.services : undefined;
-  if (services === undefined) return { records: [] };
-  if (!isRecord(services)) return { fault: `${name}: services is not an object` };
-  const check = KEYED_STORES[name];
-  for (const [key, record] of Object.entries(services)) {
-    const f = check(record);
-    if (f) return { fault: say(`${name}, service ${quoted(key)}`, f) };
-  }
-  return { records: Object.values(services) as KeyedStoreRecord[F][] };
+/** A record the import leaves out, and why. */
+export interface LeftOut {
+  file: string;
+  /** The record's serviceKey, or a session's id. */
+  key: string;
+  reason: string;
 }
 
-/** The finished sessions out of baptism.json, or a sentence naming the first wrong one. */
-export function baptismSessions(file: unknown): { sessions: BaptismSession[] } | { fault: string } {
-  if (!isRecord(file)) return { fault: "baptism.json: it is not an object" };
-  const sessions = Object.hasOwn(file, "sessions") ? file.sessions : undefined;
-  if (sessions === undefined) return { sessions: [] };
-  if (!Array.isArray(sessions)) return { fault: "baptism.json: sessions is not a list" };
-  for (let i = 0; i < sessions.length; i++) {
-    const f = baptismSession(sessions[i]);
-    if (f) {
-      const s = sessions[i] as { id?: unknown };
-      return { fault: say(`baptism.json, session ${typeof s?.id === "string" && s.id ? quoted(s.id) : `#${i + 1}`}`, f) };
-    }
+export type Checked<T> = { refuse: string } | { kept: T[]; leftOut: LeftOut[] };
+
+/**
+ * The records of one keyed store file (`{ services: { [key]: record } }`):
+ * those to write, those left out, or a sentence refusing the archive that
+ * names the file, the service and the field.
+ */
+export function keyedRecords<F extends KeyedStoreFile>(name: F, file: unknown): Checked<KeyedStoreRecord[F]> {
+  if (!isRecord(file)) return { refuse: `${name}: it is not an object` };
+  const services = Object.hasOwn(file, "services") ? file.services : undefined;
+  if (services === undefined) return { kept: [], leftOut: [] };
+  if (!isRecord(services)) return { refuse: `${name}: services is not an object` };
+  const { check, lists } = KEYED_STORES[name];
+  const kept: KeyedStoreRecord[F][] = [];
+  const leftOut: LeftOut[] = [];
+  for (const [key, record] of Object.entries(services)) {
+    if (!isSafeKey(key)) return { refuse: `${name}: a service is filed under a key not allowed in a record` };
+    const broken = breaks(record, lists, true);
+    if (broken) return { refuse: `${name}, service ${quoted(key)}: ${say(broken)}` };
+    const f = check(record);
+    if (f) leftOut.push({ file: name, key: quoted((record as { serviceKey: string }).serviceKey), reason: say(f) });
+    else kept.push(record as KeyedStoreRecord[F]);
   }
-  return { sessions: sessions as BaptismSession[] };
+  return { kept, leftOut };
+}
+
+/** The finished sessions out of baptism.json, the same way. */
+export function baptismSessions(file: unknown): Checked<BaptismSession> {
+  if (!isRecord(file)) return { refuse: "baptism.json: it is not an object" };
+  const sessions = Object.hasOwn(file, "sessions") ? file.sessions : undefined;
+  if (sessions === undefined) return { kept: [], leftOut: [] };
+  if (!Array.isArray(sessions)) return { refuse: "baptism.json: sessions is not a list" };
+  const kept: BaptismSession[] = [];
+  const leftOut: LeftOut[] = [];
+  for (let i = 0; i < sessions.length; i++) {
+    const s: unknown = sessions[i];
+    const name = isRecord(s) && typeof s.id === "string" && s.id ? quoted(s.id) : `#${i + 1}`;
+    const broken = breaks(s, ["people"], false);
+    if (broken) return { refuse: `baptism.json, session ${name}: ${say(broken)}` };
+    const f = baptismSession(s);
+    if (f) leftOut.push({ file: "baptism.json", key: name, reason: say(f) });
+    else kept.push(s as BaptismSession);
+  }
+  return { kept, leftOut };
 }
