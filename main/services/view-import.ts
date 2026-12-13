@@ -564,13 +564,10 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
         // assignment came off, and the log line says it too — an operator reading
         // /log on a Sunday needs to know which of their variants stopped being
         // used, not only that something was.
+        // Logged once the write has landed, below: a row claimed here may yet be
+        // taken back by a failed save.
         const say = (row: ImportReport["patchVariants"][number]): void => {
           patchOutcomes.push(row);
-          const off = row.outcome === "reassigned" ? ` (was "${row.previousVariantName}")` : "";
-          console.log(
-            `[view-import] patch variant "${scrub(row.variantName)}" ` +
-            `on ${scrub(row.sheetName)}: ${scrub(row.outcome)}${scrub(off)}`,
-          );
         };
         if (!sheet) {
           // Reported, not fatal: the views and boards are already correct, and a
@@ -651,6 +648,13 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
         patchOutcomes.length = 0;
         patchOutcomes.push(...survived);
       }
+    }
+    for (const row of patchOutcomes) {
+      const off = row.outcome === "reassigned" ? ` (was "${row.previousVariantName}")` : "";
+      console.log(
+        `[view-import] patch variant "${scrub(row.variantName)}" ` +
+        `on ${scrub(row.sheetName)}: ${scrub(row.outcome)}${scrub(off)}`,
+      );
     }
   }
 

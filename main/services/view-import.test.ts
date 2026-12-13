@@ -805,9 +805,19 @@ describe("patch variants", () => {
     await blankPatch();
     const store = patchStore as unknown as { update: unknown };
     const real = store.update;
-    store.update = async () => { throw new Error("disk full"); };
+    // Runs the merge, as the real update does, so the outcomes are claimed, and
+    // then fails the write: the report must take them back.
+    store.update = async (change: (f: unknown) => unknown) => {
+      change(await patchStore.load());
+      throw new Error("disk full");
+    };
+    const logged: string[] = [];
+    const realLog = console.log;
+    console.log = (...args: unknown[]) => void logged.push(args.map(String).join(" "));
     try {
       const report = await applyViewBundle(withVariant());
+      console.log = realLog;
+      assert.ok(!logged.some((l) => /patch variant .*: added/.test(l)), `/log says a variant was added that was never saved:\n${logged.join("\n")}`);
       assert.equal(report.views.length, 1, "the views were rolled back over a patch save");
       assert.ok(
         report.skipped.some((k) => k === "patch variants — could not be saved: disk full"),
@@ -818,6 +828,7 @@ describe("patch variants", () => {
         "the report claims a variant was added that was never saved",
       );
     } finally {
+      console.log = realLog;
       store.update = real;
     }
   });
