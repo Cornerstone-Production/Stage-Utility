@@ -159,9 +159,10 @@ function ensure(planId: string | null): void {
     .then((d) => {
       if (inFlightRead?.seq !== seq) return;
       inFlightRead = null;
-      // `pending` is kept: a tick still in flight is not answered by this read, and
-      // dropping it snapped the box back until the tick's own answer landed.
-      publish({ ...snapshot, data: d, error: null });
+      // `pending` is kept only for the plan already on screen: a tick still in
+      // flight is not answered by a read of that plan, but row keys come from note
+      // text, so another plan's read would show this plan's unsaved tick.
+      publish({ ...snapshot, data: d, pending: d.planId === snapshot.data?.planId ? snapshot.pending : {}, error: null });
     })
     .catch((e: unknown) => {
       if (inFlightRead?.seq !== seq) return;
