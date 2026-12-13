@@ -22,6 +22,7 @@
 // like a change, which turns broadcast-on-change back into broadcast-always
 // while every test still passes.
 
+import { onAppTimeZoneChange } from "./app-timezone.js";
 import { broadcast, channelHasSubscribers } from "./broadcaster.js";
 import { errorMessage } from "./errors.js";
 import { scrub, scrubCause } from "./scrub.js";
@@ -65,6 +66,14 @@ class CalendarBroadcaster {
   private trailingWanted = false;
   /** Whether any of the coalesced callers needed the subscriber gate skipped. */
   private pendingForce = false;
+
+  constructor() {
+    // A new organization's events, or the same events in another zone's day
+    // buckets, are not what the walls hold. Not forced: with no wall showing a
+    // calendar there is nothing to repaint, and the gate still applies.
+    stageController.onCalendarInputsChange((reason) => this.refreshInBackground(reason));
+    onAppTimeZoneChange(() => this.refreshInBackground("time zone change"));
+  }
 
   /** Latest grids by view id — the hello burst's snapshot, so a display opened
    *  mid-month is not blank until something happens to change. */

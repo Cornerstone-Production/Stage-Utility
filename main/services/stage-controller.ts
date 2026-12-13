@@ -58,6 +58,7 @@ import {
 import { plural } from "./plural.js";
 import { createHash, randomUUID } from "crypto";
 import { scrub, scrubCause, scrubError } from "./scrub.js";
+import { secretsMatch } from "./secret-compare.js";
 import { appTimeZone, clockWithDayOf, hostTimeZone, isValidTimeZone, setAppTimeZone, startOfZonedDay, zonedDateKey, zonedParts } from "./app-timezone.js";
 import { buildGrid, gridWindow, monthAnchor } from "./calendar-grid.js";
 import { errorMessage } from "./errors.js";
@@ -1178,7 +1179,22 @@ export class StageController {
 
   // ── PCO credentials ───────────────────────────────────────────────────
 
+  /** Listeners told when what the calendar grid is built from changed: the
+   *  Planning Center credentials, or an operator's Refresh now. The
+   *  broadcaster registers itself; the controller cannot import it (it imports
+   *  the controller). */
+  private readonly calendarInputListeners: ((reason: string) => void)[] = [];
+
+  onCalendarInputsChange(listener: (reason: string) => void): void {
+    this.calendarInputListeners.push(listener);
+  }
+
+  private calendarInputsChanged(reason: string): void {
+    for (const listener of this.calendarInputListeners) listener(reason);
+  }
+
   setPcoCredentials(appId: string | null, secret: string | null, countdownTarget?: "plan-start" | "service-time"): void {
+    const changed = appId !== this.pcoAppId || !secretsMatch(secret ?? "", this.pcoSecret ?? "");
     this.pcoAppId = appId;
     this.pcoSecret = secret;
     // Every person read under the old credentials may not hold under the new ones.
@@ -1187,6 +1203,7 @@ export class StageController {
     if (countdownTarget) this.pcoCountdownTarget = countdownTarget;
     this.state = { ...this.state, pcoConfigured: !!(appId && secret) };
     void this.refreshServiceWindows(); // creds (re)applied — (re)compute reconnect windows
+    if (changed) this.calendarInputsChanged("planning center credentials");
     // No broadcast here — called as part of IntegrationManager's setConfig which broadcasts separately.
   }
 
@@ -6003,6 +6020,9 @@ export class StageController {
       // The Calendar client keeps its own cache (calendar and tag names, events)
       // and nothing else clears it, so a rename would otherwise show for 15 min.
       pcoCalendarService.clearCache();
+      // Cleared first: the walls' read below must not see the stale entries.
+      // Refresh now is a clean re-pull: the walls take it too.
+      this.calendarInputsChanged("refresh now");
     } else if (this.state.planId) pcoService.clearPlanCache(this.state.planId);
 
     void this.refreshServiceWindows(); // keep reconnect windows current with PCO
