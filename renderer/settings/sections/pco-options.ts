@@ -1,33 +1,11 @@
-// A picker whose options are read LIVE from Planning Center.
-//
-// Two settings panels do this — which calendars and tags a calendar View draws,
-// and which note categories and teams become the pre-service checklist — and
-// both had their own copy of the same function, differing only in the shape of
-// an item. Both appended the same marker, both ordered live-then-missing, and
-// their headers quoted the same rationale at each other. Changing the wording,
-// the ordering, or adding de-duplication in one would have left the other
-// silently on the old behaviour; the IpListField duplication this release
-// removed was the same shape.
-//
-// THE RULE, in one place:
-//
-// Options come from PCO rather than from a stored copy, because a tag or a
-// category renamed there has to appear under its new name — a picker built from
-// a remembered list is how somebody ends up choosing an option that matches
-// nothing and cannot tell why their view is empty.
-//
-// A stored choice PCO no longer offers is KEPT and MARKED, never dropped.
-// Dropping it silently unselects the operator's choice, with nothing on screen
-// to explain what changed. What that costs differs — the checklist goes empty,
-// the calendar widens to everything — but the answer is the same either way.
-//
-// Live first, missing after: the list is something to pick from, and a name
-// that is no longer offered is a footnote to it.
+// A picker whose options are read live from Planning Center, so a rename shows. A
+// stored choice PCO no longer offers is kept and marked, never dropped. Live first,
+// missing after.
 
 import type { MultiSelectOption } from "../../components/ui";
 
 /** Appended to a stored choice Planning Center no longer offers. */
-export const NOT_OFFERED = "(not in Planning Center)";
+const NOT_OFFERED = "(not in Planning Center)";
 
 /**
  * What PCO offers, plus any stored choice it no longer does, marked.

@@ -4,8 +4,8 @@
 // action on it makes a command that exists for that Button alone (a Called by name rule
 // carrying `ownedBy`). The write is decided here, from three facts about the SERVER that
 // must be read fresh (the rules, where each command is used, the names the manifest
-// lists), and carried out by POST /api/automation/owned-press in one request. It used to
-// be four requests from the browser, and a page that is closing sends only the first.
+// lists), and carried out by POST /api/automation/owned-press in one request, so a
+// closing page cannot half-apply it.
 //
 // PURE: no store, no engine. The route reads the facts and runs the plan; the fixture the
 // renderer's tests answer through runs the same plan against an in-memory rule list. The
@@ -102,34 +102,23 @@ export async function planOwnedPress(req: OwnedPressRequest, facts: OwnedPressFa
   // its label is blank is `says`, and that is the pick's name only: a label typed at pick
   // time and cleared later would otherwise leave the Button drawing the old label.
   const ruleName = chosenLabel(req.label) ?? pickName;
-  let existing = ownedRuleFor(facts.rules, req.owner, req.cue);
-  let handOver: { id: string; to: OwnedBy } | null = null;
-  if (existing) {
-    const cue = calledCueName(existing.trigger);
-    const sharer = otherUsers(facts, cue, req)[0];
-    if (sharer) {
-      handOver = { id: existing.id, to: { viewId: sharer.viewId, objectId: sharer.objectId } };
-      existing = null;
-    }
+  const owned = ownedRuleFor(facts.rules, req.owner, req.cue);
+  const cue = owned ? calledCueName(owned.trigger) : "";
+  const sharer = owned ? otherUsers(facts, cue, req)[0] : undefined;
+  if (owned && !sharer) {
+    const trigger = { id: owned.trigger.id, params: { ...owned.trigger.params, says: pickName } };
+    return { kind: "update", id: owned.id, cue, patch: { name: ruleName, action: req.target.action, enabled: true, trigger } };
   }
-  if (existing) {
-    const trigger = { id: existing.trigger.id, params: { ...existing.trigger.params, says: pickName } };
-    return {
-      kind: "update",
-      id: existing.id,
-      cue: calledCueName(existing.trigger),
-      patch: { name: ruleName, action: req.target.action, enabled: true, trigger },
-    };
-  }
+  const handOver = owned && sharer ? { id: owned.id, to: { viewId: sharer.viewId, objectId: sharer.objectId } } : null;
   const taken = namesTakenForNewCue(facts.rules, await facts.manifest());
   // The label first, the pick's name when the label has no letters in it.
-  const cue = deriveCueName(slugForNewCue(ruleName) ? ruleName : req.target.name, taken, BUTTON_CUE);
+  const newCue = deriveCueName(slugForNewCue(ruleName) ? ruleName : req.target.name, taken, BUTTON_CUE);
   // `says` because a Button with no label draws the command's spoken name, and without it the
   // manifest falls back to the rule's name, and the Button's pick can have been renamed since.
   return {
     kind: "add",
-    cue,
-    rule: buttonCueRule({ name: ruleName, cueName: cue, action: req.target.action, ownedBy: req.owner, says: pickName }),
+    cue: newCue,
+    rule: buttonCueRule({ name: ruleName, cueName: newCue, action: req.target.action, ownedBy: req.owner, says: pickName }),
     handOver,
   };
 }
