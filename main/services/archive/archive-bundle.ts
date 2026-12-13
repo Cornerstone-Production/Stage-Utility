@@ -288,7 +288,7 @@ function exportFindings(files: Map<string, Uint8Array>): string[] {
     }
   };
   const take = <T>(got: Checked<T>) => {
-    if ("refuse" in got) out.push(`an import would refuse it: in ${scrub(got.refuse)}`);
+    if ("refuse" in got) out.push(`an import would refuse it: in ${got.refuse}`);
     else for (const f of got.flagged) out.push(describeFlagged(f));
   };
   for (const name of ["spl-history.json", "attendance-history.json", "service-timeline.json"] as const) {

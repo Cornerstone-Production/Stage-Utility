@@ -424,6 +424,19 @@ test("an export says when a file in it is past the per-entry cap, and still expo
   }
 });
 
+test("an export says when its files together pass the total cap, and still exports", async (t) => {
+  captureConsole(t, "warn");
+  const was = ARCHIVE_UNZIP_LIMITS.total;
+  ARCHIVE_UNZIP_LIMITS.total = 100;
+  try {
+    const { zip, findings } = await exportArchive();
+    assert.ok(zip.length > 0);
+    assert.ok(findings.some((f) => /^it is \d+ bytes unpacked, and an import refuses more than 100$/.test(f)), findings.join("\n"));
+  } finally {
+    ARCHIVE_UNZIP_LIMITS.total = was;
+  }
+});
+
 test("the export route counts its findings in X-Archive-Findings", async (t) => {
   captureConsole(t, "warn", "log", "error");
   const { archiveRoutes } = await import("../routes/archive-routes.js");
