@@ -12,6 +12,7 @@ import * as path from "node:path";
 import { StoreReadError } from "../data-store.js";
 import { isNotFound } from "../errors.js";
 import { parseRows } from "../csv.js";
+import { isSafeFieldName } from "../safe-key.js";
 
 /** A parsed row keyed by its file's header. Key order is the header's order. */
 export type ArchiveRow = Record<string, string>;
@@ -46,9 +47,14 @@ export async function readArchiveRows(dir: string, base: string): Promise<Archiv
     const rows = parseRows(text);
     if (rows.length < 2) continue;
     const header = rows[0];
+    // Keyed by the file's own column names, so a row has no prototype for one
+    // to reach. A column named __proto__ or constructor is passed over as
+    // well: Rebuild writes a metric record per column into the stored item,
+    // and an import refuses a record holding either name.
+    const columns = header.flatMap((h, idx) => (isSafeFieldName(h) ? [[h, idx] as const] : []));
     for (const r of rows.slice(1)) {
-      const rec: ArchiveRow = {};
-      header.forEach((h, idx) => (rec[h] = r[idx] ?? ""));
+      const rec: ArchiveRow = Object.create(null);
+      for (const [h, idx] of columns) rec[h] = r[idx] ?? "";
       out.push(rec);
     }
   }

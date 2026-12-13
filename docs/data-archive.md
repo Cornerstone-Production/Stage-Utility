@@ -107,8 +107,42 @@ figures can be recomputed properly.
 
 Importing the same archive twice changes nothing. Every file is read and validated
 before anything is written, so a corrupt archive cannot leave a half-imported year.
-While a service record on this machine cannot be read, download, inspect and
-import all refuse, rather than leaving that service out or taking it for new.
+
+An archive is refused whole, with nothing written, when:
+
+- it holds more than 10,000 files (a heavy install's holds about 3,000), or
+  files its directory does not list, or
+  would unpack to more than 1 GB, or any one file in it to more than 128 MB.
+  Three services a week for three years is about 210 MB at the size above, and
+  about 730 MB if every service ran two and a half hours of sound; its largest
+  file, the sound history, is at most about 26 MB. A file that unpacks to more
+  than 100 times its size in the zip is refused too: the most a real one packs
+  is about 34 to 1. Both are counted as the archive is unpacked, not taken from
+  what the archive says about itself. The ratio catches only data that packs
+  that tightly; an archive packed at 50 to 1 can still unpack close to 1 GB.
+- something in it would corrupt a store or break what reads it: a manifest that
+  is not a list of services, a record that is not an object, a service key that
+  is empty or not text, a key such as `__proto__` or `constructor` anywhere in
+  a record, or a list in a record (items, samples, people) that is not a list.
+  Inspect refuses it before the import is offered, naming the file, the service
+  and the field.
+
+A record whose fields are not what this machine stores (a time that does not
+parse, a number that is not finite, a sample that is not a reading, an item that
+is null) is stored as it came, as imports always have. The import screen names
+the first such record, and the log names each one. A machine's own backup
+always restores: a power cut can leave a raw row that the next row is glued
+onto, and a Rebuild then copies that into an item's start. A CSV column named
+`__proto__` or `constructor` is passed over when the raw rows are read; one
+named `prototype` is an ordinary column.
+
+Download checks what an import of the file would do: its file count, the bytes
+each file and all of them unpack to, and every record. It never refuses. Each
+finding is an `[archive] export:` line in the log, which is where the operator
+learns of it: the screen does not show them. Each refusal, and each record
+named on import, is likewise one `[archive]` line, giving the reason and the
+service key, never the record's contents. Attendance samples a merge left out
+are on the log too.
 
 Baptism sessions (`baptism.json`) restore separately from the per-service choice
 above: every session in the archive merges into the local list by id, whatever is
