@@ -115,6 +115,57 @@ beforeEach(() => {
   outages.probeRoundOutage.forget();
 });
 
+// The two log lines that name a pull address, driven through the real service:
+// a probe that fails, and the relay's dial that runs out. The address is
+// stored as the operator typed it, so a credential in its query is what the
+// line must not repeat.
+const QUERY_SECRETS = ["token=tok-9f3a1c", "password=pw 4 spaces here", "key=k-77-aa", "auth=bearer%20abc123", "sig=s1gn4ture", "passphrase=correct horse battery"];
+
+for (const secretParam of QUERY_SECRETS) {
+  const secret = secretParam.slice(secretParam.indexOf("=") + 1);
+  test(`a failing probe's log line hides ?${secretParam.split("=")[0]}= in the address`, async (t: TestContext) => {
+    const lines = captureConsole(t, "log", "warn", "error");
+    t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+    const id = await addPull("Query cam", `rtsp://192.0.2.70:554/BOX?mode=live&${secretParam}&fps=30`);
+    const r = rig();
+    r.answer = { state: "failed", reason: "192.0.2.70 is not reachable" };
+    try {
+      await r.watch(true);
+      await r.tick();
+      const line = lines.find((l) => l.includes("Query cam"));
+      assert.ok(line, "the failure was logged");
+      assert.equal(line.includes(secret), false, `a credential reached the log: ${line}`);
+      assert.match(line, /rtsp:\/\/192\.0\.2\.70:554\/BOX\?mode=live&\w+=<redacted>&fps=30/, "the readable parameters stay");
+    } finally {
+      r.restore();
+      await videoService.removeFeed(id);
+    }
+  });
+
+  test(`the relay's dial timeout hides ?${secretParam.split("=")[0]}= in the address`, async (t: TestContext) => {
+    const lines = captureConsole(t, "log", "warn", "error");
+    t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+    const id = await addPull("Dial query cam", `rtsp://192.0.2.71:554/BOX?mode=live&${secretParam}&fps=30`);
+    const r = rig();
+    videoService.attachRelay(fakeRelay({ status: async () => [notReadyPath(id)] }), new FakeSupervisor(), DEFAULT_VIDEO_PORTS, { on: false, why: null });
+    try {
+      const poll = () => (videoService as unknown as { pollOnce(): Promise<void> }).pollOnce();
+      await poll();
+      videoService.markRequested(id);
+      t.mock.timers.tick(PULL_START_TIMEOUT_MS + 1000);
+      await poll();
+      const line = lines.find((l) => l.includes("Dial query cam"));
+      assert.ok(line, "the dial failure was logged");
+      assert.equal(line.includes(secret), false, `a credential reached the log: ${line}`);
+      assert.match(line, /nothing from rtsp:\/\/192\.0\.2\.71:554\/BOX\?mode=live&\w+=<redacted>&fps=30 within/);
+    } finally {
+      r.restore();
+      await videoService.detachRelay();
+      await videoService.removeFeed(id);
+    }
+  });
+}
+
 const NO_ANSWER = "No answer from 192.0.2.59 for this path · check the address and path";
 
 test("a camera that does not answer is one warning for the whole outage, naming the address with no login, and no log line ever carries the password", async (t: TestContext) => {
