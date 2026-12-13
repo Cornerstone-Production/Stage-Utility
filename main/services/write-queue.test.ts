@@ -186,6 +186,22 @@ describe("atomicWrite", () => {
     assert.equal(await fs.readFile(file, "utf8"), "{}");
   });
 
+  test("a directory flush that fails for another reason (EIO, a failing card) fails the write", { skip: process.platform === "win32" }, async () => {
+    // Only a filesystem that does not do directory flushes is shrugged off. EIO
+    // is the card failing, and a save that reads as saved on one is the bug.
+    const file = path.join(await dirP, "eio.json");
+    const eio = async () => {
+      throw Object.assign(new Error("EIO: i/o error, fsync"), { code: "EIO" });
+    };
+    let failure: unknown = null;
+    await recording(async () => {
+      await atomicWrite(file, "x").catch((err: unknown) => {
+        failure = err;
+      });
+    }, eio);
+    assert.match(String(failure), /EIO/);
+  });
+
   test("a directory that refuses a sync does not fail a write that landed, and is said once", { skip: process.platform === "win32" }, async () => {
     // The rename has landed by then: failing the write would have the caller
     // treat as unsaved a file that is already on disk.

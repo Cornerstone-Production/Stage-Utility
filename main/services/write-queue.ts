@@ -110,28 +110,48 @@ export async function atomicWrite(
 }
 
 /**
- * fsync `dir`, so a rename into it survives a power cut. Windows cannot open a
- * directory to sync it, and some filesystems refuse (EINVAL): the write has
- * landed by then, so a refusal is said on [atomic-write], once per code, and
- * never fails the write.
+ * What fsync on a directory answers on a filesystem that does not do it: EINVAL
+ * (Linux, for one that cannot sync this kind of file: some FUSE and network
+ * mounts), ENOTSUP / EOPNOTSUPP (FUSE), EISDIR (a platform that will not open a
+ * directory to sync it). ext4, vfat and APFS sync directories; Windows cannot
+ * open one, so it is skipped before trying. A directory the process may write
+ * but not read (EACCES, EPERM on the open) cannot be flushed either.
+ */
+const DIR_SYNC_UNSUPPORTED = new Set(["EINVAL", "ENOTSUP", "EOPNOTSUPP", "EISDIR"]);
+const DIR_OPEN_REFUSED = new Set(["EACCES", "EPERM"]);
+
+/**
+ * fsync `dir`, so a rename into it survives a power cut. A directory that cannot
+ * be flushed is said on [atomic-write], once per code, and does not fail the
+ * write, which has landed. Any other failure (EIO: the card) is thrown.
  */
 async function syncDirectory(dir: string): Promise<void> {
   if (process.platform === "win32") return;
+  let fh: fs.FileHandle;
   try {
-    const fh = await fs.open(dir, "r");
+    fh = await fs.open(dir, "r");
+  } catch (err) {
+    if (!DIR_OPEN_REFUSED.has(errnoCode(err) ?? "")) throw err;
+    return dirNotFlushed(dir, err);
+  }
+  try {
     try {
       await fh.sync();
     } finally {
       await fh.close();
     }
   } catch (err) {
-    const code = errnoCode(err) ?? "error";
-    if (!dirSyncRefused.has(code)) {
-      dirSyncRefused.add(code);
-      console.warn(
-        `[atomic-write] could not flush the directory ${scrub(dir)} after a write (${code}); the write landed, ` +
-          "but a power cut soon after one could undo it. Said once.",
-      );
-    }
+    if (!DIR_SYNC_UNSUPPORTED.has(errnoCode(err) ?? "")) throw err;
+    dirNotFlushed(dir, err);
   }
+}
+
+function dirNotFlushed(dir: string, err: unknown): void {
+  const code = errnoCode(err) ?? "error";
+  if (dirSyncRefused.has(code)) return;
+  dirSyncRefused.add(code);
+  console.warn(
+    `[atomic-write] could not flush the directory ${scrub(dir)} after a write (${code}); the write landed, ` +
+      "but a power cut soon after one could undo it. Said once.",
+  );
 }
