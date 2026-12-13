@@ -244,4 +244,34 @@ describe("editing the target list", () => {
     const last = events[events.length - 1].payload as { targets: { id: string; name: string }[] };
     assert.equal(last.targets.find((t) => t.id === id)?.name, "announced 2");
   });
+
+  test("re-saving a target in error retries at once, even with the same host and port", async () => {
+    // A port with nothing listening, then a switcher that comes up on it.
+    const probe = net.createServer();
+    const p = await new Promise<number>((r) => probe.listen(0, "127.0.0.1", () => r((probe.address() as net.AddressInfo).port)));
+    await new Promise<void>((r) => probe.close(() => r()));
+    let accepted = 0;
+    const server = net.createServer((sock) => {
+      accepted++;
+      sock.on("data", () => {});
+      sock.on("error", () => {});
+    });
+    try {
+      const list = await rosstalkManager.addTarget({ name: "retry me" });
+      const id = list[list.length - 1].id;
+      await rosstalkManager.updateTarget({ id, patch: { enabled: true, config: { host: "127.0.0.1", port: p, family: "carbonite" } } });
+      await sleep(150);
+      assert.equal(rosstalkManager.listTargets().find((t) => t.id === id)?.connection, "error");
+
+      await new Promise<void>((r) => server.listen(p, "127.0.0.1", () => r()));
+      await rosstalkManager.updateTarget({ id, patch: { name: "retry me 2" } });
+      await sleep(150); // far inside the reconnect backoff, which is seconds
+      assert.equal(accepted, 1, "re-saving did not retry");
+      assert.equal(rosstalkManager.listTargets().find((t) => t.id === id)?.connection, "connected");
+    } finally {
+      rosstalkManager.stopAll();
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
 });
+

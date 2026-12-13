@@ -213,10 +213,10 @@ class RossTalkManager {
       return list.map((x) => (x.id === t.id ? next : x));
     };
     await this.saved.update(params.id, p.enabled === false, change, () => {
-      this.reapply();
+      this.reapply(params.id);
       this.broadcastTargets();
     });
-    this.reapply();
+    this.reapply(params.id);
     return this.listTargets();
   }
 
@@ -305,8 +305,9 @@ class RossTalkManager {
    * connection settings changed: a restart drops a healthy switcher for a moment,
    * and a cue fired then fails. A target that is off reads disconnected. Ends with
    * a broadcast so add and rename reach the page too (the shape osc-manager uses).
+   * `retryId` names the target just saved: if it is in error it is restarted too.
    */
-  private reapply(): void {
+  private reapply(retryId?: string): void {
     for (const t of this.targets) {
       const existing = this.conns.get(t.id);
       if (!t.enabled) {
@@ -320,7 +321,10 @@ class RossTalkManager {
       const host = t.config.host ?? null;
       const port = Number(t.config.port) || DEFAULT_PORT;
       const key = `${host?.trim() ?? ""}:${port}`;
-      if (existing && this.applied.get(t.id) === key) continue;
+      // A target in error that the operator just saved retries now, not at the
+      // end of its backoff.
+      const retry = t.id === retryId && t.connection === "error";
+      if (existing && this.applied.get(t.id) === key && !retry) continue;
       const conn =
         existing ??
         new RossTalkConnection(t.id, (state, message) => {
