@@ -118,9 +118,6 @@ export interface MergedAttendanceRecord {
   frames: "aligned" | "unknown" | "implausible";
   /** For "implausible": the numbers that gave it away. */
   implausible?: string;
-  /** Incoming samples left out because they were not readings: no string
-   *  stamp, or an attendance or occupancy that is not a number. */
-  skippedSamples: number;
 }
 
 /** Readings with a stamp Date can read, oldest first, as [ms, raw counter]. */
@@ -283,8 +280,9 @@ function isReading(s: unknown): s is AttendanceSample {
  * (larger) of the two. A union with no in-service samples at all keeps this
  * box's figures, as before.
  *
- * The incoming record is unvalidated bundle input, so a sample that is not a
- * reading is left out and counted; this box's own samples are kept as they are.
+ * The import checks the incoming record first (archive-check.ts); a sample that
+ * is still not a reading is left out here all the same, and this box's own
+ * samples are kept as they are.
  * The samples are not re-based to their first reading, as History's
  * recomputeAttendance does: the merged frame is the earlier record's own, whose
  * first reading is already its zero, and the rule here is fill, never rewrite.
@@ -292,7 +290,6 @@ function isReading(s: unknown): s is AttendanceSample {
 export function mergeAttendanceRecord(mine: AttendanceRecord, theirs: AttendanceRecord): MergedAttendanceRecord {
   const incoming: unknown[] = Array.isArray(theirs.samples) ? theirs.samples : [];
   const readings = incoming.filter(isReading);
-  const skippedSamples = incoming.length - readings.length;
   // A record joined without aligning (by an earlier import, or a History
   // merge) holds more than one frame, and no baseline describes it: it is
   // never aligned on again, so a re-import, an exchange back and forth, or a
@@ -304,11 +301,11 @@ export function mergeAttendanceRecord(mine: AttendanceRecord, theirs: Attendance
       : null;
   const disagree = already ?? framesDisagree(mine, { ...theirs, samples: readings });
   if (disagree) {
-    return { record: fillOnlyAttendance(mine, theirs, readings), frames: "implausible", implausible: disagree, skippedSamples };
+    return { record: fillOnlyAttendance(mine, theirs, readings), frames: "implausible", implausible: disagree };
   }
   const aligned = alignAttendance(mine, { ...theirs, samples: readings });
   if (aligned.frames === "unknown") {
-    return { record: fillOnlyAttendance(mine, theirs, readings), frames: "unknown", skippedSamples };
+    return { record: fillOnlyAttendance(mine, theirs, readings), frames: "unknown" };
   }
   const out: AttendanceRecord = {
     ...fillMissingFields(mine, theirs, ["samples", "attendanceBaseline"]),
@@ -317,7 +314,7 @@ export function mergeAttendanceRecord(mine: AttendanceRecord, theirs: Attendance
   };
   const totals = [mine.totalAttendance, theirs.totalAttendance].map(finiteOrNull).filter((v): v is number => v != null);
   if (totals.length) out.totalAttendance = Math.max(...totals);
-  const done = { record: out, frames: aligned.frames, skippedSamples };
+  const done = { record: out, frames: aligned.frames };
 
   if (inServiceSamples(aligned.samples).length === 0) return done;
 

@@ -95,8 +95,7 @@ an import, or by History's **Merge** when one side has no start count) is
 marked, and no later import aligns on it, so importing an archive twice, or
 passing archives back and forth between machines, changes nothing more. A
 third machine's archive can show a disagreement the first two did not; the
-record is then marked, and no sample or figure moves. An
-archive sample that is not a reading is left out. The import logs an
+record is then marked, and no sample or figure moves. The import logs an
 `[archive]` line for each of these. Records imported before this alignment
 existed are left as they are.
 
@@ -107,6 +106,21 @@ figures can be recomputed properly.
 
 Importing the same archive twice changes nothing. Every file is read and validated
 before anything is written, so a corrupt archive cannot leave a half-imported year.
+
+An archive is refused whole, with nothing written, when:
+
+- it would unpack to more than 1 GB, or any one file in it to more than 128 MB.
+  Three services a week for three years is about 210 MB at the size above, and
+  about 730 MB if every service ran two and a half hours of sound; its largest
+  file, the sound history, is at most about 26 MB. The size is counted as the
+  archive is unpacked, not taken from what the archive says about itself.
+- its manifest or any record in it is not the shape this machine stores: a
+  service key that is empty or not text, a time that does not parse, a list that
+  is not a list, a number that is not finite. Inspect refuses it before the import
+  is offered, naming the file, the service and the field.
+
+Each refusal is one `[archive]` line in the log, naming the reason and the
+service key, never the record's contents.
 While a service record on this machine cannot be read, download, inspect and
 import all refuse, rather than leaving that service out or taking it for new.
 

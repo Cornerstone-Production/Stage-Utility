@@ -22,16 +22,25 @@ import * as path from "node:path";
 
 import { APP_ROOT } from "../app-root.js";
 
-import { strToU8, unzipSync, zipSync } from "fflate";
+import { strToU8, zipSync } from "fflate";
 
 import { getUserDataPath } from "../app-paths.js";
 import { attendanceStore } from "../attendance-store.js";
 import { baptismStore } from "../baptism-store.js";
 import { serviceTimelineStore } from "../service-timeline-store.js";
 import { splHistoryStore } from "../spl-history-store.js";
+import type { BaptismSession, ServiceAttendance, ServiceSplHistory, ServiceTimeline } from "../../types/stage.js";
 import { StoreReadError } from "../data-store.js";
 import { archiveRoot, isInside, serviceDirName } from "./archive-paths.js";
 import { unreadableArchiveFile } from "./archive-rows.js";
+import { ArchiveRefusedError, refuseArchive, unzipBounded } from "./archive-unzip.js";
+import {
+  baptismSessions,
+  keyedRecords,
+  manifestFault,
+  type KeyedStoreFile,
+  type KeyedStoreRecord,
+} from "./archive-check.js";
 import { atomicWrite } from "../write-queue.js";
 import { assertSaved } from "../history-edit.js";
 import { repairArrivedRecords } from "../reconcile-records.js";
@@ -225,62 +234,96 @@ function looksLikeConfigSnapshot(bytes: Uint8Array): boolean {
   return head.includes('"stage-utility-config"');
 }
 
-/** Unpack + validate. Throws a readable reason rather than half-reading. */
-function open(zip: Uint8Array): { files: Record<string, Uint8Array>; manifest: ArchiveManifest } {
+/** An archive unpacked and checked: every record in it is the shape its store
+ *  holds, or `open` threw. */
+interface Bundle {
+  files: Record<string, Uint8Array>;
+  manifest: ArchiveManifest;
+  spl: ServiceSplHistory[];
+  attendance: ServiceAttendance[];
+  timeline: ServiceTimeline[];
+  sessions: BaptismSession[];
+}
+
+/**
+ * Unpack and check everything, so a caller reads only what passed. Throws a
+ * readable reason, on an [archive] line, rather than half-reading: the import
+ * writes nothing before this returns, so a fault anywhere refuses the whole
+ * archive. inspect runs the same, so an archive it accepts is one import takes.
+ */
+function open(zip: Uint8Array): Bundle {
   let files: Record<string, Uint8Array>;
   try {
-    files = unzipSync(zip);
-  } catch {
+    files = unzipBounded(zip);
+  } catch (err) {
+    if (err instanceof ArchiveRefusedError) throw err;
     // The realistic mistake is the config snapshot, which is a .json rather than a
     // zip and so never gets as far as the kind check below. Name it here instead of
     // leaving the operator with "not a readable zip" and nowhere to go.
-    throw new Error(
+    throw refuseArchive(
       looksLikeConfigSnapshot(zip)
         ? "That is a config snapshot, not a Stage Utility data archive. Restore it under Config snapshots."
         : "That file is not a readable zip.",
     );
   }
   const raw = files["manifest.json"];
-  if (!raw) throw new Error("That archive has no manifest — it was not produced by Stage Utility.");
-  let manifest: ArchiveManifest;
+  if (!raw) throw refuseArchive("That archive has no manifest — it was not produced by Stage Utility.");
+  let manifest: unknown;
   try {
     manifest = JSON.parse(new TextDecoder().decode(raw));
   } catch {
-    throw new Error("That archive's manifest is unreadable.");
+    throw refuseArchive("That archive's manifest is unreadable.");
   }
-  if (manifest.kind !== ARCHIVE_KIND) {
-    throw new Error(
-      manifest.kind === "stage-utility-config"
+  if (typeof manifest !== "object" || manifest === null || Array.isArray(manifest)) {
+    throw refuseArchive("That archive's manifest is not an object — it was not produced by Stage Utility.");
+  }
+  const m = manifest as Record<string, unknown>;
+  if (m.kind !== ARCHIVE_KIND) {
+    throw refuseArchive(
+      m.kind === "stage-utility-config"
         ? "That is a config snapshot, not a Stage Utility data archive. Restore it under Config snapshots."
         : "Unrecognized file — not a Stage Utility data archive.",
     );
   }
-  if (manifest.version > ARCHIVE_VERSION) {
-    throw new Error(
-      `That archive is version ${manifest.version}; this build reads up to ${ARCHIVE_VERSION}. Update first.`,
-    );
+  if (typeof m.version === "number" && m.version > ARCHIVE_VERSION) {
+    throw refuseArchive(`That archive is version ${m.version}; this build reads up to ${ARCHIVE_VERSION}. Update first.`);
   }
-  return { files, manifest };
+  const fault = manifestFault(m);
+  if (fault) throw refused(fault);
+
+  const keyed = <F extends KeyedStoreFile>(name: F): KeyedStoreRecord[F][] => {
+    const file = requireStore(files, name);
+    if (file === null) return [];
+    const got = keyedRecords(name, file);
+    if ("fault" in got) throw refused(got.fault);
+    return got.records;
+  };
+  const baptisms = baptismSessions(requireStore(files, "baptism.json") ?? {});
+  if ("fault" in baptisms) throw refused(baptisms.fault);
+  return {
+    files,
+    manifest: m as unknown as ArchiveManifest,
+    spl: keyed("spl-history.json"),
+    attendance: keyed("attendance-history.json"),
+    timeline: keyed("service-timeline.json"),
+    sessions: baptisms.sessions,
+  };
 }
 
-/** The shape the three keyed history stores share on disk. */
-interface KeyedFile {
-  services?: Record<string, { serviceKey: string }>;
+/** A record or manifest that is not the shape its store holds. */
+function refused(fault: string): Error {
+  return refuseArchive(`That archive was not imported: in ${fault}. Nothing was written.`);
 }
 
-/** The records out of a keyed store file, or none when it was absent. */
-function keyedRecords(file: KeyedFile | null): { serviceKey: string }[] {
-  return Object.values(file?.services ?? {});
-}
-
-/** Parse a store member, throwing rather than importing nothing from a corrupt one. */
-function requireStore<T>(files: Record<string, Uint8Array>, name: string): T | null {
+/** Parse a store member, refusing rather than importing nothing from a corrupt
+ *  one. Null when the archive does not carry it. */
+function requireStore(files: Record<string, Uint8Array>, name: string): unknown {
   const raw = files[`stores/${name}`];
   if (!raw) return null;
   try {
-    return JSON.parse(new TextDecoder().decode(raw)) as T;
+    return JSON.parse(new TextDecoder().decode(raw));
   } catch {
-    throw new Error(`The archive's ${name} is unreadable — nothing was imported.`);
+    throw refuseArchive(`The archive's ${name} is unreadable — nothing was imported.`);
   }
 }
 
@@ -299,43 +342,43 @@ async function localRecordsByKey(): Promise<Map<string, Record<string, unknown>>
 }
 
 /** The same, for the records inside an archive. */
-function archiveRecordsByKey(files: Record<string, Uint8Array>): Map<string, Record<string, unknown>> {
+function archiveRecordsByKey(bundle: Bundle): Map<string, Record<string, unknown>> {
   const out = new Map<string, Record<string, unknown>>();
   const put = (store: string, r: { serviceKey: string }) => {
     const e = out.get(r.serviceKey) ?? {};
     e[store] = r;
     out.set(r.serviceKey, e);
   };
-  for (const r of keyedRecords(requireStore<KeyedFile>(files, "spl-history.json"))) put("spl", r);
-  for (const r of keyedRecords(requireStore<KeyedFile>(files, "attendance-history.json"))) put("attendance", r);
-  for (const r of keyedRecords(requireStore<KeyedFile>(files, "service-timeline.json"))) put("timeline", r);
+  for (const r of bundle.spl) put("spl", r);
+  for (const r of bundle.attendance) put("attendance", r);
+  for (const r of bundle.timeline) put("timeline", r);
   return out;
 }
 
 /** What an import would do. Writes nothing. */
 export async function inspectArchive(zip: Uint8Array): Promise<ImportPlan> {
-  const { files, manifest } = open(zip);
+  const bundle = open(zip);
+  const { manifest } = bundle;
   const local = await localServices();
-  const services = manifest.services ?? [];
+  const services = manifest.services;
 
   // A service already here is not automatically uninteresting: the archive's copy
   // may hold a longer recording of the same service (a box that stayed up through
   // the whole thing, against one that restarted). Comparing content is what turns
   // "41 already here" into the one number worth acting on.
   const mine = await localRecordsByKey();
-  const theirs = archiveRecordsByKey(files);
+  const theirs = archiveRecordsByKey(bundle);
   const differs = (key: string) => canonicalJson(mine.get(key) ?? {}) !== canonicalJson(theirs.get(key) ?? {});
 
   const present = services.filter((s) => local.has(s.serviceKey));
   const localIds = new Set((await baptismStore.listSessions()).map((s) => s.id));
-  const incoming = requireStore<{ sessions?: { id: string }[] }>(files, "baptism.json");
 
   return {
     manifest,
     newServices: services.filter((s) => !local.has(s.serviceKey)),
     identicalServices: present.filter((s) => !differs(s.serviceKey)),
     differingServices: present.filter((s) => differs(s.serviceKey)),
-    newBaptismSessions: (incoming?.sessions ?? []).filter((s) => !localIds.has(s.id)).length,
+    newBaptismSessions: bundle.sessions.filter((s) => !localIds.has(s.id)).length,
   };
 }
 
@@ -344,13 +387,15 @@ export async function inspectArchive(zip: Uint8Array): Promise<ImportPlan> {
  *
  * Read and validate everything first, then write. A corrupt member found halfway
  * through must not leave half a year imported, which is the failure this ordering
- * exists to prevent — so every parse happens above the first upsert.
+ * exists to prevent — so every parse and check happens in `open`, above the first
+ * upsert.
  */
 export async function importArchive(
   zip: Uint8Array,
   opts: { mode?: ServiceDisposition; replace?: string[]; merge?: string[] } = {},
 ): Promise<ImportResult> {
-  const { files, manifest } = open(zip);
+  const bundle = open(zip);
+  const { files, manifest, spl, attendance, timeline } = bundle;
   const local = await localServices();
 
   // `mode` is the choice for the whole import; the key lists are a per-service
@@ -365,7 +410,7 @@ export async function importArchive(
   const explicitReplace = new Set(opts.replace ?? []);
   const explicitMerge = new Set(opts.merge ?? []);
   const mineByKey = await localRecordsByKey();
-  const theirsByKey = archiveRecordsByKey(files);
+  const theirsByKey = archiveRecordsByKey(bundle);
   const contentDiffers = (key: string) =>
     canonicalJson(mineByKey.get(key) ?? {}) !== canonicalJson(theirsByKey.get(key) ?? {});
   const dispositionOf = (key: string): ServiceDisposition => {
@@ -376,14 +421,7 @@ export async function importArchive(
   const replace = { has: (k: string) => dispositionOf(k) === "replace" };
   const merge = { has: (k: string) => dispositionOf(k) === "merge" };
 
-  // ── Read phase: parse every member. Throws before anything is written. ──
-  // The three keyed stores share one shape: { services: { [serviceKey]: record } }.
-  const spl = keyedRecords(requireStore<KeyedFile>(files, "spl-history.json"));
-  const attendance = keyedRecords(requireStore<KeyedFile>(files, "attendance-history.json"));
-  const timeline = keyedRecords(requireStore<KeyedFile>(files, "service-timeline.json"));
-  const baptisms = requireStore<{ sessions?: { id: string }[] }>(files, "baptism.json");
-
-  const services = manifest.services ?? [];
+  const services = manifest.services;
   const isNew = (k: string) => !local.has(k);
   const touched = services.filter((s) => isNew(s.serviceKey) || replace.has(s.serviceKey) || merge.has(s.serviceKey));
   const touchedKeys = new Set(touched.map((s) => s.serviceKey));
@@ -398,7 +436,7 @@ export async function importArchive(
     .map((s) => s.serviceKey);
 
   const localBaptismIds = new Set((await baptismStore.listSessions()).map((s) => s.id));
-  const freshSessions = (baptisms?.sessions ?? []).filter((s) => !localBaptismIds.has(s.id));
+  const freshSessions = bundle.sessions.filter((s) => !localBaptismIds.has(s.id));
   // The sessions are added last, so a refusal there would come after every
   // record and raw file above was already written.
   const baptismRefused = freshSessions.length > 0 ? baptismStore.refusingSaves() : null;
@@ -426,16 +464,16 @@ export async function importArchive(
 
   await write(
     spl,
-    (k) => splHistoryStore.get(k) as never,
-    (r) => splHistoryStore.upsert(r as never),
+    (k) => splHistoryStore.get(k),
+    (r) => splHistoryStore.upsert(r),
     (a, b) => mergeSplRecord(a as never, b as never) as never,
   );
   await write(
     attendance,
-    (k) => attendanceStore.get(k) as never,
-    (r) => attendanceStore.upsert(r as never),
+    (k) => attendanceStore.get(k),
+    (r) => attendanceStore.upsert(r),
     (a, b) => {
-      const { record, frames, implausible, skippedSamples } = mergeAttendanceRecord(a as never, b as never);
+      const { record, frames, implausible } = mergeAttendanceRecord(a as never, b as never);
       const key = scrub((a as { serviceKey: string }).serviceKey);
       // Either way the two series were joined as they stood, unshifted: the
       // curve may step where they meet. "implausible": a baseline is wrong.
@@ -452,9 +490,6 @@ export async function importArchive(
             "so the two recordings were merged without aligning them.",
         );
       }
-      if (skippedSamples > 0) {
-        console.warn(`[archive] import into ${key}: left out ${scrub(skippedSamples)} attendance sample(s) that were not readings.`);
-      }
       return record as never;
     },
   );
@@ -466,8 +501,8 @@ export async function importArchive(
   const itemTimeEditsDropped: { serviceKey: string; runs: string[] }[] = [];
   await write(
     timeline,
-    (k) => serviceTimelineStore.get(k) as never,
-    (r) => serviceTimelineStore.upsert(r as never),
+    (k) => serviceTimelineStore.get(k),
+    (r) => serviceTimelineStore.upsert(r),
     (a, b) => {
       const { record, droppedItemTimeEdits } = mergeTimelineRecord(a as never, b as never);
       if (droppedItemTimeEdits.length) {
@@ -560,7 +595,7 @@ export async function importArchive(
   // call, so looping here silently deleted the operator's OWN oldest sessions —
   // importing 45 into a box holding 80 destroyed 25 of them, while the result
   // reported only what had been added.
-  const baptismSessionsAdded = await baptismStore.addSessions(freshSessions as never);
+  const baptismSessionsAdded = await baptismStore.addSessions(freshSessions);
 
   // The boot repair ran before these records were here. Its failure is
   // returned, not thrown: the import itself has landed.

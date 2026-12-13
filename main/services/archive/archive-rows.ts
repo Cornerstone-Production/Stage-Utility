@@ -46,11 +46,9 @@ export async function readArchiveRows(dir: string, base: string): Promise<Archiv
     const rows = parseRows(text);
     if (rows.length < 2) continue;
     const header = rows[0];
-    for (const r of rows.slice(1)) {
-      const rec: ArchiveRow = {};
-      header.forEach((h, idx) => (rec[h] = r[idx] ?? ""));
-      out.push(rec);
-    }
+    // fromEntries, not `rec[h] = ...`: assigning a string to a `__proto__` key
+    // is ignored, so that column vanished from the row.
+    for (const r of rows.slice(1)) out.push(Object.fromEntries(header.map((h, idx) => [h, r[idx] ?? ""])));
   }
   return found ? out : null;
 }
