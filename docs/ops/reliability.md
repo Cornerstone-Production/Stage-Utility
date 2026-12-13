@@ -13,8 +13,9 @@ Built for a room full of always-on screens.
   limits. The live countdown stays uncached.
 - **Writes are atomic and durable** — temp file, flushed to disk, then rename,
   then the directory flushed — so a power cut leaves the old file or the new one,
-  never an empty one. A file that will not parse is backed up rather than
-  overwritten. One that cannot be read at all is never taken for empty: see
+  never an empty one. A store's readers see an edit only once it is on disk. A
+  file that will not parse is backed up rather than overwritten. One that cannot
+  be read at all is never taken for empty: see
   [When a store file cannot be read](#when-a-store-file-cannot-be-read), and
   for recordings,
   [When a recorded file cannot be read](#when-a-recorded-file-cannot-be-read).

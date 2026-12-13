@@ -409,6 +409,54 @@ describe("a save racing the store's first read, on every path load() takes", () 
     await assertSaveSurvives(store, file);
   });
 
+  test("a corrupt file: a save whose file lands, but is not yet served, before the quarantine rename is put back", async () => {
+    // The quarantine rename moves aside whatever is at the path when it runs. A
+    // save whose own rename landed first is what it moves, and the store learns
+    // of the save only once it is served, after its directory flush: the check
+    // for "a save landed during the rename" has to count the write, not the cache.
+    const { store, file } = freshStore();
+    await fs.mkdir(DATA_DIR, { recursive: true });
+    await fs.writeFile(file, '{"count": 42, "items": ["prec', "utf8");
+    const quarantine = hold("rename", (a) => String(a[1]).includes(".corrupt-"), { after: false });
+    const landed = hold("rename", (a) => a[1] === file && String(a[0]).endsWith(".tmp"), { after: true });
+    try {
+      const first = store.load();
+      await quarantine.reached; // the parse failed; the rename aside is held
+      const saving = store.save(SAVED);
+      await landed.reached; // the save's file is in place, and it is not yet served
+      quarantine.release(); // which moves the save's file aside
+      landed.release();
+      await Promise.all([first, saving]);
+    } finally {
+      landed.restore();
+      quarantine.restore();
+    }
+    await assertSaveSurvives(store, file);
+  });
+
+  test("a corrupt file: a save already under way when the read finds it corrupt, served before the quarantine rename, is put back", async () => {
+    const { store, file } = freshStore();
+    await fs.mkdir(DATA_DIR, { recursive: true });
+    await fs.writeFile(file, '{"count": 42, "items": ["prec', "utf8");
+    const pending = hold("rename", (a) => a[1] === file && String(a[0]).endsWith(".tmp"), { after: false });
+    let quarantine: ReturnType<typeof hold> | null = null;
+    try {
+      const saving = store.save(SAVED);
+      await pending.reached; // the save is under way, its file not yet in place
+      quarantine = hold("rename", (a) => String(a[1]).includes(".corrupt-"), { after: false });
+      const first = store.load(); // reads the corrupt bytes, installs the defaults
+      await quarantine.reached;
+      pending.release();
+      await saving; // landed and served, all before the rename aside runs
+      quarantine.release(); // which moves the save's file aside
+      await first;
+    } finally {
+      quarantine?.restore();
+      pending.restore();
+    }
+    await assertSaveSurvives(store, file);
+  });
+
   test("reload() during the quarantine rename does not make the first load resolve null", async () => {
     // reload() empties the cache while the first load waits on its rename; that
     // load then finished by returning the emptied cache — null, from a method
@@ -433,6 +481,207 @@ describe("a save racing the store's first read, on every path load() takes", () 
       quarantine.restore();
       reread?.restore();
     }
+  });
+});
+
+// The cache is what every reader, route and SSE snapshot serves, so it may only
+// ever hold what is on disk. These hold the store's own write at its rename (the
+// moment it lands) to look at the store from outside while a save is in flight.
+describe("the cache holds only what has landed on disk", () => {
+  const fsp = createRequire(import.meta.url)("node:fs/promises") as Record<string, (...args: unknown[]) => Promise<unknown>>;
+
+  /** Hold the store's next write to `file` just before its rename lands it. Released, it lands, or with `fail` it rejects ENOSPC instead. */
+  function holdWrite(file: string) {
+    const real = fsp.rename!;
+    let reached!: () => void;
+    const reachedP = new Promise<void>((r) => (reached = r));
+    let release!: (fail: boolean) => void;
+    const gate = new Promise<boolean>((r) => (release = r));
+    let taken = false;
+    fsp.rename = async (...args: unknown[]) => {
+      if (taken || args[1] !== file || !String(args[0]).endsWith(".tmp")) return real(...args);
+      taken = true;
+      reached();
+      if (await gate) throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+      return real(...args);
+    };
+    syncBuiltinESMExports();
+    return {
+      reached: reachedP,
+      land: () => release(false),
+      fail: () => release(true),
+      restore: () => {
+        fsp.rename = real;
+        syncBuiltinESMExports();
+      },
+    };
+  }
+
+  const OLD: Doc = { count: 1, items: ["old"] };
+  const NEW: Doc = { count: 2, items: ["new"] };
+
+  test("a reload() while a save is in flight does not let the next update erase that save", async () => {
+    // The cache was set before the write landed; reload() emptied it mid-write,
+    // re-read the old bytes, and nothing put the save back once it landed. The
+    // next update() built on the old value and wrote it over the save.
+    const { store, file } = freshStore();
+    await store.save(OLD);
+    const write = holdWrite(file);
+    try {
+      const saving = store.save(NEW);
+      await write.reached;
+      await store.reload();
+      write.land();
+      await saving;
+    } finally {
+      write.restore();
+    }
+    assert.deepEqual(await store.load(), NEW, "the landed save is what the store serves");
+    await store.update((c) => ({ ...c, count: c.count + 1 }));
+    assert.deepEqual(
+      JSON.parse(await fs.readFile(file, "utf8")),
+      { count: 3, items: ["new"] },
+      "the next update builds on the save rather than erasing it",
+    );
+  });
+
+  test("a first read parked on the old bytes, then a landed save, then reload(): the save is still served", async () => {
+    // reload() empties the cache, which is also what a first read checks to learn
+    // that nothing newer landed while it waited on the disk.
+    const { store, file } = freshStore();
+    await fs.mkdir(DATA_DIR, { recursive: true });
+    await fs.writeFile(file, JSON.stringify(OLD), "utf8");
+    const realRead = fsp.readFile!;
+    let parked!: () => void;
+    const parkedP = new Promise<void>((r) => (parked = r));
+    let go!: () => void;
+    const goP = new Promise<void>((r) => (go = r));
+    let taken = false;
+    fsp.readFile = async (...args: unknown[]) => {
+      if (taken || args[0] !== file) return realRead(...args);
+      taken = true;
+      const bytes = await realRead(...args);
+      parked();
+      await goP;
+      return bytes;
+    };
+    syncBuiltinESMExports();
+    try {
+      const first = store.load();
+      await parkedP; // holds OLD's bytes
+      await store.save(NEW);
+      const reloading = store.reload(); // its own read is not parked: it reads NEW
+      go();
+      await Promise.all([first, reloading]);
+    } finally {
+      fsp.readFile = realRead;
+      syncBuiltinESMExports();
+    }
+    assert.deepEqual(await store.load(), NEW, "the old bytes the first read held are not installed over the save");
+  });
+
+  for (const via of ["save", "update"] as const) {
+    test(`a reader while a ${via}() is in flight sees the old value, and still sees it when the write fails`, async () => {
+      const { store, file } = freshStore();
+      await store.save(OLD);
+      const write = holdWrite(file);
+      try {
+        const writing = via === "save" ? store.save(NEW) : store.update((c) => ({ ...c, ...NEW }));
+        await write.reached;
+        assert.deepEqual(await store.load(), OLD, "an edit that has not landed is not served");
+        write.fail();
+        await assert.rejects(writing, /ENOSPC/);
+      } finally {
+        write.restore();
+      }
+      assert.deepEqual(await store.load(), OLD, "a failed write leaves the landed value");
+    });
+  }
+
+  test("a save's listeners are told what the store held before it, even when a reload read the new file first", async () => {
+    // The file is in place at the rename, before the save is served. A reload()
+    // in that gap reads the new bytes; the listener must still get the old value
+    // as `previous`, or a check comparing the two (button-ownership's orphan
+    // scan) sees no change.
+    const { store, file } = freshStore();
+    await store.save(OLD);
+    const told: [Doc | null, Doc][] = [];
+    store.onSaved((previous, next) => told.push([previous, next]));
+    const real = fsp.rename!;
+    let parked!: () => void;
+    const parkedP = new Promise<void>((r) => (parked = r));
+    let go!: () => void;
+    const goP = new Promise<void>((r) => (go = r));
+    fsp.rename = async (...args: unknown[]) => {
+      await real(...args);
+      if (args[1] !== file) return;
+      parked();
+      await goP;
+    };
+    syncBuiltinESMExports();
+    try {
+      const saving = store.save(NEW);
+      await parkedP;
+      assert.deepEqual(await store.reload(), NEW, "precondition: the reload read the landed file");
+      go();
+      await saving;
+    } finally {
+      fsp.rename = real;
+      syncBuiltinESMExports();
+    }
+    assert.deepEqual(told, [[OLD, NEW]]);
+  });
+
+  test("two updates queued while a write is held both land, in order", async () => {
+    const { store, file } = freshStore();
+    await store.save({ count: 0, items: [] });
+    const write = holdWrite(file);
+    try {
+      const a = store.update((c) => ({ ...c, count: c.count + 1, items: [...c.items, "a"] }));
+      await write.reached;
+      const b = store.update((c) => ({ ...c, count: c.count + 1, items: [...c.items, "b"] }));
+      write.land();
+      await Promise.all([a, b]);
+    } finally {
+      write.restore();
+    }
+    const want = { count: 2, items: ["a", "b"] };
+    assert.deepEqual(await store.load(), want);
+    assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")), want);
+  });
+
+  test("a mutator that edits in place and returns the same object is written", async () => {
+    const { store, file } = freshStore();
+    await store.save({ count: 0, items: [] });
+    const returned = await store.update((c) => {
+      c.items.push("edited");
+      c.count = 7;
+      return c;
+    });
+    const want = { count: 7, items: ["edited"] };
+    assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")), want, "an in-place edit reaches the disk");
+    assert.deepEqual(returned, want);
+    assert.deepEqual(await store.load(), want);
+  });
+
+  test("an in-place edit whose write fails is not served", async () => {
+    const { store, file } = freshStore();
+    await store.save(OLD);
+    const write = holdWrite(file);
+    try {
+      const writing = store.update((c) => {
+        c.items.push("unsaved");
+        return c;
+      });
+      // Raced with the update settling, which it does without a write when an
+      // in-place edit goes unnoticed, so that case fails below instead of hanging.
+      await Promise.race([write.reached, writing.catch(() => {})]);
+      write.fail();
+      await assert.rejects(writing, /ENOSPC/);
+    } finally {
+      write.restore();
+    }
+    assert.deepEqual(await store.load(), OLD, "the cache was not edited behind the write");
   });
 });
 
