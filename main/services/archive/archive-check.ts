@@ -1,26 +1,25 @@
-// archive-check.ts — what an import does with each record in an uploaded
-// archive: write it, leave it out, or refuse the whole archive.
+// archive-check.ts — what an archive's records may hold, checked on import and
+// on export.
 //
 // An archive is an upload, and its records were upserted exactly as they came:
-// the only gate was a truthy serviceKey. Two tiers now, so the import is no
-// stricter than it was for anything a real install can hold:
+// the only gate was a truthy serviceKey. That stays the rule for anything a
+// real install can hold, because a box's own backup must always restore. Two
+// outcomes:
 //
 // - Refused, the whole archive: what would corrupt a store or break what reads
 //   it. A record that is not an object, a serviceKey that is empty or not text
 //   (it names the record's file), a key anywhere that reaches the prototype
 //   chain, a list field (items, samples, people, item time edits) that is there
 //   and is not a list.
-// - Left out, one record, named in the import result and on an [archive] line:
-//   a record of the right kind whose fields are not what the store keeps — a
-//   time that does not parse, a number that is not finite, an item that is not
-//   an item.
+// - Flagged: a record whose fields are not what the store keeps — a time that
+//   does not parse, a number that is not finite, a sample that is not a
+//   reading, an item that is null. It is written as it came, as the import
+//   always did, and named in the result and on an [archive] line. A power cut
+//   mid-row, the next row glued onto it, and Rebuild copying that into an
+//   item's start is one way a box's own history gets there.
 //
-// Everything a box writes into its own history passes both: an item that is
-// null, a record with no items or no samples, an item time a damaged raw file
-// left unreadable (Rebuild copies it) all stay as they were. A field added to a
-// record after it first shipped is optional, so an older install's archive
-// imports. An attendance sample that is not a reading is neither: the import
-// leaves the sample out, as it always did on a merge.
+// Export runs the same check and says what it finds, so an operator hears
+// about a record like that before the day they restore from it.
 
 import { isRecord } from "../../types/is-record.js";
 import type {
@@ -51,7 +50,6 @@ const time = rule("a time", (v) => typeof v === "string" && Number.isFinite(Date
 const num = rule("a finite number", (v) => typeof v === "number" && Number.isFinite(v));
 const bool = rule("true or false", (v) => typeof v === "boolean");
 const yes = rule("true", (v) => v === true);
-const any: Check = () => null;
 
 const orNull =
   (c: Check): Check =>
@@ -152,9 +150,7 @@ const head = {
   openingItemId: maybe(text),
 };
 
-/** A run's start and end as an item keeps them: text, which a damaged raw row
- *  can leave unreadable and Rebuild copies as it is. */
-const runTimes = { startedAt: text, endedAt: maybe(text) };
+const runTimes = { startedAt: time, endedAt: maybe(time) };
 
 const splRecord = shape({
   ...head,
@@ -162,7 +158,6 @@ const splRecord = shape({
   metricKey: maybe(text),
   items: opt(
     listOf(
-      orNull(
         shape({
           itemId: text,
           title: maybe(text),
@@ -174,7 +169,6 @@ const splRecord = shape({
           sampleCount: opt(num),
           ...runTimes,
         }),
-      ),
     ),
   ),
 });
@@ -182,8 +176,7 @@ const splRecord = shape({
 const attendanceRecord = shape({
   ...head,
   serviceStartedAt: maybe(time),
-  // Each sample is checked as a reading where the import writes it; see isReading.
-  samples: opt(listOf(any)),
+  samples: opt(listOf(shape({ t: time, attendance: num, occupancy: num, phase: opt(rule('"pre" or "post"', (v) => v === "pre" || v === "post")) }))),
   attendanceBaseline: maybe(num),
   totalAttendance: maybe(num),
   peakAttendance: maybe(num),
@@ -199,7 +192,6 @@ const timelineRecord = shape({
   pacingResetAt: maybe(time),
   items: opt(
     listOf(
-      orNull(
         shape({
           itemId: text,
           title: maybe(text),
@@ -211,7 +203,6 @@ const timelineRecord = shape({
           countedByOperator: opt(yes),
           ...runTimes,
         }),
-      ),
     ),
   ),
   itemTimeEdits: opt(
@@ -264,56 +255,57 @@ export interface KeyedStoreRecord {
   "service-timeline.json": ServiceTimeline;
 }
 
-/** A record the import leaves out, and why. */
-export interface LeftOut {
+/** A record written as it came whose fields are not what the store keeps, and
+ *  the first such field. */
+export interface Flagged {
   file: string;
   /** The record's serviceKey, or a session's id. */
   key: string;
   reason: string;
 }
 
-export type Checked<T> = { refuse: string } | { kept: T[]; leftOut: LeftOut[] };
+export type Checked<T> = { refuse: string } | { kept: T[]; flagged: Flagged[] };
 
 /**
- * The records of one keyed store file (`{ services: { [key]: record } }`):
- * those to write, those left out, or a sentence refusing the archive that
- * names the file, the service and the field.
+ * The records of one keyed store file (`{ services: { [key]: record } }`),
+ * every one to write and those flagged, or a sentence refusing the archive
+ * that names the file, the service and the field.
  */
 export function keyedRecords<F extends KeyedStoreFile>(name: F, file: unknown): Checked<KeyedStoreRecord[F]> {
   if (!isRecord(file)) return { refuse: `${name}: it is not an object` };
   const services = Object.hasOwn(file, "services") ? file.services : undefined;
-  if (services === undefined) return { kept: [], leftOut: [] };
+  if (services === undefined) return { kept: [], flagged: [] };
   if (!isRecord(services)) return { refuse: `${name}: services is not an object` };
   const { check, lists } = KEYED_STORES[name];
   const kept: KeyedStoreRecord[F][] = [];
-  const leftOut: LeftOut[] = [];
+  const flagged: Flagged[] = [];
   for (const [key, record] of Object.entries(services)) {
     if (!isSafeKey(key)) return { refuse: `${name}: a service is filed under a key not allowed in a record` };
     const broken = breaks(record, lists, true);
     if (broken) return { refuse: `${name}, service ${quoted(key)}: ${say(broken)}` };
     const f = check(record);
-    if (f) leftOut.push({ file: name, key: quoted((record as { serviceKey: string }).serviceKey), reason: say(f) });
-    else kept.push(record as KeyedStoreRecord[F]);
+    if (f) flagged.push({ file: name, key: quoted((record as { serviceKey: string }).serviceKey), reason: say(f) });
+    kept.push(record as KeyedStoreRecord[F]);
   }
-  return { kept, leftOut };
+  return { kept, flagged };
 }
 
 /** The finished sessions out of baptism.json, the same way. */
 export function baptismSessions(file: unknown): Checked<BaptismSession> {
   if (!isRecord(file)) return { refuse: "baptism.json: it is not an object" };
   const sessions = Object.hasOwn(file, "sessions") ? file.sessions : undefined;
-  if (sessions === undefined) return { kept: [], leftOut: [] };
+  if (sessions === undefined) return { kept: [], flagged: [] };
   if (!Array.isArray(sessions)) return { refuse: "baptism.json: sessions is not a list" };
   const kept: BaptismSession[] = [];
-  const leftOut: LeftOut[] = [];
+  const flagged: Flagged[] = [];
   for (let i = 0; i < sessions.length; i++) {
     const s: unknown = sessions[i];
     const name = isRecord(s) && typeof s.id === "string" && s.id ? quoted(s.id) : `#${i + 1}`;
     const broken = breaks(s, ["people"], false);
     if (broken) return { refuse: `baptism.json, session ${name}: ${say(broken)}` };
     const f = baptismSession(s);
-    if (f) leftOut.push({ file: "baptism.json", key: name, reason: say(f) });
-    else kept.push(s as BaptismSession);
+    if (f) flagged.push({ file: "baptism.json", key: name, reason: say(f) });
+    kept.push(s as BaptismSession);
   }
-  return { kept, leftOut };
+  return { kept, flagged };
 }

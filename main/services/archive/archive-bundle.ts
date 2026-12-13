@@ -33,7 +33,7 @@ import type { BaptismSession, ServiceAttendance, ServiceSplHistory, ServiceTimel
 import { StoreReadError } from "../data-store.js";
 import { archiveRoot, isInside, serviceDirName } from "./archive-paths.js";
 import { unreadableArchiveFile } from "./archive-rows.js";
-import { ArchiveRefusedError, refuseArchive, unzipBounded } from "./archive-unzip.js";
+import { ARCHIVE_UNZIP_LIMITS, ArchiveRefusedError, refuseArchive, unzipBounded } from "./archive-unzip.js";
 import {
   baptismSessions,
   keyedRecords,
@@ -41,14 +41,13 @@ import {
   type Checked,
   type KeyedStoreFile,
   type KeyedStoreRecord,
-  type LeftOut,
+  type Flagged,
 } from "./archive-check.js";
 import { atomicWrite } from "../write-queue.js";
 import { assertSaved } from "../history-edit.js";
 import { repairArrivedRecords } from "../reconcile-records.js";
 import { encodeRow, parseRows } from "../csv.js";
 import {
-  isReading,
   mergeAttendanceRecord,
   mergeCsv,
   mergeSplRecord,
@@ -118,12 +117,12 @@ export interface ImportResult {
    */
   rawFilesFailed: { file: string; reason: string }[];
   /**
-   * Records and baptism sessions in the archive that were not written, because
-   * their fields are not what the store keeps (archive-check.ts), each named by
-   * its file and serviceKey or session id. Empty on a clean import.
+   * Records and baptism sessions written as they came although their fields
+   * are not what the store keeps (archive-check.ts), each with its first such
+   * field. Empty on a clean import.
    */
-  recordsLeftOut: LeftOut[];
-  /** Attendance samples left out because they were not readings, per service. */
+  recordsFlagged: Flagged[];
+  /** Attendance samples a merge left out because they were not readings. */
   samplesLeftOut: { serviceKey: string; count: number }[];
   /**
    * Item time corrections a MERGE could not keep, per service.
@@ -195,6 +194,16 @@ async function readDirInto(root: string, prefix: string, into: Record<string, Ui
 }
 
 export async function buildArchive(): Promise<Uint8Array> {
+  return (await exportArchive()).zip;
+}
+
+/**
+ * The archive, and what an import of it would flag or refuse, each also on an
+ * [archive] line. Never refused here: a backup with a damaged record in it is
+ * still the best copy there is, and the operator hears about the record now
+ * rather than on the day they restore from it.
+ */
+export async function exportArchive(): Promise<{ zip: Uint8Array; findings: string[] }> {
   const files: Record<string, Uint8Array> = {};
   await readDirInto(archiveRoot(), "archive/", files);
 
@@ -235,7 +244,40 @@ export async function buildArchive(): Promise<Uint8Array> {
   };
   files["manifest.json"] = strToU8(JSON.stringify(manifest, null, 2));
 
-  return zipSync(files, { level: 6 });
+  const findings = exportFindings(files);
+  for (const f of findings) console.warn(`[archive] export: ${f}`);
+  return { zip: zipSync(files, { level: 6 }), findings };
+}
+
+/** What importing these files would flag or refuse: open()'s checks, run on
+ *  the bytes the zip will hold. */
+function exportFindings(files: Record<string, Uint8Array>): string[] {
+  const out: string[] = [];
+  const entries = Object.keys(files).length;
+  if (entries > ARCHIVE_UNZIP_LIMITS.entries) {
+    out.push(`it holds ${entries} files, and an import refuses more than ${ARCHIVE_UNZIP_LIMITS.entries}`);
+  }
+  const parse = (name: string): unknown => {
+    const raw = files[`stores/${name}`];
+    if (!raw) return null;
+    try {
+      return JSON.parse(new TextDecoder().decode(raw));
+    } catch {
+      out.push(`${name} is unreadable, and an import would refuse it`);
+      return null;
+    }
+  };
+  const take = <T>(got: Checked<T>) => {
+    if ("refuse" in got) out.push(`an import would refuse it: in ${scrub(got.refuse)}`);
+    else for (const f of got.flagged) out.push(describeFlagged(f));
+  };
+  for (const name of ["spl-history.json", "attendance-history.json", "service-timeline.json"] as const) {
+    const file = parse(name);
+    if (file !== null) take(keyedRecords(name, file));
+  }
+  const baptisms = parse("baptism.json");
+  if (baptisms !== null) take(baptismSessions(baptisms));
+  return out;
 }
 
 /** Is this the config snapshot — plain JSON with the snapshot's kind? Read only the
@@ -245,8 +287,8 @@ function looksLikeConfigSnapshot(bytes: Uint8Array): boolean {
   return head.includes('"stage-utility-config"');
 }
 
-/** An archive unpacked and checked: the records to write, and those the
- *  import leaves out. See archive-check.ts for which is which. */
+/** An archive unpacked and checked: the records to write, and those of them
+ *  flagged. See archive-check.ts. */
 interface Bundle {
   files: Record<string, Uint8Array>;
   manifest: ArchiveManifest;
@@ -254,7 +296,7 @@ interface Bundle {
   attendance: ServiceAttendance[];
   timeline: ServiceTimeline[];
   sessions: BaptismSession[];
-  leftOut: LeftOut[];
+  flagged: Flagged[];
 }
 
 /**
@@ -304,10 +346,10 @@ function open(zip: Uint8Array): Bundle {
   const fault = manifestFault(m);
   if (fault) throw refused(fault);
 
-  const leftOut: LeftOut[] = [];
+  const flagged: Flagged[] = [];
   const take = <T>(got: Checked<T>): T[] => {
     if ("refuse" in got) throw refused(got.refuse);
-    leftOut.push(...got.leftOut);
+    flagged.push(...got.flagged);
     return got.kept;
   };
   const keyed = <F extends KeyedStoreFile>(name: F): KeyedStoreRecord[F][] => {
@@ -321,8 +363,13 @@ function open(zip: Uint8Array): Bundle {
     attendance: keyed("attendance-history.json"),
     timeline: keyed("service-timeline.json"),
     sessions: take(baptismSessions(requireStore(files, "baptism.json") ?? {})),
-    leftOut,
+    flagged,
   };
+}
+
+/** A flagged record as a log line says it. */
+function describeFlagged(f: Flagged): string {
+  return `${scrub(f.key)} in ${f.file} is written as it is, though ${scrub(f.reason)}.`;
 }
 
 /** A record or manifest that would corrupt a store. */
@@ -457,15 +504,8 @@ export async function importArchive(
   const baptismRefused = freshSessions.length > 0 ? baptismStore.refusingSaves() : null;
   if (baptismRefused) throw baptismRefused;
 
-  for (const l of bundle.leftOut) {
-    console.warn(`[archive] import: left out ${scrub(l.key)} from ${l.file}, because ${scrub(l.reason)}.`);
-  }
+  for (const f of bundle.flagged) console.warn(`[archive] import: ${describeFlagged(f)}`);
   const samplesLeftOut: { serviceKey: string; count: number }[] = [];
-  const leftOutSamples = (serviceKey: string, count: number) => {
-    if (count === 0) return;
-    samplesLeftOut.push({ serviceKey, count });
-    console.warn(`[archive] import into ${scrub(serviceKey)}: left out ${scrub(count)} attendance sample(s) that were not readings.`);
-  };
 
   // ── Write phase: everything below is known-good. ──
   // A merged service fills its gaps from the archive; a new or replaced one takes
@@ -493,22 +533,8 @@ export async function importArchive(
     (r) => splHistoryStore.upsert(r),
     (a, b) => mergeSplRecord(a as never, b as never) as never,
   );
-  // A record taken whole keeps only its readings: the rule the merge applies to
-  // what it takes. A merge counts its own, below.
-  const readingsOnly = (r: ServiceAttendance): ServiceAttendance => {
-    if (!Array.isArray(r.samples)) return r;
-    const samples = r.samples.filter(isReading);
-    if (samples.length === r.samples.length) return r;
-    leftOutSamples(r.serviceKey, r.samples.length - samples.length);
-    return { ...r, samples };
-  };
-  const attendanceIn: ServiceAttendance[] = [];
-  for (const r of attendance) {
-    const merging = touchedKeys.has(r.serviceKey) && merge.has(r.serviceKey) && (await attendanceStore.get(r.serviceKey));
-    attendanceIn.push(merging || !touchedKeys.has(r.serviceKey) ? r : readingsOnly(r));
-  }
   await write(
-    attendanceIn,
+    attendance,
     (k) => attendanceStore.get(k),
     (r) => attendanceStore.upsert(r),
     (a, b) => {
@@ -529,7 +555,10 @@ export async function importArchive(
             "so the two recordings were merged without aligning them.",
         );
       }
-      leftOutSamples((a as { serviceKey: string }).serviceKey, skippedSamples);
+      if (skippedSamples > 0) {
+        samplesLeftOut.push({ serviceKey: (a as { serviceKey: string }).serviceKey, count: skippedSamples });
+        console.warn(`[archive] import into ${key}: left out ${scrub(skippedSamples)} attendance sample(s) that were not readings.`);
+      }
       return record as never;
     },
   );
@@ -658,7 +687,7 @@ export async function importArchive(
     replaced,
     baptismSessionsAdded,
     rawFilesFailed,
-    recordsLeftOut: bundle.leftOut,
+    recordsFlagged: bundle.flagged,
     samplesLeftOut,
     itemTimeEditsDropped,
     gapsRepaired,

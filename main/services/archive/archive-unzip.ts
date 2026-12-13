@@ -17,8 +17,10 @@
 // The largest single entry is stores/spl-history.json, at most about 56 KB a
 // service, 26 MB; ENTRY is four times that, rounded up.
 //
-// RATIO stops what the byte caps allow: eight 127 MB entries of zeros zip to
-// 1 MB and pass both, then fill a gigabyte. Measured on that heavy archive,
+// RATIO stops the cheapest bomb the byte caps allow: eight 127 MB entries of
+// zeros zip to 1 MB and pass both, then fill a gigabyte. It covers only data
+// that packs past 100 to 1: a 53 to 1 bomb of eight 127 MB entries passes it and
+// still peaks near 1.4 GB. Holding that down needs entries streamed to disk. Measured on that heavy archive,
 // deflate level 6 as the export writes it: spl.csv 6.5 to 1 (19 for a meter
 // reading one constant metric), attendance.csv 7 (15 in an empty room),
 // events.csv 12, baptism.csv 10, manifest.json 12, the spl, attendance and
@@ -39,9 +41,17 @@ export interface UnzipLimits {
   entry: number;
   /** Any one entry, unpacked, per byte it takes in the zip. */
   ratio: number;
+  /** Entries in the zip, files and directories alike. */
+  entries: number;
 }
 
-export const ARCHIVE_UNZIP_LIMITS: UnzipLimits = { total: 1024 * MB, entry: 128 * MB, ratio: 100 };
+/**
+ * ENTRIES because the streaming pass costs more than linear in how many there
+ * are: 300,000 empty entries, a 27 MB zip, held the server 69 s at 859 MB. A
+ * heavy install's archive holds about 3,000 (468 services, four or five raw
+ * files each, rolled files included, and the stores); 10,000 is three times that.
+ */
+export const ARCHIVE_UNZIP_LIMITS: UnzipLimits = { total: 1024 * MB, entry: 128 * MB, ratio: 100, entries: 10_000 };
 
 /** Unpacked bytes any entry may have beyond its ratio, so a small file that
  *  happens to pack well is not refused for it. */
@@ -98,18 +108,24 @@ function tooBig(name: string | null, limits: UnzipLimits): ArchiveRefusedError {
 export function unzipBounded(zip: Uint8Array, limits: UnzipLimits = ARCHIVE_UNZIP_LIMITS): Record<string, Uint8Array> {
   let declared = 0;
   let packed = 0;
+  let count = 0;
   // Each entry's size in the zip, by name, for one written with its sizes after
   // its data (the stream reads those only at the end). Their sum cannot pass
   // the zip's own length, so a lie here cannot buy a bigger ratio allowance.
-  const packedSizes = new Map<string, number[]>();
+  const packedSizes = new Map<string, { sizes: number[]; next: number }>();
   unzipSync(zip, {
     filter: ({ name, size, originalSize, compression }) => {
+      if (++count > limits.entries) {
+        throw refuseArchive(`That archive holds more than ${limits.entries} files, more than any real one. Nothing was imported.`);
+      }
       const unpacked = compression === 0 ? size : originalSize;
       if (unpacked > limits.entry) throw tooBig(name, limits);
       declared += unpacked;
       if (declared > limits.total) throw tooBig(null, limits);
       packed += size;
-      packedSizes.set(name, [...(packedSizes.get(name) ?? []), size]);
+      const listed = packedSizes.get(name);
+      if (listed) listed.sizes.push(size);
+      else packedSizes.set(name, { sizes: [size], next: 0 });
       return false;
     },
   });
@@ -125,7 +141,8 @@ export function unzipBounded(zip: Uint8Array, limits: UnzipLimits = ARCHIVE_UNZI
     const chunks: Uint8Array[] = [];
     let size = 0;
     // The stream's own count where the header gives it, else the directory's.
-    const listed = packedSizes.get(file.name)?.shift() ?? 0;
+    const byName = packedSizes.get(file.name);
+    const listed = byName ? (byName.sizes[byName.next++] ?? 0) : 0;
     const inZip = typeof file.size === "number" && file.size >= 0 ? Math.min(file.size, listed || file.size) : listed;
     const allowed = inZip * limits.ratio + RATIO_SLACK;
     file.ondata = (err, chunk, final) => {

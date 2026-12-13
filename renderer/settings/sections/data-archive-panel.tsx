@@ -53,9 +53,9 @@ interface ImportOutcome {
   merged: ServiceMeta[];
   replaced: ServiceMeta[];
   rawFilesFailed?: { file: string; reason: string }[];
-  /** Records the import left out because their fields are not what the store
-   *  keeps (archive-check.ts), each named on an [archive] log line. */
-  recordsLeftOut?: { file: string; key: string; reason: string }[];
+  /** Records written as they came although their fields are not what the
+   *  store keeps (archive-check.ts), each named on an [archive] log line. */
+  recordsFlagged?: { file: string; key: string; reason: string }[];
   /** Imported services whose boot-close gap was repaired, and why the repair
    *  could not run or save (ImportResult in archive-bundle.ts). */
   gapsRepaired: string[];
@@ -150,11 +150,12 @@ export function DataArchivePanel() {
           `Import done${parts.length ? `: ${parts.join(", ")}` : ""}, but a length a crash left out in them ` +
             `could not be filled in (${body.gapRepairFailed}). It is tried again when the server next starts.`,
         );
-      } else if (body.recordsLeftOut?.length) {
+      } else if (body.recordsFlagged?.length) {
         toast.error(
-          `Import done${parts.length ? `: ${parts.join(", ")}` : ""}, but ${plural(body.recordsLeftOut.length, "record")} ` +
-            `in the file could not be read as a recording and ${body.recordsLeftOut.length === 1 ? "was" : "were"} left out ` +
-            `(${body.recordsLeftOut[0].key}: ${body.recordsLeftOut[0].reason}). The server log names each one.`,
+          `Import done${parts.length ? `: ${parts.join(", ")}` : ""}. ${plural(body.recordsFlagged.length, "record")} ` +
+            `in the file ${body.recordsFlagged.length === 1 ? "holds" : "hold"} a value this app does not expect and ` +
+            `${body.recordsFlagged.length === 1 ? "was" : "were"} stored as ${body.recordsFlagged.length === 1 ? "it" : "they"} came ` +
+            `(${body.recordsFlagged[0].key}: ${body.recordsFlagged[0].reason}). The server log names each one.`,
         );
       } else {
         toast.success(

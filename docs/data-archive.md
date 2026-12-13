@@ -110,13 +110,15 @@ before anything is written, so a corrupt archive cannot leave a half-imported ye
 
 An archive is refused whole, with nothing written, when:
 
-- it would unpack to more than 1 GB, or any one file in it to more than 128 MB.
+- it holds more than 10,000 files (a heavy install's holds about 3,000), or
+  would unpack to more than 1 GB, or any one file in it to more than 128 MB.
   Three services a week for three years is about 210 MB at the size above, and
   about 730 MB if every service ran two and a half hours of sound; its largest
   file, the sound history, is at most about 26 MB. A file that unpacks to more
   than 100 times its size in the zip is refused too: the most a real one packs
   is about 34 to 1. Both are counted as the archive is unpacked, not taken from
-  what the archive says about itself.
+  what the archive says about itself. The ratio catches only data that packs
+  that tightly; an archive packed at 50 to 1 can still unpack close to 1 GB.
 - something in it would corrupt a store or break what reads it: a manifest that
   is not a list of services, a record that is not an object, a service key that
   is empty or not text, a key such as `__proto__` or `constructor` anywhere in
@@ -125,12 +127,14 @@ An archive is refused whole, with nothing written, when:
   and the field.
 
 A record whose fields are not what this machine stores (a time that does not
-parse, a number that is not finite, an item that is not an item) is left out
-and the rest imports; the import names each one on screen and in the log.
-Anything a machine writes into its own history, including the odd shapes a
-crash repair or a Rebuild from damaged raw files can leave, imports back as it
-was. Each refusal, and each record left out, is one `[archive]` line in the log
-naming the reason and the service key, never the record's contents.
+parse, a number that is not finite, a sample that is not a reading, an item that
+is null) is stored as it came, as imports always have, and named on screen and
+in the log. A machine's own backup always restores: a power cut can leave a
+raw row that the next row is glued onto, and a Rebuild then copies that into an
+item's start. Download says so too, on an `[archive]` line for each such
+record, so the operator hears before the day they restore. Each refusal and
+each record named is one `[archive]` line, giving the reason and the service
+key, never the record's contents.
 
 Baptism sessions (`baptism.json`) restore separately from the per-service choice
 above: every session in the archive merges into the local list by id, whatever is

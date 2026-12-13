@@ -248,7 +248,7 @@ function fillOnlyAttendance(mine: AttendanceRecord, theirs: AttendanceRecord, re
 }
 
 /** A sample an import can take: a stamp and two numbers. */
-export function isReading(s: unknown): s is AttendanceSample {
+function isReading(s: unknown): s is AttendanceSample {
   if (typeof s !== "object" || s === null) return false;
   const r = s as Record<string, unknown>;
   return typeof r.t === "string" && finiteOrNull(r.attendance) != null && finiteOrNull(r.occupancy) != null;
