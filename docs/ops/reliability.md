@@ -157,6 +157,17 @@ they wrote themselves (`config-<stamp>.json`, `archive-<stamp>.zip`). Pointing
 the destination at a folder that already holds other files is safe — anything
 this app did not write is left alone.
 
+### When a save fails after its file landed
+
+A store file is written to a temp file, flushed, renamed into place, and then its
+directory is flushed so the rename survives a power cut. If that last flush fails
+with a real error (`EIO`: a failing card), the save is reported as failed although
+the new file is already on disk: the running server keeps serving the value from
+before, and a restart reads the new file. Treat it as a failing card. A filesystem
+that does not flush directories (some network and FUSE mounts), or a data
+directory the service can write but not read, is said once on `[atomic-write]` and
+saves go on, without that last guarantee.
+
 ### When credentials all read as "not configured"
 
 Usually the key, not the file. `secrets.bin` is only readable with the key that
