@@ -190,7 +190,7 @@ read as it was meant and stored with a `boardId`.
 clients that want a flat list. `POST /api/displays/refresh` reloads connected
 screens (`{id?}`; omit it for all of them). `GET /api/displays/presence` returns
 `{connected: [outputId], rev, lastSeen: [[outputId, epochMs]]}` — the screens with a browser attached, and when each output last reported in, which each
-display page reports by heartbeat to `POST /api/displays/presence` (`{outputId, …}`, or `{outputId, leaving: true}` when the page closes; answers `{ok}`, false without an `outputId`). The same set
+display page reports by heartbeat to `POST /api/displays/presence` (`{outputId, …}`, or `{outputId, leaving: true}` when the page closes; answers `{ok}`, false without an `outputId`; a heartbeat for an id that is not an output is ignored). The same set
 rides the `displays:presence` SSE channel; `rev` is what lets a client tell a
 stale read from a fresh one. `lastSeen` is an array of pairs, one per screen that exists and has reported in (a
 screen that never has no entry), and survives a screen leaving. An output is forgotten
