@@ -194,6 +194,38 @@ describe("servicePacing: a live edit to the item's length", () => {
     }
   });
 
+  // A reset re-budgets the item that was live through it from the reset instant,
+  // so an edit to that item is not projected: pacing reads 0 at the reset, while
+  // the item runs, and once it completes, whether the edit came before or after.
+  const RESET = SERMON_START + 1500; // 25:00 into the sermon
+  const withReset = tl([welcome, item({ itemId: "sermon", startedAt: at(SERMON_START), plannedLengthSec: 1800 })], at(RESET));
+  const resetDuring = (sec: number, lengthSec: number) => servicePacing(withReset, T0 + (SERMON_START + sec) * 1000, live(lengthSec)).deltaSec;
+  const resetCompletedAfter = (ran: number) => {
+    const end = SERMON_START + ran;
+    const record = tl(
+      [
+        welcome,
+        item({ itemId: "sermon", startedAt: at(SERMON_START), endedAt: at(end), plannedLengthSec: 1800, actualDurationSec: ran }),
+        item({ itemId: "response", startedAt: at(end), plannedLengthSec: 300 }),
+      ],
+      at(RESET),
+    );
+    return servicePacing(record, T0 + end * 1000, live(300, "response")).deltaSec;
+  };
+
+  it("a cut to 20:00 with a reset at 25:00 reads 0 at the reset, through the item, and after it", () => {
+    assert.equal(resetDuring(1500, 1200), 0, "at the reset (the cut before it does not stop it zeroing)");
+    assert.equal(resetDuring(1800, 1200), 0, "at 30:00");
+    assert.equal(resetDuring(2000, 1200), 0, "past it");
+    assert.equal(resetCompletedAfter(2000), 0, "completed: no jump");
+  });
+
+  it("an extension to 35:00 with a reset at 25:00 reads 0 the same way", () => {
+    assert.equal(resetDuring(1500, 2100), 0);
+    assert.equal(resetDuring(2000, 2100), 0);
+    assert.equal(resetCompletedAfter(2100), 0);
+  });
+
   it("Live on another item, or an item recorded with no plan, ignores Live's length", () => {
     assert.equal(servicePacing(sermonLive, T0 + (SERMON_START + 60) * 1000, live(1620, "welcome")).deltaSec, 183);
     const unplanned = tl([welcome, item({ itemId: "sermon", startedAt: at(SERMON_START), plannedLengthSec: null })]);

@@ -4,6 +4,8 @@
 //
 // `ServiceTimeline` is ambient — see renderer/types.d.ts.
 
+import { projectedEndShiftSec } from "../../main/services/projected-end-shift.js";
+
 /**
  * Live cumulative drift: how far ahead/behind the whole schedule is right NOW.
  *
@@ -17,7 +19,11 @@
  * `pcoLive` carries a live edit: Planning Center Live's length for the item on
  * air (its plan length plus the operator's length offset). A cut or extension
  * moves the figure at once — projected drift — rather than only once the item
- * runs past its new end. Without it, the math is the recorded timeline's alone.
+ * runs past its new end. The planned length stays the one recorded at go-live,
+ * so a completed item is judged actual - planned like any other. Not applied to
+ * an item that was live through a pacing reset: the reset re-budgets it from the
+ * reset instant, and an edit measured from the item's own start would undo that.
+ * Without `pcoLive`, the math is the recorded timeline's alone.
  *
  * Reproduces the widget's original math exactly when `tl.pacingResetAt` is
  * null (see service-pacing.test.ts's byte-identical fixture) — this file only
@@ -70,14 +76,13 @@ export function servicePacing(
   const liveElapsed = Math.max(0, (serverNowMs - liveBaselineMs) / 1000);
   const livePlanned = live.plannedLengthSec ?? liveElapsed;
   plannedElapsed += Math.min(liveElapsed, livePlanned);
-  // A live edit (Planning Center Live's length offset) counts at once, by how
-  // far it moves the item's projected end: max(elapsed, edited length) against
-  // max(elapsed, planned). The planned length stays the one recorded at go-live,
-  // so an item that completes is judged actual - planned, as every other is,
-  // and the figure does not jump when it ends. With no edit this adds exactly
-  // 0; an item recorded with no plan, or Live on another item, is left alone.
-  if (live.plannedLengthSec != null && pcoLive?.lengthSec != null && pcoLive.currentItemId === live.itemId) {
-    plannedElapsed -= Math.max(liveElapsed, pcoLive.lengthSec) - Math.max(liveElapsed, livePlanned);
+  if (
+    liveBaselineMs === liveStartMs &&
+    live.plannedLengthSec != null &&
+    pcoLive?.lengthSec != null &&
+    pcoLive.currentItemId === live.itemId
+  ) {
+    plannedElapsed -= projectedEndShiftSec(liveElapsed, livePlanned, pcoLive.lengthSec);
   }
 
   return { deltaSec: (serverNowMs - startMs) / 1000 - plannedElapsed };

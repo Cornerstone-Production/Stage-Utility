@@ -121,8 +121,10 @@ A live cut or extension in Planning Center Live counts at once. Pacing projects
 where the current item will now end: cut a 30:00 item to 27:00 a minute in and a
 service 3:03 behind reads 0:03 behind straight away, holds there until 27:00,
 and then grows as the item runs past it. Each item is still judged against the
-length it had when it went live, so the figure does not jump when an edited
-item ends. An item cut below what it has already run reads as ended now.
+length it had when it went live, so the figure does not jump when an edited item
+ends at or after the later of its edited and planned lengths; one that ends
+sooner moves pacing by the time it saved, as any item that ends early does. An
+item cut below what it has already run reads as ended now.
 
 An item Planning Center Live had already been sitting on before this recording
 began — left running from an earlier session, e.g. an operator who forgot to
@@ -133,7 +135,9 @@ pacing mid-service (on **History**, from the live service's page, or the console
 while a service is recording): items before the reset stop counting and the
 baseline moves to the reset instant, which is the tool for "this item ran long,
 stop holding it against the rest of the service" without touching the recording
-itself.
+itself. The item live through a reset is budgeted afresh from the reset, so a
+Planning Center Live cut or extension to that item, before or after the reset,
+does not move pacing; edits to later items do.
 
 Turn on **Projected end time** and the same widget leads with the wall-clock time
 the plan runs out instead of the drift figure. The drift moves under it when
