@@ -42,6 +42,8 @@ let checklistFails = false;
 const tickFails = new Set<string>();
 /** Held until released, so two ticks can genuinely overlap in flight. */
 let holdTick: Promise<void> | null = null;
+/** Held until released, so a read can land while a tick is still in flight. */
+let holdRead: Promise<void> | null = null;
 /** Every checklist:get the page issued, so "one read for the page" is countable. */
 let checklistReads = 0;
 
@@ -65,6 +67,7 @@ let checklistReads = 0;
 
   if (url.includes("/api/pco/checklist")) {
     checklistReads++;
+    if (holdRead) await holdRead;
     if (checklistFails) {
       return { ok: false, status: 502, json: async () => ({ error: "planning center unreachable" }), text: async () => '{"error":"planning center unreachable"}' };
     }
@@ -98,6 +101,7 @@ beforeEach(() => {
   checklistReads = 0;
   tickFails.clear();
   holdTick = null;
+  holdRead = null;
   checklistRowsOnServer = [
     { key: "prod:batteries", text: "Wireless batteries fresh", done: false },
     { key: "prod:co2", text: "CO2 tank hooked up", done: false },
@@ -197,6 +201,38 @@ describe("one list behind every widget", () => {
       "done",
       "the tick that did save was rolled back with the one that did not",
     );
+  });
+
+  test("THE GUARD: a read that lands while a tick is in flight does not un-tick the box", async () => {
+    // Both read paths published `pending: {}`, so a read answering during a tick
+    // snapped the box back to the server's old value until the tick's own answer
+    // arrived. The read is held open, the tick is sent into it, then the read is
+    // released first: the box must stay ticked through the read and after the tick.
+    let releaseRead!: () => void;
+    holdRead = new Promise<void>((r) => { releaseRead = r; });
+    let releaseTick!: () => void;
+    holdTick = new Promise<void>((r) => { releaseTick = r; });
+
+    function TickNow() {
+      const { rows, toggle } = usePlanChecklist();
+      return React.createElement(
+        "div",
+        null,
+        React.createElement("button", { "data-testid": "tick", onClick: () => void toggle("prod:co2", true) }, "tick"),
+        React.createElement("span", { "data-testid": "co2" }, rows.find((r) => r.key === "prod:co2")?.done ? "done" : "todo"),
+      );
+    }
+    const state = () => document.querySelector('[data-testid="co2"]')?.textContent;
+
+    render(React.createElement(TickNow));
+    await settled(); // the read is now in flight, holding
+    fireEvent.click(document.querySelector('[data-testid="tick"]') as HTMLElement);
+    releaseRead();
+    await settled();
+    assert.equal(state(), "done", "the read's answer un-ticked a box whose tick was still in flight");
+    releaseTick();
+    await settled();
+    assert.equal(state(), "done", "the tick's own answer did not land");
   });
 
   test("a page of many widgets issues ONE read, not one each", async () => {
