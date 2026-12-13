@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { test, describe, before, after, beforeEach } from "node:test";
 import * as net from "node:net";
+import { addBroadcastListener } from "./broadcaster.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-rosstalk-", { home: true });
@@ -149,3 +150,128 @@ describe("targets", () => {
     assert.ok(!after.some((t) => t.id === id));
   });
 });
+
+describe("editing the target list", () => {
+  const events: { channel: string; payload: unknown }[] = [];
+  addBroadcastListener((channel, payload) => {
+    if (channel === "rosstalk:targets-changed") events.push({ channel, payload });
+  });
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  /** A device that counts how many connections it has accepted. */
+  async function countingDevice() {
+    let accepted = 0;
+    const server = net.createServer((sock) => {
+      accepted++;
+      sock.on("data", () => {});
+      sock.on("error", () => {});
+    });
+    const p = await new Promise<number>((r) => server.listen(0, "127.0.0.1", () => r((server.address() as net.AddressInfo).port)));
+    return { port: p, accepted: () => accepted, close: () => new Promise<void>((r) => server.close(() => r())) };
+  }
+
+  test("an edit that leaves a target's connection settings alone does not restart its socket", async () => {
+    const dev = await countingDevice();
+    try {
+      const list = await rosstalkManager.addTarget({ name: "steady" });
+      const id = list[list.length - 1].id;
+      await rosstalkManager.updateTarget({ id, patch: { enabled: true, config: { host: "127.0.0.1", port: dev.port, family: "carbonite" } } });
+      await sleep(150);
+      assert.equal(dev.accepted(), 1);
+
+      // Rename it, then edit and add OTHER targets: none of it may drop this socket,
+      // or a cue fired in that moment fails on a healthy switcher.
+      await rosstalkManager.updateTarget({ id, patch: { name: "steady renamed" } });
+      await rosstalkManager.addTarget({ name: "other" });
+      await sleep(150);
+      assert.equal(dev.accepted(), 1, "the socket was restarted by an unrelated edit");
+      assert.equal(rosstalkManager.listTargets().find((t) => t.id === id)?.connection, "connected");
+    } finally {
+      rosstalkManager.stopAll();
+      await dev.close();
+    }
+  });
+
+  test("changing the host or port still restarts the socket", async () => {
+    const a = await countingDevice();
+    const b = await countingDevice();
+    try {
+      const list = await rosstalkManager.addTarget({ name: "moves" });
+      const id = list[list.length - 1].id;
+      await rosstalkManager.updateTarget({ id, patch: { enabled: true, config: { host: "127.0.0.1", port: a.port, family: "carbonite" } } });
+      await sleep(150);
+      await rosstalkManager.updateTarget({ id, patch: { config: { host: "127.0.0.1", port: b.port, family: "carbonite" } } });
+      await sleep(150);
+      assert.equal(b.accepted(), 1);
+    } finally {
+      rosstalkManager.stopAll();
+      await a.close();
+      await b.close();
+    }
+  });
+
+  test("a switched-off target reads disconnected, not its last connected state", async () => {
+    const dev = await countingDevice();
+    try {
+      const list = await rosstalkManager.addTarget({ name: "goes off" });
+      const id = list[list.length - 1].id;
+      await rosstalkManager.updateTarget({ id, patch: { enabled: true, config: { host: "127.0.0.1", port: dev.port, family: "carbonite" } } });
+      await sleep(150);
+      assert.equal(rosstalkManager.listTargets().find((t) => t.id === id)?.connection, "connected");
+      await rosstalkManager.updateTarget({ id, patch: { enabled: false } });
+      const t = rosstalkManager.listTargets().find((x) => x.id === id);
+      assert.equal(t?.connection, "disconnected");
+      assert.equal(t?.message, null);
+    } finally {
+      rosstalkManager.stopAll();
+      await dev.close();
+    }
+  });
+
+  test("adding and renaming a target broadcast the list", async () => {
+    // Nothing enabled, so no socket report can broadcast on the edit's behalf.
+    for (const t of rosstalkManager.listTargets()) await rosstalkManager.updateTarget({ id: t.id, patch: { enabled: false } });
+    await sleep(50);
+    events.length = 0;
+    const list = await rosstalkManager.addTarget({ name: "announced" });
+    await sleep(20);
+    const afterAdd = events.length;
+    assert.ok(afterAdd > 0, "addTarget broadcast nothing");
+    const id = list[list.length - 1].id;
+    await rosstalkManager.updateTarget({ id, patch: { name: "announced 2" } });
+    await sleep(20);
+    assert.ok(events.length > afterAdd, "a rename broadcast nothing");
+    const last = events[events.length - 1].payload as { targets: { id: string; name: string }[] };
+    assert.equal(last.targets.find((t) => t.id === id)?.name, "announced 2");
+  });
+
+  test("re-saving a target in error retries at once, even with the same host and port", async () => {
+    // A port with nothing listening, then a switcher that comes up on it.
+    const probe = net.createServer();
+    const p = await new Promise<number>((r) => probe.listen(0, "127.0.0.1", () => r((probe.address() as net.AddressInfo).port)));
+    await new Promise<void>((r) => probe.close(() => r()));
+    let accepted = 0;
+    const server = net.createServer((sock) => {
+      accepted++;
+      sock.on("data", () => {});
+      sock.on("error", () => {});
+    });
+    try {
+      const list = await rosstalkManager.addTarget({ name: "retry me" });
+      const id = list[list.length - 1].id;
+      await rosstalkManager.updateTarget({ id, patch: { enabled: true, config: { host: "127.0.0.1", port: p, family: "carbonite" } } });
+      await sleep(150);
+      assert.equal(rosstalkManager.listTargets().find((t) => t.id === id)?.connection, "error");
+
+      await new Promise<void>((r) => server.listen(p, "127.0.0.1", () => r()));
+      await rosstalkManager.updateTarget({ id, patch: { name: "retry me 2" } });
+      await sleep(150); // far inside the reconnect backoff, which is seconds
+      assert.equal(accepted, 1, "re-saving did not retry");
+      assert.equal(rosstalkManager.listTargets().find((t) => t.id === id)?.connection, "connected");
+    } finally {
+      rosstalkManager.stopAll();
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+});
+
