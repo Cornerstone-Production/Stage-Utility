@@ -57,7 +57,10 @@ recall/save, transition rate/type, crosspoint, clip load, fade to black, sequenc
 
 Plus a **raw** escape hatch on both, for anything Ross adds later. Raw input has its
 line terminators stripped, so one raw entry is always exactly one command — a pasted
-string containing CR/LF cannot smuggle a second command onto the wire.
+string containing CR/LF cannot smuggle a second command onto the wire. Typed
+parameters (clip name, transition type, levels) are refused, not stripped, if they
+contain a line break or any other control character, so a cue never loads a different
+clip than the one named.
 
 ## Simulate mode
 

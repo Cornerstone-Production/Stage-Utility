@@ -29,6 +29,10 @@ const en = (key: string, label: string, options: string[], extra: Partial<RossTa
   key, label, type: "enum", options, ...extra,
 });
 
+/** CR, LF, NUL and the rest of C0, plus DEL: anything that could end or garble a wire line. */
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS = /[\x00-\x1f\x7f]/;
+
 /** Validate one value against its param spec and return it wire-ready. */
 function coerce(p: RossTalkParam, raw: unknown): string | null {
   if (raw === undefined || raw === null || raw === "") {
@@ -49,6 +53,13 @@ function coerce(p: RossTalkParam, raw: unknown): string | null {
     if (p.min !== undefined && n < p.min) throw new Error(`Parameter "${p.key}" out of range (${p.min}-${p.max})`);
     if (p.max !== undefined && n > p.max) throw new Error(`Parameter "${p.key}" out of range (${p.min}-${p.max})`);
     return p.pad ? String(n).padStart(p.pad, "0") : String(n);
+  }
+  // Refuse rather than strip: unlike the raw path, a clip or type name with a line
+  // break in it is a mistake, and quietly joining its halves would load or set a
+  // different thing than the operator typed. Checked before trim, which would
+  // otherwise hide a trailing CR/LF. Number params cannot carry one (Number() fails).
+  if (CONTROL_CHARS.test(String(raw))) {
+    throw new Error(`Parameter "${p.key}" contains a control character (line break or similar)`);
   }
   const s = String(raw).trim();
   if (p.type === "enum" && p.options && !p.options.includes(s)) {

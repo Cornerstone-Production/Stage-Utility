@@ -187,3 +187,36 @@ describe("sanitiseRaw", () => {
     }
   });
 });
+
+describe("parameters cannot carry a second command", () => {
+  // Valid values for every param, so only the poisoned one can make a command fail.
+  const valid = (p: { type: string; options?: string[]; min?: number }): string | number =>
+    p.type === "number" ? (p.min ?? 1) : p.type === "enum" ? p.options![0] : "ok";
+  const poison = ["A\r\nCUT", "A\nCUT", "A\rCUT", "A\x00CUT", "A\x1bCUT", "A\r\n"];
+
+  test("every text and choice parameter of every command refuses control characters", () => {
+    for (const cmd of Object.values(ROSSTALK_COMMANDS)) {
+      for (const p of cmd.params.filter((x) => x.type !== "number")) {
+        const base: Record<string, string | number> = {};
+        for (const q of cmd.params) base[q.key] = valid(q);
+        // A valid choice plus a trailing line break is what trim() used to launder.
+        const cases = p.type === "enum" ? [...poison, `${p.options![0]}\r\n`] : poison;
+        for (const bad of cases) {
+          assert.throws(
+            () => cmd.format({ ...base, [p.key]: bad }),
+            p.type === "enum" ? /control character|one of/i : /control character/i,
+            `${cmd.id}.${p.key} accepted ${JSON.stringify(bad)}`,
+          );
+        }
+      }
+    }
+  });
+
+  test("a clip name with a line break puts nothing on the wire", () => {
+    assert.throws(() => formatCommand("clipload", { clip: "A\r\nCUT" }), /clip.*control character/i);
+  });
+
+  test("ordinary text still formats", () => {
+    assert.equal(formatCommand("clipload", { clip: "Intro Loop 2" }), "CLIPLOAD Intro Loop 2");
+  });
+});
