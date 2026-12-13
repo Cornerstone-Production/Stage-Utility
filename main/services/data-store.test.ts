@@ -583,6 +583,16 @@ describe("the cache holds only what has landed on disk", () => {
     }
   });
 
+  test("save() keeps a copy: editing the object it was handed afterwards changes nothing the store serves or writes", async () => {
+    const { store, file } = freshStore();
+    const mine: Doc = { count: 1, items: ["saved"] };
+    await store.save(mine);
+    mine.items.push("edited after");
+    assert.deepEqual(await store.load(), { count: 1, items: ["saved"] });
+    await store.update((c) => ({ ...c, count: 2 }));
+    assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")), { count: 2, items: ["saved"] });
+  });
+
   test("load() hands out a copy: editing what it returned changes nothing the store serves or saves", async () => {
     const { store, file } = freshStore();
     await store.save(OLD);

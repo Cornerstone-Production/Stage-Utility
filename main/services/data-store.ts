@@ -355,7 +355,9 @@ export class DataStore<T> {
   /** Replace the whole value, for a writer that did not read it first. One that
    *  did uses update(). */
   async save(data: T): Promise<void> {
-    await this.enqueue(() => this.writeRaw(data));
+    // A copy, taken now: the caller's object stays theirs to change.
+    const copy = structuredClone(data);
+    await this.enqueue(() => this.writeRaw(copy));
   }
 
   /**
