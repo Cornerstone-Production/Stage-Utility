@@ -894,11 +894,13 @@ class PcoService {
     if (last.lengthSec === next.lengthSec && last.planLen === next.planLen && last.offset === next.offset) return;
     const len = (s: number | null) => (s == null ? "none" : formatHms(s, { negative: "minus" }));
     const off = (s: number) => formatSignedHms(s);
+    // "a -> b" for a value that moved, the value alone for one that did not.
+    const moved = (from: string, to: string) => (from === to ? to : `${from} -> ${to}`);
     const over = next.lengthSec != null && next.lengthSec <= 0 ? "; no length left, the timer reads as over" : "";
     console.log(
       `[pco] live item "${scrub(title)}" length ${scrub(len(last.lengthSec))} -> ${scrub(len(next.lengthSec))} ` +
-        `(Item.length ${scrub(len(last.planLen))} -> ${scrub(len(next.planLen))}, ` +
-        `Live offset ${scrub(off(last.offset))} -> ${scrub(off(next.offset))})${scrub(over)}`,
+        `(Item.length ${scrub(moved(len(last.planLen), len(next.planLen)))}, ` +
+        `Live offset ${scrub(moved(off(last.offset), off(next.offset)))})${scrub(over)}`,
     );
   }
 

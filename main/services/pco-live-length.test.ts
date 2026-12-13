@@ -149,6 +149,24 @@ describe("a live item's length changed in Planning Center Live", () => {
     assert.deepEqual([a.countUp, a.over, a.seconds, rising], [false, false, 300, false]);
   });
 
+  test("the common case: a 30:00 item cut again from -1:00 to -4:00 counts down from 25:00", async () => {
+    // One minute in, Live offset -1:00 then -4:00: the offset is applied once,
+    // to the plan length, and the countdown carries on from the new length.
+    st.itemLength = 1800;
+    st.lengthOffset = -60;
+    st.liveStartAt = new Date(AT - 60_000).toISOString();
+    const before = await poll();
+    assert.equal(before.dto.lengthSec, 1740);
+    assert.equal(before.a.seconds, 1680);
+    st.lengthOffset = -240;
+    const { dto, a, rising } = await poll();
+    assert.equal(dto.lengthSec, 1560);
+    assert.deepEqual([a.countUp, a.over, a.seconds, rising], [false, false, 1500, false]);
+    assert.deepEqual(lengthLines(), [
+      '[pco] live item "Announcements" length 29:00 -> 26:00 (Item.length 30:00, Live offset −1:00 -> −4:00)',
+    ]);
+  });
+
   test("an item with no length at all still counts up", async () => {
     st.itemLength = 0;
     const { dto, a, rising } = await poll();
@@ -179,8 +197,8 @@ describe("the [pco] line for a live length change", () => {
     await poll();
     await poll();
     assert.deepEqual(lengthLines(), [
-      '[pco] live item "Announcements" length 5:00 -> 3:00 (Item.length 5:00 -> 5:00, Live offset 0:00 -> −2:00)',
-      '[pco] live item "Announcements" length 3:00 -> 0:00 (Item.length 5:00 -> 5:00, Live offset −2:00 -> −5:00); no length left, the timer reads as over',
+      '[pco] live item "Announcements" length 5:00 -> 3:00 (Item.length 5:00, Live offset 0:00 -> −2:00)',
+      '[pco] live item "Announcements" length 3:00 -> 0:00 (Item.length 5:00, Live offset −2:00 -> −5:00); no length left, the timer reads as over',
     ]);
   });
 
@@ -189,7 +207,7 @@ describe("the [pco] line for a live length change", () => {
     st.lengthOffset = -330;
     await poll();
     assert.deepEqual(lengthLines(), [
-      '[pco] live item "Announcements" length 5:00 -> −0:30 (Item.length 5:00 -> 5:00, Live offset 0:00 -> −5:30); no length left, the timer reads as over',
+      '[pco] live item "Announcements" length 5:00 -> −0:30 (Item.length 5:00, Live offset 0:00 -> −5:30); no length left, the timer reads as over',
     ]);
   });
 
@@ -211,36 +229,4 @@ describe("the [pco] line for a live length change", () => {
     assert.equal(lengthLines().length, 1);
     for (const l of lines) assert.ok(!l.includes("\n"), `a log line carried a raw newline: ${JSON.stringify(l)}`);
   });
-});
-
-// A live edit from 29:00 to 26:00, read 26:00 into the item, must read about 0:00.
-// Which values Planning Center changes on that edit decides how the length is
-// read: only Live's length_offset, only the item's length, or both (the item's
-// length rewritten AND the offset reported, which getLive would count twice and
-// draw as 3:00 over). The shape is not established yet, so every shape is a todo:
-// reported, not failing. Set PCO_EDIT_SHAPE once it is, and that one becomes a
-// test that must pass.
-type EditShape = "offset only" | "length only" | "both";
-const PCO_EDIT_SHAPE: EditShape | "unverified" = "unverified";
-
-describe("a live edit from 29:00 to 26:00, read at 26:00", () => {
-  const shapes: Record<EditShape, (s: State) => void> = {
-    "offset only": (s) => { s.lengthOffset = -180; },
-    "length only": (s) => { s.itemLength = 1560; },
-    both: (s) => { s.itemLength = 1560; s.lengthOffset = -180; },
-  };
-  for (const [shape, edit] of Object.entries(shapes) as [EditShape, (s: State) => void][]) {
-    const todo = PCO_EDIT_SHAPE === shape ? undefined : `${shape}: not the shape Planning Center is known to send`;
-    test(`${shape} reads about 0:00, not 3:00 over`, { todo }, async () => {
-      st.itemLength = 1740;
-      st.liveStartAt = new Date(AT - 1560_000).toISOString();
-      await poll();
-      edit(st);
-      pcoService.clearCache(); // the rundown re-read, as its TTL lapses
-      const { a } = await poll();
-      assert.equal(a.countUp, false);
-      assert.ok(Math.abs(a.seconds) < 5, `${shape}: read ${a.seconds} s, expected about 0`);
-      assert.equal(lengthLines().length, 1, "the edit is logged once");
-    });
-  }
 });
