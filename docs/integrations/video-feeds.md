@@ -878,7 +878,9 @@ from the server:
   written, and `saving the last-seen time is working again`.
 - The relay's own bookkeeping failing, each once per outage and once more
   when it works again: `could not stop the relay` and `stopping the relay is
-  working again`; a start or stop step that could not run while the relay
+  working again`. A relay that would not stop reads as failing with that
+  reason, is stopped again on the backoff, and nothing starts until it has
+  stopped; a start or stop step that could not run while the relay
   was up (reading the feed list, say) and `the relay's start and stop steps
   are working again`; `could not read`, `write` or `remove relay.pid` and
   `relay.pid can be read`, `written` or `removed again`.

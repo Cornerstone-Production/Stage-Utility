@@ -722,6 +722,7 @@ test("a step that rejects while the relay is up logs once, stays quiet on a repe
 });
 
 test("a stop that rejects logs once, stays quiet on a repeat, and logs its recovery at the next stop that works", async (t: TestContext) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] }); // the failed stop's own retry stays out of it
   const lines = captureConsole(t, "warn", "log");
   const { deps, supervisors } = makeDeps();
   const lifecycle = activate(new RelayLifecycle(deps));
@@ -731,17 +732,22 @@ test("a stop that rejects logs once, stays quiet on a repeat, and logs its recov
   const stopLines = () => lines.filter((l) => l.includes("stop blew up") || l.includes("stopping the relay is working again"));
 
   // A ports change stops the running relay and starts another, keeping the
-  // relay wanted throughout, so nothing forgets the run in between.
+  // relay wanted throughout, so nothing forgets the run in between. A stop that
+  // fails starts nothing on top of the relay it could not stop.
   supervisors[0]!.stopRejectsOnce = true;
   lifecycle.portsChanged();
-  await waitUntil(() => supervisors.length === 2);
-  supervisors[1]!.stopRejectsOnce = true;
+  await waitUntil(() => supervisors[0]!.stopCalls === 1);
+  await idle(lifecycle);
+  assert.equal(supervisors.length, 1, "a relay started on top of one that would not stop");
+  supervisors[0]!.stopRejectsOnce = true;
   lifecycle.portsChanged();
-  await waitUntil(() => supervisors.length === 3);
+  await waitUntil(() => supervisors[0]!.stopCalls === 2);
+  await idle(lifecycle);
+  assert.equal(supervisors.length, 1);
   assert.deepEqual(stopLines(), ["[video] could not stop the relay: stop blew up"]);
 
   lifecycle.portsChanged();
-  await waitUntil(() => supervisors.length === 4);
+  await waitUntil(() => supervisors.length === 2);
   assert.deepEqual(stopLines(), [
     "[video] could not stop the relay: stop blew up",
     "[video] stopping the relay is working again after 2 failed attempts (under a minute)",
@@ -779,14 +785,10 @@ test("a retry whose own step rejects shows the new failure and a new next try, n
   await waitUntil(() => supervisors.length > 0);
 });
 
-// A rejected supervisor.stop() inside
-// stopRelay() used to skip detachRelay()/setPreAttachStatus(null)
-// entirely — this class had already forgotten the supervisor (its own
-// isUp() reads false), but videoService had NOT: it stayed attached to
-// the same, now half-stopped supervisor object, still reporting
-// "running" (the fake's own status never reaches "off" when stop()
-// throws before calling setStatus).
-test("a rejected stop() still detaches videoService and clears preAttachStatus, logging the failure once", async (t: TestContext) => {
+// A rejected supervisor.stop() used to be logged and forgotten: the lifecycle
+// dropped the supervisor and detached the service, so a half-stopped child was
+// nobody's to stop again, and the relay read "off" while it may still run.
+test("a rejected stop() keeps the supervisor, reads failing, and stops it again on the backoff", async (t: TestContext) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const warns = captureConsole(t, "warn");
   const { deps, supervisors } = makeDeps();
@@ -798,14 +800,38 @@ test("a rejected stop() still detaches videoService and clears preAttachStatus, 
 
   supervisors[0]!.stopRejectsOnce = true;
   lifecycle.setEnabled(false);
-  await waitUntil(() => videoService.current().relay.state === "off");
-  assert.equal(
-    (await videoService.state()).relay.state,
-    "off",
-    "videoService stayed attached to the half-stopped supervisor",
-  );
+  await waitUntil(() => supervisors[0]!.stopCalls === 1);
+  await idle(lifecycle);
+  const relay = (await videoService.state()).relay;
+  assert.equal(relay.state, "failing", "a relay that would not stop read as off");
+  assert.match((relay as { reason: string }).reason, /could not stop the relay: stop blew up/);
+
+  t.mock.timers.tick(restartDelayMs(0));
+  await waitUntil(() => supervisors[0]!.stopCalls === 2);
+  await idle(lifecycle);
+  assert.equal((await videoService.state()).relay.state, "off");
+  assert.equal(supervisors.length, 1);
   const stopFailureLines = warns.filter((w) => w.startsWith("[video] could not stop the relay"));
   assert.equal(stopFailureLines.length, 1, `expected exactly one stop-failure line, got: ${JSON.stringify(warns)}`);
+});
+
+test("switched back on while a stop has failed, the old relay is stopped before a new one starts", async (t: TestContext) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  captureConsole(t, "warn");
+  const { deps, supervisors } = makeDeps();
+  const lifecycle = activate(new RelayLifecycle(deps));
+  await setRelayFeeds(1);
+  lifecycle.setEnabled(true);
+  await waitUntil(() => supervisors.length === 1);
+
+  supervisors[0]!.stopRejectsOnce = true;
+  lifecycle.setEnabled(false);
+  await waitUntil(() => supervisors[0]!.stopCalls === 1);
+  lifecycle.setEnabled(true);
+  await idle(lifecycle);
+  assert.equal(supervisors[0]!.stopCalls, 2, "the relay that would not stop was never stopped again");
+  assert.equal(supervisors.length, 2);
+  assert.equal((await videoService.state()).relay.state, "running");
 });
 
 // this.supervisor used to be assigned before
@@ -886,6 +912,10 @@ test("a stop() failure on the orphaned supervisor logs once and is folded into t
     ["[video] could not start the relay: makeRelay blew up; could not stop the orphaned relay process: stop blew up"],
     "the stop failure must be logged once, in the failing reason",
   );
+  // The supervisor that would not stop is still ours: the retry stops it again.
+  t.mock.timers.tick(restartDelayMs(0));
+  await idle(lifecycle);
+  assert.equal(supervisors[0]!.stopCalls, 2, "the orphan that would not stop was never stopped again");
 });
 
 // this.attempt used to reset to 0

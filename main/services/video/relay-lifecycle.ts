@@ -162,6 +162,9 @@ export class RelayLifecycle {
    *  is scheduled — see isUp()'s own comment. */
   private starting = false;
   private supervisor: RelayLifecycleSupervisor | null = null;
+  /** The supervisor's last stop() rejected: it is still ours, and is stopped
+   *  again before anything else starts (see stopRelay). */
+  private stopFailed = false;
   /** The ports the CURRENT supervisor was started with — for the readiness
    *  poll's own "relay started" log line. Not threaded through every call
    *  as a parameter: the poll is armed from two places (a fresh start, and
@@ -385,7 +388,7 @@ export class RelayLifecycle {
 
     console.log(logLine);
     if (this.isUp()) {
-      await this.stopRelay();
+      if (!(await this.stopRelay())) return;
     } else {
       this.retryTimer = cleared(this.retryTimer);
       videoService.setPreAttachStatus(null);
@@ -397,6 +400,7 @@ export class RelayLifecycle {
   private async reconcileWanted(): Promise<void> {
     const wantRunning = this.enabled && (await this.hasRelayFeeds());
     if (wantRunning) {
+      if (this.stopFailed && !(await this.stopRelay())) return;
       if (!this.isUp()) await this.startRelay();
       return;
     }
@@ -408,7 +412,7 @@ export class RelayLifecycle {
     // safe to call unconditionally; it is a no-op past its own cleanup when
     // there is truly nothing to stop.
     const wasActive = this.isUp() || this.retryTimer !== null;
-    await this.stopRelay();
+    if (!(await this.stopRelay())) return;
     // The relay is no longer wanted at all — forget any pre-supervisor
     // outage in progress. Without this, switching off mid-outage (a busy
     // port, say) and back on into the SAME busy port read as one
@@ -637,7 +641,10 @@ export class RelayLifecycle {
           // A supervisor whose own stop() also fails (a kill it may not
           // make) is part of the same failure: folded into the reason the
           // status, the connection row and the one log line below carry.
+          // Kept, so the retry stops it before starting another.
           reason = `${reason}; could not stop the orphaned relay process: ${errorMessage(stopErr)}`;
+          this.supervisor = supervisor;
+          this.stopFailed = true;
         }
         this.failPreSupervisor(reason, "spawn", undefined, undefined);
       }
@@ -729,41 +736,46 @@ export class RelayLifecycle {
   }
 
   /** supervisor.stop(), then await videoService.detachRelay() — in that
-   *  order. Idempotent: safe to call
-   *  with nothing running (reconcileWanted()'s own !wantRunning branch
-   *  always calls this, whether or not isUp() is true — see its comment). */
-  private async stopRelay(): Promise<void> {
+   *  order. Idempotent: safe to call with nothing running (reconcileWanted()'s
+   *  own !wantRunning branch always calls this, whether or not isUp() is true
+   *  — see its comment).
+   *
+   *  False when stop() rejected. The child may still be running, so the
+   *  supervisor is kept (isUp() stays true, and nothing starts on top of it),
+   *  the service is detached from it, the relay reads failing, and the stop is
+   *  tried again on the backoff. The caller does nothing further. */
+  private async stopRelay(): Promise<boolean> {
     this.stopReadinessPoll();
     this.retryTimer = cleared(this.retryTimer);
     const supervisor = this.supervisor;
-    this.supervisor = null;
     this.currentPorts = null;
     this.currentCapable = null;
     this.starting = false;
-    this.attempt = 0;
-    try {
-      if (supervisor) {
+    if (supervisor) {
+      try {
         await supervisor.stop();
-        const recovered = this.prelaunchOutage.ok("relay-stop", Date.now());
-        if (recovered.log) console.log(`[video] stopping the relay is working again${recovered.note}`);
+      } catch (err) {
+        const reason = `could not stop the relay: ${errorMessage(err)}`;
+        const decision = this.prelaunchOutage.fail("relay-stop", reason, Date.now());
+        if (decision.log) console.warn(`[video] ${scrubCause(reason)}${scrub(decision.note)}`);
+        this.stopFailed = true;
+        await videoService.detachRelay();
+        const delay = restartDelayMs(this.attempt);
+        this.attempt++;
+        videoService.setPreAttachStatus({ state: "failing", reason, kind: "spawn", retryAt: Date.now() + delay });
+        this.retryTimer = setTimeout(() => this.enqueue(() => this.reconcileWanted()), delay);
+        this.retryTimer.unref?.();
+        return false;
       }
-    } catch (err) {
-      // A rejected stop() used to skip the
-      // detach/clear below entirely — this class had already forgotten
-      // the supervisor (this.supervisor is null, above), but videoService
-      // had NOT: it stayed attached to the same, now half-stopped
-      // supervisor object, reporting whatever ITS OWN status still said
-      // (typically "running" — the fake or real stop() that rejects never
-      // reaches its own setStatus({state:"off"})). Detach and clear
-      // unconditionally, in a finally, and log the failure once per
-      // outage rather than swallowing it.
-      const reason = `could not stop the relay: ${errorMessage(err)}`;
-      const decision = this.prelaunchOutage.fail("relay-stop", reason, Date.now());
-      if (decision.log) console.warn(`[video] ${scrubCause(reason)}${scrub(decision.note)}`);
-    } finally {
-      await videoService.detachRelay();
-      videoService.setPreAttachStatus(null);
+      const recovered = this.prelaunchOutage.ok("relay-stop", Date.now());
+      if (recovered.log) console.log(`[video] stopping the relay is working again${recovered.note}`);
     }
+    this.supervisor = null;
+    this.stopFailed = false;
+    this.attempt = 0;
+    await videoService.detachRelay();
+    videoService.setPreAttachStatus(null);
+    return true;
   }
 }
 
