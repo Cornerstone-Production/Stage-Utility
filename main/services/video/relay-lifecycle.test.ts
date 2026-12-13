@@ -1561,3 +1561,26 @@ test("the real leftover check says a relay.pid it cannot read once, not once per
   }
   assert.equal(warned.filter((l) => l.startsWith("[video] could not read relay.pid:")).length, 1, JSON.stringify(warned));
 });
+
+// relay-lifecycle runs the leftover check itself just before every start, so
+// the supervisor it starts must not run it again and say the same thing twice.
+test("on a host whose ps cannot run, a start says it could not check for a leftover once", async (t: TestContext) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await fs.mkdir(relayDir(), { recursive: true });
+  const pidfile = path.join(relayDir(), "relay.pid");
+  await fs.writeFile(pidfile, "4242", "utf8");
+  const warned = captureConsole(t, "warn");
+  const pathWas = process.env.PATH;
+  process.env.PATH = ""; // no ps, and no relay binary either: the spawn fails, which is fine here
+  const supervisor = REAL_DEPS.makeSupervisor();
+  try {
+    await REAL_DEPS.stopLeftover("mediamtx");
+    await supervisor.start("mediamtx", path.join(relayDir(), "mediamtx.yml"));
+  } finally {
+    process.env.PATH = pathWas;
+    await supervisor.stop();
+    await fs.rm(pidfile, { force: true });
+  }
+  const lines = warned.filter((l) => l.includes("could not tell whether a relay left over"));
+  assert.equal(lines.length, 1, JSON.stringify(warned));
+});

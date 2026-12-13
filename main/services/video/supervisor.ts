@@ -145,6 +145,10 @@ export interface RelaySupervisorOptions {
    *  and rethrowing anything else — stopLeftover() is the caller, and
    *  decides what an operator is told. */
   killPid?: (pid: number, signal: NodeJS.Signals) => void;
+  /** The caller runs stopLeftoverRelay() itself just before every start()
+   *  (relay-lifecycle.ts does), so start() does not check again and say what
+   *  it found a second time. */
+  leftoverCheckedByCaller?: boolean;
 }
 
 /**
@@ -179,6 +183,7 @@ export class RelaySupervisor extends EventEmitter {
   private readonly spawnImpl: SpawnImpl;
   private readonly psImpl: PsLookup;
   private readonly killPid: (pid: number, signal: NodeJS.Signals) => void;
+  private readonly leftoverCheckedByCaller: boolean;
   private readonly watcher = new RelayLogWatcher();
   // The window a success must hold before a run is declared over, per
   // OutageLog's own contract (see repeat-log.ts). Set to HEALTHY_AFTER_MS,
@@ -219,6 +224,7 @@ export class RelaySupervisor extends EventEmitter {
     super();
     this.spawnImpl = opts.spawnImpl ?? realSpawn;
     this.psImpl = opts.psImpl ?? realPsLookup;
+    this.leftoverCheckedByCaller = opts.leftoverCheckedByCaller ?? false;
     this.killPid =
       opts.killPid ??
       ((pid, signal) => {
@@ -299,8 +305,8 @@ export class RelaySupervisor extends EventEmitter {
     this.attempt = 0;
     this.setStatus({ state: "starting" });
     try {
-      const leftover = await this.stopLeftover(binary);
-      if (leftover.kind === "would-not-stop") {
+      const leftover = this.leftoverCheckedByCaller ? null : await this.stopLeftover(binary);
+      if (leftover?.kind === "would-not-stop") {
         const result = this.bookkeepingOutage.fail("relay-leftover-kill", leftover.error, Date.now());
         if (result.log) {
           console.warn(
@@ -308,7 +314,7 @@ export class RelaySupervisor extends EventEmitter {
               `${leftover.error}${result.note} — it may still be holding the relay's ports`,
           );
         }
-      } else {
+      } else if (leftover) {
         const result = this.bookkeepingOutage.ok("relay-leftover-kill", Date.now());
         if (result.log) console.log(`[video] the relay left over from the last run is gone${result.note}`);
       }
@@ -352,7 +358,7 @@ export class RelaySupervisor extends EventEmitter {
    * every relay port. SIGTERM, then SIGKILL if it is still there after
    * LEFTOVER_EXIT_WAIT_MS; resolves once it has gone, so a port check made
    * after this sees the ports free. Public so relay-lifecycle.ts can run it
-   * before its own port check; start() runs it too, for any other caller.
+   * before its own port check; start() runs it too unless leftoverCheckedByCaller.
    * The caller decides what to tell an operator about one that would not
    * stop. Skipped on Windows, which has no `ps`.
    */

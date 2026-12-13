@@ -126,7 +126,8 @@ export const REAL_DEPS: RelayLifecycleDeps = {
   ensureBinary,
   busyPorts,
   listenCapable: async () => (await findFfmpeg()).ok,
-  makeSupervisor: () => new RelaySupervisor(),
+  // startRelay() has just run stopLeftover above.
+  makeSupervisor: () => new RelaySupervisor({ leftoverCheckedByCaller: true }),
   makeRelay: (apiPort, apiPassword) => new MediaMtxRelay(apiPort, apiPassword),
 };
 

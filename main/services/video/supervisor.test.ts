@@ -625,6 +625,32 @@ describe("RelaySupervisor", () => {
     assert.deepEqual(result, { kind: "stopped", pid: 4242 });
   });
 
+  it("a lookup that fails after SIGTERM counts as still running: escalated, and never reported stopped", async (t) => {
+    enableClock(t);
+    await fs.mkdir(relayDir(), { recursive: true });
+    await fs.writeFile(path.join(relayDir(), "relay.pid"), "4242", "utf8");
+    const killed: NodeJS.Signals[] = [];
+    const sup = new RelaySupervisor({
+      spawnImpl: fakeSpawn().spawnImpl,
+      psImpl: async () => {
+        if (killed.length === 0) return "/opt/mediamtx/mediamtx cfg.yml";
+        throw new Error("spawn ps EAGAIN");
+      },
+      killPid: (_pid, signal) => killed.push(signal),
+    });
+    let result: unknown = null;
+    void sup.stopLeftover("/opt/mediamtx/mediamtx").then((r) => (result = r));
+    for (let i = 0; i < 10_000 && killed.length === 0; i++) await settle();
+    for (let i = 0; i < 110 && result === null; i++) {
+      await settle();
+      t.mock.timers.tick(100);
+    }
+    await settle();
+    assert.notDeepEqual(result, { kind: "stopped", pid: 4242 }, "a leftover nobody could look for was reported stopped");
+    assert.deepEqual(killed, ["SIGTERM", "SIGKILL"]);
+    assert.deepEqual(result, { kind: "would-not-stop", pid: 4242, error: "still running after SIGTERM and SIGKILL" });
+  });
+
   it("does not SIGTERM a relay.pid pid whose command names a different binary", async (t) => {
     enableClock(t);
     await fs.mkdir(relayDir(), { recursive: true });
