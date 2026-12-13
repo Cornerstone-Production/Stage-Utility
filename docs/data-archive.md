@@ -111,6 +111,7 @@ before anything is written, so a corrupt archive cannot leave a half-imported ye
 An archive is refused whole, with nothing written, when:
 
 - it holds more than 10,000 files (a heavy install's holds about 3,000), or
+  files its directory does not list, or
   would unpack to more than 1 GB, or any one file in it to more than 128 MB.
   Three services a week for three years is about 210 MB at the size above, and
   about 730 MB if every service ran two and a half hours of sound; its largest
@@ -128,13 +129,20 @@ An archive is refused whole, with nothing written, when:
 
 A record whose fields are not what this machine stores (a time that does not
 parse, a number that is not finite, a sample that is not a reading, an item that
-is null) is stored as it came, as imports always have, and named on screen and
-in the log. A machine's own backup always restores: a power cut can leave a
-raw row that the next row is glued onto, and a Rebuild then copies that into an
-item's start. Download says so too, on an `[archive]` line for each such
-record, so the operator hears before the day they restore. Each refusal and
-each record named is one `[archive]` line, giving the reason and the service
-key, never the record's contents.
+is null) is stored as it came, as imports always have. The import screen names
+the first such record, and the log names each one. A machine's own backup
+always restores: a power cut can leave a raw row that the next row is glued
+onto, and a Rebuild then copies that into an item's start. A CSV column named
+`__proto__` or `constructor` is passed over when the raw rows are read; one
+named `prototype` is an ordinary column.
+
+Download checks what an import of the file would do: its file count, the bytes
+each file and all of them unpack to, and every record. It never refuses. Each
+finding is an `[archive] export:` line in the log, which is where the operator
+learns of it: the screen does not show them. Each refusal, and each record
+named on import, is likewise one `[archive]` line, giving the reason and the
+service key, never the record's contents. Attendance samples a merge left out
+are on the log too.
 
 Baptism sessions (`baptism.json`) restore separately from the per-service choice
 above: every session in the archive merges into the local list by id, whatever is

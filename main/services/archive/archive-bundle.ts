@@ -246,21 +246,36 @@ export async function exportArchive(): Promise<{ zip: Uint8Array; findings: stri
   };
   files.set("manifest.json", strToU8(JSON.stringify(manifest, null, 2)));
 
-  const findings = exportFindings(files);
-  for (const f of findings) console.warn(`[archive] export: ${f}`);
   // zipSync takes an object: one with no prototype, for the same reason.
   const entries: Record<string, Uint8Array> = Object.create(null);
   for (const [name, bytes] of files) entries[name] = bytes;
-  return { zip: zipSync(entries, { level: 6 }), findings };
+  const zip = zipSync(entries, { level: 6 });
+  const findings = exportFindings(files);
+  for (const f of findings) console.warn(`[archive] export: ${scrub(f, 600)}`);
+  return { zip, findings };
 }
 
-/** What importing these files would flag or refuse: open()'s checks, run on
- *  the bytes the zip will hold. */
+/**
+ * What importing these files would flag or refuse: the file count, the bytes
+ * each file and all of them unpack to, and every record's check. Not the
+ * ratio cap (the tightest real file packs about 34 to 1 against 100), and not
+ * the 128 MB upload cap, which a heavy install's 104 MB archive stays under.
+ */
 function exportFindings(files: Map<string, Uint8Array>): string[] {
   const out: string[] = [];
   const entries = files.size;
   if (entries > ARCHIVE_UNZIP_LIMITS.entries) {
     out.push(`it holds ${entries} files, and an import refuses more than ${ARCHIVE_UNZIP_LIMITS.entries}`);
+  }
+  let total = 0;
+  for (const [name, bytes] of files) {
+    total += bytes.length;
+    if (bytes.length > ARCHIVE_UNZIP_LIMITS.entry) {
+      out.push(`${name} is ${bytes.length} bytes unpacked, and an import refuses a file over ${ARCHIVE_UNZIP_LIMITS.entry} bytes`);
+    }
+  }
+  if (total > ARCHIVE_UNZIP_LIMITS.total) {
+    out.push(`it is ${total} bytes unpacked, and an import refuses more than ${ARCHIVE_UNZIP_LIMITS.total}`);
   }
   const parse = (name: string): unknown => {
     const raw = files.get(`stores/${name}`);
@@ -374,7 +389,7 @@ function open(zip: Uint8Array): Bundle {
 
 /** A flagged record as a log line says it. */
 function describeFlagged(f: Flagged): string {
-  return `${scrub(f.key)} in ${f.file} is written as it is, though ${scrub(f.reason)}.`;
+  return `${f.key} in ${f.file} is written as it is, though ${f.reason}.`;
 }
 
 /** A record or manifest that would corrupt a store. */
@@ -509,7 +524,7 @@ export async function importArchive(
   const baptismRefused = freshSessions.length > 0 ? baptismStore.refusingSaves() : null;
   if (baptismRefused) throw baptismRefused;
 
-  for (const f of bundle.flagged) console.warn(`[archive] import: ${describeFlagged(f)}`);
+  for (const f of bundle.flagged) console.warn(`[archive] import: ${scrub(describeFlagged(f), 600)}`);
   const samplesLeftOut: { serviceKey: string; count: number }[] = [];
 
   // ── Write phase: everything below is known-good. ──
@@ -544,25 +559,25 @@ export async function importArchive(
     (r) => attendanceStore.upsert(r),
     (a, b) => {
       const { record, frames, implausible, skippedSamples } = mergeAttendanceRecord(a as never, b as never);
-      const key = scrub((a as { serviceKey: string }).serviceKey);
+      const key = (a as { serviceKey: string }).serviceKey;
       // Either way the two series were joined as they stood, unshifted: the
       // curve may step where they meet. "implausible": a baseline is wrong.
       if (frames === "implausible") {
         console.warn(
-          `[archive] import into ${key}: merged the attendance without aligning it, because ` +
+          `[archive] import into ${scrub(key)}: merged the attendance without aligning it, because ` +
             `${scrub(implausible ?? "the two baselines cannot both be right")}.`,
         );
       }
       // "unknown": one side has no baseline at all.
       if (frames === "unknown") {
         console.warn(
-          `[archive] import into ${key}: one side's attendance has no baseline, ` +
+          `[archive] import into ${scrub(key)}: one side's attendance has no baseline, ` +
             "so the two recordings were merged without aligning them.",
         );
       }
       if (skippedSamples > 0) {
-        samplesLeftOut.push({ serviceKey: (a as { serviceKey: string }).serviceKey, count: skippedSamples });
-        console.warn(`[archive] import into ${key}: left out ${scrub(skippedSamples)} attendance sample(s) that were not readings.`);
+        samplesLeftOut.push({ serviceKey: key, count: skippedSamples });
+        console.warn(`[archive] import into ${scrub(key)}: left out ${scrub(skippedSamples)} attendance sample(s) that were not readings.`);
       }
       return record as never;
     },
@@ -617,7 +632,7 @@ export async function importArchive(
       // traverse anywhere to do damage.
       const leaf = path.basename(name);
       if (leaf === "" || leaf === "." || leaf === ".." || leaf.includes("\0")) {
-        console.warn(`[archive] skipped a bundle entry with an unusable name: ${JSON.stringify(name)}`);
+        console.warn(`[archive] skipped a bundle entry with an unusable name: ${scrub(JSON.stringify(name))}`);
         continue;
       }
       const dest = path.join(archiveRoot(), dirName, leaf);
@@ -656,7 +671,7 @@ export async function importArchive(
         // `dest` carries a name out of the uploaded bundle, so it is scrubbed, and kept out of
         // the format string: a `%s` in it would consume the reason and leave the operator
         // with "could not write" and no reason.
-        console.error(`[archive] could not write from the bundle: ${scrub(dest)} (${scrubError(err)})`);
+        console.error(`[archive] could not write from the bundle: ${scrub(dest)} (${scrubCause(scrubError(err))})`);
         rawFilesFailed.push({ file: path.relative(archiveRoot(), dest), reason });
       }
     }
@@ -682,7 +697,7 @@ export async function importArchive(
     else if (repair.failed.length) gapRepairFailed = `could not save ${repair.failed.length} repaired record(s)`;
   } catch (err) {
     gapRepairFailed = scrubCause(errorMessage(err));
-    console.warn(`[archive] import: could not repair the boot-close gaps of the imported records: ${gapRepairFailed}`);
+    console.warn(`[archive] import: could not repair the boot-close gaps of the imported records: ${scrubCause(gapRepairFailed)}`);
   }
 
   return {

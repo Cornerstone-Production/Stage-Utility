@@ -383,6 +383,64 @@ test("an archive of 300,000 empty entries is refused at once", async (t) => {
   assert.ok(performance.now() - started < 3000, `${performance.now() - started} ms`);
 });
 
+test("a directory claiming more packed bytes than the zip holds is refused", () => {
+  // Every compressed size in the directory set past the end of the zip: an
+  // allowance the ratio cap would otherwise grant on the uploader's word.
+  const zip = zipSync({ "a.csv": strToU8("at\n"), "b.csv": strToU8("at\n") });
+  const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+  for (let i = 0; i + 4 <= zip.length; i++) if (view.getUint32(i, true) === 0x02014b50) view.setUint32(i + 20, zip.length, true);
+  assert.throws(() => unzipBounded(zip), /the entries claim more bytes than the zip holds/);
+});
+
+test("a key that reaches the prototype chain in the manifest is refused", async (t) => {
+  const text = JSON.stringify({ kind: ARCHIVE_KIND, version: 1, services: [{ serviceKey: KEY, serviceDate: DATE, dir: null }] })
+    .replace('"dir":null', '"dir":null,"__proto__":{"polluted":true}');
+  await refused(t, zipSync({ "manifest.json": strToU8(text) }), /manifest\.json: services\[0\]\.__proto__ is not a key allowed in a manifest/);
+});
+
+test("an export says when an import would refuse it for its file count, and still exports", async (t) => {
+  const lines = captureConsole(t, "warn");
+  const was = ARCHIVE_UNZIP_LIMITS.entries;
+  ARCHIVE_UNZIP_LIMITS.entries = 1;
+  try {
+    const { zip, findings } = await exportArchive();
+    assert.ok(zip.length > 0);
+    assert.ok(findings.some((f) => /it holds \d+ files, and an import refuses more than 1$/.test(f)), findings.join("\n"));
+    assert.ok(lines.some((l) => /^\[archive\] export: it holds \d+ files/.test(l)), lines.join("\n"));
+  } finally {
+    ARCHIVE_UNZIP_LIMITS.entries = was;
+  }
+});
+
+test("an export says when a file in it is past the per-entry cap, and still exports", async (t) => {
+  captureConsole(t, "warn");
+  const was = ARCHIVE_UNZIP_LIMITS.entry;
+  ARCHIVE_UNZIP_LIMITS.entry = 10;
+  try {
+    const { findings } = await exportArchive();
+    assert.ok(findings.some((f) => /^manifest\.json is \d+ bytes unpacked, and an import refuses a file over 10 bytes$/.test(f)), findings.join("\n"));
+  } finally {
+    ARCHIVE_UNZIP_LIMITS.entry = was;
+  }
+});
+
+test("the export route counts its findings in X-Archive-Findings", async (t) => {
+  captureConsole(t, "warn", "log", "error");
+  const { archiveRoutes } = await import("../routes/archive-routes.js");
+  const { callRoute } = await import("../routes/route-harness.js");
+  const key = "st1:pHeader:t1";
+  await splHistoryStore.upsert(splRecord({ serviceKey: key, startedAt: "around nine" }) as never);
+  try {
+    const res = await callRoute(archiveRoutes, "/api/archive/export");
+    assert.equal(res.status, 200);
+    const { findings } = await exportArchive();
+    assert.ok(findings.length >= 1);
+    assert.equal(res.headers["X-Archive-Findings"], String(findings.length));
+  } finally {
+    await forget(key);
+  }
+});
+
 // Flagged: written as it came, as the import always did, and named.
 
 test("a record taken whole keeps samples that are not readings as they were, and flags them", async (t) => {

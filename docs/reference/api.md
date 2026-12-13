@@ -576,8 +576,8 @@ same dispatcher.
 | POST / DELETE | `/api/config/snapshots/:id/recall` \| `/api/config/snapshots/:id` | Apply one (then restart, with the same reply as an import; an optional `{replacesOriginal: true}` body takes its server id, as for an import) / delete one. A snapshot whose file is not valid JSON answers `503` naming it, and the cause is on `[config-snapshot]` in the log |
 | GET / POST | `/api/backup/schedule` | The automatic-backup schedule. `POST` takes any of `{enabled, includeArchive, destination, intervalDays, keep}` |
 | POST | `/api/backup/run` | Run one now. Answers the schedule, with `lastError` set when the run failed |
-| GET | `/api/archive/export` | The raw sample archive as a zip |
-| POST | `/api/archive/inspect` | Read a zip and report what it holds. Writes nothing |
+| GET | `/api/archive/export` | The raw sample archive as a zip. `X-Archive-Findings` counts what an import of it would flag or refuse; each is on an `[archive] export:` log line. Never refused for them |
+| POST | `/api/archive/inspect` | Read a zip and report what it holds. Writes nothing. Refuses what the import refuses, with the same `400` |
 | POST | `/api/archive/import` | Apply it. `X-Archive-Mode: skip\|merge\|replace` decides what happens to services recorded differently here (`skip` when absent or anything else) |
 
 The import answers what it did and, separately, what it could not do:
@@ -589,6 +589,16 @@ names imported services whose records a boot-time close had left half-closed,
 repaired by the boot repair's rule (see
 [What gets recorded](../features/attendance-and-history.md#what-gets-recorded)),
 and `gapRepairFailed` is why it could not run or save, else `null`.
+`recordsFlagged` lists records and baptism sessions stored as they came
+although a field is not what the store keeps, each `{file, key, reason}`, and
+`samplesLeftOut` the attendance samples a merge left out because they were not
+readings, `{serviceKey, count}` per service; both empty on a clean import.
+
+Inspect and import answer `400 {error}` for an archive refused whole: more than
+10,000 files or files its directory does not list, more than 1 GB unpacked or
+128 MB in one file, a file packing past 100 to 1, or something that would
+corrupt a store (see [Data archive](../data-archive.md)). The error names the
+file, service and field; nothing is written.
 
 **`/api/update/apply`, `/api/update/track` and `/api/update/restart` answer `409`** —
 `{error: "locked", locked: true, reasons}` — while a service is under way, as

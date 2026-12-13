@@ -356,9 +356,13 @@ test("an attendance merge it could not align, or that left samples out, says so 
   const zip = await buildArchive();
   await attendanceStore.upsert({ ...base, attendanceBaseline: 500, samples: [sample(3), sample(4)] } as never);
 
-  const warned = await captureConsoleDuringAsync(["warn"], () => importArchive(zip, { merge: [key] }));
+  let res: Awaited<ReturnType<typeof importArchive>> | undefined;
+  const warned = await captureConsoleDuringAsync(["warn"], async () => {
+    res = await importArchive(zip, { merge: [key] });
+  });
   assert.ok(warned.some((w) => w.startsWith("[archive]") && w.includes("without aligning")), warned.join("\n"));
   assert.ok(warned.some((w) => w.startsWith("[archive]") && w.includes("left out 1 attendance sample")), warned.join("\n"));
+  assert.deepEqual(res?.samplesLeftOut, [{ serviceKey: key, count: 1 }]);
 });
 
 test("an import over a record whose baseline disagrees with the other box's is joined unshifted, and says why", async () => {

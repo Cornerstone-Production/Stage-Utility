@@ -18,7 +18,8 @@
 //   mid-row, the next row glued onto it, and Rebuild copying that into an
 //   item's start is one way a box's own history gets there.
 //
-// Export runs the same check and says what it finds, so an operator hears
+// Export runs the record checks here (and the file-count and byte caps, in
+// archive-bundle.ts) and logs what it finds, so an operator reading /log hears
 // about a record like that before the day they restore from it.
 
 import { isRecord } from "../../types/is-record.js";
