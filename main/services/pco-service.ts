@@ -1760,10 +1760,11 @@ class PcoService {
     const json = await this.request(url, appId, secret);
     const items = Array.isArray(json.data) ? json.data : [json.data];
 
-    // Build lookup for included person/team nodes.
-    const includedById = new Map<string, PcoNode>();
+    // Included nodes are keyed by type and id: ids are unique per type, so a Person
+    // and a Team can share one.
+    const includedByTypeId = new Map<string, PcoNode>();
     for (const node of json.included ?? []) {
-      includedById.set(`${node.id}`, node);
+      includedByTypeId.set(`${node.type}:${node.id}`, node);
     }
 
     const result: TeamMemberDTO[] = items.map((item) => {
@@ -1777,11 +1778,11 @@ class PcoService {
       if (personRel && !Array.isArray(personRel)) {
         personId = personRel.id;
         // The included Person first, then the photo fields on the team_member row.
-        photoUrl = personPhoto(includedById.get(personRel.id)?.attributes, item.attributes);
+        photoUrl = personPhoto(includedByTypeId.get(`Person:${personRel.id}`)?.attributes, item.attributes);
       }
 
       if (teamRel && !Array.isArray(teamRel)) {
-        const teamNode = includedById.get(teamRel.id);
+        const teamNode = includedByTypeId.get(`Team:${teamRel.id}`);
         if (teamNode) {
           teamName = teamNode.attributes.name != null ? String(teamNode.attributes.name) : null;
         }
