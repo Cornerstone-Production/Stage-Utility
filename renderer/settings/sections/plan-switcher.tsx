@@ -116,19 +116,24 @@ export function PlanSwitcher({ disabled }: { disabled?: boolean }) {
     });
   }
 
+  // A plan the list lacks (aged out, or Planning Center is down) is labelled from
+  // stage state only when it IS the machine's own plan; stage state describes
+  // that plan and no other. Any other held plan gets what the list can say of its
+  // type, and no date.
+  const onLivePlan = editing.onLive;
   const currentLabel =
     target.planId === null
       ? `${typeName(plans, target.serviceTypeId) ?? liveTypeName(target.serviceTypeId) ?? "Service type"} default`
       : entryLabel(
           options.plans.find((e) => e.planId === target.planId) ?? {
             serviceTypeId: target.serviceTypeId ?? "",
-            // The machine's own plan is labelled from stage state, which always
-            // has it — the list may not, during an outage.
-            serviceTypeName: state?.serviceTypeName ?? "",
+            serviceTypeName: onLivePlan
+              ? (state?.serviceTypeName ?? "")
+              : (typeName(plans, target.serviceTypeId) ?? liveTypeName(target.serviceTypeId) ?? ""),
             planId: target.planId,
             sortDate: null,
-            dates: state?.planDates ?? null,
-            title: state?.planTitle ?? "",
+            dates: onLivePlan ? (state?.planDates ?? null) : null,
+            title: onLivePlan ? (state?.planTitle ?? "") : "",
           },
           timeZone,
           true,
