@@ -954,7 +954,9 @@ captured.
 A baptism session's `Date` — and the date range you picked — go by the linked
 service's own date in the app time zone, not the session's raw UTC timestamp, so
 a session recorded after 7pm still lands on the service's own day. A session with
-no linked service falls back to its own start time, zoned the same way.
+no linked service falls back to its own start time, zoned the same way; one whose
+start cannot be read has a blank `Date` and appears only in an export with no date
+range.
 
 Blank metric cells are normal: columns are the union across everything exported,
 so a service whose meter reported fewer metrics leaves the rest empty. Services

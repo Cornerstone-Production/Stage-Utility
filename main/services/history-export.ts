@@ -390,10 +390,20 @@ export async function buildHistoryWorkbook(opts: HistoryExportOptions): Promise<
     // `startedAt` ISO string — that string is UTC, so a session after 19:00
     // Chicago read as the next day and fell outside a date-bounded export that
     // should have included it. Falls back to the session's own startedAt,
-    // zoned, only for a session no service record names.
-    const baptismDate = (b: (typeof baptismSessions)[number]): string =>
-      timelineByKey.get(b.serviceKey ?? "")?.serviceDate ?? zonedDateKey(Date.parse(b.startedAt ?? "") || Date.now());
-    const sessions = baptismSessions.filter((b) => inRange(baptismDate(b), from, to));
+    // zoned, only for a session no service record names. A start that cannot be
+    // read gives no date at all: dating it "today" put a session from months ago
+    // in whichever export was made today. An undated session is in an export
+    // with no bounds, and in none that has one, since nothing places it in range.
+    const baptismDate = (b: (typeof baptismSessions)[number]): string => {
+      const linked = timelineByKey.get(b.serviceKey ?? "")?.serviceDate;
+      if (linked) return linked;
+      const startedMs = Date.parse(b.startedAt ?? "");
+      return Number.isFinite(startedMs) ? zonedDateKey(startedMs) : "";
+    };
+    const sessions = baptismSessions.filter((b) => {
+      const date = baptismDate(b);
+      return date === "" ? !from && !to : inRange(date, from, to);
+    });
     const rows = sessions
       .flatMap((b) => b.people.map((p, i) => ({ b, p, n: i + 1 })))
       .sort((a, z) => a.b.startedAt.localeCompare(z.b.startedAt) || a.n - z.n);
