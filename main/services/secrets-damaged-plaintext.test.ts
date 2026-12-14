@@ -118,3 +118,24 @@ for (const [name, plaintext] of CASES) {
     });
   });
 }
+
+describe("a secrets.bin that cannot be opened", () => {
+  it("refuses a restore naming its permissions, not the encryption key", async (t) => {
+    if (process.getuid?.() === 0) return t.skip("mode bits do not apply to root");
+    await seed(JSON.stringify({ obs: { password: "x" } }));
+    await fs.chmod(BIN, 0o000);
+    try {
+      let refusal: Error | null = null;
+      await captureConsoleDuringAsync(["error"], async () => {
+        refusal = await secretsStore.restoreRefusal();
+      });
+      const message = (refusal as Error | null)?.message ?? "";
+      assert.match(message, /^The restore was refused: secrets\.bin cannot be read/, message);
+      assert.match(message, /permissions/, message);
+      assert.doesNotMatch(message, /encryption key/, message);
+    } finally {
+      await fs.chmod(BIN, 0o600);
+      fresh();
+    }
+  });
+});

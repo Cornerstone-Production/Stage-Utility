@@ -187,7 +187,9 @@ instead, move `secrets.bin` aside and restart. `/log` says which on one
 A `secrets.bin` that cannot be opened at all (`EACCES` after a restore changed its
 owner, `EIO` on a failing card) is handled the same way: secrets read as unset, one
 `[encryption]` line says to fix its permissions or its mount and restart, and a
-credential save answers 503 without touching the file.
+credential save answers 503 without touching the file. A config restore is refused
+the same way (`The restore was refused: secrets.bin cannot be read … Fix
+secrets.bin's permissions or the mount it is on and restart`).
 
 A file that decrypts but holds something other than text where a credential
 belongs (a hand edit, a damaged write) reads that one credential as not set, and

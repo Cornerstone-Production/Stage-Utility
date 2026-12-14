@@ -349,10 +349,13 @@ class SecretsStore {
     const u = this.unavailable;
     if (!u) return null;
     const what = u.source.startsWith("$") ? u.source : path.basename(u.source);
-    const fix = what === "secrets.bin" ? "Fix secrets.bin's permissions or the mount it is on" : `Fix the encryption key (${what})`;
+    const [cause, fix] =
+      what === "secrets.bin"
+        ? ["secrets.bin cannot be read", "Fix secrets.bin's permissions or the mount it is on"]
+        : [`the encryption key cannot be read (${what})`, `Fix the encryption key (${what})`];
     return Object.assign(
       new Error(
-        `The restore was refused: the encryption key cannot be read (${what}), so the stored credentials this restore would ` +
+        `The restore was refused: ${cause}, so the stored credentials this restore would ` +
           `move to new addresses cannot be cleared first. ${fix} and restart, then restore this backup again.`,
       ),
       { status: 503 },
