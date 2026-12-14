@@ -115,3 +115,19 @@ describe("saved config snapshots", () => {
     assert.equal((await del(`/api/config/snapshots/${id}`)).status, 404);
   });
 });
+
+describe("how many snapshots a server keeps", () => {
+  it("a save past MAX_SNAPSHOTS is 409 and writes nothing; one deleted makes room", async () => {
+    const { MAX_SNAPSHOTS } = await import("./system-routes.js");
+    const dir = path.join(DIR, "snapshots");
+    fs.mkdirSync(dir, { recursive: true });
+    const have = fs.readdirSync(dir).filter((f) => f.endsWith(".json")).length;
+    for (let i = have; i < MAX_SNAPSHOTS; i++) fs.writeFileSync(path.join(dir, `filler-${i}.json`), "{}");
+    const r = await post("/api/config/snapshots", { name: "One more" });
+    assert.equal(r.status, 409, r.body);
+    assert.equal(fs.readdirSync(dir).filter((f) => f.endsWith(".json")).length, MAX_SNAPSHOTS);
+    fs.rmSync(path.join(dir, `filler-${MAX_SNAPSHOTS - 1}.json`));
+    assert.equal((await post("/api/config/snapshots", { name: "One more" })).status, 201);
+  });
+});
+

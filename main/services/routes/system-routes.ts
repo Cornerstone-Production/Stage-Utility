@@ -53,6 +53,8 @@ export function restartResponse(
   };
 }
 
+/** Most saved config snapshots one server keeps. */
+export const MAX_SNAPSHOTS = 50;
 /** Longest name a saved config snapshot may have. */
 export const MAX_SNAPSHOT_NAME_LENGTH = 100;
 
@@ -271,6 +273,11 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       const body = await readJsonObject(req);
       if (body.name !== undefined && !isLine(body.name, MAX_SNAPSHOT_NAME_LENGTH)) {
         error(res, `body.name must be one line of at most ${MAX_SNAPSHOT_NAME_LENGTH} characters`);
+        return;
+      }
+      // Each one is a whole config, every image included: a loop of saves fills the disk.
+      if ((await configSnapshot.count()) >= MAX_SNAPSHOTS) {
+        error(res, `This server keeps at most ${MAX_SNAPSHOTS} saved snapshots; delete one first.`, 409);
         return;
       }
       json(res, await configSnapshot.save(body.name ?? ""), 201);

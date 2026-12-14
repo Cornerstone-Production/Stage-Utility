@@ -1029,13 +1029,23 @@ class ConfigSnapshotService {
     };
   }
 
-  async list(): Promise<SnapshotMeta[]> {
-    let entries: string[];
+  /** The saved snapshots' file names; none before the first save. */
+  private async snapshotFiles(): Promise<string[]> {
     try {
-      entries = (await fs.readdir(this.snapshotsDir())).filter((f) => f.endsWith(".json"));
-    } catch {
-      return [];
+      return (await fs.readdir(this.snapshotsDir())).filter((f) => f.endsWith(".json"));
+    } catch (err) {
+      if (isNotFound(err)) return [];
+      throw err;
     }
+  }
+
+  /** How many snapshots are saved, without reading them. */
+  async count(): Promise<number> {
+    return (await this.snapshotFiles()).length;
+  }
+
+  async list(): Promise<SnapshotMeta[]> {
+    const entries = await this.snapshotFiles();
     const out: SnapshotMeta[] = [];
     for (const file of entries) {
       try {
