@@ -14,6 +14,7 @@ tempDataDir("stage-scores-favourites-", { home: true });
 const { statusRoutes } = await import("./status-routes.js");
 const { callRoute } = await import("./route-harness.js");
 const { keepKnownFavourites, scoresStore } = await import("../scores-store.js");
+const { scoresService } = await import("../scores-service.js");
 
 const good = {
   league: "mlb",
@@ -44,6 +45,35 @@ describe("POST /api/scores/favourites", () => {
     assert.deepEqual((r.json as { favourites: unknown[] }).favourites, [good]);
   });
 
+  test("an empty name or abbreviation is saved, as listTeams can pass one through", async () => {
+    const r = await save([{ ...good, displayName: "", abbreviation: "" }]);
+    assert.equal(r.status, 200, r.body);
+  });
+
+  test("every team listTeams offers is one a save accepts", async () => {
+    // The panel saves what the picker showed, so a field shape the picker can
+    // produce and a save refuses would lock the list for that team.
+    const real = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          sports: [{ leagues: [{ teams: [
+            { team: { id: "3", abbreviation: "CHC", displayName: "Chicago Cubs", color: "0e3386", logos: [{ href: "https://a.espncdn.com/i/teamlogos/mlb/500/chc.png" }] } },
+            { team: { id: "4", abbreviation: "X", displayName: "No Logo Or Colour" } },
+          ] }] }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )) as typeof fetch;
+    try {
+      const teams = await scoresService.listTeams("mlb");
+      const r = await save(teams);
+      assert.equal(r.status, 200, r.body);
+      assert.equal((r.json as { favourites: unknown[] }).favourites.length, 2);
+    } finally {
+      globalThis.fetch = real;
+    }
+  });
+
   test("a team named twice is kept once", async () => {
     const r = await save([good, { ...good, displayName: "Cubs again" }]);
     assert.equal(r.status, 200, r.body);
@@ -70,6 +100,7 @@ describe("POST /api/scores/favourites", () => {
     ["a name with a line break", { ...good, displayName: "Cubs\nx" }],
     ["a name of 101 characters", { ...good, displayName: "a".repeat(101) }],
     ["a missing name", { ...good, displayName: undefined }],
+    ["a name that is not text", { ...good, displayName: 7 }],
     ["an abbreviation of 21 characters", { ...good, abbreviation: "A".repeat(21) }],
     ["an entry that is not an object", "CHC"],
     ["an entry that is null", null],

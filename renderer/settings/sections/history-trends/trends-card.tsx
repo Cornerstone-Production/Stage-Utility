@@ -286,7 +286,7 @@ export function TrendsCard({
    * the offering is per-history and filtering against today's would quietly
    * drop a type that had not recorded in the chosen range.
    */
-  const [hidden, toggleHidden, , replaceHidden] = useStoredKeys(SERIES_KEY, null, []);
+  const [hidden, toggleHidden, replaceHidden] = useStoredKeys(SERIES_KEY, null, []);
   const [stored, setStored] = useState<StoredMilestone[]>([]);
   /**
    * Set when the milestone list could not be read.

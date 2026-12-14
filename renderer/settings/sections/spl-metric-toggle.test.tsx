@@ -12,9 +12,9 @@
 // bug is entirely in what gets written — the UI redraws from the same wrong
 // list either way and looks self-consistent.
 //
-// The choice is a per-browser preference now (`spl:visibleMetrics`), seeded
-// once from the server setting it took over from. It used to be written
-// server-wide, so one person clicking a legend entry changed what everyone saw.
+// The choice is a per-browser preference (`spl:visibleMetrics`). It used to be
+// written server-wide, so one person clicking a legend entry changed what
+// everyone saw.
 //
 // NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND — node:assert inspects
 // `actual` to build its message, and inspecting a live jsdom element does not
@@ -82,9 +82,9 @@ const DETAIL = {
 } as unknown as ServiceSplHistory;
 
 
-/** Answers the two routes the section calls: the metric seed, and the series
- *  (404 — this record has no raw rows, so the per-item fallback draws). */
-function stubFetch(serverMetrics: string[] = []): typeof fetch {
+/** Answers the series (404 — this record has no raw rows, so the per-item
+ *  fallback draws) and records any POST. */
+function stubFetch(): typeof fetch {
   const posted: { url: string; body: unknown }[] = [];
   const f = (async (input: string, init?: { method?: string; body?: string }) => {
     const url = String(input);
@@ -93,7 +93,7 @@ function stubFetch(serverMetrics: string[] = []): typeof fetch {
       return { ok: true, status: 200, json: async () => ({ metrics: [] }) };
     }
     if (url.includes("/series")) return { ok: false, status: 404, json: async () => ({}), text: async () => "" };
-    return { ok: true, status: 200, json: async () => ({ metrics: serverMetrics }) };
+    throw new Error(`unexpected fetch: ${url}`);
   }) as unknown as typeof fetch;
   (f as unknown as { posted: typeof posted }).posted = posted;
   return f;
@@ -103,8 +103,7 @@ async function mount(detail: unknown = DETAIL): Promise<void> {
   await mountInAct(render, 
     React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, { detail, trendsMetric: null }),
   );
-  // The chart's table is there once the series read has answered (here, 404),
-  // and the seed read lands with it or just behind.
+  // The chart's table is there once the series read has answered (here, 404).
   await eventually(() =>
     assert.ok(
       screen.queryByRole("table") || screen.queryByText("No table columns ticked."),
@@ -176,24 +175,6 @@ test("the choice is written per browser, and nothing is POSTed to the server", a
       "the section wrote a server-wide setting",
     );
 
-    cleanup();
-    await flushReact();
-  } finally {
-    globalThis.fetch = realFetch;
-  }
-});
-
-test("a browser with no choice is SEEDED from the server setting, once", async () => {
-  // Nobody loses the selection they had when the preference moved.
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = stubFetch(["LAeq 1"]);
-  try {
-    await mount();
-    // The seed is a read: the table shows the defaults until it lands.
-    await eventually(() => assert.deepEqual(stored(), ["LAeq 1"]));
-    const table = within(screen.getByRole("table"));
-    await eventually(() => assert.equal(table.queryAllByText("SPL A Fast").length, 0, "the seed did not take"));
-    assert.equal(table.queryAllByText("LAeq 1").length, 1);
     cleanup();
     await flushReact();
   } finally {

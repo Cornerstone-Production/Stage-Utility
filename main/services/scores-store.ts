@@ -43,9 +43,11 @@ export const FAVOURITES_LIMITS = { count: 100, teamId: 32, name: 100, abbreviati
 
 const TEAM_ID = /^[A-Za-z0-9_-]+$/;
 
-/** `v` when it is a one-line string of 1 to `max` characters, else null. */
+/** `v` when it is a one-line string of at most `max` characters, else null.
+ *  Empty is allowed: listTeams passes through whatever ESPN sent, and one empty
+ *  name must not make every later save of the list a 400. */
 function oneLine(v: unknown, max: number): string | null {
-  return typeof v === "string" && v.trim() !== "" && v.length <= max && !UNSAFE_TEXT.test(v) ? v : null;
+  return typeof v === "string" && v.length <= max && !UNSAFE_TEXT.test(v) ? v : null;
 }
 
 /** `v` when it is an http or https URL as URL writes it, else null. Never a
@@ -79,9 +81,9 @@ export function checkFavourites(list: readonly unknown[]): { favourites: ScoreFa
       return { problem: `${what}'s teamId must be 1 to ${FAVOURITES_LIMITS.teamId} letters, digits, - or _` };
     }
     const displayName = oneLine(r.displayName, FAVOURITES_LIMITS.name);
-    if (displayName === null) return { problem: `${what}'s displayName must be one line of 1 to ${FAVOURITES_LIMITS.name} characters` };
+    if (displayName === null) return { problem: `${what}'s displayName must be one line of at most ${FAVOURITES_LIMITS.name} characters` };
     const abbreviation = oneLine(r.abbreviation, FAVOURITES_LIMITS.abbreviation);
-    if (abbreviation === null) return { problem: `${what}'s abbreviation must be one line of 1 to ${FAVOURITES_LIMITS.abbreviation} characters` };
+    if (abbreviation === null) return { problem: `${what}'s abbreviation must be one line of at most ${FAVOURITES_LIMITS.abbreviation} characters` };
     const logo = r.logo === null || r.logo === undefined ? null : httpUrl(r.logo);
     if (r.logo !== null && r.logo !== undefined && logo === null) return { problem: `${what}'s logo must be an http or https URL, or null` };
     const color = r.color === null || r.color === undefined ? null : isHex6(r.color) ? r.color : undefined;
