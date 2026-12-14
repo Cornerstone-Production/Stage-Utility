@@ -2149,7 +2149,6 @@ export class StageController {
       planDates: null, items: [], noteCategories: [], serviceTimes: [], timeZone: null, isActivePlan: false, isDefaultPlan: true,
     };
     if (!pcoService.configured || !serviceTypeId) return empty;
-    const account = String(pcoService.accountId);
 
     const plans = await pcoService.listUpcomingPlans(serviceTypeId);
     const isActiveType = serviceTypeId === this.state.serviceTypeId;
@@ -2200,6 +2199,9 @@ export class StageController {
 
     // serviceTypes is cached for 15 minutes, so pulling the item row colors here
     // costs nothing — the colors ride along on a request already being made.
+    // Taken with the reads below, in the same turn, so a part's last good answer is kept
+    // for the account that read it.
+    const account = String(pcoService.accountId);
     const [items, categories, serviceTimes, timeZone, serviceTypes] = await Promise.all([
       pcoService.listPlanItems(serviceTypeId, plan.id),
       this.noteCategoryOrder(serviceTypeId),

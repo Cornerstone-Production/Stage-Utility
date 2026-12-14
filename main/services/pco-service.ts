@@ -1705,8 +1705,7 @@ class PcoService {
    * note-category name (the Audio/Band/MD/Vocals columns). `item_type === "header"`
    * marks a section row. Paginated + cached ~30s.
    */
-  async listPlanItems(serviceTypeId: string, planId: string): Promise<PlanItemDTO[]> {
-    const acct = this.account();
+  async listPlanItems(serviceTypeId: string, planId: string, acct = this.account()): Promise<PlanItemDTO[]> {
     const cacheKey = `plan-items:${acct.appId}:${planId}`;
     const cached = this.cacheGet<PlanItemDTO[]>(cacheKey);
     if (cached) return cached;
@@ -2111,7 +2110,7 @@ class PcoService {
     // live reading itself is what this answers, and it is not failed for them.
     // The line says once per outage what is lost, as the rundown's below does.
     const planTimes = await this.readOrDegrade(
-      this.getPlanTimes(serviceTypeId, planId),
+      this.getPlanTimes(serviceTypeId, planId, acct),
       this.liveTimesErrors,
       [] as PlanTime[],
     );
@@ -2143,7 +2142,7 @@ class PcoService {
     // caller (live-poller) has no better answer than "carry the last state",
     // which is what falling through already does.
     const planItems = await this.readOrDegrade(
-      this.listPlanItems(serviceTypeId, planId),
+      this.listPlanItems(serviceTypeId, planId, acct),
       this.rundownErrors,
       [] as PlanItemDTO[],
     );
@@ -2284,8 +2283,7 @@ class PcoService {
    * Cached LONG — plan times are effectively static day-of. The key carries the
    * appId as well as the plan: two orgs' credentials must not share an entry.
    */
-  private async getPlanTimes(serviceTypeId: string, planId: string): Promise<PlanTime[]> {
-    const acct = this.account();
+  private async getPlanTimes(serviceTypeId: string, planId: string, acct = this.account()): Promise<PlanTime[]> {
     const url = pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/plans/${pcoId("planId", planId)}/plan_times?per_page=100`;
     // A failed read throws (held, see heldRead), and each caller says what it does
     // without the times: the reconnect windows run their own gap check, and a rundown

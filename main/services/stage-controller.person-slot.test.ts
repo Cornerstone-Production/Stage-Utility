@@ -84,7 +84,7 @@ describe("a by-person slot whose person is not on the plan", () => {
   });
 
   it("is read again after the Planning Center credentials change", async () => {
-    // setPcoCredentials also recomputes service windows, which is network; that is
+    // configure also recomputes the service windows, which is network; that is
     // not what this pins, so it is silenced.
     const refresh = (ctl as unknown as { refreshServiceWindows: unknown }).refreshServiceWindows;
     (ctl as unknown as { refreshServiceWindows: unknown }).refreshServiceWindows = async () => {};
