@@ -7,7 +7,7 @@
 
 import { scrub } from "../scrub.js";
 import { isLine, isNameList, MAX_PATH_LENGTH } from "../../types/is-record.js";
-import { type RouteCtx, json, error, readBody, readBodyOrEmpty, readJsonObject, MAX_CONFIG_BODY_BYTES, replyFailure, typedFields } from "./context.js";
+import { type RouteCtx, json, error, readBodyOrEmpty, readJsonObject, readObjectBody, MAX_CONFIG_BODY_BYTES, replyFailure, typedFields } from "./context.js";
 import { stageController } from "../stage-controller.js";
 import { updater } from "../updater.js";
 import { updateNoticesStore } from "../update-notices-store.js";
@@ -17,7 +17,7 @@ import { backupScheduler } from "../backup-scheduler.js";
 import { configSnapshot } from "../config-snapshot.js";
 import { refuseUnansweredHost } from "./host-name-routes.js";
 import { restartLock } from "../service-activity.js";
-import { zonedDateKey } from "../app-timezone.js";
+import { attachmentDisposition, datedExportFilename } from "../export-filename.js";
 import { isUpdateMode } from "../../types/state.js";
 import { MAX_CHECKLIST_NAME_LENGTH, MAX_CHECKLIST_NAMES } from "../settings-rules.js";
 
@@ -38,18 +38,6 @@ function lockAllows(c: RouteCtx, body: Record<string, unknown>, action: string):
   return true;
 }
 
-/** Exit shortly, so the service manager restarts us. On launchd the exit alone
- *  is not enough — it parks KeepAlive respawns ("pended nondemand spawn =
- *  inefficient") — so a detached kickstart rides along. A config restore once
- *  left a Homebrew box dark exactly this way.
- *
- *  Called BEFORE the reply is written, and the reply carries what it found: the
- *  exit is a second and a fifth of a second away, so the operator can still be
- *  told that this server could not arrange its own relaunch. */
-function scheduleRestart(): RelaunchPrep {
-  return exitForRestart(1200);
-}
-
 /** The body of a response to something that restarts the server. Shape is the
  *  one clients already read (`ok`, `applied`, `restarting`); `relaunchFailure`
  *  appears only when the server could not arrange to come back. */
@@ -63,11 +51,6 @@ export function restartResponse(
     restarting: true,
     ...(relaunch.failure ? { relaunchFailure: relaunch.failure } : {}),
   };
-}
-
-/** Dated in the app's zone, not the server's clock — see view-routes.exportFilename. */
-export function configExportFilename(at: number): string {
-  return `stage-utility-config-${zonedDateKey(at)}.json`;
 }
 
 /** Longest name a saved config snapshot may have. */
@@ -222,10 +205,9 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
     // Download the full config (secrets excluded) as a .json file.
     if (method === "GET" && pathname === "/api/config/export") {
       const bundle = await configSnapshot.build();
-      const fname = configExportFilename(Date.now());
       res.writeHead(200, {
         "Content-Type": "application/json",
-        "Content-Disposition": `attachment; filename="${fname}"`,
+        "Content-Disposition": attachmentDisposition(datedExportFilename("stage-utility-config", "", new Date())),
       });
       res.end(JSON.stringify(bundle, null, 2));
       return;
@@ -234,15 +216,9 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
     if (method === "POST" && pathname === "/api/config/import") {
       // A bundle restores host-names.json and the Public address, both answered names.
       if (refuseUnansweredHost(req, res)) return;
-      // A snapshot carries every config file and every uploaded image, base64'd,
-      // so the ordinary JSON ceiling would refuse a bundle this app exported.
-      const body = await readBody(req, MAX_CONFIG_BODY_BYTES) as Record<string, unknown> | null;
-      // `in` throws on a JSON null or a string: that was a 500 for a request that is
-      // simply wrong. The route takes an object, the bundle itself or {bundle}.
-      if (body === null || typeof body !== "object" || Array.isArray(body)) {
-        error(res, "Expected a config snapshot, or {bundle}, as a JSON object.");
-        return;
-      }
+      // The config ceiling: a snapshot embeds every stored image.
+      const body = await readObjectBody(req, res, MAX_CONFIG_BODY_BYTES);
+      if (!body) return;
       const wrapped = "bundle" in body;
       const bundle = wrapped ? body.bundle : body;
       // Read only from the wrapper, and only a literal true. A bare bundle is a
@@ -252,7 +228,9 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       if (!lockAllows(c, wrapped ? body : {}, "Restoring a config backup")) return;
       try {
         const applied = await configSnapshot.apply(bundle, { replacesOriginal });
-        json(res, restartResponse(applied, scheduleRestart()));
+        // Before the reply, so relaunchFailure reaches the operator. launchd parks a bare
+        // exit, so exitForRestart kicks the service back itself.
+        json(res, restartResponse(applied, exitForRestart(1200)));
       } catch (err) {
         replyFailure(res, err);
       }
@@ -307,7 +285,7 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       if (!lockAllows(c, body, "Recalling a saved snapshot")) return;
       try {
         const applied = await configSnapshot.recall(snapRecallMatch[1], { replacesOriginal: body.replacesOriginal === true });
-        json(res, restartResponse(applied, scheduleRestart()));
+        json(res, restartResponse(applied, exitForRestart(1200)));
       } catch (err) {
         replyFailure(res, err);
       }
