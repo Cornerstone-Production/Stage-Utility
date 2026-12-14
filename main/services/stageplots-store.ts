@@ -80,7 +80,10 @@ export function nameProblem(v: unknown, what: string): string | null {
  * stored with one still loads.
  */
 export function inputNameProblem(v: unknown, what: string): string | null {
-  return nameProblem(v, what) ?? (UNSAFE_TEXT.test(v as string) ? `${what}'s name holds a line break, control or text-direction character` : null);
+  return (
+    nameProblem(v, what) ??
+    (typeof v === "string" && UNSAFE_TEXT.test(v) ? `${what}'s name holds a line break, control or text-direction character` : null)
+  );
 }
 
 function notesProblem(v: unknown, what: string): string | null {

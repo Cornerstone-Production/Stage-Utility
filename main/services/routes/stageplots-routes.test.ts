@@ -221,6 +221,19 @@ describe("stage plot routes", () => {
     assert.deepEqual(doc.backgrounds, []);
   });
 
+  test("renaming a background to a name with a line break or control character is 400", async () => {
+    // The sixth write path: the loop above reaches the other five. It needs a
+    // background that exists, which the loop's empty-backgrounds assertion forbids.
+    const up = await upload("/api/stageplots/backgrounds?name=Plan.jpg", await jpeg());
+    assert.equal(up.status, 201, up.body);
+    const bg = up.json as View["backgrounds"][number];
+    for (const name of ["Main\nroom", "Main\troom", "Main\u202eroom"]) {
+      const r = await call("PATCH", `/api/stageplots/backgrounds/${bg.id}`, { name });
+      assert.equal(r.status, 400, `background rename ${JSON.stringify(name)}: ${r.body}`);
+    }
+    assert.equal((await stageplotsStore.get()).backgrounds.find((b) => b.id === bg.id)?.name, "Plan.jpg");
+  });
+
   test("a plot change bumps its version", async () => {
     const v = await venue();
     const a = await plot(v.id);
