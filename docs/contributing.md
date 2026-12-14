@@ -700,7 +700,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/repeat-log.ts` | Logging a failure once per outage, not once per retry | `OutageLog`, `RepeatLog` |
 | `main/services/reply-error.ts` | What a failure says to the caller: no path, no stack | `replyMessage` for a thrown value, `replyText` for a message in hand; a route's `error()` already runs its message through it |
 | `main/services/retry-after.ts` | A `Retry-After` header | `retryAfterMs` |
-| `main/services/routes/context.ts` | Reading a request body; a numeric query parameter | `readJsonObject` for an object, `readBody` for any JSON value, `queryNumber`; `readBodyOrEmpty`, `readBodyTolerant` and `readObjectBody` for the cases their comments name |
+| `main/services/routes/context.ts` | Reading a request body; a partial update's typed fields; a numeric query parameter | `readJsonObject` for an object, `readBody` for any JSON value, `typedFields`, `queryNumber`; `readBodyOrEmpty`, `readBodyTolerant` and `readObjectBody` for the cases their comments name |
 | `main/services/saved-list.ts` | Editing a list a manager holds in memory and saves whole: one edit at a time, applied once saved | `SavedList` |
 | `main/services/scrub.ts` | Outside text in a log line | `scrub`, `scrubCause`, `scrubError` |
 | `main/services/secret-compare.ts` | Comparing a presented secret | `secretsMatch` |

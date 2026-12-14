@@ -53,3 +53,36 @@ describe("POST /api/backup/schedule", () => {
     assert.equal((await post("/api/backup/schedule", { destination: "" })).status, 200);
   });
 });
+
+// A field of the wrong type was dropped and the route answered 200, so the caller
+// read a change as saved that was not. typedFields answers 400 naming the field.
+const { automationRoutes } = await import("./automation-routes.js");
+const { brandingRoutes } = await import("./branding-routes.js");
+const { displaySettingsRoutes } = await import("./display-settings-routes.js");
+const { presetRoutes } = await import("./preset-routes.js");
+const { viewRoutes } = await import("./view-routes.js");
+
+describe("a partial-update field of the wrong type is a 400, and saves nothing", () => {
+  type Route = typeof systemRoutes;
+  const CASES: [Route, string, string, Record<string, unknown>][] = [
+    [systemRoutes, "POST", "/api/taper-window", { preMin: "30" }],
+    [systemRoutes, "POST", "/api/reconnect-schedule", { leadMin: "30" }],
+    [systemRoutes, "POST", "/api/update/auto", { hour: "3" }],
+    [systemRoutes, "POST", "/api/update/auto", { mode: "nightly-ish" }],
+    [systemRoutes, "POST", "/api/backup/schedule", { keep: "5" }],
+    [systemRoutes, "POST", "/api/backup/schedule", { enabled: "yes" }],
+    [displaySettingsRoutes, "POST", "/api/baptism-auto-start", { enabled: true, testimonyKeyword: 7 }],
+    [brandingRoutes, "POST", "/api/branding", { monochrome: "yes" }],
+    [automationRoutes, "POST", "/api/automation/settings", { simulate: "true" }],
+    [viewRoutes, "PATCH", "/api/layout-templates/any", { name: 5, layout: { objects: [], canvas: { width: 1920, height: 1080 } } }],
+    [presetRoutes, "PATCH", "/api/presets/any", { name: 5 }],
+  ];
+  for (const [route, method, p, body] of CASES) {
+    it(`${method} ${p} ${JSON.stringify(body)}`, async () => {
+      const before = fs.readFileSync(path.join(DIR, "settings.json"), "utf8");
+      const r = await callRoute(route, p, { method, body });
+      assert.equal(r.status, 400, r.body);
+      assert.equal(fs.readFileSync(path.join(DIR, "settings.json"), "utf8"), before);
+    });
+  }
+});

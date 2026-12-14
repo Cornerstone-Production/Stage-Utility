@@ -8,7 +8,7 @@
 
 import { errorMessage } from "../errors.js";
 import { isNameList } from "../../types/is-record.js";
-import { type RouteCtx, json, error, readJsonObject, replyFailure } from "./context.js";
+import { type RouteCtx, json, error, readJsonObject, replyFailure, typedFields } from "./context.js";
 import { hostNames } from "../host-names.js";
 import { refuseUnansweredHost } from "./host-name-routes.js";
 import { stageController } from "../stage-controller.js";
@@ -169,10 +169,8 @@ export async function displaySettingsRoutes(c: RouteCtx): Promise<void> {
     // persisted. Filed here beside the other settings setters rather than under
     // /api/settings/, which was a path shape nothing else in this app uses.
     if (method === "POST" && pathname === "/api/baptism-auto-start") {
-      const body = await readJsonObject(req);
-      const patch: Parameters<typeof stageController.setBaptismAutoStart>[0] = {};
-      if (typeof body.enabled === "boolean") patch.enabled = body.enabled;
-      if (typeof body.testimonyKeyword === "string") patch.testimonyKeyword = body.testimonyKeyword;
+      const patch = typedFields(res, await readJsonObject(req), { enabled: "boolean", testimonyKeyword: "string" });
+      if (!patch) return;
       if (Object.keys(patch).length === 0) {
         error(res, "body.enabled (boolean) or body.testimonyKeyword (string) required");
         return;

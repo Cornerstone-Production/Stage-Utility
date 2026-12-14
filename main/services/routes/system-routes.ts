@@ -7,7 +7,7 @@
 
 import { scrub } from "../scrub.js";
 import { isLine, isNameList, MAX_PATH_LENGTH } from "../../types/is-record.js";
-import { type RouteCtx, json, error, readBody, readBodyOrEmpty, readJsonObject, MAX_CONFIG_BODY_BYTES, replyFailure } from "./context.js";
+import { type RouteCtx, json, error, readBody, readBodyOrEmpty, readJsonObject, MAX_CONFIG_BODY_BYTES, replyFailure, typedFields } from "./context.js";
 import { stageController } from "../stage-controller.js";
 import { updater } from "../updater.js";
 import { updateNoticesStore } from "../update-notices-store.js";
@@ -18,7 +18,7 @@ import { configSnapshot } from "../config-snapshot.js";
 import { refuseUnansweredHost } from "./host-name-routes.js";
 import { restartLock } from "../service-activity.js";
 import { zonedDateKey } from "../app-timezone.js";
-import { isUpdateMode, type UpdateMode } from "../../types/state.js";
+import { isUpdateMode } from "../../types/state.js";
 
 /**
  * The update lock, enforced on a request that restarts the server: true when it may
@@ -148,32 +148,25 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
     }
     if (method === "POST" && pathname === "/api/update/auto") {
       const body = await readJsonObject(req);
-      const partial: { mode?: UpdateMode; enabled?: boolean; dayOfWeek?: number | null; hour?: number } = {};
-      if (isUpdateMode(body.mode)) partial.mode = body.mode;
-      if (typeof body.enabled === "boolean") partial.enabled = body.enabled;
-      if (body.dayOfWeek === null || typeof body.dayOfWeek === "number") partial.dayOfWeek = body.dayOfWeek;
-      if (typeof body.hour === "number") partial.hour = body.hour;
-      const state = await stageController.setAutoUpdate(partial);
-      json(res, state);
+      if (body.mode !== undefined && !isUpdateMode(body.mode)) {
+        error(res, 'body.mode must be "manual", "auto-install" or "auto-full"');
+        return;
+      }
+      const fields = typedFields(res, body, { enabled: "boolean", dayOfWeek: "number|null", hour: "number" });
+      if (!fields) return;
+      json(res, await stageController.setAutoUpdate({ ...fields, ...(body.mode !== undefined ? { mode: body.mode } : {}) }));
       return;
     }
     if (method === "POST" && pathname === "/api/reconnect-schedule") {
-      const body = await readJsonObject(req);
-      const partial: Record<string, unknown> = {};
-      if (typeof body.enabled === "boolean") partial.enabled = body.enabled;
-      for (const k of ["leadMin", "tailMin", "dormantMin"]) {
-        if (typeof body[k] === "number") partial[k] = body[k];
-      }
-      json(res, await stageController.setReconnectSchedule(partial));
+      const fields = typedFields(res, await readJsonObject(req), { enabled: "boolean", leadMin: "number", tailMin: "number", dormantMin: "number" });
+      if (!fields) return;
+      json(res, await stageController.setReconnectSchedule(fields));
       return;
     }
     if (method === "POST" && pathname === "/api/taper-window") {
-      const body = await readJsonObject(req);
-      const partial: Record<string, unknown> = {};
-      for (const k of ["preMin", "postMin"]) {
-        if (typeof body[k] === "number") partial[k] = body[k];
-      }
-      json(res, await stageController.setTaperWindow(partial));
+      const fields = typedFields(res, await readJsonObject(req), { preMin: "number", postMin: "number" });
+      if (!fields) return;
+      json(res, await stageController.setTaperWindow(fields));
       return;
     }
 
@@ -270,20 +263,16 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       return;
     }
     if (method === "POST" && pathname === "/api/backup/schedule") {
-      const body = await readJsonObject(req);
-      const partial: Record<string, unknown> = {};
-      if (typeof body.enabled === "boolean") partial.enabled = body.enabled;
-      if (typeof body.includeArchive === "boolean") partial.includeArchive = body.includeArchive;
-      if (typeof body.destination === "string") {
-        // A path: it reaches the file system and the [backup] log line.
-        if (!isLine(body.destination, MAX_PATH_LENGTH)) {
-          error(res, `body.destination must be a path of at most ${MAX_PATH_LENGTH} characters, with no control characters`);
-          return;
-        }
-        partial.destination = body.destination;
+      const fields = typedFields(res, await readJsonObject(req), {
+        enabled: "boolean", includeArchive: "boolean", destination: "string", intervalDays: "number", keep: "number",
+      });
+      if (!fields) return;
+      // A path: it reaches the file system and the [backup] log line.
+      if (fields.destination !== undefined && !isLine(fields.destination, MAX_PATH_LENGTH)) {
+        error(res, `body.destination must be a path of at most ${MAX_PATH_LENGTH} characters, with no control characters`);
+        return;
       }
-      for (const k of ["intervalDays", "keep"]) if (typeof body[k] === "number") partial[k] = body[k];
-      json(res, await backupScheduler.setSchedule(partial));
+      json(res, await backupScheduler.setSchedule(fields));
       return;
     }
     // Run one immediately — also how the operator proves the destination works.
