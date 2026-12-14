@@ -7,6 +7,7 @@
 // resolves: a plot's venue and background exist, a venue lists exactly its own
 // plots, and its default is one of them.
 
+import { UNSAFE_TEXT } from "./unsafe-text.js";
 import { STAGEPLOTS_HASH, STAGEPLOTS_ID, isStagePlotsSecret } from "../types/servicecue-publish.js";
 import {
   PENDING_REASONS,
@@ -72,6 +73,16 @@ export function nameProblem(v: unknown, what: string): string | null {
   return null;
 }
 
+/**
+ * Why `v` cannot be SAVED as a name, or null: nameProblem's rules, and one line.
+ * A name an operator types holds no line break, control character or text-
+ * direction override. checkStagePlotsDoc keeps to nameProblem, so a name already
+ * stored with one still loads.
+ */
+export function inputNameProblem(v: unknown, what: string): string | null {
+  return nameProblem(v, what) ?? (UNSAFE_TEXT.test(v as string) ? `${what}'s name holds a line break, control or text-direction character` : null);
+}
+
 function notesProblem(v: unknown, what: string): string | null {
   if (typeof v !== "string") return `${what}'s notes must be text`;
   if (v.length > STAGEPLOT_LIMITS.notesChars) return `${what}'s notes are longer than ${STAGEPLOT_LIMITS.notesChars} characters`;
@@ -90,7 +101,7 @@ function fadeProblem(v: unknown, what: string): string | null {
 export function validateVenueInput(body: unknown, { partial }: { partial: boolean }): string | null {
   if (!isRecord(body)) return "the venue must be an object";
   if (!partial || body.name !== undefined) {
-    const p = nameProblem(body.name, "the venue");
+    const p = inputNameProblem(body.name, "the venue");
     if (p) return p;
   }
   if ((!partial || body.kind !== undefined) && !KINDS.includes(body.kind as VenueKind)) return "the venue's kind must be home or offsite";
@@ -106,7 +117,7 @@ export function validateVenueInput(body: unknown, { partial }: { partial: boolea
 export function validatePlotInput(body: unknown, { partial }: { partial: boolean }): string | null {
   if (!isRecord(body)) return "the plot must be an object";
   if (!partial || body.name !== undefined) {
-    const p = nameProblem(body.name, "the plot");
+    const p = inputNameProblem(body.name, "the plot");
     if (p) return p;
   }
   if (body.bgFade !== undefined) {

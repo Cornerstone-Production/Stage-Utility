@@ -203,6 +203,24 @@ describe("stage plot routes", () => {
     assert.deepEqual(doc.venues[0].plotIds, [a.id, copy.id]);
   });
 
+  test("a venue, plot or background name with a line break or control character is 400", async () => {
+    const bad = ["Main\nroom", "Main\r\nroom", "Main\troom", "Main\u0000room", "Main\u202eroom"];
+    const v = await venue();
+    const p = await plot(v.id);
+    for (const name of bad) {
+      const label = JSON.stringify(name);
+      assert.equal((await call("POST", "/api/stageplots/venues", { name, kind: "home", notes: "" })).status, 400, `venue create ${label}`);
+      assert.equal((await call("PATCH", `/api/stageplots/venues/${v.id}`, { name })).status, 400, `venue rename ${label}`);
+      assert.equal((await call("POST", "/api/stageplots/plots", { venueId: v.id, name })).status, 400, `plot create ${label}`);
+      assert.equal((await call("PATCH", `/api/stageplots/plots/${p.id}`, { name })).status, 400, `plot rename ${label}`);
+      assert.equal((await upload(`/api/stageplots/backgrounds?name=${encodeURIComponent(name)}`, await jpeg())).status, 400, `background upload ${label}`);
+    }
+    const doc = await stageplotsStore.get();
+    assert.deepEqual(doc.venues.map((x) => x.name), ["Main room"]);
+    assert.deepEqual(doc.plots.map((x) => x.name), ["Standard"]);
+    assert.deepEqual(doc.backgrounds, []);
+  });
+
   test("a plot change bumps its version", async () => {
     const v = await venue();
     const a = await plot(v.id);
