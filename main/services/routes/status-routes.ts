@@ -271,8 +271,17 @@ async function splSeriesFor(
       ? record.metricKey
       : metrics[0];
 
-  const stamps = rows.map((r) => Date.parse(r.at ?? "")).filter((t) => Number.isFinite(t));
-  const span = stamps.length ? Math.max(...stamps) - Math.min(...stamps) : 0;
+  // A loop, not Math.max(...stamps): the spread passes one argument per row and
+  // throws a RangeError past about 125,000, which answered 500 for good.
+  let first = Infinity;
+  let last = -Infinity;
+  for (const r of rows) {
+    const t = Date.parse(r.at ?? "");
+    if (!Number.isFinite(t)) continue;
+    if (t < first) first = t;
+    if (t > last) last = t;
+  }
+  const span = last >= first ? last - first : 0;
   const width = bucketSecFor(span, clampBucketSec(bucketSec));
   return {
     serviceKey,

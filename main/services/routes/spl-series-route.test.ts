@@ -176,6 +176,26 @@ describe("GET /api/spl/history/:key/series", () => {
     assert.equal(buckets[0].t, T0);
   });
 
+  test("a service with 200,000 raw rows still answers", async () => {
+    // Math.max(...stamps) spreads one argument per row and throws a RangeError
+    // past roughly 125,000, so a long, dense recording's chart answered 500 for
+    // good. 200,000 rows is a bit over 55 hours at one a second, or a few hours
+    // from a meter that reports faster.
+    const key = "75953:909:2255";
+    await splHistoryStore.upsert(record(key) as never);
+    const dir = serviceDirPath(key, DATE);
+    await fs.mkdir(dir, { recursive: true });
+    const lines = ["at,itemId,item,SPL A Fast"];
+    for (let i = 0; i < 200_000; i++) lines.push(`${new Date(T0 + i * 1000).toISOString()},item-a,Message,85`);
+    await fs.writeFile(path.join(dir, "spl.csv"), lines.join("\n"), "utf8");
+    const r = await callRoute(statusRoutes, url(key, "?metric=SPL%20A%20Fast&bucketSec=5"));
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    const body = r.json as { bucketSec: number; buckets: unknown[] };
+    // 200,000 s over the 2,000-bucket cap widens the bucket to 100 s.
+    assert.equal(body.bucketSec, 100);
+    assert.equal(body.buckets.length, 2000);
+  });
+
   test("the single-segment record route still answers, unshadowed", async () => {
     // The series path is matched first; the record path must not have been eaten.
     //
