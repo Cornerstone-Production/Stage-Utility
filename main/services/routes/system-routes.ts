@@ -204,9 +204,13 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
 
     if (method === "POST" && pathname === "/api/timezone") {
       const body = await readJsonObject(req);
-      const tz = typeof body.timezone === "string" ? body.timezone : null;
+      // Only an explicit null follows the host clock: on a UTC server that moves every schedule.
+      if (body.timezone !== null && typeof body.timezone !== "string") {
+        error(res, "body.timezone must be an IANA zone name, or null to follow the server clock");
+        return;
+      }
       try {
-        json(res, await stageController.setTimezone(tz));
+        json(res, await stageController.setTimezone(body.timezone));
       } catch (err) {
         replyFailure(res, err);
       }

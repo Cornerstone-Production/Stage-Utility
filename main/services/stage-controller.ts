@@ -3748,8 +3748,7 @@ export class StageController {
    * Rejects an unknown zone rather than storing it: a typo here would silently
    * move every schedule and day-of-week condition back to the host clock.
    */
-  async setTimezone(tz: string | null): Promise<StageState> {
-    const next = tz && tz.trim() ? tz.trim() : null;
+  async setTimezone(next: string | null): Promise<StageState> {
     if (next !== null && !isValidTimeZone(next)) throw new Error(`Unknown time zone: ${next}`);
     console.log(`[stage-controller] setTimezone -> ${scrub(next ?? "follow host")} (host is ${scrub(hostTimeZone())})`);
     await this.commitSetting({ timezone: next });
