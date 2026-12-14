@@ -25,6 +25,7 @@ const { pcoCalendarService } = await import("./pco-calendar-service.js");
 const { livePoller } = await import("./live-poller.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
 
+const SERVICE_AT = new Date(Math.ceil(Date.now() / 60_000) * 60_000 + 2 * 60 * 60_000).toISOString();
 const NOT_CONFIGURED = "Planning Center is not configured: add its App ID and secret in Integrations.";
 
 type Ctl = { state: Record<string, unknown> };
@@ -57,6 +58,19 @@ function bodyFor(account: string, url: string): unknown {
   if (url.includes("/all_attachments")) {
     return { data: [{ id: "31", type: "Attachment", attributes: { filename: `${account}.pdf` } }] };
   }
+  if (url.includes("/plan_times")) {
+    return { data: [{ id: "9", type: "PlanTime", attributes: { name: "9am", time_type: "service", starts_at: SERVICE_AT, ends_at: null } }] };
+  }
+  if (url.includes("/items?")) {
+    // Ten minutes of pre-service before the Service Start header: what the plan-start target counts to.
+    return {
+      data: [
+        { id: "i1", type: "Item", attributes: { title: "Doors", item_type: "item", length: 600, sequence: 0 } },
+        { id: "i2", type: "Item", attributes: { title: "Service Start", item_type: "header", length: 0, sequence: 1 } },
+      ],
+    };
+  }
+  if (url.includes("/live?")) return { data: { id: "21", type: "Live", attributes: {}, relationships: {} }, included: [] };
   if (url.includes("/calendar/v2/calendars")) {
     return { data: [{ id: "1", type: "Calendar", attributes: { name: `${account} calendar` } }] };
   }
@@ -257,5 +271,53 @@ describe("the credential check", () => {
     const result = await integrationManager.test("planning-center");
     assert.deepEqual(result, { ok: true, message: "Connected — found 1 service type(s)" });
     assert.deepEqual(asked, [], "the check of the account in use asked again");
+  });
+});
+
+describe("the live reading", () => {
+  /** Hold the live request, run `meanwhile`, release it, and return the reading. */
+  async function liveAcross(meanwhile: () => Promise<void>): Promise<unknown> {
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => (entered = resolve));
+    let release!: () => void;
+    hold = { match: "/live?", released: new Promise<void>((resolve) => (release = resolve)), entered };
+    const reading = stageController.fetchLive().catch((err: unknown) => ({ threw: (err as Error).message }));
+    await started;
+    await meanwhile();
+    release();
+    return reading;
+  }
+  const planReads = () => asked.filter((a) => a.url.includes("/plans/21/"));
+
+  it("makes every request of one reading with the account it started under", async () => {
+    await useAccount("app-a");
+    await liveAcross(() => useAccount("app-b"));
+    assert.ok(planReads().length >= 3, JSON.stringify(planReads()));
+    assert.deepEqual(
+      [...new Set(planReads().map((a) => a.account))],
+      ["app-a"],
+      "one live reading asked with two accounts",
+    );
+  });
+
+  it("finishes a reading started before Planning Center was switched off, and says nothing about it", async (t) => {
+    await useAccount("app-a");
+    const lines = captureConsole(t, "warn");
+    await liveAcross(() => useNoAccount());
+    assert.deepEqual([...new Set(planReads().map((a) => a.account))], ["app-a"]);
+    assert.deepEqual(lines.filter((l) => l.startsWith("[pco]")), [], "a switch-off mid-reading was logged as a failed read");
+  });
+
+  it("counts down to the plan's start, or to the service time when that is saved", async () => {
+    await settingsStore.patchIntegrationConfig("planning-center", { countdownTarget: "plan-start" });
+    await useAccount("app-a");
+    const toPlanStart = (await stageController.fetchLive()) as { targetAt: string };
+    assert.equal(toPlanStart.targetAt, new Date(Date.parse(SERVICE_AT) - 600_000).toISOString());
+
+    await settingsStore.patchIntegrationConfig("planning-center", { countdownTarget: "service-time" });
+    await useAccount("app-a");
+    const toService = (await stageController.fetchLive()) as { targetAt: string };
+    assert.equal(toService.targetAt, SERVICE_AT);
+    await settingsStore.patchIntegrationConfig("planning-center", { countdownTarget: "plan-start" });
   });
 });
