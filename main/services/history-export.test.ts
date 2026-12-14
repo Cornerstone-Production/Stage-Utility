@@ -589,7 +589,11 @@ describe("buildHistoryWorkbook: Baptisms sheet", () => {
 describe("parseXlsx", () => {
   /** Build a one-sheet .xlsx and hand it over the way an upload arrives. */
   async function upload(data: (string | number | null)[][]): Promise<string> {
-    const buf = await writeXlsxFile(data.map((r) => r.map((v) => (v == null ? null : { value: v })))).toBuffer();
+    // write-excel-file 4.1.7 overflows the stack on a sheet with no columns, so a
+    // row with no cells is written as one empty cell: the workbook it makes reads
+    // back as nothing either way.
+    const rows = data.map((r) => (r.length === 0 ? [null] : r.map((v) => (v == null ? null : { value: v }))));
+    const buf = await writeXlsxFile(rows).toBuffer();
     return buf.toString("base64");
   }
 
