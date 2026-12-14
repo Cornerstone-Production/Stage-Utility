@@ -135,7 +135,7 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
         error(res, 'body.mode must be "manual", "auto-install" or "auto-full"');
         return;
       }
-      const fields = typedFields(res, body, { enabled: "boolean", dayOfWeek: "number|null", hour: "number" });
+      const fields = typedFields(res, body, { dayOfWeek: "number|null", hour: "number" });
       if (!fields) return;
       json(res, await stageController.setAutoUpdate({ ...fields, ...(body.mode !== undefined ? { mode: body.mode } : {}) }));
       return;

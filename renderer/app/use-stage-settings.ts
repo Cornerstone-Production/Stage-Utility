@@ -283,7 +283,7 @@ export function useStageSettings(pinnedViewId?: string) {
     }
   }
 
-  async function handleSetAutoUpdate(partial: { mode?: "manual" | "auto-install" | "auto-full"; enabled?: boolean; dayOfWeek?: number | null; hour?: number }) {
+  async function handleSetAutoUpdate(partial: { mode?: "manual" | "auto-install" | "auto-full"; dayOfWeek?: number | null; hour?: number }) {
     await writeState("update:setAuto", partial, { fail: "Failed to update auto-update settings" });
   }
 
