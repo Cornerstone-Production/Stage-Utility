@@ -2078,7 +2078,6 @@ class VideoService {
   async addFeed(body: unknown): Promise<Result> {
     const parsed = parseFeedInput(body, this.allowedKinds());
     if (!parsed.ok) return { ok: false, error: parsed.error };
-    if ((await loadFeedsFile()).feeds.length >= MAX_FEEDS) return { ok: false, error: tooManyFeeds(1) };
 
     // A pull or push feed is refused before it is stored while secrets.bin cannot
     // be used: its password cannot be stored, and a password left in its slot by
@@ -2091,8 +2090,12 @@ class VideoService {
     // of one name in flight together both saw the same list and both took the
     // same id.
     let feed: VideoFeed | undefined;
+    // Counted here too, on the list as it stands, so adds in flight together cannot pass the cap.
+    let full = false;
     await videoFeedsStore.update((current) => {
       const feeds = feedsOf(current);
+      full = feeds.length >= MAX_FEEDS;
+      if (full) return current;
       feed = {
         id: feedIdFor(parsed.name, new Set(feeds.map((f) => f.id))),
         name: parsed.name,
@@ -2101,6 +2104,7 @@ class VideoService {
       };
       return { ...current, feeds: [...feeds, feed] };
     });
+    if (full) return { ok: false, error: tooManyFeeds(1) };
     if (!feed) throw new Error("[video] the feed store's update never ran");
     const added = feed;
 
@@ -2455,9 +2459,6 @@ class VideoService {
     const before = await loadFeedsFile();
     const seen = new Map(before.feeds.map((f) => [f.id, f]));
     const plans = await planImport(bundle, before.feeds, (id) => this.storedPassword(id), this.allowedKinds());
-    // Replacing what is here never adds; only new feeds count toward the cap.
-    const adds = plans.filter((p) => p.parsed && !seen.has(p.preview.id)).length;
-    if (adds > 0 && before.feeds.length + adds > MAX_FEEDS) return { ok: false, error: tooManyFeeds(adds) };
     // Each reviewed feed's fingerprint now, against the one its review showed.
     const movedOn = new Set<string>();
     for (const [id, reviewed] of expect) {
@@ -2492,6 +2493,7 @@ class VideoService {
     interface Landed { plan: FeedPlan; outcome: "added" | "replaced" | "kept" | "same"; prior?: VideoFeed }
     const landed: Landed[] = [];
     const changed: { name: string; reason: string }[] = [];
+    let adds = 0;
     try {
       await videoFeedsStore.update((current) => {
         landed.length = 0;
@@ -2523,6 +2525,12 @@ class VideoService {
             landed.push({ plan, outcome: "replaced", prior });
           }
         }
+        // Replacing what is here never adds; only new feeds count toward the cap, on the list as it stands.
+        adds = next.length - feeds.length;
+        if (adds > 0 && next.length > MAX_FEEDS) {
+          landed.length = 0;
+          return current;
+        }
         // Nothing to write: hand back the object it was given, which the store reads as "no change".
         if (!landed.some((l) => l.outcome === "added" || l.outcome === "replaced")) return current;
         return { ...current, feeds: next };
@@ -2530,6 +2538,10 @@ class VideoService {
     } catch (err) {
       await restoreCleared(() => false);
       throw err;
+    }
+    if (landed.length === 0 && adds > 0) {
+      await restoreCleared(() => false);
+      return { ok: false, error: tooManyFeeds(adds) };
     }
     // A feed the write left alone (changed on this server since the review)
     // keeps the password it had.

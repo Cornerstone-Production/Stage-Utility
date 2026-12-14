@@ -734,3 +734,15 @@ test("an address past MAX_URL_LENGTH is refused, on an add and in a file", async
   assert.equal(p.status, 200, p.body);
   assert.equal((p.json as Json).feeds[0].status, "invalid");
 });
+
+test("imports and adds in flight together cannot pass MAX_FEEDS between them", async () => {
+  await fill(MAX_FEEDS - 3);
+  const file = (from: number) => bundleOf([0, 1].map((i) => external(1000 + from + i)));
+  const adds = [0, 1].map((i) => ({ name: `Late ${i}`, source: { kind: "external", url: `https://example.org/late-${i}.m3u8` } }));
+  await Promise.all([
+    apply({ bundle: file(0) }),
+    apply({ bundle: file(10) }),
+    ...adds.map((body) => callRoute(videoRoutes, "/api/video/feeds", { method: "POST", body })),
+  ]);
+  assert.ok((await state()).feeds.length <= MAX_FEEDS, `${(await state()).feeds.length} feeds`);
+});
