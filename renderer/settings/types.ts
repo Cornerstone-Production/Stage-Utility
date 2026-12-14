@@ -42,7 +42,9 @@ export interface SectionHandlers {
   handleSetPublicUrl: (url: string | null) => Promise<void>;
   // In-app self-update
   handleCheckUpdates: () => Promise<void>;
-  handleApplyUpdate: (override?: boolean) => Promise<void>;
+  /** Starts an update. The reasons when the server's update lock refused it (409), so
+   *  the page can ask the override question; null otherwise, a failure toasted. */
+  handleApplyUpdate: (override?: boolean) => Promise<string[] | null>;
   handleSetAutoUpdate: (partial: { mode?: "manual" | "auto-install" | "auto-full"; enabled?: boolean; dayOfWeek?: number | null; hour?: number }) => Promise<void>;
   handleSetReconnectSchedule: (partial: { enabled?: boolean; leadMin?: number; tailMin?: number; dormantMin?: number }) => Promise<void>;
   handleSetTaperWindow: (partial: { preMin?: number; postMin?: number }) => Promise<void>;

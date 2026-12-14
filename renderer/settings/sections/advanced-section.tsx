@@ -3,7 +3,7 @@ import { availableCount } from "@main/services/update/availability";
 import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2Icon, RefreshCwIcon, DownloadIcon, CheckCircle2Icon, AlertTriangleIcon, XIcon, RotateCwIcon, LockIcon, FileTextIcon } from "lucide-react";
-import { invoke, onNotification, type ApiError } from "../../lib/api";
+import { invoke, lockedReasons, onNotification } from "../../lib/api";
 import { useServerNow } from "../../lib/server-clock";
 import { useFailedReads } from "../../lib/use-failed-reads";
 import {
@@ -115,12 +115,6 @@ const SHOW_ALL: ShowRow = () => true;
 
 /** What a call that restarts the server answers: why it could not arrange its own relaunch, if it could not. */
 type RestartAnswer = { relaunchFailure?: string };
-
-/** The reasons a request the update lock refused (409 `locked`) gives, or null for any other failure. */
-function lockedReasons(e: unknown): string[] | null {
-  const refused = e as Partial<ApiError>;
-  return refused.status === 409 && Array.isArray(refused.body?.reasons) ? refused.body.reasons.map(String) : null;
-}
 
 const DAY_LABELS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const ANY_DAY = "any";
@@ -332,21 +326,21 @@ export function UpdatesPanel({
   const restartGuard = guard ?? (lockUnread ? ["the service state could not be checked"] : null);
 
   async function onUpdateNow() {
+    const confirmOverride = (reasons: string[]) =>
+      confirm({
+        title: "Service in progress",
+        message: `Updating restarts the server and would interrupt: ${reasons.join(", ")}. It's safest to wait until the service is over.`,
+        confirmLabel: "Override & update anyway",
+        destructive: true,
+      });
     if (lock?.active) {
-      if (
-        await confirm({
-          title: "Service in progress",
-          message: `Updating restarts the server and would interrupt: ${lock.reasons.join(", ")}. It's safest to wait until the service is over.`,
-          confirmLabel: "Override & update anyway",
-          destructive: true,
-        })
-      ) {
-        handlers.handleApplyUpdate(true);
-      }
+      if (await confirmOverride(lock.reasons)) await handlers.handleApplyUpdate(true);
       return;
     }
     if (await confirm({ title: "Update now?", message: "The displays will go blank and reload for a few seconds while the server restarts.", confirmLabel: "Update now" })) {
-      handlers.handleApplyUpdate();
+      // A lock the page had not read is refused by the server with its reasons, and asked about then, once.
+      const reasons = await handlers.handleApplyUpdate();
+      if (reasons && (await confirmOverride(reasons))) await handlers.handleApplyUpdate(true);
     }
   }
 
@@ -416,10 +410,25 @@ export function UpdatesPanel({
             confirmLabel: "Switch track",
           },
     );
-    if (ok) {
-      void invoke("update:setTrack", { branch, override: locked }).catch((e) =>
-        window.alert(`Track switch failed: ${errorMessage(e)}`),
-      );
+    if (!ok) return;
+    try {
+      await invoke("update:setTrack", { branch, override: locked });
+    } catch (e) {
+      // A lock the page had not read: the server names it, and the override is asked once.
+      const reasons = locked ? null : lockedReasons(e);
+      if (!reasons) {
+        window.alert(`Track switch failed: ${errorMessage(e)}`);
+        return;
+      }
+      const override = await confirm({
+        title: "Service in progress",
+        message: `Switching tracks reinstalls, rebuilds, and restarts the server, interrupting: ${reasons.join(", ")}. It's safest to wait until the service is over.`,
+        confirmLabel: "Override & switch",
+        destructive: true,
+      });
+      if (override) {
+        await invoke("update:setTrack", { branch, override: true }).catch((err: unknown) => window.alert(`Track switch failed: ${errorMessage(err)}`));
+      }
     }
   }
 

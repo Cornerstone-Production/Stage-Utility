@@ -35,6 +35,12 @@ export interface ApiError extends Error {
   body?: Record<string, unknown>;
 }
 
+/** The reasons a request the update lock refused (409 `locked`) gives, or null for any other failure. */
+export function lockedReasons(e: unknown): string[] | null {
+  const refused = e as Partial<ApiError>;
+  return refused.status === 409 && Array.isArray(refused.body?.reasons) ? refused.body.reasons.map(String) : null;
+}
+
 /** What a non-2xx answer carries: a message, a machine-readable code, and
  *  whatever else that refusal needs. */
 type ErrorBody = { error?: string; code?: string; [k: string]: unknown };

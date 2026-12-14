@@ -19,7 +19,7 @@ import { useState } from "react";
 import { screenName, type CreateScreenInput, type ViewSurface } from "@main/types/views";
 import type { Rotation } from "@main/types/output-format";
 import { useQueryClient } from "@tanstack/react-query";
-import { invoke as ipc, type ApiError, type IpcChannel } from "../lib/api";
+import { invoke as ipc, lockedReasons, type ApiError, type IpcChannel } from "../lib/api";
 import { errorMessage } from "@main/services/errors";
 import { installReply, writeOptimistic, writeTo as writeToKey } from "../lib/optimistic";
 import { toast, confirm } from "../components/ui";
@@ -262,7 +262,7 @@ export function useStageSettings(pinnedViewId?: string) {
     }
   }
 
-  async function handleApplyUpdate(override = false) {
+  async function handleApplyUpdate(override = false): Promise<string[] | null> {
     try {
       const status = await ipc<UpdateStatus>("update:apply", { override });
       queryClient.setQueryData(["update:status"], status);
@@ -271,9 +271,15 @@ export function useStageSettings(pinnedViewId?: string) {
       // reload this page to pick up the new assets and show a success banner.
       markUpdatePending();
       toast.success("Updating… this page will reload automatically when it's done.");
+      return null;
     } catch (err) {
+      // A lock the page had not read (it began after, or the service state became
+      // unknown) is the server's to name; the page asks the override question then.
+      const reasons = override ? null : lockedReasons(err);
+      if (reasons) return reasons;
       toast.error(`Failed to start update: ${errorMessage(err)}`);
       logFailure("settings", "start update", err);
+      return null;
     }
   }
 
