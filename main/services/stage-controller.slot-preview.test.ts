@@ -21,6 +21,8 @@ import assert from "node:assert/strict";
 import { describe, it, before, beforeEach, after } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { setPcoAccount } from "./fixtures/pco-request.js";
+import type { Slot, TeamMemberDTO } from "../types/stage.js";
+import type { DeviceStatus } from "../types/devices.js";
 
 tempDataDir("stage-slot-preview-", { home: true });
 

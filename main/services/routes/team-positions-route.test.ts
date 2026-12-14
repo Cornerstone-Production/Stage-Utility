@@ -12,6 +12,7 @@ import { after, beforeEach, describe, test } from "node:test";
 import { captureConsole } from "../fixtures/capture-console.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 import { setPcoAccount } from "../fixtures/pco-request.js";
+import type { ServiceTypeDTO, TeamPositionDTO } from "../../types/stage.js";
 
 tempDataDir("team-positions-route-");
 

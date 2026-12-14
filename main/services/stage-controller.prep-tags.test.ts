@@ -16,6 +16,7 @@ import { describe, it, beforeEach, afterEach } from "node:test";
 import { captureConsole, captureConsoleDuringAsync } from "./fixtures/capture-console.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { setPcoAccount } from "./fixtures/pco-request.js";
+import type { Slot, TeamMemberDTO } from "../types/stage.js";
 
 tempDataDir("stage-prep-tags-", { home: true });
 

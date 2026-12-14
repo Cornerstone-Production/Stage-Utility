@@ -16,6 +16,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { restorePcoRequest, setPcoAccount, stubPcoRequest } from "./fixtures/pco-request.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import type { PlanDTO } from "../types/stage.js";
 
 tempDataDir("stage-pco-failed-reads-", { home: true });
 

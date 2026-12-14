@@ -15,6 +15,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { setPcoAccount } from "./fixtures/pco-request.js";
+import type { PlanDTO } from "../types/stage.js";
 
 tempDataDir("stage-rundown-default-", { home: true });
 
