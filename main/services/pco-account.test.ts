@@ -1,0 +1,261 @@
+// Which Planning Center account a read is answered for, and what every read answers
+// with none configured.
+//
+// The account is applied the way the app applies it: stored settings and secret, then
+// the integration manager's reconcile (the step behind a save and the tile's switch).
+// The network is a fetch stub that answers by the Authorization header, so each account
+// has its own service types, plan files, signed links and calendars, and a read handed
+// the other account's answer shows up as the wrong name rather than a request count.
+//
+// Not driven through pcoService's own methods: what this pins is the controller's and the
+// integration manager's answer, whichever way the client below them holds the account.
+
+import assert from "node:assert/strict";
+import { after, before, beforeEach, describe, it } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
+
+tempDataDir("stage-pco-account-", { home: true });
+
+const { integrationManager } = await import("./integration-manager.js");
+const { stageController } = await import("./stage-controller.js");
+const { settingsStore } = await import("./settings-store.js");
+const { secretsStore } = await import("./secrets.js");
+const { pcoService } = await import("./pco-service.js");
+const { pcoCalendarService } = await import("./pco-calendar-service.js");
+const { livePoller } = await import("./live-poller.js");
+const { captureConsole } = await import("./fixtures/capture-console.js");
+
+const NOT_CONFIGURED = "Planning Center is not configured: add its App ID and secret in Integrations.";
+
+type Ctl = { state: Record<string, unknown> };
+const ctl = stageController as unknown as Ctl;
+const im = integrationManager as unknown as {
+  states: Map<string, unknown>;
+  reconcilePco(): Promise<boolean>;
+};
+
+/** Every request: the account it carried (its App ID), its method and url. */
+let asked: { account: string; method: string; url: string }[] = [];
+/** A request held until released, by a piece of its url. */
+let hold: { match: string; released: Promise<void>; entered: () => void } | null = null;
+const realFetch = globalThis.fetch;
+
+function accountOf(init?: RequestInit): string {
+  const auth = new Headers(init?.headers).get("Authorization") ?? "";
+  return Buffer.from(auth.replace(/^Basic /, ""), "base64").toString().split(":")[0];
+}
+
+function bodyFor(account: string, url: string): unknown {
+  if (url.includes("/service_types?")) {
+    // The second account has two types, so a count tells the accounts apart too.
+    const names = account === "app-b" ? ["app-b first", "app-b second"] : [`${account} type`];
+    return { data: names.map((name, i) => ({ id: String(i + 1), type: "ServiceType", attributes: { name } })) };
+  }
+  if (url.includes("/all_attachments/31/open")) {
+    return { data: { id: "31", type: "Attachment", attributes: { attachment_url: `https://files.invalid/${account}` } } };
+  }
+  if (url.includes("/all_attachments")) {
+    return { data: [{ id: "31", type: "Attachment", attributes: { filename: `${account}.pdf` } }] };
+  }
+  if (url.includes("/calendar/v2/calendars")) {
+    return { data: [{ id: "1", type: "Calendar", attributes: { name: `${account} calendar` } }] };
+  }
+  return { data: [] };
+}
+
+before(async () => {
+  await settingsStore.patchIntegrationEnabled("planning-center", true);
+  im.states.set("planning-center", { id: "planning-center", enabled: true, connection: "connected", message: null, config: {} });
+});
+
+beforeEach(() => {
+  asked = [];
+  hold = null;
+  pcoService.clearCache();
+  pcoCalendarService.clearCache();
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const account = accountOf(init);
+    asked.push({ account, method: init?.method ?? "GET", url });
+    if (hold && url.includes(hold.match)) {
+      const { released, entered } = hold;
+      hold = null;
+      entered();
+      await released;
+    }
+    return new Response(JSON.stringify(bodyFor(account, url)), { status: 200, headers: { "Content-Type": "application/json" } });
+  }) as typeof fetch;
+});
+
+after(() => {
+  globalThis.fetch = realFetch;
+  livePoller.stop();
+  stageController.stopAutoRefresh();
+});
+
+/** Apply `appId` as the app does: stored, then reconciled. */
+async function useAccount(appId: string): Promise<void> {
+  await settingsStore.patchIntegrationConfig("planning-center", { appId });
+  await secretsStore.setSecrets("planning-center", { secret: `${appId}-secret` });
+  await im.reconcilePco();
+  ctl.state = { ...ctl.state, serviceTypeId: "1", planId: "21", planMode: "manual" };
+}
+
+/** Switch Planning Center off, as the tile's switch does. */
+async function useNoAccount(): Promise<void> {
+  await settingsStore.patchIntegrationEnabled("planning-center", false);
+  await im.reconcilePco();
+  await settingsStore.patchIntegrationEnabled("planning-center", true);
+  ctl.state = { ...ctl.state, serviceTypeId: "1", planId: "21", planMode: "auto" };
+}
+
+/** The thrown message, or the answer. */
+async function answerOf(read: () => Promise<unknown> | unknown): Promise<unknown> {
+  try {
+    return await read();
+  } catch (err) {
+    return { threw: (err as Error).message };
+  }
+}
+
+describe("with no Planning Center account", () => {
+  it("each read and write answers as it always has, and nothing is asked", async (t) => {
+    await useNoAccount();
+    // The switch-off's own background work settles before the reads are counted.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    asked = [];
+    const lines = captureConsole(t, "log");
+    const threw = { threw: NOT_CONFIGURED };
+    const cases: [string, () => Promise<unknown> | unknown, unknown][] = [
+      ["listServiceTypes", () => stageController.listServiceTypes(), threw],
+      ["setServiceType", () => stageController.setServiceType("1"), threw],
+      ["listPlans", () => stageController.listPlans("1"), threw],
+      ["listTeamPositions", () => stageController.listTeamPositions("1"), threw],
+      ["listAllTeamPositions", () => stageController.listAllTeamPositions(), threw],
+      ["setPlan", () => stageController.setPlan("21"), threw],
+      ["selectNextPlan", () => stageController.selectNextPlan(), threw],
+      ["selectGlobalNextPlan", () => stageController.selectGlobalNextPlan(), threw],
+      ["controlLive", () => stageController.controlLive("next"), threw],
+      ["openPlanAttachment", () => stageController.openPlanAttachment("31"), threw],
+      ["fetchLive", () => stageController.fetchLive(), null],
+      ["liveKnown", () => stageController.liveKnown(), true],
+      ["serviceTimesKnown", () => stageController.serviceTimesKnown(), true],
+      ["maybeAutoAdvance", () => stageController.maybeAutoAdvance(), undefined],
+      ["listPlanAttachments", () => stageController.listPlanAttachments(), []],
+      ["listCurrentPlanItems", () => stageController.listCurrentPlanItems(), { planId: "21", items: [], noteCategories: [] }],
+      ["listPlanChecklist", () => stageController.listPlanChecklist(), { planId: "21", rows: [], unconfigured: false }],
+      ["listChecklistSources", () => stageController.listChecklistSources(), { categories: [], teams: [] }],
+      ["listCalendarSources", () => stageController.listCalendarSources(), { calendars: [], tags: [] }],
+      ["listServiceCueNoteCategories", () => stageController.listServiceCueNoteCategories("1"), []],
+      ["seedServiceCueRoles", () => stageController.seedServiceCueRoles("1", ["Lights"]), []],
+      [
+        "getServiceCueRundown",
+        () => stageController.getServiceCueRundown("1"),
+        {
+          serviceTypeId: "1", planId: null, planTitle: null, planSeriesTitle: null, planDates: null, items: [],
+          noteCategories: [], serviceTimes: [], timeZone: null, isActivePlan: false, isDefaultPlan: true,
+        },
+      ],
+      [
+        "resolveSlotsPreview",
+        async () => {
+          const preview = await stageController.resolveSlotsPreview([], { serviceTypeId: "9", planId: "99" });
+          return { roster: preview.roster, reason: preview.reason };
+        },
+        { roster: "unavailable", reason: "Planning Center is not configured." },
+      ],
+      ["getCalendarGrid has no events", async () => (await stageController.getCalendarGrid(null)).days.flatMap((d) => d.events), []],
+    ];
+    for (const [what, read, expected] of cases) {
+      assert.deepEqual(await answerOf(read), expected, what);
+    }
+    assert.ok(
+      lines.includes("[servicecue] made no roles for service type 1: Planning Center is not connected"),
+      "seeding roles with no account says so",
+    );
+    assert.deepEqual(asked, [], "a read with no account asked Planning Center");
+  });
+});
+
+describe("switching Planning Center accounts", () => {
+  it("every read answers for the account now in use, never the last one's", async () => {
+    await useAccount("app-a");
+    assert.deepEqual((await stageController.listServiceTypes()).map((t) => t.name), ["app-a type"]);
+    assert.deepEqual((await stageController.listPlanAttachments()).map((a) => a.filename), ["app-a.pdf"]);
+    assert.equal((await stageController.openPlanAttachment("31")).url, "https://files.invalid/app-a");
+    assert.deepEqual((await stageController.listCalendarSources()).calendars.map((c) => c.name), ["app-a calendar"]);
+
+    await useAccount("app-b");
+    assert.deepEqual(
+      (await stageController.listServiceTypes()).map((t) => t.name),
+      ["app-b first", "app-b second"],
+      "service types were answered from the last account's cache",
+    );
+    assert.deepEqual(
+      (await stageController.listPlanAttachments()).map((a) => a.filename),
+      ["app-b.pdf"],
+      "the plan's files were answered from the last account's cache",
+    );
+    assert.equal(
+      (await stageController.openPlanAttachment("31")).url,
+      "https://files.invalid/app-b",
+      "the signed link was answered from the last account's cache",
+    );
+    assert.deepEqual(
+      (await stageController.listCalendarSources()).calendars.map((c) => c.name),
+      ["app-b calendar"],
+      "the calendars were answered from the last account's cache",
+    );
+  });
+
+  it("a read the last account started, landing after the switch, is not the new account's answer", async () => {
+    await useAccount("app-a");
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => (entered = resolve));
+    let release!: () => void;
+    hold = { match: "/all_attachments?", released: new Promise<void>((resolve) => (release = resolve)), entered };
+    const late = stageController.listPlanAttachments();
+    await started;
+
+    await useAccount("app-b");
+    release();
+    assert.deepEqual((await late).map((a) => a.filename), ["app-a.pdf"], "the read started under the last account");
+    assert.deepEqual(
+      (await stageController.listPlanAttachments()).map((a) => a.filename),
+      ["app-b.pdf"],
+      "the last account's late answer was kept for the new one",
+    );
+  });
+});
+
+describe("the credential check", () => {
+  it("checks the stored credentials without changing the account in use", async () => {
+    await useAccount("app-a");
+    assert.deepEqual((await stageController.listServiceTypes()).map((t) => t.name), ["app-a type"]);
+
+    // Stored but not applied: the tile's Test reads what is saved.
+    await settingsStore.patchIntegrationConfig("planning-center", { appId: "app-b" });
+    await secretsStore.setSecrets("planning-center", { secret: "app-b-secret" });
+    asked = [];
+    const result = await integrationManager.test("planning-center");
+    assert.deepEqual(result, { ok: true, message: "Connected — found 2 service type(s)" });
+    assert.deepEqual(asked.map((a) => a.account), ["app-b"], "the check did not ask with the stored credentials");
+
+    asked = [];
+    assert.deepEqual(
+      (await stageController.listServiceTypes()).map((t) => t.name),
+      ["app-a type"],
+      "the check changed the account the app reads with",
+    );
+    assert.deepEqual(asked, [], "the account in use lost its cached read to the check");
+  });
+
+  it("checking the account in use shares its cached read", async () => {
+    await useAccount("app-a");
+    await stageController.listServiceTypes();
+    asked = [];
+    const result = await integrationManager.test("planning-center");
+    assert.deepEqual(result, { ok: true, message: "Connected — found 1 service type(s)" });
+    assert.deepEqual(asked, [], "the check of the account in use asked again");
+  });
+});
