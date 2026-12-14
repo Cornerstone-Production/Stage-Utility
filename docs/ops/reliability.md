@@ -480,6 +480,11 @@ Two backups exist in the app, and they cover different things:
 
 ### Restoring a config snapshot
 
+A restore restarts the server, so it takes the [update lock](updates-and-logs.md#the-update-lock):
+while a service is under way, or its state is not known, Advanced asks before it
+goes ahead, and the API answers `409 locked` unless the request says
+`override: true`.
+
 A restore is checked the way a save is. Every file in the snapshot goes through
 the rules its settings page applies — a video feed's address, a command's name, a
 screen's address, a port range, a color. Where a save trims, lowercases, clamps

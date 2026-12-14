@@ -14,7 +14,7 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
-import { ok, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
+import { ok, reply, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
 import type { SectionHandlers } from "../types.js";
 
 const teardown = installRenderDom();
@@ -43,12 +43,15 @@ let fetchStub: { restore: () => void } | null = null;
 /** How many screens /api/devices says are set up here. */
 let boundHere = 0;
 
-function stubFetch(snapshotServerId: string | null, opts: { bound?: number; snapshotCarriesBindings?: boolean } = {}) {
+function stubFetch(snapshotServerId: string | null, opts: { bound?: number; snapshotCarriesBindings?: boolean; locked?: boolean } = {}) {
   restores = [];
   boundHere = opts.bound ?? 0;
   fetchStub = stubFetchWithLog((url, init) => {
     if (url.includes("/api/config/import") || url.includes("/recall")) {
-      restores.push({ url, body: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown> });
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      restores.push({ url, body });
+      // The server's update lock: a service under way refuses a restore without override.
+      if (opts.locked && body.override !== true) return reply(409, { error: "locked", locked: true, reasons: ["A PCO service is live"] });
       return ok({ ok: true, applied: [], restarting: true });
     }
     if (url.includes("/api/config/snapshots")) {
@@ -243,5 +246,39 @@ describe("the release line: said exactly when this server's screens will be rele
     fireEvent.click(within(dialog).getByRole("checkbox"));
     await settle();
     assert.match(dialogText(dialog), LINE);
+  });
+});
+
+// A restore restarts the server, so the server refuses one while a service is under
+// way (409 locked). The panel asks the same override question Restart asks, and sends
+// override only once it is confirmed.
+describe("a restore during a service", () => {
+  async function refused(confirm: boolean) {
+    stubFetch(OWN, { locked: true });
+    mount();
+    await settle();
+    fireEvent.click(await eventually(() => screen.getByRole("button", { name: /Recall/ })));
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Recall" }));
+    const ask = await eventually(() => {
+      const d = screen.getByRole("alertdialog");
+      assert.match(dialogText(d), /Service in progress/);
+      assert.match(dialogText(d), /A PCO service is live/);
+      return d;
+    });
+    fireEvent.click(within(ask).getByRole("button", { name: confirm ? "Override & restore anyway" : "Cancel" }));
+    await settle();
+  }
+
+  test("asks after the 409, and confirmed, sends the restore again with override: true", async () => {
+    await refused(true);
+    await eventually(() => assert.equal(restores.length, 2));
+    assert.equal(restores[0].body.override, false);
+    assert.equal(restores[1].body.override, true);
+  });
+
+  test("declined, sends nothing more", async () => {
+    await refused(false);
+    await settle();
+    assert.equal(restores.length, 1);
   });
 });
