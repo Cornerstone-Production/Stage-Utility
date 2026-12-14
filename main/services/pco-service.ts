@@ -4,12 +4,14 @@
 import type { PcoAttachmentDTO, PcoItemTypeColor, PcoLiveDTO, PersonCardDTO, PlanDTO, PlanItemDTO, ServiceTypeDTO, TeamMemberDTO, TeamPositionDTO } from "../types/stage.js";
 import { scheduleItems } from "./automation-item-schedule.js";
 import { setAvatarGeometry } from "./avatar-geometry.js";
+import { formatHms, formatSignedHms } from "./duration-format.js";
 import { errorMessage, fetchFailureMessage } from "./errors.js";
 import type { PlanNoteDTO } from "./plan-note-checklist.js";
 import { isServiceEndHeader, isServiceStartHeader } from "./pco-plan-markers.js";
 import { PcoRateLimit, describeRate, readRateHeaders, type RateStatus } from "./pco-rate-limit.js";
 import { parsePrepTagName, type TaggedPeople } from "./pco-prep-tags.js";
 import { pickServiceTime } from "./pick-service-time.js";
+import { projectedEndShiftSec } from "./projected-end-shift.js";
 import { OutageLog, RepeatLog } from "./repeat-log.js";
 import { serviceWindow } from "./service-window.js";
 
@@ -740,6 +742,17 @@ export interface PcoAccount {
 /** What the countdown counts to before a service: the plan's first item, or the service time. */
 export type CountdownTarget = "plan-start" | "service-time";
 
+/** One live reading of an item's length, and the two PCO values it was made of. */
+interface LiveLengthReading {
+  itemId: string;
+  liveStartAt: string;
+  lengthSec: number | null;
+  /** The rundown's Item.length. */
+  planLen: number;
+  /** Live's ItemTime length_offset. */
+  offset: number;
+}
+
 class PcoService {
   // The account every read is made with, set by the integration manager from the saved
   // credentials. Each read takes it once, at its start, and keys its cache entry by its
@@ -823,6 +836,13 @@ class PcoService {
   /** The live reading's plan times: without them the service time (the countdown
    *  target, and which of the day's services a recorder files under) is unknown. */
   private readonly liveTimesErrors = new RepeatLog("[pco] plan times unavailable to the live reading; the service time is unknown until they read:");
+  /**
+   * The live item's length as last read, per plan, with the two PCO values it is
+   * made of: a change while the same airing runs (an operator editing the item's
+   * length in Live) is logged once, naming which of the two moved.
+   * Per plan because getLive also reads plans other than the followed one.
+   */
+  private readonly liveLengths = new Map<string, LiveLengthReading>();
   /**
    * What PCO last said about our quota. Read from the three rate headers on
    * EVERY response, including failures — see pco-rate-limit.ts for why a constant
@@ -910,6 +930,37 @@ class PcoService {
 
   clearCache(): void {
     this.cache.clear();
+  }
+
+  /**
+   * Log a change to the live item's length within one airing, once per change.
+   * Both raw values are printed — the rundown's Item.length and Live's
+   * length_offset — because which of them a Live edit moves is what the reading
+   * of the length depends on.
+   */
+  private noteLiveLength(key: string, title: string, next: LiveLengthReading, nowMs: number): void {
+    const last = this.liveLengths.get(key);
+    this.liveLengths.delete(key);
+    this.liveLengths.set(key, next);
+    if (this.liveLengths.size > 16) this.liveLengths.delete(this.liveLengths.keys().next().value!);
+    if (!last || last.itemId !== next.itemId || last.liveStartAt !== next.liveStartAt) return;
+    if (last.planLen === next.planLen && last.offset === next.offset) return;
+    const len = (s: number | null) => (s == null ? "none" : formatHms(s, { negative: "minus" }));
+    // "a -> b" for a value that moved, the value alone for one that did not.
+    const moved = (from: string, to: string) => (from === to ? to : `${from} -> ${to}`);
+    const over = next.lengthSec != null && next.lengthSec <= 0 ? "; no length left, the timer reads as over" : "";
+    // The shift only: the drift itself is the recorded timeline's, not this reading's.
+    let pacing = "";
+    const elapsedSec = (nowMs - Date.parse(next.liveStartAt)) / 1000;
+    if (last.lengthSec != null && next.lengthSec != null && Number.isFinite(elapsedSec)) {
+      const shift = projectedEndShiftSec(elapsedSec, last.lengthSec, next.lengthSec);
+      pacing = `; pacing ${formatSignedHms(shift, { zero: "±0:00" })}`;
+    }
+    console.log(
+      `[pco] live item "${scrub(title)}" length ${scrub(len(last.lengthSec))} -> ${scrub(len(next.lengthSec))} ` +
+        `(Item.length ${scrub(moved(len(last.planLen), len(next.planLen)))}, ` +
+        `Live offset ${scrub(moved(formatSignedHms(last.offset), formatSignedHms(next.offset)))})${scrub(pacing)}${scrub(over)}`,
+    );
   }
 
   /**
@@ -2130,6 +2181,8 @@ class PcoService {
       const offset =
         typeof it.attributes.length_offset === "number" ? it.attributes.length_offset : 0;
       const adjLen = planLen + offset;
+      const lengthSec = planLen > 0 || offset !== 0 ? adjLen : null;
+      this.noteLiveLength(`${serviceTypeId}/${planId}`, planItem.title, { itemId: planItem.id, liveStartAt, lengthSec, planLen, offset }, Date.now());
       // Service-ended: the church marks the end with a "SERVICE END" header; once the
       // live controller reaches/passes it (operators park on a trailing buffer item
       // like "Stream Buffer"/"End of Service"), the service is over. Only trip on an
@@ -2145,7 +2198,7 @@ class PcoService {
         mode: "item",
         currentItemId: itemId,
         label: planItem.title,
-        lengthSec: adjLen > 0 ? adjLen : null,
+        lengthSec,
         liveStartAt,
         targetAt: null,
         serverNow,

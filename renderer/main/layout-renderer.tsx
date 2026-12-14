@@ -1060,7 +1060,7 @@ function ObjectBody({ o, ctx }: { o: LayoutObject; ctx: LayoutRenderCtx }) {
       // right NOW. See servicePacing() in service-pacing.ts for the math (also
       // used by History) — negative = ahead (green), positive = behind (red).
       const tol = 3; // within ±3s of plan reads "0:00"
-      const { deltaSec } = servicePacing(ctx.serviceTimeline, ctx.now);
+      const { deltaSec } = servicePacing(ctx.serviceTimeline, ctx.now, ctx.pcoLive);
       // Ahead/behind is derived from the drift where there IS one. In projected-
       // end mode the drift is optional — the timeline recorder may not be
       // running — so these stay false and the clock reads in the neutral colour.
