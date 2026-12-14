@@ -114,6 +114,17 @@ describe("a saved PCO countdown draws what it always drew", () => {
     assert.equal(d.sub, null);
   });
 
+  test("an item cut to no length in Live reads over, never as time elapsed", () => {
+    // PCO Live's length_offset can bring an item to 0:00 or below while it runs.
+    // That read as "no length" and the Timer counted UP the time since the item
+    // started, neutral, with no minus. Planning Center shows it over.
+    for (const lengthSec of [0, -30]) {
+      const d = draw({ type: "countdown-timer" }, { pcoLive: item(-60, { lengthSec, liveStartAt: iso(-120_000) }) });
+      assert.equal(d.value, lengthSec === 0 ? "−2:00" : "−2:30", `lengthSec ${lengthSec}`);
+      assert.equal(d.color, RED_WALL, `lengthSec ${lengthSec}`);
+    }
+  });
+
   test("amber at or under Warn at, and only then", () => {
     const warned = { type: "countdown-timer", warnSeconds: 60, caption: "Time left" };
     assert.equal(draw(warned, { pcoLive: item(48) }).color, AMBER_WALL);
