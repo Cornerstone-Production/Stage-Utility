@@ -685,3 +685,9 @@ test("a CSV column named __proto__ or constructor is passed over, the rest of th
   assert.deepEqual({ ...rows[0] }, { at: "2026-11-01T09:00:00.000Z", prototype: "z", db: "90" });
   assert.equal(Object.getPrototypeOf(rows[0]), null);
 });
+
+test("an entry named outside ASCII is found again by the streaming pass", () => {
+  // The directory is read here and the data by fflate; both must spell the name alike.
+  const files = unzipBounded(zipSync({ "café.csv": strToU8("a\n"), "b.csv": strToU8("b\n") }));
+  assert.deepEqual([...files.keys()].sort(), ["b.csv", "café.csv"]);
+});
