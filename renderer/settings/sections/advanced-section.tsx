@@ -116,6 +116,12 @@ const SHOW_ALL: ShowRow = () => true;
 /** What a call that restarts the server answers: why it could not arrange its own relaunch, if it could not. */
 type RestartAnswer = { relaunchFailure?: string };
 
+/** The reasons a request the update lock refused (409 `locked`) gives, or null for any other failure. */
+function lockedReasons(e: unknown): string[] | null {
+  const refused = e as Partial<ApiError>;
+  return refused.status === 409 && Array.isArray(refused.body?.reasons) ? refused.body.reasons.map(String) : null;
+}
+
 const DAY_LABELS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const ANY_DAY = "any";
 
@@ -361,8 +367,7 @@ export function UpdatesPanel({
           if (r?.relaunchFailure) window.alert(restartOutcome(s?.selfRecovers, "Restarting.", r.relaunchFailure));
         })
         .catch(async (e: unknown) => {
-          const refused = e as Partial<ApiError>;
-          const reasons = refused.status === 409 && Array.isArray(refused.body?.reasons) ? refused.body.reasons.map(String) : null;
+          const reasons = lockedReasons(e);
           if (reasons && !override) {
             if (await confirmOverride(reasons)) doRestart(true);
             return;
@@ -907,6 +912,27 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["config:listSnapshots"] });
 
+  /**
+   * Send a restore. One the server refuses because a service is under way is asked
+   * about once, as Restart's override is, and sent again with `override` only if confirmed.
+   * Undefined when the operator kept the service.
+   */
+  async function underLock(send: (override: boolean) => Promise<RestartAnswer>): Promise<RestartAnswer | undefined> {
+    try {
+      return await send(false);
+    } catch (e) {
+      const reasons = lockedReasons(e);
+      if (!reasons) throw e;
+      const ok = await confirm({
+        title: "Service in progress",
+        message: `Restoring restarts the server and would interrupt: ${reasons.join(", ")}. It's safest to wait until the service is over.`,
+        confirmLabel: "Override & restore anyway",
+        destructive: true,
+      });
+      return ok ? send(true) : undefined;
+    }
+  }
+
   /** Say a restore was accepted: as an error when the server could not arrange its own relaunch. */
   function toastRestored(answer: RestartAnswer | undefined) {
     const message = restartOutcome(selfRecovers, "Restored.", answer?.relaunchFailure);
@@ -953,7 +979,8 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
     });
     if (!answer.ok) return;
     try {
-      toastRestored(await invoke<RestartAnswer>("config:recallSnapshot", { id, replacesOriginal: answer.checked }));
+      const restored = await underLock((override) => invoke<RestartAnswer>("config:recallSnapshot", { id, replacesOriginal: answer.checked, override }));
+      if (restored) toastRestored(restored);
     } catch (e) {
       toast.error(`Recall failed: ${errorMessage(e)}`);
     }
@@ -990,7 +1017,8 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
         ...restoreQuestion(facts, "Restore as replacement"),
       });
       if (answer.ok) {
-        toastRestored(await invoke<RestartAnswer>("config:import", { bundle, replacesOriginal: answer.checked }));
+        const restored = await underLock((override) => invoke<RestartAnswer>("config:import", { bundle, replacesOriginal: answer.checked, override }));
+        if (restored) toastRestored(restored);
       }
     } catch (err) {
       toast.error(`Import failed: ${errorMessage(err)}`);

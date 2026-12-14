@@ -253,6 +253,8 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       // Read only from the wrapper, and only a literal true. A bare bundle is a
       // config file, and a config file cannot choose to take its own server id.
       const replacesOriginal = wrapped && body.replacesOriginal === true;
+      // A restore restarts the server, so it takes the update lock; `override` too is read only from the wrapper.
+      if (!lockAllows(c, wrapped ? body : {}, "Restoring a config backup")) return;
       try {
         const applied = await configSnapshot.apply(bundle, { replacesOriginal });
         json(res, restartResponse(applied, scheduleRestart()));
@@ -299,9 +301,10 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
     if (method === "POST" && snapRecallMatch) {
       if (refuseUnansweredHost(req, res)) return;
       // No body, as before this option existed, is not a replacement.
-      const replacesOriginal = (await readBodyOrEmpty(req)).replacesOriginal === true;
+      const body = await readBodyOrEmpty(req);
+      if (!lockAllows(c, body, "Recalling a saved snapshot")) return;
       try {
-        const applied = await configSnapshot.recall(snapRecallMatch[1], { replacesOriginal });
+        const applied = await configSnapshot.recall(snapRecallMatch[1], { replacesOriginal: body.replacesOriginal === true });
         json(res, restartResponse(applied, scheduleRestart()));
       } catch (err) {
         replyFailure(res, err);

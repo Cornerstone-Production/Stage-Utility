@@ -92,17 +92,21 @@ close it. The same check holds the [automatic update](#automatic-updates), the
 and the [public ServiceCue page's](servicecue-on-the-web.md#keeping-it-up-to-date)
 update, whose **Update the page now** has the same override. Every
 control that would restart the server — **Update now**, **Restart**, the update
-**track switch**, and the **Restart now** on a deferred update — is guarded, and
-Advanced prints the reasons above them.
+**track switch**, the **Restart now** on a deferred update, and restoring a config
+backup (**Upload & restore** or a saved snapshot's **Recall**) — is guarded, and
+Advanced prints the reasons above the update controls.
 
 Guarded is not disabled. A live service can go wrong and the operator may need to
 restart in the middle of one, so each control still opens a confirm dialog whose
 only way forward is an explicit override. `POST /api/update/apply`,
-`/api/update/track` and `/api/update/restart` enforce that on the server too,
+`/api/update/track`, `/api/update/restart`, `/api/config/import` and
+`/api/config/snapshots/:id/recall` enforce that on the server too,
 refusing with `409 locked` and the reasons unless the body carries
 `override: true`, and an override that goes ahead is logged on `[updater]`. The
 dialog sends the override only once it has been confirmed; a lock that began after
-the page read it is refused by the server, and the dialog asks then.
+the page read it is refused by the server, and the dialog asks then. A restore asks
+only then: its own confirm comes first, and a service under way is a second
+question.
 
 A lock that could not be read counts as held for the two restart controls:
 Advanced says it couldn't read the lock, both take the guarded look, and pressing
