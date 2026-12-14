@@ -77,6 +77,12 @@ before(async () => {
       res.end();
       return;
     }
+    // A redirect off this feed's own prefix: nothing the browser could follow on this origin.
+    if (req.method === "GET" && req.url === "/badloc/index.m3u8") {
+      res.writeHead(302, { Location: "http://elsewhere.example/index.m3u8" });
+      res.end();
+      return;
+    }
     if (req.method === "DELETE" && req.url === "/cam/whep/abc") {
       res.writeHead(200);
       res.end();
@@ -350,6 +356,13 @@ describe("once the relay is attached and running", () => {
     });
     assert.equal(res.status, 201);
     assert.equal(res.headers.get("location"), null, `expected no Location header for a malformed one; got: ${res.headers.get("location")}`);
+  });
+
+  test("a relay redirect this proxy will not forward is a 502, not a redirect with no Location", async (t) => {
+    captureConsole(t, "warn", "log");
+    const res = await fetchSu(`/video/${badlocId}/index.m3u8`, { redirect: "manual" });
+    assert.equal(res.status, 502, `got ${res.status} with Location ${res.headers.get("location")}`);
+    assert.equal(res.headers.get("location"), null);
   });
 
   test("DELETE /video/cam/whep/abc reaches the upstream as DELETE /cam/whep/abc", async () => {

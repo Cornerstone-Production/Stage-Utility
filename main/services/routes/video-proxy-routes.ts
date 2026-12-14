@@ -249,11 +249,21 @@ function forwardToUpstream(
         }
         const location = upstreamRes.headers.location;
         const rewritten = typeof location === "string" ? rewriteLocation(location, feedId, kind) : null;
+        // A redirect whose target is not this feed's own would reach the browser with no
+        // Location, a redirect to nowhere: refused, and said on the outage log.
+        const status = upstreamRes.statusCode ?? 502;
+        if (status >= 300 && status < 400 && location !== undefined && !rewritten) {
+          upstreamRes.resume();
+          reportProxyFailure(outageId, new Error(`the relay answered ${status} to an address this proxy does not forward`));
+          error(res, "The video relay answered with a redirect this server does not forward", 502);
+          resolve();
+          return;
+        }
         if (rewritten) outHeaders.location = rewritten;
         // A playlist or segment must never be cached: LL-HLS advances the
         // same file names across a stream's lifetime.
         if (kind === "hls") outHeaders["cache-control"] = "no-store";
-        res.writeHead(upstreamRes.statusCode ?? 502, outHeaders);
+        res.writeHead(status, outHeaders);
         upstreamRes.pipe(res);
         upstreamRes.on("error", (err) => {
           // A relay dying mid-segment IS news, same as a failure before any

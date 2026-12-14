@@ -701,7 +701,7 @@ for an unknown feed id, a kind the feed's own source cannot serve
 WHIP), a `-listen` path of a feed whose audio is not converted or passed through
 (a direct feed reads its own path), WHIP or HLS on a `-listen` path, or a file
 name outside the HLS pattern; `413` for a WHEP/WHIP body over 64 KB; `502` if the relay
-refuses the connection or the exchange times out (15 s for WHEP/WHIP, past the
+answers a redirect off the feed's own path (its own redirects are rewritten onto this origin), refuses the connection or the exchange times out (15 s for WHEP/WHIP, past the
 relay's own 10-second dial of a pull feed's device so its reason comes
 through, 30 s for HLS — an LL-HLS blocking playlist reload can legitimately hold that
 long); `503` while the relay is not running, or in the moment after it
