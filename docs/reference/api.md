@@ -397,7 +397,7 @@ untouched by GET, by init, and by any write that does not go through this route
 | GET | `/api/pvp/status` | ProVideoPlayer layer state — what is on each layer, and how far in |
 | GET | `/api/resi/status` \| `/api/youtube/status` | Whether that platform is live, and since when |
 | GET | `/api/scores/status` | Followed teams' live scores + the last scoring change |
-| GET \| POST | `/api/scores/favourites` | Read / replace the followed teams: `{favourites: [{league, teamId, …}]}` (`400` when it is not an array). Entries naming a league this build does not know, or with no team id, are dropped |
+| GET \| POST | `/api/scores/favourites` | Read / replace the followed teams: `{favourites: [{league, teamId, displayName, abbreviation, logo, color}]}`. `400` when it is not an array, holds more than 100 teams, or an entry has a league this build does not know, a `teamId` that is not 1 to 32 letters, digits, `-` or `_`, a one-line `displayName` over 100 characters or `abbreviation` over 20, a `logo` that is not an `http(s)` URL of at most 500 characters (or `null`), or a `color` that is not `#rrggbb` (or `null`). Other fields are not stored and a team named twice is kept once. A list already stored is read back as it is |
 | GET | `/api/scores/teams?league=<id>` | One league's teams, for the picker. `400` for an unknown league, `502` when ESPN cannot be read |
 | GET | `/api/baptism` \| `/api/baptism/sessions` | Live baptism state / saved sessions (the timer's actions are below) |
 | GET | `/api/baptism/lane?serviceKey=<key>` | One service's session lane: each testimony and baptism in real time, from its raw rows (`400` without `serviceKey`) |

@@ -17,7 +17,7 @@ import { youtubeService } from "../youtube-service.js";
 import { pvpService } from "../pvp-service.js";
 import { reaperService } from "../reaper-service.js";
 import { scoresService } from "../scores-service.js";
-import { keepKnownFavourites, scoresStore } from "../scores-store.js";
+import { checkFavourites, scoresStore } from "../scores-store.js";
 import { leagueById } from "../../types/scores.js";
 import { oscManager } from "../osc-manager.js";
 import { sensourceService } from "../sensource-service.js";
@@ -84,7 +84,12 @@ export async function statusRoutes(c: RouteCtx): Promise<void> {
         error(res, "body.favourites (array) required");
         return;
       }
-      const favourites = keepKnownFavourites(body.favourites);
+      const checked = checkFavourites(body.favourites);
+      if ("problem" in checked) {
+        error(res, checked.problem);
+        return;
+      }
+      const { favourites } = checked;
       // No explicit re-apply here. setFavourites announces on
       // "scores:favourites-changed", and integration-manager answers that
       // channel by re-applying and re-sending the states frame — see

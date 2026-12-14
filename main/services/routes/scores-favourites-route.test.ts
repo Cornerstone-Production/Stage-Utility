@@ -1,0 +1,97 @@
+// POST /api/scores/favourites — what a save of the followed teams is held to.
+//
+// The list used to be saved after keeping only entries with a team id and a
+// known league, so a javascript: logo, a colour that breaks out of a style
+// attribute, an unbounded name or a hundred thousand duplicates were all stored
+// and then drawn. A stored list is still loaded as it is; only a save is held.
+
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
+
+tempDataDir("stage-scores-favourites-", { home: true });
+
+const { statusRoutes } = await import("./status-routes.js");
+const { callRoute } = await import("./route-harness.js");
+const { keepKnownFavourites, scoresStore } = await import("../scores-store.js");
+
+const good = {
+  league: "mlb",
+  teamId: "16",
+  displayName: "Chicago Cubs",
+  abbreviation: "CHC",
+  logo: "https://a.espncdn.com/i/teamlogos/mlb/500/chc.png",
+  color: "#0e3386",
+};
+
+const save = (favourites: unknown) => callRoute(statusRoutes, "/api/scores/favourites", { method: "POST", body: { favourites } });
+
+describe("POST /api/scores/favourites", () => {
+  test("a good list is saved as sent", async () => {
+    const r = await save([good]);
+    assert.equal(r.status, 200, r.body);
+    assert.deepEqual((r.json as { favourites: unknown[] }).favourites, [good]);
+  });
+
+  test("a team with no logo or colour is saved with nulls", async () => {
+    const r = await save([{ ...good, logo: null, color: null }]);
+    assert.equal(r.status, 200, r.body);
+  });
+
+  test("fields outside the shape are not stored", async () => {
+    const r = await save([{ ...good, isAdmin: true, __proto__x: 1 }]);
+    assert.equal(r.status, 200, r.body);
+    assert.deepEqual((r.json as { favourites: unknown[] }).favourites, [good]);
+  });
+
+  test("a team named twice is kept once", async () => {
+    const r = await save([good, { ...good, displayName: "Cubs again" }]);
+    assert.equal(r.status, 200, r.body);
+    assert.equal((r.json as { favourites: unknown[] }).favourites.length, 1);
+  });
+
+  test("the same team id in two leagues is two teams", async () => {
+    const r = await save([good, { ...good, league: "nfl" }]);
+    assert.equal((r.json as { favourites: unknown[] }).favourites.length, 2);
+  });
+
+  const refused: [string, unknown][] = [
+    ["a javascript: logo", { ...good, logo: "javascript:alert(1)" }],
+    ["a data: logo", { ...good, logo: "data:image/svg+xml,<svg/>" }],
+    ["a logo that is not a URL", { ...good, logo: "chc.png" }],
+    ["a logo that is not text", { ...good, logo: 5 }],
+    ["a logo of 501 characters", { ...good, logo: `https://a.espncdn.com/${"a".repeat(480)}.png` }],
+    ["a colour that breaks out of a style", { ...good, color: "red;} body{display:none" }],
+    ["a colour name", { ...good, color: "red" }],
+    ["a three-digit colour", { ...good, color: "#fff" }],
+    ["an unknown league", { ...good, league: "nope" }],
+    ["a team id with a slash", { ...good, teamId: "../x" }],
+    ["an empty team id", { ...good, teamId: "" }],
+    ["a name with a line break", { ...good, displayName: "Cubs\nx" }],
+    ["a name of 101 characters", { ...good, displayName: "a".repeat(101) }],
+    ["a missing name", { ...good, displayName: undefined }],
+    ["an abbreviation of 21 characters", { ...good, abbreviation: "A".repeat(21) }],
+    ["an entry that is not an object", "CHC"],
+    ["an entry that is null", null],
+  ];
+  for (const [name, entry] of refused) {
+    test(`400 for ${name}, and nothing is saved`, async () => {
+      await save([good]);
+      const r = await save([entry]);
+      assert.equal(r.status, 400, r.body);
+      assert.deepEqual(scoresStore.get().favourites, [good], "a refused save changed the stored list");
+    });
+  }
+
+  test("400 for more than 100 teams", async () => {
+    const many = Array.from({ length: 101 }, (_, i) => ({ ...good, teamId: String(i) }));
+    assert.equal((await save(many)).status, 400);
+    assert.equal((await save(many.slice(0, 100))).status, 200);
+  });
+
+  test("a stored list is still loaded as it is, bad entries and all", () => {
+    // Never drop an operator's data on read: only a save is held to the rules.
+    const stored = [{ ...good, logo: "javascript:alert(1)", extra: 1 }, { ...good, teamId: "" }];
+    assert.deepEqual(keepKnownFavourites(stored), [stored[0]]);
+  });
+});

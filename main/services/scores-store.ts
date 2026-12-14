@@ -11,6 +11,8 @@
 import { broadcast } from "./broadcaster.js";
 import { DataStore } from "./data-store.js";
 import { asArray, asObject, checked } from "./restore-check.js";
+import { isHex6 } from "./settings-rules.js";
+import { UNSAFE_TEXT } from "./unsafe-text.js";
 import { leagueById, type ScoreFavourite, type ScoresConfig } from "../types/scores.js";
 
 const DEFAULT: ScoresConfig = { favourites: [] };
@@ -34,6 +36,62 @@ export function keepKnownFavourites(list: readonly unknown[]): ScoreFavourite[] 
       typeof f === "object" && f !== null && typeof (f as ScoreFavourite).teamId === "string" &&
       (f as ScoreFavourite).teamId !== "" && leagueById((f as ScoreFavourite).league) !== null,
   );
+}
+
+/** The most teams one save may name, and the longest each text field may be. */
+export const FAVOURITES_LIMITS = { count: 100, teamId: 32, name: 100, abbreviation: 20, logo: 500 } as const;
+
+const TEAM_ID = /^[A-Za-z0-9_-]+$/;
+
+/** `v` when it is a one-line string of 1 to `max` characters, else null. */
+function oneLine(v: unknown, max: number): string | null {
+  return typeof v === "string" && v.trim() !== "" && v.length <= max && !UNSAFE_TEXT.test(v) ? v : null;
+}
+
+/** `v` when it is an http or https URL as URL writes it, else null. Never a
+ *  javascript: or data: URL: the logo is drawn as an image source. */
+function httpUrl(v: unknown): string | null {
+  if (typeof v !== "string" || v.length > FAVOURITES_LIMITS.logo || !URL.canParse(v)) return null;
+  const u = new URL(v);
+  return u.protocol === "https:" || u.protocol === "http:" ? v : null;
+}
+
+/**
+ * What a save of the followed teams is held to, field by field: a known league,
+ * a team id, one-line names, a logo that is an http(s) URL or null, a colour
+ * that is `#rrggbb` or null. Fields outside the shape are not carried, and a
+ * team named twice is kept once. Returns the cleaned list, or what is wrong.
+ *
+ * STRICTER than keepKnownFavourites, which loads: a stored list is never
+ * refused or trimmed for this, only what an operator sends is.
+ */
+export function checkFavourites(list: readonly unknown[]): { favourites: ScoreFavourite[] } | { problem: string } {
+  if (list.length > FAVOURITES_LIMITS.count) return { problem: `no more than ${FAVOURITES_LIMITS.count} teams can be followed` };
+  const seen = new Set<string>();
+  const favourites: ScoreFavourite[] = [];
+  for (const [i, f] of list.entries()) {
+    const what = `favourite ${i + 1}`;
+    if (typeof f !== "object" || f === null || Array.isArray(f)) return { problem: `${what} must be an object` };
+    const r = f as Record<string, unknown>;
+    const league = typeof r.league === "string" ? leagueById(r.league) : null;
+    if (!league) return { problem: `${what} names a league this build does not know` };
+    if (typeof r.teamId !== "string" || r.teamId.length > FAVOURITES_LIMITS.teamId || !TEAM_ID.test(r.teamId)) {
+      return { problem: `${what}'s teamId must be 1 to ${FAVOURITES_LIMITS.teamId} letters, digits, - or _` };
+    }
+    const displayName = oneLine(r.displayName, FAVOURITES_LIMITS.name);
+    if (displayName === null) return { problem: `${what}'s displayName must be one line of 1 to ${FAVOURITES_LIMITS.name} characters` };
+    const abbreviation = oneLine(r.abbreviation, FAVOURITES_LIMITS.abbreviation);
+    if (abbreviation === null) return { problem: `${what}'s abbreviation must be one line of 1 to ${FAVOURITES_LIMITS.abbreviation} characters` };
+    const logo = r.logo === null || r.logo === undefined ? null : httpUrl(r.logo);
+    if (r.logo !== null && r.logo !== undefined && logo === null) return { problem: `${what}'s logo must be an http or https URL, or null` };
+    const color = r.color === null || r.color === undefined ? null : isHex6(r.color) ? r.color : undefined;
+    if (color === undefined) return { problem: `${what}'s color must be #rrggbb, or null` };
+    const key = `${league.id}:${r.teamId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    favourites.push({ league: league.id, teamId: r.teamId, displayName, abbreviation, logo, color });
+  }
+  return { favourites };
 }
 
 const store = new DataStore<ScoresConfig>("scores-favourites.json", DEFAULT, "config", { restoreCheck });
