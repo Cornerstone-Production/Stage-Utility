@@ -338,7 +338,7 @@ function open(zip: Uint8Array): Bundle {
     throw refuseArchive(
       looksLikeConfigSnapshot(zip)
         ? "That is a config snapshot, not a Stage Utility data archive. Restore it under Config snapshots."
-        : "That file is not a readable zip.",
+        : "That file is not a readable zip, or the sizes it lists are impossible (a packed size past the end of the file, or an entry that would unpack too far).",
     );
   }
   const raw = files.get("manifest.json");

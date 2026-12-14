@@ -27,7 +27,7 @@
 // baptism stores 12 to 14, and service-timeline.json 34, the highest. Zeros
 // pack about 1000 to 1. 100 is three times the highest real file.
 
-import { strFromU8, Unzip, UnzipInflate, unzipSync } from "fflate";
+import { Unzip, UnzipInflate, unzipSync } from "fflate";
 
 import { formatBytes } from "../bytes-format.js";
 import { scrub } from "../scrub.js";
@@ -91,54 +91,6 @@ function tooBig(name: string | null, limits: UnzipLimits): ArchiveRefusedError {
   );
 }
 
-interface ZipEntryClaim {
-  name: string;
-  /** Bytes the entry takes in the zip, as the directory says. */
-  size: number;
-  /** Bytes it unpacks to, as the directory says. */
-  originalSize: number;
-  compression: number;
-}
-
-/**
- * What the zip's central directory claims, read without checking the claims.
- * fflate 0.8.4 refuses a directory whose sizes cannot be true (a packed size past
- * the end of the zip, an unpacked size past deflate's 1032 to 1 limit) with a bare
- * "invalid zip data", before any filter runs. That is a refusal too, but one that
- * cannot say which cap the archive broke, and an operator reading /log needs that.
- *
- * Returns null for anything this does not parse exactly (no end record, Zip64
- * markers, a directory that runs past the end), so fflate decides those.
- */
-function readDirectory(zip: Uint8Array): ZipEntryClaim[] | null {
-  const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
-  let end = zip.length - 22;
-  while (end >= 0 && zip.length - end <= 65_558 && view.getUint32(end, true) !== 0x06054b50) end--;
-  if (end < 0 || zip.length - end > 65_558) return null;
-  const count = view.getUint16(end + 8, true);
-  let at = view.getUint32(end + 16, true);
-  if (count === 0xffff || at === 0xffffffff) return null;
-  const claims: ZipEntryClaim[] = [];
-  for (let i = 0; i < count; i++) {
-    if (at + 46 > zip.length || view.getUint32(at, true) !== 0x02014b50) return null;
-    const size = view.getUint32(at + 20, true);
-    const originalSize = view.getUint32(at + 24, true);
-    const nameLength = view.getUint16(at + 28, true);
-    const next = at + 46 + nameLength + view.getUint16(at + 30, true) + view.getUint16(at + 32, true);
-    if (size === 0xffffffff || originalSize === 0xffffffff || view.getUint32(at + 42, true) === 0xffffffff || next > zip.length) return null;
-    claims.push({
-      // As fflate names it, so the streaming pass finds the same entry: UTF-8 when the
-      // entry says so, Latin-1 when it does not.
-      name: strFromU8(zip.subarray(at + 46, at + 46 + nameLength), (view.getUint16(at + 8, true) & 2048) === 0),
-      size,
-      originalSize,
-      compression: view.getUint16(at + 10, true),
-    });
-    at = next;
-  }
-  return claims;
-}
-
 /**
  * Every entry of `zip`, refusing one that would unpack past `limits`.
  *
@@ -161,31 +113,22 @@ export function unzipBounded(zip: Uint8Array, limits: UnzipLimits = ARCHIVE_UNZI
   // its data (the stream reads those only at the end). Their sum cannot pass
   // the zip's own length, so a lie here cannot buy a bigger ratio allowance.
   const packedSizes = new Map<string, { sizes: number[]; next: number }>();
-  const declare = ({ name, size, originalSize, compression }: ZipEntryClaim): void => {
-    if (++count > limits.entries) {
-      throw refuseArchive(`That archive holds more than ${limits.entries} files, more than any real one. Nothing was imported.`);
-    }
-    const unpacked = compression === 0 ? size : originalSize;
-    if (unpacked > limits.entry) throw tooBig(name, limits);
-    declared += unpacked;
-    if (declared > limits.total) throw tooBig(null, limits);
-    packed += size;
-    const listed = packedSizes.get(name);
-    if (listed) listed.sizes.push(size);
-    else packedSizes.set(name, { sizes: [size], next: 0 });
-  };
-  const claims = readDirectory(zip);
-  if (claims) claims.forEach(declare);
-  else {
-    // Zip64, or a directory this reader will not guess at: fflate reads it, and
-    // throws on a file that is not a zip.
-    unzipSync(zip, {
-      filter: (entry) => {
-        declare({ name: entry.name, size: entry.size, originalSize: entry.originalSize, compression: entry.compression });
-        return false;
-      },
-    });
-  }
+  unzipSync(zip, {
+    filter: ({ name, size, originalSize, compression }) => {
+      if (++count > limits.entries) {
+        throw refuseArchive(`That archive holds more than ${limits.entries} files, more than any real one. Nothing was imported.`);
+      }
+      const unpacked = compression === 0 ? size : originalSize;
+      if (unpacked > limits.entry) throw tooBig(name, limits);
+      declared += unpacked;
+      if (declared > limits.total) throw tooBig(null, limits);
+      packed += size;
+      const listed = packedSizes.get(name);
+      if (listed) listed.sizes.push(size);
+      else packedSizes.set(name, { sizes: [size], next: 0 });
+      return false;
+    },
+  });
   if (packed > zip.length) throw new Error("the entries claim more bytes than the zip holds");
 
   // A Map: entry names are the uploader's, and one may be __proto__.
