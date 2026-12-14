@@ -14,6 +14,14 @@ export const OFFERED_KINDS: ReadonlySet<VideoSourceKind> = new Set<VideoSourceKi
 /** Longest name a feed may have, after trimming. */
 export const MAX_NAME_LENGTH = 60;
 
+/** Longest address a pull or external feed may have: a camera's is far shorter, and
+ *  each one rides every video:state push. */
+export const MAX_URL_LENGTH = 2048;
+
+/** Most feeds one server keeps. Every feed rides every video:state push and the
+ *  relay's config, so an add or an import that would pass it is refused. */
+export const MAX_FEEDS = 200;
+
 function isOneOf<T extends string>(list: readonly T[], v: unknown): v is T {
   return typeof v === "string" && (list as readonly string[]).includes(v);
 }
@@ -112,6 +120,10 @@ export function parseFeedInput(
   const audio = parseAudioFields(obj);
   if (!audio.ok) return audio;
   const audioFields = kind === "pull" || kind === "push" ? audio.fields : {};
+
+  if ((kind === "pull" || kind === "external") && typeof source.url === "string" && source.url.length > MAX_URL_LENGTH) {
+    return { ok: false, error: `The address must be at most ${MAX_URL_LENGTH} characters.` };
+  }
 
   // Validate per kind
   if (kind === "external") {

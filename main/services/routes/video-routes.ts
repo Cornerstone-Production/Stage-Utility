@@ -2,7 +2,7 @@
 //
 // Every route must finish responding before it returns (see RouteCtx).
 
-import { type RouteCtx, json, error, readJsonObject, queryFlag, refuseCrossOrigin, MAX_CONFIG_BODY_BYTES } from "./context.js";
+import { type RouteCtx, json, error, readJsonObject, queryFlag, refuseCrossOrigin } from "./context.js";
 import { attachmentDisposition, datedExportFilename } from "../export-filename.js";
 import { scrub } from "../scrub.js";
 import { loadFfmpegPath } from "../video/ffmpeg-path-store.js";
@@ -59,16 +59,15 @@ export async function videoRoutes(c: RouteCtx): Promise<void> {
     res.end(JSON.stringify(r.bundle, null, 2));
     return;
   }
-  // The file's own size is small, but it is the config ceiling every import
-  // route here shares, and a file can be edited by hand.
+  // The ordinary JSON ceiling: a file holds at most MAX_FEEDS feeds.
   if (method === "POST" && pathname === "/api/video/import/preview") {
-    const r = await videoService.previewImport(await readJsonObject(req, MAX_CONFIG_BODY_BYTES));
+    const r = await videoService.previewImport(await readJsonObject(req));
     if (r.ok) json(res, r.preview);
     else error(res, r.error);
     return;
   }
   if (method === "POST" && pathname === "/api/video/import") {
-    const r = await videoService.importFeeds(await readJsonObject(req, MAX_CONFIG_BODY_BYTES));
+    const r = await videoService.importFeeds(await readJsonObject(req));
     if (r.ok) json(res, r.report);
     else error(res, r.error);
     return;

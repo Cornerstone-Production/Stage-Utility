@@ -30,7 +30,8 @@ import { AudioMemory } from "./audio-memory.js";
 import { embedSrc } from "./embed.js";
 import { FEED_ID_PATTERN, feedIdFor, feedSecretSlot, isReservedFeedId, feedOwnerOf } from "./feed-id.js";
 import { feedState, type BFramesMark } from "./feed-state.js";
-import { OFFERED_KINDS, externalProtocol, parseFeedInput, pullCredentialTarget } from "./feed-input.js";
+import { MAX_FEEDS, OFFERED_KINDS, externalProtocol, parseFeedInput, pullCredentialTarget } from "./feed-input.js";
+
 import { credentialTargetMoved, describeTarget, type CredentialTarget } from "../credential-target.js";
 import {
   assertVideoBundle,
@@ -82,6 +83,11 @@ import {
 } from "../../types/video.js";
 
 type Result = { ok: true; feed: VideoFeedView } | { ok: false; error: string };
+
+/** The refusal for an add or an import that would pass MAX_FEEDS. */
+function tooManyFeeds(adding: number): string {
+  return `This server keeps at most ${MAX_FEEDS} feeds; adding ${adding} would pass that. Remove some first.`;
+}
 
 /** newPushPassword()'s own rotation-summary line, per KickResult — never
  *  the password either side of it. */
@@ -2072,6 +2078,7 @@ class VideoService {
   async addFeed(body: unknown): Promise<Result> {
     const parsed = parseFeedInput(body, this.allowedKinds());
     if (!parsed.ok) return { ok: false, error: parsed.error };
+    if ((await loadFeedsFile()).feeds.length >= MAX_FEEDS) return { ok: false, error: tooManyFeeds(1) };
 
     // A pull or push feed is refused before it is stored while secrets.bin cannot
     // be used: its password cannot be stored, and a password left in its slot by
@@ -2448,6 +2455,9 @@ class VideoService {
     const before = await loadFeedsFile();
     const seen = new Map(before.feeds.map((f) => [f.id, f]));
     const plans = await planImport(bundle, before.feeds, (id) => this.storedPassword(id), this.allowedKinds());
+    // Replacing what is here never adds; only new feeds count toward the cap.
+    const adds = plans.filter((p) => p.parsed && !seen.has(p.preview.id)).length;
+    if (adds > 0 && before.feeds.length + adds > MAX_FEEDS) return { ok: false, error: tooManyFeeds(adds) };
     // Each reviewed feed's fingerprint now, against the one its review showed.
     const movedOn = new Set<string>();
     for (const [id, reviewed] of expect) {
