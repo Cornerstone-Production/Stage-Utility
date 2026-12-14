@@ -7,7 +7,9 @@ import { describe, it } from "node:test";
 
 import { PREP_RETRY_MS, PrepTagBook, buildPrepMap, parsePrepTagName, type TaggedPeople } from "./pco-prep-tags.js";
 import { pcoService } from "./pco-service.js";
-import { restorePcoRequest, stubPcoRequest } from "./fixtures/pco-request.js";
+import { restorePcoRequest, setPcoAccount, stubPcoRequest } from "./fixtures/pco-request.js";
+
+setPcoAccount(pcoService, "app", "secret");
 
 describe("parsePrepTagName", () => {
   it("reads a capsule tag, whatever the case or spacing", () => {
@@ -242,7 +244,7 @@ describe("pcoService.listPersonPrepTags", () => {
       throw new Error(`unexpected ${url}`);
     });
     try {
-      const out = await pcoService.listPersonPrepTags("app", "secret");
+      const out = await pcoService.listPersonPrepTags();
       assert.deepEqual(out, [{ tagName: "Capsule: KSM9", personIds: ["1", "2", "3"] }]);
     } finally {
       restorePcoRequest(pcoService);
@@ -272,7 +274,7 @@ describe("pcoService.listPersonPrepTags", () => {
     });
     const urls = (): string[] => asked.urls.map((u) => u.replace("https://api.planningcenteronline.com/services/v2", ""));
     try {
-      const out = await pcoService.listPersonPrepTags("app", "secret");
+      const out = await pcoService.listPersonPrepTags();
       assert.deepEqual(out, [
         { tagName: "Capsule: KSM9", personIds: ["1", "2"] },
         { tagName: "IEMs: Own", personIds: ["2"] },
@@ -284,7 +286,7 @@ describe("pcoService.listPersonPrepTags", () => {
         "/tag_groups/10/tags/101/people?per_page=100",
       ]);
       // Cached on the LONG tier: a second call is no request at all.
-      await pcoService.listPersonPrepTags("app", "secret");
+      await pcoService.listPersonPrepTags();
       assert.equal(asked.urls.length, 4);
     } finally {
       restorePcoRequest(pcoService);

@@ -59,7 +59,6 @@ import {
 import { plural } from "./plural.js";
 import { createHash, randomUUID } from "crypto";
 import { scrub, scrubCause, scrubError } from "./scrub.js";
-import { secretsMatch } from "./secret-compare.js";
 import { appTimeZone, clockWithDayOf, hostTimeZone, isValidTimeZone, setAppTimeZone, startOfZonedDay, zonedDateKey, zonedParts } from "./app-timezone.js";
 import { buildGrid, gridWindow, monthAnchor } from "./calendar-grid.js";
 import { errorMessage } from "./errors.js";
@@ -464,6 +463,10 @@ function columnsInOrder(items: readonly PlanItemDTO[], order: readonly string[])
 }
 
 export class StageController {
+  constructor() {
+    pcoService.onConfigure((changed) => this.pcoAccountSet(changed));
+  }
+
   private state: StageState = {
     serviceTypeId: null,
     serviceTypeName: null,
@@ -535,11 +538,7 @@ export class StageController {
   private teamMembers: TeamMemberDTO[] = [];
   /** People named by by-person slots but not on the roster, read from PCO by ID. */
   private readonly personDirectory = new PersonDirectory(
-    () => {
-      const appId = this.pcoAppId;
-      const secret = this.pcoSecret;
-      return appId && secret ? (id: string) => pcoService.getPerson(appId, secret, id) : null;
-    },
+    () => (pcoService.configured ? (id: string) => pcoService.getPerson(id) : null),
     () => {
       this.recomputeResolved();
       this.broadcast();
@@ -547,11 +546,7 @@ export class StageController {
   );
   /** Planning Center prep tags (capsule, own in-ears) by person id. Best-effort:
    *  a failed read keeps the last good map and is logged, never blanks a slot. */
-  private readonly prepTags = new PrepTagBook(() => {
-    const appId = this.pcoAppId;
-    const secret = this.pcoSecret;
-    return appId && secret ? () => pcoService.listPersonPrepTags(appId, secret) : null;
-  });
+  private readonly prepTags = new PrepTagBook(() => (pcoService.configured ? () => pcoService.listPersonPrepTags() : null));
   /** `serviceTypeId:planId` the roster above belongs to, so a failed refresh can
    *  tell "the same plan, momentarily unreachable" from "a different plan". */
   private teamMembersKey: string | null = null;
@@ -617,11 +612,6 @@ export class StageController {
   // again while it was running. See scheduleGlobalReselect.
   private reselectInFlight: Promise<void> | null = null;
   private reselectAgain = false;
-
-  // PCO credentials (set by IntegrationManager after config saves).
-  private pcoAppId: string | null = null;
-  private pcoCountdownTarget: "plan-start" | "service-time" = "plan-start";
-  private pcoSecret: string | null = null;
 
   // Latest PCO live state (set by fetchLive) — used by the auto-update guard.
   private lastLive: PcoLiveDTO | null = null;
@@ -1197,18 +1187,15 @@ export class StageController {
     for (const listener of this.calendarInputListeners) listener(reason);
   }
 
-  setPcoCredentials(appId: string | null, secret: string | null, countdownTarget?: "plan-start" | "service-time"): void {
-    const changed = appId !== this.pcoAppId || !secretsMatch(secret ?? "", this.pcoSecret ?? "");
-    this.pcoAppId = appId;
-    this.pcoSecret = secret;
+  /** Planning Center's account was set (pcoService.configure); `changed` when it differs from the last. */
+  private pcoAccountSet(changed: boolean): void {
     // Every person read under the old credentials may not hold under the new ones.
     this.personDirectory.reset();
     this.prepTags.reset();
-    if (countdownTarget) this.pcoCountdownTarget = countdownTarget;
-    this.state = { ...this.state, pcoConfigured: !!(appId && secret) };
+    this.state = { ...this.state, pcoConfigured: pcoService.configured };
     void this.refreshServiceWindows(); // creds (re)applied — (re)compute reconnect windows
     if (changed) this.calendarInputsChanged("planning center credentials");
-    // No broadcast here — called as part of IntegrationManager's setConfig which broadcasts separately.
+    // No broadcast here: IntegrationManager's setConfig, which configures the account, broadcasts separately.
   }
 
   // ── Remote URL ────────────────────────────────────────────────────────
@@ -1315,12 +1302,12 @@ export class StageController {
 
   async listServiceTypes(): Promise<ServiceTypeDTO[]> {
     this.assertPco();
-    return pcoService.listServiceTypes(this.pcoAppId!, this.pcoSecret!);
+    return pcoService.listServiceTypes();
   }
 
   async setServiceType(id: string): Promise<StageState> {
     this.assertPco();
-    const types = await pcoService.listServiceTypes(this.pcoAppId!, this.pcoSecret!);
+    const types = await pcoService.listServiceTypes();
     const found = types.find((t) => t.id === id);
     if (!found) throw new Error(`Service type ${id} not found`);
 
@@ -1362,7 +1349,7 @@ export class StageController {
     // Said once per outage of the type, not once per list: every open picker asks.
     const key = `recent:${serviceTypeId}`;
     const [past, future] = await Promise.all([
-      pcoService.listRecentPlans(this.pcoAppId!, this.pcoSecret!, serviceTypeId).then(
+      pcoService.listRecentPlans(serviceTypeId).then(
         (plans) => {
           const back = this.plansOutage.ok(key, Date.now());
           if (back.log) console.log(`[plans] the last 30 days of plans for service type ${scrub(serviceTypeId)} can be read again${scrub(back.note)}`);
@@ -1379,7 +1366,7 @@ export class StageController {
           return [] as PlanDTO[];
         },
       ),
-      pcoService.listUpcomingPlans(this.pcoAppId!, this.pcoSecret!, serviceTypeId),
+      pcoService.listUpcomingPlans(serviceTypeId),
     ]);
     // Oldest → newest, and de-duplicated: a plan happening today can come back
     // from both filters depending on where PCO draws the line.
@@ -1406,10 +1393,10 @@ export class StageController {
    */
   private async findPlan(serviceTypeId: string, id: string, upcoming?: PlanDTO[]): Promise<PlanDTO | null> {
     this.assertPco();
-    const ahead = upcoming ?? (await pcoService.listUpcomingPlans(this.pcoAppId!, this.pcoSecret!, serviceTypeId));
+    const ahead = upcoming ?? (await pcoService.listUpcomingPlans(serviceTypeId));
     const found = ahead.find((p) => p.id === id);
     if (found) return found;
-    const recent = await pcoService.listRecentPlans(this.pcoAppId!, this.pcoSecret!, serviceTypeId);
+    const recent = await pcoService.listRecentPlans(serviceTypeId);
     return recent.find((p) => p.id === id) ?? null;
   }
 
@@ -1604,7 +1591,7 @@ export class StageController {
     this.assertPco();
     const id = serviceTypeId ?? this.state.serviceTypeId;
     if (!id) return [];
-    return pcoService.listTeamPositions(this.pcoAppId!, this.pcoSecret!, id);
+    return pcoService.listTeamPositions(id);
   }
 
   /**
@@ -1617,13 +1604,13 @@ export class StageController {
    */
   async listAllTeamPositions(): Promise<AllTeamPositionsDTO> {
     this.assertPco();
-    const types = await pcoService.listServiceTypes(this.pcoAppId!, this.pcoSecret!);
+    const types = await pcoService.listServiceTypes();
     const positions: TypedTeamPositionDTO[] = [];
     const failed: string[] = [];
     const reasons: string[] = [];
     for (const t of types) {
       try {
-        const rows = await pcoService.listTeamPositions(this.pcoAppId!, this.pcoSecret!, t.id);
+        const rows = await pcoService.listTeamPositions(t.id);
         for (const r of rows) positions.push({ ...r, serviceTypeId: t.id, serviceTypeName: t.name });
       } catch (err) {
         failed.push(t.name);
@@ -1642,7 +1629,7 @@ export class StageController {
    * Used by the live poller; never throws for the not-configured case.
    */
   async fetchLive(): Promise<PcoLiveDTO | null> {
-    if (!this.pcoAppId || !this.pcoSecret) {
+    if (!pcoService.configured) {
       this.lastLive = null;
       this.liveStale = false;
       return null;
@@ -1655,11 +1642,8 @@ export class StageController {
     let live: PcoLiveDTO;
     try {
       live = await pcoService.getLive(
-        this.pcoAppId,
-        this.pcoSecret,
         this.state.serviceTypeId,
         this.state.planId,
-        this.pcoCountdownTarget,
       );
     } catch (err) {
       // The poller keeps showing the last reading, but a service may have gone
@@ -1686,7 +1670,7 @@ export class StageController {
    *  Center or a followed plan; with them, once a read has succeeded and none has
    *  failed since. */
   liveKnown(): boolean {
-    if (!this.pcoAppId || !this.pcoSecret) return true;
+    if (!pcoService.configured) return true;
     if (!this.state.serviceTypeId || !this.state.planId) return true;
     return this.lastLive !== null && !this.liveStale;
   }
@@ -1699,7 +1683,7 @@ export class StageController {
    * reached, they are not.
    */
   serviceTimesKnown(): boolean {
-    if (!this.pcoAppId || !this.pcoSecret) return true;
+    if (!pcoService.configured) return true;
     return serviceWindow.isKnown() && this.liveKnown();
   }
 
@@ -1714,11 +1698,9 @@ export class StageController {
    * rejects the action (e.g. the account isn't a live controller).
    */
   async controlLive(direction: "next" | "previous"): Promise<void> {
-    if (!this.pcoAppId || !this.pcoSecret) throw new PcoNotConfigured();
+    if (!pcoService.configured) throw new PcoNotConfigured();
     if (!this.state.serviceTypeId || !this.state.planId) throw new Error("No plan selected");
     await pcoService.controlLive(
-      this.pcoAppId,
-      this.pcoSecret,
       this.state.serviceTypeId,
       this.state.planId,
       direction,
@@ -1729,11 +1711,9 @@ export class StageController {
 
   /** Files attached to the active plan. Empty when unconfigured / no plan. */
   async listPlanAttachments(): Promise<PcoAttachmentDTO[]> {
-    if (!this.pcoAppId || !this.pcoSecret) return [];
+    if (!pcoService.configured) return [];
     if (!this.state.serviceTypeId || !this.state.planId) return [];
     return pcoService.listPlanAttachments(
-      this.pcoAppId,
-      this.pcoSecret,
       this.state.serviceTypeId,
       this.state.planId,
     );
@@ -1747,10 +1727,10 @@ export class StageController {
    */
   async listCurrentPlanItems(): Promise<PlanItemsDTO> {
     const empty: PlanItemsDTO = { planId: this.state.planId, items: [], noteCategories: [] };
-    if (!this.pcoAppId || !this.pcoSecret) return empty;
+    if (!pcoService.configured) return empty;
     if (!this.state.serviceTypeId || !this.state.planId) return empty;
     const [items, categories] = await Promise.all([
-      pcoService.listPlanItems(this.pcoAppId, this.pcoSecret, this.state.serviceTypeId, this.state.planId),
+      pcoService.listPlanItems(this.state.serviceTypeId, this.state.planId),
       this.noteCategoryOrder(this.state.serviceTypeId),
     ]);
     return { planId: this.state.planId, items, noteCategories: columnsInOrder(items, categories) };
@@ -1771,7 +1751,7 @@ export class StageController {
       what: "note categories",
       serviceTypeId,
       keep: serviceTypeId,
-      read: () => pcoService.listItemNoteCategories(this.pcoAppId!, this.pcoSecret!, serviceTypeId),
+      read: () => pcoService.listItemNoteCategories(serviceTypeId),
       none: { value: [], without: "their columns in the order the items use them" },
     });
   }
@@ -1842,7 +1822,7 @@ export class StageController {
   async listPlanChecklist(): Promise<PlanChecklistDTO> {
     const planId = this.state.planId;
     const empty: PlanChecklistDTO = { planId, rows: [], unconfigured: false };
-    if (!this.pcoAppId || !this.pcoSecret) return empty;
+    if (!pcoService.configured) return empty;
     if (!this.state.serviceTypeId || !planId) return empty;
 
     const settings = await settingsStore.get();
@@ -1853,8 +1833,6 @@ export class StageController {
     }
 
     const notes = await pcoService.listPlanNotes(
-      this.pcoAppId,
-      this.pcoSecret,
       this.state.serviceTypeId,
       planId,
     );
@@ -1940,10 +1918,10 @@ export class StageController {
    */
   async listChecklistSources(): Promise<{ categories: string[]; teams: string[] }> {
     const none = { categories: [], teams: [] };
-    if (!this.pcoAppId || !this.pcoSecret || !this.state.serviceTypeId) return none;
+    if (!pcoService.configured || !this.state.serviceTypeId) return none;
     const [categories, teams] = await Promise.all([
-      pcoService.listPlanNoteCategories(this.pcoAppId, this.pcoSecret, this.state.serviceTypeId),
-      pcoService.listTeamNames(this.pcoAppId, this.pcoSecret, this.state.serviceTypeId),
+      pcoService.listPlanNoteCategories(this.state.serviceTypeId),
+      pcoService.listTeamNames(this.state.serviceTypeId),
     ]);
     return { categories, teams };
   }
@@ -1976,7 +1954,7 @@ export class StageController {
     // Not configured is not an error: a display routed to a calendar before
     // Planning Center is connected should draw an empty month, and the renderer
     // reads pcoConfigured off the state it already has to say which it is.
-    if (!this.pcoAppId || !this.pcoSecret) return buildGrid([], anchorIso, zone);
+    if (!pcoService.configured) return buildGrid([], anchorIso, zone);
 
     // Empty is NOT an empty filter — it is no filter, and PCO is asked for
     // everything. See View.calendarSources for why that is the opposite of the
@@ -1988,7 +1966,7 @@ export class StageController {
     const tagIds = (view?.calendarTags ?? []).map((s) => s.id);
 
     const { fromIso, toIso } = gridWindow(anchorIso, zone);
-    const events = await pcoCalendarService.listEventInstances(this.pcoAppId, this.pcoSecret, {
+    const events = await pcoCalendarService.listEventInstances({
       fromIso,
       toIso,
       calendarIds,
@@ -2006,10 +1984,10 @@ export class StageController {
    * nothing and cannot tell why their calendar is empty.
    */
   async listCalendarSources(): Promise<{ calendars: CalendarSourceDTO[]; tags: CalendarTagDTO[] }> {
-    if (!this.pcoAppId || !this.pcoSecret) return { calendars: [], tags: [] };
+    if (!pcoService.configured) return { calendars: [], tags: [] };
     const [calendars, tags] = await Promise.all([
-      pcoCalendarService.listCalendars(this.pcoAppId, this.pcoSecret),
-      pcoCalendarService.listCalendarTags(this.pcoAppId, this.pcoSecret),
+      pcoCalendarService.listCalendars(),
+      pcoCalendarService.listCalendarTags(),
     ]);
     return { calendars, tags };
   }
@@ -2135,7 +2113,7 @@ export class StageController {
    * Planning Center read is told apart from a failed save.
    */
   async seedServiceCueRoles(serviceTypeId: string, cats: string[]): Promise<CategoryRole[]> {
-    if (!this.pcoAppId || !this.pcoSecret) {
+    if (!pcoService.configured) {
       // Said, because "Make a role for each" doing nothing is otherwise silent.
       console.log(`[servicecue] made no roles for service type ${scrub(serviceTypeId)}: Planning Center is not connected`);
       return serviceCueRolesStore.load();
@@ -2158,8 +2136,8 @@ export class StageController {
   }
 
   async listServiceCueNoteCategories(serviceTypeId: string): Promise<string[]> {
-    if (!this.pcoAppId || !this.pcoSecret || !serviceTypeId) return [];
-    return pcoService.listItemNoteCategories(this.pcoAppId, this.pcoSecret, serviceTypeId);
+    if (!pcoService.configured || !serviceTypeId) return [];
+    return pcoService.listItemNoteCategories(serviceTypeId);
   }
 
   /** Resolve the rundown for a ServiceCue page. planId picks a specific plan;
@@ -2170,11 +2148,10 @@ export class StageController {
       serviceTypeId, planId: null, planTitle: null, planSeriesTitle: null,
       planDates: null, items: [], noteCategories: [], serviceTimes: [], timeZone: null, isActivePlan: false, isDefaultPlan: true,
     };
-    if (!this.pcoAppId || !this.pcoSecret || !serviceTypeId) return empty;
-    const appId = this.pcoAppId;
-    const secret = this.pcoSecret;
+    if (!pcoService.configured || !serviceTypeId) return empty;
+    const account = String(pcoService.accountId);
 
-    const plans = await pcoService.listUpcomingPlans(appId, secret, serviceTypeId);
+    const plans = await pcoService.listUpcomingPlans(serviceTypeId);
     const isActiveType = serviceTypeId === this.state.serviceTypeId;
 
     /**
@@ -2224,28 +2201,28 @@ export class StageController {
     // serviceTypes is cached for 15 minutes, so pulling the item row colors here
     // costs nothing — the colors ride along on a request already being made.
     const [items, categories, serviceTimes, timeZone, serviceTypes] = await Promise.all([
-      pcoService.listPlanItems(this.pcoAppId, this.pcoSecret, serviceTypeId, plan.id),
+      pcoService.listPlanItems(serviceTypeId, plan.id),
       this.noteCategoryOrder(serviceTypeId),
       this.rundownPart({
         what: "service times",
         serviceTypeId,
         keep: plan.id,
-        read: () => pcoService.listPlanServiceTimes(appId, secret, serviceTypeId, plan.id),
+        read: () => pcoService.listPlanServiceTimes(serviceTypeId, plan.id),
         none: { value: [] as string[], without: "with no service times to anchor the projected clock" },
       }),
       // Org-wide, so one outage however many types ask. Never read: the app's own zone.
       this.rundownPart<string | null>({
         what: "the time zone",
         serviceTypeId: null,
-        keep: appId,
-        read: () => pcoService.listOrgTimeZone(appId, secret),
+        keep: account,
+        read: () => pcoService.listOrgTimeZone(),
         none: { value: appTimeZone(), without: "in this server's time zone" },
       }),
       this.rundownPart({
         what: "service types",
         serviceTypeId: null,
-        keep: appId,
-        read: () => pcoService.listServiceTypes(appId, secret),
+        keep: account,
+        read: () => pcoService.listServiceTypes(),
         none: { value: [] as ServiceTypeDTO[], without: "with no item row colours" },
       }),
     ]);
@@ -2308,11 +2285,9 @@ export class StageController {
     attachmentId: string,
     opts?: { fresh?: boolean; version?: string },
   ): Promise<{ url: string; contentType: string | null }> {
-    if (!this.pcoAppId || !this.pcoSecret) throw new PcoNotConfigured();
+    if (!pcoService.configured) throw new PcoNotConfigured();
     if (!this.state.serviceTypeId || !this.state.planId) throw new Error("No plan selected");
     return pcoService.openAttachment(
-      this.pcoAppId,
-      this.pcoSecret,
       this.state.serviceTypeId,
       this.state.planId,
       attachmentId,
@@ -2343,7 +2318,7 @@ export class StageController {
     // A hold is about the plan it was set for. Cleared here, before any return below:
     // an end that cannot be read keeps a hold, but only this plan's.
     if (this.state.rolloverHeld && this.state.rolloverHeld.planId !== planId) this.setRolloverHeld(null);
-    if (this.state.planMode !== "auto" || !this.pcoAppId || !this.pcoSecret || !this.state.serviceTypeId || !planId) {
+    if (this.state.planMode !== "auto" || !pcoService.configured || !this.state.serviceTypeId || !planId) {
       return this.setRolloverHeld(null);
     }
     if (this.autoAdvancedFromPlanId === planId) return this.setRolloverHeld(null);
@@ -2441,7 +2416,7 @@ export class StageController {
     const key = `end:${serviceTypeId}`;
     let endIso: string | null;
     try {
-      endIso = await pcoService.getServiceEnd(this.pcoAppId!, this.pcoSecret!, serviceTypeId, planId);
+      endIso = await pcoService.getServiceEnd(serviceTypeId, planId);
     } catch (err) {
       const decision = this.plansOutage.fail(key, errorMessage(err), Date.now());
       if (decision.log) {
@@ -2473,8 +2448,6 @@ export class StageController {
     if (!this.state.serviceTypeId) throw new Error("No service type selected");
 
     const plans = await pcoService.listUpcomingPlans(
-      this.pcoAppId!,
-      this.pcoSecret!,
       this.state.serviceTypeId,
     );
 
@@ -2520,7 +2493,7 @@ export class StageController {
     };
     console.log("[stage-controller] selectGlobalNextPlan — scanning allowed service types");
 
-    const allTypes = await pcoService.listServiceTypes(this.pcoAppId!, this.pcoSecret!);
+    const allTypes = await pcoService.listServiceTypes();
     const allowed = this.state.allowedServiceTypeIds;
     const candidates =
       allowed.length === 0
@@ -2541,7 +2514,7 @@ export class StageController {
 
     for (const type of candidates) {
       try {
-        const plans = await pcoService.listUpcomingPlans(this.pcoAppId!, this.pcoSecret!, type.id);
+        const plans = await pcoService.listUpcomingPlans(type.id);
         const recovered = this.plansOutage.ok(`hold:${type.id}`, Date.now());
         if (recovered.log) {
           console.log(`[plans] ${scrub(type.name)}'s plans can be read again; auto mode follows the nearest plan again${scrub(recovered.note)}`);
@@ -2663,7 +2636,7 @@ export class StageController {
     const bySoonest = [...answered].sort((a, b) => (a.plan.sortDate ?? "\uffff").localeCompare(b.plan.sortDate ?? "\uffff"));
     for (const c of bySoonest) {
       try {
-        const live = await pcoService.getLive(this.pcoAppId!, this.pcoSecret!, c.type.id, c.plan.id, this.pcoCountdownTarget);
+        const live = await pcoService.getLive(c.type.id, c.plan.id);
         // What a recorder would start on: in an item, and near now. Stepping
         // through next week's plan in Planning Center Live is not a service.
         if (serviceRunning(live) && shouldRecordLive(live, false)) return { candidate: c, why: "" };
@@ -2830,11 +2803,9 @@ export class StageController {
       );
       return { members: [] as TeamMemberDTO[], reason: scrub(raw) };
     };
-    if (!this.pcoAppId || !this.pcoSecret) return unavailable("Planning Center is not configured.");
+    if (!pcoService.configured) return unavailable("Planning Center is not configured.");
     try {
       const members = await pcoService.listTeamMembers(
-        this.pcoAppId,
-        this.pcoSecret,
         serviceTypeId,
         planId,
       );
@@ -3784,7 +3755,7 @@ export class StageController {
   private plansByType = new Map<string, string[]>();
 
   async refreshServiceWindows(): Promise<void> {
-    if (!this.pcoAppId || !this.pcoSecret) {
+    if (!pcoService.configured) {
       this.windowsByPlan.clear();
       this.plansByType.clear();
       serviceWindow.setWindows([]);
@@ -3793,7 +3764,7 @@ export class StageController {
     const { leadMin, tailMin } = this.state.reconnectSchedule;
     const leadMs = leadMin * 60_000, tailMs = tailMin * 60_000;
     try {
-      const allTypes = await pcoService.listServiceTypes(this.pcoAppId, this.pcoSecret);
+      const allTypes = await pcoService.listServiceTypes();
       const allowed = this.state.allowedServiceTypeIds;
       const types = allowed.length ? allTypes.filter((t) => allowed.includes(t.id)) : allTypes;
       const windows: { open: number; close: number }[] = [];
@@ -3817,7 +3788,7 @@ export class StageController {
       };
       for (const t of types) {
         let listed = true;
-        const plans = await pcoService.listUpcomingPlans(this.pcoAppId, this.pcoSecret, t.id).catch(() => {
+        const plans = await pcoService.listUpcomingPlans(t.id).catch(() => {
           gaps++;
           listed = false;
           return [] as PlanDTO[];
@@ -3832,7 +3803,7 @@ export class StageController {
         for (const p of next) {
           const key = `${t.id}:${p.id}`;
           let read = true;
-          const times = await pcoService.listPlanTimes(this.pcoAppId, this.pcoSecret, t.id, p.id).catch(() => {
+          const times = await pcoService.listPlanTimes(t.id, p.id).catch(() => {
             gaps++;
             read = false;
             return [];
@@ -6151,7 +6122,7 @@ export class StageController {
     // slow window can outlast the 60s cadence. Either way, two writers racing over
     // this.teamMembers is what we are avoiding.
     if (this.isRefreshing || this.rosterRefreshing) return;
-    if (!this.state.pcoConfigured || !this.pcoAppId || !this.pcoSecret) return;
+    if (!this.state.pcoConfigured || !pcoService.configured) return;
     const { serviceTypeId, planId } = this.state;
     if (!serviceTypeId || !planId) return;
 
@@ -6493,7 +6464,7 @@ export class StageController {
   }
 
   private assertPco(): void {
-    if (!this.pcoAppId || !this.pcoSecret) {
+    if (!pcoService.configured) {
       throw new PcoNotConfigured();
     }
   }
@@ -6572,7 +6543,7 @@ export class StageController {
     opts: { fresh?: boolean } = {},
   ): Promise<void> {
     const key = `${serviceTypeId}:${planId}`;
-    if (opts.fresh) pcoService.clearTeamMembersCache(this.pcoAppId!, serviceTypeId, planId);
+    if (opts.fresh) pcoService.clearTeamMembersCache(serviceTypeId, planId);
     // Rides along with the roster, read CONCURRENTLY: a cold cache or a 429
     // backoff on the tags must not hold the roster up. Every caller re-resolves
     // straight after, and the service caches the tags on its LONG tier, so this is
@@ -6581,8 +6552,6 @@ export class StageController {
     const tagRead = this.prepTags.refresh();
     try {
       const fetched = await pcoService.listTeamMembers(
-        this.pcoAppId!,
-        this.pcoSecret!,
         serviceTypeId,
         planId,
       );

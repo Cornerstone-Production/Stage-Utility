@@ -24,11 +24,13 @@ import { before, beforeEach, describe, it } from "node:test";
 import type { CalendarGrid } from "../types/calendar.js";
 import type { View } from "../types/stage.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import { setPcoAccount } from "./fixtures/pco-request.js";
 
 tempDataDir("stage-cal-cast-", { home: true });
 
 const { calendarBroadcaster, CALENDAR_CHANNEL } = await import("./calendar-broadcaster.js");
 const { stageController } = await import("./stage-controller.js");
+const { pcoService } = await import("./pco-service.js");
 const { addBroadcastListener, setSubscriberCheck } = await import("./broadcaster.js");
 const { settingsStore } = await import("./settings-store.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
@@ -339,8 +341,6 @@ describe("what the grid is built from changing", () => {
   // left the walls on the old grid for up to three minutes. Driven through the
   // real controller setters; only the read of Planning Center is replaced.
   const ctl = stageController as unknown as {
-    pcoAppId: string | null;
-    pcoSecret: string | null;
     refreshServiceWindows: () => Promise<void>;
   };
 
@@ -354,31 +354,30 @@ describe("what the grid is built from changing", () => {
 
   beforeEach(() => {
     ctl.refreshServiceWindows = async () => {};
-    ctl.pcoAppId = null;
-    ctl.pcoSecret = null;
+    setPcoAccount(pcoService, null, null);
   });
 
   it("connecting credentials refreshes the grid once", async () => {
-    stageController.setPcoCredentials("app-1", "secret-1");
+    pcoService.configure("app-1", "secret-1");
     assert.equal(await startedRead(), true);
     assert.equal(reads, 1);
     assert.equal(frames.length, 1);
   });
 
   it("clearing credentials refreshes the grid once", async () => {
-    stageController.setPcoCredentials("app-1", "secret-1");
+    pcoService.configure("app-1", "secret-1");
     await startedRead();
     reads = 0;
-    stageController.setPcoCredentials(null, null);
+    pcoService.configure(null, null);
     assert.equal(await startedRead(), true);
     assert.equal(reads, 1);
   });
 
   it("applying the same credentials again refreshes nothing", async () => {
-    stageController.setPcoCredentials("app-1", "secret-1");
+    pcoService.configure("app-1", "secret-1");
     await startedRead();
     reads = 0;
-    stageController.setPcoCredentials("app-1", "secret-1", "service-time");
+    pcoService.configure("app-1", "secret-1", "service-time");
     assert.equal(await startedRead(), false);
     assert.equal(reads, 0);
   });
@@ -398,17 +397,17 @@ describe("what the grid is built from changing", () => {
 
   it("a change does not force past the subscriber gate", async () => {
     setSubscriberCheck(() => false);
-    stageController.setPcoCredentials("app-2", "secret-2");
+    pcoService.configure("app-2", "secret-2");
     await startedRead();
     setSubscriberCheck(() => true);
     assert.equal(reads, 0);
   });
 
   it("a secret rotated under the same app id refreshes the grid", async () => {
-    stageController.setPcoCredentials("app-1", "secret-1");
+    pcoService.configure("app-1", "secret-1");
     await startedRead();
     reads = 0;
-    stageController.setPcoCredentials("app-1", "secret-2");
+    pcoService.configure("app-1", "secret-2");
     assert.equal(await startedRead(), true);
     assert.equal(reads, 1);
   });

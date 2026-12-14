@@ -36,6 +36,8 @@ test("a switch that will not load while the check lands is an error on the tile,
   process.on("unhandledRejection", onUnhandled);
   const warned = captureConsole(t, "warn");
   const realTypes = pcoService.listServiceTypes.bind(pcoService);
+  const realCheck = pcoService.withCredentials;
+  pcoService.withCredentials = () => ({ listServiceTypes: () => pcoService.listServiceTypes() });
   const realLoad = settingsStore.load.bind(settingsStore);
   pcoService.listServiceTypes = async () => {
     // The check was answered; from here the queue's read of the saved switch fails.
@@ -56,6 +58,7 @@ test("a switch that will not load while the check lands is an error on the tile,
   } finally {
     process.off("unhandledRejection", onUnhandled);
     pcoService.listServiceTypes = realTypes;
+    pcoService.withCredentials = realCheck;
     settingsStore.load = realLoad;
   }
 });
@@ -65,6 +68,8 @@ test("credentials that work but a live poller that will not start is an error on
   const states = (integrationManager as unknown as { states: Map<string, { connection: string; message: string | null }> }).states;
   states.set("planning-center", { id: "planning-center", enabled: true, connection: "connecting", message: null, config: {} } as never);
   const realTypes = pcoService.listServiceTypes.bind(pcoService);
+  const realCheck = pcoService.withCredentials;
+  pcoService.withCredentials = () => ({ listServiceTypes: () => pcoService.listServiceTypes() });
   const realStart = livePoller.start.bind(livePoller);
   const errors = captureConsole(t, "error");
   pcoService.listServiceTypes = async () => [];
@@ -82,6 +87,7 @@ test("credentials that work but a live poller that will not start is an error on
     assert.ok(errors.some((l) => l.startsWith("[integration-manager] could not restart the live poller")), errors.join(" / "));
   } finally {
     pcoService.listServiceTypes = realTypes;
+    pcoService.withCredentials = realCheck;
     livePoller.start = realStart;
   }
 });

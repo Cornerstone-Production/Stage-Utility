@@ -13,6 +13,7 @@
 // client failing to tighten, and a copy of the gate cannot fail that way.
 
 import assert from "node:assert/strict";
+import { setPcoAccount } from "./fixtures/pco-request.js";
 import { test, describe, beforeEach, afterEach } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
 
@@ -25,6 +26,8 @@ import {
   readRateHeaders,
 } from "./pco-rate-limit.js";
 import { pcoService } from "./pco-service.js";
+
+setPcoAccount(pcoService, "app", "sec");
 
 /** What the stub reports on the next response. Mutated between phases. */
 let headers: Record<string, string> = {};
@@ -66,7 +69,7 @@ function rate(count: number, limit = 100, periodSec = 20): Record<string, string
 /** N concurrent reads through the real client, each a distinct cache key. */
 async function burst(n: number): Promise<void> {
   await Promise.all(
-    Array.from({ length: n }, (_, i) => pcoService.listTeamNames("app", "sec", `${i}`)),
+    Array.from({ length: n }, (_, i) => pcoService.listTeamNames(`${i}`)),
   );
 }
 
@@ -99,7 +102,7 @@ describe("PCO rate headroom", () => {
   test("THE GUARD: past the high-water mark the gate drops to one in flight", async () => {
     // One response over the mark is enough to set the flag.
     headers = rate(90);
-    await pcoService.listServiceTypes("app", "sec");
+    await pcoService.listServiceTypes();
     assert.equal(pcoService.rateLimitTight(), true, "90 of 100 is past the 0.75 mark");
 
     peak = 0;
@@ -115,12 +118,12 @@ describe("PCO rate headroom", () => {
 
   test("the gate opens again once PCO reports room", async () => {
     headers = rate(90);
-    await pcoService.listServiceTypes("app", "sec");
+    await pcoService.listServiceTypes();
     assert.equal(pcoService.rateLimitTight(), true);
 
     headers = rate(10);
     pcoService.clearCache();
-    await pcoService.listServiceTypes("app", "sec");
+    await pcoService.listServiceTypes();
     assert.equal(pcoService.rateLimitTight(), false);
 
     peak = 0;
@@ -153,7 +156,7 @@ describe("PCO rate headroom", () => {
 
   test("the hysteresis gap stops a request straddling the mark from flapping", async () => {
     headers = rate(80);
-    await pcoService.listServiceTypes("app", "sec");
+    await pcoService.listServiceTypes();
     assert.equal(pcoService.rateLimitTight(), true);
 
     // Between the clear mark (0.5) and the tight mark (0.75): still holding, and
@@ -164,7 +167,7 @@ describe("PCO rate headroom", () => {
     for (const count of [70, 60, 55, 70]) {
       headers = rate(count);
       pcoService.clearCache();
-      await pcoService.listServiceTypes("app", "sec");
+      await pcoService.listServiceTypes();
       assert.equal(pcoService.rateLimitTight(), true, `${count}/100 is inside the gap and must stay held`);
     }
     assert.deepEqual(
@@ -190,7 +193,7 @@ describe("PCO rate headroom", () => {
       } as unknown as Response;
     }) as typeof fetch;
 
-    await pcoService.listServiceTypes("app", "sec");
+    await pcoService.listServiceTypes();
     assert.ok(served >= 2, "the 429 should have been retried");
     const tight = warns.filter((l) => l.includes("rate-limit headroom is tight"));
     assert.equal(tight.length, 1, "the 429's own headers must be read");
@@ -198,7 +201,7 @@ describe("PCO rate headroom", () => {
 
   test("the headroom reaches the /log health strip", async () => {
     headers = rate(42, 100, 20);
-    await pcoService.listServiceTypes("app", "sec");
+    await pcoService.listServiceTypes();
     const checks = buildLogChecks({
       version: "test",
       uptimeSec: 1,

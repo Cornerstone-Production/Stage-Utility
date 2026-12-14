@@ -9,6 +9,7 @@
 import assert from "node:assert/strict";
 import { describe, test, beforeEach, afterEach } from "node:test";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
+import { setPcoAccount } from "../fixtures/pco-request.js";
 
 tempDataDir("su-plan-routes-");
 
@@ -18,7 +19,8 @@ const { viewsStore } = await import("../views-store.js");
 const { slotsStore } = await import("../slots-store.js");
 const { presetsStore } = await import("../presets-store.js");
 const { patchStore } = await import("../patch-store.js");
-const pcoService = (await import("../pco-service.js")).pcoService as unknown as Record<string, unknown>;
+const { pcoService: realPcoService } = await import("../pco-service.js");
+const pcoService = realPcoService as unknown as Record<string, unknown>;
 const { stageController } = await import("../stage-controller.js");
 const { planRoutes, planExportFilename } = await import("./plan-routes.js");
 const { viewRoutes } = await import("./view-routes.js");
@@ -26,8 +28,7 @@ const { viewRoutes } = await import("./view-routes.js");
 // The route reaches the controller, which reaches PCO. Replaced at the PCO
 // client so everything between it and the route is the production path.
 pcoService.listServiceTypes = async () => [{ id: "st-1", name: "Sunday AM" }, { id: "st-2", name: "Youth" }];
-(stageController as unknown as Record<string, unknown>).pcoAppId = "app";
-(stageController as unknown as Record<string, unknown>).pcoSecret = "secret";
+setPcoAccount(realPcoService, "app", "secret");
 
 const row = (id: string) => ({ id, label: id, link: { kind: "static" as const } });
 
@@ -101,19 +102,18 @@ describe("GET /api/plans/export/preview", () => {
 describe("Planning Center not being set up", () => {
   // The operator's configuration, not a server fault. Answered 500, it read as
   // the app being broken on a machine that simply has no PCO credentials.
-  const controller = stageController as unknown as Record<string, unknown>;
 
   test("is a 400 on the preview", async (t) => {
-    t.after(() => { controller.pcoAppId = "app"; });
-    controller.pcoAppId = "";
+    t.after(() => { setPcoAccount(realPcoService, "app", "secret"); });
+    setPcoAccount(realPcoService, "", "secret");
     const r = await callRoute(planRoutes, "/api/plans/export/preview?serviceTypeId=st-1");
     assert.equal(r.status, 400);
     assert.match(String((r.json as { error?: string })?.error), /not configured/);
   });
 
   test("is a 400 on the export too", async (t) => {
-    t.after(() => { controller.pcoAppId = "app"; });
-    controller.pcoAppId = "";
+    t.after(() => { setPcoAccount(realPcoService, "app", "secret"); });
+    setPcoAccount(realPcoService, "", "secret");
     const r = await callRoute(planRoutes, "/api/plans/export?serviceTypeId=st-1");
     assert.equal(r.status, 400);
     assert.match(String((r.json as { error?: string })?.error), /not configured/);

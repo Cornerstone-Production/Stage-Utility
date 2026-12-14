@@ -9,6 +9,7 @@
 import assert from "node:assert/strict";
 import { describe, it, beforeEach, after, type TestContext } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import { setPcoAccount } from "./fixtures/pco-request.js";
 
 tempDataDir("stage-service-times-", { home: true });
 
@@ -23,8 +24,6 @@ const { updater } = await import("./updater.js");
 
 type Mutable = {
   state: Record<string, unknown>;
-  pcoAppId: string | null;
-  pcoSecret: string | null;
   lastLive: unknown;
   liveStale: boolean;
 };
@@ -52,8 +51,7 @@ function answering(opts: { plans?: "fail"; times?: "fail" } = {}) {
 
 describe("serviceTimesKnown", () => {
   beforeEach(() => {
-    ctl.pcoAppId = "app";
-    ctl.pcoSecret = "secret";
+    setPcoAccount(pcoService, "app", "secret");
     ctl.state = { ...ctl.state, serviceTypeId: null, planId: null };
     ctl.lastLive = null;
     ctl.liveStale = false;
@@ -64,8 +62,7 @@ describe("serviceTimesKnown", () => {
   });
 
   it("is known without Planning Center at all", () => {
-    ctl.pcoAppId = null;
-    ctl.pcoSecret = null;
+    setPcoAccount(pcoService, null, null);
     assert.equal(stageController.serviceTimesKnown(), true);
   });
 
@@ -135,8 +132,7 @@ describe("serviceTimesKnown", () => {
 describe("shouldAutoApply and the cached service windows", () => {
   const now = new Date();
   beforeEach(() => {
-    ctl.pcoAppId = "app";
-    ctl.pcoSecret = "secret";
+    setPcoAccount(pcoService, "app", "secret");
     ctl.state = {
       ...ctl.state,
       serviceTypeId: "1",
@@ -212,8 +208,7 @@ describe("an update a service window held at its scheduled time", () => {
   function setup(t: TestContext): void {
     setAppTimeZone("America/Chicago");
     // No Planning Center credentials: the live reading counts as current, so only the window and "under way" hold it.
-    ctl.pcoAppId = null;
-    ctl.pcoSecret = null;
+    setPcoAccount(pcoService, null, null);
     ctl.lastLive = null;
     ctl.liveStale = false;
     ctl.state = { ...ctl.state, autoUpdate: { mode: "auto-full", dayOfWeek: 0, hour: 3 } };
@@ -318,8 +313,7 @@ describe("a refresh whose plan reads fail keeps the windows it last read", () =>
   const hourNow = () => zonedParts(Date.now()).hour;
   function setup(t: TestContext): void {
     captureConsole(t, "log", "warn", "error");
-    ctl.pcoAppId = "app";
-    ctl.pcoSecret = "secret";
+    setPcoAccount(pcoService, "app", "secret");
     ctl.lastLive = { mode: "none" };
     ctl.liveStale = false;
     ctl.state = { ...ctl.state, serviceTypeId: "1", planId: "p1", autoUpdate: { mode: "auto-full", dayOfWeek: null, hour: hourNow() } };

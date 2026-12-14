@@ -47,8 +47,9 @@ export class PcoAuthError extends Error {
 
 import { scrub } from "./scrub.js";
 import { retryAfterMs } from "./retry-after.js";
+import { secretsMatch } from "./secret-compare.js";
 import { armTimeout, backoffMs } from "./timers.js";
-import { PCO_BASE, PcoUrlRefused, isPcoId, pcoAttachmentId, pcoId, pcoSegment, pcoUrl, pcoUrlOf, type PcoUrl } from "./pco-path.js";
+import { PCO_BASE, PcoNotConfigured, PcoUrlRefused, isPcoId, pcoAttachmentId, pcoId, pcoSegment, pcoUrl, pcoUrlOf, type PcoUrl } from "./pco-path.js";
 
 /** Longest reason PCO's answer may add to the message an operator reads. */
 const MAX_REASON = 120;
@@ -730,7 +731,59 @@ function toItemColors(raw: unknown, custom: boolean): PcoItemTypeColor[] {
   return out;
 }
 
+/** The Planning Center account a request is made with. */
+export interface PcoAccount {
+  readonly appId: string;
+  readonly secret: string;
+}
+
+/** What the countdown counts to before a service: the plan's first item, or the service time. */
+export type CountdownTarget = "plan-start" | "service-time";
+
 class PcoService {
+  // The account every read is made with, set by the integration manager from the saved
+  // credentials. Each read takes it once, at its start, and keys its cache entry by its
+  // App ID, so a read never answers one account with another's data.
+  private appId: string | null = null;
+  private secret: string | null = null;
+  private countdownTarget: CountdownTarget = "plan-start";
+  private readonly configureListeners: ((changed: boolean) => void)[] = [];
+
+  get configured(): boolean {
+    return !!(this.appId && this.secret);
+  }
+
+  /** The App ID in use, for scoping what is kept per account. Not a secret. */
+  get accountId(): string | null {
+    return this.appId;
+  }
+
+  /** Use these credentials from now on (null for none). `changed` tells each listener
+   *  whether they differ from the last; a target left out keeps the one set before. */
+  configure(appId: string | null, secret: string | null, countdownTarget?: CountdownTarget): void {
+    const changed = appId !== this.appId || !secretsMatch(secret ?? "", this.secret ?? "");
+    this.appId = appId;
+    this.secret = secret;
+    if (countdownTarget) this.countdownTarget = countdownTarget;
+    for (const listener of this.configureListeners) listener(changed);
+  }
+
+  onConfigure(listener: (changed: boolean) => void): void {
+    this.configureListeners.push(listener);
+  }
+
+  /** Credentials that may not be the ones in use, checked through this client's gate and
+   *  rate limit, without changing the account the app reads with. */
+  withCredentials(appId: string, secret: string): { listServiceTypes(): Promise<ServiceTypeDTO[]> } {
+    return { listServiceTypes: () => this.readServiceTypes({ appId, secret }) };
+  }
+
+  /** The account in use, for one read to make all its requests with. */
+  account(): PcoAccount {
+    if (!this.appId || !this.secret) throw new PcoNotConfigured();
+    return { appId: this.appId, secret: this.secret };
+  }
+
   /** One-shot: log the Live session's available actions the first time we drive it. */
   private static loggedLiveActions = false;
   private inFlight = 0;
@@ -851,8 +904,8 @@ class PcoService {
    *
    * Must build the same key `listTeamMembers` writes.
    */
-  clearTeamMembersCache(appId: string, serviceTypeId: string, planId: string): void {
-    this.cache.delete(teamMembersCacheKey(appId, serviceTypeId, planId));
+  clearTeamMembersCache(serviceTypeId: string, planId: string): void {
+    this.cache.delete(teamMembersCacheKey(String(this.appId), serviceTypeId, planId));
   }
 
   clearCache(): void {
@@ -867,8 +920,8 @@ class PcoService {
    * hand-written copies of the auth header, and a version pin is only a pin if it
    * is on all of them.
    */
-  private pcoHeaders(appId: string, secret: string, apiVersion: string = PCO_API_VERSION): Record<string, string> {
-    const creds = Buffer.from(`${appId}:${secret}`).toString("base64");
+  private pcoHeaders(acct: PcoAccount, apiVersion: string = PCO_API_VERSION): Record<string, string> {
+    const creds = Buffer.from(`${acct.appId}:${acct.secret}`).toString("base64");
     return {
       Authorization: `Basic ${creds}`,
       "Content-Type": "application/json",
@@ -903,15 +956,14 @@ class PcoService {
    */
   private async pcoFetch(
     url: PcoUrl,
-    appId: string,
-    secret: string,
+    acct: PcoAccount,
     init: RequestInit = {},
     apiVersion?: string,
     timeoutMs = this.timeoutMs.read,
   ): Promise<Response> {
     const response = await fetch(pinnedToPco(url), {
       ...init,
-      headers: this.pcoHeaders(appId, secret, apiVersion),
+      headers: this.pcoHeaders(acct, apiVersion),
       // A fresh limit per attempt; it also bounds reading the body, which undici
       // aborts with the same TimeoutError when the signal fires mid-stream.
       signal: AbortSignal.timeout(timeoutMs),
@@ -933,14 +985,13 @@ class PcoService {
    */
   private async pcoSend(
     url: PcoUrl,
-    appId: string,
-    secret: string,
+    acct: PcoAccount,
     init: RequestInit = {},
     apiVersion?: string,
     timeoutMs = this.timeoutMs.read,
   ): Promise<{ response: Response; body: string }> {
     try {
-      const response = await this.pcoFetch(url, appId, secret, init, apiVersion, timeoutMs);
+      const response = await this.pcoFetch(url, acct, init, apiVersion, timeoutMs);
       return { response, body: await response.text() };
     } catch (err) {
       if ((err as Error | null)?.name === "TimeoutError") throw new PcoTimeoutError(timeoutMs / 1000, err);
@@ -1014,8 +1065,7 @@ class PcoService {
 
   private async request<T extends PcoNode = PcoNode>(
     url: PcoUrl,
-    appId: string,
-    secret: string,
+    acct: PcoAccount,
     apiVersion?: string,
     timeoutMs?: number,
   ): Promise<PcoResponse<T>> {
@@ -1025,7 +1075,7 @@ class PcoService {
     // be small.
     const release = await this.acquireSlot();
     try {
-      return await this.requestInner<T>(url, appId, secret, apiVersion, timeoutMs);
+      return await this.requestInner<T>(url, acct, apiVersion, timeoutMs);
     } finally {
       release();
     }
@@ -1062,8 +1112,7 @@ class PcoService {
    */
   async requestProduct<T extends PcoNode = PcoNode>(
     url: string,
-    appId: string,
-    secret: string,
+    acct: PcoAccount,
     apiVersion: string,
   ): Promise<PcoResponse<T>> {
     // The origin is the CONSTANT's; only the path and query come from the
@@ -1071,7 +1120,7 @@ class PcoService {
     // elsewhere, including through a parser disagreement.
     const safe = pcoUrlFrom(url);
     if (!safe) throw new Error(`[pco] refusing to send credentials to ${scrub(url)}`);
-    return this.request<T>(safe, appId, secret, apiVersion);
+    return this.request<T>(safe, acct, apiVersion);
   }
 
   /**
@@ -1120,8 +1169,7 @@ class PcoService {
 
   private async requestInner<T extends PcoNode = PcoNode>(
     url: PcoUrl,
-    appId: string,
-    secret: string,
+    acct: PcoAccount,
     apiVersion?: string,
     timeoutMs?: number,
   ): Promise<PcoResponse<T>> {
@@ -1141,7 +1189,7 @@ class PcoService {
       let body: string;
       try {
         // The body is read inside the limit: one that stalls after its headers is the same outage.
-        ({ response, body } = await this.pcoSend(url, appId, secret, {}, apiVersion, timeoutMs));
+        ({ response, body } = await this.pcoSend(url, acct, {}, apiVersion, timeoutMs));
       } catch (err) {
         // A URL the fetch refuses to send is the same refusal on every attempt.
         if (err instanceof PcoUrlRefused) throw err;
@@ -1187,12 +1235,12 @@ class PcoService {
 
   // POST a Services Live controller action (no JSON body; PCO returns the updated
   // live object or 204). Surfaces PCO's error text so the UI can toast it.
-  private async postAction(url: PcoUrl, appId: string, secret: string): Promise<void> {
+  private async postAction(url: PcoUrl, acct: PcoAccount): Promise<void> {
     console.log(`[pco] POST ${scrub(url)}`);
     let response: Response;
     let body: string;
     try {
-      ({ response, body } = await this.pcoSend(url, appId, secret, { method: "POST" }));
+      ({ response, body } = await this.pcoSend(url, acct, { method: "POST" }));
     } catch (err) {
       // Not retried: the action may have been applied, and a second POST would step twice.
       console.warn(`[pco] POST ${scrub(url)} ${scrub(unanswered(err))}`);
@@ -1222,17 +1270,11 @@ class PcoService {
    * controller id for the plan, then POSTs the action. Requires the connected
    * account to be a live controller (PCO returns 4xx otherwise — surfaced to the UI).
    */
-  async controlLive(
-    appId: string,
-    secret: string,
-    serviceTypeId: string,
-    planId: string,
-    direction: "next" | "previous",
-  ): Promise<void> {
+  async controlLive(serviceTypeId: string, planId: string, direction: "next" | "previous"): Promise<void> {
+    const acct = this.account();
     const json = await this.request(
       pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/plans/${pcoId("planId", planId)}/live`,
-      appId,
-      secret,
+      acct,
     );
     const live = (Array.isArray(json.data) ? json.data[0] : json.data) as PcoNode | undefined;
     if (!live) throw new Error("No PCO live session for this plan");
@@ -1272,22 +1314,18 @@ class PcoService {
         `[pco] live "${scrub(action)}" link points somewhere unexpected; using the documented endpoint`,
       );
     }
-    await this.postAction(url, appId, secret);
+    await this.postAction(url, acct);
   }
 
   // POST that parses + returns the JSON body (the Live controls' postAction
   // discards it). Used by attachment `open`, which returns a temporary link.
-  private async postJson<T extends PcoNode = PcoNode>(
-    url: PcoUrl,
-    appId: string,
-    secret: string,
-  ): Promise<PcoResponse<T>> {
+  private async postJson<T extends PcoNode = PcoNode>(url: PcoUrl, acct: PcoAccount): Promise<PcoResponse<T>> {
     console.log(`[pco] POST ${scrub(url)}`);
     // An operator's action: its failure is logged every time, not as an outage.
     let response: Response;
     let body: string;
     try {
-      ({ response, body } = await this.pcoSend(url, appId, secret, { method: "POST" }));
+      ({ response, body } = await this.pcoSend(url, acct, { method: "POST" }));
     } catch (err) {
       console.warn(`[pco] POST ${scrub(url)} ${scrub(unanswered(err))}`);
       throw err;
@@ -1343,13 +1381,9 @@ class PcoService {
    * returns directly-attached plan files and can report 0 even when the plan has
    * a stage plot, so `all_attachments` is the correct source.) Cached ~30s.
    */
-  async listPlanAttachments(
-    appId: string,
-    secret: string,
-    serviceTypeId: string,
-    planId: string,
-  ): Promise<PcoAttachmentDTO[]> {
-    const cacheKey = `attachments:${appId}:${planId}`;
+  async listPlanAttachments(serviceTypeId: string, planId: string): Promise<PcoAttachmentDTO[]> {
+    const acct = this.account();
+    const cacheKey = `attachments:${acct.appId}:${planId}`;
     const cached = this.cacheGet<PcoAttachmentDTO[]>(cacheKey);
     if (cached) return cached;
 
@@ -1362,7 +1396,7 @@ class PcoService {
       pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/plans/${pcoId("planId", planId)}/all_attachments?per_page=100`,
       MAX_PAGES,
       "pco",
-      (url) => this.request(url, appId, secret),
+      (url) => this.request(url, acct),
       (json) => {
         for (const n of Array.isArray(json.data) ? json.data : [json.data]) {
           if (!seen.has(n.id)) {
@@ -1387,17 +1421,16 @@ class PcoService {
    * answered with the old file's link.
    */
   async openAttachment(
-    appId: string,
-    secret: string,
     serviceTypeId: string,
     planId: string,
     attachmentId: string,
     opts?: { fresh?: boolean; version?: string },
   ): Promise<{ url: string; contentType: string | null }> {
+    const acct = this.account();
     // Cache the signed URL briefly so N kiosks showing the same plan file don't
     // each POST an `open`. A caller that just saw the link rejected asks for a
     // fresh one, which must not be answered from that cache.
-    const cacheKey = `attach-open:${appId}:${attachmentId}:${opts?.version ?? ""}`;
+    const cacheKey = `attach-open:${acct.appId}:${attachmentId}:${opts?.version ?? ""}`;
     if (!opts?.fresh) {
       const cached = this.cacheGet<{ url: string; contentType: string | null }>(cacheKey);
       if (cached) return cached;
@@ -1406,7 +1439,7 @@ class PcoService {
     // `all_attachments/{id}/open` is the uniform open action for every attachable
     // type (plan file, service-type file, item/arrangement chart).
     const url = pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/plans/${pcoId("planId", planId)}/all_attachments/${pcoAttachmentId("attachmentId", attachmentId)}/open`;
-    const json = await this.postJson(url, appId, secret);
+    const json = await this.postJson(url, acct);
     const node = (Array.isArray(json.data) ? json.data[0] : json.data) as PcoNode | undefined;
     const a = node?.attributes ?? {};
     const dl = a.attachment_url ?? a.url;
@@ -1419,12 +1452,16 @@ class PcoService {
     return result;
   }
 
-  async listServiceTypes(appId: string, secret: string): Promise<ServiceTypeDTO[]> {
+  async listServiceTypes(): Promise<ServiceTypeDTO[]> {
+    return this.readServiceTypes(this.account());
+  }
+
+  private async readServiceTypes(acct: PcoAccount): Promise<ServiceTypeDTO[]> {
     const url = pcoUrl`/service_types?per_page=100`;
     // A failure held like the other long reads (heldRead): every rundown, the plan scan
     // and the reconnect windows read this, and a 429 episode must not be asked again by each.
-    return this.heldRead(`service-types:${appId}`, TTL_LONG_MS, async () => {
-      const json = await this.request(url, appId, secret);
+    return this.heldRead(`service-types:${acct.appId}`, TTL_LONG_MS, async () => {
+      const json = await this.request(url, acct);
       const items = Array.isArray(json.data) ? json.data : [json.data];
       return items.map((item) => ({
         id: item.id,
@@ -1439,17 +1476,14 @@ class PcoService {
     });
   }
 
-  async listUpcomingPlans(
-    appId: string,
-    secret: string,
-    serviceTypeId: string,
-  ): Promise<PlanDTO[]> {
-    const cacheKey = `plans:${appId}:${serviceTypeId}`;
+  async listUpcomingPlans(serviceTypeId: string): Promise<PlanDTO[]> {
+    const acct = this.account();
+    const cacheKey = `plans:${acct.appId}:${serviceTypeId}`;
     const cached = this.cacheGet<PlanDTO[]>(cacheKey);
     if (cached) return cached;
 
     const url = pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/plans?filter=future&order=sort_date&per_page=25`;
-    const json = await this.request(url, appId, secret);
+    const json = await this.request(url, acct);
     const items = Array.isArray(json.data) ? json.data : [json.data];
 
     const result: PlanDTO[] = items.map(toPlanDTO);
@@ -1465,20 +1499,16 @@ class PcoService {
    * `listUpcomingPlans`: a past plan must never be auto-selected, and a window
    * derived from one would already have closed.
    */
-  async listRecentPlans(
-    appId: string,
-    secret: string,
-    serviceTypeId: string,
-    days = 30,
-  ): Promise<PlanDTO[]> {
-    const cacheKey = `plans:past:${appId}:${serviceTypeId}:${days}`;
+  async listRecentPlans(serviceTypeId: string, days = 30): Promise<PlanDTO[]> {
+    const acct = this.account();
+    const cacheKey = `plans:past:${acct.appId}:${serviceTypeId}:${days}`;
     const cached = this.cacheGet<PlanDTO[]>(cacheKey);
     if (cached) return cached;
 
     // PCO orders `past` oldest-first, so ask in reverse to get the most recent
     // page rather than the oldest plans this service type ever had.
     const url = pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/plans?filter=past&order=-sort_date&per_page=25`;
-    const json = await this.request(url, appId, secret);
+    const json = await this.request(url, acct);
     const items = Array.isArray(json.data) ? json.data : [json.data];
 
     const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
@@ -1494,12 +1524,8 @@ class PcoService {
   }
 
   /** Ordered note-category names for a service type (the script columns). Cached. */
-  async listItemNoteCategories(
-    appId: string,
-    secret: string,
-    serviceTypeId: string,
-  ): Promise<string[]> {
-    return this.noteCategoryNames(appId, secret, serviceTypeId, "item_note_categories");
+  async listItemNoteCategories(serviceTypeId: string): Promise<string[]> {
+    return this.noteCategoryNames(serviceTypeId, "item_note_categories");
   }
 
   /**
@@ -1512,17 +1538,16 @@ class PcoService {
    * held-failure rule would all have had to be got right twice.
    */
   private async noteCategoryNames(
-    appId: string,
-    secret: string,
     serviceTypeId: string,
     collection: "item_note_categories" | "plan_note_categories",
   ): Promise<string[]> {
+    const acct = this.account();
     const url = pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/${pcoSegment("collection", collection)}?per_page=100`;
     // A failed read throws to the caller, which names it ([pco] on the route) and answers 502,
     // never an empty list: Planning Center being down must not read as "this service type has
     // no note categories". The failure is held, never as an empty list: see heldRead.
-    return this.heldRead(`${collection}:${appId}:${serviceTypeId}`, TTL_LONG_MS, async () => {
-      const json = await this.request(url, appId, secret);
+    return this.heldRead(`${collection}:${acct.appId}:${serviceTypeId}`, TTL_LONG_MS, async () => {
+      const json = await this.request(url, acct);
       const items = Array.isArray(json.data) ? json.data : [];
       return items
         .map((n) => ({
@@ -1536,8 +1561,8 @@ class PcoService {
   }
 
   /** The plan-note categories a service type offers, for the checklist picker. */
-  async listPlanNoteCategories(appId: string, secret: string, serviceTypeId: string): Promise<string[]> {
-    return this.noteCategoryNames(appId, secret, serviceTypeId, "plan_note_categories");
+  async listPlanNoteCategories(serviceTypeId: string): Promise<string[]> {
+    return this.noteCategoryNames(serviceTypeId, "plan_note_categories");
   }
 
   /**
@@ -1548,12 +1573,13 @@ class PcoService {
    * there, and a picker that silently omits an option somebody uses is worse
    * than one extra request every fifteen minutes.
    */
-  async listTeamNames(appId: string, secret: string, serviceTypeId: string): Promise<string[]> {
+  async listTeamNames(serviceTypeId: string): Promise<string[]> {
+    const acct = this.account();
     const url = pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/teams?per_page=100`;
     // A failed read throws (held, see heldRead), so the checklist picker says Planning
     // Center could not be read rather than offering no teams.
-    return this.heldRead(`team-names:${appId}:${serviceTypeId}`, TTL_LONG_MS, async () => {
-      const json = await this.request(url, appId, secret);
+    return this.heldRead(`team-names:${acct.appId}:${serviceTypeId}`, TTL_LONG_MS, async () => {
+      const json = await this.request(url, acct);
       const items = Array.isArray(json.data) ? json.data : [];
       return [
         ...new Set(
@@ -1576,18 +1602,14 @@ class PcoService {
    * `category_name` rides on the note's own attributes, so grouping by category
    * costs no second request. Team names do need `include=teams`.
    */
-  async listPlanNotes(
-    appId: string,
-    secret: string,
-    serviceTypeId: string,
-    planId: string,
-  ): Promise<PlanNoteDTO[]> {
-    const cacheKey = `plan-notes:${appId}:${planId}`;
+  async listPlanNotes(serviceTypeId: string, planId: string): Promise<PlanNoteDTO[]> {
+    const acct = this.account();
+    const cacheKey = `plan-notes:${acct.appId}:${planId}`;
     const cached = this.cacheGet<PlanNoteDTO[]>(cacheKey);
     if (cached) return cached;
 
     const url = pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/plans/${pcoId("planId", planId)}/notes?include=teams&per_page=100`;
-    const json = await this.request(url, appId, secret);
+    const json = await this.request(url, acct);
     const nodes = Array.isArray(json.data) ? json.data : [json.data];
 
     const teamById = new Map<string, string>();
@@ -1632,13 +1654,9 @@ class PcoService {
    * note-category name (the Audio/Band/MD/Vocals columns). `item_type === "header"`
    * marks a section row. Paginated + cached ~30s.
    */
-  async listPlanItems(
-    appId: string,
-    secret: string,
-    serviceTypeId: string,
-    planId: string,
-  ): Promise<PlanItemDTO[]> {
-    const cacheKey = `plan-items:${appId}:${planId}`;
+  async listPlanItems(serviceTypeId: string, planId: string): Promise<PlanItemDTO[]> {
+    const acct = this.account();
+    const cacheKey = `plan-items:${acct.appId}:${planId}`;
     const cached = this.cacheGet<PlanItemDTO[]>(cacheKey);
     if (cached) return cached;
 
@@ -1648,7 +1666,7 @@ class PcoService {
       pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/plans/${pcoId("planId", planId)}/items?include=item_notes,arrangement&per_page=100`,
       MAX_PAGES,
       "pco",
-      (url) => this.request(url, appId, secret, undefined, this.timeoutMs.planItems),
+      (url) => this.request(url, acct, undefined, this.timeoutMs.planItems),
       (json) => {
         const items = Array.isArray(json.data) ? json.data : [json.data];
 
@@ -1707,13 +1725,8 @@ class PcoService {
 
   /** Scheduled service start times for a plan (ISO), earliest first — the
    *  time_type=service plan_times. Anchors the ServiceCue projected clock. */
-  async listPlanServiceTimes(
-    appId: string,
-    secret: string,
-    serviceTypeId: string,
-    planId: string,
-  ): Promise<string[]> {
-    const times = await this.getPlanTimes(appId, secret, serviceTypeId, planId);
+  async listPlanServiceTimes(serviceTypeId: string, planId: string): Promise<string[]> {
+    const times = await this.getPlanTimes(serviceTypeId, planId);
     return times
       .filter((t) => t.timeType === "service")
       .map((t) => t.startsAt)
@@ -1723,12 +1736,10 @@ class PcoService {
   /** All rehearsal + service times for a plan (ISO starts/ends). Drives the
    *  time-aware reconnect scheduler (rehearsal = when gear comes on). */
   async listPlanTimes(
-    appId: string,
-    secret: string,
     serviceTypeId: string,
     planId: string,
   ): Promise<{ type: string; startsAt: string; endsAt: string | null }[]> {
-    const times = await this.getPlanTimes(appId, secret, serviceTypeId, planId);
+    const times = await this.getPlanTimes(serviceTypeId, planId);
     return times
       .filter((t) => t.timeType === "service" || t.timeType === "rehearsal")
       .map((t) => ({ type: t.timeType, startsAt: t.startsAt, endsAt: t.endsAt }));
@@ -1736,11 +1747,12 @@ class PcoService {
 
   /** The organization's IANA time zone (e.g. "America/Chicago"), used to render
    *  projected clock times in the plan's local time rather than the viewer's. */
-  async listOrgTimeZone(appId: string, secret: string): Promise<string | null> {
+  async listOrgTimeZone(): Promise<string | null> {
+    const acct = this.account();
     // A failed read throws (held, see heldRead); null means the organization has no zone
     // set, and that answer is held too, so a rundown does not ask again.
-    return this.heldRead(`org-tz:${appId}`, TTL_LONG_MS, async () => {
-      const json = await this.request(pcoUrl``, appId, secret);
+    return this.heldRead(`org-tz:${acct.appId}`, TTL_LONG_MS, async () => {
+      const json = await this.request(pcoUrl``, acct);
       const data = !Array.isArray(json.data) ? json.data : null;
       return data && typeof data.attributes.time_zone === "string" ? data.attributes.time_zone : null;
     });
@@ -1751,11 +1763,12 @@ class PcoService {
    * scheduled on the plan. Null when PCO has no such person (a 404); any other
    * failure throws. Cached long: a name and photo rarely change.
    */
-  async getPerson(appId: string, secret: string, personId: string): Promise<PersonCardDTO | null> {
+  async getPerson(personId: string): Promise<PersonCardDTO | null> {
     // Typed into the slot editor, so it can be anything. A value that is not a PCO id
     // is nobody, which is what the 404 it used to cost a request said.
     if (!isPcoId(personId)) return null;
-    const cacheKey = `person:${appId}:${personId}`;
+    const acct = this.account();
+    const cacheKey = `person:${acct.appId}:${personId}`;
     const cached = this.cacheGet<PersonCardDTO>(cacheKey);
     if (cached) return cached;
     // Services only knows people added to Services ("A person added to Planning
@@ -1763,12 +1776,12 @@ class PcoService {
     // never been on a Services team is a 404 here. The slot's person ID is the
     // account-wide one, so ask People next before calling them nobody.
     let node = await this.readPersonNode(() =>
-      this.request(pcoUrl`/people/${pcoId("personId", personId)}`, appId, secret),
+      this.request(pcoUrl`/people/${pcoId("personId", personId)}`, acct),
     );
     if (!node) {
       try {
         node = await this.readPersonNode(() =>
-          this.requestProduct(`${PEOPLE_BASE}/people/${pcoId("personId", personId).value}`, appId, secret, PEOPLE_API_VERSION),
+          this.requestProduct(`${PEOPLE_BASE}/people/${pcoId("personId", personId).value}`, acct, PEOPLE_API_VERSION),
         );
       } catch (err) {
         // Say which of the two reads failed: a People 403 (the credentials have no
@@ -1816,12 +1829,13 @@ class PcoService {
    * Cached on the LONG tier. A failure throws and is NOT cached; PrepTagBook owns
    * the retry floor and the log line.
    */
-  async listPersonPrepTags(appId: string, secret: string): Promise<TaggedPeople[]> {
-    const cacheKey = `prep-tags:${appId}`;
+  async listPersonPrepTags(): Promise<TaggedPeople[]> {
+    const acct = this.account();
+    const cacheKey = `prep-tags:${acct.appId}`;
     const cached = this.cacheGet<TaggedPeople[]>(cacheKey);
     if (cached) return cached;
 
-    const read = (url: PcoUrl) => this.request(url, appId, secret);
+    const read = (url: PcoUrl) => this.request(url, acct);
     const rows = (page: PcoPage): PcoNode[] => (Array.isArray(page.data) ? page.data : [page.data]);
 
     const groupIds: string[] = [];
@@ -1864,19 +1878,15 @@ class PcoService {
     return out;
   }
 
-  async listTeamMembers(
-    appId: string,
-    secret: string,
-    serviceTypeId: string,
-    planId: string,
-  ): Promise<TeamMemberDTO[]> {
-    const cacheKey = teamMembersCacheKey(appId, serviceTypeId, planId);
+  async listTeamMembers(serviceTypeId: string, planId: string): Promise<TeamMemberDTO[]> {
+    const acct = this.account();
+    const cacheKey = teamMembersCacheKey(acct.appId, serviceTypeId, planId);
     const cached = this.cacheGet<TeamMemberDTO[]>(cacheKey);
     if (cached) return cached;
 
     const url =
       pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/plans/${pcoId("planId", planId)}/team_members?include=person,team&per_page=100`;
-    const json = await this.request(url, appId, secret);
+    const json = await this.request(url, acct);
     const items = Array.isArray(json.data) ? json.data : [json.data];
 
     // Included nodes are keyed by type and id: ids are unique per type, so a Person
@@ -1938,12 +1948,9 @@ class PcoService {
     return attending;
   }
 
-  async listTeamPositions(
-    appId: string,
-    secret: string,
-    serviceTypeId: string,
-  ): Promise<TeamPositionDTO[]> {
-    const cacheKey = `team-positions:${appId}:${serviceTypeId}`;
+  async listTeamPositions(serviceTypeId: string): Promise<TeamPositionDTO[]> {
+    const acct = this.account();
+    const cacheKey = `team-positions:${acct.appId}:${serviceTypeId}`;
     const cached = this.cacheGet<TeamPositionDTO[]>(cacheKey);
     if (cached) return cached;
 
@@ -1951,7 +1958,7 @@ class PcoService {
     // (was 1 + N: a teams call, then a positions call PER team). Falls back to the
     // per-team loop if this PCO endpoint doesn't honor the include.
     const teamsUrl = pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/teams?include=team_positions&per_page=100`;
-    const teamsJson = await this.request(teamsUrl, appId, secret);
+    const teamsJson = await this.request(teamsUrl, acct);
     const teams = Array.isArray(teamsJson.data) ? teamsJson.data : [teamsJson.data];
 
     const positionsById = new Map<string, PcoNode>();
@@ -1977,7 +1984,7 @@ class PcoService {
       await Promise.all(
         teams.map(async (team) => {
           const posUrl = pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/teams/${pcoId("teamId", team.id)}/team_positions?per_page=100`;
-          const posJson = await this.request(posUrl, appId, secret);
+          const posJson = await this.request(posUrl, acct);
           const positions = Array.isArray(posJson.data) ? posJson.data : [posJson.data];
           for (const pos of positions) {
             allPositions.push({
@@ -2037,17 +2044,11 @@ class PcoService {
    * which exist nowhere else, and the `item` relationship whose id is how the
    * live item is found in the rundown.
    */
-  async getLive(
-    appId: string,
-    secret: string,
-    serviceTypeId: string,
-    planId: string,
-    countdownTarget: "plan-start" | "service-time" = "plan-start",
-  ): Promise<PcoLiveDTO> {
+  async getLive(serviceTypeId: string, planId: string): Promise<PcoLiveDTO> {
+    const acct = this.account();
     const json = await this.request(
       pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/plans/${pcoId("planId", planId)}/live?include=current_item_time`,
-      appId,
-      secret,
+      acct,
     );
     const live = (Array.isArray(json.data) ? json.data[0] : json.data) as PcoNode | undefined;
     const included = json.included ?? [];
@@ -2059,7 +2060,7 @@ class PcoService {
     // live reading itself is what this answers, and it is not failed for them.
     // The line says once per outage what is lost, as the rundown's below does.
     const planTimes = await this.readOrDegrade(
-      this.getPlanTimes(appId, secret, serviceTypeId, planId),
+      this.getPlanTimes(serviceTypeId, planId),
       this.liveTimesErrors,
       [] as PlanTime[],
     );
@@ -2091,7 +2092,7 @@ class PcoService {
     // caller (live-poller) has no better answer than "carry the last state",
     // which is what falling through already does.
     const planItems = await this.readOrDegrade(
-      this.listPlanItems(appId, secret, serviceTypeId, planId),
+      this.listPlanItems(serviceTypeId, planId),
       this.rundownErrors,
       [] as PlanItemDTO[],
     );
@@ -2171,7 +2172,7 @@ class PcoService {
     // marker header is the only in-plan signal for where the service begins.
     if (serviceTimeStartsAt) {
       let targetAt = serviceTimeStartsAt;
-      if (countdownTarget === "plan-start") {
+      if (this.countdownTarget === "plan-start") {
         const startIdx = planItems.findIndex((p) => p.itemType === "header" && isServiceStartHeader(p.title));
         if (startIdx > 0) {
           const preSec = planItems.slice(0, startIdx).reduce((sum, p) => sum + (p.lengthSec || 0), 0);
@@ -2230,18 +2231,14 @@ class PcoService {
    * Cached LONG — plan times are effectively static day-of. The key carries the
    * appId as well as the plan: two orgs' credentials must not share an entry.
    */
-  private async getPlanTimes(
-    appId: string,
-    secret: string,
-    serviceTypeId: string,
-    planId: string,
-  ): Promise<PlanTime[]> {
+  private async getPlanTimes(serviceTypeId: string, planId: string): Promise<PlanTime[]> {
+    const acct = this.account();
     const url = pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/plans/${pcoId("planId", planId)}/plan_times?per_page=100`;
     // A failed read throws (held, see heldRead), and each caller says what it does
     // without the times: the reconnect windows run their own gap check, and a rundown
     // keeps the times it last read.
-    return this.heldRead(`plan-times:${appId}:${planId}`, TTL_LONG_MS, async () => {
-      const json = await this.request(url, appId, secret);
+    return this.heldRead(`plan-times:${acct.appId}:${planId}`, TTL_LONG_MS, async () => {
+      const json = await this.request(url, acct);
       const raw = Array.isArray(json.data) ? json.data : [];
       return raw
         .map((t) => ({
@@ -2256,13 +2253,8 @@ class PcoService {
   }
 
   /** Just the "service" occurrences (e.g. 9am vs 11am). */
-  private async getServiceTimes(
-    appId: string,
-    secret: string,
-    serviceTypeId: string,
-    planId: string,
-  ): Promise<ServiceTime[]> {
-    const times = await this.getPlanTimes(appId, secret, serviceTypeId, planId);
+  private async getServiceTimes(serviceTypeId: string, planId: string): Promise<ServiceTime[]> {
+    const times = await this.getPlanTimes(serviceTypeId, planId);
     return times.filter((t) => t.timeType === "service");
   }
 
@@ -2290,13 +2282,8 @@ class PcoService {
   }
 
   /** The current plan's service END time (ISO) — used by auto-mode rollover. */
-  async getServiceEnd(
-    appId: string,
-    secret: string,
-    serviceTypeId: string,
-    planId: string,
-  ): Promise<string | null> {
-    const chosen = this.pickServiceTime(await this.getServiceTimes(appId, secret, serviceTypeId, planId));
+  async getServiceEnd(serviceTypeId: string, planId: string): Promise<string | null> {
+    const chosen = this.pickServiceTime(await this.getServiceTimes(serviceTypeId, planId));
     return chosen?.endsAt ?? null;
   }
 }

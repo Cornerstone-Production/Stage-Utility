@@ -20,6 +20,7 @@
 import assert from "node:assert/strict";
 import { describe, it, before, beforeEach, after } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import { setPcoAccount } from "./fixtures/pco-request.js";
 
 tempDataDir("stage-slot-preview-", { home: true });
 
@@ -36,8 +37,6 @@ type Mutable = {
   broadcast: () => void;
   teamMembers: TeamMemberDTO[];
   teamMembersKey: string | null;
-  pcoAppId: string | null;
-  pcoSecret: string | null;
 };
 const ctl = stageController as unknown as Mutable;
 
@@ -85,12 +84,7 @@ before(() => {
   console.warn = (...args: unknown[]) => {
     warnings.push(args.map(String).join(" "));
   };
-  (pcoService as unknown as { listTeamMembers: unknown }).listTeamMembers = async (
-    _appId: string,
-    _secret: string,
-    serviceTypeId: string,
-    planId: string,
-  ) => {
+  (pcoService as unknown as { listTeamMembers: unknown }).listTeamMembers = async (serviceTypeId: string, planId: string) => {
     asked.push(`${serviceTypeId}:${planId}`);
     return answer(serviceTypeId, planId);
   };
@@ -110,8 +104,7 @@ beforeEach(() => {
   };
   ctl.teamMembers = [member("Live Person", "Vocals")];
   ctl.teamMembersKey = `${TYPE}:${LIVE_PLAN}`;
-  ctl.pcoAppId = "app";
-  ctl.pcoSecret = "secret";
+  setPcoAccount(pcoService, "app", "secret");
   asked = [];
   warnings.length = 0;
   answer = () => [];
@@ -191,8 +184,7 @@ describe("resolveSlotsPreview", () => {
   });
 
   it("reports PCO not being configured the same way", async () => {
-    ctl.pcoAppId = null;
-    ctl.pcoSecret = null;
+    setPcoAccount(pcoService, null, null);
     const r = await stageController.resolveSlotsPreview(BOARD, { serviceTypeId: TYPE, planId: NEXT_PLAN });
     assert.equal(r.roster, "unavailable");
     assert.match(String(r.reason), /not configured/);

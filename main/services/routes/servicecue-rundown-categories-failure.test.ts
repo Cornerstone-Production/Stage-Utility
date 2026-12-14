@@ -13,6 +13,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
+import { setPcoAccount } from "../fixtures/pco-request.js";
 
 tempDataDir("stage-rundown-cats-", { home: true });
 
@@ -27,8 +28,6 @@ const { OutageLog } = await import("../repeat-log.js");
 
 type Mutable = {
   state: Record<string, unknown>;
-  pcoAppId: string | null;
-  pcoSecret: string | null;
   plansOutage: InstanceType<typeof OutageLog>;
   rundownLastGood: Map<string, unknown>;
 };
@@ -52,8 +51,7 @@ let categoryReads = 0;
 beforeEach(() => {
   categoriesFail = false;
   categoryReads = 0;
-  ctl.pcoAppId = "app";
-  ctl.pcoSecret = "secret";
+  setPcoAccount(pcoService, "app", "secret");
   ctl.state = { ...keptState, serviceTypeId: TYPE, planId: PLAN };
   // Each test is its own outage, with no order read before it.
   ctl.plansOutage = new OutageLog();

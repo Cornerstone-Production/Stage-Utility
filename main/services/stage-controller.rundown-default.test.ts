@@ -14,6 +14,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import { setPcoAccount } from "./fixtures/pco-request.js";
 
 tempDataDir("stage-rundown-default-", { home: true });
 
@@ -23,8 +24,6 @@ const { captureConsole } = await import("./fixtures/capture-console.js");
 
 type Mutable = {
   state: Record<string, unknown>;
-  pcoAppId: string | null;
-  pcoSecret: string | null;
 };
 const ctl = stageController as unknown as Mutable;
 
@@ -36,8 +35,7 @@ const svc = pcoService as unknown as Record<string, unknown>;
 const real = { ...svc };
 
 before(() => {
-  ctl.pcoAppId = "app";
-  ctl.pcoSecret = "secret";
+  setPcoAccount(pcoService, "app", "secret");
   ctl.state = { ...ctl.state, serviceTypeId: ACTIVE, planId: "p2" };
   // p1 is the nearest upcoming plan of both types; p2 is the app's own on ACTIVE.
   svc.listUpcomingPlans = async () => [plan("p1"), plan("p2"), plan("p3")];

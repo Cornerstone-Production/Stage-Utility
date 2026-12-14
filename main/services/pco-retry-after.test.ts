@@ -4,9 +4,12 @@
 // one-second retry into the same limit.
 
 import assert from "node:assert/strict";
+import { setPcoAccount } from "./fixtures/pco-request.js";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 
 import { pcoService } from "./pco-service.js";
+
+setPcoAccount(pcoService, "app", "secret");
 
 type Internals = {
   pcoFetch: (url: string) => Promise<Response>;
@@ -29,7 +32,7 @@ async function firstWait(header: string | null): Promise<number> {
   svc.sleep = async (ms) => {
     waits.push(ms);
   };
-  await pcoService.getPerson("app", "secret", "100000001");
+  await pcoService.getPerson("100000001");
   return waits[0]!;
 }
 

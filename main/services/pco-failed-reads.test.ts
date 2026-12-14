@@ -14,7 +14,7 @@
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { restorePcoRequest, stubPcoRequest } from "./fixtures/pco-request.js";
+import { restorePcoRequest, setPcoAccount, stubPcoRequest } from "./fixtures/pco-request.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-pco-failed-reads-", { home: true });
@@ -29,10 +29,10 @@ const { OutageLog } = await import("./repeat-log.js");
 const { appTimeZone } = await import("./app-timezone.js");
 const { appSource } = await import("./servicecue-publisher-instance.js");
 
+setPcoAccount(pcoService, "app", "secret");
+
 type Mutable = {
   state: Record<string, unknown>;
-  pcoAppId: string | null;
-  pcoSecret: string | null;
   plansOutage: InstanceType<typeof OutageLog>;
   rundownLastGood: Map<string, unknown>;
 };
@@ -56,8 +56,7 @@ beforeEach(() => {
   failing = [];
   asked = [];
   pcoService.clearCache();
-  ctl.pcoAppId = "app";
-  ctl.pcoSecret = "secret";
+  setPcoAccount(pcoService, "app", "secret");
   ctl.state = { ...keptState, serviceTypeId: TYPE, planId: PLAN, allowedServiceTypeIds: [] };
   ctl.plansOutage = new OutageLog();
   ctl.rundownLastGood.clear();
@@ -125,8 +124,8 @@ describe("plan times", () => {
   it("the live reading still answers without them, its service time unknown, said once", async (t) => {
     const lines = captureConsole(t, "warn", "log", "error");
     failing = ["/plan_times"];
-    const live = await pcoService.getLive("app", "secret", TYPE, PLAN);
-    await pcoService.getLive("app", "secret", TYPE, PLAN);
+    const live = await pcoService.getLive(TYPE, PLAN);
+    await pcoService.getLive(TYPE, PLAN);
     assert.equal(live.serviceTimeId ?? null, null);
     const said = lines.filter((l) => l.includes("[pco] plan times unavailable to the live reading"));
     assert.equal(said.length, 1, `one outage, one line: ${JSON.stringify(lines)}`);
@@ -135,9 +134,9 @@ describe("plan times", () => {
   it("a failure is held, not asked again on every tick", async (t) => {
     captureConsole(t, "warn", "log", "error");
     failing = ["/plan_times"];
-    await pcoService.getLive("app", "secret", TYPE, PLAN);
-    await pcoService.getLive("app", "secret", TYPE, PLAN);
-    await pcoService.getLive("app", "secret", TYPE, PLAN);
+    await pcoService.getLive(TYPE, PLAN);
+    await pcoService.getLive(TYPE, PLAN);
+    await pcoService.getLive(TYPE, PLAN);
     assert.equal(asked.filter((u) => u.includes("/plan_times")).length, 1);
   });
 });
@@ -210,8 +209,8 @@ describe("what heldRead holds", () => {
       asked.push(String(url));
       return { data: { id: "1", type: "Organization", attributes: {} } };
     };
-    assert.equal(await pcoService.listOrgTimeZone("app", "secret"), null);
-    assert.equal(await pcoService.listOrgTimeZone("app", "secret"), null);
+    assert.equal(await pcoService.listOrgTimeZone(), null);
+    assert.equal(await pcoService.listOrgTimeZone(), null);
     assert.equal(asked.length, 1, "a null answer was read back as a miss and asked for again");
   });
 
@@ -222,8 +221,8 @@ describe("what heldRead holds", () => {
       asked.push(String(url));
       throw new Error("Planning Center returned 429");
     };
-    await assert.rejects(pcoService.listServiceTypes("app", "secret"), /429/);
-    await assert.rejects(pcoService.listServiceTypes("app", "secret"), /429/);
+    await assert.rejects(pcoService.listServiceTypes(), /429/);
+    await assert.rejects(pcoService.listServiceTypes(), /429/);
     assert.equal(asked.length, 1, "a failed service-types read was asked again inside the hold");
   });
 });
