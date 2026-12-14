@@ -704,7 +704,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/saved-list.ts` | Editing a list a manager holds in memory and saves whole: one edit at a time, applied once saved | `SavedList` |
 | `main/services/scrub.ts` | Outside text in a log line | `scrub`, `scrubCause`, `scrubError` |
 | `main/services/secret-compare.ts` | Comparing a presented secret | `secretsMatch` |
-| `main/services/service-activity.ts` | May the server restart, update or deploy now? | `serviceActivity` |
+| `main/services/service-activity.ts` | May the server restart, update or deploy now? | `serviceActivity`; `restartLock` for the server's own restart, which also holds while the service state is not known |
 | `main/services/service-key.ts` | Which service occurrence is this? | `currentServiceKey` |
 | `main/services/service-recorder.ts` | Opening and closing a service record | `ServiceRecorder`, `ItemRecorder`, `closeTimelineItems` |
 | `main/services/slug.ts` | Text to a slug | `slugText` |

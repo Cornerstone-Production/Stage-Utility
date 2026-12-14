@@ -68,6 +68,10 @@ with a switch ACL. See [SECURITY.md](../../SECURITY.md).
 
 Put it behind your own network. Do not expose it to the internet.
 
+A route that takes "any of" a set of fields (a partial update) answers `400` naming a
+field present with the wrong type (`"30"` where a number belongs) and saves nothing;
+an omitted field keeps its value.
+
 Request bodies are capped and a body over the limit is refused with `413` rather
 than being read into memory. The cap depends on what the route carries: 16 KB for
 `/api/events/subscribe`, 8 MB for ordinary JSON, 24 MB where the body is an image (`/api/branding`,
@@ -569,7 +573,7 @@ same dispatcher.
 | GET | `/api/update/status` \| `/api/update/notices` | Where the updater is / `{justUpdated}`, the notice waiting to be shown (`null` once dismissed) |
 | POST | `/api/update/check` | Ask now. Unlike the scheduled check, this always reports |
 | POST | `/api/update/apply` \| `/api/update/track` | Install / switch tracks (`{branch: "main" \| "beta"}`; `400` without a string `branch`). Either takes `{override: true}`, below |
-| GET | `/api/update/lock` | `{active, reasons}` — why an update would be refused right now: a service under way, or, with Planning Center set up, a service state not yet known (`"The service state is not known yet"`) |
+| GET | `/api/update/lock` | `{active, reasons}` — why an update would be refused right now: a service under way, or, with Planning Center set up, a service state not yet known (`"A PCO service, if one is live (Planning Center has not answered since the server started, or its last read failed)"`) |
 | GET | `/api/update/release-notes` | The running release's notes, for What's new. Always `200`. Found: `{ok: true, version, releaseUrl, source, notes, lines, intro}`, where `source` is `kept` (the notes kept after a Dismiss or an earlier fetch), `notice` (the post-update notice not yet dismissed) or `fetched` (the GitHub release for the running tag, read now and kept), and `keepFailed` (a reason) appears when fetched notes could not be kept, so the next read fetches again. Never the release an update would install. Not found: `{ok: false, version, releaseUrl, reason}`, the reason also logged on `[updater]`; a release whose notes list no changes answers this way too. Reading never dismisses or brings back the post-update dialog |
 | POST | `/api/update/notices/dismiss` \| `/api/update/restart` \| `/api/update/auto` | Dismiss the post-update dialog (`{ok: true}`); its notes stay for What's new / restart (takes `{override: true}`, below; the reply is the update status, plus `relaunchFailure` when this server could not arrange its own relaunch on launchd) / set the automatic-update mode and window (see Settings above) |
 | GET | `/api/config/export` | The config snapshot as a download, `stage-utility-config-<date>.json`, the date in the app time zone. Credentials are excluded |
@@ -625,9 +629,8 @@ only from the `{bundle}` wrapper, as it does `replacesOriginal`.
 | POST | `/api/devices/:id/health` | An output helper reports how one output is doing, every ten seconds: `{fps, repeated, dropped, latencyMs?, at}`. `fps` is frames per second over the window (0 to 1000); `repeated` the percent of that window's frames that repeated the one before because the page was late (0 to 100); `dropped` the whole number of frames the card has dropped since the output opened (cumulative, so a lower number than last time means it was reopened); `latencyMs` optional, a DeckLink output's measured delay from render to air in milliseconds (a number from 0 to 10000; `null` or absent until the helper has one, and then absent from the stored reading and from `GET /api/devices`; any other value is `400` naming the field); it is shown in Screen settings and is not part of the struggling rule; `at` the helper's own clock in ms since the epoch, which the server does not trust: a report is dated by when it arrives. Authenticated by the device's own secret, the one `/enroll` checks, sent in the `x-device-token` header, not by the same-origin rule a browser is held to. An id this server holds no binding for, a binding that has no secret pinned yet, and a missing or wrong secret are all `401`, so the route does not say which ids exist; a body that is not a report is `400` naming the field. Also takes `enabled`, a JSON boolean (any other value is `400`): whether the Mac holds this output on. A helper that sends `enabled: false` sends no figures, and `fps`, `repeated`, `dropped`, `at` and `latencyMs` are then `400` if present. It is stored with the reading and listed in `health`, which an output that is off keeps refreshing so it can be told to come back. `changed`, text of 1 to 64 characters and valid only with `enabled`, is the id of a change just made to the switch on the Mac itself and is the one post that overrides what Screens set; the server takes each id once, so a post sent again after a lost reply, or replayed, changes nothing; every other post only echoes the Mac's value. An output that is off is never marked struggling. Answers `{ok, enabled}`: what Screens wants this output to be, which the helper applies. A helper older than the field never sees it. A reading older than 60 seconds is dropped |
 
 **Settings** — one `POST` each, all answering the updated `StageState`. A body of
-the wrong shape is `400` with the reason unless noted. Where a body takes "any of"
-its fields, a field present with the wrong type (`"30"` for a number) is `400`
-naming it, and nothing is saved; an omitted one keeps its value.
+the wrong shape is `400` with the reason unless noted, a wrong-typed field
+included (above).
 
 | Path | Body |
 |---|---|

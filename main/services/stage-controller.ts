@@ -122,10 +122,10 @@ import { clampTextSize, isStorableTextSize, MAX_TEXT_SIZE, MIN_TEXT_SIZE } from 
 import { DEFAULT_VIDEO_MODE, isRotation, isVideoMode, ROTATIONS, VIDEO_MODES } from "../types/output-format.js";
 import { armInterval, cleared } from "./timers.js";
 
-/** The update lock's reason while the service state is not known: Planning Center has
- *  not been read since the server started, or its last read failed. Here rather than in
+/** The update lock's reason while the service state is not known. Worded to read in
+ *  "Restarting would interrupt: …" and "Locked — …" alike. Here rather than in
  *  service-activity.ts, which imports this module. */
-export const STATE_UNKNOWN = "The service state is not known yet";
+export const STATE_UNKNOWN = "A PCO service, if one is live (Planning Center has not answered since the server started, or its last read failed)";
 
 const PRIMARY_DISPLAY_ID = "display-1";
 
@@ -3940,9 +3940,9 @@ export class StageController {
           // An unknown state holds it as a service would (service-activity.ts restartLock).
           const reasons = this.serviceActivity().reasons;
           const held = reasons.length === 1 && reasons[0] === STATE_UNKNOWN
-            ? "the service state is not known yet (Planning Center has not been read since the server started, or its last read failed)"
+            ? "the service state is not known yet (Planning Center has not answered since the server started, or its last read failed)"
             : `a service is under way (${reasons.join(", ")})`;
-          console.log(`[stage-controller] auto-update waits: ${scrub(held)}; it applies at the first check after it is not, outside a service window`);
+          console.log(`[stage-controller] auto-update waits: ${scrub(held, 400)}; it applies at the first check after it is not, outside a service window`);
         }
       }
       if (decision.apply) {

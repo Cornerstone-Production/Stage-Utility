@@ -89,7 +89,7 @@ left open with no reading at all, because the plan was unfollowed or Planning
 Center's credentials were cleared mid-service, does not count: nothing would ever
 close it. With Planning Center set up, the lock is also `active` while the service
 state is not known (just after the server starts, and while its reads fail), with
-the reason "The service state is not known yet": a restart then cannot tell whether
+the reason "A PCO service, if one is live (Planning Center has not answered since the server started, or its last read failed)": a restart then cannot tell whether
 it would interrupt a service. The same check holds the [automatic update](#automatic-updates), the
 [Mac helpers' updates](../kiosk-devices.md#keeping-the-helper-on-the-servers-version)
 and the [public ServiceCue page's](servicecue-on-the-web.md#keeping-it-up-to-date)
