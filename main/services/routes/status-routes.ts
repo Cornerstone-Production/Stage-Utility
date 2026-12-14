@@ -217,7 +217,14 @@ export async function statusRoutes(c: RouteCtx): Promise<void> {
         const key = decodeURIComponent(histMatch[1]);
         if (method === "GET") {
           // The recorder's own record when it is this service — see getRecord.
-          json(res, await splRecorder.getRecord(key));
+          // 404 when neither it nor the store has one, as /series answers, so a
+          // caller can tell "no such record" from a record that is null.
+          const record = await splRecorder.getRecord(key);
+          if (!record) {
+            error(res, "no SPL record for this service", 404);
+            return;
+          }
+          json(res, record);
           return;
         }
         if (method === "DELETE") {

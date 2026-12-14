@@ -81,11 +81,10 @@ describe("GET /api/spl/history/:key", () => {
     }
   });
 
-  it("answers null for a key no record names and the recorder is not holding", async () => {
+  it("404 for a key no record names and the recorder is not holding, as /series answers", async () => {
     recorder.current = null;
     const out = await get("nope:nope:nope");
-    assert.equal(out.status, 200);
-    assert.equal(out.json, null);
+    assert.equal(out.status, 404, out.body);
   });
 });
 

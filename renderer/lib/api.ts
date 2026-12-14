@@ -1111,7 +1111,12 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
 
     case "spl:getHistory": {
       const key = p.serviceKey as string;
-      return apiFetch<T>(`/api/spl/history/${encodeURIComponent(key)}`);
+      // 404 is "this service has no sound record" (most services have none),
+      // which every caller reads as null. Only a failure to read is an error.
+      return apiFetch<T>(`/api/spl/history/${encodeURIComponent(key)}`).catch((err: unknown) => {
+        if ((err as ApiError | null)?.status === 404) return null as T;
+        throw err;
+      });
     }
 
     case "spl:deleteHistory": {
