@@ -27,7 +27,7 @@ tempDataDir("stage-video-proxy-");
 
 const { videoService } = await import("../video/video-service.js");
 const { videoFeedsStore } = await import("../video/feed-store.js");
-const { videoProxyRoutes, proxyTimeouts, proxyOutage } = await import("./video-proxy-routes.js");
+const { videoProxyRoutes, proxyTimeouts } = await import("./video-proxy-routes.js");
 const { callRoute } = await import("./route-harness.js");
 const { handlerErrorStatus } = await import("../remote-server.js");
 const { DEFAULT_VIDEO_PORTS } = await import("../../types/video.js");
@@ -437,7 +437,7 @@ describe("once the relay is attached and running", () => {
   });
 
   test("a relay dying mid-segment (after headers) IS reported — unlike a viewer leaving, this is genuinely news about the relay", async (t) => {
-    proxyOutage.forget();
+    videoService.proxyOutage.forget();
     const warns = captureConsole(t, "warn");
     await assert.rejects(fetchSu(`/video/${camId}/dying.m3u8`).then((r) => r.text()));
     // The server side notices the torn-down connection on its own schedule:
@@ -614,7 +614,7 @@ describe("a viewer leaving mid-hold", () => {
     videoService.attachRelay(relay, new VersionedSupervisor(), { ...DEFAULT_VIDEO_PORTS, webrtcHttp: upstreamPort, hls: upstreamPort }, { on: false, why: null });
     await videoService.reconcileRelay();
     await publish();
-    proxyOutage.forget();
+    videoService.proxyOutage.forget();
   });
   after(async () => {
     await videoService.detachRelay();
@@ -655,7 +655,7 @@ describe("an unreachable relay", () => {
     videoService.attachRelay(relay, new VersionedSupervisor(), { ...DEFAULT_VIDEO_PORTS, webrtcHttp: deadPort, hls: deadPort }, { on: false, why: null });
     await videoService.reconcileRelay();
     await publish();
-    proxyOutage.forget();
+    videoService.proxyOutage.forget();
   });
   after(async () => {
     await videoService.detachRelay();
@@ -673,7 +673,7 @@ describe("an unreachable relay", () => {
   });
 
   test("two consecutive failures against the same feed log exactly one relay-failure line — one per outage, not one per request", async (t) => {
-    proxyOutage.forget();
+    videoService.proxyOutage.forget();
     const warns = captureConsole(t, "warn");
     await fetchSu(`/video/${camId}/whep`, { method: "POST", headers: { "content-type": "application/sdp" }, body: "v=0" });
     await fetchSu(`/video/${camId}/whep`, { method: "POST", headers: { "content-type": "application/sdp" }, body: "v=0" });
@@ -682,7 +682,7 @@ describe("an unreachable relay", () => {
   });
 
   test("a feed removed mid-outage and added again logs its first relay failure afresh", async (t) => {
-    proxyOutage.forget();
+    videoService.proxyOutage.forget();
     const warns = captureConsole(t, "warn");
     const failures = () => warns.filter((l) => l.includes("proxy to relay failed for gonecam"));
     const addGone = async (): Promise<string> => {
@@ -715,8 +715,8 @@ describe("an unreachable relay", () => {
   });
 
   test("recovery logs once, after settling, once the relay answers again", async (t) => {
-    proxyOutage.forget();
-    proxyOutage.settleAfter(1); // the default is 2 minutes; this test cannot wait that long
+    videoService.proxyOutage.forget();
+    videoService.proxyOutage.settleAfter(1); // the default is 2 minutes; this test cannot wait that long
     try {
       await fetchSu(`/video/${camId}/whep`, { method: "POST", headers: { "content-type": "application/sdp" }, body: "v=0" }); // one failure, opens the outage
 
@@ -731,7 +731,7 @@ describe("an unreachable relay", () => {
       const recoveryLines = logs.filter((l) => l.includes("is answering again"));
       assert.equal(recoveryLines.length, 1, `expected exactly one recovery line; got: ${JSON.stringify(logs)}`);
     } finally {
-      proxyOutage.settleAfter(2 * 60 * 1000); // restore the real default
+      videoService.proxyOutage.settleAfter(2 * 60 * 1000); // restore the real default
     }
   });
 });

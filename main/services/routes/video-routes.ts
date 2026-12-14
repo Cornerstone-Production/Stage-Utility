@@ -110,28 +110,18 @@ export async function videoRoutes(c: RouteCtx): Promise<void> {
     return;
   }
 
-  const push = pathname.match(/^\/api\/video\/feeds\/([^/]+)\/push$/);
-  if (method === "GET" && push) {
-    // This route answers a live secret (the feed's own publish
-    // password), unlike every other GET here — a browser cross-site request
-    // must be refused the same way a mutating one already is
-    // (remote-server.ts's own gate only covers POST/PATCH/PUT/DELETE; reads
-    // stay open by design for LAN peers, which this one route cannot be).
-    if (refuseCrossOrigin(c)) return;
-    // The editor's protocol segmented control previews another
-    // protocol's address (same feed, same password) before Save — an
-    // invalid or absent value just falls back to the feed's own saved one.
-    const protocolParam = url.searchParams.get("protocol");
-    const protocol = isPushProtocol(protocolParam) ? protocolParam : undefined;
-    const address = await videoService.pushAddress(decodeURIComponent(push[1]), protocol);
-    if (address) json(res, address);
-    else error(res, "No such push feed", 404);
-    return;
-  }
-
-  const newPassword = pathname.match(/^\/api\/video\/feeds\/([^/]+)\/push\/new-password$/);
-  if (method === "POST" && newPassword) {
-    const address = await videoService.newPushPassword(decodeURIComponent(newPassword[1]));
+  // A push feed's address (GET, ?protocol previews another) or a new password (POST).
+  const push = pathname.match(/^\/api\/video\/feeds\/([^/]+)\/push(\/new-password)?$/);
+  if (push && method === (push[2] ? "POST" : "GET")) {
+    const id = decodeURIComponent(push[1]);
+    let address;
+    if (push[2]) address = await videoService.newPushPassword(id);
+    else {
+      // Answers a live secret: refuse a cross-origin browser read (the server's gate covers writes only).
+      if (refuseCrossOrigin(c)) return;
+      const protocolParam = url.searchParams.get("protocol");
+      address = await videoService.pushAddress(id, isPushProtocol(protocolParam) ? protocolParam : undefined);
+    }
     if (address) json(res, address);
     else error(res, "No such push feed", 404);
     return;

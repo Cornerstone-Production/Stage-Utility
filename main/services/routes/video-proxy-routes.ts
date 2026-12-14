@@ -158,25 +158,16 @@ function rewriteLocation(location: string, feedId: string, kind: "whep" | "whip"
   return SESSION_PATTERN.test(session) ? `/video/${location.slice(1)}` : null;
 }
 
-/** One shared log, keyed per feed: a relay outage touching five feeds is five
- *  independent facts (a viewer of feed A gets no news about feed B), and a
- *  flapping relay for one feed still collapses to one line per outage rather
- *  than one per request — the same shape video-service.ts's own pollOutage
- *  uses for the relay-status poll. Owned by videoService so removeFeed() can
- *  drop a deleted feed's run; exported here so a test can shrink its settle
- *  window (settleAfter()) and clear it between cases (forget()). */
-export const proxyOutage = videoService.proxyOutage;
-
 function reportProxyFailure(feedId: string, err: unknown): void {
   const message = errorMessage(err);
-  const decision = proxyOutage.fail(feedId, message, Date.now());
+  const decision = videoService.proxyOutage.fail(feedId, message, Date.now());
   if (decision.log) {
     console.warn(`[video] proxy to relay failed for ${scrub(feedId)}: ${scrubCause(message)}${scrub(decision.note)}`);
   }
 }
 
 function reportProxyRecovered(feedId: string): void {
-  const decision = proxyOutage.ok(feedId, Date.now());
+  const decision = videoService.proxyOutage.ok(feedId, Date.now());
   if (decision.log) {
     console.log(`[video] proxy to the relay for ${scrub(feedId)} is answering again${scrub(decision.note)}`);
   }
