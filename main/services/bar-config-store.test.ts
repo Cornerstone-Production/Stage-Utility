@@ -17,7 +17,7 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 // an empty tree instead of the operator's real config.
 const DIR = tempDataDir("bar-config-");
 
-const { displaySettingsRoutes } = await import("./routes/display-settings-routes.js");
+const { displaySettingsRoutes, MAX_BAR_ITEMS, MAX_BAR_ITEM_LENGTH } = await import("./routes/display-settings-routes.js");
 const { callRoute } = await import("./routes/route-harness.js");
 const { barConfigStore } = await import("./bar-config-store.js");
 
@@ -113,5 +113,20 @@ describe("the context bar's two saved orders", () => {
       const out = await save(body);
       assert.equal(out.status, 400, `accepted ${JSON.stringify(body)}`);
     }
+  });
+
+  test("a set past the bounds is refused, and changes nothing", async () => {
+    // Both sets ride every state broadcast; an unbounded one bloated every client's state.
+    const before = saved();
+    const bodies = [
+      { items: Array.from({ length: MAX_BAR_ITEMS + 1 }, (_, i) => `item-${i}`) },
+      { mobileItems: ["x".repeat(MAX_BAR_ITEM_LENGTH + 1)] },
+      { items: ["clock\nforged"] },
+    ];
+    for (const body of bodies) {
+      const out = await save(body);
+      assert.equal(out.status, 400, `accepted ${JSON.stringify(body).slice(0, 80)}`);
+    }
+    assert.deepEqual(saved(), before, "a refused body still reached the store");
   });
 });

@@ -14,3 +14,17 @@ export function isRecord(v: unknown): v is Record<string, unknown> {
 export function isStringList(v: unknown): v is string[] {
   return Array.isArray(v) && v.every((x) => typeof x === "string");
 }
+
+/** A line break, a control character, or a Unicode line or paragraph separator. */
+// eslint-disable-next-line no-control-regex
+const NOT_ONE_LINE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+
+/** Text of at most `maxLen` characters on one line: nothing that could break a log line or a list row. */
+export function isLine(v: unknown, maxLen: number): v is string {
+  return typeof v === "string" && v.length <= maxLen && !NOT_ONE_LINE.test(v);
+}
+
+/** A list of at most `maxItems` names, each a line of at most `maxLen` characters. */
+export function isNameList(v: unknown, maxItems: number, maxLen: number): v is string[] {
+  return Array.isArray(v) && v.length <= maxItems && v.every((x) => isLine(x, maxLen));
+}

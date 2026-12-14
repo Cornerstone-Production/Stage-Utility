@@ -6,7 +6,7 @@
 // means "handled, stop" (see RouteCtx). Ordering within this module is preserved.
 
 import { scrub } from "../scrub.js";
-import { isStringList } from "../../types/is-record.js";
+import { isNameList } from "../../types/is-record.js";
 import { type RouteCtx, json, error, readBody, readBodyOrEmpty, readJsonObject, MAX_CONFIG_BODY_BYTES, replyFailure } from "./context.js";
 import { stageController } from "../stage-controller.js";
 import { updater } from "../updater.js";
@@ -68,6 +68,10 @@ export function restartResponse(
 export function configExportFilename(at: number): string {
   return `stage-utility-config-${zonedDateKey(at)}.json`;
 }
+
+/** How many plan-note categories or teams the checklist may name, and how long each name may be. */
+export const MAX_CHECKLIST_NAMES = 200;
+export const MAX_CHECKLIST_NAME_LENGTH = 100;
 
 export async function systemRoutes(c: RouteCtx): Promise<void> {
   const { req, res, pathname, method } = c;
@@ -174,22 +178,15 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
     }
 
     // Which plan notes feed the pre-service checklist. Names, not ids — see
-    // stageController.setChecklistSources.
-    //
-    // Shaped like /api/bar-items: two optional string[] lists, an omitted one
-    // left as it stands, a present one still validated. This used to coerce
-    // both with a filter that turned anything non-array into [], so a body
-    // naming neither list — or naming one with the wrong type — wiped the
-    // operator's choices and answered 200.
+    // stageController.setChecklistSources. Each list is optional; an omitted one is
+    // kept. Bounded: the lists ride every state broadcast and every backup.
     if (method === "POST" && pathname === "/api/checklist-sources") {
       const body = await readJsonObject(req);
-      if (body.categories !== undefined && !isStringList(body.categories)) {
-        error(res, "body.categories must be a string[]");
-        return;
-      }
-      if (body.teams !== undefined && !isStringList(body.teams)) {
-        error(res, "body.teams must be a string[]");
-        return;
+      for (const key of ["categories", "teams"] as const) {
+        if (body[key] !== undefined && !isNameList(body[key], MAX_CHECKLIST_NAMES, MAX_CHECKLIST_NAME_LENGTH)) {
+          error(res, `body.${key} must be at most ${MAX_CHECKLIST_NAMES} names of up to ${MAX_CHECKLIST_NAME_LENGTH} characters, one line each`);
+          return;
+        }
       }
       if (body.categories === undefined && body.teams === undefined) {
         error(res, "body.categories or body.teams (string[]) required");

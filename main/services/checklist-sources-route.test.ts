@@ -17,6 +17,7 @@ const DIR = tempDataDir("checklist-sources-");
 
 const { systemRoutes } = await import("./routes/system-routes.js");
 const { callRoute } = await import("./routes/route-harness.js");
+const { MAX_CHECKLIST_NAMES, MAX_CHECKLIST_NAME_LENGTH } = await import("./routes/system-routes.js");
 
 const save = (body: unknown) =>
   callRoute(systemRoutes, "/api/checklist-sources", { method: "POST", body: body as never });
@@ -92,5 +93,26 @@ describe("POST /api/checklist-sources", () => {
       assert.equal(out.status, 400, `accepted ${JSON.stringify(body)}`);
     }
     assert.deepEqual(onDisk(), before, "a refused body still reached the store");
+  });
+
+  test("a list past the bounds is refused, and changes nothing", async () => {
+    // One 6.7 MB POST once bloated settings.json and every /api/state broadcast for good.
+    const before = onDisk();
+    const many = Array.from({ length: MAX_CHECKLIST_NAMES + 1 }, (_, i) => `Notes ${i}`);
+    const bodies = [
+      { categories: many },
+      { teams: many },
+      { categories: ["x".repeat(MAX_CHECKLIST_NAME_LENGTH + 1)] },
+      { teams: ["Front of House\n[updater] forged"] },
+    ];
+    for (const body of bodies) {
+      const out = await save(body);
+      assert.equal(out.status, 400, `accepted ${JSON.stringify(body).slice(0, 80)}`);
+    }
+    assert.deepEqual(onDisk(), before, "a refused body still reached the store");
+    // The bounds themselves are still writable.
+    const most = { categories: many.slice(1), teams: ["y".repeat(MAX_CHECKLIST_NAME_LENGTH)] };
+    assert.equal((await save(most)).status, 200);
+    assert.deepEqual(onDisk(), most);
   });
 });

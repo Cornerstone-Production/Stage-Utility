@@ -7,13 +7,17 @@
 // means "handled, stop" (see RouteCtx). Ordering within this module is preserved.
 
 import { errorMessage } from "../errors.js";
-import { isStringList } from "../../types/is-record.js";
+import { isNameList } from "../../types/is-record.js";
 import { type RouteCtx, json, error, readJsonObject, replyFailure } from "./context.js";
 import { hostNames } from "../host-names.js";
 import { refuseUnansweredHost } from "./host-name-routes.js";
 import { stageController } from "../stage-controller.js";
 import { validateSidebarArrangement } from "../sidebar-arrangement.js";
 import { scrubCause } from "../scrub.js";
+
+/** How many context bar items a set may hold, and how long an item id may be. */
+export const MAX_BAR_ITEMS = 100;
+export const MAX_BAR_ITEM_LENGTH = 60;
 
 export async function displaySettingsRoutes(c: RouteCtx): Promise<void> {
   const { req, res, pathname, method } = c;
@@ -28,13 +32,12 @@ export async function displaySettingsRoutes(c: RouteCtx): Promise<void> {
     // rejected now that its absence is legal.
     if (method === "POST" && pathname === "/api/bar-items") {
       const body = await readJsonObject(req);
-      if (body.items !== undefined && !isStringList(body.items)) {
-        error(res, "body.items must be a string[]");
-        return;
-      }
-      if (body.mobileItems !== undefined && !isStringList(body.mobileItems)) {
-        error(res, "body.mobileItems must be a string[]");
-        return;
+      // Bounded: both sets ride every state broadcast.
+      for (const key of ["items", "mobileItems"] as const) {
+        if (body[key] !== undefined && !isNameList(body[key], MAX_BAR_ITEMS, MAX_BAR_ITEM_LENGTH)) {
+          error(res, `body.${key} must be at most ${MAX_BAR_ITEMS} item ids of up to ${MAX_BAR_ITEM_LENGTH} characters`);
+          return;
+        }
       }
       if (body.items === undefined && body.mobileItems === undefined) {
         error(res, "body.items or body.mobileItems (string[]) required");
