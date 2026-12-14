@@ -72,6 +72,8 @@ export function configExportFilename(at: number): string {
 /** How many plan-note categories or teams the checklist may name, and how long each name may be. */
 export const MAX_CHECKLIST_NAMES = 200;
 export const MAX_CHECKLIST_NAME_LENGTH = 100;
+/** Longest name a saved config snapshot may have. */
+export const MAX_SNAPSHOT_NAME_LENGTH = 100;
 
 export async function systemRoutes(c: RouteCtx): Promise<void> {
   const { req, res, pathname, method } = c;
@@ -289,8 +291,11 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
     // Save the current config as a named snapshot.
     if (method === "POST" && pathname === "/api/config/snapshots") {
       const body = await readJsonObject(req);
-      const name = typeof body.name === "string" ? body.name : "";
-      json(res, await configSnapshot.save(name), 201);
+      if (body.name !== undefined && !isLine(body.name, MAX_SNAPSHOT_NAME_LENGTH)) {
+        error(res, `body.name must be one line of at most ${MAX_SNAPSHOT_NAME_LENGTH} characters`);
+        return;
+      }
+      json(res, await configSnapshot.save(body.name ?? ""), 201);
       return;
     }
     // Recall a saved snapshot (apply + restart).
@@ -311,8 +316,8 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
     // Delete a saved snapshot.
     const snapDeleteMatch = pathname.match(/^\/api\/config\/snapshots\/([^/]+)$/);
     if (method === "DELETE" && snapDeleteMatch) {
-      await configSnapshot.delete(snapDeleteMatch[1]);
-      json(res, { ok: true });
+      if (await configSnapshot.delete(snapDeleteMatch[1])) json(res, { ok: true });
+      else error(res, "No such snapshot", 404);
       return;
     }
 

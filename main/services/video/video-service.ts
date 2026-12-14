@@ -2658,7 +2658,9 @@ class VideoService {
     return { ok: true, report };
   }
 
-  async usage(id: string): Promise<{ viewId: string; name: string }[]> {
+  /** The layouts bound to a feed; null when there is no such feed. */
+  async usage(id: string): Promise<{ viewId: string; name: string }[] | null> {
+    if (!(await loadFeedsFile()).feeds.some((f) => f.id === id)) return null;
     const out: { viewId: string; name: string }[] = [];
     for (const v of await viewsStore.load()) {
       if (!v.layout) continue;

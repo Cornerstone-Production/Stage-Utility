@@ -104,7 +104,9 @@ export async function videoRoutes(c: RouteCtx): Promise<void> {
 
   const usage = pathname.match(/^\/api\/video\/feeds\/([^/]+)\/usage$/);
   if (method === "GET" && usage) {
-    json(res, { layouts: await videoService.usage(decodeURIComponent(usage[1])) });
+    const layouts = await videoService.usage(decodeURIComponent(usage[1]));
+    if (layouts) json(res, { layouts });
+    else error(res, "No such feed", 404);
     return;
   }
 

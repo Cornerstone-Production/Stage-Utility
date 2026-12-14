@@ -86,3 +86,24 @@ describe("a partial-update field of the wrong type is a 400, and saves nothing",
     });
   }
 });
+
+describe("saved config snapshots", () => {
+  it("a name past 100 characters, or on two lines, is refused and saves nothing", async () => {
+    for (const name of ["n".repeat(101), "Sunday\nAM", 7]) {
+      const r = await post("/api/config/snapshots", { name });
+      assert.equal(r.status, 400, r.body);
+    }
+    assert.deepEqual((await callRoute(systemRoutes, "/api/config/snapshots")).json, []);
+  });
+
+  it("deleting one that is not there, or a malformed id, is 404; one that is, 200", async () => {
+    const saved = await post("/api/config/snapshots", { name: "n".repeat(100) });
+    assert.equal(saved.status, 201, saved.body);
+    const id = (saved.json as { id: string }).id;
+    const del = (p: string) => callRoute(systemRoutes, p, { method: "DELETE" });
+    assert.equal((await del("/api/config/snapshots/a.b")).status, 404);
+    assert.equal((await del("/api/config/snapshots/does-not-exist")).status, 404);
+    assert.equal((await del(`/api/config/snapshots/${id}`)).status, 200);
+    assert.equal((await del(`/api/config/snapshots/${id}`)).status, 404);
+  });
+});

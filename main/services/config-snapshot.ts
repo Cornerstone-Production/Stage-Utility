@@ -1075,9 +1075,16 @@ class ConfigSnapshotService {
     }
   }
 
-  async delete(id: string): Promise<void> {
-    if (!/^[A-Za-z0-9-]+$/.test(id)) throw new Error("Invalid snapshot id.");
-    await fs.rm(path.join(this.snapshotsDir(), `${id}.json`), { force: true });
+  /** False when no snapshot has that id: a malformed one, or one never saved or already deleted. */
+  async delete(id: string): Promise<boolean> {
+    if (!/^[A-Za-z0-9-]+$/.test(id)) return false;
+    try {
+      await fs.rm(path.join(this.snapshotsDir(), `${id}.json`));
+      return true;
+    } catch (err) {
+      if (isNotFound(err)) return false;
+      throw err;
+    }
   }
 
   /** Apply a saved snapshot by id (caller restarts after). */
