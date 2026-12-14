@@ -39,8 +39,7 @@ export async function videoRoutes(c: RouteCtx): Promise<void> {
       error(res, `${ports === null ? "ports" : "passwords"} must be 1, 0, true or false.`);
       return;
     }
-    // With passwords this GET answers live secrets, like the push address
-    // route below: a browser cross-site request is refused the same way.
+    // With passwords it answers live secrets: refuse a cross-origin browser read.
     if (passwords && refuseCrossOrigin(c)) return;
     const r = await videoService.exportBundle(url.searchParams.get("feeds"), ports, passwords);
     if (!r.ok) {
@@ -77,8 +76,6 @@ export async function videoRoutes(c: RouteCtx): Promise<void> {
     json(res, { path: await loadFfmpegPath(), status: publicFfmpegStatus(await findFfmpeg()) });
     return;
   }
-  // Saves the path (empty finds it automatically) and checks again; the same
-  // value saved twice is "check again".
   if (method === "PATCH" && pathname === "/api/video/ffmpeg") {
     const r = await setFfmpegPath(await readJsonObject(req));
     if (r.ok) {

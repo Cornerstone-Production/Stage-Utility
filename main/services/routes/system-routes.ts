@@ -1,9 +1,4 @@
-// system-routes.ts — Self-update + config snapshots
-//
-// In-app updates (check/apply/track/restart) and full config backup/restore.
-//
-// Extracted verbatim from remote-server.ts's route chain; a bare `return` still
-// means "handled, stop" (see RouteCtx). Ordering within this module is preserved.
+// system-routes.ts — in-app updates and config backup/restore.
 
 import { scrub } from "../scrub.js";
 import { isLine, isNameList, MAX_PATH_LENGTH } from "../../types/is-record.js";
@@ -21,12 +16,8 @@ import { attachmentDisposition, datedExportFilename } from "../export-filename.j
 import { isUpdateMode } from "../../types/state.js";
 import { MAX_CHECKLIST_NAME_LENGTH, MAX_CHECKLIST_NAMES } from "../settings-rules.js";
 
-/**
- * The update lock, enforced on a request that restarts the server: true when it may
- * go ahead. While a service is under way, a request without `override: true` is
- * answered 409 `locked` with the reasons; one with it goes ahead, and that is said on
- * `[updater]`, naming what it went ahead of.
- */
+/** The update lock: 409 `locked` while a service is under way (or its state is not
+ *  known) unless `override: true`; an override is logged. True when it may go ahead. */
 function lockAllows(c: RouteCtx, body: Record<string, unknown>, action: string): boolean {
   const lock = restartLock();
   if (!lock.active) return true;
@@ -65,25 +56,19 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       json(res, updater.getStatus());
       return;
     }
-    // What the operator has not yet been shown about the version now running.
     if (method === "GET" && pathname === "/api/update/notices") {
       json(res, { justUpdated: (await updateNoticesStore.load()).justUpdated });
       return;
     }
 
-    // Dismissed. Nothing else clears it — not a reload, not navigating away, not
-    // What's new — so a notice survives until somebody has actually seen it.
-    // The notes stay behind for What's new; only the acknowledgement goes.
+    // Only an explicit dismiss clears it; the notes stay for What's new.
     if (method === "POST" && pathname === "/api/update/notices/dismiss") {
       await dismissJustUpdated();
       json(res, { ok: true });
       return;
     }
 
-    // What's new: the running release's notes, read-only. Fetched from GitHub
-    // only when nothing is kept, and only because somebody pressed the button.
-    // A failure is a 200 with ok:false, not an error status: the dialog has an
-    // answer to draw for it, and the line saying why is already in the log.
+    // A failure is 200 ok:false: the dialog draws it, and the log has why.
     if (method === "GET" && pathname === "/api/update/release-notes") {
       json(res, await runningReleaseNotes());
       return;
@@ -122,7 +107,6 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       return;
     }
     if (method === "POST" && pathname === "/api/update/restart") {
-      // A restart interrupts displays as an update does: the same lock, enforced here as well as in the dialog.
       if (!lockAllows(c, await readBodyOrEmpty(req), "Restart")) return;
       try {
         json(res, updater.restart());
@@ -155,9 +139,7 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       return;
     }
 
-    // Which plan notes feed the pre-service checklist. Names, not ids — see
-    // stageController.setChecklistSources. Each list is optional; an omitted one is
-    // kept. Bounded: the lists ride every state broadcast and every backup.
+    // Names, not ids. Each list is optional; an omitted one is kept.
     if (method === "POST" && pathname === "/api/checklist-sources") {
       const body = await readJsonObject(req);
       for (const key of ["categories", "teams"] as const) {
@@ -204,7 +186,6 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
     }
 
     // ── Config snapshot (backup / restore) ──────────────────────────────────
-    // Download the full config (secrets excluded) as a .json file.
     if (method === "GET" && pathname === "/api/config/export") {
       const bundle = await configSnapshot.build();
       res.writeHead(200, {
@@ -214,7 +195,6 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       res.end(JSON.stringify(bundle, null, 2));
       return;
     }
-    // Restore an uploaded config bundle, then restart to apply.
     if (method === "POST" && pathname === "/api/config/import") {
       // A bundle restores host-names.json and the Public address, both answered names.
       if (refuseUnansweredHost(req, res)) return;
@@ -223,8 +203,7 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       if (!body) return;
       const wrapped = "bundle" in body;
       const bundle = wrapped ? body.bundle : body;
-      // Read only from the wrapper, and only a literal true. A bare bundle is a
-      // config file, and a config file cannot choose to take its own server id.
+      // Only the wrapper may claim the original's server id.
       const replacesOriginal = wrapped && body.replacesOriginal === true;
       // A restore restarts the server, so it takes the update lock; `override` too is read only from the wrapper.
       if (!lockAllows(c, wrapped ? body : {}, "Restoring a config backup")) return;
@@ -257,18 +236,15 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       json(res, await backupScheduler.setSchedule(fields));
       return;
     }
-    // Run one immediately — also how the operator proves the destination works.
     if (method === "POST" && pathname === "/api/backup/run") {
       json(res, await backupScheduler.runNow());
       return;
     }
 
-    // List saved snapshots.
     if (method === "GET" && pathname === "/api/config/snapshots") {
       json(res, await configSnapshot.list());
       return;
     }
-    // Save the current config as a named snapshot.
     if (method === "POST" && pathname === "/api/config/snapshots") {
       const body = await readJsonObject(req);
       if (body.name !== undefined && !isLine(body.name, MAX_SNAPSHOT_NAME_LENGTH)) {
@@ -283,7 +259,6 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       json(res, await configSnapshot.save(body.name ?? ""), 201);
       return;
     }
-    // Recall a saved snapshot (apply + restart).
     const snapRecallMatch = pathname.match(/^\/api\/config\/snapshots\/([^/]+)\/recall$/);
     if (method === "POST" && snapRecallMatch) {
       if (refuseUnansweredHost(req, res)) return;
@@ -298,7 +273,6 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       }
       return;
     }
-    // Delete a saved snapshot.
     const snapDeleteMatch = pathname.match(/^\/api\/config\/snapshots\/([^/]+)$/);
     if (method === "DELETE" && snapDeleteMatch) {
       if (await configSnapshot.delete(snapDeleteMatch[1])) json(res, { ok: true });
