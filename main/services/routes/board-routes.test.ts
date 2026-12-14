@@ -21,8 +21,8 @@ const { slotsStore } = await import("../slots-store.js");
 const { presetsStore } = await import("../presets-store.js");
 import type { SlotBoardDTO, SlotBoardMeta, StageState, View } from "../../types/stage.js";
 
-const TYPE = "st-b";
-const PLAN = "plan-b";
+const TYPE = "1101";
+const PLAN = "2101";
 
 type Mutable = {
   state: StageState;
@@ -350,7 +350,7 @@ describe("copying from a source with no layout", () => {
     const r = await call(boardRoutes, "/api/boards/b-left/copy-from", "POST", { fromBoardId: "b-right", target: { kind: "default", serviceTypeId: TYPE } });
     assert.equal(r.status, 200, JSON.stringify(r.json));
     assert.deepEqual(ids(await slotsStore.getDefault("b-left", TYPE)), ["keep1", "keep2"], "a copy of nothing blanked the target");
-    const byType = await call(boardRoutes, "/api/boards/b-left/copy-from", "POST", { fromServiceTypeId: "st-other", target: { kind: "default", serviceTypeId: TYPE } });
+    const byType = await call(boardRoutes, "/api/boards/b-left/copy-from", "POST", { fromServiceTypeId: "1109", target: { kind: "default", serviceTypeId: TYPE } });
     assert.equal(byType.status, 200);
     assert.deepEqual(ids(await slotsStore.getDefault("b-left", TYPE)), ["keep1", "keep2"], "same for a service type with no layout");
   });

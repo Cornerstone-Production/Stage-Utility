@@ -28,7 +28,7 @@ const custom = (id: string, objects: unknown[]) => ({
 });
 // A widget whose board kept its object id, as the boards migration names one.
 const grid = (id: string) => ({ id, x: 0, y: 0, w: 1, h: 1, z: 0, style: {}, config: { type: "slots-grid", boardId: id } });
-const row = (id: string) => ({ id, label: id, link: { kind: "static" as const } });
+const row = (id: string) => ({ id, link: { kind: "static" as const, label: id, color: "#334455" } });
 
 beforeEach(async () => {
   await viewsStore.save([

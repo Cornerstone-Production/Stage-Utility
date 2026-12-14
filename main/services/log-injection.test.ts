@@ -282,6 +282,8 @@ const REQUEST_FACING = [
   // Its one line names why a saved arrangement was refused, and the reason
   // quotes ids and headings a config restore put in the file.
   "sidebar-config-store.ts",
+  // Names a stored slot it skips; see requestFacingFiles().
+  "slot-shape.ts",
   "spl-recorder.ts",
   "stage-controller.ts",
   // The tidy runs after DELETE /api/stageplots/backgrounds/:id and a clean-up
@@ -682,6 +684,9 @@ function requestFacingFiles(): string[] {
     // Its one line says why a saved arrangement was refused, quoting ids and
     // headings a config restore put in the file.
     path.join(HERE, "sidebar-config-store.ts"),
+    // Names a stored slot it skips: the board id, service type, plan id and a
+    // saved layout's name, each of which arrived in a request body.
+    path.join(HERE, "slot-shape.ts"),
     path.join(HERE, "spl-recorder.ts"),
     path.join(HERE, "stage-controller.ts"),
     // Run by the stage-plot delete and clean-up routes; logs file names and errors.

@@ -46,7 +46,7 @@
 // link" migration below, which renames a field inside an individual slot and has
 // never had a version stamp of its own. Two independent lineages, same digits.
 
-import type { Slot, SlotBoardMeta, SlotLink } from "../types/stage.js";
+import type { Slot, SlotBoardMeta } from "../types/stage.js";
 import { stripResolvedFields } from "./slot-resolver.js";
 import { withFreshIds } from "./slot-boards.js";
 import { scrub } from "./scrub.js";
@@ -54,32 +54,8 @@ import { DataStore } from "./data-store.js";
 import { announceSlotsSaved } from "./boards-changed.js";
 import { assertSafeKey, isSafeKey } from "./safe-key.js";
 import { isRecord } from "../types/is-record.js";
-import { asArray, asObject, checked, refuse, required } from "./restore-check.js";
-
-/** v2 -> v3: a single `teamPositionName` + `notesStartsWith` becomes a `positions`
- *  range. Exported for tests. Total by design — DataStore does not deep-merge on
- *  load, so anything on disk must come back as a valid SlotLink. */
-export function migrateSlotLink(link: unknown): SlotLink {
-  const l = link as Record<string, unknown> | null;
-  if (!l || typeof l !== "object") return { kind: "pco", matchBy: "position", positions: [] };
-
-  if (l.kind === "static" || l.kind === "empty" || l.kind === "spacer") return l as unknown as SlotLink;
-  if (l.kind === "pco" && l.matchBy === "person") return l as unknown as SlotLink;
-
-  if (l.kind === "pco" && l.matchBy === "position") {
-    if (Array.isArray(l.positions)) return l as unknown as SlotLink; // already v3
-    const name = typeof l.teamPositionName === "string" ? l.teamPositionName.trim() : "";
-    const note = typeof l.notesStartsWith === "string" ? l.notesStartsWith.trim() : "";
-    if (!name) return { kind: "pco", matchBy: "position", positions: [] };
-    return {
-      kind: "pco",
-      matchBy: "position",
-      positions: [note ? { name, notesStartsWith: note } : { name }],
-    };
-  }
-
-  return { kind: "pco", matchBy: "position", positions: [] };
-}
+import { asArray, asObject, checked, refuse, required, restoredAround } from "./restore-check.js";
+import { migrateSlotLink, readableSlots, slotReadProblem, SlotShapeError } from "./slot-shape.js";
 
 /** SERIALISED defaults — the on-disk and API shape. Outer key = board id, inner
  *  key = serviceTypeId. */
@@ -110,6 +86,15 @@ export interface SlotsFile {
   /** Board -> the board a boot migration merged it into, while views.json may
    *  still point at it. Absent once the migration has finished. */
   pendingMerges?: Map<string, string>;
+  /** Entries of either half that are not a board's map at all (a hand edit),
+   *  kept exactly as stored so a write never drops them. No reader sees them. */
+  unreadable?: KeptAside;
+}
+
+/** Board ids whose stored value in a half is not a map, with that value. */
+export interface KeptAside {
+  defaults: Map<string, unknown>;
+  overrides: Map<string, unknown>;
 }
 
 /** The envelope as it is written to disk. `boards` is absent on a v3 file. */
@@ -149,7 +134,9 @@ export function describeSlotsTarget(target: SlotsTarget): string {
 
 // The file has held four shapes over its life, so what comes back off disk is
 // `unknown` and normalise() is the only thing that decides which one it is.
-const store = new DataStore<unknown>("slots.json", {}, "config", { restoreCheck: checked(checkRestoredSlots) });
+// `normalize` reads it as it is: normaliseSlotsFile is the one place that
+// decides which shape it is, a v0 list included, and reads anything else as empty.
+const store = new DataStore<unknown>("slots.json", {}, "config", { normalize: (raw) => raw, restoreCheck: checked(checkRestoredSlots) });
 // Every write, from whichever path, tells an open Mic slots page which boards it
 // changed: see boards-changed.ts.
 store.onSaved(announceSlotsSaved);
@@ -158,8 +145,9 @@ store.onSaved(announceSlotsSaved);
  * A restored slots.json, read the way a load reads it — any of the five shapes,
  * through normaliseSlotsFile — and held to what the slot routes take: every
  * board, service type and plan key one assertSafeKey accepts, every slot list a
- * list of objects, every override naming its service type, and every board a
- * non-blank name and a column width that is a positive number or null.
+ * list, every override naming its service type, and every board a non-blank
+ * name and a column width that is a positive number or null. A slot a reader
+ * cannot use is kept and logged, not refused.
  * Normalised on a copy, since the link migration edits slots in place; the file
  * is written as the backup holds it and migrated on the next load, as any old
  * file is.
@@ -172,8 +160,14 @@ function checkRestoredSlots(raw: unknown): unknown {
   const refuseKey = (key: string, where: string): void => {
     if (!isSafeKey(key)) refuse(`${where} have a key that is not allowed ("${key.slice(0, 40)}")`);
   };
+  // One bad slot never refuses a restore: it is restored as the backup holds it,
+  // said on a [config-snapshot] line, and skipped by every reader (see
+  // readableSlots). A list that is not a list is the file's shape, and refused.
   const slotList = (v: unknown, what: string): void => {
-    if (!asArray(v, what).every(isRecord)) refuse(`${what} must be a list of slots`);
+    asArray(v, what).forEach((slot, i) => {
+      const problem = slotReadProblem(slot);
+      if (problem) restoredAround(`slot ${i + 1} of ${what} (${problem})`, slot, "kept as it is, for the reader to skip");
+    });
   };
   // Checked on the RAW boards, not the normalised ones: normalising coerces a bad
   // name or width into something loadable, which is right for a file already on
@@ -211,6 +205,15 @@ function checkRestoredSlots(raw: unknown): unknown {
   return raw;
 }
 
+function emptyKept(): KeptAside {
+  return { defaults: new Map(), overrides: new Map() };
+}
+
+/** `{ unreadable }` when anything was kept aside, else nothing. */
+function withKept(kept: KeptAside): Pick<SlotsFile, "unreadable"> {
+  return kept.defaults.size || kept.overrides.size ? { unreadable: kept } : {};
+}
+
 function emptyFile(): SlotsFile {
   return { version: 4, boards: new Map(), defaults: new Map(), overrides: new Map() };
 }
@@ -226,12 +229,15 @@ function emptyFile(): SlotsFile {
  * chain on the way out.
  */
 export function serialiseSlotsFile(file: SlotsFile): SerialisedSlotsFile {
-  const defaults: SlotsDefaults = Object.fromEntries(
-    [...file.defaults].map(([key, byType]) => [key, Object.fromEntries(byType)]),
-  );
-  const overrides: SlotsOverrides = Object.fromEntries(
-    [...file.overrides].map(([key, byPlan]) => [key, Object.fromEntries(byPlan)]),
-  );
+  // Kept-aside entries first, so a board written since wins its own key.
+  const defaults: SlotsDefaults = Object.fromEntries([
+    ...(file.unreadable?.defaults ?? []),
+    ...[...file.defaults].map(([key, byType]) => [key, Object.fromEntries(byType)]),
+  ]);
+  const overrides: SlotsOverrides = Object.fromEntries([
+    ...(file.unreadable?.overrides ?? []),
+    ...[...file.overrides].map(([key, byPlan]) => [key, Object.fromEntries(byPlan)]),
+  ]);
   if (file.version === 3) return { version: 3, defaults, overrides };
   return {
     version: 4,
@@ -273,15 +279,18 @@ function toPendingMerges(raw: unknown): Map<string, string> {
   return out;
 }
 
-/** Rewrite every slot's link into the positions-range shape. Cheap and
- *  idempotent, so it runs on every load rather than needing a version stamp. */
+/** Rewrite every legacy single-position link into the positions-range shape.
+ *  Cheap and idempotent, so it runs on every load rather than needing a version
+ *  stamp. An entry that is not an object, and a link of any other shape, are
+ *  left exactly as stored: the readers skip what they cannot use. */
 function migrateLinks(sets: Slot[][]): boolean {
   let changed = false;
   for (const slots of sets) {
     if (!Array.isArray(slots)) continue;
     for (const slot of slots) {
-      const next = migrateSlotLink(slot?.link);
-      if (JSON.stringify(next) !== JSON.stringify(slot?.link)) {
+      if (!isRecord(slot)) continue;
+      const next = migrateSlotLink(slot.link);
+      if (next !== slot.link) {
         slot.link = next;
         changed = true;
       }
@@ -290,16 +299,17 @@ function migrateLinks(sets: Slot[][]): boolean {
   return changed;
 }
 
-/** One half of a record envelope as a nested Map. Inner values that are not
- *  objects are dropped: nothing but a `serviceTypeId -> Slot[]` (or
- *  `planId -> override`) map is a readable inner half, and carrying junk
- *  forward only re-persists it. */
-function toNestedMap<V>(half: unknown): Map<string, Map<string, V>> {
+/** One half of a record envelope as a nested Map. An inner value that is not
+ *  an object is no `serviceTypeId -> Slot[]` (or `planId -> override`) map, so
+ *  nothing reads it; it goes into `kept`, exactly as stored, and every write
+ *  puts it back. Dropping it here was saved by the next write. */
+function toNestedMap<V>(half: unknown, kept: Map<string, unknown>): Map<string, Map<string, V>> {
   const out = new Map<string, Map<string, V>>();
   if (!isRecord(half)) return out;
   for (const [key, inner] of Object.entries(half)) {
     if (!isRecord(inner)) {
-      console.warn(`[slots-store] ${scrub(key)}: not a board map, dropped (${typeof inner})`);
+      console.warn(`[slots-store] ${scrub(key)}: not a board map (${scrub(typeof inner)}), so no screen reads it; it stays saved as it is`);
+      kept.set(key, inner);
       continue;
     }
     out.set(key, new Map(Object.entries(inner) as [string, V][]));
@@ -311,7 +321,7 @@ function toNestedMap<V>(half: unknown): Map<string, Map<string, V>> {
 function allSlotSets(file: SlotsFile): Slot[][] {
   const sets: Slot[][] = [];
   for (const byType of file.defaults.values()) sets.push(...byType.values());
-  for (const byPlan of file.overrides.values()) for (const o of byPlan.values()) sets.push(o?.slots);
+  for (const byPlan of file.overrides.values()) for (const o of byPlan.values()) if (isRecord(o)) sets.push(o.slots);
   return sets;
 }
 
@@ -346,12 +356,14 @@ export function normaliseSlotsFile(raw: unknown): { file: SlotsFile; migrated: s
   // for the same reason the pair of halves is v3 below.
   if (raw.version === 4 || (isRecord(raw.boards) && isRecord(raw.defaults) && isRecord(raw.overrides))) {
     const pendingMerges = toPendingMerges(raw.pendingMerges);
+    const kept = emptyKept();
     const file: SlotsFile = {
       version: 4,
       boards: toBoardMap(raw.boards),
-      defaults: toNestedMap<Slot[]>(raw.defaults),
-      overrides: toNestedMap<SlotsOverride>(raw.overrides),
+      defaults: toNestedMap<Slot[]>(raw.defaults, kept.defaults),
+      overrides: toNestedMap<SlotsOverride>(raw.overrides, kept.overrides),
       ...(pendingMerges.size ? { pendingMerges } : {}),
+      ...withKept(kept),
     };
     const linksChanged = migrateLinks(allSlotSets(file));
     if (raw.version !== 4) return { file, migrated: "v4 envelope with no version stamp → restamped" };
@@ -369,11 +381,13 @@ export function normaliseSlotsFile(raw: unknown): { file: SlotsFile; migrated: s
   // persisted in that shape. No view or layout-object key is called "defaults"
   // AND "overrides" at the same time, so the pair is a safe signature.
   if (raw.version === 3 || (isRecord(raw.defaults) && isRecord(raw.overrides))) {
+    const kept = emptyKept();
     const file: SlotsFile = {
       version: 3,
       boards: new Map(),
-      defaults: toNestedMap<Slot[]>(raw.defaults),
-      overrides: toNestedMap<SlotsOverride>(raw.overrides),
+      defaults: toNestedMap<Slot[]>(raw.defaults, kept.defaults),
+      overrides: toNestedMap<SlotsOverride>(raw.overrides, kept.overrides),
+      ...withKept(kept),
     };
     const linksChanged = migrateLinks(allSlotSets(file));
     // A restamp is worth persisting and worth a line: it means the file on disk
@@ -383,9 +397,11 @@ export function normaliseSlotsFile(raw: unknown): { file: SlotsFile; migrated: s
     return { file, migrated: linksChanged ? "v2 links -> v3 position ranges" : null };
   }
 
-  // v1: Record<serviceTypeId, Slot[]> — at least one value is an array directly.
+  // v1: Record<serviceTypeId, Slot[]> — at least one value is an array
+  // directly. ANY value, not the first: a v1 file whose first value had been
+  // nulled read as v2, every list in it was dropped, and the emptied file saved.
   const values = Object.values(raw);
-  if (values.length > 0 && Array.isArray(values[0])) {
+  if (values.some(Array.isArray)) {
     const byType = new Map(Object.entries(raw) as [string, Slot[]][]);
     const file: SlotsFile = {
       version: 3,
@@ -400,7 +416,8 @@ export function normaliseSlotsFile(raw: unknown): { file: SlotsFile; migrated: s
   // v2: Record<key, Record<serviceTypeId, Slot[]>>. Becomes the DEFAULTS, board
   // for board, with no overrides — the day this lands, nothing on any screen
   // changes.
-  const file: SlotsFile = { version: 3, boards: new Map(), defaults: toNestedMap<Slot[]>(raw), overrides: new Map() };
+  const kept = emptyKept();
+  const file: SlotsFile = { version: 3, boards: new Map(), defaults: toNestedMap<Slot[]>(raw, kept.defaults), overrides: new Map(), ...withKept(kept) };
   const linksChanged = migrateLinks(allSlotSets(file));
   // An empty file is not a migration — a first run must not write and log. It
   // is also not a v3 file with something to migrate: a fresh install starts v4.
@@ -454,6 +471,32 @@ function writeInto(file: SlotsFile, w: SlotsWrite): void {
   byPlan.set(target.planId, { serviceTypeId: target.serviceTypeId, sortDate: target.sortDate ?? null, slots: stripResolvedFields(slots) });
 }
 
+/** Refuse a slot list a reader could not use. The routes hold incoming slots to
+ *  the stricter write check first; this is what every path into the file,
+ *  an import's included, cannot get past. */
+function assertReadable(slots: unknown, what: string): void {
+  if (!Array.isArray(slots)) throw new SlotShapeError(`${what} must be a list of slots`);
+  for (const [i, slot] of slots.entries()) {
+    const problem = slotReadProblem(slot);
+    if (problem) throw new SlotShapeError(`${what}: slot ${i + 1} ${problem}`);
+  }
+}
+
+/** Where a stored list is, for the line a reader logs about it. */
+const whereDefault = (boardId: string, serviceTypeId: string) => `board ${boardId} default:${serviceTypeId}`;
+const wherePlan = (boardId: string, planId: string) => `board ${boardId} plan:${planId}`;
+
+/** A stored override as a reader may use it: its slots readable, or null for a
+ *  record that is not an override at all. The file is not changed. */
+function readableOverride(boardId: string, planId: string, o: unknown): SlotsOverride | null {
+  if (!isRecord(o) || typeof o.serviceTypeId !== "string") return null;
+  return {
+    serviceTypeId: o.serviceTypeId,
+    sortDate: typeof o.sortDate === "string" ? o.sortDate : null,
+    slots: readableSlots(o.slots, wherePlan(boardId, planId)),
+  };
+}
+
 function assertTargetKeys(target: SlotsTarget): void {
   assertSafeKey(target.serviceTypeId, "serviceTypeId");
   if (target.kind === "plan") assertSafeKey(target.planId, "planId");
@@ -478,7 +521,8 @@ function copyLayouts(
   if (srcOverrides) {
     overrides = new Map();
     for (const [planId, override] of srcOverrides) {
-      overrides.set(planId, { ...override, slots: withFreshIds(override.slots, freshId) });
+      // A stored entry that is not an override is copied as it is.
+      overrides.set(planId, isRecord(override) ? { ...override, slots: withFreshIds(override.slots, freshId) } : override);
     }
   }
   return { defaults, overrides };
@@ -502,6 +546,7 @@ export const slotsStore = {
       defaults: new Map([...file.defaults].map(([id, byType]) => [id, new Map(byType)])),
       overrides: new Map([...file.overrides].map(([id, byPlan]) => [id, new Map(byPlan)])),
       ...(file.pendingMerges ? { pendingMerges: new Map(file.pendingMerges) } : {}),
+      ...(file.unreadable ? { unreadable: file.unreadable } : {}),
     };
   },
 
@@ -538,8 +583,14 @@ export const slotsStore = {
       assertSafeKey(boardId, "boardId");
       if (ids.has(boardId)) throw new Error(`slot board ${boardId} is named twice`);
       ids.add(boardId);
-      for (const serviceTypeId of layouts?.defaults?.keys() ?? []) assertTargetKeys({ kind: "default", serviceTypeId });
-      for (const [planId, o] of layouts?.overrides ?? []) assertTargetKeys({ kind: "plan", planId, serviceTypeId: o.serviceTypeId });
+      for (const [serviceTypeId, slots] of layouts?.defaults ?? []) {
+        assertTargetKeys({ kind: "default", serviceTypeId });
+        assertReadable(slots, `the slots for ${boardId}/${serviceTypeId}`);
+      }
+      for (const [planId, o] of layouts?.overrides ?? []) {
+        assertTargetKeys({ kind: "plan", planId, serviceTypeId: o.serviceTypeId });
+        assertReadable(o.slots, `the slots for ${boardId} on plan ${planId}`);
+      }
     }
     if (boards.length === 0) return;
     await mutate((file) => {
@@ -551,8 +602,14 @@ export const slotsStore = {
       file.version = 4;
       for (const { boardId, meta, layouts } of boards) {
         file.boards.set(boardId, { ...meta });
-        if (layouts?.defaults?.size) file.defaults.set(boardId, layouts.defaults);
-        if (layouts?.overrides?.size) file.overrides.set(boardId, layouts.overrides);
+        // Stripped as every other write is: an imported bundle's rows carry the
+        // names and readings they were resolved with on the machine that made it.
+        if (layouts?.defaults?.size) {
+          file.defaults.set(boardId, new Map([...layouts.defaults].map(([t, slots]) => [t, stripResolvedFields(slots)])));
+        }
+        if (layouts?.overrides?.size) {
+          file.overrides.set(boardId, new Map([...layouts.overrides].map(([p, o]) => [p, { ...o, slots: stripResolvedFields(o.slots) }])));
+        }
       }
       return file;
     });
@@ -616,6 +673,9 @@ export const slotsStore = {
       file.boards.delete(boardId);
       file.defaults.delete(boardId);
       file.overrides.delete(boardId);
+      // The operator deleted the board: what was stored under it goes with it.
+      file.unreadable?.defaults.delete(boardId);
+      file.unreadable?.overrides.delete(boardId);
       removed = true;
       return file;
     });
@@ -629,12 +689,30 @@ export const slotsStore = {
    * exception, and the plan ids it is keyed by mean nothing on the far end.
    */
   async allDefaults(): Promise<SlotsDefaults> {
-    return serialiseSlotsFile(await loadNormalised()).defaults;
+    const file = await loadNormalised();
+    return Object.fromEntries(
+      [...file.defaults].map(([boardId, byType]) => [
+        boardId,
+        Object.fromEntries([...byType].map(([typeId, slots]) => [typeId, readableSlots(slots, whereDefault(boardId, typeId))])),
+      ]),
+    );
   },
 
-  /** Every board's overrides — for pruning and for diagnostics. */
+  /** Every board's overrides — for pruning and for diagnostics. A stored entry
+   *  that is not an override is left out, and left in the file. */
   async allOverrides(): Promise<SlotsOverrides> {
-    return serialiseSlotsFile(await loadNormalised()).overrides;
+    const file = await loadNormalised();
+    return Object.fromEntries(
+      [...file.overrides].map(([boardId, byPlan]) => [
+        boardId,
+        Object.fromEntries(
+          [...byPlan].flatMap(([planId, o]) => {
+            const read = readableOverride(boardId, planId, o);
+            return read ? [[planId, read]] : [];
+          }),
+        ),
+      ]),
+    );
   },
 
   async getDefault(boardId: string, serviceTypeId: string): Promise<Slot[]> {
@@ -643,7 +721,7 @@ export const slotsStore = {
     assertSafeKey(boardId, "boardId");
     assertSafeKey(serviceTypeId, "serviceTypeId");
     const file = await loadNormalised();
-    return file.defaults.get(boardId)?.get(serviceTypeId) ?? [];
+    return readableSlots(file.defaults.get(boardId)?.get(serviceTypeId), whereDefault(boardId, serviceTypeId));
   },
 
   async setDefault(boardId: string, serviceTypeId: string, slots: Slot[]): Promise<void> {
@@ -651,6 +729,7 @@ export const slotsStore = {
     // legitimate board or service type is called "__proto__".
     assertSafeKey(boardId, "boardId");
     assertSafeKey(serviceTypeId, "serviceTypeId");
+    assertReadable(slots, "the slots");
     await mutate((file) => {
       writeInto(file, { boardId, target: { kind: "default", serviceTypeId }, slots });
       return file;
@@ -669,7 +748,7 @@ export const slotsStore = {
     assertSafeKey(boardId, "boardId");
     assertSafeKey(planId, "planId");
     const file = await loadNormalised();
-    return file.overrides.get(boardId)?.get(planId) ?? null;
+    return readableOverride(boardId, planId, file.overrides.get(boardId)?.get(planId));
   },
 
   async setOverride(
@@ -682,6 +761,7 @@ export const slotsStore = {
     assertSafeKey(boardId, "boardId");
     assertSafeKey(planId, "planId");
     assertSafeKey(serviceTypeId, "serviceTypeId");
+    assertReadable(slots, "the slots");
     await mutate((file) => {
       writeInto(file, { boardId, target: { kind: "plan", planId, serviceTypeId, sortDate }, slots });
       return file;
@@ -698,6 +778,7 @@ export const slotsStore = {
     for (const w of writes) {
       assertSafeKey(w.boardId, "boardId");
       assertTargetKeys(w.target);
+      assertReadable(w.slots, `the slots for ${w.boardId}`);
     }
     if (writes.length === 0) return;
     await mutate((file) => {
@@ -770,10 +851,10 @@ export const slotsStore = {
     if (!isSafeKey(boardId) || !isSafeKey(serviceTypeId)) return [];
     const file = await loadNormalised();
     if (planId && isSafeKey(planId)) {
-      const override = file.overrides.get(boardId)?.get(planId);
+      const override = readableOverride(boardId, planId, file.overrides.get(boardId)?.get(planId));
       if (override && override.serviceTypeId === serviceTypeId) return override.slots;
     }
-    return file.defaults.get(boardId)?.get(serviceTypeId) ?? [];
+    return readableSlots(file.defaults.get(boardId)?.get(serviceTypeId), whereDefault(boardId, serviceTypeId));
   },
 
   /**
@@ -790,6 +871,8 @@ export const slotsStore = {
     await mutate((file) => {
       for (const byPlan of file.overrides.values()) {
         for (const [planId, override] of byPlan) {
+          // Not an override at all: kept as stored, never aged out by a guess.
+          if (!isRecord(override) || typeof override.serviceTypeId !== "string") continue;
           if (!isExpired(planId, override.serviceTypeId, override.sortDate ?? null)) continue;
           byPlan.delete(planId);
           pruned++;
@@ -817,10 +900,11 @@ export const slotsStore = {
     let adopted = 0;
     await mutate((file) => {
       const byType = file.defaults.get(boardId) ?? new Map<string, Slot[]>();
-      const existing = byType.get(serviceTypeId) ?? [];
-      const fallback = byType.get("default") ?? [];
-      if (existing.length > 0 || fallback.length === 0) return null;
-      byType.set(serviceTypeId, fallback);
+      const existing: unknown = byType.get(serviceTypeId) ?? [];
+      const fallback: unknown = byType.get("default") ?? [];
+      // Something stored that is not a list is left where it is, either side.
+      if (!Array.isArray(existing) || existing.length > 0 || !Array.isArray(fallback) || fallback.length === 0) return null;
+      byType.set(serviceTypeId, fallback as Slot[]);
       byType.delete("default");
       file.defaults.set(boardId, byType);
       adopted = fallback.length;

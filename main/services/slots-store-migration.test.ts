@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test, describe } from "node:test";
 
-import { migrateSlotLink } from "./slots-store.js";
+import { migrateSlotLink } from "./slot-shape.js";
 
 describe("v2 -> v3 slot link migration", () => {
   test("a position + note becomes a single-entry range", () => {
@@ -50,9 +50,12 @@ describe("v2 -> v3 slot link migration", () => {
     }
   });
 
-  test("garbage becomes an unconfigured position link rather than throwing", () => {
-    // DataStore does not deep-merge on load, so a hand-edited file can hold anything.
-    assert.deepEqual(migrateSlotLink(null), { kind: "pco", matchBy: "position", positions: [] });
-    assert.deepEqual(migrateSlotLink({ kind: "pco", matchBy: "banana" }), { kind: "pco", matchBy: "position", positions: [] });
+  test("anything but the legacy shape comes back as it is, for the readers to skip", () => {
+    // DataStore does not deep-merge on load, so a hand-edited file can hold
+    // anything. Rewriting it into an empty position link used to be saved over
+    // the operator's slot by the next write.
+    assert.equal(migrateSlotLink(null), null);
+    const odd = { kind: "pco", matchBy: "banana" };
+    assert.equal(migrateSlotLink(odd), odd);
   });
 });

@@ -18,6 +18,7 @@ import { stageController } from "./stage-controller.js";
 import { settingsStore } from "./settings-store.js";
 import { slotsStore, type NewBoard } from "./slots-store.js";
 import { stripResolvedFields } from "./slot-resolver.js";
+import { slotListProblem } from "./slot-shape.js";
 import { PatchLinksNotUpdated, patchStore } from "./patch-store.js";
 import { presetsStore } from "./presets-store.js";
 import { scrub, scrubCause } from "./scrub.js";
@@ -81,7 +82,8 @@ function assertBundle(b: unknown): asserts b is ViewBundle {
   if (sd != null && typeof sd !== "object") throw new Error("import — sideData is not an object");
   for (const [key, byServiceType] of Object.entries((sd?.slots ?? {}) as Record<string, unknown>)) {
     for (const [st, rows] of Object.entries((byServiceType ?? {}) as Record<string, unknown>)) {
-      if (!Array.isArray(rows)) throw new Error(`import — slot rows for ${key}/${st} are not a list`);
+      const problem = slotListProblem(rows);
+      if (problem) throw new Error(`import — the slot rows for ${key}/${st}: ${problem}`);
     }
   }
   if (sd?.boards != null) {
@@ -166,7 +168,8 @@ function assertBundle(b: unknown): asserts b is ViewBundle {
       if (typeof p.id !== "string" || !p.id || typeof p.name !== "string") {
         throw new Error("import — a preset has no id or name");
       }
-      if (!Array.isArray(p.slots)) throw new Error(`import — preset "${p.name}" has no slot list`);
+      const problem = slotListProblem(p.slots);
+      if (problem) throw new Error(`import — preset "${p.name}": its slots ${problem}`);
     }
   }
 }

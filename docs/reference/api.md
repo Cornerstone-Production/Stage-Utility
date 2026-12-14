@@ -98,7 +98,7 @@ stage-plot image, 25 MB for a stage-plot PDF), 64 MB for a bundle (`/api/config/
 | GET | `/api/pco/live` | Planning Center Live's current item and mode, fetched from Planning Center on each call — the payload the `pco:live` channel pushes. `null` with no credentials or no plan selected |
 | POST | `/api/allowed-service-types` | Set the allowlist: `{ids: string[]}` (`400` when `ids` is not an array). Answers the state |
 | POST | `/api/plan-switcher-mode` | How the Mic slots page's plan switcher steps (`{mode: "within-type" \| "upcoming"}`). Editor-only — it changes nothing the screens follow |
-| POST | `/api/slots` | Save the slots of the board a display shows (`{slots, displayId?}`; `400` when `slots` is not an array, `404` for a `displayId` that names no display or a display showing no board, and the primary display when it is omitted). An alias onto the [board](#slot-boards) |
+| POST | `/api/slots` | Save the slots of the board a display shows (`{slots, displayId?}`; `400` when `slots` is not a [list of slots](#slot-boards), `404` for a `displayId` that names no display or a display showing no board, and the primary display when it is omitted). An alias onto the [board](#slot-boards) |
 | POST | `/api/show-qr` | Toggle the connect QR on the display |
 
 **Views, displays & layouts**
@@ -140,7 +140,7 @@ stage-plot image, 25 MB for a stage-plot PDF), 64 MB for a bundle (`/api/config/
 | GET / PUT | `/api/messaging` | The groups (`{id, name}`), quick messages and quick replies, and the `version` they are at. `PUT` replaces all three — `{version, groups, quickMessages, quickReplies}`, `version` being the one the body was built from and a new group carrying no `id` — answers `200` with what is stored (at the next `version`), `409` with code `config-changed` when `version` is not the stored one (another window saved first; nothing is changed, so reload and make the change again), and `400` with the reason for a body with no `version` or past a limit: 20 groups of 1–40 characters, names unique without regard to case and never `Everyone`; 24 quick messages of 1–280; 12 quick replies of 1–60; a group `id` the server never issued. A group left out of the body is deleted and comes off every screen that held it; if that last step fails the config is still saved and the answer is `500` with code `groups-not-cleared`, and the next `PUT` retries it, built from a fresh `GET`'s `version` (the `500` carries none, and a `PUT` with the old version is `409`) |
 | POST | `/api/bar-items` | Set the context bar's items and order. `{items}` for the desktop bar, `{mobileItems}` for the phone's own set (empty = follow the desktop bar). Either may be omitted and is then left as it stands. Answers the state |
 | POST | `/api/sidebar` | Set how the [sidebar](../features/operator-app.md#customizing-the-sidebar) is arranged: `{sections, hidden}`. Each section is `{id, label, kind, members}`: `kind` is `top` (the unnamed group Home sits in, label `""`), `consoles` or `pages`; `label` is 1–40 characters once trimmed; `members` are page ids (`patch`, `stageplots`, `advanced`: each destination's stable id, never its path, so a renamed route keeps its place) or `console:<viewId>`, in order. `hidden` lists page ids taken out of the sidebar. A page in neither goes to its default section, and `{sections: [], hidden: []}` is the default arrangement. Answers the state; `400` with the reason for an unknown kind, a repeated section id or page, a page in Consoles or a console outside it, more than one top group or Consoles section (or a non-empty list missing either), Advanced or a console in `hidden`, or a label that is empty or too long. Console ids that are not a view on this server are left out of what is saved, and a refusal is logged on `[sidebar]`. A console is hidden with its view's `showInSidebar`, not here |
-| GET / POST | `/api/layout-templates` | List / save a custom-layout template (`{name, layout}`, `layout` an object with an `objects` array and a canvas with numeric `width` and `height`; `400` otherwise). Saving answers `201` with the list |
+| GET / POST | `/api/layout-templates` | List / save a custom-layout template (`{name, layout}`, `layout` an object with an `objects` array, every object (children included) an object with a `config` object, and a canvas with numeric `width` and `height`; `400` otherwise, on `PATCH /api/layout-templates/:id`, a view's `layout` and a new screen's `layout` too). Saving answers `201` with the list |
 | PATCH / DELETE | `/api/layout-templates/:id` | Update (`{name?, layout?}`, at least one) / delete a template. Both answer the list |
 | GET / POST | `/api/layout-groups` | List / save a reusable object group (`{name, object}`; `201`, answering the list) |
 | DELETE | `/api/layout-groups/:id` | Delete a group. Answers the list |
@@ -159,8 +159,25 @@ layouts on a board the write lands on. Read by `POST /api/views/:id/slots`, `POS
 
 A `target` that is present but malformed is a `400`, not a fall back to the
 default, and a `{"kind":"plan"}` target naming a service type the plan does not
-belong to is a `400` as well. An unknown board, view, layout object or plan is a `404`.
+belong to is a `400` as well. `serviceTypeId` and `planId` are Planning Center ids
+(digits only), and a plan target's optional `sortDate` is a date of at most 40
+characters. An unknown board, view, layout object or plan is a `404`; a board,
+service type or plan id of `__proto__`, `constructor` or `prototype` is a `400`.
 See [Mic slots](../slots.md#defaults-and-this-week).
+
+**`slots` on a slot write.** Every route that takes a `slots` list (`POST
+/api/slots`, `POST /api/views/:id/slots`, `POST /api/layout-objects/:id/slots`,
+`POST /api/views/resolve-slots`, each entry of `POST /api/boards/slots`, `POST
+/api/presets/import`, `PATCH /api/presets/:id` and the rows and saved layouts in
+`POST /api/views/import`) holds it to one shape, and answers `400` naming the
+first slot that breaks it: at most 500 slots, each an object with a text `id`
+and a `link` of a known kind (`pco` by `person` with a text `personId`, or by
+`position` with at most 50 `positions`; `static` with a text `label`; `empty`;
+`spacer`), every text field one line of at most 200 characters, bindings
+`{providerId, channelId}` or `null`, `chargeSource` one of `mic`, `charger` or
+`off`, and `widthIn` more than 0 and at most 48. Other fields are kept. A slot
+already saved that a reader cannot use is skipped on screen and left in the
+file as it is (see [Updates and logs](../ops/updates-and-logs.md)).
 
 ### Slot boards
 
@@ -172,8 +189,8 @@ above are aliases onto the board their view or object shows. See
 | Method | Path | Does |
 |---|---|---|
 | GET | `/api/boards` | Every board, by name: `[{id, name, columnWidthIn, createdAt, shownOn}]`. `shownOn` is `[{kind: "view" \| "object", id, name, viewId}]` — each slots view, and each slots-grid object with the view holding it |
-| POST | `/api/boards` | Create one: `{name, from?, target?}`. `from` is `{boardId}` (a copy of every layout on that board, fresh slot ids) or `{presetId}` (a saved layout, placed under `target`, else the current service type's default). `201 {id, boards}`. A blank name is `400`; an unknown board or preset `404`; a plan `target` is checked as a slot save checks it (`400` for a plan of another service type), and a refused body makes no board |
-| PATCH | `/api/boards/:id` | `{name?, columnWidthIn?}` — rename, and set the charger column width in inches (`null`: not aligned). Answers the list. A blank name or a width that is not a positive number is `400` |
+| POST | `/api/boards` | Create one: `{name, from?, target?}`. `from` is `{boardId}` (a copy of every layout on that board, fresh slot ids) or `{presetId}` (a saved layout, placed under `target`, else the current service type's default). `201 {id, boards}`. A blank name, or one over 80 characters or of more than one line, is `400`; an unknown board or preset `404`; a saved layout holding a slot the server cannot read is `400`; a plan `target` is checked as a slot save checks it (`400` for a plan of another service type), and a refused body makes no board |
+| PATCH | `/api/boards/:id` | `{name?, columnWidthIn?}` — rename, and set the charger column width in inches (`null`: not aligned). Answers the list. A blank name, a name over 80 characters or of more than one line, or a width that is not more than 0 and at most 48, is `400` |
 | POST | `/api/boards/:id/duplicate` | A copy of every layout, fresh slot ids, named `{name}` or `<name> copy`. `201 {id, boards}` |
 | DELETE | `/api/boards/:id` | Body `{replacement}`, a board id or `null`, required. Every slots view and slots-grid object showing the board is pointed at `replacement` (or at nothing), then the board and all its layouts are deleted. `400` without `replacement`, or when it is the board itself; `404` for an unknown one |
 | GET | `/api/boards/:id/targets?serviceTypeId=&planId=` | The board's default and one plan's override, as the per-view `slot-targets` answers, with `defaultRev` and `overrideRev`: the revision of each |
@@ -228,7 +245,7 @@ others. See [Health from the screens](../integrations/video-feeds.md#health-from
 | POST | `/api/presets` | Snapshot the current slots under a name: `{name, boardId?}` saves what that board shows and records it as the layout's `boardId`; otherwise `{name, viewId?}` saves the board the view shows (`displayId` is read when `viewId` is absent; with neither, the primary display). `400` for a blank name |
 | POST | `/api/presets/import` | Add one from data: `{name, slots, boardId?}`. `boardId` records the board the layout came from, which is where recalling it defaults; an unknown board is `404`, a blank one `400` |
 | POST | `/api/presets/reorder` | `{ids: string[]}` |
-| POST | `/api/presets/:id/apply` | Write it onto the board a view shows: `{viewId, target?}` (`displayId` is read when `viewId` is absent), taking the same optional `target` as a slot save. Answers the state plus `appliedViewId`, the view that was written. `404` or `400` as a slot save refuses |
+| POST | `/api/presets/:id/apply` | Write it onto the board a view shows: `{viewId, target?}` (`displayId` is read when `viewId` is absent), taking the same optional `target` as a slot save. Answers the state plus `appliedViewId`, the view that was written. `404` or `400` as a slot save refuses, and `400` for a saved layout holding a slot the server cannot read (nothing is written; save over it to replace that slot) |
 | PATCH | `/api/presets/:id` | `{name?}` renames; `{slots, boardId?}` replaces its slots (never with none: `400`) and records the board they came from, or `{overwriteFromDisplayId}` overwrites it from that view's current slots: the board a slots view shows, or the one a custom view's single slots widget shows (`400` when that is none, or no slots). A refused body writes nothing, a `name` beside it included |
 | DELETE | `/api/presets/:id` | Delete |
 

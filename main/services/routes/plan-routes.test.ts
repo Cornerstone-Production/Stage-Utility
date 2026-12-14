@@ -29,7 +29,7 @@ pcoService.listServiceTypes = async () => [{ id: "st-1", name: "Sunday AM" }, { 
 (stageController as unknown as Record<string, unknown>).pcoAppId = "app";
 (stageController as unknown as Record<string, unknown>).pcoSecret = "secret";
 
-const row = (id: string) => ({ id, label: id, link: { kind: "static" as const } });
+const row = (id: string) => ({ id, link: { kind: "static" as const, label: id, color: "#334455" } });
 
 beforeEach(async () => {
   await viewsStore.save([{ id: "view-1", name: "Mic Board", kind: "slots", createdAt: 0, layout: null }] as never);

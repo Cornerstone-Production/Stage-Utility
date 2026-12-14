@@ -23,6 +23,7 @@ import { serviceTypeIdsRefusal } from "../servicecue-config-store.js";
 import { RolesRefused } from "../servicecue-roles-store.js";
 import { scrub, scrubCause } from "../scrub.js";
 import { errorMessage } from "../errors.js";
+import { slotsBodyProblem } from "../slots-target-body.js";
 
 export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
   const { req, res, pathname, url, method } = c;
@@ -321,8 +322,9 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
 
     if (method === "POST" && pathname === "/api/slots") {
       const body = await readJsonObject(req);
-      if (!Array.isArray(body.slots)) {
-        error(res, "body.slots (array) required");
+      const slotsProblem = slotsBodyProblem(body.slots);
+      if (slotsProblem) {
+        error(res, slotsProblem);
         return;
       }
       // Optional displayId — defaults to primary display if omitted.

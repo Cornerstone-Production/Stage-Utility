@@ -7,12 +7,24 @@
 
 import type { LayoutObject } from "../types/views.js";
 
-/** Visit every object, parent before children. */
+/** An entry a walker hands to its callback: an object with a `config` object.
+ *  Anything else (a hand-edited or restored file: `null`, or `config: null`)
+ *  is no layout object any reader can draw, and a callback reading
+ *  `o.config.type` on it made every boot exit. */
+function isWalkable(o: unknown): o is LayoutObject {
+  if (typeof o !== "object" || o === null) return false;
+  const config = (o as { config?: unknown }).config;
+  return typeof config === "object" && config !== null;
+}
+
+/** Visit every object, parent before children. An entry that is not a layout
+ *  object (see isWalkable) is skipped, not visited. */
 export function walkLayoutObjects(
   objects: readonly LayoutObject[],
   visit: (o: LayoutObject) => void,
 ): void {
   for (const o of objects) {
+    if (!isWalkable(o)) continue;
     visit(o);
     if (o.children?.length) walkLayoutObjects(o.children, visit);
   }
@@ -32,6 +44,8 @@ export function mapLayoutObjects(
 ): LayoutObject[] {
   let changed = false;
   const out = objects.map((o) => {
+    // Not a layout object: kept where it is, unmapped, so a rewrite never drops it.
+    if (!isWalkable(o)) return o;
     const self = map(o);
     const kids = self.children?.length ? mapLayoutObjects(self.children, map) : self.children;
     const next = kids === self.children ? self : { ...self, children: kids };

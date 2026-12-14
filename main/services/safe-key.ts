@@ -28,6 +28,12 @@ export function isSafeKey(key: string): boolean {
   return !FORBIDDEN.has(key);
 }
 
+/** A key refused by assertSafeKey. Every such key arrives from a request or a
+ *  file, so it is the caller's input that is wrong: a 400, not a 500. */
+export class UnsafeKeyError extends Error {
+  readonly status = 400;
+}
+
 /**
  * Throw if `key` would write through to the prototype chain.
  *
@@ -36,7 +42,7 @@ export function isSafeKey(key: string): boolean {
  */
 export function assertSafeKey(key: string, what: string): void {
   if (!isSafeKey(key)) {
-    throw new Error(`${what}: "${key}" is not an allowed identifier`);
+    throw new UnsafeKeyError(`${what}: "${key}" is not an allowed identifier`);
   }
 }
 

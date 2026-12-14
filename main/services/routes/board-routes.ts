@@ -11,7 +11,7 @@
 import { type RouteCtx, json, error, readJsonObject } from "./context.js";
 import { isRecord } from "../../types/is-record.js";
 import { scrub } from "../scrub.js";
-import { readSlotsTarget, INVALID_TARGET, TARGET_ERROR } from "../slots-target-body.js";
+import { readSlotsTarget, slotsBodyProblem, INVALID_TARGET, TARGET_ERROR } from "../slots-target-body.js";
 import type { SlotsTarget } from "../slots-store.js";
 import { SlotsNotFoundError, stageController } from "../stage-controller.js";
 import type { Slot } from "../../types/stage.js";
@@ -22,11 +22,6 @@ function boardFailure(res: RouteCtx["res"], err: unknown): void {
   if (!(err instanceof SlotsNotFoundError)) throw err;
   if (err.body) json(res, { error: err.message, ...err.body }, err.status);
   else error(res, err.message, err.status);
-}
-
-/** A list of slot objects, or null. */
-function slotList(v: unknown): Slot[] | null {
-  return Array.isArray(v) && v.every(isRecord) ? (v as unknown as Slot[]) : null;
 }
 
 export async function boardRoutes(c: RouteCtx): Promise<void> {
@@ -80,15 +75,10 @@ export async function boardRoutes(c: RouteCtx): Promise<void> {
       const e = isRecord(raw) ? raw : {};
       const boardId = typeof e.boardId === "string" && e.boardId ? e.boardId : null;
       const label = boardId ? `Board "${stageController.describeBoard(boardId)}"` : `Entry ${i + 1}`;
-      const slots = slotList(e.slots);
       const target = readSlotsTarget(e.target);
       const problem = !boardId
         ? "has no boardId"
-        : !slots
-          ? "body.slots must be a list of slots"
-          : target === INVALID_TARGET
-            ? TARGET_ERROR
-            : null;
+        : (slotsBodyProblem(e.slots) ?? (target === INVALID_TARGET ? TARGET_ERROR : null));
       if (problem) {
         console.warn(`[boards] save-all refused, nothing written: ${scrub(label)}: ${scrub(problem)}`);
         error(res, `${label}: ${problem}`);
@@ -96,7 +86,7 @@ export async function boardRoutes(c: RouteCtx): Promise<void> {
       }
       // `rev`, when given, is the revision the page read; a stale one is a 409.
       const rev = typeof e.rev === "string" ? e.rev : undefined;
-      entries.push({ boardId: boardId!, slots: slots!, ...(target ? { target: target as SlotsTarget } : {}), ...(rev !== undefined ? { rev } : {}) });
+      entries.push({ boardId: boardId!, slots: e.slots as Slot[], ...(target ? { target: target as SlotsTarget } : {}), ...(rev !== undefined ? { rev } : {}) });
     }
     try {
       json(res, await stageController.saveBoards(entries));

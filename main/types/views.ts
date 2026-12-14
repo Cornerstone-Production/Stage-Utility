@@ -1553,6 +1553,32 @@ export function isLayoutShape(v: unknown): v is LayoutDTO {
   );
 }
 
+/** Every object in a layout tree a record whose `config` is a record, at
+ *  every depth. */
+function objectsReadable(objects: unknown): boolean {
+  if (!Array.isArray(objects)) return false;
+  return objects.every((o) => {
+    if (!o || typeof o !== "object" || Array.isArray(o)) return false;
+    const { config, children } = o as { config?: unknown; children?: unknown };
+    if (!config || typeof config !== "object" || Array.isArray(config)) return false;
+    return children === undefined || objectsReadable(children);
+  });
+}
+
+/**
+ * A layout as a ROUTE takes it: isLayoutShape, and every object (children
+ * included) an object with a `config` object. A null object or one with no
+ * config used to reach the controller and answer 500. Stored layouts and old
+ * bundles are held only to isLayoutShape, and the walkers skip what is not an
+ * object.
+ */
+export function isLayoutBody(v: unknown): v is LayoutDTO {
+  return isLayoutShape(v) && objectsReadable(v.objects);
+}
+
+export const LAYOUT_BODY_ERROR =
+  "body.layout must be an object with an objects array, every object having a config object, and a canvas of numeric width and height";
+
 /** A view's `slotsLayout` as PATCH /api/views/:id and a restore take it: an
  *  object, or null for the default. An array is neither. */
 export function isSlotsLayoutValue(v: unknown): v is ViewSlotsLayout | null {

@@ -14,6 +14,8 @@ import {
   viewBoardId,
   repointBoards,
 } from "./slot-boards.js";
+import { MAX_COLUMN_WIDTH_IN, readableSlots } from "./slot-shape.js";
+import { hasUnsafeText } from "./unsafe-text.js";
 import { checkBoards, noCapsuleSlots } from "./board-check.js";
 import { mapLayoutObjects, walkLayoutObjects } from "./layout-walk.js";
 import type { OwnedBy } from "../types/automation.js";
@@ -224,6 +226,9 @@ export const ROSTER_WINDOW_INTERVAL_MS = 60_000;
 function slotsRev(rows: Slot[] | null): string {
   return createHash("sha1").update(JSON.stringify(rows)).digest("hex").slice(0, 16);
 }
+
+/** Longest name a slot board may have, as long as the app's own name. */
+export const MAX_BOARD_NAME = 80;
 
 export class SlotsNotFoundError extends Error {
   readonly code = "slots-target";
@@ -3219,10 +3224,16 @@ export class StageController {
       .sort((a, b) => a.name.localeCompare(b.name) || (a.id < b.id ? -1 : 1));
   }
 
-  /** A name a board may have: trimmed and not blank. */
+  /** A name a board may have: trimmed, not blank, one line, and at most
+   *  MAX_BOARD_NAME characters. It is drawn on one line on the Mic slots page
+   *  and quoted in every refusal that names the board. */
   private boardName(name: unknown): string {
     const trimmed = typeof name === "string" ? name.trim() : "";
     if (!trimmed) throw new SlotsNotFoundError("A board needs a name.", 400);
+    if (hasUnsafeText(trimmed)) throw new SlotsNotFoundError("A board name must be one line of text.", 400);
+    if (trimmed.length > MAX_BOARD_NAME) {
+      throw new SlotsNotFoundError(`A board name can be at most ${MAX_BOARD_NAME} characters.`, 400);
+    }
     return trimmed;
   }
 
@@ -3249,7 +3260,7 @@ export class StageController {
       // The same check a slot save makes: an override under another type's plan
       // is one resolve never shows and pruning never dates.
       await this.assertTargetPlanBelongs(into);
-      const slots = preset.slots.map((s) => ({ ...s, id: randomUUID() }));
+      const slots = this.presetSlots(preset).map((s) => ({ ...s, id: randomUUID() }));
       const dated = this.datedTarget(into);
       const layouts =
         dated.kind === "default"
@@ -3270,8 +3281,11 @@ export class StageController {
     const before = this.boards.get(this.boardFor("board", boardId)) as SlotBoardMeta;
     const name = patch.name !== undefined ? this.boardName(patch.name) : undefined;
     const cw = patch.columnWidthIn;
-    if (cw !== undefined && cw !== null && positiveOrNull(cw) === null) {
-      throw new SlotsNotFoundError("A column width must be a positive number of inches, or null.", 400);
+    if (cw !== undefined && cw !== null && (positiveOrNull(cw) === null || cw > MAX_COLUMN_WIDTH_IN)) {
+      throw new SlotsNotFoundError(
+        `A column width must be more than 0 and at most ${MAX_COLUMN_WIDTH_IN} inches, or null.`,
+        400,
+      );
     }
     const saved = await slotsStore.updateBoard(boardId, { ...(name !== undefined ? { name } : {}), ...(cw !== undefined ? { columnWidthIn: cw } : {}) });
     if (!saved) throw new SlotsNotFoundError(`There is no board ${boardId}.`);
@@ -4237,11 +4251,30 @@ export class StageController {
     console.log(`[stage-controller] applyPreset "${scrub(preset.name)}" (${scrub(id)}) for view=${scrub(viewId)}`);
 
     // Deep-clone with fresh slot ids so applied slots are independent of the preset.
-    const slots: Slot[] = preset.slots.map((s) => ({ ...s, id: randomUUID() }));
+    const slots: Slot[] = this.presetSlots(preset).map((s) => ({ ...s, id: randomUUID() }));
     // Lands on whichever target the editor is showing: recalling an arrangement
     // while looking at this week's board must not rewrite the type's default.
     const state = await this.setViewSlots(viewId, slots, slotsTarget);
     return { state, viewId };
+  }
+
+  /**
+   * A saved layout's slots, to recall. Refused (400) when any of them cannot
+   * be read: recalling the rest would report success having placed less than
+   * the layout holds. The preset stays saved as it is, and the log names each
+   * slot (readableSlots); saving over it replaces them.
+   */
+  private presetSlots(preset: SlotPreset): Slot[] {
+    const stored: unknown = preset.slots;
+    const slots = readableSlots(stored, `saved layout "${preset.name}"`);
+    const unreadable = Array.isArray(stored) ? stored.length - slots.length : 1;
+    if (unreadable > 0) {
+      throw new SlotsNotFoundError(
+        `The saved layout "${preset.name}" has ${unreadable === 1 ? "a slot" : `${unreadable} slots`} the server cannot read, so it was not recalled. The log names ${unreadable === 1 ? "it" : "them"}; save over the layout to replace ${unreadable === 1 ? "it" : "them"}.`,
+        400,
+      );
+    }
+    return slots;
   }
 
   async deletePreset(id: string): Promise<SlotPreset[]> {

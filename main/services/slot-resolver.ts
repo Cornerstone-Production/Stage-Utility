@@ -135,11 +135,18 @@ export function slotDevice(slot: Slot, deviceStatuses: ReadonlyMap<string, Devic
   };
 }
 
+/** A stored field as text: anything that is not text reads as "". The readers
+ *  skip a slot whose types are wrong (see readableSlots), so this is the floor
+ *  under them, not the check. */
+function text(v: unknown): string {
+  return typeof v === "string" ? v : "";
+}
+
 // Normalize a PCO team-position name so sub-variants group with their base:
 // a trailing parenthetical is dropped, e.g. "Vocals (BGVs)" → "vocals". This
 // lets a BGV (or any "Vocals (…)" role) fill the shared "Vocals" note slots.
-function normalizePosition(name: string | null | undefined): string {
-  return (name ?? "").replace(/\s*\([^)]*\)\s*$/, "").trim().toLowerCase();
+function normalizePosition(name: unknown): string {
+  return text(name).replace(/\s*\([^)]*\)\s*$/, "").trim().toLowerCase();
 }
 
 /** True when a name ends in a "(…)" sub-variant, e.g. "Audio (MON)". */
@@ -157,18 +164,18 @@ const hasVariant = (name: string): boolean => /\([^)]*\)$/.test(name);
  * Adding the FOH slot appeared to fix it only because the two then competed for
  * distinct people and happened to land the right way round.
  */
-function positionKey(name: string | null | undefined): string {
-  const t = (name ?? "").trim().toLowerCase();
+function positionKey(name: unknown): string {
+  const t = text(name).trim().toLowerCase();
   return hasVariant(t) ? t : normalizePosition(t);
 }
 
 /** Does `memberPosition` satisfy a slot configured for `configured`? */
-export function positionMatches(configured: string | null | undefined, memberPosition: string | null | undefined): boolean {
+export function positionMatches(configured: unknown, memberPosition: unknown): boolean {
   const key = positionKey(configured);
   if (!key) return false;
   // An explicitly-named variant is exact; a base name covers its sub-variants.
   return hasVariant(key)
-    ? key === (memberPosition ?? "").trim().toLowerCase()
+    ? key === text(memberPosition).trim().toLowerCase()
     : normalizePosition(memberPosition) === key;
 }
 
@@ -178,7 +185,7 @@ export function positionMatches(configured: string | null | undefined, memberPos
 function positionSignature(positions: SlotPositionMatch[]): string {
   return JSON.stringify(
     positions
-      .map((p) => [positionKey(p.name), (p.notesStartsWith ?? "").trim().toLowerCase()] as const)
+      .map((p) => [positionKey(p.name), text(p.notesStartsWith).trim().toLowerCase()] as const)
       .sort((a, b) => (a[0] === b[0] ? a[1].localeCompare(b[1]) : a[0].localeCompare(b[0]))),
   );
 }
@@ -209,7 +216,7 @@ function heldPositions(
 ): string[] {
   const key = claimKey(member);
   const held = members.filter((m) => claimKey(m) === key).map((m) => m.teamPositionName);
-  const named = positions.filter((p) => p.name && p.name.trim());
+  const named = positions.filter((p) => text(p.name).trim());
   // An entry with no position name matches on notes alone, so it names nothing.
   // Uses the same rule as matching, so a label is only shown when the person
   // really holds that position — a "(MON)" label never appears for the FOH tech.
@@ -233,8 +240,8 @@ function matchByPositions(
   taken: Set<string>,
 ): TeamMemberDTO | null {
   for (const entry of positions) {
-    const wantPos = entry.name && entry.name.trim() ? entry.name : null;
-    const prefix = entry.notesStartsWith?.trim().toLowerCase() || null;
+    const wantPos = text(entry.name).trim() ? entry.name : null;
+    const prefix = text(entry.notesStartsWith).trim().toLowerCase() || null;
 
     // Neither constraint = a misconfigured entry. Skip it rather than claim the
     // first person on the team.

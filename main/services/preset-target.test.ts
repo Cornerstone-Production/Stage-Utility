@@ -32,7 +32,7 @@ type Ctl = {
 const ctl = () => stageController as unknown as Ctl;
 
 const slot = (i: number): Slot =>
-  ({ id: `s${i}`, channel: `0${i}`, order: i, link: { kind: "manual", name: `Ch ${i}` } }) as unknown as Slot;
+  ({ id: `s${i}`, channel: `0${i}`, order: i, link: { kind: "static", label: `Ch ${i}`, color: "#334455" } }) as unknown as Slot;
 
 /** The real collision: output display-2 -> view-2, plus a VIEW called display-2. */
 function seedCollision(): void {

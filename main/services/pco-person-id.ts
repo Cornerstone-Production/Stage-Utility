@@ -5,9 +5,11 @@
 // (services.planningcenteronline.com/people/AC100000001), and that is where an
 // operator copies it from. Reduces the AC form, a pasted URL or stray spaces to the
 // bare number; anything else comes back trimmed (isPcoPersonId says whether it can
-// be an id).
+// be an id). A value that is not text (a hand-edited or old file) reads as "",
+// which is no id, rather than throwing inside every resolve.
 
-export function normalizePcoPersonId(raw: string): string {
+export function normalizePcoPersonId(raw: unknown): string {
+  if (typeof raw !== "string") return "";
   const s = raw.trim();
   const m = /\/people\/(?:AC)?(\d+)/i.exec(s) ?? /^AC(\d+)$/i.exec(s);
   return m ? m[1] : s;
