@@ -16,7 +16,9 @@ export interface PcoLiveDTO {
   /** PCO item_type of the live item ("song" | "header" | "media" | "item"), so
    *  recorders can tag what was playing without re-fetching the plan. */
   itemType?: string | null;
-  /** Item's planned length in seconds ("item" mode). */
+  /** Item's length in seconds ("item" mode): the plan's plus Live's length
+   *  offset. 0 or below when an operator cut it in Live (the item is over); null
+   *  only for an item with no length at all. */
   lengthSec: number | null;
   /** ISO timestamp the current item went live — countdown anchor ("item" mode). */
   liveStartAt: string | null;
