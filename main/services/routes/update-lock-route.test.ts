@@ -123,3 +123,16 @@ describe("while the service state is not known", () => {
     assert.deepEqual((await callRoute(systemRoutes, "/api/update/lock")).json, { active: true, reasons: [STATE_UNKNOWN] });
   });
 });
+
+describe("with Planning Center not set up", () => {
+  it("nothing is unknown: the lock is open and a restart goes ahead, even before any window is read", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    const { serviceWindow } = await import("../service-window.js");
+    ctl.pcoAppId = null;
+    ctl.pcoSecret = null;
+    serviceWindow.markUnknown();
+    t.after(() => serviceWindow.setWindows([]));
+    assert.deepEqual((await callRoute(systemRoutes, "/api/update/lock")).json, { active: false, reasons: [] });
+    assert.equal((await post("/api/update/restart", {})).status, 200);
+  });
+});

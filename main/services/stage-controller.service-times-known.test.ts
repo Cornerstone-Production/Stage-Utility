@@ -195,6 +195,14 @@ describe("shouldAutoApply and the cached service windows", () => {
     assert.equal(stageController.shouldAutoApply(1, now).apply, true);
   });
 
+  it("THE GUARD: with Planning Center not set up, nothing is unknown and nothing is held, boot included", () => {
+    ctl.pcoAppId = null;
+    ctl.pcoSecret = null;
+    ctl.lastLive = null;
+    serviceWindow.markUnknown();
+    assert.equal(stageController.shouldAutoApply(1, now).apply, true, "a box with no Planning Center was held as if a service might be live");
+  });
+
   it("outside every cached window, waits while the live state cannot be read, and applies once it can", async (t) => {
     serviceWindow.setWindows([{ open: now.getTime() + 86_400_000, close: now.getTime() + 90_000_000 }]);
     await liveReadFails(t);
