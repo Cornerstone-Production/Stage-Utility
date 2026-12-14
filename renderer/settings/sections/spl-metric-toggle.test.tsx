@@ -83,14 +83,15 @@ const DETAIL = {
 
 
 /** Answers the series (404 — this record has no raw rows, so the per-item
- *  fallback draws) and records any POST. */
+ *  fallback draws). A POST is recorded and refused: the section writes nothing
+ *  server-wide. */
 function stubFetch(): typeof fetch {
   const posted: { url: string; body: unknown }[] = [];
   const f = (async (input: string, init?: { method?: string; body?: string }) => {
     const url = String(input);
     if (init?.method === "POST") {
       posted.push({ url, body: JSON.parse(init.body ?? "{}") });
-      return { ok: true, status: 200, json: async () => ({ metrics: [] }) };
+      throw new Error(`unexpected POST: ${url}`);
     }
     if (url.includes("/series")) return { ok: false, status: 404, json: async () => ({}), text: async () => "" };
     throw new Error(`unexpected fetch: ${url}`);
