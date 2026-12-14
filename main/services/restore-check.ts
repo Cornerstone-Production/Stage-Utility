@@ -20,7 +20,7 @@
 // its rules lazily where a static import would be a cycle.
 
 import { errorMessage } from "./errors.js";
-import { isRecord } from "../types/is-record.js";
+import { isLine, isRecord } from "../types/is-record.js";
 import { isSafeKey } from "./safe-key.js";
 import { scrub } from "./scrub.js";
 
@@ -104,6 +104,20 @@ export function textList(v: unknown, what: string): string[] {
   const list = asArray(v, what);
   if (!list.every((s) => typeof s === "string")) refuse(`${what} must be a list of text`);
   return list as string[];
+}
+
+/**
+ * A list of names held to the bounds a save applies (isNameList), restored around
+ * rather than refused: names past them are dropped, and so is the tail past
+ * `maxItems`, said once on [config-snapshot].
+ */
+export function boundedNames(v: unknown, what: string, maxItems: number, maxLen: number): string[] {
+  const list = textList(v, what);
+  const kept = list.filter((s) => isLine(s, maxLen)).slice(0, maxItems);
+  if (kept.length < list.length) {
+    restoredAround(what, `${list.length} names`, `${list.length - kept.length} past ${maxItems} names of ${maxLen} characters on one line dropped, the rest kept`);
+  }
+  return kept;
 }
 
 /** Refuse an object keyed by a name that reaches the prototype chain. */

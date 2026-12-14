@@ -17,7 +17,7 @@ const DIR = tempDataDir("checklist-sources-");
 
 const { systemRoutes } = await import("./routes/system-routes.js");
 const { callRoute } = await import("./routes/route-harness.js");
-const { MAX_CHECKLIST_NAMES, MAX_CHECKLIST_NAME_LENGTH } = await import("./routes/system-routes.js");
+const { MAX_CHECKLIST_NAMES, MAX_CHECKLIST_NAME_LENGTH } = await import("./settings-rules.js");
 
 const save = (body: unknown) =>
   callRoute(systemRoutes, "/api/checklist-sources", { method: "POST", body: body as never });
@@ -115,4 +115,15 @@ describe("POST /api/checklist-sources", () => {
     assert.equal((await save(most)).status, 200);
     assert.deepEqual(onDisk(), most);
   });
+
+  test("a name stored before the bounds does not block a later save that keeps it", async () => {
+    const { stageController } = await import("./stage-controller.js");
+    const old = "o".repeat(MAX_CHECKLIST_NAME_LENGTH + 1);
+    await stageController.setChecklistSources({ categories: [old] });
+    assert.equal((await save({ categories: [old, "Audio Notes"] })).status, 200);
+    assert.deepEqual(onDisk().categories, [old, "Audio Notes"]);
+    // A new name past the bound is still refused.
+    assert.equal((await save({ categories: [old, "n".repeat(MAX_CHECKLIST_NAME_LENGTH + 1)] })).status, 400);
+  });
 });
+

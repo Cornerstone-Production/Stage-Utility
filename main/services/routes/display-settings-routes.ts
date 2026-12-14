@@ -8,16 +8,13 @@
 
 import { errorMessage } from "../errors.js";
 import { isNameList } from "../../types/is-record.js";
+import { barConfigStore, MAX_BAR_ITEM_LENGTH, MAX_BAR_ITEMS } from "../bar-config-store.js";
 import { type RouteCtx, json, error, readJsonObject, replyFailure, typedFields } from "./context.js";
 import { hostNames } from "../host-names.js";
 import { refuseUnansweredHost } from "./host-name-routes.js";
 import { stageController } from "../stage-controller.js";
 import { validateSidebarArrangement } from "../sidebar-arrangement.js";
 import { scrubCause } from "../scrub.js";
-
-/** How many context bar items a set may hold, and how long an item id may be. */
-export const MAX_BAR_ITEMS = 100;
-export const MAX_BAR_ITEM_LENGTH = 60;
 
 export async function displaySettingsRoutes(c: RouteCtx): Promise<void> {
   const { req, res, pathname, method } = c;
@@ -34,7 +31,7 @@ export async function displaySettingsRoutes(c: RouteCtx): Promise<void> {
       const body = await readJsonObject(req);
       // Bounded: both sets ride every state broadcast.
       for (const key of ["items", "mobileItems"] as const) {
-        if (body[key] !== undefined && !isNameList(body[key], MAX_BAR_ITEMS, MAX_BAR_ITEM_LENGTH)) {
+        if (body[key] !== undefined && !isNameList(body[key], MAX_BAR_ITEMS, MAX_BAR_ITEM_LENGTH, barConfigStore.get()[key])) {
           error(res, `body.${key} must be at most ${MAX_BAR_ITEMS} item ids of up to ${MAX_BAR_ITEM_LENGTH} characters`);
           return;
         }

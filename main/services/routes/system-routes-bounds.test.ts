@@ -47,6 +47,14 @@ describe("POST /api/backup/schedule", () => {
     });
   }
 
+  it("a destination stored before the rule saves back, beside a change to another field", async () => {
+    const { settingsStore } = await import("../settings-store.js");
+    const old = "/mnt/bk\nold";
+    await settingsStore.patch({ backupSchedule: { ...(onDisk().backupSchedule as object), destination: old } as never });
+    assert.equal((await post("/api/backup/schedule", { destination: old, keep: 4 })).status, 200);
+    assert.equal((onDisk().backupSchedule as { keep: number }).keep, 4);
+  });
+
   it("takes a path, and blank for the data directory", async () => {
     assert.equal((await post("/api/backup/schedule", { destination: "/mnt/nas/stage-backups" })).status, 200);
     assert.equal((onDisk().backupSchedule as { destination: string }).destination, "/mnt/nas/stage-backups");

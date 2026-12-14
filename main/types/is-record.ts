@@ -27,7 +27,12 @@ export function isLine(v: unknown, maxLen: number): v is string {
   return typeof v === "string" && v.length <= maxLen && !NOT_ONE_LINE.test(v);
 }
 
-/** A list of at most `maxItems` names, each a line of at most `maxLen` characters. */
-export function isNameList(v: unknown, maxItems: number, maxLen: number): v is string[] {
-  return Array.isArray(v) && v.length <= maxItems && v.every((x) => isLine(x, maxLen));
+/**
+ * A list of at most `maxItems` names, each a line of at most `maxLen` characters.
+ * `kept` is the list stored now: what it already holds is not held to the bounds, so
+ * a value saved before them still saves back, and only what a save adds is checked.
+ */
+export function isNameList(v: unknown, maxItems: number, maxLen: number, kept: readonly string[] = []): v is string[] {
+  if (!Array.isArray(v) || (v.length > maxItems && v.length > kept.length)) return false;
+  return v.every((x) => typeof x === "string" && (kept.includes(x) || isLine(x, maxLen)));
 }

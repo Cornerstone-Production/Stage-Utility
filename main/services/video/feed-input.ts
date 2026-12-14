@@ -47,6 +47,11 @@ const ENCRYPTED_PULL_SCHEMES = new Set(["https:", "rtsps:"]);
  * rule (passphraseProblem). Encrypted or not, so an edit cannot take the
  * password from rtsps or https down to a scheme that sends it in the clear.
  */
+/** A pull or external feed's address, the one string a feed holds that MAX_URL_LENGTH bounds. */
+export function feedUrlOf(source: unknown): string | undefined {
+  return isRecord(source) && (source.kind === "pull" || source.kind === "external") && typeof source.url === "string" ? source.url : undefined;
+}
+
 export function pullCredentialTarget(source: unknown): CredentialTarget | null {
   if (typeof source !== "object" || source === null) return null;
   const s = source as Record<string, unknown>;
@@ -84,6 +89,9 @@ export function parseFeedInput(
   body: unknown,
   allowKinds: ReadonlySet<VideoSourceKind>,
   keptPassword?: string,
+  /** The address this feed has now, which is exempt from MAX_URL_LENGTH: one saved
+   *  before the cap still saves back with the rest of an edit, and still restores. */
+  storedUrl?: string,
 ): ({ ok: true; name: string; source: VideoSource; password?: string } & AudioFields) | { ok: false; error: string } {
   if (!isRecord(body)) {
     return { ok: false, error: "Invalid input." };
@@ -121,7 +129,7 @@ export function parseFeedInput(
   if (!audio.ok) return audio;
   const audioFields = kind === "pull" || kind === "push" ? audio.fields : {};
 
-  if ((kind === "pull" || kind === "external") && typeof source.url === "string" && source.url.length > MAX_URL_LENGTH) {
+  if ((kind === "pull" || kind === "external") && typeof source.url === "string" && source.url.length > MAX_URL_LENGTH && source.url !== storedUrl) {
     return { ok: false, error: `The address must be at most ${MAX_URL_LENGTH} characters.` };
   }
 

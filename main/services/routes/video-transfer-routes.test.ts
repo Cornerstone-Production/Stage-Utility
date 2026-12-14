@@ -746,3 +746,15 @@ test("imports and adds in flight together cannot pass MAX_FEEDS between them", a
   ]);
   assert.ok((await state()).feeds.length <= MAX_FEEDS, `${(await state()).feeds.length} feeds`);
 });
+
+test("a feed whose address was saved before the cap still renames, and still imports unchanged", async () => {
+  const long = `https://example.org/${"a".repeat(MAX_URL_LENGTH + 52)}.m3u8`;
+  await videoFeedsStore.update((cur) => ({ ...cur, feeds: [{ id: "old", name: "Old", source: { kind: "external" as const, url: long } }] }));
+  const r = await callRoute(videoRoutes, "/api/video/feeds/old", { method: "PATCH", body: { name: "Renamed" } });
+  assert.equal(r.status, 200, r.body);
+  const p = await preview(bundleOf([{ id: "old", name: "Renamed again", source: { kind: "external", url: long } }]));
+  assert.equal((p.json as Json).feeds[0].status, "differs", p.body);
+  // A new address past the cap is still refused.
+  const moved = await callRoute(videoRoutes, "/api/video/feeds/old", { method: "PATCH", body: { source: { kind: "external", url: `${long}x` } } });
+  assert.equal(moved.status, 400, moved.body);
+});

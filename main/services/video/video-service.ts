@@ -30,7 +30,7 @@ import { AudioMemory } from "./audio-memory.js";
 import { embedSrc } from "./embed.js";
 import { FEED_ID_PATTERN, feedIdFor, feedSecretSlot, isReservedFeedId, feedOwnerOf } from "./feed-id.js";
 import { feedState, type BFramesMark } from "./feed-state.js";
-import { MAX_FEEDS, OFFERED_KINDS, externalProtocol, parseFeedInput, pullCredentialTarget } from "./feed-input.js";
+import { MAX_FEEDS, OFFERED_KINDS, externalProtocol, feedUrlOf, parseFeedInput, pullCredentialTarget } from "./feed-input.js";
 
 import { credentialTargetMoved, describeTarget, type CredentialTarget } from "../credential-target.js";
 import {
@@ -2167,7 +2167,7 @@ class VideoService {
     // is fixed it would go to the new address.
     if (credentialTargetMoved(targetBefore, targetAfter)) await secretsStore.assertWritable();
     const movedAway = stored !== undefined && credentialTargetMoved(targetBefore, targetAfter);
-    const parsed = parseFeedInput(patched, this.allowedKinds(), movedAway ? undefined : stored);
+    const parsed = parseFeedInput(patched, this.allowedKinds(), movedAway ? undefined : stored, feedUrlOf(existing.source));
     if (!parsed.ok) return { ok: false, error: parsed.error };
 
     // The id never changes on update — it is the layout binding's permanent

@@ -1,11 +1,11 @@
 // main/services/video/feed-store.ts — the operator's feeds. Config: backed up.
 
 import { DataStore } from "../data-store.js";
-import { asArray, asObject, checked, refuse } from "../restore-check.js";
+import { asArray, asObject, checked, refuse, restoredAround } from "../restore-check.js";
 import { DEFAULT_VIDEO_PORTS, type VideoFeedsFile } from "../../types/video.js";
 import { audioFieldsOf } from "./audio-input.js";
 import { FEED_ID_PATTERN } from "./feed-id.js";
-import { OFFERED_KINDS, parseFeedInput } from "./feed-input.js";
+import { feedUrlOf, MAX_FEEDS, MAX_URL_LENGTH, OFFERED_KINDS, parseFeedInput } from "./feed-input.js";
 import { parsePorts } from "./ports.js";
 
 /**
@@ -26,13 +26,17 @@ const restoreCheck = checked((raw) => {
     if (seen.has(id)) refuse(`the video feed id "${id}" is listed twice`);
     seen.add(id);
     const { password: _password, ...stored } = feed;
-    const parsed = parseFeedInput(stored, OFFERED_KINDS);
+    // An address past MAX_URL_LENGTH is not a reason to refuse the backup: kept, and said.
+    const url = feedUrlOf(stored.source);
+    if (url !== undefined && url.length > MAX_URL_LENGTH) restoredAround(`video feed "${id}"'s address`, url, `over ${MAX_URL_LENGTH} characters; kept as it is`);
+    const parsed = parseFeedInput(stored, OFFERED_KINDS, undefined, url);
     if (!parsed.ok) refuse(`video feed "${id}": ${parsed.error}`);
     // The audio fields as parseFeedInput normalised them (trimmed, defaults and a
     // kind that takes none left out): the address becomes part of a command line.
     const { audioConversion: _conversion, audioSourceUrl: _audioUrl, ...rest } = stored;
     return { ...rest, name: parsed.name, source: parsed.source, ...audioFieldsOf(parsed) };
   });
+  if (feeds.length > MAX_FEEDS) restoredAround("the video feeds", `${feeds.length} feeds`, `more than ${MAX_FEEDS}; all kept, and no feed can be added until some are removed`);
   if (file.ports === undefined) return { ...file, feeds };
   const ports = parsePorts({ ...DEFAULT_VIDEO_PORTS, ...asObject(file.ports, "the relay ports") });
   if (!ports.ok) refuse(`the relay ports: ${ports.error}`);

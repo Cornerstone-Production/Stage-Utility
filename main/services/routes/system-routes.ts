@@ -19,6 +19,7 @@ import { refuseUnansweredHost } from "./host-name-routes.js";
 import { restartLock } from "../service-activity.js";
 import { zonedDateKey } from "../app-timezone.js";
 import { isUpdateMode } from "../../types/state.js";
+import { MAX_CHECKLIST_NAME_LENGTH, MAX_CHECKLIST_NAMES } from "../settings-rules.js";
 
 /**
  * The update lock, enforced on a request that restarts the server: true when it may
@@ -69,9 +70,6 @@ export function configExportFilename(at: number): string {
   return `stage-utility-config-${zonedDateKey(at)}.json`;
 }
 
-/** How many plan-note categories or teams the checklist may name, and how long each name may be. */
-export const MAX_CHECKLIST_NAMES = 200;
-export const MAX_CHECKLIST_NAME_LENGTH = 100;
 /** Longest name a saved config snapshot may have. */
 export const MAX_SNAPSHOT_NAME_LENGTH = 100;
 
@@ -178,7 +176,8 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
     if (method === "POST" && pathname === "/api/checklist-sources") {
       const body = await readJsonObject(req);
       for (const key of ["categories", "teams"] as const) {
-        if (body[key] !== undefined && !isNameList(body[key], MAX_CHECKLIST_NAMES, MAX_CHECKLIST_NAME_LENGTH)) {
+        const stored = key === "categories" ? stageController.getState().checklistNoteCategories : stageController.getState().checklistNoteTeams;
+        if (body[key] !== undefined && !isNameList(body[key], MAX_CHECKLIST_NAMES, MAX_CHECKLIST_NAME_LENGTH, stored)) {
           error(res, `body.${key} must be at most ${MAX_CHECKLIST_NAMES} names of up to ${MAX_CHECKLIST_NAME_LENGTH} characters, one line each`);
           return;
         }
@@ -270,7 +269,8 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       });
       if (!fields) return;
       // A path: it reaches the file system and the [backup] log line.
-      if (fields.destination !== undefined && !isLine(fields.destination, MAX_PATH_LENGTH)) {
+      // Only a changed one: a destination saved before the rule still saves back.
+      if (fields.destination !== undefined && !isLine(fields.destination, MAX_PATH_LENGTH) && fields.destination !== (await backupScheduler.getSchedule()).destination) {
         error(res, `body.destination must be a path of at most ${MAX_PATH_LENGTH} characters, with no control characters`);
         return;
       }

@@ -23,7 +23,7 @@ import {
 } from "../../types/video.js";
 import { audioFieldsOf, resolveAudioFields, type AudioFields } from "./audio-input.js";
 import { FEED_ID_PATTERN, isReservedFeedId } from "./feed-id.js";
-import { keptPassphraseError, MAX_FEEDS, MAX_NAME_LENGTH, parseFeedInput, passphraseProblem, pullCredentialTarget } from "./feed-input.js";
+import { feedUrlOf, keptPassphraseError, MAX_FEEDS, MAX_NAME_LENGTH, parseFeedInput, passphraseProblem, pullCredentialTarget } from "./feed-input.js";
 import { credentialTargetMoved } from "../credential-target.js";
 import { PORT_KEYS, parsePorts } from "./ports.js";
 import { isRecord } from "../../types/is-record.js";
@@ -215,7 +215,7 @@ export async function planImport(
       preview: { id, name: label, kind: rawKind, status: "invalid", differences: [], error },
     });
 
-    const parsed = parseFeedInput(entry, kinds);
+    const parsed = parseFeedInput(entry, kinds, undefined, feedUrlOf(local.get(id)?.source));
     if (!parsed.ok) {
       plans.push(invalid(parsed.error));
       continue;

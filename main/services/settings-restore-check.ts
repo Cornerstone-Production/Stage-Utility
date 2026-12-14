@@ -17,6 +17,7 @@
 
 import { isRotation, isVideoMode } from "../types/output-format.js";
 import { isUpdateMode } from "../types/state.js";
+import { isLine, MAX_PATH_LENGTH } from "../types/is-record.js";
 import { isStorableTextSize } from "../types/text-size.js";
 import { isDisplayKind } from "../types/views.js";
 import { ICON_IMAGE_KEYS, iconPngProblem, isTabBackground, parseCrop, type IconImageField } from "./app-icon.js";
@@ -26,6 +27,7 @@ import { SLUG_PATTERN, isReservedSlug, validateSlug } from "./reserved-slugs.js"
 import {
   asArray,
   asObject,
+  boundedNames,
   checked,
   optional,
   refuse,
@@ -33,6 +35,7 @@ import {
   safeKeys,
   textList,
   textOrNull,
+  restoredAround,
   uniqueIds,
 } from "./restore-check.js";
 import { isSafeKey } from "./safe-key.js";
@@ -43,6 +46,8 @@ import {
   CAPTION_COLOR,
   ICON_COLOR,
   ICON_GLYPH,
+  MAX_CHECKLIST_NAME_LENGTH,
+  MAX_CHECKLIST_NAMES,
   MAX_TESTIMONY_KEYWORD,
   METER_RATE_MS,
   PCO_REFRESH_MIN,
@@ -79,6 +84,9 @@ const text: KeyCheck = (v, k) => {
 };
 
 const texts: KeyCheck = (v, k) => textList(v, k);
+
+/** POST /api/checklist-sources' bounds, restored around: see boundedNames. */
+const checklistNames: KeyCheck = (v, k) => boundedNames(v, k, MAX_CHECKLIST_NAMES, MAX_CHECKLIST_NAME_LENGTH);
 
 const oneOf =
   (...allowed: string[]): KeyCheck =>
@@ -328,6 +336,12 @@ const backupSchedule: KeyCheck = (v, k) => {
   for (const f of ["enabled", "includeArchive"]) optional(o[f], "boolean", `${k}.${f}`);
   for (const f of ["intervalDays", "keep"]) if (o[f] !== undefined) number(o[f], `${k}.${f}`);
   optional(o.destination, "string", `${k}.destination`);
+  // A path the save would refuse (a control character, or too long) is dropped, not
+  // refused: backups go to the data directory, as with no destination at all.
+  if (o.destination !== undefined && !isLine(o.destination, MAX_PATH_LENGTH)) {
+    restoredAround(`${k}.destination`, o.destination, "not a usable path; dropped, so backups go to the data directory");
+    o.destination = "";
+  }
   // What runNow writes after a run: an ISO time, and the failure's message.
   if (o.lastRunAt !== undefined && o.lastRunAt !== null && !(typeof o.lastRunAt === "string" && !Number.isNaN(Date.parse(o.lastRunAt)))) {
     refuse(`${k}.lastRunAt must be a time or null`);
@@ -454,8 +468,8 @@ const KEYS: { [K in keyof Required<SettingsData>]: KeyCheck } = {
   autoUpdate,
   reconnectSchedule: clampedFields(RECONNECT_RANGES, ["enabled"]),
   taperWindow: clampedFields(TAPER_RANGES),
-  checklistNoteCategories: texts,
-  checklistNoteTeams: texts,
+  checklistNoteCategories: checklistNames,
+  checklistNoteTeams: checklistNames,
   timezone,
   hourCycle: oneOf("12h", "24h"),
   backupSchedule,
