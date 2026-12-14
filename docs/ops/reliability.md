@@ -198,8 +198,9 @@ logs it, once the write lands, naming the key (`[secrets] dropped
 planning-center.secret (number) from secrets.bin: the save replaced its slot`);
 saving a different integration's credential keeps it.
 
-A file that decrypts with the right key to something that is not a JSON object at
-all is damaged, and is logged as that. The next credential save sets it aside by
+A file that decrypts with the right key to something that is not JSON, or not a
+JSON object, is damaged, never a wrong key, and `/log` says so in a fixed sentence
+under `[secrets]` that quotes nothing from the file. The next credential save sets it aside by
 renaming it to `secrets.bin.unreadable-<time>`, names where it went on
 `[encryption]`, and then writes the new file. If the rename fails, the save is
 refused (503) and the file is not written over: move it aside by hand and save

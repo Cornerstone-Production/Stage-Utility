@@ -10,7 +10,7 @@ import { getUserDataPath } from "./app-paths.js";
 import { externKeyed } from "../types/extern-keyed.js";
 import { errorMessage, isNotFound } from "./errors.js";
 import { WriteQueue, atomicWrite } from "./write-queue.js";
-import { scrub, scrubCause, scrubError } from "./scrub.js";
+import { scrub } from "./scrub.js";
 
 type SecretsBlob = Record<string, Record<string, string>>;
 
@@ -93,10 +93,10 @@ export class SecretsUnavailable extends Error {
   }
 }
 
-/** The one [encryption] line for a secrets.bin that cannot be used, path whole. */
-function sayUnavailable(err: { source: string; message: string }, cause?: unknown): void {
-  const why = cause === undefined ? "" : ` (${scrubCause(errorMessage(cause))})`;
-  console.error(`[encryption] ${scrub(err.source, 4096)}: ${scrub(err.message, 2000)}${why}`);
+/** The one [encryption] line for a secrets.bin that cannot be used, path whole.
+ *  The message only, no cause: a cause from reading the file can quote it. */
+function sayUnavailable(err: { source: string; message: string }): void {
+  console.error(`[encryption] ${scrub(err.source, 4096)}: ${scrub(err.message, 2000)}`);
 }
 
 class SecretsStore {
@@ -166,27 +166,9 @@ class SecretsStore {
     }
 
     const backend = getEncryptionBackend();
+    let text: string;
     try {
-      // externKeyed, not a bare parse: the file is JSON somebody could have
-      // hand-edited or restored, and a top-level "__proto__" or "constructor"
-      // key in it would otherwise be reachable by inheritance from every other
-      // lookup into the blob.
-      const parsed: unknown = JSON.parse(
-        (await backend.isAvailable()) ? await backend.decrypt(raw) : raw.toString("utf-8"),
-      );
-      // A file that is not an object at all (a number, an array) used to become
-      // an empty blob that the next save overwrote. The key is right (it
-      // decrypted), so it is damage: the next save sets it aside by rename first.
-      if (!isRecord(parsed)) {
-        return this.giveUp(
-          `secrets.bin decrypts but is not a JSON object (it holds ${Array.isArray(parsed) ? "a list" : kindOf(parsed)}), ` +
-            "so the file is damaged, whatever the key. Starting with no secrets; the file has been left untouched. " +
-            "Re-entering credentials will set it aside as secrets.bin.unreadable-*.",
-        );
-      }
-      this.cache = externKeyed(parsed as SecretsBlob);
-      reportNonText(this.cache);
-      return this.cache;
+      text = (await backend.isAvailable()) ? await backend.decrypt(raw) : raw.toString("utf-8");
     } catch (err) {
       // The file exists and did not decrypt. A key that is wrong or unusable and
       // damaged ciphertext look the same here, and in the key cases the file is
@@ -203,17 +185,40 @@ class SecretsStore {
           "Put back the key that wrote it and restart. To give up the stored credentials instead, move secrets.bin aside and restart.",
           "nothing is saved under it while secrets.bin is there",
         );
-        sayUnavailable(this.unavailable, err);
+        sayUnavailable(this.unavailable);
       }
       this.cache = emptyBlob();
       return this.cache;
     }
+
+    // It decrypted, so the key is right and anything wrong from here is damage.
+    // `text` is the credentials in the clear and JSON.parse's message quotes the
+    // text around the fault, so the parse error is dropped, not passed on.
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return this.giveUp("secrets.bin decrypts but is not JSON");
+    }
+    if (!isRecord(parsed)) {
+      return this.giveUp(`secrets.bin decrypts but is not a JSON object (it holds ${Array.isArray(parsed) ? "a list" : kindOf(parsed)})`);
+    }
+    // externKeyed, not a bare parse: a top-level "__proto__" or "constructor"
+    // key in a hand-edited file would otherwise be reachable by inheritance.
+    this.cache = externKeyed(parsed as SecretsBlob);
+    reportNonText(this.cache);
+    return this.cache;
   }
 
-  /** The file decrypts but is damaged: start empty, leave it alone, and flag it so the next save sets it aside first. */
-  private giveUp(message: string, err?: unknown): SecretsBlob {
+  /** The file decrypts but is damaged: start empty, leave it alone, and flag it
+   *  so the next save sets it aside first. `what` is fixed text, never anything
+   *  read from the file. */
+  private giveUp(what: string): SecretsBlob {
     this.unreadable = true;
-    console.error(`[secrets] ${message}`, ...(err === undefined ? [] : [scrubError(err)]));
+    console.error(
+      `[secrets] ${what}, so the file is damaged, whatever the key. Starting with no secrets; the file has been left untouched. ` +
+        "Re-entering credentials will set it aside as secrets.bin.unreadable-*.",
+    );
     this.cache = emptyBlob();
     return this.cache;
   }
