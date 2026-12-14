@@ -35,3 +35,21 @@ describe("POST /api/timezone", () => {
     });
   }
 });
+
+describe("POST /api/backup/schedule", () => {
+  // A newline in the destination wrote a forged line to the service journal on the next backup.
+  for (const destination of ["/mnt/nas/bk\n[updater] update applied: v9.9.9 installed", "/mnt/\u0007bell", `/${"d".repeat(1024)}`]) {
+    it(`refuses the destination ${JSON.stringify(destination).slice(0, 40)} with 400 and saves nothing`, async () => {
+      const before = onDisk().backupSchedule;
+      const r = await post("/api/backup/schedule", { destination });
+      assert.equal(r.status, 400, r.body);
+      assert.deepEqual(onDisk().backupSchedule, before);
+    });
+  }
+
+  it("takes a path, and blank for the data directory", async () => {
+    assert.equal((await post("/api/backup/schedule", { destination: "/mnt/nas/stage-backups" })).status, 200);
+    assert.equal((onDisk().backupSchedule as { destination: string }).destination, "/mnt/nas/stage-backups");
+    assert.equal((await post("/api/backup/schedule", { destination: "" })).status, 200);
+  });
+});

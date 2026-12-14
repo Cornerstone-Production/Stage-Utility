@@ -19,6 +19,9 @@ export function isStringList(v: unknown): v is string[] {
 // eslint-disable-next-line no-control-regex
 const NOT_ONE_LINE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 
+/** Longest path a setting may name. */
+export const MAX_PATH_LENGTH = 1024;
+
 /** Text of at most `maxLen` characters on one line: nothing that could break a log line or a list row. */
 export function isLine(v: unknown, maxLen: number): v is string {
   return typeof v === "string" && v.length <= maxLen && !NOT_ONE_LINE.test(v);

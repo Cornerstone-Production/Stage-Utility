@@ -6,7 +6,7 @@
 // means "handled, stop" (see RouteCtx). Ordering within this module is preserved.
 
 import { scrub } from "../scrub.js";
-import { isNameList } from "../../types/is-record.js";
+import { isLine, isNameList, MAX_PATH_LENGTH } from "../../types/is-record.js";
 import { type RouteCtx, json, error, readBody, readBodyOrEmpty, readJsonObject, MAX_CONFIG_BODY_BYTES, replyFailure } from "./context.js";
 import { stageController } from "../stage-controller.js";
 import { updater } from "../updater.js";
@@ -274,7 +274,14 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       const partial: Record<string, unknown> = {};
       if (typeof body.enabled === "boolean") partial.enabled = body.enabled;
       if (typeof body.includeArchive === "boolean") partial.includeArchive = body.includeArchive;
-      if (typeof body.destination === "string") partial.destination = body.destination;
+      if (typeof body.destination === "string") {
+        // A path: it reaches the file system and the [backup] log line.
+        if (!isLine(body.destination, MAX_PATH_LENGTH)) {
+          error(res, `body.destination must be a path of at most ${MAX_PATH_LENGTH} characters, with no control characters`);
+          return;
+        }
+        partial.destination = body.destination;
+      }
       for (const k of ["intervalDays", "keep"]) if (typeof body[k] === "number") partial[k] = body[k];
       json(res, await backupScheduler.setSchedule(partial));
       return;
