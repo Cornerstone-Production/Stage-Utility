@@ -16,7 +16,7 @@ import { exitForRestart, type RelaunchPrep } from "../update/relaunch.js";
 import { backupScheduler } from "../backup-scheduler.js";
 import { configSnapshot } from "../config-snapshot.js";
 import { refuseUnansweredHost } from "./host-name-routes.js";
-import { serviceActivity } from "../service-activity.js";
+import { restartLock } from "../service-activity.js";
 import { zonedDateKey } from "../app-timezone.js";
 import { isUpdateMode, type UpdateMode } from "../../types/state.js";
 
@@ -27,7 +27,7 @@ import { isUpdateMode, type UpdateMode } from "../../types/state.js";
  * `[updater]`, naming what it went ahead of.
  */
 function lockAllows(c: RouteCtx, body: Record<string, unknown>, action: string): boolean {
-  const lock = serviceActivity();
+  const lock = restartLock();
   if (!lock.active) return true;
   if (body.override !== true) {
     json(c.res, { error: "locked", locked: true, reasons: lock.reasons }, 409);
@@ -109,7 +109,7 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       return;
     }
     if (method === "GET" && pathname === "/api/update/lock") {
-      json(res, serviceActivity());
+      json(res, restartLock());
       return;
     }
     if (method === "POST" && pathname === "/api/update/apply") {

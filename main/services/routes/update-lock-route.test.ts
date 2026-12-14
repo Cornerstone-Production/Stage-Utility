@@ -103,3 +103,23 @@ describe("a config restore under the lock", () => {
     assert.deepEqual(called, []);
   });
 });
+
+describe("while the service state is not known", () => {
+  it("a restart is refused 409 naming it, as a service under way would be, and the lock reports it", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    const { serviceWindow } = await import("../service-window.js");
+    const { STATE_UNKNOWN } = await import("../service-activity.js");
+    // Planning Center set up, and not yet read: just after a start, or while its reads fail.
+    ctl.pcoAppId = "app";
+    ctl.pcoSecret = "secret";
+    serviceWindow.markUnknown();
+    t.after(() => serviceWindow.setWindows([]));
+    for (const [route, , body] of ROUTES) {
+      const r = await post(route, body);
+      assert.equal(r.status, 409, `${route} went ahead not knowing whether a service is on`);
+      assert.deepEqual(r.json, { error: "locked", locked: true, reasons: [STATE_UNKNOWN] });
+    }
+    assert.deepEqual(called, []);
+    assert.deepEqual((await callRoute(systemRoutes, "/api/update/lock")).json, { active: true, reasons: [STATE_UNKNOWN] });
+  });
+});

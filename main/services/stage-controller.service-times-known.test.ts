@@ -130,8 +130,10 @@ describe("serviceTimesKnown", () => {
 });
 
 // The server's own updater (shouldAutoApply) waits out the cached service windows
-// whether or not Planning Center answers, and does not wait for Planning Center
-// itself: a long outage must not hold every update.
+// whether or not Planning Center answers, and while the service state is not known
+// (no read since start, or the last one failed) it waits too: a restart inside the
+// scheduled hour ran its first check before Planning Center was read and applied
+// mid-service. What it held is owed, and applies once the state is known.
 describe("shouldAutoApply and the cached service windows", () => {
   const now = new Date();
   beforeEach(() => {
@@ -161,7 +163,8 @@ describe("shouldAutoApply and the cached service windows", () => {
     serviceWindow.setWindows([{ open: now.getTime() - 60_000, close: now.getTime() + 3_600_000 }]);
     assert.deepEqual(stageController.shouldAutoApply(1, now), { apply: false, why: "window" }, "a current reading of nothing live let it restart inside the window");
     await liveReadFails(t);
-    assert.deepEqual(stageController.shouldAutoApply(1, now), { apply: false, why: "window" });
+    // A failed read leaves the state unknown, which holds it before the window is asked.
+    assert.deepEqual(stageController.shouldAutoApply(1, now), { apply: false, why: "live" });
   });
 
   it("says once, on a tagged line, that it is waiting", async (t) => {
@@ -180,17 +183,24 @@ describe("shouldAutoApply and the cached service windows", () => {
     assert.equal(lines.filter((l) => l.startsWith("[stage-controller] auto-update waits:")).length, 1, lines.join("\n"));
   });
 
-  it("applies at boot, before Planning Center has answered or any window is known", () => {
-    // As before this change: nothing says a service is on, and waiting for
-    // Planning Center would hold updates through an outage that began before boot.
+  it("THE GUARD: at boot in the scheduled hour, with Planning Center not yet read, applies nothing until a read says nothing is live", async (t) => {
+    captureConsole(t, "warn", "log");
     ctl.lastLive = null;
+    serviceWindow.markUnknown();
+    assert.deepEqual(stageController.shouldAutoApply(1, now), { apply: false, why: "live" }, "applied before Planning Center was read");
     serviceWindow.setWindows([]);
+    assert.equal(stageController.shouldAutoApply(1, now).apply, false, "applied with the windows read but the live state not");
+    pco.getLive = async () => ({ mode: "none" });
+    await stageController.fetchLive();
     assert.equal(stageController.shouldAutoApply(1, now).apply, true);
   });
 
-  it("applies outside every cached window", async (t) => {
+  it("outside every cached window, waits while the live state cannot be read, and applies once it can", async (t) => {
     serviceWindow.setWindows([{ open: now.getTime() + 86_400_000, close: now.getTime() + 90_000_000 }]);
     await liveReadFails(t);
+    assert.deepEqual(stageController.shouldAutoApply(1, now), { apply: false, why: "live" });
+    pco.getLive = async () => ({ mode: "none" });
+    await stageController.fetchLive();
     assert.equal(stageController.shouldAutoApply(1, now).apply, true);
   });
 });
@@ -337,10 +347,12 @@ describe("a refresh whose plan reads fail keeps the windows it last read", () =>
     assert.deepEqual(stageController.shouldAutoApply(1, new Date()), { apply: false, why: "window" });
     answering({ times: "fail" });
     await stageController.refreshServiceWindows();
-    assert.deepEqual(stageController.shouldAutoApply(1, new Date()), { apply: false, why: "window" }, "a failed read of the plan's times erased the window an hour before its service");
+    assert.equal(stageController.shouldAutoApply(1, new Date()).apply, false);
+    assert.notEqual(serviceWindow.activeUntil(Date.now()), null, "a failed read of the plan's times erased the window an hour before its service");
     answering({ plans: "fail" });
     await stageController.refreshServiceWindows();
-    assert.deepEqual(stageController.shouldAutoApply(1, new Date()), { apply: false, why: "window" }, "a failed read of the plan list erased the window an hour before its service");
+    assert.equal(stageController.shouldAutoApply(1, new Date()).apply, false);
+    assert.notEqual(serviceWindow.activeUntil(Date.now()), null, "a failed read of the plan list erased the window an hour before its service");
   });
 
   it("an owed update does not release mid-window through a failed read", async (t) => {

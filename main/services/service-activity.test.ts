@@ -18,7 +18,7 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-service-activity-", { home: true });
 
-const { serviceActivity, serviceActivityOf } = await import("./service-activity.js");
+const { restartLock, serviceActivity, serviceActivityOf, STATE_UNKNOWN } = await import("./service-activity.js");
 const { stageController } = await import("./stage-controller.js");
 const { splRecorder } = await import("./spl-recorder.js");
 const { attendanceRecorder } = await import("./attendance-recorder.js");
@@ -194,7 +194,11 @@ describe("whether a service is under way, as every restart and deploy asks it", 
       outage({ ...IN_AN_ITEM, serviceTimeStartsAt: started, liveStartAt: started });
       for (const r of recorders) r.current = OPEN_RECORD;
       assert.deepEqual(serviceActivity(), { active: false, reasons: [] });
-      await allSay(false, "an outage that began fourteen hours into a service");
+      // Not a service under way. But while the reads fail the state is not known, and a
+      // restart holds for that alone: the update lock and the auto-update say so, and the
+      // deploy and the machine updates decline it by their own unknown answer.
+      assert.deepEqual(restartLock(), { active: true, reasons: [STATE_UNKNOWN] });
+      assert.deepEqual(await consumers(), { "update lock": true, "auto-update": true, "page deploy": false, "machine update": false });
     });
   });
 

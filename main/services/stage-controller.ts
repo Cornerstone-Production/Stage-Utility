@@ -96,6 +96,7 @@ import { presetsStore } from "./presets-store.js";
 import { PrepTagBook } from "./pco-prep-tags.js";
 import { resolveSlots, stripResolvedFields, unrosteredPersonIds, type AvatarFit } from "./slot-resolver.js";
 import type { ServiceActivity } from "./service-activity.js";
+
 import { PersonDirectory } from "./person-directory.js";
 import { iconBackgrounds, iconToSettings, type AppIconInput } from "./app-icon.js";
 import { DEFAULT_ICON_BACKGROUND, NO_TAB_BACKGROUND } from "./install-metadata.js";
@@ -120,6 +121,11 @@ import { sameDuplicateCheck } from "./kiosk-duplicate-check.js";
 import { clampTextSize, isStorableTextSize, MAX_TEXT_SIZE, MIN_TEXT_SIZE } from "../types/text-size.js";
 import { DEFAULT_VIDEO_MODE, isRotation, isVideoMode, ROTATIONS, VIDEO_MODES } from "../types/output-format.js";
 import { armInterval, cleared } from "./timers.js";
+
+/** The update lock's reason while the service state is not known: Planning Center has
+ *  not been read since the server started, or its last read failed. Here rather than in
+ *  service-activity.ts, which imports this module. */
+export const STATE_UNKNOWN = "The service state is not known yet";
 
 const PRIMARY_DISPLAY_ID = "display-1";
 
@@ -3931,7 +3937,12 @@ export class StageController {
           const until = serviceWindow.activeUntil(now.getTime());
           console.log(`[stage-controller] auto-update waits: its scheduled time fell inside a planned service window, open until ${scrub(clockWithDayOf(until ?? now.getTime(), now.getTime()))}; it applies at the first check after the window closes, with no service under way`);
         } else {
-          console.log(`[stage-controller] auto-update waits: a service is under way (${scrub(this.serviceActivity().reasons.join(", "))}); it applies at the first check after it is not, outside a service window`);
+          // An unknown state holds it as a service would (service-activity.ts restartLock).
+          const reasons = this.serviceActivity().reasons;
+          const held = reasons.length === 1 && reasons[0] === STATE_UNKNOWN
+            ? "the service state is not known yet (Planning Center has not been read since the server started, or its last read failed)"
+            : `a service is under way (${reasons.join(", ")})`;
+          console.log(`[stage-controller] auto-update waits: ${scrub(held)}; it applies at the first check after it is not, outside a service window`);
         }
       }
       if (decision.apply) {

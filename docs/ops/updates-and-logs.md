@@ -53,13 +53,13 @@ ran over. The log says when it becomes owed, again if what holds it changes, and
 when it applies late, and the Updates card says, under the schedule, when
 the first scheduled time in the coming seven days (civil days in the app time zone) falls inside a window and when that window closes. An owed
 update is dropped when updates go manual, when the day or hour changes (the new
-schedule decides), when nothing is behind any more, and by a restart, after which the next scheduled hour decides again. Planning Center not answering holds nothing
-by itself: outside every window the scheduled hour applies, so an outage holds an
-update only when the scheduled hour falls in a planned service. A plan, or a service
+schedule decides), when nothing is behind any more, and by a restart, after which the next scheduled hour decides again. With Planning Center set up, a service state
+that is not known holds the update as a service under way would: before the first
+read after the server starts, and while reads fail. It is owed, and applies at the
+first check after a read says nothing is live. A plan, or a service
 type's plan list, that could not be read keeps the window its last good read gave,
 while that window is still to come: a failed read an hour before a service does not
-open the way to a restart. A plan never read adds no window. Just after the server starts, before any window
-is known, the scheduled hour applies as it would with nothing planned.
+open the way to a restart. A plan never read adds no window.
 
 ### The machines that show screens follow
 
@@ -87,7 +87,10 @@ left open, count only until 12 hours after that service's start: a failing read 
 not evidence the service stopped, nor that one is still going hours later. A record
 left open with no reading at all, because the plan was unfollowed or Planning
 Center's credentials were cleared mid-service, does not count: nothing would ever
-close it. The same check holds the [automatic update](#automatic-updates), the
+close it. With Planning Center set up, the lock is also `active` while the service
+state is not known (just after the server starts, and while its reads fail), with
+the reason "The service state is not known yet": a restart then cannot tell whether
+it would interrupt a service. The same check holds the [automatic update](#automatic-updates), the
 [Mac helpers' updates](../kiosk-devices.md#keeping-the-helper-on-the-servers-version)
 and the [public ServiceCue page's](servicecue-on-the-web.md#keeping-it-up-to-date)
 update, whose **Update the page now** has the same override. Every

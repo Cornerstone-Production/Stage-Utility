@@ -3,8 +3,10 @@
 // The server's own updater runs at the hour (and day) the operator chose, and
 // never near a service. Two things hold it:
 //
-//   - a service under way: service-activity.ts's answer, the one the update lock
-//     reads (Planning Center in an item, or a recorder still open);
+//   - a service under way, or a service state not known: service-activity.ts's
+//     restartLock, the one the update lock reads (Planning Center in an item, a
+//     recorder still open, or no Planning Center read since the start or since a
+//     failed one);
 //   - the service window: the time around a rehearsal or service, worked out
 //     from the cached plans (service-window.ts), the same window the Mac helpers'
 //     updates and the page deploy wait out. Whether Planning Center's live
@@ -18,9 +20,10 @@
 // Thursday rehearsal), or a slot a service ran over, would otherwise be lost for
 // the week, or never apply at all, and say nothing.
 //
-// Outside a window, with nothing under way, the scheduled hour applies, even while
-// Planning Center is not answering: waiting for it would hold every update for as
-// long as an outage, or bad credentials, lasted.
+// Outside a window, with nothing under way, the scheduled hour applies. Not while
+// Planning Center is not answering: a restart inside the scheduled hour ran its
+// first check before Planning Center was read and applied mid-service. An outage,
+// or bad credentials, holds the update, owed, until a read succeeds.
 //
 // The operator's Update now is not this gate: it holds only while a service is
 // under way, and can be overridden.
@@ -36,7 +39,7 @@ export interface AutoApplyInput {
   cfg: AutoUpdateSettings;
   behind: number;
   updating: boolean;
-  /** A service is under way (service-activity.ts): a Planning Center item, or a recorder still open. */
+  /** A service is under way, or its state is not known (service-activity.ts restartLock). */
   serviceLive: boolean;
   /** When the cached service window open now closes, or null outside one. */
   windowUntil: number | null;

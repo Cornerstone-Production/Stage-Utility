@@ -37,7 +37,7 @@ import { attendanceRecorder } from "./attendance-recorder.js";
 import { isServiceNearNow, serviceRunning } from "./live-service-gate.js";
 import { serviceTimelineRecorder } from "./service-timeline-recorder.js";
 import { splRecorder } from "./spl-recorder.js";
-import { stageController } from "./stage-controller.js";
+import { STATE_UNKNOWN, stageController } from "./stage-controller.js";
 
 export interface ServiceActivity {
   active: boolean;
@@ -84,7 +84,22 @@ export function serviceActivity(): ServiceActivity {
   });
 }
 
+export { STATE_UNKNOWN };
+
+/**
+ * May the server restart now? serviceActivity, and while the service state is not
+ * known (stage-controller serviceTimesKnown) that counts as a service that may be
+ * under way: a restart in the scheduled hour runs its first check before Planning
+ * Center has been read, and must not take that as "nothing is live". The update
+ * lock and the scheduled auto-update both read it.
+ */
+export function restartLock(): ServiceActivity {
+  const activity = serviceActivity();
+  if (stageController.serviceTimesKnown()) return activity;
+  return { active: true, reasons: [...activity.reasons, STATE_UNKNOWN] };
+}
+
 // The stage controller's own auto-update asks the same question. It is handed the
 // answer rather than importing this module: every recorder imports the controller
 // (through service-recorder.ts), so an import the other way would be a cycle.
-stageController.setServiceActivitySource(serviceActivity);
+stageController.setServiceActivitySource(restartLock);
