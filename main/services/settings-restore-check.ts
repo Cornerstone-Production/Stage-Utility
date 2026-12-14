@@ -37,20 +37,23 @@ import {
 } from "./restore-check.js";
 import { isSafeKey } from "./safe-key.js";
 import { scrub } from "./scrub.js";
+import type { Range } from "./clamp.js";
 import type { SettingsData } from "./settings-store.js";
 import {
   CAPTION_COLOR,
   ICON_COLOR,
   ICON_GLYPH,
   MAX_TESTIMONY_KEYWORD,
+  METER_RATE_MS,
+  PCO_REFRESH_MIN,
   RECONNECT_RANGES,
   TAPER_RANGES,
   clampAutoUpdateDay,
   clampAutoUpdateHour,
   clampFields,
-  clampMeterRate,
   clampOscFeedbackPort,
   clampSchedule,
+  holdStoredNumber,
   isHex6,
   isHttpBaseUrl,
   isIconKey,
@@ -233,19 +236,54 @@ const displays: KeyCheck = (v, k) => {
  * POST /api/integrations/:id/config, through the save's own foldConfigEntries:
  * a key of the shape config keys have, and never a credential, which that route
  * puts in secrets.bin and a restore cannot write. What it drops it logs, as on
- * a save. Imported lazily: integration-manager imports the settings store.
+ * a save. Planning Center's refresh interval goes through timerSetting.
+ * Imported lazily: integration-manager imports the settings store.
  */
 const integrationConfigs: KeyCheck = async (v, k) => {
   const all = asObject(v, k);
   safeKeys(all, k);
   const { foldConfigEntries, secretKeysFor } = await import("./integration-manager.js");
   return Object.fromEntries(
-    Object.entries(all).map(([id, config]) => [
-      id,
-      { ...foldConfigEntries(asObject(config, `${k}.${id}`), secretKeysFor(id), id).config },
-    ]),
+    Object.entries(all).map(([id, config]) => {
+      const folded = { ...foldConfigEntries(asObject(config, `${k}.${id}`), secretKeysFor(id), id).config };
+      const refresh = folded.refreshIntervalMin;
+      if (id === "planning-center" && Object.hasOwn(folded, "refreshIntervalMin") && refresh !== null && refresh !== "") {
+        const held = timerSetting(refresh, `${k}.${id}.refreshIntervalMin`, PCO_REFRESH_MIN, true);
+        if (held === LEFT_OUT) delete folded.refreshIntervalMin;
+        else folded.refreshIntervalMin = held;
+      }
+      return [id, folded];
+    }),
   );
 };
+
+/** A key a check leaves out of the restored settings, so it runs at its default. */
+const LEFT_OUT = Symbol("left out");
+
+/**
+ * A timer setting in a backup. Never refused: before the ranges existed a route
+ * stored whatever it was sent, so an old backup can hold anything, and refusing
+ * one setting refused the whole restore. A number in any form a route took is
+ * rounded and held to `hold` (a string stays a string when `keepString`);
+ * anything else is LEFT_OUT. Either change is one [config-snapshot] line.
+ */
+function timerSetting(v: unknown, where: string, range: Range, keepString = false): unknown {
+  const held = holdStoredNumber(v, range);
+  if (held.kind === "left-out") {
+    console.warn(`[config-snapshot] settings.json: ${scrub(describeHeld(where, v))}`);
+    return LEFT_OUT;
+  }
+  const out = keepString && typeof v === "string" ? String(held.value) : held.value;
+  if (out !== v) console.warn(`[config-snapshot] settings.json: ${scrub(describeHeld(where, v, out))}`);
+  return out;
+}
+
+/** "<where> held <value>" and what became of it: restored as `out`, or, with
+ *  no `out`, left out because it was not a number. */
+function describeHeld(where: string, v: unknown, out?: unknown): string {
+  const was = `${where} held ${JSON.stringify(v) ?? String(v)}`;
+  return out === undefined ? `${was}, which is not a number; left out, so it runs at its default` : `${was}; restored as ${JSON.stringify(out)}`;
+}
 
 const integrationEnabled: KeyCheck = (v, k) => {
   const map = asObject(v, k);
@@ -430,7 +468,7 @@ const KEYS: { [K in keyof Required<SettingsData>]: KeyCheck } = {
   integrationEnabled,
   splVisibleMetrics: texts,
   oscFeedbackPort: (v, k) => clampOscFeedbackPort(number(v, k)),
-  wirelessMeterRateMs: (v, k) => clampMeterRate(number(v, k)),
+  wirelessMeterRateMs: (v, k) => timerSetting(v, k, METER_RATE_MS),
   // Start-up migrations that have run: see above.
   layoutDefaultsCleaned: bool,
   cardHairlineRaised: bool,
@@ -453,7 +491,8 @@ export const settingsRestoreCheck = checked(async (raw) => {
       dropped.push(key);
       continue;
     }
-    out[key] = await KEYS[key as keyof SettingsData](value, key);
+    const checked = await KEYS[key as keyof SettingsData](value, key);
+    if (checked !== LEFT_OUT) out[key] = checked;
   }
   const iconProblem = iconSetProblem(out);
   if (iconProblem) refuse(iconProblem);

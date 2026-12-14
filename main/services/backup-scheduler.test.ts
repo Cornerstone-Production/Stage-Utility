@@ -142,27 +142,16 @@ test("a backup that fails halfway leaves no short file named like a good one", a
   // A torn stage-utility-config-<stamp>.json would count as one of the N kept
   // copies and push a good one out at the next prune, and a restore of it fails.
   const { backupScheduler } = await import("./backup-scheduler.js");
-  const { syncBuiltinESMExports } = await import("node:module");
   const { captureConsole } = await import("./fixtures/capture-console.js");
+  const { tearing } = await import("./fixtures/tear-writes.js");
   captureConsole(t, "error");
   const dir = await backupScheduler.destinationDir();
   const before = await fs.readdir(dir).catch(() => [] as string[]);
-  const fsp = (await import("node:fs/promises")).default;
-  const real = fsp.writeFile;
-  fsp.writeFile = (async (file: Parameters<typeof real>[0], data: Buffer | string) => {
-    // Only the backup's own files: the settings write that records the failure goes
-    // through the same seam and has to succeed.
-    if (!String(file).startsWith(dir)) return real(file, data);
-    await real(file, String(data).slice(0, 3));
-    throw new Error("ENOSPC: no space left on device");
-  }) as unknown as typeof real;
-  syncBuiltinESMExports();
-  try {
+  // Only the backup's own files: the settings write that records the failure goes
+  // through the same seam and has to succeed.
+  await tearing((file) => file.startsWith(dir), async () => {
     await backupScheduler.runNow();
-  } finally {
-    fsp.writeFile = real;
-    syncBuiltinESMExports();
-  }
+  });
   assert.deepEqual(await fs.readdir(dir).catch(() => [] as string[]), before, "a torn file or its scratch was left");
 });
 

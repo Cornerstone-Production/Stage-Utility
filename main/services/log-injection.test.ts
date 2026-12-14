@@ -178,6 +178,9 @@ const REQUEST_FACING = [
   // Its one line carries the error text a route's reply was shortened from, which
   // can be anything a request caused: scrubbed at the logger.
   "reply-error.ts",
+  // restoredAround names a field and the value it held in a restored bundle, which
+  // POST /api/config/import takes from anyone on the LAN.
+  "restore-check.ts",
   // Names a wireless connection or a feed out of a restored bundle, which
   // POST /api/config/import takes from anyone on the LAN.
   "restore-credentials.ts",
@@ -260,9 +263,15 @@ const REQUEST_FACING = [
   // outside data by every measure this file uses, and the same exposure
   // pco-service.ts is scanned for.
   "service-timeline-recorder.ts",
+  // Its line names stored service type ids it leaves out, which arrived in the body of
+  // POST /api/servicecue/config before that route checked them.
+  "servicecue-config-store.ts",
   // Its lines name a build id and version read out of what Cloudflare holds, and Cloudflare's own
   // error words, which echo what a request carried. It never names a token.
   "servicecue-deployer.ts",
+  // Its line names the fields a layout save or import dropped: keys of an HTTP body or of an
+  // imported view file.
+  "servicecue-layout-shape.ts",
   // Its lines name the host of the page address typed into POST /api/servicecue/publish,
   // a document key built from Planning Center ids, and whatever the page or the network
   // said back. It never names the token.
@@ -281,6 +290,7 @@ const REQUEST_FACING = [
   // Run by POST /api/stageplots/venues/:id/publish and the rest: its lines name a venue's
   // name, the page's host and whatever the page or the network said back. Never the secret.
   "stageplots-publish.ts",
+  "timers.ts",
   // Its change line names a metric typed into POST /api/history/trends-prefs;
   // scrubbed, and the value must also match a fixed shape.
   "trends-prefs.ts",
@@ -466,6 +476,12 @@ const NOT_SCANNED = new Map<string, string>([
       "route). The same shape as a device or provider talking back, since a LAN publisher's " +
       "stream key could in principle reach MediaMTX's own log — not audited line by line.",
   ],
+  [
+    "write-queue.ts",
+    "logs one line, once per error code, when a directory refuses an fsync: the directory " +
+      "of a file its caller writes (a store, a record, a backup), scrubbed, and an errno code. " +
+      "Audited, not just excused.",
+  ],
   ["youtube-service.ts", DEVICE],
 ]);
 
@@ -633,6 +649,9 @@ function requestFacingFiles(): string[] {
     // Its one line carries the error text a route's reply was shortened from, which
     // can be anything a request caused: scrubbed at the logger.
     path.join(HERE, "reply-error.ts"),
+    // restoredAround names a field and its value out of a bundle that
+    // POST /api/config/import takes from anyone on the LAN.
+    path.join(HERE, "restore-check.ts"),
     // Its lines name a wireless connection or a feed out of a bundle that
     // POST /api/config/import takes from anyone on the LAN.
     path.join(HERE, "restore-credentials.ts"),
@@ -646,8 +665,14 @@ function requestFacingFiles(): string[] {
     // and, for the timeline, on the carried-over-item line. A title is typed
     // into Planning Center and reaches this process in an HTTP response body.
     path.join(HERE, "service-timeline-recorder.ts"),
+    // Its line names the stored service type ids it leaves out, which arrived in the
+    // body of POST /api/servicecue/config before that route checked them.
+    path.join(HERE, "servicecue-config-store.ts"),
     // Its lines name what Cloudflare answered; see REQUEST_FACING.
     path.join(HERE, "servicecue-deployer.ts"),
+    // Its line names the fields a layout save dropped, which are keys of the body of
+    // POST /api/servicecue/layouts or of an imported view file.
+    path.join(HERE, "servicecue-layout-shape.ts"),
     // Its lines name the host of the page address typed into POST /api/servicecue/publish
     // and whatever the page or the network said back; see REQUEST_FACING.
     path.join(HERE, "servicecue-publisher.ts"),
@@ -663,6 +688,8 @@ function requestFacingFiles(): string[] {
     path.join(HERE, "stageplots-files.ts"),
     // Its lines name a venue typed into the editor and what the page said back; see REQUEST_FACING.
     path.join(HERE, "stageplots-publish.ts"),
+    // A cadence it clamps can come from a setting an HTTP body saved.
+    path.join(HERE, "timers.ts"),
     // Its change line names a metric typed into POST /api/history/trends-prefs.
     path.join(HERE, "trends-prefs.ts"),
     // A feed NAME is typed into POST/PATCH /api/video/feeds and reaches this

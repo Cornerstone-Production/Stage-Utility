@@ -21,20 +21,22 @@ import { stripResolvedFields } from "./slot-resolver.js";
 import { PatchLinksNotUpdated, patchStore } from "./patch-store.js";
 import { presetsStore } from "./presets-store.js";
 import { scrub, scrubCause } from "./scrub.js";
+import { holdStoredNumber } from "./settings-rules.js";
 import { notesStore } from "./notes-store.js";
 import { adoptLegacyViewFields, bundledServiceCueLayouts } from "./servicecue-legacy-names.js";
 import { serviceCueLayoutsStore } from "./servicecue-layouts-store.js";
+import { layoutProblem } from "./servicecue-layout-shape.js";
 import { oscManager } from "./osc-manager.js";
 import { logSwitchedOn, readAsSwitchedOn } from "./osc-store.js";
 import { rosstalkManager } from "./rosstalk-manager.js";
-import { OSC_CONFIG_RULES, ROSSTALK_CONFIG_RULES, parseTargetPatch, type ConfigFieldRule } from "./target-list.js";
+import { OSC_CONFIG_RULES, OSC_SUBSCRIBE_SEC, ROSSTALK_CONFIG_RULES, parseTargetPatch, type ConfigFieldRule } from "./target-list.js";
 import { saveLayoutImageBytes } from "./layout-image-store.js";
 import { isSafeKey } from "./safe-key.js";
 import { isRecord } from "../types/is-record.js";
 import { hasLegacyGridFields, migrateBoards, withFreshIds } from "./slot-boards.js";
 import { walkLayoutObjects } from "./layout-walk.js";
 import { isLayoutShape } from "../types/views.js";
-import type { Slot } from "../types/stage.js";
+import type { PatchFile, Slot } from "../types/stage.js";
 import type { ViewBundle, ImportReport } from "../types/view-bundle.js";
 import type { View } from "../types/views.js";
 import type { NotesContent } from "./notes-store.js";
@@ -113,9 +115,11 @@ function assertBundle(b: unknown): asserts b is ViewBundle {
   }
 
   if (o.targets != null) {
-    if (!isRecord(o.targets)) throw new Error("import — targets is not an object");
-    assertTargetList(o.targets.osc, "osc", "OSC", OSC_CONFIG_RULES);
-    assertTargetList(o.targets.rosstalk, "rosstalk", "RossTalk", ROSSTALK_CONFIG_RULES);
+    const targets = o.targets;
+    if (!isRecord(targets)) throw new Error("import — targets is not an object");
+    if (Array.isArray(targets.osc)) targets.osc = targets.osc.map(holdSubscribeInterval);
+    assertTargetList(targets.osc, "osc", "OSC", OSC_CONFIG_RULES);
+    assertTargetList(targets.rosstalk, "rosstalk", "RossTalk", ROSSTALK_CONFIG_RULES);
   }
 
   if (o.roots != null) {
@@ -165,6 +169,32 @@ function assertBundle(b: unknown): asserts b is ViewBundle {
       if (!Array.isArray(p.slots)) throw new Error(`import — preset "${p.name}" has no slot list`);
     }
   }
+}
+
+/**
+ * An OSC target's subscribe interval held to OSC_SUBSCRIBE_SEC rather than
+ * refused: a file exported before the range existed can hold any number, and
+ * refusing it refused the whole view. A number is rounded and clamped; anything
+ * else is left out, so the target runs at the default. One line says which.
+ */
+function holdSubscribeInterval(entry: unknown): unknown {
+  if (!isRecord(entry) || !isRecord(entry.config) || !Object.hasOwn(entry.config, "subscribeIntervalSec")) return entry;
+  const v = entry.config.subscribeIntervalSec;
+  const held = holdStoredNumber(v, OSC_SUBSCRIBE_SEC);
+  const config = { ...entry.config };
+  const who = `OSC target "${String(entry.name ?? entry.id)}"`;
+  if (held.kind === "left-out") {
+    delete config.subscribeIntervalSec;
+    console.log(`[view-import] ${scrub(who)}: subscribe interval ${scrub(JSON.stringify(v) ?? String(v))} is not a number; imported unset, so it runs at 9 s`);
+  } else {
+    config.subscribeIntervalSec = held.value;
+    if (held.changed) {
+      console.log(
+        `[view-import] ${scrub(who)}: subscribe interval ${scrub(JSON.stringify(v))} s is not a whole number of seconds from ${scrub(OSC_SUBSCRIBE_SEC.min)} to ${scrub(OSC_SUBSCRIBE_SEC.max)}; imported as ${scrub(held.value)}`,
+      );
+    }
+  }
+  return { ...entry, config };
 }
 
 /**
@@ -454,7 +484,8 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
 
   const svIncoming = bundledServiceCueLayouts(bundle.sideData);
   const svAfter = await serviceCueLayoutsStore.load();
-  const svHave = new Set(svAfter.map((l) => l.id));
+  // A stored layout the reader skips still holds its id: an imported one must not take it.
+  const svHave = new Set([...svAfter.map((l) => l.id), ...(await serviceCueLayoutsStore.unreadableIds())]);
   if (svIncoming.length) {
     // One pass, in the same shape as SavedList.addMissing: `svHave` has to grow
     // as we go. Filtering the add-list up front instead let two incoming presets
@@ -464,6 +495,13 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
     for (const l of svIncoming) {
       if (!isRecord(l) || typeof l.id !== "string" || typeof l.name !== "string") {
         skipped.push("a ServiceCue layout with no id or name");
+        continue;
+      }
+      // A field of the wrong type would be stored and then skipped by every read: say so here instead.
+      const problem = layoutProblem(l, `Layout "${l.name}"`);
+      if (problem) {
+        skipped.push(`ServiceCue layout "${l.name}": a field is not valid`);
+        console.warn(`[view-import] skipped ServiceCue layout "${scrub(l.name)}": ${scrub(problem)}`);
         continue;
       }
       // A local preset of the same id wins, like a target does — but say so,
@@ -548,112 +586,113 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   const patchOutcomes: ImportReport["patchVariants"] = [];
   const incomingPatch = bundle.sideData?.patchVariants ?? [];
   if (incomingPatch.length && targetType) {
-    // A CLONE. patchStore.load() hands back the DataStore's own cached object,
-    // so mutating it and then deciding not to save (every "kept" outcome does)
-    // would leave the running server holding a patch file that is not on disk.
-    const file = structuredClone(await patchStore.load());
-    let changed = false;
-    for (const entry of incomingPatch) {
-      // By id, then by name: a destination that built its own "Analog" sheet has
-      // a different id for the same surface, and refusing on that alone would
-      // make the section useless on every machine but a clone.
-      const sheet = file.sheets.find((s) => s.id === entry.sheetId)
-        ?? file.sheets.find((s) => s.name === entry.sheetName);
-      const names = { sheetName: sheet?.name ?? entry.sheetName, variantName: entry.variant.name };
-      // The whole row, not just the word: "reassigned" carries the variant the
-      // assignment came off, and the log line says it too — an operator reading
-      // /log on a Sunday needs to know which of their variants stopped being
-      // used, not only that something was.
-      const say = (row: ImportReport["patchVariants"][number]): void => {
-        patchOutcomes.push(row);
-        const off = row.outcome === "reassigned" ? ` (was "${row.previousVariantName}")` : "";
-        console.log(
-          `[view-import] patch variant "${scrub(row.variantName)}" ` +
-          `on ${scrub(row.sheetName)}: ${scrub(row.outcome)}${scrub(off)}`,
-        );
-      };
-      if (!sheet) {
-        // Reported, not fatal: the views and boards are already correct, and a
-        // refusal here would throw them away over one sheet.
-        say({ ...names, outcome: "no-such-sheet" });
-        continue;
+    // Merged inside patchStore.update, onto the file committed when it runs, so a
+    // patch saved meanwhile is built on rather than replaced. One write for the
+    // whole file.
+    const merge = (file: PatchFile): PatchFile | null => {
+      let changed = false;
+      for (const entry of incomingPatch) {
+        // By id, then by name: a destination that built its own "Analog" sheet has
+        // a different id for the same surface, and refusing on that alone would
+        // make the section useless on every machine but a clone.
+        const sheet = file.sheets.find((s) => s.id === entry.sheetId)
+          ?? file.sheets.find((s) => s.name === entry.sheetName);
+        const names = { sheetName: sheet?.name ?? entry.sheetName, variantName: entry.variant.name };
+        // The whole row, not just the word: "reassigned" carries the variant the
+        // assignment came off, and the log line says it too — an operator reading
+        // /log on a Sunday needs to know which of their variants stopped being
+        // used, not only that something was.
+        // Logged once the write has landed, below: a row claimed here may yet be
+        // taken back by a failed save.
+        const say = (row: ImportReport["patchVariants"][number]): void => {
+          patchOutcomes.push(row);
+        };
+        if (!sheet) {
+          // Reported, not fatal: the views and boards are already correct, and a
+          // refusal here would throw them away over one sheet.
+          say({ ...names, outcome: "no-such-sheet" });
+          continue;
+        }
+        if (!isSafeKey(targetType)) {
+          skipped.push(`the patch assignment for service type "${targetType}"`);
+          continue;
+        }
+        sheet.assignments ??= { byServiceType: {}, byPlan: {} };
+        const assignedNow = Object.hasOwn(sheet.assignments.byServiceType, targetType)
+          ? sheet.assignments.byServiceType[targetType]
+          : undefined;
+        const clash = !!assignedNow && assignedNow !== entry.variant.id;
+        if (clash && onClash === "keep") {
+          // Nothing written at all — not even the variant. A variant nothing
+          // points at is clutter in the patch editor, not a useful spare.
+          say({ ...names, outcome: "kept" });
+          continue;
+        }
+        // Read BEFORE the variants array is touched, and only meaningful on a
+        // clash — the assignment is about to move off this one.
+        const previousVariantName = clash
+          ? sheet.variants.find((v) => v.id === assignedNow)?.name ?? assignedNow!
+          : undefined;
+        const at = sheet.variants.findIndex((v) => v.id === entry.variant.id);
+        let outcome: "added" | "assigned" | "kept" | "replaced";
+        if (at === -1) {
+          sheet.variants.push(entry.variant);
+          outcome = "added";
+        } else if (onClash === "replace") {
+          sheet.variants[at] = entry.variant;
+          outcome = "replaced";
+        } else {
+          outcome = assignedNow === entry.variant.id ? "kept" : "assigned";
+        }
+        // Rebuilt through Object.fromEntries rather than written with a computed
+        // property: the key is request-derived, and defining own properties from
+        // an entries list is not a property write on an object somebody else
+        // names. Same shape as slots-store.ts; the on-disk record is unchanged.
+        sheet.assignments.byServiceType = Object.fromEntries([
+          ...Object.entries(sheet.assignments.byServiceType).filter(([k]) => k !== targetType),
+          [targetType, entry.variant.id],
+        ]);
+        changed = true;
+        // A clash reaching here is Replace — Keep returned above. Whether the
+        // file's variant was new or overwritten, what the operator has to be told
+        // is that THEIR assignment moved; "added" said nothing about it.
+        say(previousVariantName !== undefined
+          ? { ...names, outcome: "reassigned", previousVariantName }
+          : { ...names, outcome });
       }
-      if (!isSafeKey(targetType)) {
-        skipped.push(`the patch assignment for service type "${targetType}"`);
-        continue;
-      }
-      sheet.assignments ??= { byServiceType: {}, byPlan: {} };
-      const assignedNow = Object.hasOwn(sheet.assignments.byServiceType, targetType)
-        ? sheet.assignments.byServiceType[targetType]
-        : undefined;
-      const clash = !!assignedNow && assignedNow !== entry.variant.id;
-      if (clash && onClash === "keep") {
-        // Nothing written at all — not even the variant. A variant nothing
-        // points at is clutter in the patch editor, not a useful spare.
-        say({ ...names, outcome: "kept" });
-        continue;
-      }
-      // Read BEFORE the variants array is touched, and only meaningful on a
-      // clash — the assignment is about to move off this one.
-      const previousVariantName = clash
-        ? sheet.variants.find((v) => v.id === assignedNow)?.name ?? assignedNow!
-        : undefined;
-      const at = sheet.variants.findIndex((v) => v.id === entry.variant.id);
-      let outcome: "added" | "assigned" | "kept" | "replaced";
-      if (at === -1) {
-        sheet.variants.push(entry.variant);
-        outcome = "added";
-      } else if (onClash === "replace") {
-        sheet.variants[at] = entry.variant;
-        outcome = "replaced";
-      } else {
-        outcome = assignedNow === entry.variant.id ? "kept" : "assigned";
-      }
-      // Rebuilt through Object.fromEntries rather than written with a computed
-      // property: the key is request-derived, and defining own properties from
-      // an entries list is not a property write on an object somebody else
-      // names. Same shape as slots-store.ts; the on-disk record is unchanged.
-      sheet.assignments.byServiceType = Object.fromEntries([
-        ...Object.entries(sheet.assignments.byServiceType).filter(([k]) => k !== targetType),
-        [targetType, entry.variant.id],
-      ]);
-      changed = true;
-      // A clash reaching here is Replace — Keep returned above. Whether the
-      // file's variant was new or overwritten, what the operator has to be told
-      // is that THEIR assignment moved; "added" said nothing about it.
-      say(previousVariantName !== undefined
-        ? { ...names, outcome: "reassigned", previousVariantName }
-        : { ...names, outcome });
-    }
-    // One write for the whole file: patchStore.save replaces it wholesale, so
-    // saving per sheet would be several read-modify-writes over the same bytes.
-    //
+      return changed ? file : null;
+    };
     // A throw here used to fail the WHOLE import, which by this point has
     // already committed the views, the boards, the notes, the images and the
     // targets. The failure is returned in `skipped` instead, and the outcomes
     // that claimed a write are dropped: a report saying "added" for a variant
     // that is not on disk is worse than one that says nothing landed.
-    if (changed) {
-      try {
-        await patchStore.save(file);
-      } catch (err) {
-        if (err instanceof PatchLinksNotUpdated) {
-          // Stored and announced: every outcome stands. Only the stage plot points did not follow.
-          skipped.push("patch variants — saved, but the stage plot connection points could not be updated to follow the patch; saving the patch again retries it");
-          console.error(`[view-import] patch variants saved, stage plot points not updated: ${scrubCause(errorMessage(err.cause))}`);
-        } else {
-          const msg = errorMessage(err);
-          skipped.push(`patch variants — could not be saved: ${replyText(msg)}`);
-          console.error(`[view-import] patch variants failed: ${scrubCause(msg)}`);
-          // "kept" and "no-such-sheet" wrote nothing either way, so they are still
-          // true. Everything else described a write that did not happen.
-          const survived = patchOutcomes.filter(
-            (o) => o.outcome === "kept" || o.outcome === "no-such-sheet",
-          );
-          patchOutcomes.length = 0;
-          patchOutcomes.push(...survived);
-        }
+    try {
+      await patchStore.update(merge);
+    } catch (err) {
+      if (err instanceof PatchLinksNotUpdated) {
+        // Stored and announced: every outcome stands. Only the stage plot points did not follow.
+        skipped.push("patch variants — saved, but the stage plot connection points could not be updated to follow the patch; saving the patch again retries it");
+        console.error(`[view-import] patch variants saved, stage plot points not updated: ${scrubCause(errorMessage(err.cause))}`);
+      } else {
+        const msg = errorMessage(err);
+        skipped.push(`patch variants — could not be saved: ${replyText(msg)}`);
+        console.error(`[view-import] patch variants failed: ${scrubCause(msg)}`);
+        // "kept" and "no-such-sheet" wrote nothing either way, so they are still
+        // true. Everything else described a write that did not happen.
+        const survived = patchOutcomes.filter(
+          (o) => o.outcome === "kept" || o.outcome === "no-such-sheet",
+        );
+        patchOutcomes.length = 0;
+        patchOutcomes.push(...survived);
       }
+    }
+    for (const row of patchOutcomes) {
+      const off = row.outcome === "reassigned" ? ` (was "${row.previousVariantName}")` : "";
+      console.log(
+        `[view-import] patch variant "${scrub(row.variantName)}" ` +
+        `on ${scrub(row.sheetName)}: ${scrub(row.outcome)}${scrub(off)}`,
+      );
     }
   }
 
@@ -665,32 +704,35 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   const presets = { added: 0, kept: 0, replaced: 0 };
   const incomingPresets = bundle.sideData?.presets ?? [];
   if (incomingPresets.length) {
-    const current = await presetsStore.load();
-    const byId = new Map(current.map((p) => [p.id, p]));
-    for (const incoming of incomingPresets) {
-      // A bundle from an older build can carry resolved names and readings.
-      // The board it is recalled into is the source's id, which names nothing
-      // here or somebody else's board: this install's copy when that board
-      // travelled, none when it did not.
-      const { boardId: srcBoard, ...rest } = incoming;
-      const boardId = typeof srcBoard === "string" ? boardIdMap.get(srcBoard) : undefined;
-      const p = {
-        ...rest,
-        ...(Array.isArray(incoming.slots) ? { slots: stripResolvedFields(incoming.slots) } : {}),
-        ...(boardId ? { boardId } : {}),
-      };
-      if (!byId.has(p.id)) {
-        byId.set(p.id, p);
-        presets.added++;
-      } else if (onClash === "replace") {
-        byId.set(p.id, p);
-        presets.replaced++;
-      } else {
-        presets.kept++;
+    const mergePresets = (current: typeof incomingPresets) => {
+      presets.added = presets.kept = presets.replaced = 0;
+      const byId = new Map(current.map((p) => [p.id, p]));
+      for (const incoming of incomingPresets) {
+        // A bundle from an older build can carry resolved names and readings.
+        // The board it is recalled into is the source's id, which names nothing
+        // here or somebody else's board: this install's copy when that board
+        // travelled, none when it did not.
+        const { boardId: srcBoard, ...rest } = incoming;
+        const boardId = typeof srcBoard === "string" ? boardIdMap.get(srcBoard) : undefined;
+        const p = {
+          ...rest,
+          ...(Array.isArray(incoming.slots) ? { slots: stripResolvedFields(incoming.slots) } : {}),
+          ...(boardId ? { boardId } : {}),
+        };
+        if (!byId.has(p.id)) {
+          byId.set(p.id, p);
+          presets.added++;
+        } else if (onClash === "replace") {
+          byId.set(p.id, p);
+          presets.replaced++;
+        } else {
+          presets.kept++;
+        }
       }
-    }
+      return [...byId.values()];
+    };
     try {
-      await presetsStore.save([...byId.values()]);
+      await presetsStore.update(mergePresets);
       // Scrubbed as one string: see the note on the same shape in plan-export.
       const tally = `${presets.added} added, ${presets.kept} kept, ${presets.replaced} replaced`;
       console.log(`[view-import] presets: ${scrub(tally)}`);

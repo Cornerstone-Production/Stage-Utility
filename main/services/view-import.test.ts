@@ -143,6 +143,35 @@ describe("importing a bundle", () => {
     });
   }
 
+  // A subscribe interval is a timer's cadence. A file exported before it had a
+  // range can hold anything, and refusing it refused the whole view.
+  test("an OSC subscribe interval outside 1 to 60 s imports clamped, and one that is not a number imports unset", async (t) => {
+    const lines = captureConsole(t, "log");
+    await applyViewBundle(
+      bundle({
+        targets: {
+          osc: [
+            { ...OSC, id: "osc-slow", config: { ...OSC.config, subscribeIntervalSec: 3000 } },
+            { ...OSC, id: "osc-junk", name: "Sound", config: { ...OSC.config, subscribeIntervalSec: "often" } },
+            { ...OSC, id: "osc-fine", name: "Video", config: { ...OSC.config, subscribeIntervalSec: 9 } },
+          ],
+          rosstalk: [],
+        },
+      }),
+    );
+    const sub = (name: string) => (oscManager.listTargets().find((x) => x.name === name)?.config as Record<string, unknown> | undefined)?.subscribeIntervalSec;
+    assert.equal(sub("Lights"), 60);
+    assert.equal(sub("Sound"), undefined);
+    assert.equal(sub("Video"), 9);
+    assert.deepEqual(
+      lines.filter((l) => l.includes("subscribe interval")),
+      [
+        '[view-import] OSC target "Lights": subscribe interval 3000 s is not a whole number of seconds from 1 to 60; imported as 60',
+        '[view-import] OSC target "Sound": subscribe interval "often" is not a number; imported unset, so it runs at 9 s',
+      ],
+    );
+  });
+
   test("adds the view without touching what is already there", async () => {
     await seedViews([
       { id: "view-9", name: "Mine", kind: "custom", createdAt: 0, layout: null },
@@ -356,6 +385,26 @@ describe("a bundle carrying two ServiceCue presets with one id", () => {
     assert.equal(said.some((k) => k.startsWith("a ServiceCue layout with no id or name")), true);
     assert.equal(said.some((k) => k.includes('ServiceCue layout "Here" — kept the one already here')), true);
     assert.equal(said.some((k) => /imported as .*that name was taken here/.test(k)), true, JSON.stringify(said));
+  });
+
+  test("skips a layout whose fields are not their type, and drops a field a layout does not have", async () => {
+    // Stored, a layout with columns that are not a list stopped every read and save of the
+    // layouts; the import says so and leaves it out instead.
+    const { serviceCueLayoutsStore } = await import("./servicecue-layouts-store.js");
+    await serviceCueLayoutsStore.save([]);
+    const report = await applyViewBundle(bundle({
+      sideData: {
+        slots: {}, notes: {},
+        serviceCueLayouts: [
+          { id: "jam", name: "Jam", order: 0, columns: "Audio" },
+          { id: "extra", name: "Extra", order: 1, columnRoles: [], lanAddress: "192.0.2.10" },
+        ],
+      },
+    }));
+    assert.equal(report.skipped.some((k) => k === 'ServiceCue layout "Jam": a field is not valid'), true, JSON.stringify(report.skipped));
+    const saved = await serviceCueLayoutsStore.load();
+    assert.deepEqual(saved.map((l) => l.id), ["extra"]);
+    assert.equal("lanAddress" in saved[0], false, "an imported field a layout does not have was stored");
   });
 });
 
@@ -783,9 +832,9 @@ describe("patch variants", () => {
 
   test("a patch save that fails on a file names no file on the server in the report the browser reads", async () => {
     await blankPatch();
-    const store = patchStore as unknown as { save: unknown };
-    const real = store.save;
-    store.save = async () => { throw new Error("EACCES: permission denied, open '/srv/stage-utility/patch.json'"); };
+    const store = patchStore as unknown as { update: unknown };
+    const real = store.update;
+    store.update = async () => { throw new Error("EACCES: permission denied, open '/srv/stage-utility/patch.json'"); };
     try {
       const report = await applyViewBundle(withVariant());
       const line = report.skipped.find((k) => k.startsWith("patch variants — could not be saved"));
@@ -793,7 +842,7 @@ describe("patch variants", () => {
       assert.ok(!line.includes("/srv/stage-utility"), `the report names a path: ${line}`);
       assert.match(line, /EACCES/, "the code is lost");
     } finally {
-      store.save = real;
+      store.update = real;
     }
   });
 
@@ -803,11 +852,21 @@ describe("patch variants", () => {
     // reporting "added" for a variant that never reached disk is the other half
     // of the same lie.
     await blankPatch();
-    const store = patchStore as unknown as { save: unknown };
-    const real = store.save;
-    store.save = async () => { throw new Error("disk full"); };
+    const store = patchStore as unknown as { update: unknown };
+    const real = store.update;
+    // Runs the merge, as the real update does, so the outcomes are claimed, and
+    // then fails the write: the report must take them back.
+    store.update = async (change: (f: unknown) => unknown) => {
+      change(await patchStore.load());
+      throw new Error("disk full");
+    };
+    const logged: string[] = [];
+    const realLog = console.log;
+    console.log = (...args: unknown[]) => void logged.push(args.map(String).join(" "));
     try {
       const report = await applyViewBundle(withVariant());
+      console.log = realLog;
+      assert.ok(!logged.some((l) => /patch variant .*: added/.test(l)), `/log says a variant was added that was never saved:\n${logged.join("\n")}`);
       assert.equal(report.views.length, 1, "the views were rolled back over a patch save");
       assert.ok(
         report.skipped.some((k) => k === "patch variants — could not be saved: disk full"),
@@ -818,16 +877,21 @@ describe("patch variants", () => {
         "the report claims a variant was added that was never saved",
       );
     } finally {
-      store.save = real;
+      console.log = realLog;
+      store.update = real;
     }
   });
 
   test("a patch saved while the stage plot points could not follow it keeps its outcomes, and says so", async () => {
     await blankPatch();
     const { PatchLinksNotUpdated } = await import("./patch-store.js");
-    const store = patchStore as unknown as { save: unknown };
-    const real = store.save;
-    store.save = async () => { throw new PatchLinksNotUpdated(new Error("stageplots.json is damaged")); };
+    const store = patchStore as unknown as { update: unknown };
+    const real = store.update;
+    // Runs the merge, as the real update does, and then fails the way it can.
+    store.update = async (change: (f: unknown) => unknown) => {
+      change(await patchStore.load());
+      throw new PatchLinksNotUpdated(new Error("stageplots.json is damaged"));
+    };
     const quiet = console.error;
     console.error = () => undefined;
     try {
@@ -835,7 +899,7 @@ describe("patch variants", () => {
       assert.ok(report.skipped.some((k) => k.startsWith("patch variants — saved, but the stage plot connection points")), JSON.stringify(report.skipped));
       assert.ok(report.patchVariants.some((p) => p.outcome === "added"), "a saved variant was dropped from the report");
     } finally {
-      store.save = real;
+      store.update = real;
       console.error = quiet;
     }
   });
@@ -913,9 +977,9 @@ describe("presets", () => {
 
   test("a preset save that fails on a file names no file on the server in the report the browser reads", async () => {
     await presetsStore.save([p("p1", "Mine")] as never);
-    const store = presetsStore as unknown as { save: unknown };
-    const real = store.save;
-    store.save = async () => { throw new Error("EACCES: permission denied, open '/srv/stage-utility/presets.json'"); };
+    const store = presetsStore as unknown as { update: unknown };
+    const real = store.update;
+    store.update = async () => { throw new Error("EACCES: permission denied, open '/srv/stage-utility/presets.json'"); };
     try {
       const report = await applyViewBundle(planBundle({}, { slots: {}, presets: [p("p2", "New")] }));
       const line = report.skipped.find((k) => k.startsWith("presets — could not be saved"));
@@ -923,7 +987,7 @@ describe("presets", () => {
       assert.ok(!line.includes("/srv/stage-utility"), `the report names a path: ${line}`);
       assert.match(line, /EACCES/, "the code is lost");
     } finally {
-      store.save = real;
+      store.update = real;
     }
   });
 
@@ -932,9 +996,13 @@ describe("presets", () => {
     // save that never happened, so it must still be counted. p2 would have been
     // added, and was not.
     await presetsStore.save([p("p1", "Mine")] as never);
-    const store = presetsStore as unknown as { save: unknown };
-    const real = store.save;
-    store.save = async () => { throw new Error("disk full"); };
+    const store = presetsStore as unknown as { update: unknown };
+    const real = store.update;
+    // Runs the merge, as the real update does, and then fails the write.
+    store.update = async (merge: (list: unknown) => unknown) => {
+      merge(await presetsStore.load());
+      throw new Error("disk full");
+    };
     try {
       const report = await applyViewBundle(
         planBundle({}, { slots: {}, presets: [p("p1", "From the file"), p("p2", "New")] }),
@@ -946,7 +1014,7 @@ describe("presets", () => {
       );
       assert.deepEqual(report.presets, { added: 0, kept: 1, replaced: 0 });
     } finally {
-      store.save = real;
+      store.update = real;
     }
   });
 

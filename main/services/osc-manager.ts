@@ -18,10 +18,10 @@ import type { OscArg, OscFeedbackDTO, OscTarget, OscTargetConfig } from "../type
 import { broadcast } from "./broadcaster.js";
 import { decodePacket, encodeMessage } from "./osc-codec.js";
 import { logSwitchedOn, oscStore, takeSwitchedOnByRead } from "./osc-store.js";
-import { trailing } from "./timers.js";
+import { armInterval, trailing } from "./timers.js";
 import { settingsStore, type SettingsData } from "./settings-store.js";
 import { SavedList } from "./saved-list.js";
-import { configOf, idleTarget, newTargetName, requireTarget } from "./target-list.js";
+import { OSC_SUBSCRIBE_SEC, configOf, idleTarget, newTargetName, requireTarget } from "./target-list.js";
 import { scrub, scrubCause, scrubError } from "./scrub.js";
 
 const FEEDBACK_THROTTLE_MS = 200;
@@ -34,6 +34,7 @@ export const oscDeps: { lookup: (hostname: string) => Promise<string[]> } = {
 /** How often hostname-configured targets are re-resolved. Consoles sit on DHCP,
  *  and a stale map is a target's feedback quietly falling back to the wildcard. */
 const RESOLVE_INTERVAL_MS = 5 * 60_000;
+const SUBSCRIBE_INTERVAL_MS = { min: OSC_SUBSCRIBE_SEC.min * 1000, max: OSC_SUBSCRIBE_SEC.max * 1000 };
 
 /**
  * How many arguments of one message are stored.
@@ -125,8 +126,8 @@ class OscManager {
    * settings.json, without marking the targets. A target off there was off on
    * purpose, so it stays off and is saved with the mark; then the flag goes. A
    * step that fails is said and left for the next start, which runs it again, and
-   * the targets are off in memory meanwhile, the store's list included: a boot
-   * step has nobody above it to throw to.
+   * the targets are off in memory meanwhile: a boot step has nobody above it to
+   * throw to.
    */
   private async bridgeBeta4(settings: SettingsData, cfgs: OscTargetConfig[], switchedOn: OscTargetConfig[]): Promise<OscTargetConfig[]> {
     if (settings.oscTargetsSwitchedOn !== true) {
@@ -139,12 +140,12 @@ class OscManager {
       return cfgs;
     }
     const off = new Set(switchedOn.map((t) => t.id));
-    // Off in the store's own list first (cfgs IS its cache), so a save that fails
-    // and is rolled back to it leaves the same answer an export would read.
-    for (const c of cfgs) if (off.has(c.id)) c.enabled = false;
+    const keepOff = (list: OscTargetConfig[]) => list.map((c) => (off.has(c.id) ? { ...c, enabled: false } : c));
+    // Off in memory whatever the save does; the store says off once it is on disk.
+    cfgs = keepOff(cfgs);
     if (off.size > 0) {
       try {
-        await oscStore.save(cfgs);
+        await oscStore.update(keepOff);
       } catch (err) {
         console.warn(`[osc] the targets switched off on 1.29.1-beta.4 are kept off, but that was not saved, so it runs again at the next start: ${scrubCause(errorMessage(err))}`);
         return cfgs;
@@ -373,7 +374,7 @@ class OscManager {
     const intervalMs = Math.max(1, Math.floor(t.config.subscribeIntervalSec ?? 9)) * 1000;
     const fire = () => void this.sendRaw(host, port, encodeMessage(addr, [])).catch(() => {});
     fire();
-    this.subTimers.set(t.id, setInterval(fire, intervalMs));
+    this.subTimers.set(t.id, armInterval(fire, intervalMs, { ...SUBSCRIBE_INTERVAL_MS, what: "[osc] subscribe" }));
   }
 
   private clearSubTimers(): void {

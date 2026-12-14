@@ -38,8 +38,11 @@ The [threat model](docs/threat-model.md) lists the assets, trust boundaries and 
   **Keeping the key out of a backed-up/synced data dir.** If you back up or sync the data
   directory, the key would travel with the encrypted store and the encryption buys nothing.
   To avoid that, point the key somewhere outside the data dir with one of:
-  - `STAGE_UTILITY_KEY_FILE=/absolute/path/to/key` — key file at a path you control (created
-    at mode `0600` on first run if absent).
+  - `STAGE_UTILITY_KEY_FILE=/absolute/path/to/key` — key file at a path you control. On a
+    fresh install (no `secrets.bin`) it is created at mode `0600` if absent. On a box that
+    already has `secrets.bin`, move the existing `encryption.key` to that path first:
+    with a `secrets.bin` there no new key is ever made, so until the key is found the
+    stored credentials stay unavailable and a credential cannot be saved.
   - `STAGE_UTILITY_KEY=<base64-or-hex>` — a raw 32-byte key supplied directly (e.g. via a
     systemd unit's `Environment=`, a secrets manager, or a Docker secret); no key file is
     written. Generate one with `openssl rand -base64 32`.

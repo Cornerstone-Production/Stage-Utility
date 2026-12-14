@@ -31,7 +31,7 @@ import { HOST_NAMES_CHANNEL, alwaysAnswered, listableName } from "./host-name-ru
 import { hostnameOf } from "./http-origin.js";
 import { scrub, scrubCause } from "./scrub.js";
 import { WriteQueue } from "./write-queue.js";
-import { cleared, clearedInterval } from "./timers.js";
+import { armTimeout, cleared, clearedInterval } from "./timers.js";
 
 /** Where an accepted name came from, for the card. */
 export type AcceptedSource = "added" | "accepted" | "seen";
@@ -341,7 +341,7 @@ export class HostNames {
 
   private scheduleChange(): void {
     if (this.changeTimer) return;
-    this.changeTimer = setTimeout(() => {
+    this.changeTimer = armTimeout(() => {
       this.changeTimer = null;
       void this.flushSeen();
       this.changed();

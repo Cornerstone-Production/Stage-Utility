@@ -48,7 +48,7 @@ const FIXTURE = [
   message(hex(7), { from: null }), // only the sender
   message(hex(8), { at: "noon" }), // only the time
   message(hex(9), { alert: false, alertUntil: 123456 }), // not an alert, but carries an end: kept, end dropped
-  message(hex(10), { alert: true, alertUntil: 123456 }), // an alert: its end is kept
+  message(hex(10), { alert: true, alertUntil: 21_000 }), // an alert: its end, inside ALERT_MS of its time, is kept
   message(hex(11), { alert: true, alertUntil: "soon" }), // an alert whose end is junk: null
   message(hex(12), { alert: "yes" }), // only truthy, not `true`: not an alert
   message(hex(13), { clearedAt: 5 }),
@@ -103,7 +103,7 @@ describe("reading a messages.json", () => {
   test("only an alert keeps its alertUntil: a message that is not one carries none", () => {
     assert.equal(byId.get(hex(9))?.alert, false);
     assert.equal(byId.get(hex(9))?.alertUntil, null, "a message that is not an alert kept an end time");
-    assert.equal(byId.get(hex(10))?.alertUntil, 123456);
+    assert.equal(byId.get(hex(10))?.alertUntil, 21_000);
     assert.equal(byId.get(hex(11))?.alertUntil, null, "an end time that is not a number was kept");
   });
 

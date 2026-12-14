@@ -551,6 +551,7 @@ export function WirelessConnectionsPanel({ className }: WirelessConnectionsPanel
         onCommit={commitMeterRate}
         step={100}
         min={0}
+        max={60_000}
         suffix="ms"
         className="w-44"
         aria-label="Polling interval in milliseconds"

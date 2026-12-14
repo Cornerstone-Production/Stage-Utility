@@ -48,6 +48,7 @@ import {
   parseVariableRef,
   substituteVariables,
 } from "./companion-export.js";
+import { armTimeout } from "./timers.js";
 
 /** Companion's default HTTP/web port. */
 export const DEFAULT_COMPANION_PORT = 8000;
@@ -555,7 +556,7 @@ class CompanionApi {
     // when it passes finishes into the cache on its own timeout and is used on the next view.
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<void>((resolve) => {
-      timer = setTimeout(() => {
+      timer = armTimeout(() => {
         call.over = true;
         resolve();
       }, pageVariableDeps.deadlineMs);

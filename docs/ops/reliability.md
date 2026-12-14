@@ -11,9 +11,11 @@ Built for a room full of always-on screens.
   heartbeat that reaps dead clients. See [network traffic](network-traffic.md).
 - **Planning Center requests are pooled and cached** in tiers, with backoff on rate
   limits. The live countdown stays uncached.
-- **Writes are atomic** — temp file then rename — and a file that will not parse is
-  backed up rather than overwritten. One that cannot be read at all is never
-  taken for empty: see
+- **Writes are atomic and durable** — temp file, flushed to disk, then rename,
+  then the directory flushed — so a power cut leaves the old file or the new one,
+  never an empty one. A store's readers see an edit only once it is on disk. A
+  file that will not parse is backed up rather than overwritten. One that cannot
+  be read at all is never taken for empty: see
   [When a store file cannot be read](#when-a-store-file-cannot-be-read), and
   for recordings,
   [When a recorded file cannot be read](#when-a-recorded-file-cannot-be-read).
@@ -138,7 +140,7 @@ machine's history rather than how you set it up:
 | `update-track`, `update-progress.json`, `update-result.json`, `update-live.log`, `update-restart-pending` | the updater's own state: the track this install follows, and the files an update in flight and one waiting for its restart leave |
 | `server.log`, `update.log` | log history, replayed into `/log` on boot |
 | `secrets.bin` | integration and wireless credentials and the ServiceCue publishing token, AES-256-GCM encrypted |
-| `encryption.key` | 32-byte key, generated on first run, mode `600` |
+| `encryption.key` | 32-byte key, generated on a fresh install (no key and no `secrets.bin`), mode `600` |
 | `snapshots/`, `backups/` | saved config snapshots, and what the scheduler wrote |
 
 Which half a file lands in is declared where the file is defined and checked by
@@ -155,18 +157,37 @@ they wrote themselves (`config-<stamp>.json`, `archive-<stamp>.zip`). Pointing
 the destination at a folder that already holds other files is safe — anything
 this app did not write is left alone.
 
+### When a save fails after its file landed
+
+A store file is written to a temp file, flushed, renamed into place, and then its
+directory is flushed so the rename survives a power cut. If that last flush fails
+with a real error (`EIO`: a failing card), the save is reported as failed although
+the new file is already on disk: the running server keeps serving the value from
+before, and a restart reads the new file. Treat it as a failing card. A filesystem
+that does not flush directories (some network and FUSE mounts), or a data
+directory the service can write but not read, is said once on `[atomic-write]` and
+saves go on, without that last guarantee.
+
 ### When credentials all read as "not configured"
 
 Usually the key, not the file. `secrets.bin` is only readable with the key that
-wrote it, so a wrong or missing one makes every integration look disconnected at
-once — most often `$STAGE_UTILITY_KEY` set on a box that already has an
-`encryption.key`, or a key file on a mount that was not up at boot.
+wrote it, so a wrong one makes every integration look disconnected at once —
+most often `$STAGE_UTILITY_KEY` set on a box that already has an
+`encryption.key`.
 
-The file is left untouched when it cannot be read, so **restore the original key
-and restart** and everything comes back in place. Re-entering credentials instead
-writes a new file and sets the old one aside as `secrets.bin.unreadable-*` — still
-recoverable with the right key, but only from that copy. Check `/log` first: the
-reason is logged at startup.
+The file is left untouched when it will not decrypt, so **restore the original key
+and restart** and everything comes back in place. Until then, saving a credential
+fails with the reason (`Saved secrets are unavailable: the encryption key does not
+decrypt secrets.bin …`, a 503) and nothing is written: not `secrets.bin`, which is
+never set aside or written under the wrong key, and not the rest of the save (a host
+or port typed with the password stays as it was). To give up the stored credentials
+instead, move `secrets.bin` aside and restart. `/log` says which on one
+`[encryption]` line at startup.
+
+A `secrets.bin` that cannot be opened at all (`EACCES` after a restore changed its
+owner, `EIO` on a failing card) is handled the same way: secrets read as unset, one
+`[encryption]` line says to fix its permissions or its mount and restart, and a
+credential save answers 503 without touching the file.
 
 A file that decrypts but holds something other than text where a credential
 belongs (a hand edit, a damaged write) reads that one credential as not set, and
@@ -175,8 +196,52 @@ belongs (a hand edit, a damaged write) reads that one credential as not set, and
 as it is until a save replaces the slot it sits in. That save drops the entry and
 logs it, once the write lands, naming the key (`[secrets] dropped
 planning-center.secret (number) from secrets.bin: the save replaced its slot`);
-saving a different integration's credential keeps it. A file that is not a JSON object at all is damaged whatever the
-key, is logged as that, and is treated like an unreadable one.
+saving a different integration's credential keeps it.
+
+A file that decrypts with the right key to something that is not a JSON object at
+all is damaged, and is logged as that. The next credential save sets it aside by
+renaming it to `secrets.bin.unreadable-<time>`, names where it went on
+`[encryption]`, and then writes the new file. If the rename fails, the save is
+refused (503) and the file is not written over: move it aside by hand and save
+again.
+
+### When the encryption key cannot be used
+
+With a `secrets.bin` in the data directory, the server never makes a new key: one
+would make every stored credential unreadable. So when the key file is missing,
+not 32 bytes or unreadable, `$STAGE_UTILITY_KEY` does not decode to 32 bytes, or
+the key is 32 bytes but does not decrypt `secrets.bin` (a different key),
+the server starts and runs as usual with saved secrets unset: integrations that
+need a credential read as not configured, and saving a credential fails with the
+reason (`Saved secrets are unavailable: the encryption key …`). Nothing is written
+and `secrets.bin` is left exactly as it was. One `[encryption]` line at startup
+names the key's file or variable and what to do.
+
+Until then, anything that would leave a stored credential bound to an address it
+was not entered for is refused the same way (503), before it writes: moving the
+host or port of an integration that keeps a credential, moving a pull feed's
+address, adding a pull or push feed (an earlier feed's password may sit in its
+slot), deleting or importing feeds, and a config restore (`The restore was
+refused: the encryption key cannot be read (encryption.key) … Fix the encryption
+key and restart, then restore this backup again.`). Nothing is left to undo: once
+the key is fixed and the server restarted, the same save or restore goes through.
+A push feed with no publish password stored is not given to the relay until then,
+said once on `[video]`.
+
+What to do about the key:
+
+- **missing** — often a key file on a mount that was not up at boot. Put the key
+  file back and restart; to give up the stored credentials instead, move
+  `secrets.bin` aside and restart.
+- **not 32 bytes** — put the original back and restart.
+- **unreadable** — fix its permissions (the service user must read it) or its
+  mount, and restart.
+
+With no `secrets.bin`, nothing was encrypted with the key, so a short or unreadable
+key file is moved aside as `encryption.key.invalid-<time>` (kept, not deleted), a new
+key is generated, and one `[encryption]` line names both. A `$STAGE_UTILITY_KEY` that
+does not decode to 32 bytes is never replaced, `secrets.bin` or not: secrets stay
+unavailable, as above, until the variable is fixed and the server restarted.
 
 ### When a credential will not save
 
@@ -427,7 +492,17 @@ says, as a branding upload is checked, while a layout image is held to only what
 a layout upload checks, which has never included its contents. If any file or
 image breaks a rule, the whole restore is refused with each one and the reason,
 and nothing on the machine changes: nothing is written, no stored credential is
-cleared, and nothing that runs in the background is paused. Once the files pass, the
+cleared, and nothing that runs in the background is paused.
+
+The ServiceCue layouts, landing page settings and category roles are the exception:
+one bad field in them never refuses the restore. A field that fails its check is
+dropped (a malformed layout address or `autoNamed`, a service type id or a role member
+that is not text, a role with no id or name), restored as empty (service type ids or
+members that are not a list), or kept as stored for the reader to skip (a layout whose
+columns are not a list). Each is named, with the value it held, on a `[config-snapshot]`
+line, and every other part of the backup restores. Only a file whose top level is the
+wrong type (layouts or roles that are not a list, settings that are not an object) is
+refused. Once the files pass, the
 live poller, the stage controller's timers, the stage plots publisher, writes to the
 screen bindings and the late save of a removed or switched-off target or rule
 ([When a target or rule will not save](#when-a-target-or-rule-will-not-save)) are
@@ -545,5 +620,9 @@ interval it missed.
 `secrets.bin` so the service can decrypt unattended at boot, which means it travels
 with any copy of the directory. To separate them, set `STAGE_UTILITY_KEY_FILE` to a
 path you control, or `STAGE_UTILITY_KEY` to a raw 32-byte key in the environment
-(`openssl rand -base64 32`), in which case no key file is written. Threat model is
-in [SECURITY.md](../../SECURITY.md).
+(`openssl rand -base64 32`), in which case no key file is written. On a box that
+already has a `secrets.bin`, move the existing `encryption.key` to that path first
+(or put its bytes in `STAGE_UTILITY_KEY`): a new key cannot read the stored
+credentials, and until the key is where the setting points they stay unavailable
+— see [When the encryption key cannot be used](#when-the-encryption-key-cannot-be-used).
+Threat model is in [SECURITY.md](../../SECURITY.md).

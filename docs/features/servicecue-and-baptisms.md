@@ -525,7 +525,8 @@ saved for. It is never sent back to the browser, never logged, and not in a
 [config backup](../ops/reliability.md#where-your-data-lives), which carries the
 page's address and the switch only. It has to be at least 32 characters of printable
 ASCII with no space: the page treats a shorter secret as not set and answers 503 to
-every request, so a shorter one is refused where it is entered. Changing the address
+every request, so a shorter one is refused where it is entered. It can be at most 512
+characters, since it travels in a header on every push. Changing the address
 needs a token for the new one, typed or made with **Generate token**, and a saved token is never sent to an address it was
 not saved for.
 

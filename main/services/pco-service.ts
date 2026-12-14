@@ -49,7 +49,7 @@ export class PcoAuthError extends Error {
 
 import { scrub } from "./scrub.js";
 import { retryAfterMs } from "./retry-after.js";
-import { backoffMs } from "./timers.js";
+import { armTimeout, backoffMs } from "./timers.js";
 import { PCO_BASE, PcoUrlRefused, isPcoId, pcoAttachmentId, pcoId, pcoSegment, pcoUrl, pcoUrlOf, type PcoUrl } from "./pco-path.js";
 
 /** Longest reason PCO's answer may add to the message an operator reads. */
@@ -1051,7 +1051,7 @@ class PcoService {
   }
 
   private sleep(ms: number): Promise<void> {
-    return new Promise((r) => setTimeout(r, ms));
+    return new Promise((r) => armTimeout(r, ms));
   }
 
   /** Backoff for a transient failure on attempt N (0-based). Honors PCO's

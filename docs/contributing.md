@@ -709,7 +709,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/service-recorder.ts` | Opening and closing a service record | `ServiceRecorder`, `ItemRecorder`, `closeTimelineItems` |
 | `main/services/slug.ts` | Text to a slug | `slugText` |
 | `main/services/ticker.ts` | A repeating timer that never overlaps itself | `Ticker` |
-| `main/services/timers.ts` | Clearing a timer held in a nullable field; the next delay of a backing-off retry | `cleared` (a timeout handle), `clearedInterval` (an interval handle), `backoffMs` |
+| `main/services/timers.ts` | Arming a timer whose delay is not a constant (Node runs one past 2^31-1 ms as 1 ms); clearing a timer held in a nullable field; the next delay of a backing-off retry | `armTimeout`, `armInterval` (with the range the caller allows), `cleared` (a timeout handle), `clearedInterval` (an interval handle), `backoffMs` |
 | `main/services/write-queue.ts` | Serialised, atomic writes to one file outside a store | `WriteQueue`, `atomicWrite` |
 | `main/types/is-record.ts` | Is this value a plain object? | `isRecord` |
 | `renderer/components/ui/number-input.tsx` | A numeric field | `NumberInput` |
@@ -751,11 +751,16 @@ work is efficient from the start rather than optimised later.
   Anything a recorder needs keeps running.
 - **Serialise once per broadcast**, not once per client, and throttle
   high-frequency or O(n) payloads and drop frames that change nothing.
-- **Persist through `DataStore`.** It writes atomically (temp file, then rename)
-  and, when a file will not parse, moves it aside as `.corrupt-<ts>` rather than
-  treating it as empty and overwriting it. Never hand-roll file writes. Each
-  store declares itself `"config"` or `"runtime"` in its constructor, which is
-  what decides whether backups carry it.
+- **Persist through `DataStore`.** It writes atomically and durably (temp file,
+  fsync, rename, directory fsync), serves readers only what has landed, as a
+  copy, and hands `update()` mutators a copy. A change built on what the store
+  holds goes through `update()`, which runs it on the committed value in the
+  store's queue; `save()` is for a whole value that did not come from a read, and
+  `load()` then `save()` loses any save in between. When a file will not parse,
+  it moves it aside as `.corrupt-<ts>` rather than treating it as empty and
+  overwriting it. Never hand-roll file writes. Each store declares itself
+  `"config"` or `"runtime"` in its constructor, which is what decides whether
+  backups carry it.
 - **Key request-derived lookups with `Map`.** A store indexed by anything that
   arrives in a request (a view, display, plan or service-type id) holds a `Map`
   in memory and converts to a plain object only at the disk boundary.

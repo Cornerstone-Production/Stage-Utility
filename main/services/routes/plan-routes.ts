@@ -8,7 +8,7 @@ import { buildPlanBundle, planExportPreview } from "../plan-export.js";
 import { errorMessage } from "../errors.js";
 import { zonedDateKey } from "../app-timezone.js";
 import { attachmentDisposition, filenameSlug } from "../export-filename.js";
-import { PcoUrlRefused } from "../pco-path.js";
+import { PcoNotConfigured, PcoUrlRefused } from "../pco-path.js";
 import { type RouteCtx, json, error, queryFlag } from "./context.js";
 
 /** `sunday-am-2026-09-08.stage-plan.json`. Dated in the APP's zone, never the
@@ -31,14 +31,12 @@ function slotsScope(url: URL): "type" | "all" | null {
  * Planning Center that is not set up are the operator's query or configuration,
  * not a server fault.
  *
- * Matched on the message because there is no error class to match on — the
- * controller's assertPco throws a plain Error ("PCO not configured — add App ID
- * and Secret in Integrations settings"), as do the two direct checks beside it
- * ("Planning Center not configured").
+ * Planning Center not set up is PcoNotConfigured; the other two are matched on the
+ * message, having no error class of their own.
  */
 function refuse(res: RouteCtx["res"], err: unknown): void {
   const msg = errorMessage(err);
-  const refused = err instanceof PcoUrlRefused || /unknown service type|nothing to export|not configured/.test(msg);
+  const refused = err instanceof PcoUrlRefused || err instanceof PcoNotConfigured || /unknown service type|nothing to export/.test(msg);
   error(res, msg, refused ? 400 : 500);
 }
 

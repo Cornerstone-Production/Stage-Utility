@@ -52,7 +52,7 @@ The pass answers two questions, with `file:line` evidence either way:
   name its allowlist. Only what
   [ServiceCue on the web](docs/ops/servicecue-on-the-web.md#who-can-see-it)
   says is public may leave: the offered service types, layouts and plans, their
-  whole rundowns, the live item, and the six state fields. Anything new on that
+  whole rundowns, the live item, and the seven state fields. Anything new on that
   list is a change to that page, decided on purpose. Nothing else: no
   credentials or tokens, no LAN
   addresses, hostnames or device ids, no people's contact details or photos, no

@@ -13,7 +13,8 @@
 import { hash16 } from "./image-files.js";
 import { startOfZonedDay, zonedDateKey } from "./app-timezone.js";
 import { sortUpcoming } from "./upcoming-plans.js";
-import type { PcoLiveDTO, ServiceCueConfig, ServiceSplHistory, ServiceTypeDTO, StageState, UpcomingPlan, UpcomingPlansDTO } from "../types/stage.js";
+import type { PcoLiveDTO, ServiceCueConfig, ServiceCueLayout, ServiceSplHistory, ServiceTypeDTO, StageState, UpcomingPlan, UpcomingPlansDTO } from "../types/stage.js";
+import type { CategoryRole } from "../types/servicecue-roles.js";
 import { ASSET_PATH_PREFIX, PUBLIC_STATE_FIELDS, isAssetName, isPublishId, type PublicState } from "../types/servicecue-publish.js";
 
 /**
@@ -89,6 +90,46 @@ export function publicSpl(spl: ServiceSplHistory): PublicSpl {
       return out as unknown as PublicSpl["items"][number];
     }),
   };
+}
+
+/**
+ * What the public ServiceCue pages read of a layout: its address (`slug`), its place in the
+ * list, its columns and its row and column toggles. Sorted, one to a line. `autoNamed` is the
+ * editor's, and the legacy `columns` and `accentDepartment` are migrated to roles on load.
+ */
+export const PUBLIC_LAYOUT_FIELDS = [
+  "accentRole",
+  "columnRoles",
+  "id",
+  "name",
+  "order",
+  "rowColor",
+  "showArrangement",
+  "showBpm",
+  "showClock",
+  "showItemNotes",
+  "showKey",
+  "showLength",
+  "showMaxSpl",
+  "showMeter",
+  "showTotalTime",
+  "slug",
+] as const satisfies readonly (keyof ServiceCueLayout)[];
+
+export function publicLayout(layout: ServiceCueLayout): ServiceCueLayout {
+  const out: Record<string, unknown> = {};
+  for (const field of PUBLIC_LAYOUT_FIELDS) if (layout[field] !== undefined) out[field] = layout[field];
+  return out as unknown as ServiceCueLayout;
+}
+
+/** What the public pages read of the category roles: each role's id, its column header and the category names it covers. */
+export function publicRole(role: CategoryRole): CategoryRole {
+  return { id: role.id, name: role.name, members: Array.isArray(role.members) ? role.members.filter((m) => typeof m === "string") : [] };
+}
+
+/** The landing page settings as published: the service types it lists, and nothing else (landingTypeIds). */
+export function publicConfig(config: ServiceCueConfig): ServiceCueConfig {
+  return { serviceTypeIds: landingTypeIds(config) };
 }
 
 /**

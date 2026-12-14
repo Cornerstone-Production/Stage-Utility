@@ -8,6 +8,7 @@
 // {"name":""}, {"name":5} and {"config":"x"} were stored, where OSC and wireless
 // validated.
 
+import { inRange, type Range } from "./clamp.js";
 import { firstFreeNumbered } from "./first-free.js";
 import { isRecord } from "../types/is-record.js";
 
@@ -78,9 +79,14 @@ export function withLiveState<T extends { id: string; connection: unknown; messa
 
 /**
  * What a `config` field may hold: text (blank allowed: a cleared host), a port
- * (an integer 1 to 65535), a positive number, or one of a fixed set of words.
+ * (an integer 1 to 65535), a positive number, a number in a range, or one of a
+ * fixed set of words.
  */
-export type ConfigFieldRule = "string" | "port" | "positive" | readonly string[];
+export type ConfigFieldRule = "string" | "port" | "positive" | Range | readonly string[];
+
+function isRange(rule: ConfigFieldRule): rule is Range {
+  return typeof rule === "object" && "min" in rule;
+}
 
 /** The config fields RossTalk targets keep. */
 export const ROSSTALK_CONFIG_RULES: Record<string, ConfigFieldRule> = {
@@ -89,18 +95,27 @@ export const ROSSTALK_CONFIG_RULES: Record<string, ConfigFieldRule> = {
   family: ["carbonite", "ultrix"],
 };
 
+/** An OSC target's subscribe cadence in seconds, as its panel offers it. */
+export const OSC_SUBSCRIBE_SEC = { min: 1, max: 60 } as const;
+
 /** The config fields OSC targets keep. */
 export const OSC_CONFIG_RULES: Record<string, ConfigFieldRule> = {
   host: "string",
   port: "port",
   subscribeAddress: "string",
-  subscribeIntervalSec: "positive",
+  subscribeIntervalSec: OSC_SUBSCRIBE_SEC,
 };
+
+function ruleText(rule: ConfigFieldRule): string {
+  if (typeof rule === "string") return rule;
+  return isRange(rule) ? `number from ${rule.min} to ${rule.max}` : rule.join(" or ");
+}
 
 function violatesRule(value: unknown, rule: ConfigFieldRule): boolean {
   if (rule === "string") return typeof value !== "string";
   if (rule === "port") return typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 65535;
   if (rule === "positive") return typeof value !== "number" || !Number.isFinite(value) || value <= 0;
+  if (isRange(rule)) return typeof value !== "number" || !inRange(rule, value);
   return typeof value !== "string" || !rule.includes(value);
 }
 
@@ -153,7 +168,7 @@ export function parseTargetPatch(
       for (const [key, value] of Object.entries(raw.config)) {
         const rule = Object.hasOwn(rules, key) ? rules[key] : undefined;
         if (rule === undefined) throw new InvalidTargetPatchError(`config.${key} is not a setting of this target`);
-        if (violatesRule(value, rule)) throw new InvalidTargetPatchError(`config.${key} is not a valid ${Array.isArray(rule) ? rule.join(" or ") : rule}`);
+        if (violatesRule(value, rule)) throw new InvalidTargetPatchError(`config.${key} is not a valid ${ruleText(rule)}`);
       }
     }
     patch.config = raw.config;

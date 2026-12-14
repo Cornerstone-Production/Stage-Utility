@@ -53,7 +53,10 @@ import {
   landingTypes,
   liveFingerprint,
   mergePlans,
+  publicConfig,
+  publicLayout,
   publicLive,
+  publicRole,
   publicSpl,
   publicState,
   startOfToday,
@@ -80,7 +83,7 @@ import type {
 import type { CategoryRole } from "../types/servicecue-roles.js";
 import type { PublishProblem, PublisherStatus, SourceProblem } from "../types/servicecue-publish-status.js";
 import { WriteQueue } from "./write-queue.js";
-import { backoffMs, cleared, clearedInterval } from "./timers.js";
+import { armTimeout, backoffMs, cleared, clearedInterval } from "./timers.js";
 import { FIXED_DOC_KEYS, FRAME_DOCS, PUBLISH_UPCOMING_DAYS, assetContentType, isFrameChannel, rundownKey, type FrameChannel, type PublicState } from "../types/servicecue-publish.js";
 
 // ── Cadence ──────────────────────────────────────────────────────────────────
@@ -571,7 +574,7 @@ export class ServiceCuePublisher {
       console.warn(`[publish] the page is not accepting what is sent — ${scrub(failureForLog(problem.message, detail), FAILURE_LOG_MAX)} Trying again in ${scrub(Math.round(wait / 1000))} s${scrub(decision.note)}`);
     }
     if (run.retryTimer) clearTimeout(run.retryTimer);
-    run.retryTimer = setTimeout(() => void this.probe(run), wait);
+    run.retryTimer = armTimeout(() => void this.probe(run), wait);
     run.retryTimer.unref?.();
   }
 
@@ -778,15 +781,13 @@ export class ServiceCuePublisher {
     if (config.ok) {
       run.known.landingIds = landingTypeIds(config.value);
       run.haveConfig = true;
-      await this.put(run, "servicecue-config", JSON.stringify(config.value));
+      await this.put(run, "servicecue-config", JSON.stringify(publicConfig(config.value)));
     }
     if (layouts.ok) {
       run.counts.layouts = layouts.value.length;
-      // autoNamed is the editor's (whether a layout's first rename moves its address); the
-      // page never reads it, so it does not leave the building.
-      await this.put(run, "servicecue-layouts", JSON.stringify(layouts.value.map(({ autoNamed: _a, ...l }) => l)));
+      await this.put(run, "servicecue-layouts", JSON.stringify(layouts.value.map(publicLayout)));
     }
-    if (roles.ok) await this.put(run, "servicecue-roles", JSON.stringify(roles.value));
+    if (roles.ok) await this.put(run, "servicecue-roles", JSON.stringify(roles.value.map(publicRole)));
     run.known.pcoConfigured = !!source.state().pcoConfigured;
   }
 
@@ -911,7 +912,7 @@ export class ServiceCuePublisher {
         signal.removeEventListener("abort", done);
         resolve();
       };
-      const timer = setTimeout(done, ms);
+      const timer = armTimeout(done, ms);
       timer.unref?.();
       signal.addEventListener("abort", done, { once: true });
     });
@@ -1071,7 +1072,7 @@ export class ServiceCuePublisher {
     if (channel === "stage:state-changed") for (const c of FRAME_ORDER) run.pending.add(c);
     if (run.flushTimer) return;
     const wait = Math.max(0, run.lastFlushAt + this.timings.frameMs - Date.now());
-    run.flushTimer = setTimeout(() => {
+    run.flushTimer = armTimeout(() => {
       run.flushTimer = null;
       void this.flush();
     }, wait);

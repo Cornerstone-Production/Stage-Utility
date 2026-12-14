@@ -3,9 +3,9 @@
 // Four writers that carry the operator's work or its backup were moved from
 // fs.writeFile (which truncates in place) to atomicWrite (a scratch file and a
 // rename), and reverting any of them stayed green: nothing simulated the disk
-// filling or the power going mid-write. The tear is made at the one seam, as
-// image-files-atomic.test.ts does for the image writers: fs.writeFile writes
-// three bytes of what it was given and throws.
+// filling or the power going mid-write. The tear is made at the one seam,
+// fixtures/tear-writes.ts, as image-files-atomic.test.ts does for the image
+// writers: a write puts three bytes of what it was given down and throws.
 //
 //   config-snapshot.ts  save()   a named snapshot, a new file per save
 //   config-snapshot.ts  apply()  a restore, over a live settings file
@@ -17,33 +17,15 @@
 
 import assert from "node:assert/strict";
 import fsp from "node:fs/promises";
-import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { afterEach, describe, it } from "node:test";
+import { tearing } from "./fixtures/tear-writes.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("atomic-writes-torn-", { home: true });
 
 const { configSnapshot, configFiles } = await import("./config-snapshot.js");
 const { backupScheduler } = await import("./backup-scheduler.js");
-
-/** Run `body` with fs.writeFile tearing for any path `which` accepts: it writes 3
- *  bytes of the data, then throws as a full disk does. */
-async function tearing(which: (file: string) => boolean, body: () => Promise<void>): Promise<void> {
-  const real = fsp.writeFile;
-  fsp.writeFile = (async (file: Parameters<typeof real>[0], data: string | Uint8Array, ...rest: unknown[]) => {
-    if (!which(String(file))) return (real as (...a: unknown[]) => Promise<void>)(file, data, ...rest);
-    await real(file, Buffer.from(data).subarray(0, 3));
-    throw new Error("ENOSPC: no space left on device");
-  }) as unknown as typeof real;
-  syncBuiltinESMExports();
-  try {
-    await body();
-  } finally {
-    fsp.writeFile = real;
-    syncBuiltinESMExports();
-  }
-}
 
 /** What is in `dir`, scratch files included. */
 const ls = async (dir: string) => (await fsp.readdir(dir).catch(() => [])).sort();

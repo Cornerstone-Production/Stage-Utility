@@ -45,6 +45,7 @@ import {
 import { stateBindingParams, type CuePair } from "./cue-pairs.js";
 import { SETTLE_MS, SETTLE_POLL_MS } from "./cue-states.js";
 import type { CompanionButton } from "./companion-export.js";
+import { armTimeout } from "./timers.js";
 
 export { learnAgainParams };
 
@@ -74,7 +75,7 @@ export const stateProbeDeps: {
   now: () => Date.now(),
   read: (ref) => companionApi.readVariable(ref),
   setTimeout: (fn, ms) => {
-    const t = setTimeout(fn, ms);
+    const t = armTimeout(fn, ms);
     // A watch that lasts eight seconds must never be what keeps the process
     // alive, and it must never delay a shutdown.
     t.unref();

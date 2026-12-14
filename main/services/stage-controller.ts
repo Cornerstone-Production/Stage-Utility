@@ -45,6 +45,7 @@ import {
   ICON_COLOR,
   ICON_GLYPH,
   MAX_TESTIMONY_KEYWORD,
+  PCO_REFRESH_MIN,
   RECONNECT_RANGES,
   TAPER_RANGES,
   clampAutoUpdateDay,
@@ -90,6 +91,7 @@ import type { AutoUpdateSettings, ChargerBayDTO, DisplayInfo, LayoutDTO, Output,
 import { CHARGER_BAYS_CHANNEL, WIRELESS_STATUS_CHANNEL, type DeviceStatus } from "../types/devices.js";
 import { broadcast, channelHasSubscribers, channelInDemand } from "./broadcaster.js";
 import { pcoService } from "./pco-service.js";
+import { PcoNotConfigured } from "./pco-path.js";
 import { presetsStore } from "./presets-store.js";
 import { PrepTagBook } from "./pco-prep-tags.js";
 import { resolveSlots, stripResolvedFields, unrosteredPersonIds, type AvatarFit } from "./slot-resolver.js";
@@ -103,21 +105,21 @@ import { slotsStore, describeSlotsTarget, type SlotsOverride, type SlotsTarget, 
 import { viewsStore } from "./views-store.js";
 import { serviceCueLayoutsStore } from "./servicecue-layouts-store.js";
 import { LayoutNameRefused } from "./servicecue-slug.js";
-import { serviceCueConfigStore } from "./servicecue-config-store.js";
+import { readableConfig, serviceCueConfigStore } from "./servicecue-config-store.js";
 import { serviceWindow, DEFAULT_RECONNECT_SCHEDULE } from "./service-window.js";
 import { autoApplyDecision, migrateAutoUpdate, scheduledTimesThisWeek, type AutoApplyDecision } from "./auto-apply-gate.js";
 import { updater } from "./updater.js";
 import { announceIfNew } from "./update/announce.js";
 import { validateSlug } from "./reserved-slugs.js";
 import { WriteQueue } from "./write-queue.js";
-import { cleanRoles, serviceCueRolesStore, seedRoles } from "./servicecue-roles-store.js";
+import { cleanRoles, RolesRefused, rolesRefusal, serviceCueRolesStore, seedRoles } from "./servicecue-roles-store.js";
 import type { CategoryRole } from "../types/servicecue-roles.js";
 import type { DuplicateCheck } from "../types/kiosk.js";
 import { recheckServerId } from "./kiosk-responder.js";
 import { sameDuplicateCheck } from "./kiosk-duplicate-check.js";
 import { clampTextSize, isStorableTextSize, MAX_TEXT_SIZE, MIN_TEXT_SIZE } from "../types/text-size.js";
 import { DEFAULT_VIDEO_MODE, isRotation, isVideoMode, ROTATIONS, VIDEO_MODES } from "../types/output-format.js";
-import { cleared } from "./timers.js";
+import { armInterval, cleared } from "./timers.js";
 
 const PRIMARY_DISPLAY_ID = "display-1";
 
@@ -954,8 +956,10 @@ export class StageController {
     }
 
     if (storedOutputs && storedOutputs.length > 0 && storedViews.length > 0) {
-      const { views, changed } = retuneEmbedFontSize(storedViews);
-      if (changed > 0) await viewsStore.save(views);
+      const views = await viewsStore.update((current) => {
+        const retuned = retuneEmbedFontSize(current);
+        return retuned.changed > 0 ? retuned.views : current;
+      });
       return this.applySurfaceMigration(views, storedOutputs);
     }
 
@@ -1710,7 +1714,7 @@ export class StageController {
    * rejects the action (e.g. the account isn't a live controller).
    */
   async controlLive(direction: "next" | "previous"): Promise<void> {
-    if (!this.pcoAppId || !this.pcoSecret) throw new Error("Planning Center not configured");
+    if (!this.pcoAppId || !this.pcoSecret) throw new PcoNotConfigured();
     if (!this.state.serviceTypeId || !this.state.planId) throw new Error("No plan selected");
     await pcoService.controlLive(
       this.pcoAppId,
@@ -2067,7 +2071,8 @@ export class StageController {
       if (err instanceof LayoutNameRefused) console.log(`[servicecue] refused a layout save: ${scrubCause(err.message)}`);
       throw err;
     }
-    const live = new Set(layouts.map((l) => l.id));
+    // A stored layout the reader skips is still the operator's, so a view pinned to it keeps its pin.
+    const live = new Set([...layouts.map((l) => l.id), ...(await serviceCueLayoutsStore.unreadableIds())]);
     await this.viewWrites.enqueue(async () => {
       const orphaned = this.state.views.filter(
         (v) => v.serviceCueLayoutId && !live.has(v.serviceCueLayoutId),
@@ -2089,11 +2094,12 @@ export class StageController {
   }
 
   async getServiceCueConfig(): Promise<ServiceCueConfig> {
-    return serviceCueConfigStore.load();
+    return readableConfig(await serviceCueConfigStore.load());
   }
 
+  /** Ids the caller has checked (serviceTypeIdsRefusal); a repeat is stored once. */
   async setServiceCueConfig(serviceTypeIds: string[]): Promise<ServiceCueConfig> {
-    const config: ServiceCueConfig = { serviceTypeIds };
+    const config: ServiceCueConfig = { serviceTypeIds: [...new Set(serviceTypeIds)] };
     await serviceCueConfigStore.save(config);
     return config;
   }
@@ -2105,9 +2111,16 @@ export class StageController {
     return serviceCueRolesStore.load();
   }
 
-  async saveServiceCueRoles(roles: CategoryRole[]): Promise<CategoryRole[]> {
-    const clean = cleanRoles(roles ?? []);
-    await serviceCueRolesStore.save(clean);
+  /** Replace the roles with the settings page's list, checked (rolesRefusal) against the
+   *  roles committed when the save runs, inside the store's queue: a check against a read
+   *  taken before it judged a list another save had since replaced. Throws RolesRefused,
+   *  having written nothing. */
+  async saveServiceCueRoles(roles: unknown): Promise<CategoryRole[]> {
+    const clean = await serviceCueRolesStore.update((current) => {
+      const refusal = rolesRefusal(roles, current);
+      if (refusal) throw new RolesRefused(refusal);
+      return cleanRoles(roles as CategoryRole[]);
+    });
     this.broadcast();
     return clean;
   }
@@ -2127,17 +2140,18 @@ export class StageController {
       console.log(`[servicecue] made no roles for service type ${scrub(serviceTypeId)}: Planning Center is not connected`);
       return serviceCueRolesStore.load();
     }
-    const roles = await serviceCueRolesStore.load();
-    const covered = new Set(roles.flatMap((r) => r.members.map((m) => m.trim().toLowerCase())));
-    const missing = cats.filter((c) => !covered.has(c.trim().toLowerCase()));
-    if (missing.length === 0) {
+    let added: CategoryRole[] = [];
+    const next = await serviceCueRolesStore.update((roles) => {
+      const covered = new Set(roles.flatMap((r) => r.members.map((m) => m.trim().toLowerCase())));
+      const missing = cats.filter((c) => !covered.has(c.trim().toLowerCase()));
+      added = missing.length ? seedRoles(missing, roles.map((r) => r.id)) : [];
+      return added.length ? [...roles, ...added] : roles;
+    });
+    if (added.length === 0) {
       // Said, because "Make a role for each" doing nothing is otherwise silent.
       console.log(`[servicecue] made no roles for service type ${scrub(serviceTypeId)}: ${cats.length ? `all ${scrub(cats.length)} of its categories are in a role` : "Planning Center listed no categories for it"}`);
-      return roles;
+      return next;
     }
-    const added = seedRoles(missing, roles.map((r) => r.id));
-    const next = [...roles, ...added];
-    await serviceCueRolesStore.save(next);
     console.log(`[servicecue] made ${scrub(added.length)} role(s) for service type ${scrub(serviceTypeId)}: ${added.map((r) => scrub(r.name)).join(", ")}`);
     this.broadcast();
     return next;
@@ -2294,7 +2308,7 @@ export class StageController {
     attachmentId: string,
     opts?: { fresh?: boolean; version?: string },
   ): Promise<{ url: string; contentType: string | null }> {
-    if (!this.pcoAppId || !this.pcoSecret) throw new Error("Planning Center not configured");
+    if (!this.pcoAppId || !this.pcoSecret) throw new PcoNotConfigured();
     if (!this.state.serviceTypeId || !this.state.planId) throw new Error("No plan selected");
     return pcoService.openAttachment(
       this.pcoAppId,
@@ -4170,7 +4184,6 @@ export class StageController {
   }
 
   private async savePresetOf(boardId: string | null, what: string, name: string): Promise<SlotPreset[]> {
-    const presets = await presetsStore.load();
     const rawSlots = boardId ? (this.rawSlotsByBoard.get(boardId) ?? (await this.rawFor(boardId))) : [];
     // REFUSE rather than save nothing. This used to be `?? []`, so a target with
     // no entry in rawSlotsByView — every custom view, whose slots live per layout
@@ -4189,9 +4202,7 @@ export class StageController {
       createdAt: new Date().toISOString(),
       ...(boardId ? { boardId } : {}),
     };
-    const updated = [...presets, newPreset];
-    await presetsStore.save(updated);
-    return updated;
+    return presetsStore.update((presets) => [...presets, newPreset]);
   }
 
   /**
@@ -4235,10 +4246,7 @@ export class StageController {
 
   async deletePreset(id: string): Promise<SlotPreset[]> {
     console.log(`[stage-controller] deletePreset ${scrub(id)}`);
-    const presets = await presetsStore.load();
-    const updated = presets.filter((p) => p.id !== id);
-    await presetsStore.save(updated);
-    return updated;
+    return presetsStore.update((presets) => presets.filter((p) => p.id !== id));
   }
 
   /** Add a saved layout from data. `boardId` records the board it came from, so
@@ -4246,7 +4254,6 @@ export class StageController {
    *  as a pointer at nothing. */
   async importPreset(name: string, slots: Slot[], boardId?: string): Promise<SlotPreset[]> {
     if (boardId !== undefined) this.boardFor("board", boardId);
-    const presets = await presetsStore.load();
     const newPreset: SlotPreset = {
       id: randomUUID(),
       name: name.trim() || "Imported",
@@ -4255,38 +4262,34 @@ export class StageController {
       ...(boardId !== undefined ? { boardId } : {}),
     };
     console.log(`[stage-controller] importPreset "${scrub(newPreset.name)}" (${scrub(newPreset.slots.length)} slots)`);
-    const updated = [...presets, newPreset];
-    await presetsStore.save(updated);
-    return updated;
+    return presetsStore.update((presets) => [...presets, newPreset]);
   }
 
   /** Reorder the preset bank to match `orderedIds` (unknown ids ignored, missing
    *  ones appended) — mirrors reorderViews. */
   async reorderPresets(orderedIds: string[]): Promise<SlotPreset[]> {
-    const presets = await presetsStore.load();
-    const byId = new Map(presets.map((p) => [p.id, p]));
-    const reordered: SlotPreset[] = [];
-    for (const id of orderedIds) {
-      const p = byId.get(id);
-      if (p) {
-        reordered.push(p);
-        byId.delete(id);
+    const reordered = await presetsStore.update((presets) => {
+      const byId = new Map(presets.map((p) => [p.id, p]));
+      const out: SlotPreset[] = [];
+      for (const id of orderedIds) {
+        const p = byId.get(id);
+        if (p) {
+          out.push(p);
+          byId.delete(id);
+        }
       }
-    }
-    for (const p of byId.values()) reordered.push(p);
+      for (const p of byId.values()) out.push(p);
+      return out;
+    });
     console.log(`[stage-controller] reorderPresets → ${scrub(reordered.map((p) => p.id).join(", "))}`);
-    await presetsStore.save(reordered);
     return reordered;
   }
 
   async renamePreset(id: string, name: string): Promise<SlotPreset[]> {
-    const presets = await presetsStore.load();
     const trimmed = name.trim();
-    if (!trimmed) return presets;
+    if (!trimmed) return presetsStore.load();
     console.log(`[stage-controller] renamePreset ${scrub(id)} → "${scrub(trimmed)}"`);
-    const updated = presets.map((p) => (p.id === id ? { ...p, name: trimmed } : p));
-    await presetsStore.save(updated);
-    return updated;
+    return presetsStore.update((presets) => presets.map((p) => (p.id === id ? { ...p, name: trimmed } : p)));
   }
 
   /** Replace a preset's slots with the target view's current slots (a "save over"
@@ -4301,8 +4304,6 @@ export class StageController {
   // way savePreset reads them, so a custom view's one widget counts.
   async overwritePreset(id: string, target: string, explicitSlots?: Slot[], newBoardId?: string): Promise<SlotPreset[]> {
     if (newBoardId !== undefined) this.boardFor("board", newBoardId);
-    const presets = await presetsStore.load();
-    if (!presets.find((p) => p.id === id)) throw new Error(`Preset ${id} not found`);
     let rawSlots: Slot[];
     if (explicitSlots !== undefined) {
       rawSlots = explicitSlots;
@@ -4314,13 +4315,12 @@ export class StageController {
       throw new SlotsNotFoundError("A saved layout cannot be overwritten with no slots.", 400);
     }
     console.log(`[stage-controller] overwritePreset ${scrub(id)} (${scrub(rawSlots.length)} slots)`);
-    const updated = presets.map((p) =>
-      p.id === id
-        ? { ...p, slots: stripResolvedFields(rawSlots).map((s) => ({ ...s, id: randomUUID() })), ...(newBoardId !== undefined ? { boardId: newBoardId } : {}) }
-        : p,
-    );
-    await presetsStore.save(updated);
-    return updated;
+    const slots = stripResolvedFields(rawSlots).map((s) => ({ ...s, id: randomUUID() }));
+    // Checked on the list the write is built on: a delete landing first is a 404.
+    return presetsStore.update((presets) => {
+      if (!presets.some((p) => p.id === id)) throw new SlotsNotFoundError(`Preset ${id} not found`, 404);
+      return presets.map((p) => (p.id === id ? { ...p, slots, ...(newBoardId !== undefined ? { boardId: newBoardId } : {}) } : p));
+    });
   }
 
   // ── Views (content) ─────────────────────────────────────────────────
@@ -6050,9 +6050,12 @@ export class StageController {
     this.stopAutoRefresh();
     console.log(`[stage-controller] auto-refresh every ${scrub(Math.round(intervalMs / 60000))} min`);
     this.autoRefreshIntervalMs = intervalMs;
-    this.autoRefreshTimer = setInterval(() => {
-      void this.autoRefreshTick();
-    }, intervalMs);
+    this.autoRefreshTimer = armInterval(
+      () => void this.autoRefreshTick(),
+      intervalMs,
+      // A value saved before the route held it to a range runs at the nearer end.
+      { min: PCO_REFRESH_MIN.min * 60_000, max: PCO_REFRESH_MIN.max * 60_000, what: "[stage-controller] auto-refresh" },
+    );
     // The roster timer ticks at a fixed cadence but only does work inside a
     // service window, so it costs nothing the rest of the week (see
     // rosterRefreshTick).
@@ -6491,7 +6494,7 @@ export class StageController {
 
   private assertPco(): void {
     if (!this.pcoAppId || !this.pcoSecret) {
-      throw new Error("PCO not configured — add App ID and Secret in Integrations settings");
+      throw new PcoNotConfigured();
     }
   }
 

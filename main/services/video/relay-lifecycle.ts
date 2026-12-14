@@ -41,7 +41,7 @@ import { errorMessage } from "../errors.js";
 import { getLanIp } from "../lan-ip.js";
 import { OutageLog } from "../repeat-log.js";
 import { scrub, scrubCause } from "../scrub.js";
-import { cleared } from "../timers.js";
+import { armTimeout, cleared } from "../timers.js";
 import type { ConnectionState } from "../../types/integrations.js";
 import type { RelayFailureKind, RelayStatus, VideoPorts } from "../../types/video.js";
 import { atomicWrite } from "../write-queue.js";
@@ -322,7 +322,7 @@ export class RelayLifecycle {
     const delay = restartDelayMs(this.attempt);
     this.attempt++;
     this.retryTimer = cleared(this.retryTimer);
-    this.retryTimer = setTimeout(() => this.enqueue(() => this.reconcileWanted()), delay);
+    this.retryTimer = armTimeout(() => this.enqueue(() => this.reconcileWanted()), delay);
     this.retryTimer.unref?.();
   }
 
@@ -478,7 +478,7 @@ export class RelayLifecycle {
       assetName,
     });
     this.retryTimer = cleared(this.retryTimer);
-    this.retryTimer = setTimeout(() => this.enqueue(() => this.reconcileWanted()), delay);
+    this.retryTimer = armTimeout(() => this.enqueue(() => this.reconcileWanted()), delay);
     this.retryTimer.unref?.();
   }
 
@@ -716,7 +716,7 @@ export class RelayLifecycle {
         return;
       }
       attempt++;
-      this.readinessTimer = setTimeout(runTick, restartDelayMs(attempt));
+      this.readinessTimer = armTimeout(runTick, restartDelayMs(attempt));
       this.readinessTimer.unref?.();
     };
     const runTick = () => void this.readinessTicks.track(tick());
@@ -769,7 +769,7 @@ export class RelayLifecycle {
         const delay = restartDelayMs(this.attempt);
         this.attempt++;
         videoService.setPreAttachStatus({ state: "failing", reason, kind: "spawn", retryAt: Date.now() + delay });
-        this.retryTimer = setTimeout(() => this.enqueue(() => this.reconcileWanted()), delay);
+        this.retryTimer = armTimeout(() => this.enqueue(() => this.reconcileWanted()), delay);
         this.retryTimer.unref?.();
         return false;
       }

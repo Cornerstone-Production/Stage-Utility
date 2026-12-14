@@ -553,13 +553,24 @@ export async function importArchive(
     (r) => splHistoryStore.upsert(r),
     (a, b) => mergeSplRecord(a as never, b as never) as never,
   );
+  // Said once the record is saved: a save that fails changed nothing.
+  const convertedToRaw = new Set<string>();
   await write(
     attendance,
     (k) => attendanceStore.get(k),
-    (r) => attendanceStore.upsert(r),
+    async (r) => {
+      await attendanceStore.upsert(r);
+      if (convertedToRaw.has(r.serviceKey)) {
+        console.log(
+          `[archive] import into ${scrub(r.serviceKey)}: attendance converted to raw counts to join a recording with no start count; ` +
+            "its figures now read as the day's running total.",
+        );
+      }
+    },
     (a, b) => {
-      const { record, frames, implausible, skippedSamples } = mergeAttendanceRecord(a as never, b as never);
+      const { record, frames, implausible, skippedSamples, convertedToRaw: toRaw } = mergeAttendanceRecord(a as never, b as never);
       const key = (a as { serviceKey: string }).serviceKey;
+      if (toRaw) convertedToRaw.add(key);
       // Either way the two series were joined as they stood, unshifted: the
       // curve may step where they meet. "implausible": a baseline is wrong.
       if (frames === "implausible") {
@@ -568,10 +579,10 @@ export async function importArchive(
             `${scrub(implausible ?? "the two baselines cannot both be right")}.`,
         );
       }
-      // "unknown": one side has no baseline at all.
+      // "unknown": a baseline that is not a number.
       if (frames === "unknown") {
         console.warn(
-          `[archive] import into ${scrub(key)}: one side's attendance has no baseline, ` +
+          `[archive] import into ${scrub(key)}: one side's attendance baseline is not a number, ` +
             "so the two recordings were merged without aligning them.",
         );
       }

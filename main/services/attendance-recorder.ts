@@ -120,7 +120,9 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
     }
     const fromBase = from.attendanceBaseline ?? 0;
     const rawOf = (x: AttendanceSample) => x.attendance + fromBase;
-    into.attendanceBaseline ??= rawOf(moving[0]!);
+    // A record that already holds samples with no baseline holds raw counts:
+    // its frame is 0, so the moved counts join it as raw counts too.
+    into.attendanceBaseline ??= into.samples.length ? 0 : rawOf(moving[0]!);
     const base = into.attendanceBaseline;
     from.samples = from.samples.filter((x) => !moving.includes(x));
     if (from.samples.length === 0) from.attendanceBaseline = null; // nothing left counted from it
@@ -242,7 +244,11 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
       // in the same plan (new serviceTimeId → new record) starts its curve at 0
       // instead of inheriting the first service's count. The raw daily total is
       // kept separately as totalAttendance.
-      if (this.current.attendanceBaseline == null) this.current.attendanceBaseline = rawA;
+      // A record that already holds samples with no baseline (a legacy record,
+      // or one merged with one, going live again) holds raw counts: its frame
+      // is 0, so the next reading lands as a raw count beside them rather than
+      // stamping a baseline that would misread every one of them.
+      if (this.current.attendanceBaseline == null) this.current.attendanceBaseline = this.current.samples.length ? 0 : rawA;
       const a = Math.max(0, rawA - this.current.attendanceBaseline);
       this.current.totalAttendance = rawA;
 

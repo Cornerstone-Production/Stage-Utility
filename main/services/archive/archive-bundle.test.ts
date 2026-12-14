@@ -1,11 +1,11 @@
 import { strict as assert } from "node:assert";
 import * as fs from "node:fs/promises";
-import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { strToU8, unzipSync, zipSync } from "fflate";
 import { captureConsoleDuringAsync } from "../fixtures/capture-console.js";
+import { tearing } from "../fixtures/tear-writes.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 const dataDir = tempDataDir("archive-bundle-");
@@ -351,8 +351,9 @@ test("an attendance merge it could not align, or that left samples out, says so 
     totalAttendance: 0, peakAttendance: 0, peakOccupancy: 300, minOccupancy: 300, lastAttendance: 0, lastOccupancy: 300,
   };
   const sample = (min: number) => ({ t: `2026-10-19T09:${String(min).padStart(2, "0")}:07.000Z`, attendance: min, occupancy: 300 });
-  // The archive's copy: no baseline, and one sample that is not a reading.
-  await attendanceStore.upsert({ ...base, attendanceBaseline: null, samples: [sample(1), { t: "2026-10-19T09:02:07.000Z", occupancy: 300 }] } as never);
+  // The archive's copy: a baseline that is not a number, and one sample that
+  // is not a reading.
+  await attendanceStore.upsert({ ...base, attendanceBaseline: "520", samples: [sample(1), { t: "2026-10-19T09:02:07.000Z", occupancy: 300 }] } as never);
   const zip = await buildArchive();
   await attendanceStore.upsert({ ...base, attendanceBaseline: 500, samples: [sample(3), sample(4)] } as never);
 
@@ -363,6 +364,31 @@ test("an attendance merge it could not align, or that left samples out, says so 
   assert.ok(warned.some((w) => w.startsWith("[archive]") && w.includes("without aligning")), warned.join("\n"));
   assert.ok(warned.some((w) => w.startsWith("[archive]") && w.includes("left out 1 attendance sample")), warned.join("\n"));
   assert.deepEqual(res?.samplesLeftOut, [{ serviceKey: key, count: 1 }]);
+});
+
+// A legacy archive (no baseline: raw counts) converts this box's record to
+// raw counts to join it. That changes what its figures mean, so the import
+// says so, once the record is saved.
+test("an import that converts this box's attendance to raw counts says so", async () => {
+  const { attendanceStore } = await import("../attendance-store.js");
+  const key = "st1:pAttRaw:t1";
+  const base = {
+    ...(record(key, "2026-10-21") as unknown as Record<string, unknown>),
+    items: undefined,
+    totalAttendance: 0, peakAttendance: 0, peakOccupancy: 300, minOccupancy: 300, lastAttendance: 0, lastOccupancy: 300,
+  };
+  const sample = (min: number, attendance: number) => ({ t: `2026-10-21T09:${String(min).padStart(2, "0")}:07.000Z`, attendance, occupancy: 300 });
+  await attendanceStore.upsert({ ...base, attendanceBaseline: null, samples: [sample(1, 501), sample(2, 502)] } as never);
+  const zip = await buildArchive();
+  await attendanceStore.upsert({ ...base, attendanceBaseline: 510, samples: [sample(10, 0), sample(11, 4)] } as never);
+
+  const logged = await captureConsoleDuringAsync(["log"], async () => {
+    await importArchive(zip, { merge: [key] });
+  });
+  assert.equal(logged.filter((l) => l.startsWith(`[archive] import into ${key}:`) && l.includes("converted to raw counts")).length, 1, logged.join("\n"));
+  const stored = (await attendanceStore.get(key))!;
+  assert.equal(stored.attendanceBaseline, null);
+  assert.deepEqual(stored.samples.map((x) => x.attendance), [501, 502, 510, 514]);
 });
 
 test("an import over a record whose baseline disagrees with the other box's is joined unshifted, and says why", async () => {
@@ -465,20 +491,10 @@ test("a merge whose write tears leaves this box's own CSV whole", async () => {
 
   // A full card under the CSV: its write gets three bytes down, then fails. The
   // record store's own writes go through untouched.
-  const real = fs.writeFile;
-  (await import("node:fs/promises")).default.writeFile = (async (file: Parameters<typeof real>[0], data: string | Uint8Array, opts?: Parameters<typeof real>[2]) => {
-    if (!String(file).includes("spl.csv")) return real(file, data, opts);
-    await real(file, typeof data === "string" ? data.slice(0, 3) : data.subarray(0, 3));
-    throw new Error("ENOSPC: no space left on device");
-  }) as unknown as typeof real;
-  syncBuiltinESMExports();
-  let res: Awaited<ReturnType<typeof importArchive>>;
-  try {
+  let res!: Awaited<ReturnType<typeof importArchive>>;
+  await tearing((file) => file.includes("spl.csv"), async () => {
     res = await importArchive(zip, { merge: ["st1:pTorn:t1"] });
-  } finally {
-    (await import("node:fs/promises")).default.writeFile = real;
-    syncBuiltinESMExports();
-  }
+  });
 
   assert.ok(res.rawFilesFailed.some((f) => f.file.endsWith("spl.csv") && /ENOSPC/.test(f.reason)), JSON.stringify(res.rawFilesFailed));
   assert.equal(await fs.readFile(path.join(dir, "spl.csv"), "utf8"), mine, "the rows this box recorded survived the failed write");
