@@ -171,12 +171,6 @@ export async function statusRoutes(c: RouteCtx): Promise<void> {
       json(res, { metrics: await splHistoryStore.getVisibleMetrics() });
       return;
     }
-    if (method === "POST" && pathname === "/api/spl/visible-metrics") {
-      const body = await readJsonObject(req);
-      const metrics = Array.isArray(body.metrics) ? (body.metrics as unknown[]) : [];
-      json(res, { metrics: await splHistoryStore.setVisibleMetrics(metrics as string[]) });
-      return;
-    }
     {
       // The raw sample series behind one record's sound chart. Matched BEFORE
       // the single-segment record route below, which cannot match a two-segment

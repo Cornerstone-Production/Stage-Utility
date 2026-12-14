@@ -696,7 +696,6 @@ export type IpcChannel =
   | "spl:getVisibleMetrics"
   | "spl:listHistory"
   | "spl:series"
-  | "spl:setVisibleMetrics"
   | "stage:getBrandingSource"
   | "stage:getRemoteUrl"
   | "stage:getState"
@@ -1223,9 +1222,6 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
 
     case "spl:getVisibleMetrics":
       return apiFetch<T>("/api/spl/visible-metrics");
-
-    case "spl:setVisibleMetrics":
-      return post<T>("/api/spl/visible-metrics", p);
 
     case "stage:setAllowedServiceTypes":
       return post<T>("/api/allowed-service-types", p);

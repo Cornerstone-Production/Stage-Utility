@@ -143,6 +143,7 @@ export interface SettingsData extends AppIconSettings {
   /** Local UDP port the OSC integration listens on for device feedback. */
   oscFeedbackPort: number;
   /** Smaart metric keys to surface in the SPL History tab (empty = auto default). */
+  /** Kept only for old backups and the one-time seed of a browser with no choice (GET /api/spl/visible-metrics); nothing writes it. */
   splVisibleMetrics: string[];
   /** Operator dismissed the first-run "Getting started" checklist (machine-wide). */
   onboardingDismissed: boolean;

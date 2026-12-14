@@ -17,9 +17,9 @@ import { settingsStore } from "./settings-store.js";
  * restated the store's entire API and added nothing, and every time the store
  * grew a method this file had to be edited to expose it.
  *
- * The visible-metrics pair is not record storage at all — it lives in settings —
+ * The visible-metrics read is not record storage at all — it lives in settings —
  * but it belongs to the SPL history surface the History tab reads, so it stays
- * beside it rather than becoming a fifth thing to import.
+ * beside it rather than becoming a fifth thing to import. Nothing writes it.
  */
 class SplHistoryStore extends KeyedRecordStore<ServiceSplHistory> {
   constructor() {
@@ -105,12 +105,6 @@ class SplHistoryStore extends KeyedRecordStore<ServiceSplHistory> {
   async getVisibleMetrics(): Promise<string[]> {
     const s = await settingsStore.get();
     return s.splVisibleMetrics ?? [];
-  }
-
-  async setVisibleMetrics(metrics: string[]): Promise<string[]> {
-    const clean = metrics.filter((m): m is string => typeof m === "string");
-    await settingsStore.patch({ splVisibleMetrics: clean });
-    return clean;
   }
 }
 
