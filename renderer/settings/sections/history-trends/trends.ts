@@ -8,6 +8,7 @@
 import { isCalendarDate } from "@main/services/calendar-date";
 import { startOfZonedDay, zonedDateKey, type TimeZone } from "@main/services/app-timezone";
 import { displayTimeZone } from "../../../lib/clock-format";
+import { maxOf } from "../../../lib/extent";
 
 /** One recording, reduced to what a trend is drawn from. Built from the same
  *  `rows` the day list and the calendar are built from; nothing here is fetched
@@ -594,7 +595,7 @@ function combineFirst(values: number[], n: number, measure: TrendMeasure): numbe
   const take = values.slice(0, n);
   return DAY_FIGURE[measure] === "sum"
     ? take.reduce((a, b) => a + b, 0)
-    : Math.max(...take);
+    : maxOf(take);
 }
 
 /**
@@ -625,7 +626,7 @@ export function typeTrends(
    */
   const cutoff = opts.weeks == null || !Number.isFinite(opts.weeks)
     ? -Infinity
-    : Math.max(-Infinity, ...recordings.filter((r) => Number.isFinite(r.t)).map((r) => r.t))
+    : maxOf(recordings.filter((r) => Number.isFinite(r.t)).map((r) => r.t))
       - opts.weeks * 7 * 24 * 60 * 60_000;
   const byType = new Map<string, TrendRecording[]>();
   const names = new Map<string, string>();
@@ -907,7 +908,7 @@ export function withinRange(
   // service is exactly what `dailyValues` counts live to draw the provisional
   // node. Two different questions, and they had one answer.
   const finished = plotted.filter((r) => r.complete);
-  const newest = Math.max(...(finished.length ? finished : plotted).map((r) => r.t));
+  const newest = maxOf((finished.length ? finished : plotted).map((r) => r.t));
   const from = newest - weeks * 7 * 24 * 60 * 60_000;
   return plotted.filter((r) => r.t >= from).sort(byTime);
 }

@@ -68,6 +68,7 @@ import {
 } from "./trends";
 import { plural } from "@main/services/plural";
 import { toastStoreFailure } from "../../../lib/store-failure-toast";
+import { maxOf, minOf } from "../../../lib/extent";
 
 /** The range choice, per browser — a view preference, like every other one in
  *  this module. A stored value that is not one of the offered ranges is
@@ -543,8 +544,8 @@ export function TrendsCard({
 
   const milestones = useMemo<ChartMilestone[]>(() => {
     if (!ranged.length) return [];
-    const startMs = Math.min(...ranged.map((r) => r.t));
-    const endMs = Math.max(...ranged.map((r) => r.t));
+    const startMs = minOf(ranged.map((r) => r.t));
+    const endMs = maxOf(ranged.map((r) => r.t));
     // `seriesId` is the chart's name for the same thing `serviceTypeId` names
     // here, and it is what scopes the mark: a milestone against one type draws
     // only while that type's line does, in that line's colour. The field was
