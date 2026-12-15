@@ -6,7 +6,7 @@
 // the request is made. The helper takes a branded URL type (a string a caller
 // cannot write by hand), and the pin is the second half of the promise: even a URL
 // that got past the brand by a cast goes out on the integration's own origin,
-// never another. pco-service.ts `pinnedToPco` is the same idea for Planning
+// never another. pco-http.ts `pinnedToPco` is the same idea for Planning
 // Center; docs/reference/code-scanning.md lists every helper and its origin.
 //
 // Built by ASSIGNMENT onto the origin's URL, never `new URL(path, origin)`. The

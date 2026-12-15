@@ -13,7 +13,7 @@ import { errorMessage } from "./errors.js";
 import { scrubCause } from "./scrub.js";
 import { BRANDING_IMAGE_DIR } from "./branding-image-store.js";
 import { readImage } from "./image-files.js";
-import { pcoService } from "./pco-service.js";
+import { pcoHttp } from "./pco-http.js";
 import { cloudflareOrigin, type CloudflareOrigin } from "./servicecue-cloudflare.js";
 import { ServiceCueDeployer, type DeployerDeps } from "./servicecue-deployer.js";
 import { readDeployCredentials } from "./servicecue-deploy-store.js";
@@ -38,7 +38,7 @@ export const appSource = {
   serviceTypes: () => stageController.listServiceTypes(),
   upcoming: (days) => stageController.getUpcomingPlanList(days),
   rundown: (typeId, planId) => stageController.getServiceCueRundown(typeId, planId),
-  pcoTight: () => pcoService.rateLimitTight(),
+  pcoTight: () => pcoHttp.rateLimitTight(),
   dormant: () => serviceWindow.isDormant(),
   brandingImage: (name) => readImage(BRANDING_IMAGE_DIR, name),
 } satisfies PublishSource;

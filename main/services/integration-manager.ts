@@ -47,7 +47,9 @@ import {
 } from "./integration-targets.js";
 import type { ConnState } from "./integration-base.js";
 import { smaartService } from "./smaart-service.js";
-import { pcoService } from "./pco-service.js";
+import { pcoHttp } from "./pco-http.js";
+import { pcoLive } from "./pco-live.js";
+import { pcoServicesApi } from "./pco-services-api.js";
 import { stageController } from "./stage-controller.js";
 import { type TslFeed, tslService } from "./tsl-service.js";
 import { relayConnectionState, relayLifecycle } from "./video/relay-lifecycle.js";
@@ -1882,7 +1884,7 @@ class IntegrationManager {
           return { ok: false, message: "App ID and Secret are required" };
         }
         // Test by listing service types — minimal request.
-        const msg = `Connected — found ${await pcoService.checkCredentials(appId, secret)} service type(s)`;
+        const msg = `Connected — found ${await pcoServicesApi.checkCredentials(appId, secret)} service type(s)`;
         this.setConnectionState("planning-center", "connected", msg);
         this.broadcastStates();
         return { ok: true, message: msg };
@@ -2583,8 +2585,8 @@ class IntegrationManager {
     const secret = await this.getPcoSecret();
     const settings = await settingsStore.load();
     const target = settings.integrationConfigs?.["planning-center"]?.countdownTarget === "service-time" ? "service-time" : "plan-start";
-    pcoService.setCountdownTarget(target);
-    pcoService.configure(appId, secret);
+    pcoLive.setCountdownTarget(target);
+    pcoHttp.configure(appId, secret);
 
     if (!appId || !secret) {
       this.setConnectionState("planning-center", "disconnected", null);
@@ -2613,7 +2615,7 @@ class IntegrationManager {
       if (on) {
         await this.applyPcoCredentials();
       } else {
-        pcoService.configure(null, null);
+        pcoHttp.configure(null, null);
         this.setConnectionState("planning-center", "disconnected", null);
       }
       return on;
@@ -2670,7 +2672,7 @@ class IntegrationManager {
     }
     let answer: { ok: true; types: number } | { ok: false; message: string };
     try {
-      answer = { ok: true, types: await pcoService.checkCredentials(appId, secret) };
+      answer = { ok: true, types: await pcoServicesApi.checkCredentials(appId, secret) };
     } catch (err) {
       answer = { ok: false, message: errorMessage(err) };
     }

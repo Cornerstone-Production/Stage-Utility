@@ -1,7 +1,7 @@
 // pco-read-cache.ts — the one read cache Planning Center's clients and the controller's
 // plan reads share: TTL, failure hold, coalescing, last good value and outage lines.
 //
-// One implementation, an instance per owner (pcoService, the calendar client, the
+// One implementation, an instance per owner (pcoServicesApi, the calendar client, the
 // controller), so each keeps its own entries, bound and clear. Callers build the keys,
 // with the App ID in each one, so an entry answers only the account that read it.
 

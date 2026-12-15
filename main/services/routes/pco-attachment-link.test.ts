@@ -1,6 +1,6 @@
 // The expired-link fix is a flag threaded through three files: the cache asks
 // for a FRESH link after a 403, the route hands that request to the controller,
-// the controller hands it to pco-service, and pco-service skips its signed-URL
+// the controller hands it to pco-services-api, and pco-services-api skips its signed-URL
 // cache for it. Review deleted the route's half of the threading and the whole
 // suite stayed green — the cache test stubs openUrl out, so nothing was watching
 // whether "fresh" ever reached the code that gives it meaning.
@@ -20,10 +20,11 @@ tempDataDir("pco-attachment-link-");
 const { proxyRoutes } = await import("./proxy-routes.js");
 const { callRoute } = await import("./route-harness.js");
 const { stageController } = await import("../stage-controller.js");
-const { pcoService } = await import("../pco-service.js");
+const { pcoHttp } = await import("../pco-http.js");
+const { pcoServicesApi } = await import("../pco-services-api.js");
 const { attachmentEtag, attachmentVersion } = await import("../pco-attachment-cache.js");
 
-setPcoAccount(pcoService, "app", "secret");
+setPcoAccount(pcoHttp, "app", "secret");
 
 const realFetch = globalThis.fetch;
 
@@ -61,7 +62,7 @@ describe("/api/pco/attachment on a link Planning Center has already expired", ()
 
 // Planning Center lists the plan's stage plot under a suffixed id. Everything from
 // the route down to the credentialed URL is real here (the controller's list is the
-// only stub, and its open goes to the real pcoService.openAttachment); only fetch
+// only stub, and its open goes to the real pcoServicesApi.openAttachment); only fetch
 // is faked, so the id that reaches Planning Center is the one asserted.
 describe("/api/pco/attachment for the plan's stage plot", () => {
   test("serves a file whose Planning Center id is suffixed", async (t) => {
@@ -71,9 +72,9 @@ describe("/api/pco/attachment for the plan's stage plot", () => {
       stagePlot,
     ]);
     mock.method(stageController, "openPlanAttachment", (id: string, opts?: { fresh?: boolean }) =>
-      pcoService.openAttachment("11", "21", id, opts),
+      pcoServicesApi.openAttachment("11", "21", id, opts),
     );
-    pcoService.clearCache();
+    pcoServicesApi.clearCache();
     const payload = Buffer.from("%PDF-1.4 stage plot bytes");
     const requested: string[] = [];
     globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -86,7 +87,7 @@ describe("/api/pco/attachment for the plan's stage plot", () => {
     }) as typeof fetch;
     t.after(() => {
       globalThis.fetch = realFetch;
-      pcoService.clearCache();
+      pcoServicesApi.clearCache();
       mock.restoreAll();
     });
 
@@ -109,9 +110,9 @@ describe("/api/pco/attachment and a file that changes", () => {
     const att = { id, filename: "Revisit Stage Plot.pdf", contentType: "application/pdf", sourceLabel: "Plan file", fileSizeBytes: 20, updatedAt: "2026-10-08T14:00:00Z" };
     mock.method(stageController, "listPlanAttachments", async () => [att]);
     mock.method(stageController, "openPlanAttachment", (id: string, opts?: { fresh?: boolean; version?: string }) =>
-      pcoService.openAttachment("11", "21", id, opts),
+      pcoServicesApi.openAttachment("11", "21", id, opts),
     );
-    pcoService.clearCache();
+    pcoServicesApi.clearCache();
     const seen = { opens: 0, downloads: 0, bytes: Buffer.from("first upload") };
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       if (String(input).includes("/open")) {
@@ -124,7 +125,7 @@ describe("/api/pco/attachment and a file that changes", () => {
     }) as typeof fetch;
     t.after(() => {
       globalThis.fetch = realFetch;
-      pcoService.clearCache();
+      pcoServicesApi.clearCache();
       mock.restoreAll();
     });
     return { att, seen };

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { fetchReleaseByTag, fetchReleases, packagedUpdateStatus, parseReleases, clearReleaseCache } from "./release-check.js";
+import { GITHUB_ANSWER_MAX_BYTES, fetchReleaseByTag, fetchReleases, fetchTagCommit, packagedUpdateStatus, parseReleases, clearReleaseCache } from "./release-check.js";
 
 // Shaped like the GitHub releases API: newest first, one object per release.
 // `prerelease` is here because GitHub sends it, not because it is read — the
@@ -380,4 +380,103 @@ describe("fetchReleaseByTag, for What's new", () => {
     assert.equal(sent[1], 'W/"t1"');
     assert.equal(again?.tag, "v1.9.4");
   });
+});
+
+// The releases API names no commit (`target_commitish` is "main" on every
+// release), so the commit an update checks its fetched tag against comes from
+// the tag's ref. Lightweight tags point at the commit; annotated ones need one
+// more read.
+describe("fetchTagCommit, for the update script's tag check", () => {
+  const C = "c".repeat(40);
+  const T = "7".repeat(40);
+  const API = "https://api.github.com/repos/Cornerstone-Production/Stage-Utility";
+  const answer = (body: unknown, status = 200) => ({ ok: status < 300, status, text: async () => JSON.stringify(body) });
+
+  it("reads a lightweight tag's commit in one request", async () => {
+    clearReleaseCache();
+    const urls: string[] = [];
+    const sha = await fetchTagCommit("v1.9.4", async (url) => {
+      urls.push(url);
+      return answer({ ref: "refs/tags/v1.9.4", object: { type: "commit", sha: C } });
+    });
+    assert.equal(sha, C);
+    assert.deepEqual(urls, [`${API}/git/ref/tags/v1.9.4`]);
+  });
+
+  it("follows an annotated tag to its commit, and no further", async () => {
+    clearReleaseCache();
+    const urls: string[] = [];
+    const sha = await fetchTagCommit("v1.9.4", async (url) => {
+      urls.push(url);
+      return url.endsWith(`/git/tags/${T}`)
+        ? answer({ sha: T, object: { type: "commit", sha: C } })
+        : answer({ object: { type: "tag", sha: T } });
+    });
+    assert.equal(sha, C);
+    assert.deepEqual(urls, [`${API}/git/ref/tags/v1.9.4`, `${API}/git/tags/${T}`]);
+  });
+
+  it("a tag object that points at another tag object is refused, after two requests", async () => {
+    clearReleaseCache();
+    let n = 0;
+    await assert.rejects(
+      fetchTagCommit("v1.9.4", async () => {
+        n++;
+        return answer({ object: { type: "tag", sha: T } });
+      }),
+      /names no commit/,
+    );
+    assert.equal(n, 2);
+  });
+
+  it("a missing tag, a refusal, or an answer naming no commit throws", async () => {
+    clearReleaseCache();
+    await assert.rejects(fetchTagCommit("v1.9.4", async () => answer({}, 404)), /GitHub answered 404 for v1\.9\.4/);
+    await assert.rejects(fetchTagCommit("v1.9.4", async () => answer({ object: { type: "commit", sha: "not-a-sha" } })), /names no commit/);
+    await assert.rejects(fetchTagCommit("v1.9.4", async () => answer({ object: { type: "tree", sha: C } })), /names no commit/);
+  });
+});
+
+// Every GitHub API read the updater makes refuses redirects and stops reading
+// past 4 MB: the releases list, the newest stable, a release by tag and a tag's
+// ref. They share one request path; this checks each of the four reaches it.
+describe("the GitHub API reads refuse redirects and cap the answer", () => {
+  const C = "c".repeat(40);
+  type Init = { redirect?: string };
+  const reads: [string, (f: Parameters<typeof fetchReleases>[0]) => Promise<unknown>, unknown][] = [
+    ["the releases list and the newest stable", (f) => fetchReleases(f), [gh("v1.9.4")]],
+    ["a release by tag", (f) => fetchReleaseByTag("v1.9.4", f), gh("v1.9.4")],
+    ["a tag's ref", (f) => fetchTagCommit("v1.9.4", f), { object: { type: "commit", sha: C } }],
+  ];
+
+  for (const [name, read, answer] of reads) {
+    it(`${name}: every request asks fetch to refuse redirects`, async () => {
+      clearReleaseCache();
+      const inits: Init[] = [];
+      await read(async (url, init) => {
+        inits.push(init);
+        return { ok: true, status: 200, text: async () => JSON.stringify(url.endsWith("/latest") ? gh("v1.9.4") : answer) };
+      });
+      assert.ok(inits.length > 0);
+      assert.deepEqual(inits.map((i) => i.redirect), inits.map(() => "error"));
+    });
+
+    it(`${name}: a refused redirect says so`, async () => {
+      clearReleaseCache();
+      await assert.rejects(
+        read(async () => {
+          throw new TypeError("fetch failed", { cause: new Error("unexpected redirect") });
+        }),
+        /with a redirect, which is refused/,
+      );
+    });
+
+    it(`${name}: an answer over the cap is not read`, async () => {
+      clearReleaseCache();
+      const huge = " ".repeat(GITHUB_ANSWER_MAX_BYTES + 1);
+      await assert.rejects(read(async () => new Response(huge, { status: 200 })), /is over 4 MB; not read/);
+      clearReleaseCache();
+      await assert.rejects(read(async () => ({ ok: true, status: 200, text: async () => huge })), /is over 4 MB; not read/);
+    });
+  }
 });

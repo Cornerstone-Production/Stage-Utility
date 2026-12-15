@@ -2,8 +2,8 @@
 //
 // A separate class, but NOT a second transport: the concurrency gate, the retry
 // budget, the backoff, the auth header and the scrubbed logging all belong to
-// pco-service.ts and are reached through `pcoService.requestProduct`. That
-// method's docstring has the reasoning.
+// pco-http.ts and are reached through `pcoHttp.get`. That method's docstring has
+// the reasoning.
 //
 // What is local is what genuinely differs: a different base URL, a different
 // query dialect, different shapes, and its own response cache (see below).
@@ -16,9 +16,8 @@ import type {
   CalendarWindow,
 } from "../types/calendar.js";
 import { CALENDAR_REFRESH_MS } from "../types/calendar.js";
-import type { PcoNode, PcoResponse } from "./pco-service.js";
-import { pcoService, pcoUrlFrom, readPcoPages, type PcoAccount } from "./pco-service.js";
-import { PcoUrlRefused, type PcoUrl } from "./pco-path.js";
+import { pcoHttp, pcoUrlFrom, readPcoPages, type PcoAccount, type PcoNode } from "./pco-http.js";
+import { PcoUrlRefused } from "./pco-path.js";
 import { PcoReadCache } from "./pco-read-cache.js";
 import { scrub } from "./scrub.js";
 
@@ -169,20 +168,6 @@ class PcoCalendarService {
   }
 
   /**
-   * THE request for this client. Everything below goes through it.
-   *
-   * It adds nothing but the base URL and the version pin. A PcoAuthError raised
-   * by the shared transport propagates unchanged, so a caller on a timer still
-   * stands down on a 401 rather than asking again every tick.
-   *
-   * This is also the seam a test swaps to stand in for PCO — the same one
-   * pco-plan-notes.test.ts uses on the other client.
-   */
-  private request<T extends PcoNode = PcoNode>(url: PcoUrl, acct: PcoAccount): Promise<PcoResponse<T>> {
-    return pcoService.requestProduct<T>(url, acct, CALENDAR_API_VERSION);
-  }
-
-  /**
    * Every page of a collection, flattened.
    *
    * Written once for all three readers below. The paging LOOP itself — strictly
@@ -206,7 +191,7 @@ class PcoCalendarService {
       first,
       MAX_PAGES,
       "pco-calendar",
-      (url) => this.request(url, acct),
+      (url) => pcoHttp.get(url, acct, CALENDAR_API_VERSION),
       (json) => {
         for (const node of Array.isArray(json.data) ? json.data : [json.data]) {
           if (seenIds.has(node.id)) continue;
@@ -239,7 +224,7 @@ class PcoCalendarService {
    * and childcare alike, so it separates nothing.
    */
   async listEventInstances(opts: CalendarWindow): Promise<CalendarEventDTO[]> {
-    const acct = pcoService.account();
+    const acct = pcoHttp.account();
     assertInstant(opts.fromIso, "fromIso");
     assertInstant(opts.toIso, "toIso");
 
@@ -289,7 +274,7 @@ class PcoCalendarService {
 
   /** Every calendar the org has, for the picker. */
   async listCalendars(): Promise<CalendarSourceDTO[]> {
-    const acct = pcoService.account();
+    const acct = pcoHttp.account();
     return this.reads.read(`calendars:${acct.appId}`, async () => {
       const { data } = await this.readAll(`${CALENDAR_BASE}/calendars?per_page=${PER_PAGE}`, acct);
 
@@ -313,7 +298,7 @@ class PcoCalendarService {
    * does.
    */
   async listCalendarTags(): Promise<CalendarTagDTO[]> {
-    const acct = pcoService.account();
+    const acct = pcoHttp.account();
     return this.reads.read(`tags:${acct.appId}`, async () => {
       const { data, included } = await this.readAll(
         `${CALENDAR_BASE}/tags?include=tag_group&order=position&per_page=${PER_PAGE}`,

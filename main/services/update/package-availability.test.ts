@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  TAP_FORMULA_MAX_BYTES,
   fetchTapVersion,
   homebrewInstallable,
   platformAsset,
@@ -78,20 +79,40 @@ describe("homebrewInstallable", () => {
 });
 
 describe("fetchTapVersion", () => {
+  const served = (body: string, status = 200) => async () => new Response(body, { status });
+
   it("reads the version out of the formula", async () => {
     const body = 'class StageUtilityBeta < Formula\n  desc "x"\n  version "1.10.0-beta.32"\n  license "GPL-3.0"\n';
-    const v = await fetchTapVersion("stage-utility-beta", async () => ({ ok: true, text: async () => body }));
-    assert.equal(v, "1.10.0-beta.32");
+    assert.deepEqual(await fetchTapVersion("stage-utility-beta", served(body)), { version: "1.10.0-beta.32", failure: null });
   });
 
   it("asks the tap the formula actually lives in", () => {
     assert.match(tapFormulaUrl("stage-utility-beta"), /homebrew-stage-utility\/main\/Formula\/stage-utility-beta\.rb$/);
   });
 
-  it("returns null — never a wrong version — when the tap cannot be read", async () => {
-    assert.equal(await fetchTapVersion("x", async () => ({ ok: false, text: async () => "" })), null);
-    assert.equal(await fetchTapVersion("x", async () => { throw new Error("offline"); }), null);
-    assert.equal(await fetchTapVersion("x", async () => ({ ok: true, text: async () => "no version here" })), null);
+  it("refuses redirects, so the read cannot be sent anywhere but the tap", async () => {
+    let init: { redirect?: string } | undefined;
+    await fetchTapVersion("x", async (_url, i) => {
+      init = i;
+      return new Response('version "1.0.0"');
+    });
+    assert.equal(init?.redirect, "error");
+  });
+
+  it("returns no version — never a wrong one — and says why, when the tap cannot be read", async () => {
+    assert.deepEqual(await fetchTapVersion("x", served("", 404)), { version: null, failure: "the tap answered 404" });
+    assert.deepEqual(
+      await fetchTapVersion("x", async () => {
+        throw new Error("offline");
+      }),
+      { version: null, failure: "offline" },
+    );
+    assert.deepEqual(await fetchTapVersion("x", served("no version here")), { version: null, failure: "the formula has no version line" });
+  });
+
+  it("stops reading a body past the cap", async () => {
+    const huge = `version "9.9.9"\n${"#".repeat(TAP_FORMULA_MAX_BYTES)}`;
+    assert.deepEqual(await fetchTapVersion("x", served(huge)), { version: null, failure: "the formula is over 64 KB" });
   });
 });
 

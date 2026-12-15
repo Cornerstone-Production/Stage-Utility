@@ -6,25 +6,27 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { restorePcoRequest, setPcoAccount, stubPcoRequest } from "./fixtures/pco-request.js";
 
-const { pcoService } = await import("./pco-service.js");
+const { pcoHttp } = await import("./pco-http.js");
+const { pcoLive } = await import("./pco-live.js");
+const { pcoServicesApi } = await import("./pco-services-api.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
 const { DEFAULT_SETTLE_MS } = await import("./repeat-log.js");
 
-setPcoAccount(pcoService, "app", "secret");
+setPcoAccount(pcoHttp, "app", "secret");
 
-const svc = pcoService as unknown as Record<string, unknown>;
+const svc = pcoServicesApi as unknown as Record<string, unknown>;
 const real = { ...svc };
 
 beforeEach(() => {
-  pcoService.clearCache();
-  stubPcoRequest(pcoService, async (url) => {
+  pcoServicesApi.clearCache();
+  stubPcoRequest(pcoHttp, async (url) => {
     if (String(url).includes("/live")) return { data: { id: "21", type: "Live", attributes: {}, relationships: {} }, included: [] };
     return { data: [] };
   });
 });
 afterEach(() => {
   Object.assign(svc, real);
-  restorePcoRequest(pcoService);
+  restorePcoRequest(pcoHttp);
 });
 
 describe("the live reading's rundown outage", () => {
@@ -36,9 +38,9 @@ describe("the live reading's rundown outage", () => {
       if (reads++ === 0) throw new Error("Planning Center returned 503");
       return [];
     };
-    await pcoService.getLive("11", "21");
+    await pcoLive.getLive("11", "21");
     t.mock.timers.tick(DEFAULT_SETTLE_MS + 1000);
-    await pcoService.getLive("11", "21");
+    await pcoLive.getLive("11", "21");
     assert.equal(lines.filter((l) => l.includes("[pco] plan rundown unavailable:") && !l.includes("recovered")).length, 1, JSON.stringify(lines));
     assert.equal(lines.filter((l) => l.includes("[pco] plan rundown unavailable: recovered")).length, 1, JSON.stringify(lines));
   });

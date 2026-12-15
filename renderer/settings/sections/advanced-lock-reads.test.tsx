@@ -121,7 +121,7 @@ function openRecord(serviceKey: string) {
   return { serviceKey, endedAt: null };
 }
 function pcoLive(mode: "item" | "preservice" | "none") {
-  // Item mode always carries the live item's id (pco-service.ts getLive).
+  // Item mode always carries the live item's id (pco-live.ts getLive).
   return { mode, currentItemId: mode === "item" ? "item-1" : null, serverNow: new Date().toISOString() };
 }
 

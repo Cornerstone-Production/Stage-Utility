@@ -13,7 +13,7 @@ tempDataDir("refresh-calendar-cache-");
 
 const { stageController } = await import("./stage-controller.js");
 const { pcoCalendarService } = await import("./pco-calendar-service.js");
-const { pcoService } = await import("./pco-service.js");
+const { pcoServicesApi } = await import("./pco-services-api.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
 
 const ctl = stageController as unknown as {
@@ -24,7 +24,7 @@ const ctl = stageController as unknown as {
 let calendarClears = 0;
 let servicesClears = 0;
 const realCalendarClear = pcoCalendarService.clearCache.bind(pcoCalendarService);
-const realServicesClear = pcoService.clearCache.bind(pcoService);
+const realServicesClear = pcoServicesApi.clearCache.bind(pcoServicesApi);
 const realWindows = ctl.refreshServiceWindows;
 
 beforeEach(() => {
@@ -34,7 +34,7 @@ beforeEach(() => {
     calendarClears++;
     realCalendarClear();
   };
-  pcoService.clearCache = () => {
+  pcoServicesApi.clearCache = () => {
     servicesClears++;
     realServicesClear();
   };
@@ -44,7 +44,7 @@ beforeEach(() => {
 
 afterEach(() => {
   pcoCalendarService.clearCache = realCalendarClear;
-  pcoService.clearCache = realServicesClear;
+  pcoServicesApi.clearCache = realServicesClear;
   ctl.refreshServiceWindows = realWindows;
 });
 

@@ -50,6 +50,7 @@ const { __resetWatches, stateProbeDeps } = await import("../companion-state-prob
 const { learnAgainParams } = await import("../companion-state-learn.js");
 const { reaperDeps, reaperService } = await import("../reaper-service.js");
 const { builtinCuesDeps, __resetBuiltinCues } = await import("../builtin-cues.js");
+const { onceStore } = await import("../automation-once-store.js");
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────
 
@@ -3432,6 +3433,257 @@ describe("a bound cue does not press when the device is already there", () => {
     assert.equal(presses.length, 1, "the triggered rule did not press");
     assert.deepEqual(variableReads, [], "a triggered press consulted the state variable");
     setQuiet();
+  });
+
+  /**
+   * Hold every Companion request whose URL matches `held` until `release()`,
+   * and say when the first one arrives. The stub underneath still answers it.
+   */
+  function holdCompanion(
+    held: RegExp,
+    opts: { fail?: boolean } = {},
+  ): { arrived: Promise<void>; release: () => void; restore: () => void } {
+    const real = companionDeps.fetch;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let arrive: () => void = () => {};
+    const arrived = new Promise<void>((resolve) => (arrive = resolve));
+    companionDeps.fetch = async (input, init) => {
+      if (held.test(String(input))) {
+        arrive();
+        await gate;
+        if (opts.fail) return new Response("Companion is restarting", { status: 503 });
+      }
+      return real(input, init);
+    };
+    return { arrived, release, restore: () => (companionDeps.fetch = real) };
+  }
+
+  test("disarmed while the state is being read: refused, nothing pressed", async () => {
+    // The read can take Companion's whole three-second timeout, and every guard
+    // used to run before it and none after, so the panic switch did not stop a
+    // call already waiting on the read.
+    await withPair();
+    variables.projectors_state = "off";
+    const read = holdCompanion(/custom-variable/);
+    try {
+      const pending = call("projectors_on");
+      await read.arrived;
+      await automationEngine.setSettings({ disarmed: true });
+      read.release();
+      const r = await pending;
+      assert.equal(r.status, 409);
+      assert.equal(String((r.json as Record<string, unknown>).reason), "disarmed");
+      assert.equal(presses.length, 0, "a call pressed after automation was disarmed");
+    } finally {
+      read.restore();
+      await automationEngine.setSettings({ disarmed: false });
+    }
+  });
+
+  test("switched off while the state is being read: refused, nothing pressed", async () => {
+    await withPair();
+    variables.projectors_state = "off";
+    const on = automationEngine.listRules().find((r) => r.name === "projectors_on")!;
+    const read = holdCompanion(/custom-variable/);
+    try {
+      const pending = call("projectors_on");
+      await read.arrived;
+      await automationEngine.updateRule(on.id, { enabled: false });
+      read.release();
+      const r = await pending;
+      assert.equal(r.status, 409);
+      assert.equal(String((r.json as Record<string, unknown>).reason), "disabled");
+      assert.equal(presses.length, 0, "a call pressed a rule switched off during its read");
+    } finally {
+      read.restore();
+    }
+  });
+
+  test("deleted while the state is being read: 404, as a call after the delete, nothing pressed", async () => {
+    await withPair();
+    variables.projectors_state = "off";
+    const on = automationEngine.listRules().find((r) => r.name === "projectors_on")!;
+    const read = holdCompanion(/custom-variable/);
+    try {
+      const pending = call("projectors_on");
+      await read.arrived;
+      await automationEngine.removeRule(on.id);
+      read.release();
+      const r = await pending;
+      assert.equal(r.status, 404);
+      assert.equal(String((r.json as Record<string, unknown>).reason), "unknown");
+      assert.equal(presses.length, 0, "a call pressed a command deleted during its read");
+    } finally {
+      read.restore();
+    }
+  });
+
+  test("a repeat while the first press is still in flight presses once, at cooldown 0", async () => {
+    // The press is recorded as commanded only once it returns, so a repeat that
+    // arrived while it was in flight read the pre-press "off" and pressed the
+    // toggle a second time, leaving the light off.
+    await withPair();
+    variables.projectors_state = "off";
+    const press = holdCompanion(/\/press/);
+    try {
+      const first = call("projectors_on");
+      await press.arrived;
+      const pending = call("projectors_on");
+      // Until the repeat has decided: it joins the held press, or presses too.
+      await new Promise((r) => setTimeout(r, 50));
+      press.release();
+      assert.equal((await first).status, 200);
+      const repeat = await pending;
+      assert.equal(presses.length, 1, "a toggle was pressed twice for one state");
+      const body = repeat.json as Record<string, unknown>;
+      assert.equal(String(body.detail), "already on (just pressed)");
+      assert.equal(body.skipped, true);
+    } finally {
+      press.release();
+      press.restore();
+    }
+  });
+
+  test("a repeat that joins a press which then fails says it failed, not already on", async () => {
+    await withPair();
+    variables.projectors_state = "off";
+    const press = holdCompanion(/\/press/, { fail: true });
+    try {
+      const first = call("projectors_on");
+      await press.arrived;
+      const pending = call("projectors_on");
+      await new Promise((r) => setTimeout(r, 50));
+      press.release();
+      await first;
+      const body = (await pending).json as Record<string, unknown>;
+      assert.equal(body.ok, false, `the repeat answered ${JSON.stringify(body)}`);
+      assert.equal(body.skipped, undefined);
+      // Every call is in the Activity log, a joined one included.
+      const joined = automationLog.list().filter((e) => /joined a press that failed/.test(e.detail));
+      assert.deepEqual(
+        joined.map((e) => [e.outcome, e.caller]),
+        [["failed", "Home Assistant"]],
+        "the joined call left no Activity log entry",
+      );
+    } finally {
+      press.release();
+      press.restore();
+    }
+  });
+
+  test("a repeat after the press returns, while its once-per-service record is still saving, presses nothing", async (t) => {
+    // The press stopped counting as in flight before that write landed, and only
+    // counted as just pressed after it, so a repeat in between pressed again.
+    await withPair();
+    const on = automationEngine.listRules().find((r) => r.name === "projectors_on")!;
+    await automationEngine.updateRule(on.id, { oncePerService: true });
+    setPco({ mode: "preservice", serviceTimeId: "st-once", serviceTimeStartsAt: "2099-01-01T00:00:00.000Z", targetAt: null });
+    variables.projectors_state = "off";
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    const real = onceStore.update.bind(onceStore);
+    const write = t.mock.method(onceStore, "update", async (...args: Parameters<typeof real>) => {
+      await gate;
+      return real(...args);
+    });
+    const first = call("projectors_on");
+    while (presses.length === 0) await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(write.mock.callCount(), 1, "the rule's once-per-service write never started");
+    // A second, separate on-call can only be a repeat of the same state; the
+    // rule's own once-per-service would refuse it, so ask the half with none.
+    await automationEngine.updateRule(on.id, { oncePerService: false });
+    const repeat = (await call("projectors_on")).json as Record<string, unknown>;
+    release();
+    await first;
+    assert.equal(presses.length, 1, "a repeat pressed the toggle again while the first call was finishing");
+    assert.equal(String(repeat.detail), "already on (just pressed)");
+  });
+
+  test("the OPPOSITE half while a press is in flight still presses", async () => {
+    await withPair();
+    variables.projectors_state = "off";
+    const press = holdCompanion(/\/press/);
+    try {
+      const first = call("projectors_on");
+      await press.arrived;
+      const off = call("projectors_off");
+      // Until off has decided: its press joins the held one, or it answers.
+      await new Promise((r) => setTimeout(r, 50));
+      press.release();
+      await first;
+      const body = (await off).json as Record<string, unknown>;
+      assert.equal(body.skipped, undefined, "off was skipped while on was still being pressed");
+      assert.equal(presses.length, 2);
+    } finally {
+      press.restore();
+    }
+  });
+
+  test("Run while a call's press of the same state is in flight joins it, and presses once", async () => {
+    // Run bypassed the pair entirely: it pressed the toggle a second time under
+    // a call's press still in flight, and the light went back off.
+    await withPair();
+    variables.projectors_state = "off";
+    const on = automationEngine.listRules().find((r) => r.name === "projectors_on")!;
+    const press = holdCompanion(/\/press/);
+    try {
+      const first = call("projectors_on");
+      await press.arrived;
+      const manual = automationEngine.runNow(on.id, { caller: "console" });
+      // Until Run has decided: it joins the held press, or presses too.
+      await new Promise((r) => setTimeout(r, 50));
+      press.release();
+      await first;
+      const ran = await manual;
+      assert.equal(presses.length, 1, `Run pressed a second time under a call's press in flight: ${JSON.stringify(ran)}`);
+      assert.deepEqual(ran, { status: 200, body: { outcome: "fired", detail: "already on (just pressed)" } });
+    } finally {
+      press.release();
+      press.restore();
+    }
+  });
+
+  test("a call right after Run, with the reading still off, presses nothing", async () => {
+    // Run's press was never noted as the pair's command, so the call compared
+    // against the stale "off" and pressed the toggle again.
+    await withPair();
+    variables.projectors_state = "off";
+    const on = automationEngine.listRules().find((r) => r.name === "projectors_on")!;
+    await automationEngine.runNow(on.id, { caller: "console" });
+    const body = (await call("projectors_on")).json as Record<string, unknown>;
+    assert.equal(presses.length, 1, `a call inside the settle window after Run pressed again: ${JSON.stringify(body)}`);
+    assert.equal(String(body.detail), "already on (just pressed)");
+  });
+
+  test("a repeat whose read overlapped a press that then failed says it failed, not already on", async () => {
+    // The repeat's read is in flight when the first call's press starts. After
+    // the read it must join that press, not answer "just pressed" off the
+    // press being in flight and miss that it failed.
+    await withPair();
+    variables.projectors_state = "off";
+    const read = holdCompanion(/custom-variable/);
+    const press = holdCompanion(/\/press/, { fail: true });
+    try {
+      const first = call("projectors_on");
+      const second = call("projectors_on");
+      await read.arrived;
+      await new Promise((r) => setTimeout(r, 30));
+      read.release();
+      await press.arrived;
+      await new Promise((r) => setTimeout(r, 30));
+      press.release();
+      await first;
+      const body = (await second).json as Record<string, unknown>;
+      assert.equal(body.ok, false, `the repeat answered ${JSON.stringify(body)} for a press that failed`);
+      assert.equal(presses.length, 0, "the repeat pressed after the press it overlapped failed");
+    } finally {
+      read.release();
+      press.release();
+      press.restore();
+      read.restore();
+    }
   });
 
   // ── The settle window ───────────────────────────────────────────────────────

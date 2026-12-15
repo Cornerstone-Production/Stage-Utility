@@ -20,10 +20,12 @@ import assert from "node:assert/strict";
 import { setPcoAccount } from "./fixtures/pco-request.js";
 import { test, describe, beforeEach, afterEach } from "node:test";
 
-import { pcoService } from "./pco-service.js";
+import { pcoLive } from "./pco-live.js";
+import { pcoServicesApi } from "./pco-services-api.js";
+import { pcoHttp } from "./pco-http.js";
 import { serviceWindow, DEFAULT_RECONNECT_SCHEDULE } from "./service-window.js";
 
-setPcoAccount(pcoService, "app", "sec");
+setPcoAccount(pcoHttp, "app", "sec");
 
 const LIVE_START = "2026-03-01T14:05:00.000Z";
 const SERVICE_START = "2026-03-01T14:00:00.000Z";
@@ -126,18 +128,18 @@ describe("the live DTO keeps its title and length without include=items", () => 
     // stale window from another file would only make the rundown cache shorter.
     serviceWindow.setWindows([]);
     serviceWindow.setSchedule({ ...DEFAULT_RECONNECT_SCHEDULE });
-    pcoService.clearCache();
+    pcoServicesApi.clearCache();
     stubFetch();
   });
 
   afterEach(() => {
     globalThis.fetch = realFetch;
     serviceWindow.setWindows([]);
-    pcoService.clearCache();
+    pcoServicesApi.clearCache();
   });
 
   test("THE GUARD: the DTO carries the live item's title", async () => {
-    const live = await pcoService.getLive("11", "21");
+    const live = await pcoLive.getLive("11", "21");
     assert.equal(live.mode, "item");
     assert.equal(
       live.label,
@@ -150,13 +152,13 @@ describe("the live DTO keeps its title and length without include=items", () => 
 
   test("finds the ItemTime by type and id: another type's node with the same id is not it", async () => {
     decoyFirst = true;
-    const live = await pcoService.getLive("11", "21");
+    const live = await pcoLive.getLive("11", "21");
     assert.equal(live.mode, "item", "the first included node with the id was taken for the ItemTime");
     assert.equal(live.label, "Opener");
   });
 
   test("THE GUARD: the DTO carries the live item's length", async () => {
-    const live = await pcoService.getLive("11", "21");
+    const live = await pcoLive.getLive("11", "21");
     assert.equal(
       live.lengthSec,
       itemLengthSec + 60,
@@ -167,7 +169,7 @@ describe("the live DTO keeps its title and length without include=items", () => 
   });
 
   test("the live request does not ask for the items include", async () => {
-    await pcoService.getLive("11", "21");
+    await pcoLive.getLive("11", "21");
     const liveUrl = urls.find((u) => u.includes("/live"));
     assert.ok(liveUrl, "no /live request was made");
     assert.ok(
@@ -181,30 +183,30 @@ describe("the live DTO keeps its title and length without include=items", () => 
   });
 
   test("label and currentItemTitle agree, because they share one source", async () => {
-    const live = await pcoService.getLive("11", "21");
+    const live = await pcoLive.getLive("11", "21");
     assert.equal(live.label, live.currentItemTitle);
     assert.equal(live.currentItemTitle, "Opener");
     assert.equal(live.nextItemTitle, "Message");
   });
 
   test("a rename moves BOTH fields together", async () => {
-    const first = await pcoService.getLive("11", "21");
+    const first = await pcoLive.getLive("11", "21");
     assert.equal(first.label, "Opener");
 
     // The rename, and a cache clear standing in for the TTL turning over. With
     // the include in place only `label` moved here and the two fields disagreed
     // for up to 45 seconds.
     itemTitle = "Opener (reprise)";
-    pcoService.clearCache();
+    pcoServicesApi.clearCache();
 
-    const second = await pcoService.getLive("11", "21");
+    const second = await pcoLive.getLive("11", "21");
     assert.equal(second.label, "Opener (reprise)");
     assert.equal(second.currentItemTitle, "Opener (reprise)");
     assert.equal(second.label, second.currentItemTitle);
   });
 
   test("itemType comes from the rundown too", async () => {
-    const live = await pcoService.getLive("11", "21");
+    const live = await pcoLive.getLive("11", "21");
     assert.equal(live.itemType, "song");
   });
 
@@ -212,16 +214,16 @@ describe("the live DTO keeps its title and length without include=items", () => 
     // What `include=items` used to prove by the item's presence in the payload.
     // Checking the id against the cached rundown is the same check.
     liveItemId = "item-from-another-plan";
-    const live = await pcoService.getLive("11", "21");
+    const live = await pcoLive.getLive("11", "21");
     assert.equal(live.mode, "preservice", "a live session on an item this plan does not have is not ours");
     assert.equal(live.label, "Service starts");
   });
 
   test("the rundown is cached, so a second tick costs one request", async () => {
-    await pcoService.getLive("11", "21");
+    await pcoLive.getLive("11", "21");
     const firstCount = urls.length;
     urls = [];
-    await pcoService.getLive("11", "21");
+    await pcoLive.getLive("11", "21");
     assert.ok(firstCount >= 3, `cold tick should read live + items + plan_times, saw ${firstCount}`);
     assert.equal(
       urls.length,

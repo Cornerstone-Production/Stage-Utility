@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { pickServiceTime } from "./pick-service-time.js";
+import { pickServiceTime } from "./pco-live.js";
 
 const at = (hhmm: string): string => `2026-08-09T${hhmm}:00.000Z`;
 const t = (id: string, startsAt: string, endsAt?: string) => ({ id, startsAt, endsAt: endsAt ?? null });

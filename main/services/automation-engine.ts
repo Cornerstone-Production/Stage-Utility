@@ -23,6 +23,7 @@ import { sampleArchive } from "./archive/sample-archive.js";
 import { automationLog } from "./automation-log.js";
 import { automationStore } from "./automation-store.js";
 import type { StoreReadError } from "./data-store.js";
+import { onceStore, oncePairs } from "./automation-once-store.js";
 import { integrationManager } from "./integration-manager.js";
 import { signalStore } from "./signal-store.js";
 import { obsService } from "./obs-service.js";
@@ -58,6 +59,7 @@ import { splRecorder } from "./spl-recorder.js";
 import { stageController } from "./stage-controller.js";
 import { plural } from "./plural.js";
 import { SavedList } from "./saved-list.js";
+import { withSteps } from "./rule-steps.js";
 import { cueUsage, ownedByProblem, watchOwnedRules } from "./button-ownership.js";
 
 /**
@@ -117,6 +119,12 @@ export type CueCallResult =
         state?: CueStateName;
         /** The device was already in the state this call asked for: nothing was pressed. */
         skipped?: true;
+        /**
+         * How the press ended, as Run by hand words it: `fired`, `simulated` or
+         * `failed`. Present on every call that reached the action; absent on a skip.
+         * Read by the Home Assistant integration, so it is a contract.
+         */
+        outcome?: RunOutcome;
       };
     }
   | { status: 202; body: { confirm: string; expiresInSec: number } }
@@ -137,6 +145,18 @@ export type RunNowResult =
 /** How long a handed-out confirmation stays good. Long enough to say "yes",
  *  short enough that walking away cancels it. */
 const CONFIRM_WINDOW_MS = 30_000;
+
+/** A bound pair's press a call has sent and not yet heard back from. */
+/** The settings that stop devices being driven: on at once, before their save. */
+const SAFER_SETTINGS = ["disarmed", "simulate"] as const;
+type SaferSetting = (typeof SAFER_SETTINGS)[number];
+
+interface Pressing {
+  want: "on" | "off";
+  /** How the press ended, for a repeat that joins it. */
+  done: Promise<{ ok: boolean; detail: string }>;
+  settle: (ended: { ok: boolean; detail: string }) => void;
+}
 
 class AutomationEngine {
   private rules: Rule[] = [];
@@ -159,6 +179,10 @@ class AutomationEngine {
   /** Set at init when the rules file could not be read: see assertRulesRead(). */
   private rulesUnread: StoreReadError | null = null;
   private settings: AutomationSettings = { simulate: true, disarmed: false };
+  /** Each disarm or simulate-on in effect in memory and not yet on disk, with
+   *  the number of the ask that set it. See setSettings. */
+  private owedSettings = new Map<SaferSetting, number>();
+  private owedAsks = 0;
   /** Last snapshot seen per channel. Absent = not yet seeded. */
   private prev = new Map<string, unknown>();
   private lastFiredAt = new Map<string, number>();
@@ -173,6 +197,10 @@ class AutomationEngine {
    *  a confirmation must not survive a restart, which is thirty seconds of
    *  nobody watching turning into a cue that fires on a call made yesterday. */
   private pendingConfirm = new Map<string, { token: string; expiresAt: number }>();
+  /** Pair base -> the press a call has sent and not yet heard back from. See callByName. */
+  private pressing = new Map<string, Pressing>();
+  /** Rules skipBroken has already named, so a broken rule is one line, not one per broadcast. */
+  private saidBroken = new Set<string>();
   private subscribed = false;
   /** Has init read the rules? Before that, a pass that wants to add rules writes the store and init loads them. */
   private rulesLoaded = false;
@@ -186,10 +214,19 @@ class AutomationEngine {
     await automationLog.init();
     // Populate the signal cache before any client can ask for the hello burst.
     await signalStore.init();
-    this.rules = await automationStore.loadRules();
+    this.rules = (await automationStore.loadRules()).map((stored) => {
+      const { rule, malformed } = withSteps(stored);
+      if (malformed.length > 0) {
+        console.warn(
+          `[automation] rule "${scrub(rule.name || rule.id)}" has no usable ${scrub(malformed.join(", "))}: kept, and it will not run until it is set up again`,
+        );
+      }
+      return rule;
+    });
     this.rulesLoaded = true;
     this.rulesUnread = automationStore.rulesUnreadable();
     this.settings = await automationStore.loadSettings();
+    this.owedSettings.clear();
     // The rules file is not always something this app wrote. A restored config
     // archive, a hand edit, a merge of two installs: all three land here
     // unchecked, and until now the ONLY validation a cue ever got was on the
@@ -217,8 +254,18 @@ class AutomationEngine {
     // edges from the previous process.
     this.prev.clear();
     this.lastFiredAt.clear();
-    this.firedForService.clear();
+    // NOT an edge: which service each once-per-service rule has run for survives
+    // a restart, or a mid-service update runs the cue again.
+    const once = oncePairs(await onceStore.load());
+    if (once.skipped > 0) {
+      console.warn(
+        `[automation] once-per-service record: ${scrub(plural(once.skipped, "unreadable entry", "unreadable entries"))} skipped; those rules may run again this service`,
+      );
+    }
+    this.firedForService = new Map(once.pairs);
     this.pendingConfirm.clear();
+    this.saidBroken.clear();
+    this.pressing.clear();
     this.liveFromBus = null;
 
     // Said once per process however many times init runs: a Button that owned a
@@ -322,10 +369,49 @@ class AutomationEngine {
     return { ...this.settings };
   }
 
+  /**
+   * Disarming and turning simulate on stop devices being driven, so they take
+   * effect at once and stay in effect if their save fails, until a later save
+   * writes them or a later patch turns them off. Arming and leaving simulate
+   * wait for their save. Each save writes its own patch and any disarm or
+   * simulate-on still owed, never the whole of memory, so overlapping calls lose
+   * nothing: the store applies the patches in call order.
+   */
   async setSettings(patch: Partial<AutomationSettings>): Promise<AutomationSettings> {
-    this.settings = await automationStore.saveSettings(patch);
-    broadcast("automation:settings", this.getSettings());
+    const safer = SAFER_SETTINGS.filter((key) => patch[key] === true);
+    for (const key of safer) this.owedSettings.set(key, ++this.owedAsks);
+    if (safer.length > 0) {
+      this.settings = { ...this.settings, ...this.owed() };
+      broadcast("automation:settings", this.getSettings());
+    }
+    // Each ask is its own token, so a save cancels only what was owed when it
+    // started, never a disarm asked again while it ran.
+    const asked = new Map(this.owedSettings);
+    try {
+      // The patch wins over what is owed: an arm is written as an arm.
+      const saved = await automationStore.saveSettings({ ...this.owed(), ...patch });
+      // Each was written, or superseded by the patch that was. A save that
+      // FAILS cancels nothing, so a failed arm leaves the disarm owed.
+      for (const [key, ask] of asked) if (this.owedSettings.get(key) === ask) this.owedSettings.delete(key);
+      // What was asked for while this save ran stays in effect over it.
+      this.settings = { ...saved, ...this.owed() };
+    } catch (e) {
+      // Memory already holds what is owed, and nothing else changes until a save lands.
+      if (this.owedSettings.size > 0) {
+        console.warn(`[automation] settings not saved, applied now and written with the next settings save that lands: ${scrubCause(errorMessage(e))}`);
+      } else {
+        console.warn(`[automation] settings not saved, unchanged: ${scrubCause(errorMessage(e))}`);
+      }
+      throw e;
+    } finally {
+      broadcast("automation:settings", this.getSettings());
+    }
     return this.getSettings();
+  }
+
+  /** The disarm and simulate-on in effect in memory and not yet on disk. */
+  private owed(): Partial<AutomationSettings> {
+    return Object.fromEntries([...this.owedSettings.keys()].map((key) => [key, true]));
   }
 
   /**
@@ -449,6 +535,7 @@ class AutomationEngine {
    * they typed until the window passes. See cue-states.ts.
    */
   private rulesChanged(): void {
+    this.saidBroken.clear();
     broadcast("automation:rules", { rules: this.listRules() });
     cueStates.invalidate();
     // The cues manifest is a different audience — a Home Assistant integration
@@ -551,6 +638,9 @@ class AutomationEngine {
     const saving = this.saved.withdraw(id, "remove");
     this.rulesChanged();
     await saving;
+    // After the save, not before: a removal that did not save comes back at the
+    // next restart, and must come back with the service it already ran in.
+    await this.forgetOnce(gone);
     // A cue's name is a URL somebody else holds, and Buttons name it: say which went and how many are left pressing nothing.
     const cue = calledCueName(gone.trigger);
     const pressing = cue ? (cueUsage(stageController.getState().views)[cueKey(cue)] ?? []).length : 0;
@@ -598,8 +688,22 @@ class AutomationEngine {
     if (rule.confirmRequired && opts.confirmed !== true) {
       return refuse(428, `"${rule.name}" is marked confirm before running; send confirmed: true`, "confirm-required");
     }
+    // A bound pair's press is one press, whoever asks: a Run while a call's
+    // press of the same state is in flight joins it rather than pressing the
+    // toggle a second time, and a Run's own press is what a call after it is
+    // compared against (see pairPress).
+    const desired = this.desiredStateOf(rule);
+    const sending = desired ? this.pressing.get(desired.base) : undefined;
+    if (desired && sending?.want === desired.want) {
+      const joined = await this.joinPress(rule, desired, sending, opts.caller);
+      if (joined.ok) this.log(rule, "skipped", `${joined.detail}, not pressed (manual)`, opts.caller);
+      console.log(
+        `[automation] "${scrub(rule.name)}" run by hand from ${scrub(opts.caller)}: joined a press in flight (${scrub(joined.detail)})`,
+      );
+      return { status: 200, body: { outcome: joined.ok ? "fired" : "failed", detail: joined.detail } };
+    }
     this.lastFiredAt.set(rule.id, Date.now());
-    const result = await this.runAction(rule, "manual", opts.caller);
+    const result = await this.pairPress(desired, () => this.runAction(rule, "manual", opts.caller));
     console.log(
       `[automation] "${scrub(rule.name)}" run by hand from ${scrub(opts.caller)}: ${scrub(result.outcome)} (${scrub(result.detail)})`,
     );
@@ -647,7 +751,7 @@ class AutomationEngine {
     // rule that owns a built-in's name resolves to itself. builtinCueRules
     // leaves that built-in out anyway; this is the belt to its braces.
     const callable = this.rulesWithBuiltins();
-    const rule =
+    const found =
       wanted === ""
         ? undefined
         : (callable.find((r) => this.cueNameOf(r) === wanted) ??
@@ -657,13 +761,16 @@ class AutomationEngine {
     // with an arrow — otherwise the only trace of a Home Assistant still holding
     // a stale name is a line naming a cue nobody can find in the rules list.
     // Scrubbed as one string at each log site below; see scrub.ts.
-    const canonical = rule ? this.cueNameOf(rule) : wanted;
+    const canonical = found ? this.cueNameOf(found) : wanted;
     const said = canonical === wanted ? wanted : `${wanted} → ${canonical}`;
 
-    if (!rule) {
+    const unknown = (): CueCallResult => {
       console.warn(`[cues] ${scrub(wanted)} by ${scrub(opts.caller)}: blocked (unknown)`);
       return { status: 404, body: { error: `There is no command called ${wanted}`, reason: "unknown" } };
-    }
+    };
+    if (!found) return unknown();
+    /** The rule this call acts on: re-read after the state read, which may outlast an edit. */
+    let rule: Rule = found;
 
     const blocked = (
       reason: CueBlockReason,
@@ -685,66 +792,74 @@ class AutomationEngine {
       return { status: 409, body: { error: sentence, reason, ...extra } };
     };
 
-    if (!rule.enabled) {
-      return blocked("disabled", `The command ${wanted} is switched off`);
-    }
-    if (this.settings.disarmed) {
-      return blocked("disarmed", "Automation is disarmed, so nothing will run");
-    }
-    // The button this cue presses is not in Companion's export any more. Refused
-    // before the conditions, because it is the one refusal that no amount of
-    // waiting fixes — a caller told "not right now" would try again all morning.
-    // The action itself refuses too, for every other way a rule can fire.
-    if (rule.action.id === "companion.press") {
-      const f = readFingerprint(rule.action.params);
-      if (f.status === "missing") {
-        return blocked("button-missing", missingSentence(f));
+    // Every guard on whether this call may act, on the rule as it stands now. Run
+    // again after the state read below, because the read can take Companion's
+    // whole timeout and the rule or the disarm switch may change meanwhile.
+    const refusal = (r: Rule): CueCallResult | null => {
+      if (!r.enabled) {
+        return blocked("disabled", `The command ${wanted} is switched off`);
       }
-    }
-
-    // A built-in whose integration is down (Next item with Planning Center
-    // disconnected): offered so the entity stays put, refused so nothing reaches
-    // an API that is not there. Same place and same reason as button-missing.
-    const offline = builtinUnavailable(rule);
-    if (offline !== null) return blocked("integration-offline", offline);
-
-    const ctx = this.conditionCtx();
-    const failing = firstFailingCondition(rule.conditions, ctx, now);
-    if (failing !== null) {
-      // `service.is-not-live` is called out by name because it is the guard that
-      // exists for this feature — "not during a service" — and a caller reading
-      // "a condition did not hold" down a phone line learns nothing. Its three
-      // failing answers are three different things to say.
-      if (failing === "service.is-not-live") {
-        const plan = stageController.getState().planTitle;
-        switch (serviceQuietness(ctx, now)) {
-          case "live":
-            return blocked("service-live", plan ? `${plan} is live` : "A service is live", plan ? { plan } : {});
-          case "starting":
-            return blocked(
-              "service-live",
-              plan ? `${plan} is about to start` : "A service is about to start",
-              plan ? { plan } : {},
-            );
-          case "unknown":
-            // Logged as well as answered: an operator hearing "I cannot tell"
-            // needs somewhere to find out that PCO is the thing that is broken.
-            console.warn(
-              `[cues] ${scrub(said)} by ${scrub(opts.caller)}: Planning Center state is unreadable, refusing`,
-            );
-            return blocked(
-              "planning-center-unknown",
-              "I cannot tell whether a service is running — Planning Center is not answering",
-            );
-          case "quiet":
-            // Unreachable: the condition holds when it is quiet. Falls through to
-            // the generic wording rather than claiming a service is live.
-            break;
+      if (this.settings.disarmed) {
+        return blocked("disarmed", "Automation is disarmed, so nothing will run");
+      }
+      // The button this cue presses is not in Companion's export any more. Refused
+      // before the conditions, because it is the one refusal that no amount of
+      // waiting fixes — a caller told "not right now" would try again all morning.
+      // The action itself refuses too, for every other way a rule can fire.
+      if (r.action.id === "companion.press") {
+        const f = readFingerprint(r.action.params);
+        if (f.status === "missing") {
+          return blocked("button-missing", missingSentence(f));
         }
       }
-      const label = AUTOMATION_CONDITIONS[failing]?.label ?? failing;
-      return blocked("condition-not-met", `Not right now — ${label.toLowerCase()} is not satisfied`);
-    }
+
+      // A built-in whose integration is down (Next item with Planning Center
+      // disconnected): offered so the entity stays put, refused so nothing reaches
+      // an API that is not there. Same place and same reason as button-missing.
+      const offline = builtinUnavailable(r);
+      if (offline !== null) return blocked("integration-offline", offline);
+
+      const ctx = this.conditionCtx();
+      const failing = firstFailingCondition(r.conditions, ctx, now);
+      if (failing !== null) {
+        // `service.is-not-live` is called out by name because it is the guard that
+        // exists for this feature — "not during a service" — and a caller reading
+        // "a condition did not hold" down a phone line learns nothing. Its three
+        // failing answers are three different things to say.
+        if (failing === "service.is-not-live") {
+          const plan = stageController.getState().planTitle;
+          switch (serviceQuietness(ctx, now)) {
+            case "live":
+              return blocked("service-live", plan ? `${plan} is live` : "A service is live", plan ? { plan } : {});
+            case "starting":
+              return blocked(
+                "service-live",
+                plan ? `${plan} is about to start` : "A service is about to start",
+                plan ? { plan } : {},
+              );
+            case "unknown":
+              // Logged as well as answered: an operator hearing "I cannot tell"
+              // needs somewhere to find out that PCO is the thing that is broken.
+              console.warn(
+                `[cues] ${scrub(said)} by ${scrub(opts.caller)}: Planning Center state is unreadable, refusing`,
+              );
+              return blocked(
+                "planning-center-unknown",
+                "I cannot tell whether a service is running — Planning Center is not answering",
+              );
+            case "quiet":
+              // Unreachable: the condition holds when it is quiet. Falls through to
+              // the generic wording rather than claiming a service is live.
+              break;
+          }
+        }
+        const label = AUTOMATION_CONDITIONS[failing]?.label ?? failing;
+        return blocked("condition-not-met", `Not right now — ${label.toLowerCase()} is not satisfied`);
+      }
+      return null;
+    };
+    const refused = refusal(rule);
+    if (refused) return refused;
 
     // DESIRED STATE, and only here — ABOVE the cooldown on purpose.
     //
@@ -793,8 +908,24 @@ class AutomationEngine {
       // variable is not consulted for the decision at all. See SETTLE_MS: the
       // reading lags the press it is supposed to reflect, so a repeat compared
       // against it is answered from before the press it is repeating.
-      const command = cueStates.commandedWithin(desired.base, now);
-      if (command?.want === desired.want) {
+      // A repeat of a press still being sent joins it: it waits, and answers with
+      // how that press ended rather than "just pressed" for a press that failed.
+      // Checked without awaiting, so a call that does not join keeps going in the
+      // same turn; only a call that joins waits, and it then answers and returns.
+      const sameInFlight = (): Pressing | null => {
+        const sending = this.pressing.get(desired.base);
+        return sending?.want === desired.want ? sending : null;
+      };
+      const join = async (sending: Pressing): Promise<CueCallResult> => {
+        const joined = await this.joinPress(rule, desired, sending, opts.caller);
+        if (joined.ok) return skip(joined.detail);
+        console.warn(`[cues] ${scrub(said)} by ${scrub(opts.caller)}: joined a press that failed`);
+        return { status: 200, body: { ok: false, detail: joined.detail, outcome: "failed" } };
+      };
+      const sendingFirst = sameInFlight();
+      if (sendingFirst) return join(sendingFirst);
+      let command = this.commanded(desired.base, now);
+      if (command === desired.want) {
         // No read: nothing the variable could say would change this, and a
         // Companion that is down would make an idempotent repeat wait three
         // seconds to be told nothing.
@@ -802,6 +933,22 @@ class AutomationEngine {
       }
 
       const read = await this.readCueState(desired.base);
+      // After the await, everything is asked again of the rule as it stands now:
+      // it may have been deleted, switched off or disarmed, and a press of this
+      // pair may have started. Nothing awaits from here to the press.
+      //
+      // A command deleted meanwhile answers 404, as a call naming it after the
+      // delete would: it no longer exists, where a disarmed or switched-off one
+      // still does and is refused 409.
+      const current = this.rulesWithBuiltins().find((r) => r.id === rule.id);
+      if (!current) return unknown();
+      rule = current;
+      const refusedNow = refusal(rule);
+      if (refusedNow) return refusedNow;
+      const sendingLater = sameInFlight();
+      if (sendingLater) return join(sendingLater);
+      command = this.commanded(desired.base, now);
+      if (command === desired.want) return skip(`already ${desired.want} (just pressed)`);
       state = read.state;
       if (command) {
         // The OPPOSITE of what was just commanded. It presses whatever the
@@ -852,12 +999,9 @@ class AutomationEngine {
       this.pendingConfirm.delete(rule.id);
     }
 
-    this.lastFiredAt.set(rule.id, now);
-    if (rule.oncePerService) {
-      const key = this.serviceKey();
-      if (key) this.firedForService.set(rule.id, key);
-    }
-    const result = await this.runAction(rule, `call by ${opts.caller}`, opts.caller);
+    const marked = this.markFired(rule, now);
+    const result = await this.pairPress(desired, () => this.runAction(rule, `call by ${opts.caller}`, opts.caller));
+    await marked;
     // "dispatched (simulated)" and not a bare "dispatched": in simulate mode the
     // line read identically to a real press while nothing reached a device, so
     // an operator reading /log with the projectors dark had nothing to go on.
@@ -868,22 +1012,11 @@ class AutomationEngine {
         ? "dispatched (simulated)"
         : "dispatched";
     console.log(`[cues] ${scrub(said)} by ${scrub(opts.caller)}: ${scrub(verdict)}`);
-    // THE PRESS IS REMEMBERED. What the variable holds is now a value from
-    // BEFORE it, for as long as Companion takes to poll the device, so this
-    // drops the cached answer, is what the next repeat is compared against for
-    // eight seconds, and starts the one-second re-read that notices the device
-    // catching up. See SETTLE_MS.
-    //
-    // Only when something REALLY reached a device: a simulated call and a failed
-    // action both leave the cached state accurate, and a window opened by
-    // either would have the app overriding a truthful reading with a command
-    // nothing carried out.
-    if (desired && result.ok && !this.settings.simulate) cueStates.noteCommand(desired);
     // A pair with NO binding whose connections the verified table does not
     // cover: the press is what learning has to watch, because a variable's two
     // values can only be read off a device that has just been told to move.
     // Fire and forget — the window is eight seconds and the caller is a voice
-    // assistant holding the line. Same three conditions as the command above:
+    // assistant holding the line. Same three conditions as the settling command:
     // a simulated or failed press moved nothing, so there is nothing to watch.
     if (!desired && result.ok && !this.settings.simulate) {
       const learning = this.learningPressOf(rule);
@@ -900,6 +1033,60 @@ class AutomationEngine {
     return this.settings.simulate
       ? { status: 200, body: { ...body, simulated: true } }
       : { status: 200, body };
+  }
+
+  /**
+   * Send a bound pair's press, as a call or a Run does.
+   *
+   * The press is this pair's command from the moment it is sent, not from when
+   * it returns: a repeat arriving while it is in flight joins it, not a second
+   * press of a toggle. Registered before the first await, so nothing can start
+   * between the caller's in-flight check and this. Only a real press: outside
+   * simulate, and `desired` set.
+   */
+  private async pairPress<T extends { ok: boolean; detail: string }>(
+    desired: CueCommand | null,
+    press: () => Promise<T>,
+  ): Promise<T> {
+    if (!desired || this.settings.simulate) return press();
+    let settle: Pressing["settle"] = () => {};
+    const done = new Promise<{ ok: boolean; detail: string }>((resolve) => (settle = resolve));
+    const inFlight: Pressing = { want: desired.want, done, settle };
+    this.pressing.set(desired.base, inFlight);
+    let result: T | undefined;
+    try {
+      result = await press();
+      return result;
+    } finally {
+      // THE PRESS IS REMEMBERED: what the variable holds is from before it,
+      // so the press is what a repeat is compared against for SETTLE_MS, and
+      // cue-states re-reads until the device catches up. Only a press that
+      // reached a device. In the same turn as it stops being the press in
+      // flight, so no repeat finds neither.
+      if (result?.ok) cueStates.noteCommand(desired);
+      inFlight.settle(result ?? { ok: false, detail: "the press did not finish" });
+      if (this.pressing.get(desired.base) === inFlight) this.pressing.delete(desired.base);
+    }
+  }
+
+  /** Wait for a press of the same state already in flight, and answer with how it
+   *  ended: "just pressed", or its failure, which goes in the Activity log as this
+   *  ask's own. A success is logged by the caller, as the skip it answers with. */
+  private async joinPress(
+    rule: Rule,
+    desired: CueCommand,
+    sending: Pressing,
+    caller: string,
+  ): Promise<{ ok: boolean; detail: string }> {
+    const first = await sending.done;
+    if (first.ok) return { ok: true, detail: `already ${desired.want} (just pressed)` };
+    this.log(rule, "failed", `joined a press that failed: ${first.detail}`, caller);
+    return { ok: false, detail: first.detail };
+  }
+
+  /** What a bound pair was last told, by a press still in flight or one still settling (cue-states' SETTLE_MS), or null. */
+  private commanded(base: string, now: number): "on" | "off" | null {
+    return this.pressing.get(base)?.want ?? cueStates.commandedWithin(base, now)?.want ?? null;
   }
 
   /**
@@ -1008,46 +1195,127 @@ class AutomationEngine {
     // evaluated. This is what stops a restart mid-service firing everything.
     if (!had) return;
 
-    if (this.settings.disarmed) return;
-
-    const ctx = this.conditionCtx();
-    for (const rule of this.rules) {
-      if (!rule.enabled) continue;
-      const trigger = AUTOMATION_TRIGGERS[rule.trigger.id];
-      if (!trigger || trigger.channel !== channel) continue;
-      // A CALLED cue never fires from the bus. `didFire` returns false for it as
-      // well, but that is the trigger author's discipline and this is the
-      // engine's: a cue that pressed a real button because a snapshot changed is
-      // the one failure this whole feature must not have.
-      if (trigger.channel === CALL_CHANNEL) continue;
-
-      let fired: boolean;
+    for (const { id } of this.rules) {
+      // Read live after every await, never from the pass's start: a rule disarmed,
+      // switched off or deleted while an earlier rule's action ran must not fire.
+      // Nothing awaits between here and the action.
+      if (this.settings.disarmed) return;
+      const rule = this.rules.find((r) => r.id === id);
+      if (!rule) continue;
       try {
-        fired = trigger.didFire(prev, payload, rule.trigger.params, now);
-      } catch {
-        // A malformed payload must not take the engine down.
-        fired = false;
+        await this.evaluate(rule, channel, prev, payload, now);
+      } catch (e) {
+        // The per-rule guard, and the intended handling: one rule that throws (a
+        // restored rule's step the trigger or condition cannot read) is skipped and
+        // said once, and the rest of the pass runs. Not returned: the bus is the
+        // caller and can do nothing with it, so it goes to the operator instead.
+        this.skipBroken(rule, errorMessage(e));
       }
-      if (!fired) continue;
-
-      if (!allConditionsHold(rule.conditions, ctx, now)) {
-        this.log(rule, "condition-not-met", "a condition did not hold");
-        continue;
-      }
-
-      const suppression = this.suppressionFor(rule, now);
-      if (suppression) {
-        this.log(rule, "suppressed", suppression);
-        continue;
-      }
-
-      this.lastFiredAt.set(rule.id, now);
-      if (rule.oncePerService) {
-        const key = this.serviceKey();
-        if (key) this.firedForService.set(rule.id, key);
-      }
-      await this.runAction(rule, "trigger");
     }
+  }
+
+  private async evaluate(
+    rule: Rule,
+    channel: string,
+    prev: unknown,
+    payload: unknown,
+    now: number,
+  ): Promise<void> {
+    if (!rule.enabled) return;
+    const trigger = AUTOMATION_TRIGGERS[rule.trigger.id];
+    if (!trigger || trigger.channel !== channel) return;
+    // A CALLED cue never fires from the bus. `didFire` returns false for it as
+    // well, but that is the trigger author's discipline and this is the
+    // engine's: a cue that pressed a real button because a snapshot changed is
+    // the one failure this whole feature must not have.
+    if (trigger.channel === CALL_CHANNEL) return;
+    if (!trigger.didFire(prev, payload, rule.trigger.params, now)) return;
+
+    if (!allConditionsHold(rule.conditions, this.conditionCtx(), now)) {
+      this.log(rule, "condition-not-met", "a condition did not hold");
+      return;
+    }
+
+    const suppression = this.suppressionFor(rule, now);
+    if (suppression) {
+      this.log(rule, "suppressed", suppression);
+      return;
+    }
+
+    const marked = this.markFired(rule, now);
+    await this.runAction(rule, "trigger");
+    await marked;
+  }
+
+  /**
+   * Note that a rule is firing now: its cooldown starts, and a once-per-service
+   * rule is held to this service in memory at once and on disk alongside the
+   * action. Resolves when the write lands. A simulated run is not held: nothing
+   * was sent, so the real run is still owed; a failed real run is, since it may
+   * have part-reached a device.
+   *
+   * One entry per rule, replaced when it next fires, and dropped when the rule
+   * is removed (forgetOnce); one that drop missed is dropped here. Not pruned
+   * when a service ends: a service can be
+   * reopened inside ten minutes of its end (see docs/automation.md), and an
+   * entry for a finished service never matches the next one anyway.
+   */
+  private markFired(rule: Rule, now: number): Promise<void> {
+    this.lastFiredAt.set(rule.id, now);
+    const key = rule.oncePerService ? this.serviceKey() : null;
+    if (!key) return Promise.resolve();
+    if (this.settings.simulate) {
+      console.log(`[automation] rule "${scrub(rule.name)}" ran simulated: not counted against once per service`);
+      return Promise.resolve();
+    }
+    this.firedForService.set(rule.id, key);
+    return onceStore
+      .update((stored) => [
+        ...oncePairs(stored).pairs.filter(([id]) => id !== rule.id && this.hasRule(id)),
+        [rule.id, key],
+      ])
+      .then(
+        () => undefined,
+        (e: unknown) => {
+          // Not returned: the action has already gone ahead, so no caller can act
+          // on it, and memory still holds the rule to this service. The operator
+          // is told instead, in the Activity log and on /log (log() writes both).
+          this.log(
+            rule,
+            "failed",
+            `ran, but could not save that it ran this service; a restart before it ends could run it again: ${scrubCause(errorMessage(e))}`,
+          );
+        },
+      );
+  }
+
+  /** Drop a removed rule's once-per-service entry, in memory and on disk. */
+  private async forgetOnce(rule: Rule): Promise<void> {
+    if (!this.firedForService.delete(rule.id)) return;
+    try {
+      await onceStore.update((stored) => oncePairs(stored).pairs.filter(([id]) => id !== rule.id));
+    } catch (e) {
+      // Not returned: the rule is gone and saved gone, and its entry can match
+      // no rule; the next once-per-service rule to fire drops it again.
+      console.warn(
+        `[automation] could not drop the once-per-service record of removed rule "${scrub(rule.name)}", the next fire drops it: ${scrubCause(errorMessage(e))}`,
+      );
+    }
+  }
+
+  /** A stored rule or a built-in with this id: what a once-per-service entry may still be for. */
+  private hasRule(id: string): boolean {
+    return id.startsWith(BUILTIN_ID_PREFIX) || this.rules.some((r) => r.id === id);
+  }
+
+  /** Say once per rule, until the rules next change, that a rule was skipped: in
+   *  the Activity log and on /log, which log() writes both of. Its entry reads only
+   *  the steps' ids, which withSteps made strings for every rule in memory. */
+  private skipBroken(rule: Rule, why: string): void {
+    if (this.saidBroken.has(rule.id)) return;
+    this.saidBroken.add(rule.id);
+    // By its id when it has no name: a hand-edited rule may have none.
+    this.log(rule.name ? rule : { ...rule, name: rule.id }, "failed", `skipped, the other rules still run: ${scrubCause(why)}`);
   }
 
   /** Why this rule may not fire right now, or null if it may. */
@@ -1096,7 +1364,7 @@ class AutomationEngine {
     detail: string,
     caller?: string,
   ): void {
-    automationLog.add({
+    const kept = automationLog.add({
       at: new Date().toISOString(),
       ruleId: rule.id,
       ruleName: rule.name,
@@ -1129,7 +1397,7 @@ class AutomationEngine {
         { serviceKey: rec.serviceKey, serviceDate: rec.serviceDate },
         "automation",
         outcome,
-        `${rule.name}: ${detail}`,
+        `${kept.ruleName}: ${kept.detail}`,
       );
     }
   }
