@@ -15,12 +15,11 @@ import { errorMessage, isNotFound } from "../errors.js";
 import { replyText } from "../reply-error.js";
 import { canonicalJson } from "../canonical-json.js";
 import { scrub, scrubCause, scrubError } from "../scrub.js";
-import { readFileSync } from "node:fs";
 import type { Dirent } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
-import { APP_ROOT } from "../app-root.js";
+import { pkgVersion } from "../app-version.js";
 
 import { strToU8, zipSync } from "fflate";
 
@@ -53,9 +52,6 @@ import {
   mergeSplRecord,
   mergeTimelineRecord,
 } from "./merge-records.js";
-
-// main/services/archive/archive-bundle.ts → repo root is three levels up.
-const REPO_ROOT = APP_ROOT;
 
 export const ARCHIVE_KIND = "stage-utility-archive";
 export const ARCHIVE_VERSION = 1;
@@ -140,14 +136,6 @@ export interface ImportResult {
    */
   gapsRepaired: string[];
   gapRepairFailed: string | null;
-}
-
-function pkgVersion(): string {
-  try {
-    return JSON.parse(readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")).version ?? "0.0.0";
-  } catch {
-    return "0.0.0";
-  }
 }
 
 /** serviceKey → date + a human label, for everything this box knows about. The three
