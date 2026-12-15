@@ -325,6 +325,10 @@ warning is yours to fix. Two cheap checks run on every pull request and are wort
 running first: `node scripts/check-public-hygiene.ts` (see
 [Public hygiene](#public-hygiene)) and `node scripts/check-commit-subjects.ts`.
 
+`npm test` runs three test files at once (`--test-concurrency=3` in
+`scripts/run-tests.ts`), so two runs side by side still leave cores free; a later
+`--test-concurrency` passed after `--` wins.
+
 CI runs them side by side rather than one after another: lint, type-check, build
 and the audit in one job, the test suite split across four more with
 `npm test -- --test-shard=N/4`, and the public ServiceCue Worker package
@@ -709,6 +713,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/first-free.ts` | A name or id not already taken | `firstFree`, `firstFreeNumbered` |
 | `main/services/fixtures/ast-scan.ts` | What does this source do, parsed rather than grepped? (for a test that lists calls or comparisons) | `scanSource` |
 | `main/services/http-origin.ts` | Host and Origin rules | `isCrossOrigin`, `hostnameOf`, `originFromHost` |
+| `main/services/image-files.ts` | Raster dimensions declared in an image header | `imageDimensions` |
 | `main/services/integration-base.ts` | An integration's connect, reconnect and outage log | `ConnectionLifecycle`, `StatusIntegration` |
 | `main/services/live-service-gate.ts` | Is a service running, or is Live on an item? Did one start or stop? Is a start near? Should a recorder record? | `serviceRunning`, `inLiveItem`, `serviceStarted`, `serviceStopped`, `nearStart` with `countdownStartMs`, `shouldRecordLive`; `asPcoLive` for a pco:live channel payload |
 | `main/services/parse-json.ts` | Parsing JSON from a file or an answer: the failure says where, never what | `parseJson`, `parseJsonResponse` (in place of `res.json()`) |
