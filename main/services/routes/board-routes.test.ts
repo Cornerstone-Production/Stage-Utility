@@ -294,6 +294,15 @@ describe("creating, changing and copying boards", () => {
     assert.equal((await slotsStore.getDefault(id, TYPE)).length, 1);
   });
 
+  it("a duplicate of a board named at the cap is named within it, \" copy\" kept", async () => {
+    const full = "r".repeat(80);
+    assert.equal((await call(boardRoutes, "/api/boards/b-right", "PATCH", { name: full })).status, 200);
+    const r = await call(boardRoutes, "/api/boards/b-right/duplicate", "POST", {});
+    assert.equal(r.status, 201);
+    assert.equal(ctl.boards.get((r.json as { id: string }).id)?.name, `${"r".repeat(75)} copy`);
+    await call(boardRoutes, "/api/boards/b-right", "PATCH", { name: "Right" });
+  });
+
   it("a body that is not JSON is refused with a 400 and changes nothing", async () => {
     // bodyOf once read through readBodyOrEmpty, so junk read as {} and the
     // duplicate went ahead and made a board.

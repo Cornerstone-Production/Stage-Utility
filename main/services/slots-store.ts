@@ -53,9 +53,9 @@ import { scrub } from "./scrub.js";
 import { DataStore } from "./data-store.js";
 import { announceSlotsSaved } from "./boards-changed.js";
 import { assertSafeKey, isSafeKey } from "./safe-key.js";
-import { isRecord } from "../types/is-record.js";
+import { fitOneLine, isRecord } from "../types/is-record.js";
 import { asObject, checked, refuse, restoredAround } from "./restore-check.js";
-import { firstTime, fitBoardName, fitColumnWidth, isUnreadableSlot, MAX_BOARD_NAME, MAX_COLUMN_WIDTH_IN, migrateSlotLink, readableSlots, slotReadProblem, SlotShapeError } from "./slot-shape.js";
+import { firstTime, fitColumnWidth, isUnreadableSlot, MAX_BOARD_NAME, MAX_COLUMN_WIDTH_IN, migrateSlotLink, readableSlots, slotReadProblem, SlotShapeError } from "./slot-shape.js";
 
 /** SERIALISED defaults — the on-disk and API shape. Outer key = board id, inner
  *  key = serviceTypeId. */
@@ -181,7 +181,7 @@ function checkRestoredSlots(raw: unknown): unknown {
     // What a load reads (a blank name as the board's id, a width that is not
     // more than 0 as none), then held to what a save takes.
     const read = toBoardMeta(id, b);
-    const name = fitBoardName(read.name) || id;
+    const name = fitOneLine(read.name, MAX_BOARD_NAME) || id;
     const width = fitColumnWidth(read.columnWidthIn);
     if (name !== board.name) restoredAround("slots", `slot board ${id}'s name`, board.name, `restored as "${name}": one line of 1 to ${MAX_BOARD_NAME} characters`);
     if (width !== (board.columnWidthIn ?? null)) restoredAround("slots", `slot board ${id}'s column width`, board.columnWidthIn, `restored as ${width ?? "none"}: more than 0 and at most ${MAX_COLUMN_WIDTH_IN} inches, or none`);

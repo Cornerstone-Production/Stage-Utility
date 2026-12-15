@@ -172,7 +172,7 @@ class AutomationEngine {
       this.rules = list;
     },
     save: (next) => automationStore.saveRules([...next]),
-    switchOff: (r) => ({ ...r, enabled: false }),
+    switching: { off: (r) => ({ ...r, enabled: false }), back: (r, was) => ({ ...r, enabled: was.enabled }) },
   });
   /** Set at init when the rules file could not be read: see assertRulesRead(). */
   private rulesUnread: StoreReadError | null = null;

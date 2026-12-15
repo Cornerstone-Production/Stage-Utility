@@ -9,13 +9,10 @@
 // Everything here is pure and total: a colour control that throws on a half-typed
 // hex is worse than one that does nothing, so every parse has an answer.
 
-export interface Rgba {
-  r: number;
-  g: number;
-  b: number;
-  /** 0..1. Anything below 1 is what the native input could never express. */
-  a: number;
-}
+import { byte, clamp, parseColor, type Rgba } from "@main/types/css-color";
+
+// The grammar lives in main/types, where the server's saved colours ask it too.
+export { parseColor, type Rgba };
 
 export interface Hsva {
   /** 0..360 */
@@ -28,49 +25,7 @@ export interface Hsva {
   a: number;
 }
 
-const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
-const byte = (n: number) => clamp(Math.round(n), 0, 255);
 const hex2 = (n: number) => byte(n).toString(16).padStart(2, "0");
-
-/**
- * Any CSS colour this app stores, as numbers.
- *
- * Handles what the styles actually contain — #rgb, #rrggbb, #rrggbbaa, rgb(),
- * rgba() — and nothing else. A named colour or a var() reference is NOT parsed:
- * they cannot be resolved without a document, and guessing would show the
- * operator a colour that is not the one on screen. Those return null, and the
- * caller decides what to show instead.
- */
-export function parseColor(input: string | null | undefined): Rgba | null {
-  if (!input) return null;
-  const v = input.trim();
-
-  const m3 = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(v);
-  if (m3) return { r: parseInt(m3[1] + m3[1], 16), g: parseInt(m3[2] + m3[2], 16), b: parseInt(m3[3] + m3[3], 16), a: 1 };
-
-  const m6 = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})?$/i.exec(v);
-  if (m6) {
-    return {
-      r: parseInt(m6[1], 16),
-      g: parseInt(m6[2], 16),
-      b: parseInt(m6[3], 16),
-      a: m6[4] === undefined ? 1 : parseInt(m6[4], 16) / 255,
-    };
-  }
-
-  const fn = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:[\s,/]+([\d.]+%?))?\s*\)$/i.exec(v);
-  if (fn) {
-    const rawA = fn[4];
-    const a = rawA === undefined ? 1 : rawA.endsWith("%") ? Number(rawA.slice(0, -1)) / 100 : Number(rawA);
-    return {
-      r: byte(Number(fn[1])),
-      g: byte(Number(fn[2])),
-      b: byte(Number(fn[3])),
-      a: Number.isFinite(a) ? clamp(a, 0, 1) : 1,
-    };
-  }
-  return null;
-}
 
 /**
  * Back to a CSS string.
