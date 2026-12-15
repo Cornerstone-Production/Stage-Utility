@@ -321,35 +321,33 @@ export function baptismLaneSpans(rows: BaptismRow[], serviceKey = ""): BaptismSp
         session.close(at);
         // The two undos that re-arm (see the header): no clock runs until a
         // baptisms-start says one did.
-        if (grouped && r.phase === "baptism" && reopens?.armed) {
-          // Reopening a session finished while armed: nothing ran to drop.
-          // An old file's undo here started a clock at the index it names, and
-          // so does undo()'s fallback for a record saved before finishedFrom
-          // existed (see the header).
-          session.armedAt = at;
-          session.silentIndex = index;
-          break;
-        }
-        if (grouped && r.phase === "baptism" && !reopens && index === 0 && session.lastSpanIs("baptism", 1)) {
-          // "First person in" taken back: the clock it started is thrown away.
-          session.drop("baptism", 1);
-          session.armedAt = at;
-          session.silentIndex = 1;
-          break;
-        }
-        if (grouped && r.phase === "baptism" && !reopens && session.armedAt !== null && index === session.silentIndex) {
-          // Only a silent clock gets here — an armed timer's undo lands in
-          // the testimonies — so one was running at this index: an old file's,
-          // or the one undo()'s fallback starts for a record finished while
-          // armed before finishedFrom existed. The undo re-arms on it as on
-          // "First person in". None of that clock was drawn, so nothing drops.
-          // See the header.
-          // `!reopens` changes nothing today: a finish leaves armedAt as it
-          // was, so an armed reopen is taken by the first rule above and any
-          // other reopen arrives with armedAt null. It stays so that a finish
-          // which ever stops preserving armedAt cannot route a reopen here.
-          session.armedAt = at;
-          break;
+        if (grouped && r.phase === "baptism") {
+          if (reopens?.armed) {
+            // Reopening a session finished while armed: nothing ran to drop.
+            // An old file's undo here started a clock at the index it names, and
+            // so does undo()'s fallback for a record saved before finishedFrom
+            // existed (see the header).
+            session.armedAt = at;
+            session.silentIndex = index;
+            break;
+          }
+          if (!reopens && index === 0 && session.lastSpanIs("baptism", 1)) {
+            // "First person in" taken back: the clock it started is thrown away.
+            session.drop("baptism", 1);
+            session.armedAt = at;
+            session.silentIndex = 1;
+            break;
+          }
+          if (session.armedAt !== null && index === session.silentIndex) {
+            // Only a silent clock gets here — an armed timer's undo lands in
+            // the testimonies — so one was running at this index: an old file's,
+            // or the one undo()'s fallback starts for a record finished while
+            // armed before finishedFrom existed. The undo re-arms on it as on
+            // "First person in". None of that clock was drawn, so nothing drops.
+            // See the header.
+            session.armedAt = at;
+            break;
+          }
         }
         session.armedAt = null;
         if (grouped && r.phase === "testimony") {
