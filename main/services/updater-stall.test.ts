@@ -136,7 +136,7 @@ describe("a stalled apply's script", () => {
       version: () => "1.10.0-beta.30",
       spawn: hungSpawn,
       stallMs: 40,
-      stopGraceMs: 1500,
+      stopGraceMs: 3000,
     });
     await u.checkForUpdate();
     await u.applyUpdate();
