@@ -20,6 +20,7 @@ import assert from "node:assert/strict";
 import { describe, it, before, beforeEach, after } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import type { PcoReadCache } from "./pco-read-cache.js";
 
 tempDataDir("stage-slot-targets-", { home: true });
 
@@ -41,7 +42,7 @@ type Mutable = {
   applyPlan: (plan: { id: string; title: string; seriesTitle: string | null; sortDate: string | null; dates: string | null }) => Promise<void>;
   fetchTeamMembers: (serviceTypeId: string, planId: string) => Promise<void>;
   rawSlotsByBoard: Map<string, Slot[]>;
-  upcomingCache: { at: number; days: number; allowed: string[]; plans: UpcomingPlan[] } | null;
+  reads: PcoReadCache;
 };
 const ctl = stageController as unknown as Mutable;
 
@@ -290,14 +291,13 @@ describe("the editor's two boards", () => {
   // after saving a Weekend board, and named the wrong type in the revert and
   // promote confirmations — both of which delete or overwrite a board.
   it("names the service type of a DEFAULT target it is not currently on", async () => {
-    ctl.upcomingCache = {
-      at: Date.now(),
-      days: 60,
-      allowed: [TYPE, OTHER_TYPE],
+    // The last good upcoming list, as a read keeps it.
+    await ctl.reads.read("upcoming-list", async () => ({
+      incomplete: [],
       plans: [
         { serviceTypeId: OTHER_TYPE, serviceTypeName: "Youth", planId: "y1", title: "Youth", sortDate: null, dates: null, isCurrent: false },
       ] as unknown as UpcomingPlan[],
-    };
+    }), { keepLastGood: "upcoming-list" });
     const targets = await stageController.getSlotTargets("view", VIEW, {
       serviceTypeId: OTHER_TYPE,
       planId: null,
@@ -307,11 +307,11 @@ describe("the editor's two boards", () => {
       "Youth",
       "naming another type's default with the live type's name mislabels a save that deletes a board",
     );
-    ctl.upcomingCache = null;
+    ctl.reads.clear();
   });
 
   it("says nothing rather than guessing when the type is in no list at all", async () => {
-    ctl.upcomingCache = null;
+    ctl.reads.clear();
     const targets = await stageController.getSlotTargets("view", VIEW, {
       serviceTypeId: "st-never-seen",
       planId: null,

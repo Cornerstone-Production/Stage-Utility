@@ -1,5 +1,5 @@
 // Planning Center Online client (Basic Auth: App ID + Secret).
-// Flattens JSON:API responses to slim DTOs. ~30s in-memory cache.
+// Flattens JSON:API responses to slim DTOs. Tiered in-memory cache (pco-read-cache.ts).
 
 import type { PcoAttachmentDTO, PcoItemTypeColor, PcoLiveDTO, PersonCardDTO, PlanDTO, PlanItemDTO, ServiceTypeDTO, TeamMemberDTO, TeamPositionDTO } from "../types/stage.js";
 import { scheduleItems } from "./automation-item-schedule.js";
@@ -12,6 +12,7 @@ import { PcoRateLimit, describeRate, readRateHeaders, type RateStatus } from "./
 import { parsePrepTagName, type TaggedPeople } from "./pco-prep-tags.js";
 import { pickServiceTime } from "./pick-service-time.js";
 import { projectedEndShiftSec } from "./projected-end-shift.js";
+import { PCO_FAILURE_HOLD_MS, PcoReadCache } from "./pco-read-cache.js";
 import { OutageLog, RepeatLog } from "./repeat-log.js";
 import { serviceWindow } from "./service-window.js";
 
@@ -485,7 +486,6 @@ export function pinnedToPco(url: string): PcoUrl {
 //            plan items, team members, attachments). Context-dependent: shorter
 //            inside a service window, see mediumTtlMs.
 //   getLive() stays UNCACHED — it's the live timer and must be real-time.
-const CACHE_TTL_MS = 30_000; // default / fallback
 const TTL_LONG_MS = 15 * 60_000;
 const TTL_MEDIUM_MS = 3 * 60_000;
 /**
@@ -503,7 +503,7 @@ const TTL_MEDIUM_WINDOW_MS = 45_000;
 
 /**
  * The MEDIUM TTL for right now — read when an entry is READ, not when it is
- * written (see `cacheGet`).
+ * written (see Ttl in pco-read-cache.ts).
  *
  * Evaluating at write time would stamp an absolute expiry onto the entry and
  * freeze the decision: an entry written three minutes before a window opens would
@@ -527,14 +527,9 @@ function mediumTtlMs(): number {
   return serviceWindow.isActive() ? TTL_MEDIUM_WINDOW_MS : TTL_MEDIUM_MS;
 }
 
-// A request that FAILED is cached for this long, and no longer. Not caching a
-// failure at all was the other half of the mistake: getLive() calls getPlanTimes
-// on every live tick (~1/s during a service), and its only rate limiter is this
-// cache, so a PCO incident turned into ~1 req/s of retries per failing endpoint
-// and the app rate-limited itself out of PCO's quota. Long enough to throttle a
-// retry storm, short enough that a blip does not blank the countdown for the
-// fifteen minutes a success is held for.
-const TTL_FAILED_MS = 30_000;
+/** A LONG read whose failure is held: one that throws its failure rather than parsing it
+ *  to an empty answer. Held under its key, so a held failure is never read back as data. */
+const HELD = { ttl: TTL_LONG_MS, holdFailureMs: PCO_FAILURE_HOLD_MS };
 /** Short-lived cache for attachment `open` signed URLs. PCO documents ~1h links,
  *  but measured against a live plan on 2026-09-03 one worked at +1, +2 and +3
  *  minutes and was rejected with HTTP 403 at +4 — a real lifetime between 3 and 4
@@ -650,20 +645,6 @@ function toPlanDTO(item: PcoNode): PlanDTO {
     sortDate: item.attributes.sort_date != null ? String(item.attributes.sort_date) : null,
     dates: item.attributes.dates != null ? String(item.attributes.dates) : null,
   };
-}
-
-/**
- * A cached value and how long it lives.
- *
- * `ttl` may be a function, which is resolved on every READ rather than stamped
- * into an absolute expiry at write time. That is what lets the MEDIUM tier
- * shorten the moment a service window opens, including for entries already
- * sitting in the cache.
- */
-interface CacheEntry<T> {
-  value: T;
-  writtenAt: number;
-  ttl: number | (() => number);
 }
 
 /** A plan's "service" plan_time — one per service occurrence (e.g. 9am, 11am). */
@@ -861,64 +842,12 @@ class PcoService {
     RATE_CLEAR_AT,
   );
 
-  private cache = new Map<string, CacheEntry<unknown>>();
-
-  private cacheGet<T>(key: string): T | null {
-    const entry = this.cache.get(key);
-    if (!entry) return null;
-    // Resolved HERE, not at write time, so a tier whose TTL depends on context
-    // (MEDIUM, which tightens inside a service window) applies to entries that
-    // were already in the cache when the context changed.
-    const ttlMs = typeof entry.ttl === "function" ? entry.ttl() : entry.ttl;
-    if (Date.now() - entry.writtenAt > ttlMs) {
-      this.cache.delete(key);
-      return null;
-    }
-    return entry.value as T;
-  }
-
-  private cacheSet<T>(key: string, value: T, ttl: number | (() => number) = CACHE_TTL_MS): void {
-    // Bound cache to 200 entries to avoid unbounded growth.
-    if (this.cache.size >= 200) {
-      const firstKey = this.cache.keys().next().value;
-      if (firstKey !== undefined) this.cache.delete(firstKey);
-    }
-    this.cache.set(key, { value, writtenAt: Date.now(), ttl });
-  }
-
-  /**
-   * A read whose answer is cached for `ttl` and whose FAILURE is held for
-   * TTL_FAILED_MS: inside that, the same error is thrown again without asking.
-   *
-   * For a read that throws its failure to the caller rather than parsing it to an
-   * empty answer. Caching nothing on a failure is the other half of the mistake
-   * TTL_FAILED_MS describes: a page polling every minute, on every screen, through
-   * a 429 episode keeps the episode going. The failure is held under its own key,
-   * so a held failure can never be read back as data.
-   */
-  private async heldRead<T>(cacheKey: string, ttl: number | (() => number), read: () => Promise<T>): Promise<T> {
-    // Wrapped, so an answer that IS null (an organization with no time zone set) is
-    // held like any other rather than read back as a miss and asked for every time.
-    const cached = this.cacheGet<{ value: T }>(cacheKey);
-    if (cached) return cached.value;
-    const held = this.cacheGet<{ error: unknown }>(`failed:${cacheKey}`);
-    if (held) throw held.error;
-    try {
-      const value = await read();
-      this.cacheSet(cacheKey, { value }, ttl);
-      return value;
-    } catch (err) {
-      this.cacheSet(`failed:${cacheKey}`, { error: err }, TTL_FAILED_MS);
-      throw err;
-    }
-  }
+  private readonly reads = new PcoReadCache();
 
   /** Invalidate every cache entry scoped to one plan (its items, team, service
    *  times, attachments). Used for targeted refresh instead of nuking the lot. */
   clearPlanCache(planId: string): void {
-    for (const key of [...this.cache.keys()]) {
-      if (key.includes(`:${planId}`) || key.endsWith(planId)) this.cache.delete(key);
-    }
+    this.reads.clear((key) => key.includes(`:${planId}`) || key.endsWith(planId));
   }
 
   /**
@@ -931,11 +860,11 @@ class PcoService {
    * Must build the same key `listTeamMembers` writes.
    */
   clearTeamMembersCache(serviceTypeId: string, planId: string): void {
-    if (this.appId) this.cache.delete(teamMembersCacheKey(this.appId, serviceTypeId, planId));
+    if (this.appId) this.reads.delete(teamMembersCacheKey(this.appId, serviceTypeId, planId));
   }
 
   clearCache(): void {
-    this.cache.clear();
+    this.reads.clear();
   }
 
   /**
@@ -1435,35 +1364,32 @@ class PcoService {
    * Files (e.g. the stage plot), service-type files, and item/song/arrangement
    * charts in a single paginated call. (The plain `/attachments` endpoint only
    * returns directly-attached plan files and can report 0 even when the plan has
-   * a stage plot, so `all_attachments` is the correct source.) Cached ~30s.
+   * a stage plot, so `all_attachments` is the correct source.) Cached MEDIUM.
    */
   async listPlanAttachments(serviceTypeId: string, planId: string, acct = this.account()): Promise<PcoAttachmentDTO[]> {
-    const cacheKey = `attachments:${acct.appId}:${planId}`;
-    const cached = this.cacheGet<PcoAttachmentDTO[]>(cacheKey);
-    if (cached) return cached;
+    return this.reads.read(`attachments:${acct.appId}:${planId}`, async () => {
+      const out: PcoAttachmentDTO[] = [];
+      const seen = new Set<string>();
 
-    const out: PcoAttachmentDTO[] = [];
-    const seen = new Set<string>();
-
-    // Follow pagination (bounded) so big plans don't truncate, without runaway
-    // loops. The offset rules live in readPcoPages, once, for all three readers.
-    await readPcoPages(
-      pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/plans/${pcoId("planId", planId)}/all_attachments?per_page=100`,
-      MAX_PAGES,
-      "pco",
-      (url) => this.request(url, acct),
-      (json) => {
-        for (const n of Array.isArray(json.data) ? json.data : [json.data]) {
-          if (!seen.has(n.id)) {
-            seen.add(n.id);
-            out.push(this.mapAttachment(n));
+      // Follow pagination (bounded) so big plans don't truncate, without runaway
+      // loops. The offset rules live in readPcoPages, once, for all three readers.
+      await readPcoPages(
+        pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/plans/${pcoId("planId", planId)}/all_attachments?per_page=100`,
+        MAX_PAGES,
+        "pco",
+        (url) => this.request(url, acct),
+        (json) => {
+          for (const n of Array.isArray(json.data) ? json.data : [json.data]) {
+            if (!seen.has(n.id)) {
+              seen.add(n.id);
+              out.push(this.mapAttachment(n));
+            }
           }
-        }
-      },
-    );
+        },
+      );
 
-    this.cacheSet(cacheKey, out, mediumTtlMs);
-    return out;
+      return out;
+    }, { ttl: mediumTtlMs });
   }
 
   /**
@@ -1487,7 +1413,7 @@ class PcoService {
     // fresh one, which must not be answered from that cache.
     const cacheKey = `attach-open:${acct.appId}:${attachmentId}:${opts?.version ?? ""}`;
     if (!opts?.fresh) {
-      const cached = this.cacheGet<{ url: string; contentType: string | null }>(cacheKey);
+      const cached = this.reads.get<{ url: string; contentType: string | null }>(cacheKey);
       if (cached) return cached;
     }
 
@@ -1503,15 +1429,15 @@ class PcoService {
     }
     const ct = a.content_type;
     const result = { url: dl, contentType: typeof ct === "string" && ct ? ct : null };
-    this.cacheSet(cacheKey, result, ATTACH_OPEN_TTL_MS);
+    this.reads.set(cacheKey, result, ATTACH_OPEN_TTL_MS);
     return result;
   }
 
   async listServiceTypes(acct = this.account()): Promise<ServiceTypeDTO[]> {
     const url = pcoUrl`/service_types?per_page=100`;
-    // A failure held like the other long reads (heldRead): every rundown, the plan scan
+    // A failure held like the other long reads (HELD): every rundown, the plan scan
     // and the reconnect windows read this, and a 429 episode must not be asked again by each.
-    return this.heldRead(`service-types:${acct.appId}`, TTL_LONG_MS, async () => {
+    return this.reads.read(`service-types:${acct.appId}`, async () => {
       const json = await this.request(url, acct);
       const items = Array.isArray(json.data) ? json.data : [json.data];
       return items.map((item) => ({
@@ -1524,22 +1450,19 @@ class PcoService {
           ...toItemColors(item.attributes.custom_item_types, true),
         ],
       }));
-    });
+    }, HELD);
   }
 
   async listUpcomingPlans(serviceTypeId: string, acct = this.account()): Promise<PlanDTO[]> {
-    const cacheKey = `plans:${acct.appId}:${serviceTypeId}`;
-    const cached = this.cacheGet<PlanDTO[]>(cacheKey);
-    if (cached) return cached;
+    return this.reads.read(`plans:${acct.appId}:${serviceTypeId}`, async () => {
+      const url = pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/plans?filter=future&order=sort_date&per_page=25`;
+      const json = await this.request(url, acct);
+      const items = Array.isArray(json.data) ? json.data : [json.data];
 
-    const url = pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/plans?filter=future&order=sort_date&per_page=25`;
-    const json = await this.request(url, acct);
-    const items = Array.isArray(json.data) ? json.data : [json.data];
+      const result: PlanDTO[] = items.map(toPlanDTO);
 
-    const result: PlanDTO[] = items.map(toPlanDTO);
-
-    this.cacheSet(cacheKey, result, mediumTtlMs);
-    return result;
+      return result;
+    }, { ttl: mediumTtlMs });
   }
 
   /**
@@ -1550,26 +1473,23 @@ class PcoService {
    * derived from one would already have closed.
    */
   async listRecentPlans(serviceTypeId: string, acct = this.account(), days = 30): Promise<PlanDTO[]> {
-    const cacheKey = `plans:past:${acct.appId}:${serviceTypeId}:${days}`;
-    const cached = this.cacheGet<PlanDTO[]>(cacheKey);
-    if (cached) return cached;
+    return this.reads.read(`plans:past:${acct.appId}:${serviceTypeId}:${days}`, async () => {
+      // PCO orders `past` oldest-first, so ask in reverse to get the most recent
+      // page rather than the oldest plans this service type ever had.
+      const url = pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/plans?filter=past&order=-sort_date&per_page=25`;
+      const json = await this.request(url, acct);
+      const items = Array.isArray(json.data) ? json.data : [json.data];
 
-    // PCO orders `past` oldest-first, so ask in reverse to get the most recent
-    // page rather than the oldest plans this service type ever had.
-    const url = pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/plans?filter=past&order=-sort_date&per_page=25`;
-    const json = await this.request(url, acct);
-    const items = Array.isArray(json.data) ? json.data : [json.data];
+      const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
+      const result = items
+        .map(toPlanDTO)
+        .filter((p) => {
+          const t = p.sortDate ? Date.parse(p.sortDate) : NaN;
+          return Number.isFinite(t) && t >= cutoff;
+        });
 
-    const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
-    const result = items
-      .map(toPlanDTO)
-      .filter((p) => {
-        const t = p.sortDate ? Date.parse(p.sortDate) : NaN;
-        return Number.isFinite(t) && t >= cutoff;
-      });
-
-    this.cacheSet(cacheKey, result, mediumTtlMs);
-    return result;
+      return result;
+    }, { ttl: mediumTtlMs });
   }
 
   /** Ordered note-category names for a service type (the script columns). Cached. */
@@ -1594,8 +1514,8 @@ class PcoService {
     const url = pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/${pcoSegment("collection", collection)}?per_page=100`;
     // A failed read throws to the caller, which names it ([pco] on the route) and answers 502,
     // never an empty list: Planning Center being down must not read as "this service type has
-    // no note categories". The failure is held, never as an empty list: see heldRead.
-    return this.heldRead(`${collection}:${acct.appId}:${serviceTypeId}`, TTL_LONG_MS, async () => {
+    // no note categories". The failure is held, never as an empty list: see HELD.
+    return this.reads.read(`${collection}:${acct.appId}:${serviceTypeId}`, async () => {
       const json = await this.request(url, acct);
       const items = Array.isArray(json.data) ? json.data : [];
       return items
@@ -1606,7 +1526,7 @@ class PcoService {
         .filter((c) => c.name)
         .sort((a, b) => a.sequence - b.sequence)
         .map((c) => c.name);
-    });
+    }, HELD);
   }
 
   /** The plan-note categories a service type offers, for the checklist picker. */
@@ -1624,9 +1544,9 @@ class PcoService {
    */
   async listTeamNames(serviceTypeId: string, acct = this.account()): Promise<string[]> {
     const url = pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/teams?per_page=100`;
-    // A failed read throws (held, see heldRead), so the checklist picker says Planning
+    // A failed read throws (held, see HELD), so the checklist picker says Planning
     // Center could not be read rather than offering no teams.
-    return this.heldRead(`team-names:${acct.appId}:${serviceTypeId}`, TTL_LONG_MS, async () => {
+    return this.reads.read(`team-names:${acct.appId}:${serviceTypeId}`, async () => {
       const json = await this.request(url, acct);
       const items = Array.isArray(json.data) ? json.data : [];
       return [
@@ -1636,7 +1556,7 @@ class PcoService {
             .filter(Boolean),
         ),
       ].sort((a, b) => a.localeCompare(b));
-    });
+    }, HELD);
   }
 
   /**
@@ -1651,122 +1571,116 @@ class PcoService {
    * costs no second request. Team names do need `include=teams`.
    */
   async listPlanNotes(serviceTypeId: string, planId: string, acct = this.account()): Promise<PlanNoteDTO[]> {
-    const cacheKey = `plan-notes:${acct.appId}:${planId}`;
-    const cached = this.cacheGet<PlanNoteDTO[]>(cacheKey);
-    if (cached) return cached;
+    return this.reads.read(`plan-notes:${acct.appId}:${planId}`, async () => {
+      const url = pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/plans/${pcoId("planId", planId)}/notes?include=teams&per_page=100`;
+      const json = await this.request(url, acct);
+      const nodes = Array.isArray(json.data) ? json.data : [json.data];
 
-    const url = pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/plans/${pcoId("planId", planId)}/notes?include=teams&per_page=100`;
-    const json = await this.request(url, acct);
-    const nodes = Array.isArray(json.data) ? json.data : [json.data];
-
-    const teamById = new Map<string, string>();
-    for (const n of json.included ?? []) {
-      if (n.type === "Team" && typeof n.attributes.name === "string" && n.attributes.name) {
-        teamById.set(n.id, n.attributes.name);
+      const teamById = new Map<string, string>();
+      for (const n of json.included ?? []) {
+        if (n.type === "Team" && typeof n.attributes.name === "string" && n.attributes.name) {
+          teamById.set(n.id, n.attributes.name);
+        }
       }
-    }
 
-    const out: PlanNoteDTO[] = [];
-    for (const node of nodes) {
-      if (!node) continue;
-      const content = typeof node.attributes.content === "string" ? node.attributes.content : "";
-      if (!content.trim()) continue; // an empty note is not a note
-      // PCO documents `teams` as to_one, but the plan editor lets a note be
-      // assigned to SEVERAL teams and then sends an array. Reading only one
-      // shape would drop every team on a multi-team note — silently, and only
-      // for the churches that use the feature the most.
-      const rel = node.relationships?.teams?.data;
-      const refs = Array.isArray(rel) ? rel : rel ? [rel] : [];
-      out.push({
-        id: node.id,
-        categoryName: typeof node.attributes.category_name === "string" ? node.attributes.category_name : "",
-        content,
-        teamNames: refs.map((r) => teamById.get(r.id)).filter((n): n is string => !!n),
-      });
-    }
+      const out: PlanNoteDTO[] = [];
+      for (const node of nodes) {
+        if (!node) continue;
+        const content = typeof node.attributes.content === "string" ? node.attributes.content : "";
+        if (!content.trim()) continue; // an empty note is not a note
+        // PCO documents `teams` as to_one, but the plan editor lets a note be
+        // assigned to SEVERAL teams and then sends an array. Reading only one
+        // shape would drop every team on a multi-team note — silently, and only
+        // for the churches that use the feature the most.
+        const rel = node.relationships?.teams?.data;
+        const refs = Array.isArray(rel) ? rel : rel ? [rel] : [];
+        out.push({
+          id: node.id,
+          categoryName: typeof node.attributes.category_name === "string" ? node.attributes.category_name : "",
+          content,
+          teamNames: refs.map((r) => teamById.get(r.id)).filter((n): n is string => !!n),
+        });
+      }
 
-    // One page only, on purpose: a plan carries a handful of notes, not
-    // hundreds. Said out loud rather than truncated in silence, so a church that
-    // somehow passes 100 leaves a trace instead of losing rows off the bottom.
-    if (nodes.length >= 100) {
-      console.warn(`[pco] plan ${scrub(planId)} returned a full page of notes; any beyond 100 are not shown`);
-    }
+      // One page only, on purpose: a plan carries a handful of notes, not
+      // hundreds. Said out loud rather than truncated in silence, so a church that
+      // somehow passes 100 leaves a trace instead of losing rows off the bottom.
+      if (nodes.length >= 100) {
+        console.warn(`[pco] plan ${scrub(planId)} returned a full page of notes; any beyond 100 are not shown`);
+      }
 
-    this.cacheSet(cacheKey, out, mediumTtlMs);
-    return out;
+      return out;
+    }, { ttl: mediumTtlMs });
   }
 
   /**
    * The full ordered rundown of a plan's items, with each item's notes grouped by
    * note-category name (the Audio/Band/MD/Vocals columns). `item_type === "header"`
-   * marks a section row. Paginated + cached ~30s.
+   * marks a section row. Paginated + cached MEDIUM.
    */
   async listPlanItems(serviceTypeId: string, planId: string, acct = this.account()): Promise<PlanItemDTO[]> {
-    const cacheKey = `plan-items:${acct.appId}:${planId}`;
-    const cached = this.cacheGet<PlanItemDTO[]>(cacheKey);
-    if (cached) return cached;
+    return this.reads.read(`plan-items:${acct.appId}:${planId}`, async () => {
+      const out: PlanItemDTO[] = [];
 
-    const out: PlanItemDTO[] = [];
+      await readPcoPages(
+        pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/plans/${pcoId("planId", planId)}/items?include=item_notes,arrangement&per_page=100`,
+        MAX_PAGES,
+        "pco",
+        (url) => this.request(url, acct, undefined, this.timeoutMs.planItems),
+        (json) => {
+          const items = Array.isArray(json.data) ? json.data : [json.data];
 
-    await readPcoPages(
-      pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/plans/${pcoId("planId", planId)}/items?include=item_notes,arrangement&per_page=100`,
-      MAX_PAGES,
-      "pco",
-      (url) => this.request(url, acct, undefined, this.timeoutMs.planItems),
-      (json) => {
-        const items = Array.isArray(json.data) ? json.data : [json.data];
-
-        // Index included ItemNote nodes by id (carry content + category_name).
-        const notesById = new Map<string, { category: string; content: string }>();
-        // Index included Arrangement nodes by id (carry bpm, meter + arrangement name).
-        const arrById = new Map<string, { bpm: number | null; meter: string | null; name: string | null }>();
-        for (const n of json.included ?? []) {
-          if (n.type === "ItemNote") {
-            const category = typeof n.attributes.category_name === "string" ? n.attributes.category_name : "";
-            const content = typeof n.attributes.content === "string" ? n.attributes.content : "";
-            if (category && content) notesById.set(n.id, { category, content });
-          } else if (n.type === "Arrangement") {
-            arrById.set(n.id, {
-              bpm: typeof n.attributes.bpm === "number" ? n.attributes.bpm : null,
-              meter: typeof n.attributes.meter === "string" && n.attributes.meter ? n.attributes.meter : null,
-              name: typeof n.attributes.name === "string" && n.attributes.name ? n.attributes.name : null,
-            });
-          }
-        }
-
-        for (const item of items) {
-          const a = item.attributes;
-          const noteRefs = item.relationships?.item_notes?.data;
-          const notesByCategory: Record<string, string> = {};
-          if (Array.isArray(noteRefs)) {
-            for (const ref of noteRefs) {
-              const note = notesById.get(ref.id);
-              if (note) notesByCategory[note.category] = note.content;
+          // Index included ItemNote nodes by id (carry content + category_name).
+          const notesById = new Map<string, { category: string; content: string }>();
+          // Index included Arrangement nodes by id (carry bpm, meter + arrangement name).
+          const arrById = new Map<string, { bpm: number | null; meter: string | null; name: string | null }>();
+          for (const n of json.included ?? []) {
+            if (n.type === "ItemNote") {
+              const category = typeof n.attributes.category_name === "string" ? n.attributes.category_name : "";
+              const content = typeof n.attributes.content === "string" ? n.attributes.content : "";
+              if (category && content) notesById.set(n.id, { category, content });
+            } else if (n.type === "Arrangement") {
+              arrById.set(n.id, {
+                bpm: typeof n.attributes.bpm === "number" ? n.attributes.bpm : null,
+                meter: typeof n.attributes.meter === "string" && n.attributes.meter ? n.attributes.meter : null,
+                name: typeof n.attributes.name === "string" && n.attributes.name ? n.attributes.name : null,
+              });
             }
           }
-          const arrRef = item.relationships?.arrangement?.data;
-          const arr = arrRef && !Array.isArray(arrRef) ? arrById.get(arrRef.id) : undefined;
-          out.push({
-            id: item.id,
-            title: String(a.title ?? a.description ?? "Untitled"),
-            itemType: typeof a.item_type === "string" ? a.item_type : "item",
-            lengthSec: typeof a.length === "number" ? a.length : 0,
-            sequence: typeof a.sequence === "number" ? a.sequence : out.length,
-            notesByCategory,
-            description: typeof a.description === "string" && a.description ? a.description : null,
-            songKey: typeof a.key_name === "string" && a.key_name ? a.key_name : null,
-            bpm: arr?.bpm ?? null,
-            meter: arr?.meter ?? null,
-            arrangementName: arr?.name ?? null,
-            servicePosition: typeof a.service_position === "string" ? a.service_position : null,
-          });
-        }
-      },
-    );
 
-    out.sort((a, b) => a.sequence - b.sequence);
-    this.cacheSet(cacheKey, out, mediumTtlMs);
-    return out;
+          for (const item of items) {
+            const a = item.attributes;
+            const noteRefs = item.relationships?.item_notes?.data;
+            const notesByCategory: Record<string, string> = {};
+            if (Array.isArray(noteRefs)) {
+              for (const ref of noteRefs) {
+                const note = notesById.get(ref.id);
+                if (note) notesByCategory[note.category] = note.content;
+              }
+            }
+            const arrRef = item.relationships?.arrangement?.data;
+            const arr = arrRef && !Array.isArray(arrRef) ? arrById.get(arrRef.id) : undefined;
+            out.push({
+              id: item.id,
+              title: String(a.title ?? a.description ?? "Untitled"),
+              itemType: typeof a.item_type === "string" ? a.item_type : "item",
+              lengthSec: typeof a.length === "number" ? a.length : 0,
+              sequence: typeof a.sequence === "number" ? a.sequence : out.length,
+              notesByCategory,
+              description: typeof a.description === "string" && a.description ? a.description : null,
+              songKey: typeof a.key_name === "string" && a.key_name ? a.key_name : null,
+              bpm: arr?.bpm ?? null,
+              meter: arr?.meter ?? null,
+              arrangementName: arr?.name ?? null,
+              servicePosition: typeof a.service_position === "string" ? a.service_position : null,
+            });
+          }
+        },
+      );
+
+      out.sort((a, b) => a.sequence - b.sequence);
+      return out;
+    }, { ttl: mediumTtlMs });
   }
 
   /** Scheduled service start times for a plan (ISO), earliest first — the
@@ -1795,13 +1709,13 @@ class PcoService {
   /** The organization's IANA time zone (e.g. "America/Chicago"), used to render
    *  projected clock times in the plan's local time rather than the viewer's. */
   async listOrgTimeZone(acct = this.account()): Promise<string | null> {
-    // A failed read throws (held, see heldRead); null means the organization has no zone
+    // A failed read throws (held, see HELD); null means the organization has no zone
     // set, and that answer is held too, so a rundown does not ask again.
-    return this.heldRead(`org-tz:${acct.appId}`, TTL_LONG_MS, async () => {
+    return this.reads.read(`org-tz:${acct.appId}`, async () => {
       const json = await this.request(pcoUrl``, acct);
       const data = !Array.isArray(json.data) ? json.data : null;
       return data && typeof data.attributes.time_zone === "string" ? data.attributes.time_zone : null;
-    });
+    }, HELD);
   }
 
   /**
@@ -1814,7 +1728,7 @@ class PcoService {
     // is nobody, which is what the 404 it used to cost a request said.
     if (!isPcoId(personId)) return null;
     const cacheKey = `person:${acct.appId}:${personId}`;
-    const cached = this.cacheGet<PersonCardDTO>(cacheKey);
+    const cached = this.reads.get<PersonCardDTO>(cacheKey);
     if (cached) return cached;
     // Services only knows people added to Services ("A person added to Planning
     // Center Services"), so someone who is in the church's People database but has
@@ -1846,7 +1760,7 @@ class PcoService {
       name: (a.full_name != null && String(a.full_name)) || (a.name != null && String(a.name)) || joined || "Unknown",
       photoUrl: personPhoto(a),
     };
-    this.cacheSet(cacheKey, card, TTL_LONG_MS);
+    this.reads.set(cacheKey, card, TTL_LONG_MS);
     return card;
   }
 
@@ -1875,172 +1789,163 @@ class PcoService {
    * the retry floor and the log line.
    */
   async listPersonPrepTags(acct = this.account()): Promise<TaggedPeople[]> {
-    const cacheKey = `prep-tags:${acct.appId}`;
-    const cached = this.cacheGet<TaggedPeople[]>(cacheKey);
-    if (cached) return cached;
+    return this.reads.read(`prep-tags:${acct.appId}`, async () => {
+      const read = (url: PcoUrl) => this.request(url, acct);
+      const rows = (page: PcoPage): PcoNode[] => (Array.isArray(page.data) ? page.data : [page.data]);
 
-    const read = (url: PcoUrl) => this.request(url, acct);
-    const rows = (page: PcoPage): PcoNode[] => (Array.isArray(page.data) ? page.data : [page.data]);
+      const groupIds: string[] = [];
+      await readPcoPages(pcoUrl`/tag_groups?per_page=100`, MAX_PAGES, "pco-tags", read, (page) => {
+        for (const g of rows(page)) if (g.attributes?.tags_for === "person") groupIds.push(g.id);
+      });
 
-    const groupIds: string[] = [];
-    await readPcoPages(pcoUrl`/tag_groups?per_page=100`, MAX_PAGES, "pco-tags", read, (page) => {
-      for (const g of rows(page)) if (g.attributes?.tags_for === "person") groupIds.push(g.id);
-    });
+      const prepTags: { id: string; groupId: string; name: string }[] = [];
+      for (const groupId of groupIds) {
+        await readPcoPages(
+          pcoUrl`/tag_groups/${pcoId("tagGroupId", groupId)}/tags?per_page=100`,
+          MAX_PAGES,
+          "pco-tags",
+          read,
+          (page) => {
+            for (const t of rows(page)) {
+              const name = String(t.attributes?.name ?? "");
+              if (parsePrepTagName(name)) prepTags.push({ id: t.id, groupId, name });
+            }
+          },
+        );
+      }
 
-    const prepTags: { id: string; groupId: string; name: string }[] = [];
-    for (const groupId of groupIds) {
-      await readPcoPages(
-        pcoUrl`/tag_groups/${pcoId("tagGroupId", groupId)}/tags?per_page=100`,
-        MAX_PAGES,
-        "pco-tags",
-        read,
-        (page) => {
-          for (const t of rows(page)) {
-            const name = String(t.attributes?.name ?? "");
-            if (parsePrepTagName(name)) prepTags.push({ id: t.id, groupId, name });
-          }
-        },
-      );
-    }
+      const out: TaggedPeople[] = [];
+      for (const tag of prepTags) {
+        const personIds: string[] = [];
+        await readPcoPages(
+          pcoUrl`/tag_groups/${pcoId("tagGroupId", tag.groupId)}/tags/${pcoId("tagId", tag.id)}/people?per_page=100`,
+          MAX_PAGES,
+          "pco-tags",
+          read,
+          (page) => {
+            for (const p of rows(page)) personIds.push(p.id);
+          },
+        );
+        out.push({ tagName: tag.name, personIds });
+      }
 
-    const out: TaggedPeople[] = [];
-    for (const tag of prepTags) {
-      const personIds: string[] = [];
-      await readPcoPages(
-        pcoUrl`/tag_groups/${pcoId("tagGroupId", tag.groupId)}/tags/${pcoId("tagId", tag.id)}/people?per_page=100`,
-        MAX_PAGES,
-        "pco-tags",
-        read,
-        (page) => {
-          for (const p of rows(page)) personIds.push(p.id);
-        },
-      );
-      out.push({ tagName: tag.name, personIds });
-    }
-
-    this.cacheSet(cacheKey, out, TTL_LONG_MS);
-    return out;
+      return out;
+    }, { ttl: TTL_LONG_MS });
   }
 
   async listTeamMembers(serviceTypeId: string, planId: string, acct = this.account()): Promise<TeamMemberDTO[]> {
-    const cacheKey = teamMembersCacheKey(acct.appId, serviceTypeId, planId);
-    const cached = this.cacheGet<TeamMemberDTO[]>(cacheKey);
-    if (cached) return cached;
+    return this.reads.read(teamMembersCacheKey(acct.appId, serviceTypeId, planId), async () => {
+      const url =
+        pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/plans/${pcoId("planId", planId)}/team_members?include=person,team&per_page=100`;
+      const json = await this.request(url, acct);
+      const items = Array.isArray(json.data) ? json.data : [json.data];
 
-    const url =
-      pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/plans/${pcoId("planId", planId)}/team_members?include=person,team&per_page=100`;
-    const json = await this.request(url, acct);
-    const items = Array.isArray(json.data) ? json.data : [json.data];
-
-    // Included nodes are keyed by type and id: ids are unique per type, so a Person
-    // and a Team can share one.
-    const includedByTypeId = new Map<string, PcoNode>();
-    for (const node of json.included ?? []) {
-      includedByTypeId.set(`${node.type}:${node.id}`, node);
-    }
-
-    const result: TeamMemberDTO[] = items.map((item) => {
-      const personRel = item.relationships?.person?.data;
-      const teamRel = item.relationships?.team?.data;
-
-      let personId: string | null = null;
-      let photoUrl: string | null = null;
-      let teamName: string | null = null;
-
-      if (personRel && !Array.isArray(personRel)) {
-        personId = personRel.id;
-        // The included Person first, then the photo fields on the team_member row.
-        photoUrl = personPhoto(includedByTypeId.get(`Person:${personRel.id}`)?.attributes, item.attributes);
+      // Included nodes are keyed by type and id: ids are unique per type, so a Person
+      // and a Team can share one.
+      const includedByTypeId = new Map<string, PcoNode>();
+      for (const node of json.included ?? []) {
+        includedByTypeId.set(`${node.type}:${node.id}`, node);
       }
 
-      if (teamRel && !Array.isArray(teamRel)) {
-        const teamNode = includedByTypeId.get(`Team:${teamRel.id}`);
-        if (teamNode) {
-          teamName = teamNode.attributes.name != null ? String(teamNode.attributes.name) : null;
+      const result: TeamMemberDTO[] = items.map((item) => {
+        const personRel = item.relationships?.person?.data;
+        const teamRel = item.relationships?.team?.data;
+
+        let personId: string | null = null;
+        let photoUrl: string | null = null;
+        let teamName: string | null = null;
+
+        if (personRel && !Array.isArray(personRel)) {
+          personId = personRel.id;
+          // The included Person first, then the photo fields on the team_member row.
+          photoUrl = personPhoto(includedByTypeId.get(`Person:${personRel.id}`)?.attributes, item.attributes);
         }
-      }
 
-      return {
-        id: item.id,
-        name: String(item.attributes.name ?? "Unknown"),
-        personId,
-        photoUrl,
-        teamPositionName:
-          item.attributes.team_position_name != null
-            ? String(item.attributes.team_position_name)
-            : null,
-        teamName,
-        status: String(item.attributes.status ?? "U"),
-        notes:
-          item.attributes.notes != null && String(item.attributes.notes) !== ""
-            ? String(item.attributes.notes)
-            : null,
-      };
-    });
+        if (teamRel && !Array.isArray(teamRel)) {
+          const teamNode = includedByTypeId.get(`Team:${teamRel.id}`);
+          if (teamNode) {
+            teamName = teamNode.attributes.name != null ? String(teamNode.attributes.name) : null;
+          }
+        }
 
-    // Exclude declined team members — they're not serving this plan, so a slot
-    // must never resolve to them. PCO `status` is "C" (confirmed), "U"
-    // (unconfirmed), or "D" (declined); match leniently in case the API returns
-    // the word form.
-    const attending = result.filter((m) => {
-      const s = m.status.trim().toUpperCase();
-      return s !== "D" && s !== "DECLINED";
-    });
+        return {
+          id: item.id,
+          name: String(item.attributes.name ?? "Unknown"),
+          personId,
+          photoUrl,
+          teamPositionName:
+            item.attributes.team_position_name != null
+              ? String(item.attributes.team_position_name)
+              : null,
+          teamName,
+          status: String(item.attributes.status ?? "U"),
+          notes:
+            item.attributes.notes != null && String(item.attributes.notes) !== ""
+              ? String(item.attributes.notes)
+              : null,
+        };
+      });
 
-    this.cacheSet(cacheKey, attending, mediumTtlMs);
-    return attending;
+      // Exclude declined team members — they're not serving this plan, so a slot
+      // must never resolve to them. PCO `status` is "C" (confirmed), "U"
+      // (unconfirmed), or "D" (declined); match leniently in case the API returns
+      // the word form.
+      const attending = result.filter((m) => {
+        const s = m.status.trim().toUpperCase();
+        return s !== "D" && s !== "DECLINED";
+      });
+
+      return attending;
+    }, { ttl: mediumTtlMs });
   }
 
   async listTeamPositions(serviceTypeId: string, acct = this.account()): Promise<TeamPositionDTO[]> {
-    const cacheKey = `team-positions:${acct.appId}:${serviceTypeId}`;
-    const cached = this.cacheGet<TeamPositionDTO[]>(cacheKey);
-    if (cached) return cached;
+    return this.reads.read(`team-positions:${acct.appId}:${serviceTypeId}`, async () => {
+      // One compound request: teams + their positions via `include=team_positions`
+      // (was 1 + N: a teams call, then a positions call PER team). Falls back to the
+      // per-team loop if this PCO endpoint doesn't honor the include.
+      const teamsUrl = pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/teams?include=team_positions&per_page=100`;
+      const teamsJson = await this.request(teamsUrl, acct);
+      const teams = Array.isArray(teamsJson.data) ? teamsJson.data : [teamsJson.data];
 
-    // One compound request: teams + their positions via `include=team_positions`
-    // (was 1 + N: a teams call, then a positions call PER team). Falls back to the
-    // per-team loop if this PCO endpoint doesn't honor the include.
-    const teamsUrl = pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/teams?include=team_positions&per_page=100`;
-    const teamsJson = await this.request(teamsUrl, acct);
-    const teams = Array.isArray(teamsJson.data) ? teamsJson.data : [teamsJson.data];
+      const positionsById = new Map<string, PcoNode>();
+      for (const n of teamsJson.included ?? []) {
+        if (n.type === "TeamPosition") positionsById.set(n.id, n);
+      }
 
-    const positionsById = new Map<string, PcoNode>();
-    for (const n of teamsJson.included ?? []) {
-      if (n.type === "TeamPosition") positionsById.set(n.id, n);
-    }
-
-    const allPositions: TeamPositionDTO[] = [];
-    if (positionsById.size > 0) {
-      for (const team of teams) {
-        const teamName = String(team.attributes.name ?? "Unknown");
-        const rel = team.relationships?.team_positions?.data;
-        const refs = Array.isArray(rel) ? rel : rel ? [rel] : [];
-        for (const ref of refs) {
-          const pos = positionsById.get(ref.id);
-          if (pos) {
-            allPositions.push({ teamId: team.id, teamName, positionName: String(pos.attributes.name ?? "Unknown") });
+      const allPositions: TeamPositionDTO[] = [];
+      if (positionsById.size > 0) {
+        for (const team of teams) {
+          const teamName = String(team.attributes.name ?? "Unknown");
+          const rel = team.relationships?.team_positions?.data;
+          const refs = Array.isArray(rel) ? rel : rel ? [rel] : [];
+          for (const ref of refs) {
+            const pos = positionsById.get(ref.id);
+            if (pos) {
+              allPositions.push({ teamId: team.id, teamName, positionName: String(pos.attributes.name ?? "Unknown") });
+            }
           }
         }
+      } else {
+        // Fallback: include not honored — fetch positions per team in parallel.
+        await Promise.all(
+          teams.map(async (team) => {
+            const posUrl = pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/teams/${pcoId("teamId", team.id)}/team_positions?per_page=100`;
+            const posJson = await this.request(posUrl, acct);
+            const positions = Array.isArray(posJson.data) ? posJson.data : [posJson.data];
+            for (const pos of positions) {
+              allPositions.push({
+                teamId: team.id,
+                teamName: String(team.attributes.name ?? "Unknown"),
+                positionName: String(pos.attributes.name ?? "Unknown"),
+              });
+            }
+          }),
+        );
       }
-    } else {
-      // Fallback: include not honored — fetch positions per team in parallel.
-      await Promise.all(
-        teams.map(async (team) => {
-          const posUrl = pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/teams/${pcoId("teamId", team.id)}/team_positions?per_page=100`;
-          const posJson = await this.request(posUrl, acct);
-          const positions = Array.isArray(posJson.data) ? posJson.data : [posJson.data];
-          for (const pos of positions) {
-            allPositions.push({
-              teamId: team.id,
-              teamName: String(team.attributes.name ?? "Unknown"),
-              positionName: String(pos.attributes.name ?? "Unknown"),
-            });
-          }
-        }),
-      );
-    }
 
-    this.cacheSet(cacheKey, allPositions, TTL_LONG_MS);
-    return allPositions;
+      return allPositions;
+    }, { ttl: TTL_LONG_MS });
   }
 
   /**
@@ -2276,10 +2181,10 @@ class PcoService {
    */
   private async getPlanTimes(serviceTypeId: string, planId: string, acct: PcoAccount): Promise<PlanTime[]> {
     const url = pcoUrl`/service_types/${pcoId("serviceTypeId", serviceTypeId)}/plans/${pcoId("planId", planId)}/plan_times?per_page=100`;
-    // A failed read throws (held, see heldRead), and each caller says what it does
+    // A failed read throws (held, see HELD), and each caller says what it does
     // without the times: the reconnect windows run their own gap check, and a rundown
     // keeps the times it last read.
-    return this.heldRead(`plan-times:${acct.appId}:${planId}`, TTL_LONG_MS, async () => {
+    return this.reads.read(`plan-times:${acct.appId}:${planId}`, async () => {
       const json = await this.request(url, acct);
       const raw = Array.isArray(json.data) ? json.data : [];
       return raw
@@ -2291,7 +2196,7 @@ class PcoService {
           endsAt: typeof t.attributes.ends_at === "string" ? t.attributes.ends_at : null,
         }))
         .filter((t): t is PlanTime => !!t.startsAt);
-    });
+    }, HELD);
   }
 
   /** Just the "service" occurrences (e.g. 9am vs 11am). */
