@@ -14,6 +14,7 @@ const { automationEngine } = await import("./automation-engine.js");
 const { automationLog } = await import("./automation-log.js");
 const { AUTOMATION_TRIGGERS } = await import("./automation-triggers.js");
 const { AUTOMATION_ACTIONS } = await import("./automation-actions.js");
+const { automationStore } = await import("./automation-store.js");
 
 // A trigger that fires on ANY snapshot, ignoring prev entirely. The real triggers
 // all carry their own `prev === null` guard, which means they mask whether the
@@ -252,6 +253,29 @@ describe("a pass reads the rules and the disarm switch live, not from its start"
     release();
     await pass;
     assert.deepEqual(sent, ["A", "sent"]);
+  });
+});
+
+describe("disarm when its save fails", () => {
+  beforeEach(async () => {
+    await automationEngine.init();
+    await automationEngine.setSettings({ simulate: false, disarmed: false });
+  });
+
+  test("stays disarmed, refuses the next fire, and hands the failure back", async (t) => {
+    await ruleFiringOnServiceStart({ action: { id: "test.record", params: {} } });
+    sent.length = 0;
+    t.mock.method(automationStore, "saveSettings", async () => {
+      throw new Error("ENOSPC: no space left on device");
+    });
+    await assert.rejects(automationEngine.setSettings({ disarmed: true }), /ENOSPC/);
+    assert.equal(automationEngine.getSettings().disarmed, true, "a failed save left automation armed");
+    await automationEngine.__handleBroadcast("pco:live", live("preservice"), NOW);
+    await automationEngine.__handleBroadcast("pco:live", live("item"), NOW + 1000);
+    assert.deepEqual(sent, [], "a rule fired after disarm");
+    // Arming waits for its save, so a failed one leaves it disarmed.
+    await assert.rejects(automationEngine.setSettings({ disarmed: false }), /ENOSPC/);
+    assert.equal(automationEngine.getSettings().disarmed, true, "a failed save re-armed automation");
   });
 });
 

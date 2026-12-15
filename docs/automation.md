@@ -855,8 +855,13 @@ logged, but nothing reaches a device. Leave it on while you build.
 **Run** button. See [Run by hand](#run-by-hand).
 
 **Disarm all** — stops every rule at once regardless of its own switch, and persists
-across a restart, and refuses a manual run too. Simulate is for building; disarm
-is for stopping.
+across a restart, and refuses a manual run too. It takes effect the moment it is
+asked for, including on a rule partway through a pass or a command waiting on its
+state read. If the setting cannot be saved, automation stays disarmed until a
+restart, the request fails with the reason, and `/log` says
+`[automation] settings not saved`; arming waits for its save, so a failed one
+leaves it disarmed. Turning **Simulate** on behaves the same way. Simulate is for
+building; disarm is for stopping.
 
 ### Run by hand
 

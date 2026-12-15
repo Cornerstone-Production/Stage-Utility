@@ -335,9 +335,27 @@ class AutomationEngine {
     return { ...this.settings };
   }
 
+  /**
+   * Disarming and turning simulate on stop devices being driven, so they take
+   * effect at once and stay in effect if the save fails; the failure goes back to
+   * the caller. Arming and leaving simulate wait for the save.
+   */
   async setSettings(patch: Partial<AutomationSettings>): Promise<AutomationSettings> {
-    this.settings = await automationStore.saveSettings(patch);
-    broadcast("automation:settings", this.getSettings());
+    const safer: Partial<AutomationSettings> = {
+      ...(patch.disarmed === true ? { disarmed: true } : {}),
+      ...(patch.simulate === true ? { simulate: true } : {}),
+    };
+    this.settings = { ...this.settings, ...safer };
+    try {
+      this.settings = await automationStore.saveSettings(patch);
+    } catch (e) {
+      // Again after the await: a save that resolved meanwhile may have set it back.
+      this.settings = { ...this.settings, ...safer };
+      console.warn(`[automation] settings not saved, ${Object.keys(safer).length > 0 ? "applied until a restart" : "unchanged"}: ${scrubCause(errorMessage(e))}`);
+      throw e;
+    } finally {
+      broadcast("automation:settings", this.getSettings());
+    }
     return this.getSettings();
   }
 
