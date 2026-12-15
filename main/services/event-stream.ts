@@ -57,7 +57,8 @@ import { SERVICECUE_LISTS_CHANNEL } from "../types/servicecue-lists.js";
 import { serviceCueListsState } from "./servicecue-lists-changed.js";
 import { calendarBroadcaster, CALENDAR_CHANNEL } from "./calendar-broadcaster.js";
 import { SSE_HEARTBEAT_FRAME, SSE_HEARTBEAT_MS } from "../types/sse.js";
-import { clearedInterval } from "./timers.js";
+import { plural } from "./plural.js";
+import { armTimeout, cleared, clearedInterval } from "./timers.js";
 
 /**
  * `POST /api/displays/presence`'s own heartbeat body — extracted so its
@@ -162,7 +163,10 @@ const POLL_CLAIM = "poll";
 // share the cid namespace with the streams above, so POST /api/events/subscribe
 // filters both without knowing which transport a client is on.
 const eventPoll = new EventPollHub({
-  subscriptionsChanged,
+  subscriptionsChanged: () => {
+    noteClientCounts();
+    subscriptionsChanged();
+  },
   // A cid's reported channel filter outlives its stream, so drop it with the
   // client the way the stream's close handler does — otherwise every panel that
   // ever polled leaves an entry behind for the life of the process.
@@ -175,6 +179,45 @@ const eventPoll = new EventPollHub({
 // reconnect, no under-count if a close fires twice) — `.size` is always exact.
 // Pushed into the integration manager so the "companion" panel shows "N connected".
 const companionClients = new Set<http.ServerResponse>();
+
+// How many clients are attached, on a tagged line: the only other evidence that a
+// display dropped its stream is the display going stale. At most one line per
+// COUNT_LOG_MS, and always the count it settled on. A line per connect and per
+// close let a kiosk reconnecting in a loop, or a building of screens coming back
+// after a restart, evict the whole 10,000-line /log ring.
+const COUNT_LOG_MS = 10_000;
+interface ClientCounts {
+  streams: number;
+  polls: number;
+}
+let loggedCounts: ClientCounts = { streams: 0, polls: 0 };
+let countsLoggedAt = -Infinity;
+let countLogTimer: ReturnType<typeof setTimeout> | null = null;
+
+const describeCounts = (c: ClientCounts): string => `${plural(c.streams, "stream")}, ${plural(c.polls, "poll client")}`;
+
+/** A client came or went: say the counts now, or once the window since the last line is up. */
+function noteClientCounts(): void {
+  if (countLogTimer) return;
+  const wait = countsLoggedAt + COUNT_LOG_MS - Date.now();
+  if (wait <= 0) {
+    logClientCounts();
+    return;
+  }
+  countLogTimer = armTimeout(() => {
+    countLogTimer = null;
+    logClientCounts();
+  }, wait);
+  countLogTimer.unref?.();
+}
+
+function logClientCounts(): void {
+  const now: ClientCounts = { streams: sseClients.size, polls: eventPoll.clientCount() };
+  if (now.streams === loggedCounts.streams && now.polls === loggedCounts.polls) return;
+  console.log(`[events] ${scrub(describeCounts(now))} (was ${scrub(describeCounts(loggedCounts))})`);
+  loggedCounts = now;
+  countsLoggedAt = Date.now();
+}
 
 /** Write one SSE event. Returns false when the client is gone or so far behind
  *  (buffered bytes over the cap) that it should be dropped — callers remove + destroy
@@ -419,6 +462,7 @@ export function startEventStream(): void {
 /** Stop the heartbeat and forget every poll client and reported filter. */
 export function stopEventStream(): void {
   heartbeatTimer = clearedInterval(heartbeatTimer);
+  countLogTimer = cleared(countLogTimer);
   eventPoll.reset();
   channelReports.reset();
 }
@@ -434,9 +478,7 @@ export function openEventStream(req: http.IncomingMessage, res: http.ServerRespo
   writeHelloBurst(res);
   sseClients.add(res);
   sseHost.set(res, req.headers.host);
-  // Who is actually attached, on a tagged line. The only prior evidence that
-  // a display had dropped its stream was the display itself going stale.
-  console.log(`[events] stream client connected (${scrub(sseClients.size)} streams)`);
+  noteClientCounts();
   // Correlate this stream to its client id so POST /api/events/subscribe can set
   // its channel filter. No cid (or no report yet) → the fan-out sends everything.
   // A cid no client mints (an empty or oversized one) is treated as none: the
@@ -460,7 +502,7 @@ export function openEventStream(req: http.IncomingMessage, res: http.ServerRespo
   }
   req.on("close", () => {
     sseClients.delete(res);
-    console.log(`[events] stream client closed (${scrub(sseClients.size)} streams)`);
+    noteClientCounts();
     if (cid) channelReports.release(cid, res);
     if (isCompanion) {
       companionClients.delete(res);

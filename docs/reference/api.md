@@ -828,9 +828,10 @@ is sent to every stream whatever its channel filter; a client that does not list
 for it by name never sees it. A client whose socket backs up past 2 MB is dropped
 rather than buffered.
 
-Both transports are named on [`/log`](../ops/updates-and-logs.md):
-`[events] stream client connected (3 streams)` and its `closed` counterpart, and
-`[events] poll client <cid> started` / `expired (no poll for 30s)`. Reports nothing
+Both transports are counted on [`/log`](../ops/updates-and-logs.md), at most one
+line every 10 seconds and always the count they settled on:
+`[events] 3 streams, 1 poll client (was 2 streams, 1 poll client)`. A poll client
+is counted until 30 seconds pass with no poll from it. Reports nothing
 claimed are counted on `[events] dropped N channel reports …` when the report
 that drops them arrives: the first such line at once, then at most one a minute.
 

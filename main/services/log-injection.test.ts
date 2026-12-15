@@ -603,9 +603,9 @@ function requestFacingFiles(): string[] {
     // A cue token's LABEL is typed into an HTTP body ("Home Assistant") and is
     // logged when the token is minted.
     path.join(HERE, "cue-tokens.ts"),
-    // Its two lines name a poll client's `cid`, which is whatever string a
-    // caller put on the /api/events/poll query string — an attacker's value,
-    // verbatim, reaching /log.
+    // Holds a poll client's `cid`, whatever string a caller put on the
+    // /api/events/poll query string. It logs nothing now (event-stream.ts says
+    // the count), and is scanned so the next line added is under the scan.
     path.join(HERE, "event-poll.ts"),
     // Opens the streams GET /api/events asks for and takes the display heartbeat
     // POST /api/displays/presence carries. Its lines are counts and a screen-size
