@@ -511,10 +511,12 @@ cleared, and nothing that runs in the background is paused.
 
 The ServiceCue layouts, landing page settings and category roles, the mic slots
 and saved layouts, the views and the context bar are the exception: one bad field
-in them never refuses the restore. A slot, a `views.json` entry or a context bar
-item set that no reader can use is kept as stored for the reader to skip; a slot
-board's name is cut to one line of 80 characters and its column width held to 48
-inches. A field that fails its check is
+in them never refuses the restore. A slot, a slot list, a plan's slot exception,
+a `views.json` entry or a context bar item set that no reader can use is kept as
+stored for the reader to skip; a slot board's blank name is restored as its id
+and any other cut to one line of 80 characters, and its column width held to 48
+inches (none, if it is not more than 0). Only a key that reaches the prototype
+chain (`__proto__`, `constructor`, `prototype`) refuses the slots. A field that fails its check is
 dropped (a malformed layout address or `autoNamed`, a service type id or a role member
 that is not text, a role with no id or name), restored as empty (service type ids or
 members that are not a list), or kept as stored for the reader to skip (a layout whose

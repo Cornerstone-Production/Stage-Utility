@@ -80,3 +80,27 @@ describe("the boot check of a slots.json already on disk", () => {
     assert.equal(said.length, 2, said.join("\n") || lines.join("\n"));
   });
 });
+
+describe("a restore holding shapes the readers keep", () => {
+  it("restores them, one [config-snapshot] line each, and refuses nothing", async (t) => {
+    const lines = captureConsole(t, "warn");
+    const slots = {
+      version: 4,
+      boards: {
+        "b-1": { name: "  ", columnWidthIn: 0, createdAt: "" },
+        "b-2": { name: "Fine", columnWidthIn: -3, createdAt: "" },
+      },
+      defaults: { "b-1": { "100": "not a list" } },
+      overrides: { "b-1": { "200": null, "300": { sortDate: null, slots: [] }, "400": { serviceTypeId: "100", sortDate: null, slots: 7 } } },
+    };
+    const applied = await configSnapshot.apply({ kind: "stage-utility-config", version: 1, createdAt: "2026-12-14T00:00:00.000Z", files: { "slots.json": slots } });
+    assert.ok(applied.includes("slots.json"), `restored: ${applied.join(", ")}`);
+    const file = JSON.parse(await fs.readFile(path.join(TMP, "slots.json"), "utf8"));
+    assert.deepEqual(file.boards["b-1"], { name: "b-1", columnWidthIn: null, createdAt: "" });
+    assert.equal(file.boards["b-2"].columnWidthIn, null);
+    assert.deepEqual(file.defaults, slots.defaults);
+    assert.deepEqual(file.overrides, slots.overrides);
+    const said = lines.filter((l) => l.startsWith("[config-snapshot] restore:"));
+    assert.equal(said.length, 7, said.join("\n"));
+  });
+});

@@ -54,7 +54,7 @@ import { DataStore } from "./data-store.js";
 import { announceSlotsSaved } from "./boards-changed.js";
 import { assertSafeKey, isSafeKey } from "./safe-key.js";
 import { isRecord } from "../types/is-record.js";
-import { asArray, asObject, checked, refuse, required, restoredAround } from "./restore-check.js";
+import { asObject, checked, refuse, restoredAround } from "./restore-check.js";
 import { fitBoardName, fitColumnWidth, isUnreadableSlot, MAX_BOARD_NAME, MAX_COLUMN_WIDTH_IN, migrateSlotLink, readableSlots, slotReadProblem, SlotShapeError } from "./slot-shape.js";
 
 /** SERIALISED defaults — the on-disk and API shape. Outer key = board id, inner
@@ -142,12 +142,11 @@ store.onSaved(announceSlotsSaved);
 
 /**
  * A restored slots.json, read the way a load reads it — any of the five shapes,
- * through normaliseSlotsFile — and held to what the slot routes take: every
- * board, service type and plan key one assertSafeKey accepts, every slot list a
- * list, every override naming its service type, and every board a non-blank
- * name and a column width that is a positive number or null. A slot a reader
- * cannot use is kept and logged, not refused; a board name or width past what a
- * save takes is fitted to it and logged, not refused.
+ * through normaliseSlotsFile. Refused only when it is not a slots file at all,
+ * or a board, service type or plan key reaches the prototype chain. Everything
+ * else a reader would skip (a slot, a list that is not a list, an override with
+ * no service type) is kept, and a board's name and width are restored as a load
+ * reads them and fitted to what a save takes; each on one [config-snapshot] line.
  * Normalised on a copy, since the link migration edits slots in place; the file
  * is written as the backup holds it and migrated on the next load, as any old
  * file is.
@@ -160,35 +159,33 @@ function checkRestoredSlots(raw: unknown): unknown {
   const refuseKey = (key: string, where: string): void => {
     if (!isSafeKey(key)) refuse(`${where} have a key that is not allowed ("${key.slice(0, 40)}")`);
   };
-  // One bad slot never refuses a restore: it is restored as the backup holds it,
-  // said on a [config-snapshot] line, and skipped by every reader (see
-  // readableSlots). A list that is not a list is the file's shape, and refused.
+  // Nothing below refuses the backup but a key that reaches the prototype chain:
+  // what a reader cannot use is restored as the backup holds it and skipped by
+  // every reader (readableSlots, readableOverride), and a board's name or width
+  // is restored as a load would read it, fitted to what a save takes. Each is
+  // said on one [config-snapshot] line.
+  const kept = (what: string, v: unknown, reads: string): void => restoredAround("slots", what, v, `kept as it is, and read as ${reads}`);
   const slotList = (v: unknown, what: string): void => {
-    asArray(v, what).forEach((slot, i) => {
+    if (!Array.isArray(v)) return kept(what, v, "no slots");
+    v.forEach((slot, i) => {
       const problem = slotReadProblem(slot);
       if (problem) restoredAround("slots", `slot ${i + 1} of ${what} (${problem})`, slot, "kept as it is, for the reader to skip");
     });
   };
-  // Checked on the RAW boards, not the normalised ones: normalising coerces a bad
-  // name or width into something loadable, which is right for a file already on
-  // disk and wrong for a backup about to replace it.
-  const rawBoards = isRecord(raw) && raw.boards !== undefined ? asObject(raw.boards, "the slot boards") : {};
-  // A name or width past what a save takes is fitted, not refused: one board
-  // named before the cap never refuses a whole backup.
+  const rawBoards = isRecord(raw) && isRecord(raw.boards) ? raw.boards : {};
+  if (isRecord(raw) && raw.boards !== undefined && !isRecord(raw.boards)) kept("the slot boards", raw.boards, "none");
   const fitted: Record<string, unknown> = {};
   for (const [id, b] of Object.entries(rawBoards)) {
     refuseKey(id, "the slot boards");
-    const board = asObject(b, `slot board ${id}`);
-    if (typeof board.name !== "string" || !board.name.trim()) refuse(`slot board ${id} has no name`);
-    const w = board.columnWidthIn;
-    if (w !== null && w !== undefined && !(typeof w === "number" && Number.isFinite(w) && w > 0)) {
-      refuse(`slot board ${id}'s column width must be a positive number or null`);
-    }
-    const name = fitBoardName(board.name) || "Untitled board";
-    if (name !== board.name) restoredAround("slots", `slot board ${id}'s name`, board.name, `restored as "${name}", one line of at most ${MAX_BOARD_NAME} characters`);
-    const width = fitColumnWidth(w);
-    if (width !== w) restoredAround("slots", `slot board ${id}'s column width`, w, `restored as ${MAX_COLUMN_WIDTH_IN}, the widest a board may be`);
-    if (name !== board.name || width !== w) fitted[id] = { ...board, name, columnWidthIn: width };
+    const board = isRecord(b) ? b : {};
+    // What a load reads (a blank name as the board's id, a width that is not
+    // more than 0 as none), then held to what a save takes.
+    const read = toBoardMeta(id, b);
+    const name = fitBoardName(read.name) || id;
+    const width = fitColumnWidth(read.columnWidthIn);
+    if (name !== board.name) restoredAround("slots", `slot board ${id}'s name`, board.name, `restored as "${name}": one line of 1 to ${MAX_BOARD_NAME} characters`);
+    if (width !== (board.columnWidthIn ?? null)) restoredAround("slots", `slot board ${id}'s column width`, board.columnWidthIn, `restored as ${width ?? "none"}: more than 0 and at most ${MAX_COLUMN_WIDTH_IN} inches, or none`);
+    if (name !== board.name || width !== (board.columnWidthIn ?? null)) fitted[id] = { ...board, name, columnWidthIn: width, createdAt: read.createdAt };
   }
   for (const [loser, survivor] of file.pendingMerges ?? []) {
     refuseKey(loser, "the pending board merges");
@@ -205,9 +202,9 @@ function checkRestoredSlots(raw: unknown): unknown {
     refuseKey(key, "the slots");
     for (const [planId, o] of byPlan) {
       refuseKey(planId, `the slots for ${key}`);
-      const override = asObject(o, `the slots for ${key} on plan ${planId}`);
-      required(override.serviceTypeId, "string", `the service type of the slots for ${key} on plan ${planId}`);
-      slotList(override.slots, `the slots for ${key} on plan ${planId}`);
+      const what = `the slots for ${key} on plan ${planId}`;
+      if (!isRecord(o) || typeof o.serviceTypeId !== "string") kept(what, o, "no exception for that plan");
+      else slotList(o.slots, what);
     }
   }
   if (Object.keys(fitted).length === 0) return raw;

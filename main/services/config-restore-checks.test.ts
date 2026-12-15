@@ -156,7 +156,9 @@ const BAD: Record<string, { value: unknown; says: string }> = {
     value: { sections: [{ id: "consoles", label: "Consoles", kind: "consoles", members: ["patch"] }], hidden: [] },
     says: "consoles only",
   },
-  "slots.json": { value: { version: 3, defaults: { v1: { "123": "s1" } }, overrides: {} }, says: "slots" },
+  // Only a key that reaches the prototype chain refuses it: every other shape a
+  // reader skips is kept (slot-restore.test.ts).
+  "slots.json": { value: { version: 3, defaults: { constructor: { "123": [] } }, overrides: {} }, says: "not allowed" },
   "stageplot-drafts.json": {
     value: { drafts: [{ plotId: "p-1", baseVersion: 0, items: [{ id: "i-1", type: "box" }], savedAt: "2026-11-14T14:32:00.000Z" }] },
     says: "item",
