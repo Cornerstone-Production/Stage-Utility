@@ -3,7 +3,7 @@
 // The route accepts the bundle itself or {bundle}, and told them apart with
 // `"bundle" in body`, which throws on a JSON null or a string: the answer was a
 // 500, as if the server had failed, for a request that was simply wrong. It is a
-// 400 now, saying what the route takes, and nothing is restored.
+// 400 now, saying the body must be an object, and nothing is restored.
 
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
@@ -41,7 +41,7 @@ for (const body of ["null", '"a string"', "42", "true"]) {
     reached = 0;
     const r = await server.send("POST", "/api/config/import", { headers: { "Content-Type": "application/json" }, body });
     assert.equal(r.status, 400, `answered ${r.status}`);
-    assert.match(r.body, /config snapshot/);
+    assert.match(r.body, /must be a JSON object/);
     assert.equal(reached, 0);
   });
 }

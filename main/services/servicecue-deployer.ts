@@ -100,8 +100,8 @@ export interface DeployerDeps {
   serviceActivity(): ServiceActivity;
   /** When the service window open now closes, or null outside one: serviceWindow.activeUntil(). */
   windowCloses(): number | null;
-  /** Are the service times and the live state known well enough to say nothing is live? False just after a restart. */
-  serviceTimesKnown(): boolean;
+  /** Does not knowing the service state hold a deploy now? service-activity.ts unknownHolds: true just after a restart, for at most UNKNOWN_HOLD_MS. */
+  unknownHolds(): boolean;
   /** The credentials saved for the page's current address, or null. */
   credentials(): Promise<DeployCredentials | null>;
   /** Cloudflare's API. A test points it at a fake on this machine. */
@@ -322,7 +322,7 @@ export class ServiceCueDeployer implements DeployHook {
     const activity = this.deps.serviceActivity();
     const windowCloses = this.deps.windowCloses();
     const live = activity.active && !(mode === "now" && override);
-    const unknown = !this.deps.serviceTimesKnown();
+    const unknown = this.deps.unknownHolds();
     if (live) return { why: "live", windowCloses, reasons: activity.reasons };
     if (mode === "auto" && unknown) return { why: "unknown", windowCloses, reasons: activity.reasons };
     if (mode === "auto" && windowCloses !== null) return { why: "window", windowCloses, reasons: activity.reasons };
@@ -428,7 +428,7 @@ export class ServiceCueDeployer implements DeployHook {
     const held = this.holdNow(mode, override);
     if (held) return this.wait(mode, held.why, held.windowCloses, change, held.reasons);
     // Past the hold, unknown only matters to an Update the page now that goes ahead of it.
-    const unknown = !this.deps.serviceTimesKnown();
+    const unknown = this.deps.unknownHolds();
 
     try {
       const client = createCloudflare({ origin: this.apiOrigin, accountId: creds.accountId, token: creds.token, script: manifest.name });

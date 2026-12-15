@@ -23,7 +23,7 @@ import {
 } from "../../types/video.js";
 import { audioFieldsOf, resolveAudioFields, type AudioFields } from "./audio-input.js";
 import { FEED_ID_PATTERN, isReservedFeedId } from "./feed-id.js";
-import { keptPassphraseError, parseFeedInput, passphraseProblem, pullCredentialTarget } from "./feed-input.js";
+import { feedUrlOf, keptPassphraseError, MAX_FEEDS, MAX_NAME_LENGTH, parseFeedInput, passphraseProblem, pullCredentialTarget } from "./feed-input.js";
 import { credentialTargetMoved } from "../credential-target.js";
 import { PORT_KEYS, parsePorts } from "./ports.js";
 import { isRecord } from "../../types/is-record.js";
@@ -53,6 +53,7 @@ export function assertVideoBundle(raw: unknown, currentPorts: VideoPorts): Video
     throw new Error(`This video feeds file is version ${String(raw.version).slice(0, 20)}; this server reads version 1.`);
   }
   if (!Array.isArray(raw.feeds)) throw new Error("That file has no list of feeds in it.");
+  if (raw.feeds.length > MAX_FEEDS) throw new Error(`The file lists ${raw.feeds.length} feeds; this server keeps at most ${MAX_FEEDS}.`);
 
   const seen = new Set<string>();
   for (const [i, entry] of raw.feeds.entries()) {
@@ -207,13 +208,14 @@ export async function planImport(
   for (const entry of bundle.feeds as unknown as Record<string, unknown>[]) {
     const id = entry.id as string;
     const source = isRecord(entry.source) ? entry.source : null;
-    const rawKind = source && typeof source.kind === "string" ? source.kind : "unknown";
-    const label = typeof entry.name === "string" && entry.name.trim() ? entry.name.trim() : id;
+    // Echoed in the review as the file has them, so cut to what a valid feed could hold.
+    const rawKind = source && typeof source.kind === "string" ? source.kind.slice(0, 20) : "unknown";
+    const label = typeof entry.name === "string" && entry.name.trim() ? entry.name.trim().slice(0, MAX_NAME_LENGTH) : id;
     const invalid = (error: string): FeedPlan => ({
       preview: { id, name: label, kind: rawKind, status: "invalid", differences: [], error },
     });
 
-    const parsed = parseFeedInput(entry, kinds);
+    const parsed = parseFeedInput(entry, kinds, undefined, feedUrlOf(local.get(id)?.source));
     if (!parsed.ok) {
       plans.push(invalid(parsed.error));
       continue;

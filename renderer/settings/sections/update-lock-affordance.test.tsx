@@ -60,10 +60,20 @@ const reads = readLedger();
 let restarts: Record<string, unknown>[] = [];
 /** What POST /api/update/restart answers, in order; once used up, 200. */
 let restartReplies: { status: number; json: unknown }[] = [];
+/** Every POST /api/update/track, as its body, and what it answers, in order; once used up, 200. */
+let tracks: Record<string, unknown>[] = [];
+let trackReplies: { status: number; json: unknown }[] = [];
+/** What handleApplyUpdate hands back, in order: a 409's reasons, or null. */
+let applyReplies: (string[] | null)[] = [];
 
 (globalThis as unknown as { fetch: unknown }).fetch = async (url: string, init?: { method?: string; body?: string }) => {
   // The live-update subscription is nobody's read; see isPlumbing.
   if (isPlumbing(url)) return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
+  if (init?.method === "POST" && url.includes("/api/update/track")) {
+    tracks.push(init.body ? (JSON.parse(init.body) as Record<string, unknown>) : {});
+    const r = trackReplies.shift() ?? { status: 200, json: { phase: "updating" } };
+    return { ok: r.status < 400, status: r.status, statusText: "", json: async () => r.json, text: async () => JSON.stringify(r.json) };
+  }
   if (init?.method === "POST" && url.includes("/api/update/restart")) {
     restarts.push(init.body ? (JSON.parse(init.body) as Record<string, unknown>) : {});
     const r = restartReplies.shift() ?? { status: 200, json: { ok: true } };
@@ -83,7 +93,7 @@ const { ConfirmHost, TooltipProvider } = await import("../../components/ui/index
 const { setDisplayHourCycle } = await import("../../lib/clock-format.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
-beforeEach(() => { cleanup(); reads.reset(); lockReply = { active: false, reasons: [] }; restarts = []; restartReplies = []; });
+beforeEach(() => { cleanup(); reads.reset(); lockReply = { active: false, reasons: [] }; restarts = []; restartReplies = []; tracks = []; trackReplies = []; applyReplies = []; });
 afterEach(async () => { cleanup(); await settle(); });
 
 /** Every apply the panel asked for, with the override flag it passed. */
@@ -123,7 +133,7 @@ async function mount(over: Partial<UpdateStatus> = {}, panel: Partial<Parameters
   applied = [];
   const handlers = {
     handleCheckUpdates: async () => {},
-    handleApplyUpdate: async (override?: boolean) => { applied.push(override); },
+    handleApplyUpdate: async (override?: boolean) => { applied.push(override); return applyReplies.shift() ?? null; },
     handleSetAutoUpdate: async () => {},
   };
   // The operator app wraps everything in a TooltipProvider (renderer/app/index.tsx);
@@ -362,3 +372,42 @@ describe("Restart and the server's lock", () => {
     await eventually(() => assert.deepEqual(restarts, [{}, { override: true }]));
   });
 });
+
+// A lock the page had not read (it began after, or the service state became unknown):
+// the server refuses 409 with its reasons, and Update now and Switch track ask the same
+// override question Restart asks, once, rather than only toasting the refusal.
+describe("Update now and Switch track and a lock the page had not read", () => {
+  const dialog = () => screen.findByRole("alertdialog");
+  const press = async (name: string) => {
+    fireEvent.click(within(await dialog()).getByRole("button", { name }));
+    await settle();
+  };
+
+  test("Update now: the 409's reasons are asked about, then the update is sent with override", async () => {
+    await mount();
+    applyReplies = [["A PCO service, if one is live"]];
+    fireEvent.click(button("Update now"));
+    await settle();
+    await press("Update now");
+    await eventually(() => assert.deepEqual(applied, [undefined]));
+    assert.ok(((await dialog()).textContent ?? "").includes("would interrupt: A PCO service, if one is live"));
+    await press("Override & update anyway");
+    await eventually(() => assert.deepEqual(applied, [undefined, true]));
+  });
+
+  test("Switch track: the 409's reasons are asked about, then the switch is sent with override", async () => {
+    await mount({ restartPending: false });
+    trackReplies = [{ status: 409, json: { error: "locked", locked: true, reasons: ["SPL is recording"] } }];
+    pickOtherTrack();
+    await settle();
+    fireEvent.click(button("Switch"));
+    await settle();
+    await press("Switch track");
+    await eventually(() => assert.equal(tracks.length, 1));
+    assert.ok(((await dialog()).textContent ?? "").includes("interrupting: SPL is recording"));
+    await press("Override & switch");
+    await eventually(() => assert.equal(tracks.length, 2));
+    assert.equal(tracks[1].override, true);
+  });
+});
+

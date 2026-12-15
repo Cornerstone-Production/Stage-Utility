@@ -7,8 +7,9 @@
 // means "handled, stop" (see RouteCtx). Ordering within this module is preserved.
 
 import { errorMessage } from "../errors.js";
-import { isStringList } from "../../types/is-record.js";
-import { type RouteCtx, json, error, readJsonObject, replyFailure } from "./context.js";
+import { isNameList } from "../../types/is-record.js";
+import { barConfigStore, MAX_BAR_ITEM_LENGTH, MAX_BAR_ITEMS } from "../bar-config-store.js";
+import { type RouteCtx, json, error, readJsonObject, replyFailure, typedFields } from "./context.js";
 import { hostNames } from "../host-names.js";
 import { refuseUnansweredHost } from "./host-name-routes.js";
 import { stageController } from "../stage-controller.js";
@@ -28,13 +29,12 @@ export async function displaySettingsRoutes(c: RouteCtx): Promise<void> {
     // rejected now that its absence is legal.
     if (method === "POST" && pathname === "/api/bar-items") {
       const body = await readJsonObject(req);
-      if (body.items !== undefined && !isStringList(body.items)) {
-        error(res, "body.items must be a string[]");
-        return;
-      }
-      if (body.mobileItems !== undefined && !isStringList(body.mobileItems)) {
-        error(res, "body.mobileItems must be a string[]");
-        return;
+      // Bounded: both sets ride every state broadcast.
+      for (const key of ["items", "mobileItems"] as const) {
+        if (body[key] !== undefined && !isNameList(body[key], MAX_BAR_ITEMS, MAX_BAR_ITEM_LENGTH, barConfigStore.get()[key])) {
+          error(res, `body.${key} must be at most ${MAX_BAR_ITEMS} item ids of up to ${MAX_BAR_ITEM_LENGTH} characters`);
+          return;
+        }
       }
       if (body.items === undefined && body.mobileItems === undefined) {
         error(res, "body.items or body.mobileItems (string[]) required");
@@ -166,10 +166,8 @@ export async function displaySettingsRoutes(c: RouteCtx): Promise<void> {
     // persisted. Filed here beside the other settings setters rather than under
     // /api/settings/, which was a path shape nothing else in this app uses.
     if (method === "POST" && pathname === "/api/baptism-auto-start") {
-      const body = await readJsonObject(req);
-      const patch: Parameters<typeof stageController.setBaptismAutoStart>[0] = {};
-      if (typeof body.enabled === "boolean") patch.enabled = body.enabled;
-      if (typeof body.testimonyKeyword === "string") patch.testimonyKeyword = body.testimonyKeyword;
+      const patch = typedFields(res, await readJsonObject(req), { enabled: "boolean", testimonyKeyword: "string" });
+      if (!patch) return;
       if (Object.keys(patch).length === 0) {
         error(res, "body.enabled (boolean) or body.testimonyKeyword (string) required");
         return;
