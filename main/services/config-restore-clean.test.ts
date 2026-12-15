@@ -92,6 +92,15 @@ describe("a restored notes.json", () => {
   });
 });
 
+describe("a restored saved-colors.json", () => {
+  it("drops an entry that is not a color, on one line, and keeps the rest", async (t) => {
+    const lines = captureConsole(t, "warn");
+    await configSnapshot.apply(bundle({ "saved-colors.json": ["#2dd496", 42, "  ", "the blue from last year", "rgba(45,212,150,0.1)"] }));
+    assert.deepEqual(await onDisk("saved-colors.json"), ["#2dd496", "rgba(45,212,150,0.1)"]);
+    assert.equal(said(lines).length, 1, said(lines).join("\n"));
+  });
+});
+
 describe("a restored slots.json", () => {
   it("says what a load leaves aside or drops: an entry that is not a board map, and a junk pending merge", async (t) => {
     const lines = captureConsole(t, "warn");

@@ -147,7 +147,7 @@ const BAD: Record<string, { value: unknown; says: string }> = {
   "presets.json": { value: { p1: { name: "Sunday" } }, says: "must be a list" },
   "rosstalk-settings.json": { value: { simulate: 1 }, says: "simulate" },
   "rosstalk-targets.json": { value: [{ id: "rt1", name: 5, enabled: false, config: {} }], says: "name" },
-  "saved-colors.json": { value: ["#ff0000", 42], says: "list of text" },
+  "saved-colors.json": { value: { colors: ["#ff0000"] }, says: "must be a list" },
   "scores-favourites.json": { value: { favourites: "nfl" }, says: "favourites" },
   "servicecue-config.json": { value: ["123"], says: "object" },
   // Only a file that is not a list: a bad field in one layout restores around it.

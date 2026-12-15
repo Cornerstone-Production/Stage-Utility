@@ -528,8 +528,8 @@ cleared, and nothing that runs in the background is paused.
 
 The ServiceCue layouts, landing page settings and category roles, the mic slots
 and saved layouts, the views, the screens' names, the settings lists of text, the
-notes and the context bar are the exception: one bad field in them never refuses
-the restore.
+notes, the saved colors and the context bar are the exception: one bad field in
+them never refuses the restore.
 
 - **Mic slots.** A slot, a slot list, a plan's slot exception or a board entry that
   no reader can use is kept as stored for the reader to skip. A slot board's blank
@@ -551,6 +551,7 @@ the restore.
 - **Notes.** A note's text that is not text, or checklist rows that are not
   `{id, text, done}`, is dropped and the rest of that note kept; an entry whose
   key is not an object id is left out.
+- **Saved colors.** An entry that is not a color the picker reads is dropped.
 - **Context bar.** An item set that is not a list is kept as stored and read as no
   items.
 - **ServiceCue.** A field that fails its check is dropped (a malformed layout
