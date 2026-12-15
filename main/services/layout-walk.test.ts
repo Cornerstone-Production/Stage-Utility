@@ -127,6 +127,15 @@ describe("what a route takes is what a walker visits", () => {
     ["a list", [{ config: {} }]],
     ["null", null],
   ];
+  // Agreement alone stays green if both sides take `config: []`: say what each does.
+  test("config: [] is neither walked nor taken by a route", async () => {
+    const { isLayoutBody } = await import("../types/views.js");
+    const visited: unknown[] = [];
+    walkLayoutObjects([{ id: "a", config: [] }] as never, (x) => void visited.push(x));
+    assert.deepEqual(visited, []);
+    assert.equal(isLayoutBody(layout([{ id: "a", config: [] }])), false);
+  });
+
   for (const [what, o] of SHAPES) {
     test(what, async () => {
       const { isLayoutBody } = await import("../types/views.js");
