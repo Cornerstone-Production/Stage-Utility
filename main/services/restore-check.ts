@@ -20,7 +20,8 @@
 // its rules lazily where a static import would be a cycle.
 
 import { errorMessage } from "./errors.js";
-import { cutText, isOneLine, isRecord } from "../types/is-record.js";
+import { cutText, fitOneLine, isOneLine, isRecord } from "../types/is-record.js";
+import { MAX_VIEW_NAME } from "../types/views.js";
 import { isSafeKey } from "./safe-key.js";
 import { scrub } from "./scrub.js";
 
@@ -145,6 +146,23 @@ export function boundedNames(v: unknown, what: string, maxItems: number, maxLen:
   return fit.slice(0, maxItems);
 }
 
+/**
+ * A view, screen, saved layout or group name as a rename would take it (one line
+ * of at most MAX_VIEW_NAME characters), fitted rather than refused: a name that
+ * is not text, or fits to nothing, is restored as `fallback` (the entry's id),
+ * and either change is said on one line.
+ */
+export function restoredName(area: string, what: string, name: unknown, fallback: string): string {
+  if (isOneLine(name, MAX_VIEW_NAME)) return name;
+  if (typeof name !== "string") {
+    restoredAround(area, what, name, `restored as "${fallback}"`);
+    return fallback;
+  }
+  const fit = fitOneLine(name, MAX_VIEW_NAME) || fallback;
+  restoredAround(area, what, name, `not one line of at most ${MAX_VIEW_NAME} characters; restored as "${fit}"`);
+  return fit;
+}
+
 /** Refuse an object keyed by a name that reaches the prototype chain. */
 export function safeKeys(obj: Record<string, unknown>, what: string): void {
   for (const k of Object.keys(obj)) if (!isSafeKey(k)) refuse(`${what} has a key that is not allowed ("${k}")`);
@@ -173,8 +191,8 @@ export function namedEntries(raw: unknown, what: string): Record<string, unknown
 /**
  * A saved-layout or saved-group library, restored around rather than refused: an
  * entry that is not an object with a text id, or whose `body` a reader cannot
- * use, is left out, and a name that is not text is restored as the id, each on
- * one [config-snapshot] line. Only a file that is not a list is refused.
+ * use, is left out, and a name a rename would refuse is fitted (restoredName),
+ * each on one [config-snapshot] line. Only a file that is not a list is refused.
  */
 export function libraryEntries(raw: unknown, what: string, noun: string, body: (e: Record<string, unknown>) => boolean): unknown[] {
   return asArray(raw, what).flatMap((e, i) => {
@@ -182,9 +200,8 @@ export function libraryEntries(raw: unknown, what: string, noun: string, body: (
       restoredAround("layout-library", `${noun} ${i + 1}`, e, "not one a reader can use; left out");
       return [];
     }
-    if (typeof e.name === "string") return [e];
-    restoredAround("layout-library", `${noun} ${e.id}'s name`, e.name, `restored as "${e.id}"`);
-    return [{ ...e, name: e.id }];
+    const name = restoredName("layout-library", `${noun} ${e.id}'s name`, e.name, e.id);
+    return [name === e.name ? e : { ...e, name }];
   });
 }
 

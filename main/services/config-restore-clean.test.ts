@@ -124,6 +124,19 @@ describe("restored saved layouts and groups", () => {
     assert.deepEqual((await onDisk("layout-groups.json")).map((e: { id: string; name: string }) => [e.id, e.name]), [["g-1", "g-1"]]);
     assert.equal(said(lines).length, 3, said(lines).join("\n"));
   });
+
+  it("fit a name a rename would refuse to one line of 80 characters, on one line each", async (t) => {
+    const lines = captureConsole(t, "warn");
+    const layout = { version: 1, canvas: { width: 1920, height: 1080 }, objects: [] };
+    const object = { id: "o", x: 0, y: 0, w: 1, h: 1, z: 0, config: { type: "text" } };
+    await configSnapshot.apply(bundle({
+      "layout-templates.json": [{ id: "t-1", name: "l".repeat(2000), layout }],
+      "layout-groups.json": [{ id: "g-1", name: "Header\nrow", object }],
+    }));
+    assert.equal((await onDisk("layout-templates.json"))[0].name, "l".repeat(80));
+    assert.equal((await onDisk("layout-groups.json"))[0].name, "Header row");
+    assert.equal(said(lines).length, 2, said(lines).join("\n"));
+  });
 });
 
 describe("a restored bar-config.json", () => {

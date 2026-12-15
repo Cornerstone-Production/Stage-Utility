@@ -539,6 +539,10 @@ are the exception: one bad field in them never refuses the restore.
 - **Saved layouts.** One with no id is left out, a blank name is restored as
   `Saved layout <n>`, and slots that are not a list are kept, with that layout's
   recall refused until it is saved over.
+- **Layout library.** A saved layout or group with no text id, or whose layout
+  or object no reader can use, is left out. A name that is not one line of at
+  most 80 characters is cut to one, and a name that is not text is restored as
+  the id.
 - **Views.** A view whose id is not allowed or listed twice, or whose kind this
   app does not have, is left out; any other field that fails its check (a flag
   that is not true or false, a surface, a layout, a board id) is dropped back to

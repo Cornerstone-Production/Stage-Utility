@@ -8,11 +8,11 @@
 
 import type { View } from "../types/stage.js";
 import { isSelectionList } from "../types/calendar.js";
-import { isDisplayKind, isLayoutShape, isSlotsLayoutValue, MAX_VIEW_NAME } from "../types/views.js";
+import { isDisplayKind, isLayoutShape, isSlotsLayoutValue } from "../types/views.js";
 import { DataStore, type KeepAside } from "./data-store.js";
-import { fitOneLine, isOneLine, isRecord } from "../types/is-record.js";
+import { isRecord } from "../types/is-record.js";
 import { scrub } from "./scrub.js";
-import { asArray, checked, restoredAround } from "./restore-check.js";
+import { asArray, checked, restoredAround, restoredName } from "./restore-check.js";
 import { adoptLegacyViewFields } from "./servicecue-legacy-names.js";
 import { isSafeKey } from "./safe-key.js";
 
@@ -59,14 +59,7 @@ const restoreCheck = checked((raw) => {
       said(`${what}'s ${k}`, v[k], outcome);
       delete v[k];
     };
-    if (typeof v.name !== "string") {
-      said(`${what}'s name`, v.name, `restored as "${id}"`);
-      v.name = id;
-    } else if (!isOneLine(v.name, MAX_VIEW_NAME)) {
-      const was = v.name;
-      v.name = fitOneLine(was, MAX_VIEW_NAME) || id;
-      said(`${what}'s name`, was, `not one line of at most ${MAX_VIEW_NAME} characters; restored as "${v.name}"`);
-    }
+    v.name = restoredName("stage-controller", `${what}'s name`, v.name, id);
     if (v.layout !== undefined && v.layout !== null && !isLayoutShape(v.layout)) drop("layout", "not a layout; dropped, so the view starts empty");
     if (v.slotsLayout !== undefined && !isSlotsLayoutValue(v.slotsLayout)) drop("slotsLayout");
     for (const k of ["boardId", "serviceCueLayoutId", "ndiSource"]) {

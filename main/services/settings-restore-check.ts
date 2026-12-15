@@ -17,9 +17,9 @@
 
 import { isRotation, isVideoMode } from "../types/output-format.js";
 import { isUpdateMode } from "../types/state.js";
-import { fitOneLine, isOneLine, MAX_PATH_LENGTH } from "../types/is-record.js";
+import { isOneLine, MAX_PATH_LENGTH } from "../types/is-record.js";
 import { isStorableTextSize } from "../types/text-size.js";
-import { isDisplayKind, MAX_VIEW_NAME } from "../types/views.js";
+import { isDisplayKind } from "../types/views.js";
 import { ICON_IMAGE_KEYS, iconPngProblem, isTabBackground, parseCrop, type IconImageField } from "./app-icon.js";
 import { isValidTimeZone } from "./app-timezone.js";
 import { brandingImageProblem, looksLikeStoredRef } from "./branding-image-store.js";
@@ -36,6 +36,7 @@ import {
   textList,
   textOrNull,
   restoredAround,
+  restoredName,
   uniqueIds,
 } from "./restore-check.js";
 import { isSafeKey } from "./safe-key.js";
@@ -204,8 +205,7 @@ const outputs: KeyCheck = (v, k) => {
     required(o.id, "string", `${what}'s id`);
     if (!OUTPUT_ID.test(o.id as string) || !isSafeKey(o.id as string)) refuse(`${what}'s id is not allowed`);
     // Fitted, never refused: a name a save would not take is restored as one it would.
-    const name = isOneLine(o.name, MAX_VIEW_NAME) ? o.name : (typeof o.name === "string" && fitOneLine(o.name, MAX_VIEW_NAME)) || (o.id as string);
-    if (name !== o.name) restoredAround("settings", `${what}'s name`, o.name, `not one line of text of at most ${MAX_VIEW_NAME} characters; restored as "${name}"`);
+    const name = restoredName("settings", `${what}'s name`, o.name, o.id as string);
     optional(o.slug, "string", `${what}'s address`);
     const slug = typeof o.slug === "string" ? o.slug.trim().toLowerCase() : "";
     if (slug) {
