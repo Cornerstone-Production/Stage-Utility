@@ -1300,11 +1300,12 @@ export class StageController {
   // ── Service type ──────────────────────────────────────────────────────
 
   async listServiceTypes(): Promise<ServiceTypeDTO[]> {
-    return pcoService.listServiceTypes();
+    // The account read is this method's not-configured check, ahead of the read.
+    return pcoService.listServiceTypes(pcoService.account());
   }
 
   async setServiceType(id: string): Promise<StageState> {
-    const types = await pcoService.listServiceTypes();
+    const types = await pcoService.listServiceTypes(pcoService.account());
     const found = types.find((t) => t.id === id);
     if (!found) throw new Error(`Service type ${id} not found`);
 
