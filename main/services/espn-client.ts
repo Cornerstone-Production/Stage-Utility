@@ -10,6 +10,8 @@
 // Every response is returned as parsed JSON and NOT interpreted here: the fold
 // lives in scores-parse.ts so it can be tested against a fixture with no network.
 
+import { parseJsonResponse } from "./parse-json.js";
+
 const BASE = "https://site.api.espn.com/apis/site/v2/sports";
 
 /** ESPN's own cache-control on the scoreboard is max-age=10; six seconds is a
@@ -25,7 +27,7 @@ async function getJson(url: string): Promise<unknown> {
   // codebase-wide convention (see reaper-service.ts).
   const res = await fetch(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
   if (!res.ok) throw new Error(`ESPN returned HTTP ${res.status} for ${url}`);
-  return await res.json();
+  return await parseJsonResponse(res, "ESPN's answer");
 }
 
 /**

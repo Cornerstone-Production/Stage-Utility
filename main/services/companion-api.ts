@@ -49,6 +49,7 @@ import {
   substituteVariables,
 } from "./companion-export.js";
 import { armTimeout } from "./timers.js";
+import { parseJsonResponse } from "./parse-json.js";
 
 /** Companion's default HTTP/web port. */
 export const DEFAULT_COMPANION_PORT = 8000;
@@ -331,7 +332,7 @@ class CompanionApi {
         console.warn(`[companion] export unavailable: ${scrub(reason)}`);
         return { ok: false, reason };
       }
-      const raw: unknown = await res.json();
+      const raw = await parseJsonResponse(res, "Companion's export");
       const buttons = parseButtons(raw);
       const pairs = findPairs(buttons);
       const build = exportBuild(raw);
@@ -495,7 +496,7 @@ class CompanionApi {
       if (!res.ok) {
         return { ok: false, unsupported: false, reason: `Companion answered HTTP ${res.status}` };
       }
-      const health = summariseConnections(parseConnections(await res.json()));
+      const health = summariseConnections(parseConnections(await parseJsonResponse(res, "Companion's connection list")));
       this.connections = { at: Date.now(), health };
       return { ok: true, health, cachedAt: this.connections.at };
     } catch (e) {
