@@ -7,11 +7,25 @@
 
 import { type RouteCtx, json, error, MAX_IMAGE_BODY_BYTES, readJsonObject, typedFields } from "./context.js";
 import { stageController } from "../stage-controller.js";
-import { isTabBackground, parseAppIcon, parseCrop } from "../app-icon.js";
+import { ICON_IMAGE_KEYS, isTabBackground, parseAppIcon, parseCrop, type IconImageField } from "../app-icon.js";
 import { brandingImageProblem, isStoredBrandingImage, looksLikeStoredRef } from "../branding-image-store.js";
 import { isHex6 } from "../settings-rules.js";
 import { appNameProblem } from "../app-name.js";
 import { NO_TAB_BACKGROUND } from "../install-metadata.js";
+import { isDataUrl, readImageDataUrl } from "../image-files.js";
+import { loadSharp } from "../sharp-load.js";
+
+async function uploadProblem(value: string): Promise<string | null> {
+  const image = readImageDataUrl(value, { checkContent: true });
+  if ("problem" in image) return "must be a supported image in a base64 data URL.";
+  const sharp = await loadSharp();
+  try {
+    await sharp(image.bytes, { failOn: "warning" }).stats();
+  } catch {
+    return "could not be decoded as an image.";
+  }
+  return null;
+}
 
 export async function brandingRoutes(c: RouteCtx): Promise<void> {
   const { req, res, pathname, url, method } = c;
@@ -51,30 +65,23 @@ export async function brandingRoutes(c: RouteCtx): Promise<void> {
       // and saves that same value back with the new crop: refusing it made every
       // Adjust fail with a 400 (the pre-crop original is only ever stored as a file
       // once it has been saved once). It must be a file this store actually holds.
-      const validateImage = async (
-        key: "logo" | "logoOriginal" | "emptyLogo" | "emptyLogoOriginal" | "avatar" | "avatarOriginal",
-      ): Promise<boolean> => {
-        if (!(key in body)) return true;
+      const validateSource = async (value: unknown, field: string): Promise<boolean> => {
+        const problem = isDataUrl(value) ? await uploadProblem(value)
+          : looksLikeStoredRef(value) && !(await isStoredBrandingImage(value)) ? "names an image that is not stored." : null;
+        if (problem) error(res, `${field} ${problem}`);
+        return problem === null;
+      };
+      for (const key of ["logo", "logoOriginal", "emptyLogo", "emptyLogoOriginal", "avatar", "avatarOriginal"]) {
+        if (!(key in body)) continue;
         const v = body[key];
-        const storedRefAllowed = key.endsWith("Original");
-        const problem = brandingImageProblem(v, storedRefAllowed);
+        const problem = brandingImageProblem(v, key.endsWith("Original"));
         if (problem) {
           error(res, `body.${key} ${problem}`);
-          return false;
+          return;
         }
-        if (storedRefAllowed && looksLikeStoredRef(v) && !(await isStoredBrandingImage(v))) {
-          error(res, `body.${key} names an image that is not stored`);
-          return false;
-        }
+        if (!(await validateSource(v, `body.${key}`))) return;
         partial[key] = v;
-        return true;
-      };
-      if (!(await validateImage("logo"))) return;
-      if (!(await validateImage("logoOriginal"))) return;
-      if (!(await validateImage("emptyLogo"))) return;
-      if (!(await validateImage("emptyLogoOriginal"))) return;
-      if (!(await validateImage("avatar"))) return;
-      if (!(await validateImage("avatarOriginal"))) return;
+      }
 
       const readCrop = (key: "logoCrop" | "emptyLogoCrop" | "avatarCrop"): void => {
         if (key in body) partial[key] = parseCrop(body[key]);
@@ -90,9 +97,10 @@ export async function brandingRoutes(c: RouteCtx): Promise<void> {
           error(res, icon.error);
           return;
         }
-        if (icon.value?.original && looksLikeStoredRef(icon.value.original) && !(await isStoredBrandingImage(icon.value.original))) {
-          error(res, "body.icon.original names an image that is not stored");
-          return;
+        if (icon.value) {
+          for (const key of [...Object.keys(ICON_IMAGE_KEYS) as IconImageField[], "original"] as const) {
+            if (!(await validateSource(icon.value[key], `body.icon.${key}`))) return;
+          }
         }
         partial.icon = icon.value;
       }

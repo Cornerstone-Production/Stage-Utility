@@ -148,16 +148,25 @@ export function isDataUrl(v: unknown): v is string {
   return typeof v === "string" && v.startsWith("data:image/");
 }
 
+export function readImageDataUrl(dataUrl: string, rule: ContentRule): { bytes: Buffer; ext: string } | { problem: string } {
+  const m = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/s.exec(dataUrl.trim());
+  if (!m) return { problem: "expected a base64 data:image/… URL" };
+  const mime = m[1].toLowerCase();
+  const ext = EXT_BY_MIME[mime];
+  if (!ext) return { problem: `unsupported image type: ${m[1]}` };
+  const bytes = Buffer.from(m[2], "base64");
+  if (rule.checkContent && !looksLike(mime, bytes)) return { problem: `not a valid ${mime} image` };
+  return { bytes, ext };
+}
+
 /**
  * Persist a base64 data URL into `<data>/<dirName>/` under a content hash.
  * Returns the `/<dirName>/<hash>.<ext>` reference to store in place of the bytes.
  */
 export async function saveImage(dirName: string, dataUrl: string, rule: ContentRule = { checkContent: true }): Promise<string> {
-  const m = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/s.exec((dataUrl ?? "").trim());
-  if (!m) throw new Error("expected a base64 data:image/… URL");
-  const ext = EXT_BY_MIME[m[1].toLowerCase()];
-  if (!ext) throw new Error(`unsupported image type: ${m[1]}`);
-  return `/${dirName}/${await saveImageBytes(dirName, Buffer.from(m[2], "base64"), ext, rule)}`;
+  const image = readImageDataUrl(dataUrl ?? "", { checkContent: false });
+  if ("problem" in image) throw new Error(image.problem);
+  return `/${dirName}/${await saveImageBytes(dirName, image.bytes, image.ext, rule)}`;
 }
 
 /**
