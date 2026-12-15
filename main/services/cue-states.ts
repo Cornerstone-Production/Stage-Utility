@@ -271,18 +271,26 @@ class CueStates {
   /**
    * The settle re-read in progress per VARIABLE, not per pair: two pairs bound
    * to one variable are one thing to re-read, and a second command on the same
-   * variable restarts the one loop rather than running two.
+   * variable joins the one loop rather than running two. What each pair's press
+   * is waiting for is per BASE, because two pairs can bind one variable with
+   * different values and each needs its own binding to read it by.
    */
   private settling = new Map<
     string,
     {
       timer: NodeJS.Timeout | null;
-      startedAt: number;
-      /** Which way the press went, which is what the re-read is waiting for. */
-      want: "on" | "off";
-      /** The whole binding, so `*` is read as the predicate it is. See stateFor. */
-      binding: StateBinding;
       last: string | null;
+      /** The presses still waiting on this variable, by pair base. */
+      waiting: Map<
+        string,
+        {
+          startedAt: number;
+          /** Which way the press went, which is what the re-read is waiting for. */
+          want: "on" | "off";
+          /** The whole binding, so `*` is read as the predicate it is. See stateFor. */
+          binding: StateBinding;
+        }
+      >;
     }
   >();
 
@@ -374,17 +382,19 @@ class CueStates {
    */
   private startSettling(command: CueCommand, last: string | null): void {
     const variable = command.binding.variable;
+    // A NEW entry, so a read the old loop has out is dropped when it lands (see
+    // settleRead). It keeps what the old loop last saw, so a value that changed
+    // under the old command is not announced twice, and every OTHER pair's press
+    // still waiting on the variable.
     const running = this.settling.get(variable);
     if (running?.timer) cueStatesDeps.clearTimeout(running.timer);
-    this.settling.set(variable, {
-      timer: null,
+    const waiting = new Map(running?.waiting);
+    waiting.set(command.base, {
       startedAt: cueStatesDeps.now(),
       want: command.want,
       binding: command.binding,
-      // A restart keeps what the previous loop last saw, so a value that
-      // changed under the old command is not announced twice.
-      last: running?.last ?? last,
     });
+    this.settling.set(variable, { timer: null, last: running?.last ?? last, waiting });
     this.scheduleSettleRead(variable);
   }
 
@@ -409,7 +419,6 @@ class CueStates {
     const entry = this.settling.get(variable);
     if (!entry) return;
     entry.timer = null;
-    const elapsed = cueStatesDeps.now() - entry.startedAt;
     let result: VariableResult;
     try {
       result = await cueStatesDeps.read(variable);
@@ -418,6 +427,8 @@ class CueStates {
     }
     // Reset, or restarted under a new command, while that read was in flight.
     if (this.settling.get(variable) !== entry) return;
+    // After the await: a read that took three seconds is three seconds of the wait.
+    const now = cueStatesDeps.now();
 
     if ("value" in result) {
       if (result.value !== entry.last) {
@@ -426,27 +437,27 @@ class CueStates {
         this.invalidate();
         for (const listener of settleListeners) listener(variable);
       }
-      // stateFor, NOT `value === wantValue`: an off value of `*` means
-      // "anything that is not the on value", and compared literally a pair
-      // bound on `Recording` / off `*` never settles. See cue-pairs.ts.
-      if (stateFor(entry.binding, result.value) === entry.want) {
-        this.settling.delete(variable);
+      for (const [base, press] of entry.waiting) {
+        // stateFor, NOT `value === wantValue`: an off value of `*` means
+        // "anything that is not the on value", and compared literally a pair
+        // bound on `Recording` / off `*` never settles. See cue-pairs.ts.
+        if (stateFor(press.binding, result.value) !== press.want) continue;
+        entry.waiting.delete(base);
         console.log(
           `[cues] state of ${scrub(variable)} settled to ${scrub(result.value)} ` +
-            `after ${scrub(Math.round(elapsed / 1000))} s`,
+            `after ${scrub(Math.round((now - press.startedAt) / 1000))} s`,
         );
-        return;
       }
     }
-
-    if (cueStatesDeps.now() - entry.startedAt >= SETTLE_MS) {
-      this.settling.delete(variable);
+    for (const [base, press] of entry.waiting) {
+      if (now - press.startedAt < SETTLE_MS) continue;
+      entry.waiting.delete(base);
       console.warn(
         `[cues] state of ${scrub(variable)} did not settle within ${scrub(SETTLE_MS / 1000)} s`,
       );
-      return;
     }
-    this.scheduleSettleRead(variable);
+    if (entry.waiting.size === 0) this.settling.delete(variable);
+    else this.scheduleSettleRead(variable);
   }
 
   private async readOnce(): Promise<CueStatesAnswer> {
