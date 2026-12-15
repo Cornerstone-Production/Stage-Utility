@@ -325,6 +325,10 @@ warning is yours to fix. Two cheap checks run on every pull request and are wort
 running first: `node scripts/check-public-hygiene.ts` (see
 [Public hygiene](#public-hygiene)) and `node scripts/check-commit-subjects.ts`.
 
+`npm test` runs three test files at once (`--test-concurrency=3` in
+`scripts/run-tests.ts`), so two runs side by side still leave cores free; a later
+`--test-concurrency` passed after `--` wins.
+
 CI runs them side by side rather than one after another: lint, type-check, build
 and the audit in one job, the test suite split across four more with
 `npm test -- --test-shard=N/4`, and the public ServiceCue Worker package
