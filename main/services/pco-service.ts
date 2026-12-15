@@ -792,6 +792,11 @@ class PcoService {
     return (await this.listServiceTypes({ appId, secret })).length;
   }
 
+  /** Whether `acct` is still the account in use: for a read that ran across a configure. */
+  inUse(acct: PcoAccount): boolean {
+    return acct.appId === this.appId && secretsMatch(acct.secret, this.secret ?? "");
+  }
+
   /** The account in use, for one read to make all its requests with. */
   account(): PcoAccount {
     if (!this.appId || !this.secret) throw new PcoNotConfigured();
@@ -1544,7 +1549,7 @@ class PcoService {
    * `listUpcomingPlans`: a past plan must never be auto-selected, and a window
    * derived from one would already have closed.
    */
-  async listRecentPlans(serviceTypeId: string, days = 30, acct = this.account()): Promise<PlanDTO[]> {
+  async listRecentPlans(serviceTypeId: string, acct = this.account(), days = 30): Promise<PlanDTO[]> {
     const cacheKey = `plans:past:${acct.appId}:${serviceTypeId}:${days}`;
     const cached = this.cacheGet<PlanDTO[]>(cacheKey);
     if (cached) return cached;

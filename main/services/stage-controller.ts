@@ -1300,11 +1300,11 @@ export class StageController {
   // ── Service type ──────────────────────────────────────────────────────
 
   async listServiceTypes(): Promise<ServiceTypeDTO[]> {
-    return pcoService.listServiceTypes(pcoService.account());
+    return pcoService.listServiceTypes();
   }
 
   async setServiceType(id: string): Promise<StageState> {
-    const types = await pcoService.listServiceTypes(pcoService.account());
+    const types = await pcoService.listServiceTypes();
     const found = types.find((t) => t.id === id);
     if (!found) throw new Error(`Service type ${id} not found`);
 
@@ -1346,7 +1346,7 @@ export class StageController {
     // Said once per outage of the type, not once per list: every open picker asks.
     const key = `recent:${serviceTypeId}`;
     const [past, future] = await Promise.all([
-      pcoService.listRecentPlans(serviceTypeId, undefined, acct).then(
+      pcoService.listRecentPlans(serviceTypeId, acct).then(
         (plans) => {
           const back = this.plansOutage.ok(key, Date.now());
           if (back.log) console.log(`[plans] the last 30 days of plans for service type ${scrub(serviceTypeId)} can be read again${scrub(back.note)}`);
@@ -1392,7 +1392,7 @@ export class StageController {
     const ahead = upcoming ?? (await pcoService.listUpcomingPlans(serviceTypeId, acct));
     const found = ahead.find((p) => p.id === id);
     if (found) return found;
-    const recent = await pcoService.listRecentPlans(serviceTypeId, undefined, acct);
+    const recent = await pcoService.listRecentPlans(serviceTypeId, acct);
     return recent.find((p) => p.id === id) ?? null;
   }
 
@@ -1738,7 +1738,7 @@ export class StageController {
    * or none (the items' own order). The note-categories route and Home's row read the
    * categories themselves, and still fail.
    */
-  private noteCategoryOrder(serviceTypeId: string, acct = pcoService.account()): Promise<string[]> {
+  private noteCategoryOrder(serviceTypeId: string, acct?: PcoAccount): Promise<string[]> {
     return this.rundownPart({
       what: "note categories",
       serviceTypeId,
@@ -2383,10 +2383,10 @@ export class StageController {
 
   /** Whether the followed plan's service ended more than the rollover grace ago.
    *  An end that cannot be read is not over: the plan is not dropped on a guess. */
-  private async followedPlanOver(): Promise<boolean> {
+  private async followedPlanOver(acct?: PcoAccount): Promise<boolean> {
     if (!this.state.serviceTypeId || !this.state.planId) return false;
     if (this.followedPlanLive()) return false;
-    return (await this.planEnd(this.state.serviceTypeId, this.state.planId))?.over === true;
+    return (await this.planEnd(this.state.serviceTypeId, this.state.planId, acct))?.over === true;
   }
 
   /**
@@ -2397,14 +2397,14 @@ export class StageController {
    * the rollover fired, the scan picked the same plan back, and a retry was armed.
    * Not the live check: each caller asks that in its own place.
    */
-  private async planEnd(serviceTypeId: string, planId: string): Promise<{ at: number; over: boolean } | null> {
+  private async planEnd(serviceTypeId: string, planId: string, acct?: PcoAccount): Promise<{ at: number; over: boolean } | null> {
     // A failed read is "cannot say", which every caller reads as not over: the
     // plan is kept rather than dropped on a guess. Said once per outage of the
     // type, not once per live tick.
     const key = `end:${serviceTypeId}`;
     let endIso: string | null;
     try {
-      endIso = await pcoService.getServiceEnd(serviceTypeId, planId);
+      endIso = await pcoService.getServiceEnd(serviceTypeId, planId, acct);
     } catch (err) {
       const decision = this.plansOutage.fail(key, errorMessage(err), Date.now());
       if (decision.log) {
@@ -2520,7 +2520,7 @@ export class StageController {
         // into a burst of concurrent /plan_times calls that PCO answered with 429s.
         let nearest: PlanDTO | null = null;
         for (const p of plans) {
-          if ((await this.planEnd(type.id, p.id))?.over) {
+          if ((await this.planEnd(type.id, p.id, acct))?.over) {
             // Never the followed plan while Planning Center reports it live: a
             // service running long is not finished, whatever its planned end.
             const liveNow = p.id === this.state.planId && type.id === this.state.serviceTypeId && this.followedPlanLive();
@@ -2561,7 +2561,7 @@ export class StageController {
     // on one failed poll, and back on the next good one. The caller logs the throw.
     // Not for a plan already over: keeping it would hold last Sunday on screen
     // until every type answered. That one clears, as an empty week does.
-    if (!best && failed > 0 && !(await this.followedPlanOverSaid())) {
+    if (!best && failed > 0 && !(await this.followedPlanOverSaid(acct))) {
       throw new Error(`could not read the upcoming plans of ${failed} of ${candidates.length} service types; keeping the current plan`);
     }
 
@@ -2569,7 +2569,7 @@ export class StageController {
     // answer says nothing about the followed plan, which may well be sooner: the
     // plan holds, and moves only to one another type reports live now.
     const heldReason = this.state.planId && this.state.serviceTypeId ? failures.get(this.state.serviceTypeId) : undefined;
-    if (best && heldReason !== undefined && !(await this.followedPlanOverSaid())) {
+    if (best && heldReason !== undefined && !(await this.followedPlanOverSaid(acct))) {
       const live = await this.liveElsewhere(answered, acct);
       if (!live.candidate) return overtaken() ? this.state : this.holdFollowedPlan(candidates, heldReason, live.why, opts.surfaceHold === true);
       console.log(
@@ -2637,8 +2637,8 @@ export class StageController {
   }
 
   /** followedPlanOver, said when it decides not to keep the plan. */
-  private async followedPlanOverSaid(): Promise<boolean> {
-    const over = await this.followedPlanOver();
+  private async followedPlanOverSaid(acct?: PcoAccount): Promise<boolean> {
+    const over = await this.followedPlanOver(acct);
     if (over) {
       console.log(`[plans] the followed plan ${scrub(this.state.planId)} (${scrub(this.state.planTitle)}) is over; not keeping it while Planning Center cannot be read in full`);
     }
@@ -3804,6 +3804,13 @@ export class StageController {
           const ends = times.map((x) => (x.endsAt ? Date.parse(x.endsAt) : NaN)).filter(Number.isFinite);
           byPlan.set(key, { open: Math.min(...starts) - leadMs, close: (ends.length ? Math.max(...ends) : Math.max(...starts)) + tailMs });
         }
+      }
+      // Planning Center switched off or to another account while this read ran: what it
+      // found is no longer the schedule, and the run the change started has set or will
+      // set the windows. Left to that run, as an answer from the old account would be.
+      if (!pcoService.inUse(acct)) {
+        console.log("[stage-controller] reconnect windows read under a Planning Center account no longer in use; discarded");
+        return;
       }
       this.windowsByPlan = byPlan;
       this.plansByType = plansByType;
