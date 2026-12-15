@@ -33,6 +33,7 @@ import { StatusIntegration } from "./integration-base.js";
 import { createSseReader, keepSocketAlive } from "./sse-reader.js";
 import { armTimeout, backoffMs, cleared } from "./timers.js";
 import { scrubCause } from "./scrub.js";
+import { parseJson } from "./parse-json.js";
 
 /** Fallback poll only — see streamFallback. Exported so the case that pins the
  *  fallback's demand gate can assert the two cadences rather than "one is
@@ -208,7 +209,7 @@ function getJson(host: string, port: number, path: string): Promise<unknown> {
       res.on("data", (c) => (body += c));
       res.on("end", () => {
         try {
-          resolve(body ? JSON.parse(body) : null);
+          resolve(body ? parseJson(body, "ProPresenter's answer") : null);
         } catch (err) {
           reject(err);
         }
@@ -1258,7 +1259,7 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
 
     let parsed: unknown;
     try {
-      parsed = data ? JSON.parse(data) : null;
+      parsed = data ? parseJson(data, "the frame") : null;
     } catch (err) {
       // Degraded rather than rethrown, for the same reason the playlist read a
       // hundred lines below is: a frame this app cannot read is ONE field going

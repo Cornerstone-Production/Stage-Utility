@@ -47,6 +47,7 @@ import type { StreamStatusDTO } from "../types/stage.js";
 import { StatusIntegration } from "./integration-base.js";
 import { streamStartStore } from "./stream-start-store.js";
 import { plural } from "./plural.js";
+import { parseJsonResponse } from "./parse-json.js";
 
 const API = "https://central.resi.io/api/v3";
 const API_V2 = "https://central.resi.io/api_v2.svc";
@@ -398,7 +399,8 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
       if (res.status === 401) throw new Error("Resi rejected the username or password");
       throw new Error(`Resi returned HTTP ${res.status}`);
     }
-    return (await res.json()) as T;
+    // Never res.json(): its error would quote the answer, and fetchToken reads a token through here.
+    return (await parseJsonResponse(res, "Resi's answer")) as T;
   }
 
   /** Sign in. The one place the credentials are sent, so the test button and the

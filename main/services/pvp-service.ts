@@ -38,6 +38,7 @@ import {
   type PvpStatusDTO,
 } from "../types/pvp.js";
 import { armTimeout } from "./timers.js";
+import { parseJsonResponse } from "./parse-json.js";
 
 /** Active cadence. Governs how fast a cue change reaches a rule, not how smooth
  *  the progress bar is — the bar is interpolated on the client. A 20-second loop
@@ -287,7 +288,7 @@ class PvpService extends StatusIntegration<PvpStatusDTO> {
    *  action can verify itself against exactly the same fold the poll uses. */
   private async fetchWorkspace(t: PvpTarget): Promise<PvpLayerDTO[]> {
     const res = await this.request(t, "/transportState/workspace");
-    const body: unknown = await res.json();
+    const body = await parseJsonResponse(res, "ProVideoPlayer's workspace");
     // A 200 is not enough. parseWorkspace answers [] both for a workspace with
     // no layers and for a response that was never a workspace, and treating the
     // second as the first is how "Connected — 0 layers" would be reported for
@@ -313,7 +314,7 @@ class PvpService extends StatusIntegration<PvpStatusDTO> {
   ): Promise<{ successors: Map<string, string | null> } | { error: string }> {
     try {
       const res = await this.request(t, "/data/playlists");
-      const body: unknown = await res.json();
+      const body = await parseJsonResponse(res, "ProVideoPlayer's playlist tree");
       // The same trap the workspace read guards: PVP's documentation port
       // answers 200 with JSON, and an empty map cached from it would look like a
       // workspace that genuinely has no playlists.

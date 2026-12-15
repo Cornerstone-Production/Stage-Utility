@@ -29,8 +29,8 @@ import { scrub, scrubCause } from "../scrub.js";
 import { secretsStore } from "../secrets.js";
 import { createPushClient, FAILURE_LOG_MAX, failureForLog, problemOf } from "../servicecue-publish-client.js";
 import { checkPublishToken, parsePublishUrl, type PublishOrigin } from "../servicecue-publish-rules.js";
+import { DEPLOY_SECRET_SLOT, PUBLISH_SECRET_SLOT } from "../secret-slots.js";
 import {
-  PUBLISH_SECRET_SLOT,
   forgetPublishToken,
   readPublishToken,
   savePublishToken,
@@ -45,7 +45,6 @@ import {
   forgetDeployCredentials,
   readDeployCredentials,
   saveDeployCredentials,
-  DEPLOY_SECRET_SLOT,
 } from "../servicecue-deploy-store.js";
 import { TOKEN_CHECK_TRIES, type GenerateOutcome, type PublishSettingsDTO, type PublishTestResult, type TokenProgress } from "../../types/servicecue-publish-status.js";
 import { type RouteCtx, json, error, readJsonObject } from "./context.js";

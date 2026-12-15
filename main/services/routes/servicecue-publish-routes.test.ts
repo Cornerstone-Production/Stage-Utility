@@ -22,7 +22,8 @@ const TMP = tempDataDir("stage-publish-routes-", { home: true });
 // Dynamic, after the data directory is chosen: these read it when they load.
 const { serviceCuePublishRoutes } = await import("./servicecue-publish-routes.js");
 const { servicecuePublisher } = await import("../servicecue-publisher-instance.js");
-const { PUBLISH_SECRET_SLOT, readPublishToken, savePublishToken, servicecuePublishStore } = await import("../servicecue-publish-store.js");
+const { PUBLISH_SECRET_SLOT } = await import("../secret-slots.js");
+const { readPublishToken, savePublishToken, servicecuePublishStore } = await import("../servicecue-publish-store.js");
 const { secretsStore } = await import("../secrets.js");
 const { parsePublishUrl } = await import("../servicecue-publish-rules.js");
 const { configSnapshot } = await import("../config-snapshot.js");

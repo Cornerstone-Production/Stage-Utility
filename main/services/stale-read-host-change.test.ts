@@ -100,7 +100,7 @@ test("Resi: a sign-in for the replaced account does not leave its token behind",
   let releaseOld!: () => void;
   globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
     const url = String(input);
-    const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body }) as unknown as Response;
+    const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) }) as unknown as Response;
     if (url.endsWith("/auth/token")) {
       const { username } = JSON.parse(String(init?.body)) as { username: string };
       if (username === "old") {
@@ -140,7 +140,7 @@ test("YouTube: the replaced channel's failure is not reported, and its answer is
   const { youtubeService } = await import("./youtube-service.js");
   const realGlobalFetch = globalThis.fetch;
   const held: { resolve: (r: Response) => void; reject: (e: Error) => void }[] = [];
-  const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body }) as unknown as Response;
+  const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) }) as unknown as Response;
   globalThis.fetch = ((input: unknown, init?: RequestInit) => {
     const key = (init?.headers as Record<string, string> | undefined)?.["X-Goog-Api-Key"];
     if (key === "old-key") return new Promise<Response>((resolve, reject) => held.push({ resolve, reject }));
@@ -215,7 +215,7 @@ test("Scores: a poll for the teams the operator stopped following does not overw
   const { scoresService } = await import("./scores-service.js");
   const realGlobalFetch = globalThis.fetch;
   let releaseOld!: () => void;
-  const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body }) as unknown as Response;
+  const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) }) as unknown as Response;
   const game = (id: string, away: string, home: string) => ({
     id,
     status: { type: { state: "pre" } },
@@ -271,7 +271,7 @@ async function twoResiAccounts(t: TestContext, holdAt: string, fail = false, bef
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { resiService } = await import("./resi-service.js");
   const realGlobalFetch = globalThis.fetch;
-  const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body }) as unknown as Response;
+  const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) }) as unknown as Response;
   let release!: () => void;
   globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
     const url = String(input);
@@ -361,7 +361,7 @@ test("YouTube: the replaced channel's live video is not published as the new one
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { youtubeService } = await import("./youtube-service.js");
   const realGlobalFetch = globalThis.fetch;
-  const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body }) as unknown as Response;
+  const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) }) as unknown as Response;
   let releaseOld!: () => void;
   globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
     const url = String(input);
@@ -400,7 +400,7 @@ test("YouTube: an access token minted for the replaced credentials is not cached
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { youtubeService } = await import("./youtube-service.js");
   const realGlobalFetch = globalThis.fetch;
-  const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body }) as unknown as Response;
+  const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) }) as unknown as Response;
   let releaseOld!: () => void;
   globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
     if (String(input).startsWith("https://oauth2.googleapis.com/token")) {

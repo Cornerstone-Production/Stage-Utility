@@ -124,7 +124,7 @@ test("Resi: an account failing on alternate idle polls is one outage", async (t)
       : url.endsWith("/users/me")
         ? { customerId: "c1" }
         : [];
-    return { ok: true, status: 200, json: async () => body } as unknown as Response;
+    return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) } as unknown as Response;
   }) as typeof fetch;
   const lines: string[] = [];
   const { warn, log } = console;
@@ -242,7 +242,7 @@ test("YouTube: a channel failing on alternate idle polls is one outage", async (
   let ytUp = false;
   globalThis.fetch = (async () => {
     if (!ytUp) throw new Error("fetch failed");
-    return { ok: true, status: 200, json: async () => ({ items: [] }) } as unknown as Response;
+    return { ok: true, status: 200, json: async () => ({ items: [] }), text: async () => JSON.stringify(({ items: [] })) } as unknown as Response;
   }) as typeof fetch;
   const quietLog = console.log;
   t.after(() => {
@@ -272,7 +272,7 @@ test("Scores: an ESPN failing on alternate dormant polls is one outage", async (
   let espnUp = false;
   globalThis.fetch = (async () => {
     if (!espnUp) throw new Error("fetch failed");
-    return { ok: true, status: 200, json: async () => ({ events: [] }) } as unknown as Response;
+    return { ok: true, status: 200, json: async () => ({ events: [] }), text: async () => JSON.stringify(({ events: [] })) } as unknown as Response;
   }) as typeof fetch;
   const { warn, log } = console;
   t.after(() => {
