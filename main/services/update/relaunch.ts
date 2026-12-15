@@ -174,24 +174,38 @@ function launchdKind(kind: InstallKind, appRoot: string): "tarball" | "beta" | "
  * still exit — so a failure to find the launchd job to kick is reported here and
  * on the log, never thrown.
  */
-export function exitForRestart(delayMs: number, code = 0): RelaunchPrep {
+export function exitForRestart(delayMs: number, code = 0, deps: Partial<ExitDeps> = {}): RelaunchPrep {
   // Only launchd's kick waits longer: everywhere else the supervisor keeps its
   // own restart pace (systemd RestartSec, the Windows service's delay).
-  const kickStep = code !== 0 && process.platform === "darwin" ? crashKickStep(crashStreakFile, process.uptime()) : 0;
-  const prep = scheduleRelaunch({ kickStep });
+  const platform = deps.platform ?? process.platform;
+  const kickStep =
+    code !== 0 && platform === "darwin"
+      ? crashKickStep(deps.streakFile ?? crashStreakFile, deps.uptimeSec ?? process.uptime(), deps.now ?? Date.now(), deps.warn ?? console)
+      : 0;
+  const prep = scheduleRelaunch({ ...deps, platform, kickStep });
   // Say so when nothing is coming. A config restore on a hand-run checkout
   // exited cleanly here and the log simply STOPPED mid-sentence — no error, no
   // stack, no last word — so the only available reading was "it crashed". It
   // had not crashed; it had done exactly what it was told, and nothing was
   // watching. One line is the difference between a mystery and a fact.
-  if (!selfRecovers()) {
+  if (!selfRecovers(deps.kind, deps.env)) {
     console.warn(
       "[relaunch] exiting, and NOTHING will start this server again: no service " +
         "manager is known for this install kind. Start it again by hand.",
     );
   }
-  armTimeout(() => process.exit(code), delayMs);
+  armTimeout(() => (deps.exit ? deps.exit(code) : process.exit(code)), delayMs);
   return prep;
+}
+
+/** Everything exitForRestart touches beyond scheduleRelaunch's, so the crash
+ *  path runs under test on any platform without exiting the test runner. */
+export interface ExitDeps extends Omit<RelaunchDeps, "kickStep"> {
+  streakFile: () => string;
+  uptimeSec: number;
+  now: number;
+  warn: Pick<Console, "warn">;
+  exit: (code: number) => void;
 }
 
 /**

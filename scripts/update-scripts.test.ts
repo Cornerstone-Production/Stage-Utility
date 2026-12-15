@@ -424,3 +424,150 @@ describe("the installers ask before they restart, as the update scripts do", () 
   }
 });
 
+// The installers' swap path, run whole: the call to the may-restart function is
+// what a test of the function alone cannot see. A stand-in curl (install.sh) or
+// stand-in cmdlets (install.ps1) serve a fixture release in place of GitHub and
+// pass the may-restart question through to a real server.
+//
+// install.ps1 is not quite whole: off Windows its Administrator check cannot run
+// (WindowsIdentity throws), so that one expression is replaced with $true, and
+// its junction is made as a symlink. Everything from the download to the restart
+// is the real script. Windows PowerShell 5.1 itself is not run here.
+describe("the installers' swap path asks before it restarts", () => {
+  const ROOT = path.dirname(SCRIPTS);
+  const VERSION = "1.0.1";
+  const PLATFORMS = ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64", "win-x64"];
+
+  /** A release archive holding a runtime, and its sha256. */
+  function fixture(dir: string): { archive: string; digest: string } {
+    const pkg = path.join(dir, "pkg");
+    fs.mkdirSync(pkg, { recursive: true });
+    for (const f of ["node", "node.exe"]) fs.writeFileSync(path.join(pkg, f), "#!/bin/sh\n", { mode: 0o755 });
+    const archive = path.join(dir, "fixture.tar.gz");
+    const tar = spawnSync("tar", ["-czf", archive, "-C", pkg, "."], { encoding: "utf8" });
+    assert.equal(tar.status, 0, tar.stderr);
+    const sum = spawnSync("shasum", ["-a", "256", archive], { encoding: "utf8" });
+    const digest = sum.status === 0 ? sum.stdout.split(" ")[0] : spawnSync("sha256sum", [archive], { encoding: "utf8" }).stdout.split(" ")[0];
+    assert.match(digest, /^[0-9a-f]{64}$/);
+    return { archive, digest };
+  }
+
+  function runInstall(script: "install.sh" | "install.ps1", url: string) {
+    const dir = fs.mkdtempSync(path.join(SCRATCH, "swap-"));
+    const { archive, digest } = fixture(dir);
+    const prefix = path.join(dir, "prefix");
+    fs.mkdirSync(prefix);
+    const serverPid = standInServer();
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      STAGE_UPDATE_MODE: "swap",
+      STAGE_VERSION: `v${VERSION}`,
+      STAGE_PREFIX: prefix,
+      STAGE_DATA: path.join(dir, "data"),
+      STAGE_USER: os.userInfo().username,
+      STAGE_UPDATE_RESULT: path.join(dir, "result.json"),
+      STAGE_UPDATE_PROGRESS: path.join(dir, "progress.json"),
+      STAGE_UPDATE_LIVE_LOG: path.join(dir, "live.log"),
+      STAGE_UPDATE_RESTART_PENDING: path.join(dir, "restart-pending"),
+      STAGE_UPDATE_DEFER_RESTART: "",
+      STAGE_UPDATE_SERVER_URL: url,
+      STAGE_UPDATE_SERVER_PID: String(serverPid),
+    };
+    let run;
+    if (script === "install.sh") {
+      // The releases API's pretty-printed form, which install.sh reads line by line.
+      const release = path.join(dir, "release.json");
+      fs.writeFileSync(
+        release,
+        `{\n  "tag_name": "v${VERSION}",\n  "assets": [\n` +
+          PLATFORMS.map((p) => `    {\n      "name": "stage-utility-${VERSION}-${p}.tar.gz",\n      "digest": "sha256:${digest}"\n    }`).join(",\n") +
+          `\n  ]\n}\n`,
+      );
+      const realCurl = spawnSync("sh", ["-c", "command -v curl"], { encoding: "utf8" }).stdout.trim();
+      const bin = path.join(dir, "bin");
+      fs.mkdirSync(bin);
+      fs.writeFileSync(
+        path.join(bin, "curl"),
+        `#!/bin/sh
+case "$*" in
+  *127.0.0.1*) exec "${realCurl}" "$@" ;;
+  *api.github.com*) cat "${release}" ;;
+  *releases/download*) while [ $# -gt 0 ]; do [ "$1" = "-o" ] && out="$2"; shift; done; cp "${archive}" "$out" ;;
+  *) echo "unexpected curl $*" >&2; exit 99 ;;
+esac
+`,
+        { mode: 0o755 },
+      );
+      run = spawnSync("bash", [path.join(ROOT, "install.sh")], { env: { ...env, PATH: `${bin}${path.delimiter}${process.env.PATH}` }, encoding: "utf8" });
+    } else {
+      const source = fs.readFileSync(path.join(ROOT, "install.ps1"), "utf8");
+      const admin = /\$isAdmin = \(\[Security\.Principal\.WindowsPrincipal\][\s\S]*?\.IsInRole\(\[Security\.Principal\.WindowsBuiltInRole\]::Administrator\)/g;
+      assert.equal(source.match(admin)?.length, 1, "install.ps1's Administrator check moved; update this test");
+      const copy = path.join(dir, "install.ps1");
+      fs.writeFileSync(copy, source.replace(admin, "$isAdmin = $true"));
+      const q = (p: string) => `'${p.replace(/'/g, "''")}'`;
+      const shims = `
+function Invoke-WebRequest { param($Uri, $OutFile, [switch]$UseBasicParsing, $TimeoutSec, $MaximumRedirection, $ErrorAction)
+  if ($OutFile) { Copy-Item ${q(archive)} $OutFile; return }
+  Microsoft.PowerShell.Utility\\Invoke-WebRequest -Uri $Uri -TimeoutSec $TimeoutSec -MaximumRedirection $MaximumRedirection -UseBasicParsing -ErrorAction Stop
+}
+function Invoke-RestMethod { param($Uri, $Headers)
+  [pscustomobject]@{ tag_name = "v${VERSION}"; assets = @([pscustomobject]@{ name = "stage-utility-${VERSION}-win-x64.tar.gz"; digest = "sha256:${digest}" }) }
+}
+function New-Item { param($Path, $ItemType, $Target, [switch]$Force)
+  if ($ItemType -eq "Junction") { $ItemType = "SymbolicLink" }
+  $a = @{ Path = $Path; ItemType = $ItemType; Force = $Force }
+  if ($Target) { $a.Target = $Target }
+  Microsoft.PowerShell.Management\\New-Item @a
+}
+# Native tar takes the script's Windows paths literally; pwsh's own cmdlets turn \ into /.
+function tar { & (Get-Command tar -CommandType Application)[0] @($args | ForEach-Object { $_ -replace '\\\\', '/' }) }
+& ${q(copy)}
+exit $LASTEXITCODE
+`;
+      run = spawnSync("pwsh", ["-NoProfile", "-Command", shims], { env: { ...env, PROCESSOR_ARCHITECTURE: "AMD64", TEMP: dir }, encoding: "utf8" });
+    }
+    const log = fs.existsSync(path.join(dir, "live.log")) ? fs.readFileSync(path.join(dir, "live.log"), "utf8") : "";
+    assert.equal(run.status, 0, `${script}: ${run.stdout}${run.stderr}\n${log}`);
+    const result = JSON.parse(fs.readFileSync(path.join(dir, "result.json"), "utf8").replace(/^﻿/, "")) as { ok: boolean };
+    assert.equal(result.ok, true, log);
+    return {
+      swapped: fs.realpathSync(path.join(prefix, "current")) === fs.realpathSync(path.join(prefix, "releases", VERSION)),
+      serverAlive: alive(serverPid),
+      restartPending: fs.existsSync(path.join(dir, "restart-pending")),
+      log,
+    };
+  }
+
+  const installers: ["install.sh" | "install.ps1", boolean | string][] = [
+    ["install.sh", true],
+    ["install.ps1", pwsh || pwshRequired ? true : "pwsh is not installed (CI requires it)"],
+  ];
+  for (const [script, available] of installers) {
+    const skip = available === true ? false : String(available);
+    test(`${script}: a restart the server holds leaves the release swapped in, a restart pending, and the server running`, { skip }, async () => {
+      const g = await gate({ mayRestart: false, reasons: ["A PCO service is live"] });
+      try {
+        const r = runInstall(script, g.url);
+        assert.equal(r.swapped, true, "the new release is in place");
+        assert.equal(r.serverAlive, true, "the server must not be restarted during a service");
+        assert.equal(r.restartPending, true, "the restart waits for the operator");
+        assert.match(r.log, /^\[update\] restart held: the server says a service is under way/m, "and /log says why");
+      } finally {
+        g.close();
+      }
+    });
+
+    test(`${script}: a restart the server allows goes ahead`, { skip }, async () => {
+      const g = await gate({ mayRestart: true, reasons: [] });
+      try {
+        const r = runInstall(script, g.url);
+        assert.equal(r.swapped, true);
+        assert.equal(r.serverAlive, false, "the server is signalled to restart");
+        assert.equal(r.restartPending, false);
+      } finally {
+        g.close();
+      }
+    });
+  }
+});

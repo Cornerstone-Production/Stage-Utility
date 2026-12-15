@@ -10,6 +10,7 @@ import {
   CRASH_STREAK_GAP_MS,
   KICK_DELAYS_SEC,
   crashKickStep,
+  exitForRestart,
   prepareRelaunch,
   scheduleRelaunch,
   type RelaunchDeps,
@@ -304,6 +305,42 @@ describe("a crash loop at boot backs off", () => {
     assert.equal(warned.length, 0, "a first crash is not a loop");
     crashKickStep(file, 3, T0 + 10_000, { warn: (m: string) => void warned.push(m) });
     assert.match(warned[0] ?? "", /^\[relaunch\] crashed 2 times in a row within 60 s of starting; kickstarting again in 4 s instead of 2 s/);
+  });
+
+  // Through the caller, as server.ts's uncaught-exception handler reaches it
+  // (exitForRestart(100, 1)): the streak must reach the kick it spawns.
+  it("exitForRestart: a crash soon after another kicks later, and an ordinary restart does not count", async () => {
+    const file = streakFile();
+    const crash = (code: number, at: number) => {
+      const spawned: string[] = [];
+      const exited: number[] = [];
+      exitForRestart(0, code, {
+        kind: "homebrew",
+        appRoot: BETA_KEG,
+        platform: "darwin",
+        env: { XPC_SERVICE_NAME: "homebrew.mxcl.stage-utility-beta" },
+        probe: () => "not-loaded",
+        spawn: (_command, args) => {
+          spawned.push(args.at(-1)!);
+          return { unref: () => {} };
+        },
+        log: { log: () => {}, error: () => {} },
+        streakFile: file,
+        uptimeSec: 3,
+        now: at,
+        warn: quiet,
+        exit: (c) => void exited.push(c),
+      });
+      return { spawned, exited };
+    };
+    const first = crash(1, T0);
+    const second = crash(1, T0 + 10_000);
+    const ordinary = crash(0, T0 + 20_000);
+    assert.match(first.spawned[0] ?? "", /^sleep 2; /);
+    assert.match(second.spawned[0] ?? "", /^sleep 4; /, "the second crash in a row waits 4 s");
+    assert.match(ordinary.spawned[0] ?? "", /^sleep 2; /, "a deliberate restart keeps the ordinary pause");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual([...first.exited, ...second.exited, ...ordinary.exited], [1, 1, 0], "each exits with its code");
   });
 
   it("the kick's sleep is the step's delay", () => {
