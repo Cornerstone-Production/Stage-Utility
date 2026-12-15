@@ -47,6 +47,7 @@ import { laneLabel, laneSegments, segmentAt, type LaneItem, type LaneSegment } f
 import { makeTextMeasurer } from "./measure-text";
 import { StatStrip, type StatFigure, type StripHover } from "./stat-strip";
 import { useLatestRef } from "../../../lib/use-latest-ref";
+import { maxOf, minOf } from "../../../lib/extent";
 
 /** Sampling gap past which the line breaks rather than spanning the silence. */
 const GAP_MS = 3 * 60_000;
@@ -259,8 +260,8 @@ export function HistoryChart({
   const all = useMemo(() => shown.flatMap((s) => s.points), [shown]);
   const axis = useMemo(() => niceAxis(all.map((p) => p.v), yScale), [all, yScale]);
 
-  const firstT = all.length ? Math.min(...all.map((p) => p.t)) : NaN;
-  const lastT = all.length ? Math.max(...all.map((p) => p.t)) : NaN;
+  const firstT = all.length ? minOf(all.map((p) => p.t)) : NaN;
+  const lastT = all.length ? maxOf(all.map((p) => p.t)) : NaN;
   const now = useWallClock(live, nowMs);
   // A live record's right edge is the clock, not the newest sample: a service
   // whose counter has been quiet for two minutes should show two minutes of

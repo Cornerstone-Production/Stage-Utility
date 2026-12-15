@@ -200,7 +200,7 @@ export function attendanceStats(samples: AttendanceSample[]): AttendanceStats {
   return {
     peakAttendance: att.reduce((m, v) => Math.max(m, nonNegative(v)), 0),
     peakOccupancy: occ.reduce((m, v) => Math.max(m, v), 0),
-    minOccupancy: occ.length ? Math.min(...occ) : null,
+    minOccupancy: occ.length ? occ.reduce((m, v) => Math.min(m, v)) : null,
     lastAttendance: att.length ? nonNegative(att[att.length - 1]) : 0,
     lastOccupancy: occ.length ? occ[occ.length - 1] : 0,
   };
