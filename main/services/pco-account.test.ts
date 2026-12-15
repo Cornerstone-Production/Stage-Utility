@@ -418,6 +418,10 @@ describe("reconnect windows read under an account no longer in use", () => {
       [],
       "the last account's read asked the new account about its plans",
     );
+    assert.ok(
+      asked.some((a) => a.account === "app-a" && a.url.includes("/plans/11/plan_times")),
+      "the last account's read went on with the new account",
+    );
     // app-b lists two service types with a plan each, app-a one: two windows are app-b's.
     assert.equal(windows().length, 2, "the new account's windows were replaced by the last one's");
   });
