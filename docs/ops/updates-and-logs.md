@@ -13,6 +13,10 @@ fetch  →  fast-forward to the target release  →  npm ci --include=dev  →  
 The target is a **release tag**, not the tip of the branch — see
 [distribution.md](distribution.md). The merge is `--ff-only`, so a checkout that has
 somehow diverged fails loudly instead of having its history rewritten underneath it.
+A tag the server picked that is not on origin after the fetch fails the run (`[update]
+release tag v1.28.0 is not on origin after the fetch - refusing to update to the branch
+tip instead`) with nothing changed; only a track that has never released follows its
+tip.
 
 The release workflow pushes a tag first and publishes its GitHub release (the notes
 and the signed helper and kiosk assets) last, so a tag can exist for a while without

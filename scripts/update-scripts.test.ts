@@ -53,10 +53,14 @@ interface Case {
   marker?: "this-commit" | "older-commit";
   /** The checkout's change helpers exit non-zero without answering (3 and 4, so the log can tell them apart), as an unrunnable one does. */
   brokenHelpers?: boolean;
+  /** The release tag the server pinned, and whether origin has it on the update's commit. */
+  tag?: { name: string; pushed: boolean };
+  /** The run is expected to fail: exit non-zero with ok:false. */
+  fails?: boolean;
 }
 
 /** One update, whole: what npm was asked to do, and the run's log as the result file carries it. */
-function runUpdate(script: "update.sh" | "update.ps1", c: Case): { calls: string[]; marker: string | null; head: string; log: string } {
+function runUpdate(script: "update.sh" | "update.ps1", c: Case): { calls: string[]; marker: string | null; head: string; before: string; second: string; log: string } {
   const dir = fs.mkdtempSync(path.join(SCRATCH, "case-"));
   const origin = path.join(dir, "origin.git");
   const repo = path.join(dir, "repo");
@@ -82,6 +86,8 @@ function runUpdate(script: "update.sh" | "update.ps1", c: Case): { calls: string
   if (c.hasBundle !== false) write(repo, "build/servicecue/deploy.json", "{}");
   if (c.marker) write(repo, "build/servicecue.failed", `${c.marker === "this-commit" ? git(repo, "rev-parse", "HEAD").trim() : "0".repeat(40)}\nthe reason\n`);
 
+  const before = git(repo, "rev-parse", "HEAD").trim();
+
   // The update lands: a second commit on origin, from another clone.
   const other = path.join(dir, "other");
   git(dir, "clone", "-q", origin, other);
@@ -89,6 +95,11 @@ function runUpdate(script: "update.sh" | "update.ps1", c: Case): { calls: string
   git(other, "add", "-A");
   git(other, "commit", "-q", "-m", "second");
   git(other, "push", "-q", "origin", "main");
+  const second = git(other, "rev-parse", "HEAD").trim();
+  if (c.tag?.pushed) {
+    git(other, "tag", c.tag.name);
+    git(other, "push", "-q", "origin", c.tag.name);
+  }
 
   const bin = stubBin(dir);
   const env = {
@@ -100,22 +111,25 @@ function runUpdate(script: "update.sh" | "update.ps1", c: Case): { calls: string
     STAGE_UPDATE_PROGRESS: path.join(dir, "progress.json"),
     STAGE_UPDATE_LIVE_LOG: path.join(dir, "live.log"),
     STAGE_UPDATE_DEFER_RESTART: "1",
-    STAGE_UPDATE_TAG: "",
+    STAGE_UPDATE_TAG: c.tag?.name ?? "",
   };
   const run =
     script === "update.sh"
       ? spawnSync("bash", [path.join(SCRIPTS, "update.sh")], { env, encoding: "utf8" })
       : spawnSync("pwsh", ["-NoProfile", "-File", path.join(SCRIPTS, "update.ps1")], { env, encoding: "utf8" });
   const log = fs.existsSync(path.join(dir, "live.log")) ? fs.readFileSync(path.join(dir, "live.log"), "utf8") : "";
-  assert.equal(run.status, 0, `${script}: ${run.stdout}${run.stderr}\n${log}`);
+  if (c.fails) assert.notEqual(run.status, 0, `${script} must fail: ${log}`);
+  else assert.equal(run.status, 0, `${script}: ${run.stdout}${run.stderr}\n${log}`);
   const result = JSON.parse(fs.readFileSync(path.join(dir, "result.json"), "utf8")) as { ok: boolean; log: string };
-  assert.equal(result.ok, true, log);
+  assert.equal(result.ok, !c.fails, log);
   const calls = path.join(dir, "npm-calls");
   const marker = path.join(repo, "build/servicecue.failed");
   return {
     calls: fs.existsSync(calls) ? fs.readFileSync(calls, "utf8").trim().split("\n") : [],
     marker: fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : null,
     head: git(repo, "rev-parse", "HEAD").trim(),
+    before,
+    second,
     log: result.log,
   };
 }
@@ -167,6 +181,19 @@ for (const [script, available] of SCRIPT_LIST) {
       // manifest-changed failing already forces the build, so only the log can show build-inputs was heard.
       assert.match(r.log, /\[update\] manifest-changed\.ts exited 3 - reinstalling and rebuilding/);
       assert.match(r.log, /\[update\] build-inputs\.ts exited 4 - rebuilding/);
+    });
+
+    test("a pinned release tag on origin is where the checkout lands", () => {
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tag: { name: "v1.0.1", pushed: true } });
+      assert.equal(r.head, r.second);
+      assert.match(r.log, /\[update\] now on release v1\.0\.1/);
+    });
+
+    test("a pinned release tag missing from origin fails the run, and the branch tip is not installed", () => {
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tag: { name: "v1.0.1", pushed: false }, fails: true });
+      assert.equal(r.head, r.before, "the checkout must not move to the branch tip");
+      assert.deepEqual(r.calls, [], "nothing is installed or built");
+      assert.match(r.log, /\[update\] release tag v1\.0\.1 is not on origin after the fetch - refusing/);
     });
   });
 }

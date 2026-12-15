@@ -61,16 +61,19 @@ try {
   # A tag is verified code (the release workflow tests and builds before tagging);
   # the branch tip may still be in CI or have failed it. The tag is resolved by the
   # server, which orders versions properly. Empty = the track has never released,
-  # so follow the tip rather than refusing to update at all.
+  # so follow the tip rather than refusing to update at all. Set and missing fails.
   $tag = $env:STAGE_UPDATE_TAG
   "[update] git fetch --tags --force origin $branch" | Out-File -Append $log
   git fetch --tags --force origin $branch *>> $log; if ($LASTEXITCODE -ne 0) { throw "git fetch failed" }
 
+  # The server pinned this release; landing anywhere else is not this update. The
+  # branch tip may still be in CI, so a missing tag fails the run rather than
+  # quietly installing whatever merged last.
   if ($tag) {
     git rev-parse -q --verify "refs/tags/$tag^{commit}" *>> $log
     if ($LASTEXITCODE -ne 0) {
-      "[update] tag $tag not found after fetch - falling back to the branch tip" | Out-File -Append $log
-      $tag = ""
+      "[update] release tag $tag is not on origin after the fetch - refusing to update to the branch tip instead; nothing was changed" | Out-File -Append $log
+      throw "release tag $tag missing"
     }
   }
   $target = if ($tag) { $tag } else { "origin/$branch" }

@@ -70,14 +70,17 @@ write_result() {
   # the branch tip may still be in CI or have failed it. TAG is resolved by the
   # server, which orders versions properly — a shell `sort -V` ranks a prerelease
   # above its own release. Empty TAG = the track has never released, so follow the
-  # tip rather than refusing to update at all.
+  # tip rather than refusing to update at all. A TAG that is set and missing fails.
   TAG="${STAGE_UPDATE_TAG:-}"
   echo "[update] git fetch --tags --force origin $BRANCH"
   git fetch --tags --force origin "$BRANCH" || { echo "[update] git fetch failed (offline?)"; write_result false; exit 1; }
 
+  # The server pinned this release; landing anywhere else is not this update. The
+  # branch tip may still be in CI, so a missing tag fails the run rather than
+  # quietly installing whatever merged last.
   if [ -n "$TAG" ] && ! git rev-parse -q --verify "refs/tags/$TAG^{commit}" >/dev/null; then
-    echo "[update] tag $TAG not found after fetch — falling back to the branch tip"
-    TAG=""
+    echo "[update] release tag $TAG is not on origin after the fetch - refusing to update to the branch tip instead; nothing was changed"
+    write_result false; exit 1
   fi
   TARGET="${TAG:-origin/$BRANCH}"
 
