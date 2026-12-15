@@ -59,8 +59,14 @@ is not yet known (the [update lock](#the-update-lock)), the restart is **held**:
 new build stays installed and the restart is left pending, as **Install** mode does,
 for the operator to take from Settings once the service is over. The server logs
 `[updater] an update script asked to restart the server while a service is under
-way (…); held`, and the script `[update] restart held: …`. A server that cannot be
-asked (it is down) is restarted, since there is nothing to interrupt. The four
+way (…); held`, and the script `[update] restart held: …`. Only a server that
+refuses the connection is down, and is restarted, since there is nothing to
+interrupt (`[update] the server refused the may-restart question …`). A server that
+accepts the connection but does not answer within 10 seconds, or any other failure to
+ask, holds the restart the same way while the server's process is still running
+(`[update] restart held: the server did not answer whether it may restart (<why>) but
+its process (pid N) is still running …`); only once that process has exited does the
+restart go ahead. The four
 scripts that restart a server this way all ask: `update.sh`, `update.ps1`, and the
 one-line installers `install.sh` and `install.ps1`. A Homebrew update cannot: `brew
 upgrade` stops the service itself before it finishes.

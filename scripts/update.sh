@@ -62,26 +62,40 @@ persist_run() {
 # Ask the running server whether it may restart now: its update lock holds a
 # restart while a service is live, a recorder is open, or the service state is
 # not yet known. An update script can finish long after it started (a stalled
-# one may resume hours later), so only an answer at the restart counts. No
-# answer (the server is down, or there is no curl) means there is nothing to
-# interrupt, so the restart goes ahead. The same function is in scripts/update.sh
-# and install.sh; scripts/update-scripts.test.ts runs both.
+# one may resume hours later), so only an answer at the restart counts. Only a
+# refused connection means the server is down, with nothing to interrupt. A
+# server that is slow or busy, or any other failure to ask, holds the restart
+# while the server's process still runs; once that process is gone, the restart
+# goes ahead. The same function is in scripts/update.sh and install.sh;
+# scripts/update-scripts.test.ts runs both.
 # Prints what it decided; returns 0 to restart, 1 to hold.
 may_restart() {
   [ -n "${STAGE_UPDATE_SERVER_URL:-}" ] || return 0
+  local answer rc why pid="${STAGE_UPDATE_SERVER_PID:-}"
   if ! command -v curl >/dev/null 2>&1; then
-    echo "could not ask the server whether it may restart (no curl); restarting, since nothing answers to interrupt"
-    return 0
+    why="no curl"
+  elif answer="$(curl -sS --max-time 10 --max-redirs 0 "$STAGE_UPDATE_SERVER_URL/api/update/may-restart" 2>&1)"; then
+    case "$answer" in *'"mayRestart":true'*) return 0 ;; esac
+    echo "restart held: the server says a service is under way (${answer:0:300}); the new build is installed and waits for a restart from Settings"
+    return 1
+  else
+    rc=$?
+    if [ "$rc" -eq 7 ]; then
+      echo "the server refused the may-restart question (curl exit 7): it is down, so there is nothing to interrupt; restarting"
+      return 0
+    fi
+    why="curl exit $rc"
   fi
-  local answer rc
-  if answer="$(curl -sS --max-time 10 --max-redirs 0 "$STAGE_UPDATE_SERVER_URL/api/update/may-restart" 2>&1)"; then rc=0; else rc=$?; fi
-  if [ "$rc" -ne 0 ]; then
-    echo "could not ask the server whether it may restart (curl exit $rc); restarting, since nothing answers to interrupt"
-    return 0
+  if [ -z "$pid" ]; then
+    echo "restart held: the server did not answer whether it may restart ($why) and no server pid was given, so a service may be under way; the new build is installed and waits for a restart from Settings"
+    return 1
   fi
-  case "$answer" in *'"mayRestart":true'*) return 0 ;; esac
-  echo "restart held: the server says a service is under way (${answer:0:300}); the new build is installed and waits for a restart from Settings"
-  return 1
+  if kill -0 "$pid" 2>/dev/null; then
+    echo "restart held: the server did not answer whether it may restart ($why) but its process (pid $pid) is still running, so a service may be under way; the new build is installed and waits for a restart from Settings"
+    return 1
+  fi
+  echo "could not ask the server whether it may restart ($why) and its process (pid $pid) has exited; restarting, since nothing is running to interrupt"
+  return 0
 }
 
 write_result() {

@@ -92,6 +92,39 @@ async function nobody(): Promise<string> {
   return `http://127.0.0.1:${port}`;
 }
 
+/** A server that accepts the connection and never answers: alive, but too busy
+ *  to reply before the script gives up (curl exit 28). Its own process, as
+ *  gate()'s is, so it keeps accepting while a synchronous run blocks this one. */
+async function silent(): Promise<{ url: string; close: () => void }> {
+  const p = spawn(process.execPath, [
+    "-e",
+    `const held = []; require("net").createServer((s) => held.push(s)).listen(0, "127.0.0.1", function () { console.log(this.address().port); });`,
+  ]);
+  const port = await new Promise<string>((resolve) => p.stdout.once("data", (d) => resolve(String(d).trim())));
+  return { url: `http://127.0.0.1:${port}`, close: () => p.kill() };
+}
+
+/** The pid of a process that has exited: the server is gone. */
+function gonePid(): number {
+  const pid = standInServer();
+  process.kill(pid, "SIGKILL");
+  for (let i = 0; i < 200 && alive(pid); i++) spawnSync("sleep", ["0.05"]);
+  assert.equal(alive(pid), false, `pid ${pid} did not exit`);
+  return pid;
+}
+
+/** Run a command to completion without blocking this process, so several can
+ *  wait out a timeout at once. Resolves with its trimmed stdout. */
+function runAsync(command: string, args: string[], env: NodeJS.ProcessEnv): Promise<string> {
+  return new Promise((resolve) => {
+    const p = spawn(command, args, { env });
+    let out = "";
+    p.stdout.on("data", (d) => (out += String(d)));
+    p.stderr.resume();
+    p.on("close", () => resolve(out.trim()));
+  });
+}
+
 interface Case {
   /** Files the update changes, by path. */
   changes: string[];
@@ -286,10 +319,10 @@ for (const [script, available] of SCRIPT_LIST) {
       }
     });
 
-    test("a server that cannot be asked is restarted: there is nothing to interrupt", async () => {
+    test("a server that refuses the connection is down, and is restarted: there is nothing to interrupt", async () => {
       const r = runUpdate(script, { changes: ["README.md"], restart: { url: await nobody() } });
       assert.equal(r.serverAlive, false);
-      assert.match(r.log, /\[update\] could not ask the server whether it may restart/);
+      assert.match(r.log, /\[update\] the server refused the may-restart question/);
     });
 
     test("a pinned release tag missing from origin fails the run, and the branch tip is not installed", () => {
@@ -350,33 +383,44 @@ describe("the installers ask before they restart, as the update scripts do", () 
     assert.equal(psFn(path.join(ROOT, "install.ps1")), psFn(path.join(SCRIPTS, "update.ps1")));
   });
 
-  const runBash = (url: string) =>
-    spawnSync("bash", ["-c", `set -euo pipefail; ${bashFn(path.join(ROOT, "install.sh"))}\nif out="$(may_restart)"; then echo "go|$out"; else echo "hold|$out"; fi`], {
-      env: { ...process.env, STAGE_UPDATE_SERVER_URL: url },
-      encoding: "utf8",
-    }).stdout.trim();
-  const runPs = (url: string) =>
-    spawnSync("pwsh", ["-NoProfile", "-Command", `${psFn(path.join(ROOT, "install.ps1"))}\n$g = Ask-MayRestart; "$(if ($g[0]) { 'go' } else { 'hold' })|$($g[1])"`], {
-      env: { ...process.env, STAGE_UPDATE_SERVER_URL: url },
-      encoding: "utf8",
-    }).stdout.trim();
+  const env = (url: string, pid?: number) => ({ ...process.env, STAGE_UPDATE_SERVER_URL: url, STAGE_UPDATE_SERVER_PID: pid === undefined ? "" : String(pid) });
+  const runBash = (url: string, pid?: number) =>
+    runAsync("bash", ["-c", `set -euo pipefail; ${bashFn(path.join(ROOT, "install.sh"))}\nif out="$(may_restart)"; then echo "go|$out"; else echo "hold|$out"; fi`], env(url, pid));
+  const runPs = (url: string, pid?: number) =>
+    runAsync("pwsh", ["-NoProfile", "-Command", `${psFn(path.join(ROOT, "install.ps1"))}\n$g = Ask-MayRestart; "$(if ($g[0]) { 'go' } else { 'hold' })|$($g[1])"`], env(url, pid));
 
-  const shells: [string, (url: string) => string, boolean | string][] = [
+  const shells: [string, (url: string, pid?: number) => Promise<string>, boolean | string][] = [
     ["install.sh", runBash, true],
     ["install.ps1", runPs, pwsh || pwshRequired ? true : "pwsh is not installed (CI requires it)"],
   ];
   for (const [name, run, available] of shells) {
-    test(`${name}: held during a service, allowed otherwise, and allowed when the server cannot be asked`, { skip: available === true ? false : String(available) }, async () => {
+    const skip = available === true ? false : String(available);
+    test(`${name}: held during a service, allowed otherwise, and allowed when the server refuses the connection`, { skip }, async () => {
       const hold = await gate({ mayRestart: false, reasons: ["A PCO service is live"] });
       const go = await gate({ mayRestart: true, reasons: [] });
       try {
-        assert.match(run(hold.url), /^hold\|restart held: the server says a service is under way/);
-        assert.equal(run(go.url), "go|");
-        assert.match(run(await nobody()), /^go\|could not ask the server whether it may restart/);
+        const live = standInServer();
+        assert.match(await run(hold.url, live), /^hold\|restart held: the server says a service is under way/);
+        assert.equal(await run(go.url, live), "go|");
+        assert.match(await run(await nobody(), live), /^go\|the server refused the may-restart question[^:]*: it is down/);
       } finally {
         hold.close();
         go.close();
       }
     });
+
+    // A slow server is not a down one. Each case waits out the 10 s ask, so they run at once.
+    test(`${name}: a server that accepts and never answers holds while its process runs, and restarts once it is gone`, { skip }, async () => {
+      const busy = await silent();
+      try {
+        const [whileRunning, unknown, gone] = await Promise.all([run(busy.url, standInServer()), run(busy.url), run(busy.url, gonePid())]);
+        assert.match(whileRunning, /^hold\|restart held: the server did not answer whether it may restart \(.+\) but its process \(pid \d+\) is still running/);
+        assert.match(unknown, /^hold\|restart held: the server did not answer whether it may restart \(.+\) and no server pid was given/);
+        assert.match(gone, /^go\|could not ask the server whether it may restart \(.+\) and its process \(pid \d+\) has exited; restarting/);
+      } finally {
+        busy.close();
+      }
+    });
   }
 });
+
