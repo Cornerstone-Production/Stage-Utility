@@ -329,11 +329,12 @@ running first: `node scripts/check-public-hygiene.ts` (see
 `scripts/run-tests.ts`), so two runs side by side still leave cores free; a later
 `--test-concurrency` passed after `--` wins. Each test file's process loads tsx
 through `scripts/tsx-cached.mjs`, which keeps tsx's compiled output in the checkout's
-`node_modules/.cache/tsx` instead of the machine-wide temporary directory: tsx keys
-that cache on each file's absolute path, so a new worktree found nothing of its own in
-the shared one, and walked its hundreds of thousands of entries once per test file.
-An entry's key includes the source it was compiled from, so an edit is never run stale;
-delete the folder to start cold.
+`node_modules/.cache/tsx` rather than the machine-wide temporary directory. tsx keys an
+entry on the file's absolute path and its source, so a checkout shares nothing with
+another, and an edited file is compiled afresh rather than run stale. A cache holding
+one checkout's files keeps the expiry pass tsx makes on each miss cheap. A test's own
+temporary files still go to the system temporary directory. Delete the folder to start
+cold.
 
 CI runs them side by side rather than one after another: lint, type-check, build
 and the audit in one job, the test suite split across four more with
