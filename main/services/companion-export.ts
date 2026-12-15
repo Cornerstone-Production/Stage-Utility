@@ -164,7 +164,7 @@ const rec = (v: unknown): Record<string, unknown> =>
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 
 /** Layers the style draws, in export order. */
-function enabledLayers(style: Record<string, unknown>): Record<string, unknown>[] {
+export function enabledLayers(style: Record<string, unknown>): Record<string, unknown>[] {
   return arr(style.layers).map(rec).filter((layer) => rec(layer.enabled).value !== false);
 }
 
