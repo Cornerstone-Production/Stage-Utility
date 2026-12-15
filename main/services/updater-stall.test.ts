@@ -82,26 +82,30 @@ describe("an apply that never reports", () => {
 });
 
 // The stall verdict used to stop at the UI. The script itself was left running,
-// and update.sh has no timeout of its own, so a hung fetch or npm could resume
-// hours later, finish, and kill the server mid-service; meanwhile a second
-// update could start in the same tree. Here the "script" is a real detached
-// bash that ignores SIGTERM and leaves a grandchild in its group, spawned with
-// the Updater's own options, so dropping `detached` or signalling only the
-// leader leaves a pid alive and the test red.
+// and update.sh has no timeout of its own. Stopping it at the 10-minute mark
+// would kill a healthy install that is only quiet (npm ci prints nothing until
+// it is done), leaving a half-installed checkout. So the mark only marks, a
+// script that writes again is followed again, and a script silent past the hard
+// ceiling is stopped with everything it started. Here the "script" is a real
+// detached bash that ignores SIGTERM and leaves a grandchild in its group,
+// spawned with the Updater's own options, so dropping `detached` or signalling
+// only the leader leaves a pid alive and the test red.
 describe("a stalled apply's script", () => {
-  const pidDir = fs.mkdtempSync(path.join(TMP, "stall-pids-"));
-  const parentPidFile = path.join(pidDir, "parent.pid");
-  const childPidFile = path.join(pidDir, "child.pid");
   const started: number[] = [];
   let savedKind: string | undefined;
 
-  /** Runs a hung stand-in script under the options launch() passes. */
-  const hungSpawn = ((_cmd: string, _args: string[], opts: Parameters<typeof spawn>[2]) =>
-    spawn(
-      "bash",
-      ["-c", `trap '' TERM; sleep 300 & echo $! > "${childPidFile}"; echo $$ > "${parentPidFile}"; wait`],
-      opts,
-    )) as never;
+  /** Runs a stand-in script under the options launch() passes; `then` runs
+   *  after it has recorded its pids. */
+  const standIn = (pidDir: string, then: string) =>
+    ((_cmd: string, _args: string[], opts: Parameters<typeof spawn>[2]) =>
+      spawn(
+        "bash",
+        [
+          "-c",
+          `trap '' TERM; sleep 300 & echo $! > "${pidDir}/child.pid"; echo $$ > "${pidDir}/parent.pid"; ${then}; wait`,
+        ],
+        opts,
+      )) as never;
 
   const alive = (pid: number): boolean => {
     try {
@@ -111,6 +115,28 @@ describe("a stalled apply's script", () => {
       return false;
     }
   };
+
+  async function startStandIn(then: string, deps: { hardStallMs: number }) {
+    const pidDir = fs.mkdtempSync(path.join(TMP, "stall-pids-"));
+    const u = new Updater({
+      git: noRepoGit,
+      fetchReleases: async () => RELEASES,
+      version: () => "1.10.0-beta.30",
+      spawn: standIn(pidDir, then),
+      stallMs: 40,
+      stopGraceMs: 3000,
+      ...deps,
+    });
+    await u.checkForUpdate();
+    await u.applyUpdate();
+    const parentFile = path.join(pidDir, "parent.pid");
+    const childFile = path.join(pidDir, "child.pid");
+    await until(() => fs.existsSync(parentFile) && fs.existsSync(childFile), "the stand-in script to start", 15_000);
+    const parent = Number(fs.readFileSync(parentFile, "utf8"));
+    const child = Number(fs.readFileSync(childFile, "utf8"));
+    started.push(parent, child);
+    return { u, parent, child };
+  }
 
   before(() => {
     savedKind = process.env.STAGE_UTILITY_INSTALL_KIND;
@@ -129,34 +155,31 @@ describe("a stalled apply's script", () => {
     else process.env.STAGE_UTILITY_INSTALL_KIND = savedKind;
   });
 
-  it("is stopped with everything it started, and no second update starts until it has exited", async () => {
-    const u = new Updater({
-      git: noRepoGit,
-      fetchReleases: async () => RELEASES,
-      version: () => "1.10.0-beta.30",
-      spawn: hungSpawn,
-      stallMs: 40,
-      stopGraceMs: 3000,
-    });
-    await u.checkForUpdate();
-    await u.applyUpdate();
+  it("is only marked at the stall, refuses a second update, and is stopped with its children at the hard ceiling", async (t: TestContext) => {
+    const lines = captureConsole(t, "log", "warn");
+    const { u, parent, child } = await startStandIn("true", { hardStallMs: 2500 });
 
-    await until(() => fs.existsSync(parentPidFile) && fs.existsSync(childPidFile), "the stand-in script to start", 15_000);
-    const parent = Number(fs.readFileSync(parentPidFile, "utf8"));
-    const child = Number(fs.readFileSync(childPidFile, "utf8"));
-    started.push(parent, child);
-    assert.ok(alive(parent) && alive(child), "both stand-in processes run before the stall");
+    await until(() => u.getStatus().phase === "idle", "the stall mark", 15_000);
+    assert.ok(lines.some((l) => /^\[updater\] update STALLED at step pull .*still watching it/.test(l)), lines.join("\n"));
 
-    await until(() => u.getStatus().phase === "idle", "the stall verdict", 15_000);
-
-    // The script ignores SIGTERM, so it is still alive inside the grace period:
-    // the phase says idle, and a new update must still be refused.
-    assert.ok(alive(parent), "the script outlives SIGTERM until the grace period ends");
+    // Marked, not killed: well past the mark, both are alive.
+    await new Promise((r) => setTimeout(r, 600));
+    assert.ok(alive(parent) && alive(child), "the stall mark must not kill a quiet script");
+    assert.ok(!lines.some((l) => /stopping/.test(l)), `nothing may be stopped at the mark: ${lines.join("\n")}`);
     await assert.rejects(u.applyUpdate(), /earlier update is still running/, "a second update must not start beside the first");
 
-    await until(() => !alive(parent) && !alive(child), "the script and its child to be killed", 15_000);
-    const recorded = JSON.parse(fs.readFileSync(resultFile(), "utf8")) as { log: string };
-    assert.match(recorded.log, /was stopped/);
+    await until(() => !alive(parent) && !alive(child), "the script and its child to be stopped at the ceiling", 20_000);
+    assert.ok(lines.some((l) => /^\[updater\] the update has written nothing for .*, the hard ceiling; stopping it/.test(l)), lines.join("\n"));
+    assert.ok(lines.some((l) => /^\[updater\] stopping the update script \(pid \d+\) and everything it started/.test(l)));
+  });
+
+  it("a quiet script that writes again is followed again, and is not stopped", async (t: TestContext) => {
+    const lines = captureConsole(t, "log", "warn");
+    const { u, parent } = await startStandIn(`sleep 1; echo "[update] npm ci finished" >> "$STAGE_UPDATE_LIVE_LOG"`, { hardStallMs: 60_000 });
+    await until(() => lines.some((l) => /update STALLED/.test(l)), "the stall mark", 15_000);
+    await until(() => u.getStatus().phase === "updating", "the update to be followed again", 15_000);
+    assert.ok(lines.some((l) => /^\[updater\] the update marked stalled is writing again; following it/.test(l)), lines.join("\n"));
+    assert.ok(alive(parent), "a script that wrote again must not be stopped");
   });
 });
 

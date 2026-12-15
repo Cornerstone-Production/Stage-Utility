@@ -53,18 +53,25 @@ relaunches it on the new build. On failure it writes the result and leaves the
 server running on the old build.
 
 An update that writes nothing at all (no step, no log line, no result) for 10 minutes
-is **stalled**. A slow download that is still writing never is. The server records a
-failed result naming the step it stopped at, then stops the script and everything it
-started: `SIGTERM` to the script's process group, so git can remove its lock files,
-and `SIGKILL` 5 seconds later to whatever is left (`taskkill /T /F` on Windows). A
-hung script left alone could finish hours later and restart the server mid-service.
-Until it has exited, a new update or track switch is refused. The `[updater]` lines
-are `update STALLED at step <step> …`, `stopping the update script (pid N) and
-everything it started`, `… sent SIGKILL` when `SIGTERM` was not enough, and `refused
-a new update: the earlier update script (pid N) has not exited yet`. A script stopped
-during `install` or `build` can leave the checkout on the new release with its
-dependencies or build incomplete; the server keeps running the old code until it
-restarts, so run `npm ci --include=dev && npm run build` in the checkout before restarting it.
+is marked **stalled**: the page leaves "updating", the result says the update stopped
+responding, and `[updater]` says `update STALLED at step <step> … still watching it`.
+Nothing is stopped at the mark, because a healthy step can be that quiet (`npm ci`
+prints nothing until it is done). The script is still watched: if it writes again,
+`the update marked stalled is writing again; following it` and the page follows it
+once more. Until it has exited, a new update or track switch is refused (`refused a new
+update: the earlier update script (pid N) has not exited yet`).
+
+At **60 minutes** of silence, the hard ceiling, the server stops the script and
+everything it started (`the update has written nothing for 60 minutes, the hard
+ceiling; stopping it`): `SIGTERM` to the script's process group, so git can remove its
+lock files, and `SIGKILL` 5 seconds later to whatever is left (`taskkill /T /F` on
+Windows).
+
+A script stopped during `install` or `build` can leave the checkout on the new release
+with `node_modules` or `build/` incomplete. The server keeps running the old code from
+memory, so nothing breaks until it restarts. Before restarting it, finish the update
+by hand in the checkout, as the account the service runs as: `npm ci --include=dev &&
+npm run build`, then restart from Settings → Advanced → Updates.
 
 ### Automatic updates
 
@@ -437,7 +444,7 @@ a path or a credential. If you see one, report it.
 | `[surface-migration]` | A one-time pass that makes a view holding a button a console, and so the screens showing it control surfaces, on an install that predates surfaces: [Upgrading an existing install](../reference/data-model.md#upgrading-an-existing-install) |
 | `[timers]` | A repeating timer asked to run outside the range its owner allows, with the cadence asked for and the one it runs at instead: a Planning Center refresh interval (1 minute to 1 day), an OSC subscribe interval (1 to 60 s), a wireless connection's poll or heartbeat (100 ms to 1 minute). And an error when a one-shot timer is asked to wait NaN or Infinity ms, which it never fires: `a timeout was asked to wait NaN ms; it will never fire (<file>.ts:<line>)`, naming the code that asked. A cadence or wait past about 24.8 days would otherwise run every millisecond |
 | `[tsl]` | Connection state to a Ross multiviewer over TSL UMD, and an unreachable one once per outage ([Connection outages](#connection-outages)): [Ross MultiViewer](../integrations/ross-tsl.md); browser-side, TSL feeds that could not be saved |
-| `[updater]` | The update flow described above, including a stalled update stopped and a new one refused until it exits; on a Homebrew install, the tap's formula version unreadable (`could not read the Homebrew tap's formula version (<why>)`: no release is held back as still building), once per stretch of failures with a reminder if it goes on, and `reads the Homebrew tap's formula version again`; an update, track switch or restart that went ahead of a service under way by override (`… went ahead while a service is under way (…): the update lock was overridden, as asked`); a tag held back until its release is published, and the releases being unreadable so none is; What's new failing to read the running release's notes (`could not load the release notes for v<version>: <why>`), or reading them and failing to keep them (`fetched the release notes for v<version> but could not keep them: <why>`); a file `.gitattributes` pins (`-text`) checked out again because, with every CRLF made LF, it was byte for byte the committed file, before the dirty-tree check, and each such file it could not check (`could not check <file> for line ends .gitattributes pins`, with why); and (browser side) the update lock failing to read, and What's new's request for the notes failing (`could not read the release notes for What's new: <why>`); browser-side, the release notice that could not be read or dismissed |
+| `[updater]` | The update flow described above, including a stalled update marked, then stopped at the 60-minute hard ceiling, and a new one refused until it exits; on a Homebrew install, the tap's formula version unreadable (`could not read the Homebrew tap's formula version (<why>)`: no release is held back as still building), once per stretch of failures with a reminder if it goes on, and `reads the Homebrew tap's formula version again`; an update, track switch or restart that went ahead of a service under way by override (`… went ahead while a service is under way (…): the update lock was overridden, as asked`); a tag held back until its release is published, and the releases being unreadable so none is; What's new failing to read the running release's notes (`could not load the release notes for v<version>: <why>`), or reading them and failing to keep them (`fetched the release notes for v<version> but could not keep them: <why>`); a file `.gitattributes` pins (`-text`) checked out again because, with every CRLF made LF, it was byte for byte the committed file, before the dirty-tree check, and each such file it could not check (`could not check <file> for line ends .gitattributes pins`, with why); and (browser side) the update lock failing to read, and What's new's request for the notes failing (`could not read the release notes for What's new: <why>`); browser-side, the release notice that could not be read or dismissed |
 | `[video-export]` | Exporting video feeds: the count, and whether passwords or relay ports were included: [Moving feeds between servers](../integrations/video-feeds.md#moving-feeds-between-servers) |
 | `[video-import]` | Importing video feeds: how many were added, replaced, kept, already the same or skipped (with the reason), and whether passwords or relay ports were applied: [Moving feeds between servers](../integrations/video-feeds.md#moving-feeds-between-servers) |
 | `[video]` | Relay starts (once per process), exits and restarts, downloads and checksums, port conflicts, a relay left over from the last run, the relay not answering, reconcile and proxy failures, feeds going live, delayed or offline, a pull feed's device not answering the relay's dial or the page's camera check, B-frames detected, a push feed's password rotating, a pull feed's stored password cleared because its address moved to another camera or off an encrypted scheme, or because a new feed landed on the slot of an earlier one, a screen struggling with a feed or playing it smoothly again, and a screen lagging on a feed (holding the delay in its own browser) or no longer; browser-side, a Video widget's feed failing on a screen (once per failing streak: the first failure, a reminder at most every 5 minutes, the recovery), a feed falling back to HLS on a screen and back to WebRTC, a feed refused by a screen's own HLS switch and allowed again, a screen's playback stats failing to read and reading again, and a widget crashing: [Video feeds](../integrations/video-feeds.md#logging) |

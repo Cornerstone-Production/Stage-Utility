@@ -38,7 +38,7 @@ import { mergeReleaseSections, parseReleaseIntro, parseReleaseSections, type Rel
 import { fetchTapVersion, homebrewInstallable, tarballInstallable, type TapFetch } from "./update/package-availability.js";
 import { FORMULA } from "./update/homebrew-strategy.js";
 import { selectStrategy } from "./update/select-strategy.js";
-import { ApplyWatchdog } from "./update/apply-watchdog.js";
+import { ApplyWatchdog, HARD_STALL_MS } from "./update/apply-watchdog.js";
 import { pinnedDepsFor, restorePinnedLineEnds, type PinnedDeps, type PinnedResult } from "./update/pinned-line-ends.js";
 import { exitForRestart, selfRecovers } from "./update/relaunch.js";
 
@@ -99,6 +99,8 @@ interface UpdaterDeps {
   spawn?: typeof spawn;
   /** Shortened in tests; production waits the full STALL_TIMEOUT_MS. */
   stallMs?: number;
+  /** Shortened in tests; production stops a silent script at HARD_STALL_MS. */
+  hardStallMs?: number;
   /** How long a stalled script's process group has to go after SIGTERM before
    *  it is sent SIGKILL. Tests only; production uses STOP_GRACE_MS. */
   stopGraceMs?: number;
@@ -161,6 +163,13 @@ export class Updater {
    *  drops the phase to idle, but a script that has not exited can still resume
    *  and restart the server, so a new apply is refused until it is gone. */
   private applyChild: ApplyChild | null = null;
+  /** The finishedAt of the result the stall mark wrote, so the poller does not
+   *  read its own mark as the script's verdict. */
+  private stallMark: string | null = null;
+  /** The step the run was at when it was marked stalled. */
+  private lastStep: UpdateStatus["step"] = null;
+  /** The hard ceiling's stop went out for this run. */
+  private stopSent = false;
   /** The Homebrew tap read's failures, logged once per stretch. */
   private readonly tapOutage = new OutageLog();
 
@@ -711,7 +720,7 @@ export class Updater {
   private refuseWhileApplying(): void {
     if (this.status.phase === "updating") throw new Error("An update is already running.");
     const child = this.applyChild;
-    if (child && !child.exited) {
+    if (child && this.applyChildAlive()) {
       this.logEvent(`refused a new update: the earlier update script (pid ${child.pid}) has not exited yet`);
       throw new Error("An earlier update is still running; wait for it to finish, then try again.");
     }
@@ -917,6 +926,9 @@ export class Updater {
     // Clear stale progress/result so the poller only reacts to this run.
     this.applyStartedAt = Date.now();
     this.watchdog.begin(this.applyStartedAt);
+    this.stallMark = null;
+    this.lastStep = null;
+    this.stopSent = false;
     try {
       fs.writeFileSync(this.progressFile(), JSON.stringify({ step: "pull", at: new Date().toISOString() }));
     } catch {
@@ -1049,13 +1061,17 @@ export class Updater {
   private startProgressPolling(): void {
     if (this.progressTimer) clearInterval(this.progressTimer);
     this.progressTimer = setInterval(() => {
-      if (this.status.phase !== "updating") {
+      // Past a stall mark the phase is idle, but the script is watched for as
+      // long as it lives: it may finish after all, or reach the hard ceiling.
+      const markedStalled = this.status.phase !== "updating";
+      if (markedStalled && !this.applyChildAlive()) {
         this.stopProgressPolling();
         return;
       }
       const result = this.readResult();
-      if (result && Date.parse(result.finishedAt || "") >= this.applyStartedAt) {
+      if (result && Date.parse(result.finishedAt || "") >= this.applyStartedAt && result.finishedAt !== this.stallMark) {
         this.drainLiveLog();
+        if (markedStalled) this.logEvent(`the update marked stalled finished after all (${result.ok ? "ok" : "failed"})`);
         if (result.ok) {
           if (this.isRestartPending()) {
             // Deferred apply: the new build is installed and NOTHING is going
@@ -1069,7 +1085,7 @@ export class Updater {
             this.broadcast();
           } else if (this.status.step !== "restarting") {
             this.logEvent("build succeeded — restarting into the new version");
-            this.status = { ...this.status, step: "restarting" };
+            this.status = { ...this.status, phase: "updating", step: "restarting" };
             this.broadcast();
           }
         } else {
@@ -1083,7 +1099,8 @@ export class Updater {
       }
       const grew = this.drainLiveLog();
       const step = this.readProgressStep();
-      const advanced = step !== null && step !== this.status.step;
+      // Against the step it was marked stalled at: the mark clears status.step.
+      const advanced = step !== null && step !== (markedStalled ? this.lastStep : this.status.step);
       if (advanced) {
         this.logEvent(`step: ${step}`);
         this.status = { ...this.status, step };
@@ -1091,6 +1108,25 @@ export class Updater {
       }
       if (grew || advanced) {
         this.watchdog.progress(Date.now());
+        if (markedStalled) {
+          // Quiet, not dead: a slow npm ci on a Pi prints nothing until it is done.
+          this.logEvent("the update marked stalled is writing again; following it");
+          this.stallMark = null;
+          this.status = { ...this.status, phase: "updating", step: step ?? this.lastStep };
+          this.broadcast();
+        }
+        return;
+      }
+      // Silent past the hard ceiling: stop it. Not at the stall mark, because a
+      // healthy install can be quiet that long, and stopping one mid-install
+      // leaves the checkout half-installed. What makes a late finish safe is
+      // the script asking the server before it restarts (see update.sh).
+      if (!this.stopSent && this.watchdog.stalled(Date.now(), this.deps.hardStallMs ?? HARD_STALL_MS)) {
+        this.stopSent = true;
+        const ceiling = plural(Math.round((this.deps.hardStallMs ?? HARD_STALL_MS) / 60_000), "minute");
+        this.logEvent(`the update has written nothing for ${ceiling}, the hard ceiling; stopping it`);
+        this.stopApplyChild();
+        if (!this.applyChildAlive()) this.stopProgressPolling();
         return;
       }
       // Nothing has been written for a long time. A script cannot report a
@@ -1098,17 +1134,21 @@ export class Updater {
       // or (observed on a real box) a working directory deleted underneath it,
       // after which every remaining command failed. Without this the page sits
       // on "Downloading update…" forever, and a reload still finds a phase
-      // claiming an update is running that ended long ago.
-      if (this.watchdog.stalled(Date.now(), this.deps.stallMs)) {
+      // claiming an update is running that ended long ago. A mark, not a kill.
+      if (!markedStalled && this.watchdog.stalled(Date.now(), this.deps.stallMs)) {
         const silence = this.watchdog.silentFor(Date.now());
         const step = this.status.step ?? "pull";
-        this.logEvent(`update STALLED at step ${step} — nothing written for ${silence}; giving up (see update.log)`);
-        // Silent is not dead. Left alone, a hung script can resume hours later
-        // and restart the server mid-service, so it is stopped here.
-        this.stopApplyChild();
+        this.lastStep = this.status.step;
+        const watching = this.applyChildAlive();
+        this.logEvent(
+          `update STALLED at step ${step} — nothing written for ${silence}` +
+            (watching
+              ? `; still watching it, and it is stopped after ${plural(Math.round((this.deps.hardStallMs ?? HARD_STALL_MS) / 60_000), "minute")} of silence`
+              : "; giving up (see update.log)"),
+        );
         this.writeStalledResult(silence, step);
         this.status = { ...this.status, phase: "idle", step: null };
-        this.stopProgressPolling();
+        if (!watching) this.stopProgressPolling();
         this.broadcast();
       }
     }, 1000);
@@ -1119,13 +1159,15 @@ export class Updater {
   /** Report the stall through the same result file the scripts use, so the
    *  verdict survives a reload instead of living only in this process. */
   private writeStalledResult(silence: string, step: string): void {
+    const finishedAt = new Date().toISOString();
+    this.stallMark = finishedAt;
     try {
       fs.writeFileSync(
         this.resultFile(),
         JSON.stringify({
           ok: false,
-          finishedAt: new Date().toISOString(),
-          log: `The update stopped responding at the ${step} step — nothing was written for ${silence}, so it was stopped. The server is still running the current version; see update.log.`,
+          finishedAt,
+          log: `The update stopped responding at the ${step} step — nothing was written for ${silence}. The server is still running the current version; see update.log.`,
         }),
       );
     } catch (err) {
@@ -1133,6 +1175,11 @@ export class Updater {
       // because the operator's page will then disagree after a reload.
       this.logEvent(`could not record the stalled update: ${String(err)}`);
     }
+  }
+
+  /** Is the script the last apply spawned still running? */
+  private applyChildAlive(): boolean {
+    return this.applyChild !== null && !this.applyChild.exited;
   }
 
   /** Hold the spawned script until it exits. A spawn that failed has no pid
