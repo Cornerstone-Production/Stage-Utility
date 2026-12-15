@@ -14,21 +14,10 @@
 // original.
 
 import { DataStore } from "./data-store.js";
-import { asObject, checked } from "./restore-check.js";
+import { asObject, checked, restoredAround } from "./restore-check.js";
+import { readNotes, type NotesContent } from "../types/notes.js";
 
-/** One checklist row. `done` is the operator's tick; text is theirs to edit. */
-export interface ChecklistItem {
-  id: string;
-  text: string;
-  done: boolean;
-}
-
-export interface NotesContent {
-  /** Free text for a `notes` object. */
-  text?: string;
-  /** Rows for a `checklist` object. */
-  items?: ChecklistItem[];
-}
+export type { ChecklistItem, NotesContent } from "../types/notes.js";
 
 /** objectId → what is in it. */
 type NotesFile = Record<string, NotesContent>;
@@ -58,21 +47,32 @@ const SAFE_OBJECT_ID = /^[A-Za-z0-9_-]{1,64}$/;
  */
 const FORBIDDEN_IDS = new Set(["__proto__", "constructor", "prototype"]);
 
-function assertSafeObjectId(objectId: string): void {
-  if (!SAFE_OBJECT_ID.test(objectId) || FORBIDDEN_IDS.has(objectId)) {
-    throw new Error(`notes: refusing an unsafe object id "${objectId.slice(0, 32)}"`);
-  }
+function isSafeObjectId(objectId: string): boolean {
+  return SAFE_OBJECT_ID.test(objectId) && !FORBIDDEN_IDS.has(objectId);
 }
 
-/** POST /api/notes: every key an object id assertSafeObjectId takes, and its
- *  content an object. */
+function assertSafeObjectId(objectId: string): void {
+  if (!isSafeObjectId(objectId)) throw new Error(`notes: refusing an unsafe object id "${objectId.slice(0, 32)}"`);
+}
+
+/**
+ * POST /api/notes' rules, restored around rather than refused: an object id
+ * assertSafeObjectId would refuse leaves its entry out, and content readNotes
+ * cannot take whole keeps only what it can, each on one [config-snapshot] line.
+ * Only a file that is not an object is refused.
+ */
 const restoreCheck = checked((raw) => {
-  const file = asObject(raw, "the notes");
-  for (const [objectId, content] of Object.entries(file)) {
-    assertSafeObjectId(objectId);
-    asObject(content, `the notes for ${objectId}`);
+  const out = new Map<string, NotesContent>();
+  for (const [objectId, content] of Object.entries(asObject(raw, "the notes"))) {
+    if (!isSafeObjectId(objectId)) {
+      restoredAround("notes", "a notes entry's object id", objectId, "not an object id; the entry left out");
+      continue;
+    }
+    const read = readNotes(content);
+    if (read.dropped.length > 0) restoredAround("notes", `the notes for ${objectId}`, content, `${read.dropped.join(" and ")} not readable; dropped, the rest kept`);
+    out.set(objectId, read.dropped.length > 0 ? read.content : (content as NotesContent));
   }
-  return file;
+  return Object.fromEntries(out);
 });
 
 const store = new DataStore<NotesFile>("notes.json", {}, "config", { restoreCheck });

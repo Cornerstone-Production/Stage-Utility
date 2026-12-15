@@ -17,15 +17,16 @@
 // that something contained a newline rather than the character silently
 // vanishing.
 
+import { cutText, UNSAFE_TEXT } from "../types/is-record.js";
+
 /**
- * Characters that break a log line or drive a terminal: C0 controls, DEL, the
- * C1 range, and the two Unicode line separators.
- *
- * Written as escapes rather than literal bytes — a source file containing real
- * control characters is treated as binary by git and cannot be reviewed.
+ * What is escaped: everything UNSAFE_TEXT refuses in a name (C0 controls, DEL,
+ * the C1 range, the two Unicode line separators, and the bidirectional marks,
+ * overrides and isolates that make a line read as something it does not hold),
+ * and half a surrogate pair, which a cut elsewhere can leave and which a log
+ * reader shows as garbage.
  */
-// eslint-disable-next-line no-control-regex
-const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
+const CONTROL = new RegExp(`${UNSAFE_TEXT.source}|[\\ud800-\\udbff](?![\\udc00-\\udfff])|(?<![\\ud800-\\udbff])[\\udc00-\\udfff]`, "g");
 
 const NAMED: Record<string, string> = {
   "\n": "\\n",
@@ -76,7 +77,7 @@ export function scrub(value: unknown, max = MAX): string {
     // thoroughly it is sanitised.
     .replace(/\n/g, "");
 
-  return escaped.length > max ? `${escaped.slice(0, max)}…` : escaped;
+  return escaped.length > max ? `${cutText(escaped, max)}…` : escaped;
 }
 
 /** How much of a stack trace, or of a failure's cause, can reach a log line. */
