@@ -165,6 +165,24 @@ export function namedEntries(raw: unknown, what: string): Record<string, unknown
   });
 }
 
+/**
+ * A saved-layout or saved-group library, restored around rather than refused: an
+ * entry that is not an object with a text id, or whose `body` a reader cannot
+ * use, is left out, and a name that is not text is restored as the id, each on
+ * one [config-snapshot] line. Only a file that is not a list is refused.
+ */
+export function libraryEntries(raw: unknown, what: string, noun: string, body: (e: Record<string, unknown>) => boolean): unknown[] {
+  return asArray(raw, what).flatMap((e, i) => {
+    if (!isRecord(e) || typeof e.id !== "string" || !body(e)) {
+      restoredAround("layout-library", `${noun} ${i + 1}`, e, "not one a reader can use; left out");
+      return [];
+    }
+    if (typeof e.name === "string") return [e];
+    restoredAround("layout-library", `${noun} ${e.id}'s name`, e.name, `restored as "${e.id}"`);
+    return [{ ...e, name: e.id }];
+  });
+}
+
 /** Targets as the OSC and wireless routes keep them: a text name, a boolean
  *  `enabled`, an object `config`. */
 export function targetEntries(raw: unknown, what: string): Record<string, unknown>[] {

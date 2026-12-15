@@ -23,8 +23,8 @@ import { replyMessage, replyStatus } from "../reply-error.js";
 import { scrub } from "../scrub.js";
 import { isNameList, isStringList } from "../../types/is-record.js";
 import { type RouteCtx, json, error, BodyTooLargeError, isDisplayKind, MAX_CONFIG_BODY_BYTES, readJsonObject, replyFailure, typedFields } from "./context.js";
-import { isLayoutBody, isSlotsLayoutBody, LAYOUT_BODY_ERROR, nameProblem, type ViewSurface } from "../../types/views.js";
-import type { ViewKind, LayoutDTO, LayoutObject, Slot, ViewSlotsLayout, SlotsPreviewTarget, SlotsScope } from "../../types/stage.js";
+import { isLayoutBody, isLayoutObjectBody, isSlotsLayoutBody, LAYOUT_BODY_ERROR, nameProblem, type ViewSurface } from "../../types/views.js";
+import type { ViewKind, LayoutDTO, Slot, ViewSlotsLayout, SlotsPreviewTarget, SlotsScope } from "../../types/stage.js";
 import { readSlotsTarget, slotsBodyProblem, INVALID_TARGET, TARGET_ERROR } from "../slots-target-body.js";
 import { LayoutConflictError, SlotsNotFoundError, stageController, ViewScreensChangedError, ViewShownError } from "../stage-controller.js";
 import { isSelectionList } from "../../types/calendar.js";
@@ -661,11 +661,11 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     if (method === "POST" && pathname === "/api/layout-groups") {
       const body = await readJsonObject(req);
       const badName = nameProblem(body.name, "body.name", { blankOk: true });
-      if (badName || body.object == null || typeof body.object !== "object") {
-        error(res, badName ?? "body.object (object) required");
+      if (badName || !isLayoutObjectBody(body.object)) {
+        error(res, badName ?? "body.object must be a layout object: an object with a config object, every child one too");
         return;
       }
-      const list = await saveLayoutGroup(body.name as string, body.object as LayoutObject);
+      const list = await saveLayoutGroup(body.name as string, body.object);
       json(res, list, 201);
       return;
     }

@@ -101,6 +101,21 @@ describe("a restored saved-colors.json", () => {
   });
 });
 
+describe("restored saved layouts and groups", () => {
+  it("leave out an entry no reader can use and restore a name that is not text as the id, on one line each", async (t) => {
+    const lines = captureConsole(t, "warn");
+    const layout = { version: 1, canvas: { width: 1920, height: 1080 }, objects: [] };
+    const object = { id: "o", x: 0, y: 0, w: 1, h: 1, z: 0, config: { type: "text" } };
+    await configSnapshot.apply(bundle({
+      "layout-templates.json": [{ id: "t-1", name: "Blank", layout }, { id: "t-2", name: "Bad", layout: { objects: [] } }],
+      "layout-groups.json": [{ id: "g-1", name: 5, object }, { id: "g-2", name: "Text", object: "text" }],
+    }));
+    assert.deepEqual((await onDisk("layout-templates.json")).map((e: { id: string }) => e.id), ["t-1"]);
+    assert.deepEqual((await onDisk("layout-groups.json")).map((e: { id: string; name: string }) => [e.id, e.name]), [["g-1", "g-1"]]);
+    assert.equal(said(lines).length, 3, said(lines).join("\n"));
+  });
+});
+
 describe("a restored slots.json", () => {
   it("says what a load leaves aside or drops: an entry that is not a board map, and a junk pending merge", async (t) => {
     const lines = captureConsole(t, "warn");

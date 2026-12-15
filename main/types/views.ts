@@ -1574,6 +1574,12 @@ export function isLayoutBody(v: unknown): v is LayoutDTO {
 export const LAYOUT_BODY_ERROR =
   "body.layout must be an object with an objects array, every object having a config object, and a canvas of numeric width and height";
 
+/** A saved group's object as a route takes it: an object with a `config`
+ *  object, and every child one too, as isLayoutBody holds a layout's objects. */
+export function isLayoutObjectBody(v: unknown): v is LayoutObject {
+  return objectsReadable([v]);
+}
+
 /** Longest name a view, a screen, a saved layout or a saved group may be given:
  *  a board's length, since a new slots view names its board after itself. */
 export const MAX_VIEW_NAME = 80;

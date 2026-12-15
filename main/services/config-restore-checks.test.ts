@@ -135,8 +135,9 @@ const BAD: Record<string, { value: unknown; says: string }> = {
   "history-milestones.json": { value: [{ id: "m1", date: "soon", label: "Launch" }], says: "date" },
   "host-names.json": { value: { accepted: [{ name: "192.0.2.1", source: "added" }], dismissed: [] }, says: "192.0.2.1" },
   "kiosk-devices.json": { value: [{ id: "", token: "", outputId: "1", macs: [] }], says: "device id" },
-  "layout-groups.json": { value: [{ id: "g1", name: "Header", object: "text" }], says: "object" },
-  "layout-templates.json": { value: [{ id: "t1", name: "Blank", layout: { objects: [] } }], says: "layout" },
+  // Only a file that is not a list: a bad entry is left out (config-restore-clean.test.ts).
+  "layout-groups.json": { value: { g1: { name: "Header" } }, says: "must be a list" },
+  "layout-templates.json": { value: { t1: { name: "Blank" } }, says: "must be a list" },
   "messaging.json": { value: { version: 2, groups: [], quickMessages: [42], quickReplies: [] }, says: "quick message" },
   // Only a file that is not an object: a bad entry or field is cleaned (config-restore-clean.test.ts).
   "notes.json": { value: [{ text: "x" }], says: "must be an object" },

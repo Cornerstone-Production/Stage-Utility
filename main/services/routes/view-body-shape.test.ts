@@ -12,6 +12,9 @@ import { describe, it } from "node:test";
 import { outputRouteHarness } from "../fixtures/output-routes.js";
 
 const { viewRoutes, callRoute, stageController } = await outputRouteHarness("stage-view-body-shape-");
+const { layoutTemplatesStore } = await import("../layout-templates-store.js");
+const { layoutGroupsStore } = await import("../layout-groups-store.js");
+const { replyStatus } = await import("../reply-error.js");
 
 /**
  * Every route that takes a list of ids. Sorted, one per line.
@@ -62,4 +65,48 @@ describe("POST /api/notes", () => {
     assert.equal(r.status, 200, JSON.stringify(r.json));
     assert.deepEqual(stageController.getState().notesByObject["note-2"], content);
   });
+});
+
+describe("the saved layout and group libraries", () => {
+  const LAYOUT = { version: 1, canvas: { width: 1920, height: 1080 }, objects: [] };
+
+  /** Every call that names a saved layout or group by id. Sorted, one per line. */
+  const UNKNOWN_TARGETS: [string, string, unknown][] = [
+    ["DELETE", "/api/layout-groups/g-gone", undefined],
+    ["DELETE", "/api/layout-templates/t-gone", undefined],
+    ["PATCH", "/api/layout-templates/t-gone", { name: "Renamed" }],
+  ];
+  for (const [method, path, body] of UNKNOWN_TARGETS) {
+    it(`${method} ${path} for one that is not there is a 404 that names it`, async () => {
+      await layoutTemplatesStore.save([{ id: "t-1", name: "Kept", layout: LAYOUT, createdAt: "" } as never]);
+      await layoutGroupsStore.save([]);
+      let status: number | null;
+      let said = "";
+      try {
+        status = (await callRoute(viewRoutes, path, { method, ...(body ? { body } : {}) })).status;
+      } catch (err) {
+        // The dispatcher answers a throw with replyStatus.
+        status = replyStatus(err);
+        said = String(err);
+      }
+      assert.equal(status, 404, `answered ${status}`);
+      assert.match(said, /no saved (layout|group) [tg]-gone/);
+      assert.equal((await layoutTemplatesStore.load()).length, 1, "a saved layout was touched");
+    });
+  }
+
+  const BAD_OBJECTS: [string, unknown][] = [
+    ["an empty object", {}],
+    ["an object whose config is null", { id: "g", config: null }],
+    ["a child with no config", { id: "g", config: { type: "container" }, children: [{ id: "c" }] }],
+  ];
+  for (const [what, object] of BAD_OBJECTS) {
+    it(`POST /api/layout-groups: ${what} is a 400 and saves nothing`, async () => {
+      await layoutGroupsStore.save([]);
+      const r = await callRoute(viewRoutes, "/api/layout-groups", { method: "POST", body: { name: "Header", object } });
+      assert.equal(r.status, 400, `answered ${r.status}: ${JSON.stringify(r.json)}`);
+      assert.match((r.json as { error: string }).error, /body\.object must be a layout object/);
+      assert.deepEqual(await layoutGroupsStore.load(), []);
+    });
+  }
 });
