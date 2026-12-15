@@ -483,6 +483,11 @@ as they do to a trigger — a command is a rule, not a second path through the e
 Every call, allowed or refused, is in the Activity log with the calling token's
 label.
 
+A call that reaches the action answers `200 {ok, detail, outcome}`: `outcome`
+is `fired`, `simulated` or `failed`, the same words as [Run by hand](#run-by-hand),
+and Home Assistant reads it. A refused call answers `409 {error, reason}` (see
+[API](reference/api.md)).
+
 **A bound command only presses when it needs to.** When a command is half of a pair with
 a [State variable](integrations/companion.md#real-state), the variable is read
 before the press. If it already says what the call is asking for, nothing is

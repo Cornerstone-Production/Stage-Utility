@@ -117,6 +117,12 @@ export type CueCallResult =
         state?: CueStateName;
         /** The device was already in the state this call asked for: nothing was pressed. */
         skipped?: true;
+        /**
+         * How the press ended, as Run by hand words it: `fired`, `simulated` or
+         * `failed`. Present on every call that reached the action; absent on a skip.
+         * Read by the Home Assistant integration, so it is a contract.
+         */
+        outcome?: RunOutcome;
       };
     }
   | { status: 202; body: { confirm: string; expiresInSec: number } }
