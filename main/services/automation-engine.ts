@@ -251,7 +251,7 @@ class AutomationEngine {
     const once = oncePairs(await onceStore.load());
     if (once.skipped > 0) {
       console.warn(
-        `[automation] once-per-service record: ${once.skipped} unreadable entr${once.skipped === 1 ? "y" : "ies"} skipped; those rules may run again this service`,
+        `[automation] once-per-service record: ${scrub(plural(once.skipped, "unreadable entry", "unreadable entries"))} skipped; those rules may run again this service`,
       );
     }
     this.firedForService = new Map(once.pairs);
