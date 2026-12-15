@@ -10,6 +10,7 @@ import { useEffect, useId, useRef, useState } from "react";
 
 import { clamp } from "@main/services/clamp";
 import { shortDay, type TrendPoint } from "../settings/sections/overview-data";
+import { maxOf, minOf } from "../lib/extent";
 
 /** Real attendance trend chart (SVG): a baseline, the per-service polyline, the
  *  latest point marked, and first/last date labels. The hero of the blend — not
@@ -211,8 +212,8 @@ export function AttendanceTrendChart({
   // its own card reads as broken in a way a shallow slope does not.
   const plotW = W;
   const vals = points.map((p) => p.value);
-  const min = Math.min(...vals);
-  const max = Math.max(...vals);
+  const min = minOf(vals);
+  const max = maxOf(vals);
   const range = max - min || 1;
   const x = (i: number) => padX + (i / (points.length - 1)) * (plotW - padX * 2);
   const y = (v: number) => padTop + (1 - (v - min) / range) * (H - padTop - padBottom);
@@ -240,8 +241,8 @@ export function AttendanceTrendChart({
   // through the middle rather than a cliff.
   const splVals = points.map((p) => p.spl).filter((v): v is number => v != null);
   const showSpl = splLabel != null && splVals.length >= 2;
-  const sMin = splVals.length ? Math.min(...splVals) : 0;
-  const sMax = splVals.length ? Math.max(...splVals) : 1;
+  const sMin = splVals.length ? minOf(splVals) : 0;
+  const sMax = splVals.length ? maxOf(splVals) : 1;
   const sPad = Math.max(1.5, (sMax - sMin) * 0.3);
   const sLo = sMin - sPad;
   const sRange = sMax + sPad - sLo || 1;

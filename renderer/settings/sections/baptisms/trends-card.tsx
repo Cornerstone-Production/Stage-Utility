@@ -41,6 +41,7 @@ import { TREND_WINDOW } from "../history-trends/trends";
 import { pctChange, pctLabel, noPriorCaption } from "../history-trends/trends-card";
 import { baptismTrends, type BaptismTrendPoint, type BaptismTrendTile } from "./trends";
 import { plural } from "@main/services/plural";
+import { minOf } from "../../../lib/extent";
 
 /** "+4s" · "−3s" · "+5:02" · "0s" — a duration CHANGE, signed and compact
  *  under a minute rather than always "0:04". The three duration tiles compare
@@ -87,7 +88,7 @@ export function baptismTrendPoint(group: readonly BaptismSession[]): BaptismTren
   if (stats.people === 0) return null;
   const starts = group.map((s) => Date.parse(s.startedAt)).filter((n) => Number.isFinite(n));
   if (starts.length === 0) return null;
-  const t = Math.min(...starts);
+  const t = minOf(starts);
   const wholeSegmentSec = group.reduce((sum, s) => {
     const start = Date.parse(s.startedAt);
     const finish = Date.parse(s.finishedAt);
