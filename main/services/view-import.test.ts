@@ -1228,4 +1228,13 @@ describe("a bundle's view names", () => {
     assert.equal(landed.renamedFrom?.length, 200);
     assert.equal(stageController.getViews().find((v) => v.name === landed.name)?.name.length, 64);
   });
+
+  test("a short name over two lines lands on one, reported as a rename", async () => {
+    // Under 80 characters, so only the one-line rule catches it.
+    const report = await applyViewBundle(bundle({
+      views: [{ id: "view-1", name: "Left\nwall", kind: "custom", createdAt: 0, layout: { version: 1, canvas: { width: 1920, height: 1080 }, objects: [] } }],
+    }));
+    assert.deepEqual(report.views[0], { id: report.views[0]!.id, name: "Left wall", renamedFrom: "Left\nwall" });
+    assert.ok(stageController.getViews().some((v) => v.name === "Left wall"));
+  });
 });
