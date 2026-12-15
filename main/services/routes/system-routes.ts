@@ -9,7 +9,7 @@ import { updateNoticesStore } from "../update-notices-store.js";
 import { dismissJustUpdated, runningReleaseNotes } from "../update/running-notes.js";
 import { exitForRestart, type RelaunchPrep } from "../update/relaunch.js";
 import { backupScheduler } from "../backup-scheduler.js";
-import { configSnapshot } from "../config-snapshot.js";
+import { configSnapshot, MAX_SNAPSHOTS } from "../config-snapshot.js";
 import { refuseUnansweredHost } from "./host-name-routes.js";
 import { restartLock } from "../service-activity.js";
 import { attachmentDisposition, datedExportFilename } from "../export-filename.js";
@@ -44,8 +44,6 @@ export function restartResponse(
   };
 }
 
-/** Most saved config snapshots one server keeps. */
-export const MAX_SNAPSHOTS = 50;
 /** Longest name a saved config snapshot may have. */
 export const MAX_SNAPSHOT_NAME_LENGTH = 100;
 
@@ -251,12 +249,9 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
         error(res, `body.name must be one line of at most ${MAX_SNAPSHOT_NAME_LENGTH} characters`);
         return;
       }
-      // Each one is a whole config, every image included: a loop of saves fills the disk.
-      if ((await configSnapshot.count()) >= MAX_SNAPSHOTS) {
-        error(res, `This server keeps at most ${MAX_SNAPSHOTS} saved snapshots; delete one first.`, 409);
-        return;
-      }
-      json(res, await configSnapshot.save(body.name ?? ""), 201);
+      const saved = await configSnapshot.save(body.name ?? "");
+      if (saved) json(res, saved, 201);
+      else error(res, `This server keeps at most ${MAX_SNAPSHOTS} saved snapshots; delete one first.`, 409);
       return;
     }
     const snapRecallMatch = pathname.match(/^\/api\/config\/snapshots\/([^/]+)\/recall$/);

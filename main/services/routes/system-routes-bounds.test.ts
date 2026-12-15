@@ -118,7 +118,7 @@ describe("saved config snapshots", () => {
 
 describe("how many snapshots a server keeps", () => {
   it("a save past MAX_SNAPSHOTS is 409 and writes nothing; one deleted makes room", async () => {
-    const { MAX_SNAPSHOTS } = await import("./system-routes.js");
+    const { MAX_SNAPSHOTS } = await import("../config-snapshot.js");
     const dir = path.join(DIR, "snapshots");
     fs.mkdirSync(dir, { recursive: true });
     const have = fs.readdirSync(dir).filter((f) => f.endsWith(".json")).length;
@@ -128,6 +128,18 @@ describe("how many snapshots a server keeps", () => {
     assert.equal(fs.readdirSync(dir).filter((f) => f.endsWith(".json")).length, MAX_SNAPSHOTS);
     fs.rmSync(path.join(dir, `filler-${MAX_SNAPSHOTS - 1}.json`));
     assert.equal((await post("/api/config/snapshots", { name: "One more" })).status, 201);
+  });
+});
+
+describe("saves in flight together at the snapshot cap", () => {
+  it("at MAX_SNAPSHOTS - 1, three at once save exactly one", async () => {
+    const { MAX_SNAPSHOTS } = await import("../config-snapshot.js");
+    const dir = path.join(DIR, "snapshots");
+    for (const f of fs.readdirSync(dir)) fs.rmSync(path.join(dir, f));
+    for (let i = 0; i < MAX_SNAPSHOTS - 1; i++) fs.writeFileSync(path.join(dir, `filler-${i}.json`), "{}");
+    const answers = (await Promise.all([0, 1, 2].map((i) => post("/api/config/snapshots", { name: `Race ${i}` })))).map((r) => r.status).sort();
+    assert.deepEqual(answers, [201, 409, 409]);
+    assert.equal(fs.readdirSync(dir).filter((f) => f.endsWith(".json")).length, MAX_SNAPSHOTS);
   });
 });
 
