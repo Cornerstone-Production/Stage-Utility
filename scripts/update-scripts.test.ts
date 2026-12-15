@@ -520,7 +520,7 @@ function New-Item { param($Path, $ItemType, $Target, [switch]$Force)
   if ($Target) { $a.Target = $Target }
   Microsoft.PowerShell.Management\\New-Item @a
 }
-# Native tar takes the script's Windows paths literally; pwsh's own cmdlets turn \ into /.
+# Native tar takes the script's Windows paths literally; pwsh's own cmdlets turn backslashes into slashes.
 function tar { & (Get-Command tar -CommandType Application)[0] @($args | ForEach-Object { $_ -replace '\\\\', '/' }) }
 & ${q(copy)}
 exit $LASTEXITCODE
@@ -529,7 +529,7 @@ exit $LASTEXITCODE
     }
     const log = fs.existsSync(path.join(dir, "live.log")) ? fs.readFileSync(path.join(dir, "live.log"), "utf8") : "";
     assert.equal(run.status, 0, `${script}: ${run.stdout}${run.stderr}\n${log}`);
-    const result = JSON.parse(fs.readFileSync(path.join(dir, "result.json"), "utf8").replace(/^﻿/, "")) as { ok: boolean };
+    const result = JSON.parse(fs.readFileSync(path.join(dir, "result.json"), "utf8").replace(/^\uFEFF/, "")) as { ok: boolean };
     assert.equal(result.ok, true, log);
     return {
       swapped: fs.realpathSync(path.join(prefix, "current")) === fs.realpathSync(path.join(prefix, "releases", VERSION)),
