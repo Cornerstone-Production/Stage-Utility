@@ -20,6 +20,7 @@ const { pcoCalendarService } = await import("./pco-calendar-service.js");
 const { stageController } = await import("./stage-controller.js");
 const { serviceWindow, DEFAULT_RECONNECT_SCHEDULE } = await import("./service-window.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
+const { appTimeZone } = await import("./app-timezone.js");
 const { UPCOMING_CACHE_MS } = await import("./upcoming-plans.js");
 const { PCO_FAILURE_HOLD_MS: UPCOMING_OUTAGE_CACHE_MS } = await import("./pco-read-cache.js");
 
@@ -278,6 +279,33 @@ describe("the controller's plan reads", () => {
     assert.deepEqual(await ctl.noteCategoryOrder("5000"), ["cat-5000"], "a part used again was let go as if it were the oldest");
     assert.deepEqual(await ctl.noteCategoryOrder("5001"), [], "the oldest part outlived the bound");
     assert.deepEqual(await ctl.noteCategoryOrder("5002"), ["cat-5002"], "more than one part was let go");
+  });
+
+  it("keeps an org-wide part's last good value per account", async (t) => {
+    captureConsole(t, "log", "warn");
+    ctl.state = { ...ctl.state, serviceTypeId: "91", planId: null };
+    svc.listUpcomingPlans = async () => [{ id: "92", title: "Sunday", seriesTitle: null, sortDate: null, dates: null }];
+    svc.listPlanItems = async () => [];
+    svc.listItemNoteCategories = async () => [];
+    svc.listPlanServiceTimes = async () => [];
+    let down = false;
+    svc.listOrgTimeZone = async () => {
+      if (down) throw new Error("Planning Center returned 503");
+      return "Pacific/Chatham";
+    };
+    svc.listServiceTypes = async () => {
+      if (down) throw new Error("Planning Center returned 503");
+      return [{ id: "91", name: "Sunday", itemTypeColors: [{ itemType: "song", color: "#123456" }] }];
+    };
+    const good = await stageController.getServiceCueRundown("91");
+    assert.equal(good.timeZone, "Pacific/Chatham");
+    assert.equal(good.itemTypeColors?.length, 1);
+    setPcoAccount(pcoService, B.appId, B.secret);
+    down = true;
+    const other = await stageController.getServiceCueRundown("91");
+    // A zone no host runs in, so this server's own zone cannot pass for it.
+    assert.equal(other.timeZone, appTimeZone(), "another account's rundown took the last account's time zone");
+    assert.deepEqual(other.itemTypeColors, [], "another account's rundown took the last account's row colours");
   });
 
   it("says a part's outage once, and once when it is back", async (t) => {
