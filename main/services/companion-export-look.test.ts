@@ -242,6 +242,22 @@ describe("a button that uses another button's style", () => {
     assert.equal(key(controls, 0, 2).bg, "#010203");
   });
 
+  test("a broken style chain keeps the last button's look", () => {
+    const controls = {
+      "0": {
+        "0": button("Last button", 0x010203, 0x040506, styleFrom(at("1/0/4"))),
+        "1": copier(at("1/0/0")),
+        "2": button("Other button", 0x112233, 0xffffff, styleFrom(at("1/0/5"))),
+        "3": copier(at("1/0/2")),
+        "4": { type: "pageup" },
+      },
+    };
+    assert.deepEqual([1, 3].map((col) => {
+      const k = key(controls, 0, col);
+      return [k.label, k.bg, k.fg];
+    }), [["Last button", "#010203", "#040506"], ["Other button", "#112233", "#ffffff"]]);
+  });
+
   test("a cycle falls back to the button's own look and does not hang", () => {
     const controls = { "0": { "0": { ...button("A", 0x111111, 0xffffff), ...styleFrom(at("1/0/1")) }, "1": { ...button("B", 0x222222, 0xffffff), ...styleFrom(at("1/0/0")) } } };
     assert.equal(key(controls, 0, 0).label, "A");

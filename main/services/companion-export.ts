@@ -586,8 +586,8 @@ function styleSourceOf(control: Record<string, unknown>): string | null {
  * A control's look as Companion draws it. A button using another button's style
  * (feedback `bank_style`) is drawn with the look of the button at that location, and
  * its own layers are blank, so the key and its label are those of the source,
- * followed through a chain. A missing target, a target that is not a button, and a chain
- * deeper than MAX_STYLE_DEPTH (which is what a cycle is) leave the control's own look.
+ * followed through a chain. A chain deeper than MAX_STYLE_DEPTH (including a cycle)
+ * falls back to the original control's own look.
  */
 function lookOf(control: Record<string, unknown>, index: ControlIndex) {
   let current = control;
@@ -595,7 +595,8 @@ function lookOf(control: Record<string, unknown>, index: ControlIndex) {
     const at = styleSourceOf(current);
     if (at === null) return ownLookOf(current);
     const next = index.get(at);
-    if (!next || !isPressable(next)) return ownLookOf(control);
+    // Companion's rendering of a broken chain is unverified.
+    if (!next || !isPressable(next)) return ownLookOf(current);
     current = next;
   }
   return ownLookOf(control);

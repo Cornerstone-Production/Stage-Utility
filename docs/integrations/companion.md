@@ -89,6 +89,7 @@ both, because a real install has about a hundred pages and more than half are
 empty. Nothing is read from Companion until Browse buttons is pressed (it then reads
 **Hide buttons**), and nothing in the grid presses or changes anything. A line under the grid names the key under the pointer or focus in full, with its page, row and column.
 Disabled style layers are skipped in the picker, command names and button fingerprints.
+If a chain of borrowed styles points to a missing key or a page control, Stage Utility uses the last button it reached.
 
 Everything outbound comes from Companion's own configuration export
 (`/int/export/full`), which is unauthenticated **unless the Companion admin has
