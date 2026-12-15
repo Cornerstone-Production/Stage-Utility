@@ -255,11 +255,11 @@ others. See [Health from the screens](../integrations/video-feeds.md#health-from
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/presets` | List |
-| POST | `/api/presets` | Snapshot the current slots under a name: `{name, boardId?}` saves what that board shows and records it as the layout's `boardId`; otherwise `{name, viewId?}` saves the board the view shows (`displayId` is read when `viewId` is absent; with neither, the primary display). `400` for a blank name |
-| POST | `/api/presets/import` | Add one from data: `{name, slots, boardId?}`. `boardId` records the board the layout came from, which is where recalling it defaults; an unknown board is `404`, a blank one `400` |
+| POST | `/api/presets` | Snapshot the current slots under a name: `{name, boardId?}` saves what that board shows and records it as the layout's `boardId`; otherwise `{name, viewId?}` saves the board the view shows (`displayId` is read when `viewId` is absent; with neither, the primary display). A blank name, or one over 80 characters or of more than one line, is `400` |
+| POST | `/api/presets/import` | Add one from data: `{name, slots, boardId?}`. `boardId` records the board the layout came from, which is where recalling it defaults; an unknown board is `404`, a blank one `400`. A blank name, or one over 80 characters or of more than one line, is `400` |
 | POST | `/api/presets/reorder` | `{ids: string[]}` |
 | POST | `/api/presets/:id/apply` | Write it onto the board a view shows: `{viewId, target?}` (`displayId` is read when `viewId` is absent), taking the same optional `target` as a slot save. Answers the state plus `appliedViewId`, the view that was written. `404` or `400` as a slot save refuses, and `400` for a saved layout holding a slot the server cannot read (nothing is written; save over it to replace that slot) |
-| PATCH | `/api/presets/:id` | `{name?}` renames; `{slots, boardId?}` replaces its slots (never with none: `400`) and records the board they came from, or `{overwriteFromDisplayId}` overwrites it from that view's current slots: the board a slots view shows, or the one a custom view's single slots widget shows (`400` when that is none, or no slots). A refused body writes nothing, a `name` beside it included |
+| PATCH | `/api/presets/:id` | `{name?}` renames (a blank name, or one over 80 characters or of more than one line, is `400`); `{slots, boardId?}` replaces its slots (never with none: `400`) and records the board they came from, or `{overwriteFromDisplayId}` overwrites it from that view's current slots: the board a slots view shows, or the one a custom view's single slots widget shows (`400` when that is none, or no slots). A refused body writes nothing, a `name` beside it included |
 | DELETE | `/api/presets/:id` | Delete |
 
 **Integrations & wireless**
