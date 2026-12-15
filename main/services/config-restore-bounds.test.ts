@@ -81,5 +81,18 @@ describe("a restore past the save bounds", () => {
     })));
     assert.equal(lines.some((l) => l.includes(MARK)), false, lines.filter((l) => l.includes(MARK)).join("\n"));
   });
+
+  it("never logs a credential in a long address: a token in its query is redacted in the line", async (t: TestContext) => {
+    const lines = captureConsole(t, "warn", "log", "error");
+    const MARK = "SEKRIT-MARKER-4c1";
+    const url = `https://cdn.example.org/live.m3u8?token=${MARK}&pad=${"a".repeat(MAX_URL_LENGTH)}`;
+    await configSnapshot.apply(bundleOf({
+      "video-feeds.json": { feeds: [{ id: "cam-t", name: "Cam T", source: { kind: "external", url } }], ports: DEFAULT_VIDEO_PORTS },
+    }));
+    const said = lines.filter((l) => l.includes(`video feed "cam-t"'s address`));
+    assert.equal(said.length, 1, lines.join("\n"));
+    assert.ok(said[0].includes("token=<redacted>"), said[0]);
+    assert.equal(lines.some((l) => l.includes(MARK)), false, lines.filter((l) => l.includes(MARK)).join("\n"));
+  });
 });
 
