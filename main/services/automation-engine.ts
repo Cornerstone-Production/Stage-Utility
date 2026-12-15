@@ -360,7 +360,9 @@ class AutomationEngine {
     };
     this.settings = { ...this.settings, ...safer };
     try {
-      this.settings = await automationStore.saveSettings(patch);
+      // The whole of what memory holds, so a disarm whose own save failed is
+      // written by the next save rather than undone by it.
+      this.settings = await automationStore.saveSettings({ ...this.settings, ...patch });
     } catch (e) {
       // Again after the await: a save that resolved meanwhile may have set it back.
       this.settings = { ...this.settings, ...safer };

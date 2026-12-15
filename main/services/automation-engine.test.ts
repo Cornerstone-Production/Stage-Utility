@@ -338,6 +338,17 @@ describe("disarm when its save fails", () => {
   });
 });
 
+
+  test("and the next save that works writes the disarm rather than undoing it", async (t) => {
+    const save = t.mock.method(automationStore, "saveSettings", async () => {
+      throw new Error("ENOSPC: no space left on device");
+    });
+    await assert.rejects(automationEngine.setSettings({ disarmed: true }), /ENOSPC/);
+    save.mock.restore();
+    await automationEngine.setSettings({ simulate: false });
+    assert.equal(automationEngine.getSettings().disarmed, true, "an unrelated save re-armed automation");
+    assert.equal((await automationStore.loadSettings()).disarmed, true, "the disarm never reached the disk");
+  });
 describe("the engine seeds independently of the triggers", () => {
   beforeEach(async () => {
     await automationEngine.init();
