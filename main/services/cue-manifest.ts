@@ -172,6 +172,9 @@ export const cueManifestDeps: {
  * is unchanged by this option.
  */
 export async function cueManifest(opts: { includeHidden?: boolean } = {}): Promise<CueManifest> {
+  // Before the awaits: a rule saved during them bumps it, and these rules must
+  // not go out labelled with the version that announces the newer ones.
+  const atVersion = version;
   const rules = await cueManifestDeps.rules();
   const pairs = cuePairs(rules);
   // Only when something is bound. An install with no bound pair must not pay a
@@ -271,7 +274,7 @@ export async function cueManifest(opts: { includeHidden?: boolean } = {}): Promi
   reportHidden(hidden);
   const state = stageController.getState();
   return {
-    version,
+    version: atVersion,
     server: { name: state.appName, lanUrl: state.lanUrl ?? null },
     switches,
     buttons,

@@ -292,7 +292,7 @@ export async function cueRoutes(c: RouteCtx): Promise<void> {
       buttons: result.buttons,
       pages: result.pages,
       cachedAt: result.cachedAt,
-      reconcile: { applied: run?.applied ?? 0, failed },
+      reconcile: { applied: run?.applied ?? 0, failed, superseded: run?.superseded ?? false },
     });
     return;
   }

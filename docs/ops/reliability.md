@@ -318,6 +318,12 @@ Fix the cause, then restart the server. A read after the fix logs
 `[data-store] … is readable again; restart the server to save to it`, and some
 pages show the real data from then on, but saves stay refused until the restart.
 
+A file that reads but will not parse, or holds valid JSON of a kind the store
+does not keep (`null`, a number, a list where it keeps an object), is different:
+it is moved aside whole as `<file>.corrupt-<time>`, named on a `[data-store]`
+line, and the store starts from its defaults and takes saves at once. Recover
+what it held from that copy.
+
 ### When a recorded file cannot be read
 
 Recordings follow a different rule from the stores above, because nothing may
@@ -520,15 +526,37 @@ image breaks a rule, the whole restore is refused with each one and the reason,
 and nothing on the machine changes: nothing is written, no stored credential is
 cleared, and nothing that runs in the background is paused.
 
-The ServiceCue layouts, landing page settings and category roles are the exception:
-one bad field in them never refuses the restore. A field that fails its check is
-dropped (a malformed layout address or `autoNamed`, a service type id or a role member
-that is not text, a role with no id or name), restored as empty (service type ids or
-members that are not a list), or kept as stored for the reader to skip (a layout whose
-columns are not a list). Each is named, with the value it held, on a `[config-snapshot]`
-line, and every other part of the backup restores. Only a file whose top level is the
-wrong type (layouts or roles that are not a list, settings that are not an object) is
-refused. Once the files pass, the
+The ServiceCue layouts, landing page settings and category roles, the mic slots
+and saved layouts, the views and the context bar are the exception: one bad field
+in them never refuses the restore.
+
+- **Mic slots.** A slot, a slot list, a plan's slot exception or a board entry that
+  no reader can use is kept as stored for the reader to skip. A slot board's blank
+  name is restored as its id and any other cut to one line of 80 characters, and
+  its column width held to 48 inches (none, if it is not more than 0). A pending
+  board merge that names no board is dropped, as a load drops it.
+- **Saved layouts.** One with no id is left out, a blank name is restored as
+  `Saved layout <n>`, and slots that are not a list are kept, with that layout's
+  recall refused until it is saved over.
+- **Views.** A view whose id is not allowed or listed twice, or whose kind this
+  app does not have, is left out; any other field that fails its check (a flag
+  that is not true or false, a surface, a layout, a board id) is dropped back to
+  its default. An entry that is not a view at all is kept for the reader to skip.
+- **Context bar.** An item set that is not a list is kept as stored and read as no
+  items.
+- **ServiceCue.** A field that fails its check is dropped (a malformed layout
+  address or `autoNamed`, a service type id or a role member that is not text, a
+  role with no id or name), restored as empty (service type ids or members that are
+  not a list), or kept as stored for the reader to skip (a layout whose columns are
+  not a list).
+
+Each is named, with the value it held, on a `[config-snapshot]` line, and every
+other part of the backup restores. Only a file that is not that store's file at
+all is refused: views, saved layouts, layouts or roles that are not a list,
+settings that are not an object, a `slots.json` that is a number or text, or a
+slot board, service type or plan key that reaches the prototype chain
+(`__proto__`, `constructor`, `prototype`). A file listed with no contents (`null`)
+is left as it is. Once the files pass, the
 live poller, the stage controller's timers, the stage plots publisher, writes to the
 screen bindings and the late save of a removed or switched-off target or rule
 ([When a target or rule will not save](#when-a-target-or-rule-will-not-save)) are

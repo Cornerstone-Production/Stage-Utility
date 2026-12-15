@@ -123,6 +123,10 @@ class CueLive {
   private lastAll = new Map<string, string>();
   /** One read at a time: a slow Companion must not stack ticks. */
   private reading = false;
+  /** A settled value, or a round thrown away, asked for another read while one was out. */
+  private again = false;
+  /** Bumped when the rules change or the poll stops: a round read before either is not pushed. */
+  private generation = 0;
 
   /**
    * Start or stop polling, from the subscriber set as it is right now.
@@ -146,7 +150,7 @@ class CueLive {
    */
   settled(): void {
     if (!cueLiveDeps.watched()) return;
-    void this.tick();
+    void this.tick(true);
   }
 
   /** The rules changed: the manifest has a new version, and anything watching
@@ -160,6 +164,7 @@ class CueLive {
     // can be trusted against.
     this.last.clear();
     this.lastAll.clear();
+    this.generation++;
   }
 
   private start(): void {
@@ -182,15 +187,29 @@ class CueLive {
     this.timer = null;
     this.last.clear();
     this.lastAll.clear();
+    this.generation++;
     console.log(`[cues] live channel: polling stopped`);
   }
 
-  /** One round of reads, with only what changed pushed. */
-  private async tick(): Promise<void> {
-    if (this.reading) return;
+  /**
+   * One round of reads, with only what changed pushed. A poll that lands while
+   * one is out is dropped; a settled value is not, and reads again once it lands.
+   */
+  private async tick(settled = false): Promise<void> {
+    if (this.reading) {
+      this.again ||= settled;
+      return;
+    }
     this.reading = true;
+    const generation = this.generation;
     try {
       const answer = await cueLiveDeps.read();
+      // Read under rules since changed, or before a stop: its rows can name a
+      // pair the new manifest dropped. Not pushed; read again if anyone watches.
+      if (generation !== this.generation) {
+        this.again = true;
+        return;
+      }
       // HIDDEN PAIRS ARE NOT ON `cues`. The manifest omits a hidden pair
       // entirely — `/api/cues/manifest` says it does not exist — so pushing
       // state for it is this server telling an integration about an entity it
@@ -217,6 +236,10 @@ class CueLive {
       console.error(`[cues] live channel read failed: ${scrubCause(errorMessage(err))}`);
     } finally {
       this.reading = false;
+      if (this.again) {
+        this.again = false;
+        if (cueLiveDeps.watched()) void this.tick();
+      }
     }
   }
 

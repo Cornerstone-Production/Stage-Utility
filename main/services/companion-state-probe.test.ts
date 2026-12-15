@@ -63,6 +63,15 @@ let reads: string[] = [];
 let unreachable = "";
 /** Every trigger patch that was written. */
 let writes: { ruleId: string; patch: Record<string, string> }[] = [];
+/** Each rule's trigger params as the stubbed write sees them: the last press's, with what was written since. */
+let stored = new Map<string, Record<string, string | number>>();
+
+/** A press, its params becoming what the stubbed write folds into. */
+function press(input: Parameters<typeof notePressForLearning>[0]): void {
+  stored.set(input.ruleId, input.params);
+  notePressForLearning(input);
+}
+
 /** Set to make the write fail. */
 let writeFails = "";
 /** The pending injected timers, oldest first. */
@@ -124,9 +133,15 @@ beforeEach(() => {
     // The tests drive the timers by hand; a cancelled one is simply never run
     // because the watch it belonged to is no longer the current one.
   };
-  stateProbeDeps.updateTrigger = async (ruleId, patch) => {
+  stored = new Map();
+  stateProbeDeps.updateTrigger = async (ruleId, _base, build) => {
     if (writeFails) throw new Error(writeFails);
+    const params = stored.get(ruleId) ?? {};
+    const patch = build(params);
+    if (!patch) return false;
     writes.push({ ruleId, patch });
+    stored.set(ruleId, { ...params, ...patch });
+    return true;
   };
 });
 
@@ -363,7 +378,7 @@ describe("watching a press", () => {
     // needs, and Companion polls the device on its own interval anyway — the
     // reason the settle window exists at all.
     values = new Map([["Rack:status", "Standby"]]);
-    notePressForLearning({
+    press({
       ruleId: "id-rack_on",
       base: "rack",
       want: "on",
@@ -375,7 +390,7 @@ describe("watching a press", () => {
 
   test("does nothing for a pair with no candidates", async () => {
     // Nearly every press in the building. No Companion traffic, no timer.
-    notePressForLearning({ ruleId: "id-rack_on", base: "rack", want: "on", params: {} });
+    press({ ruleId: "id-rack_on", base: "rack", want: "on", params: {} });
     await tick(SETTLE_MS);
     assert.deepEqual(reads, []);
     assert.deepEqual(timers, []);
@@ -388,7 +403,7 @@ describe("watching a press", () => {
       observed: new Map(),
       stopped: "bound",
     });
-    notePressForLearning({ ruleId: "id-rack_on", base: "rack", want: "on", params: stopped });
+    press({ ruleId: "id-rack_on", base: "rack", want: "on", params: stopped });
     await tick(SETTLE_MS);
     assert.deepEqual(reads, []);
     assert.deepEqual(writes, []);
@@ -398,7 +413,7 @@ describe("watching a press", () => {
     // The whole feature, end to end over the injected clock: a device that
     // catches up two seconds after each press.
     values = new Map([["Rack:status", "Standby"]]);
-    notePressForLearning({
+    press({
       ruleId: "id-rack_on",
       base: "rack",
       want: "on",
@@ -412,7 +427,7 @@ describe("watching a press", () => {
     const after = parseLearning(writes[0]!.patch);
     assert.deepEqual(after.observed.get("Rack:status"), { on: "Active", values: ["Active"] });
 
-    notePressForLearning({
+    press({
       ruleId: "id-rack_on",
       base: "rack",
       want: "off",
@@ -441,7 +456,7 @@ describe("watching a press", () => {
     // more GETs to learn nothing — and it only shows up with a SECOND candidate
     // still moving, because a window in which everything has moved ends early.
     values = new Map([["Rack:status", "Standby"], ["Rack:mute", "0"]]);
-    notePressForLearning({
+    press({
       ruleId: "id-rack_on",
       base: "rack",
       want: "on",
@@ -464,7 +479,7 @@ describe("watching a press", () => {
 
   test("a candidate that never moves is polled to the end of the window and ruled out", async () => {
     values = new Map([["Rack:status", "Standby"]]);
-    notePressForLearning({
+    press({
       ruleId: "id-rack_on",
       base: "rack",
       want: "on",
@@ -482,7 +497,7 @@ describe("watching a press", () => {
       values = new Map([["Rack:status", "Standby"]]);
       let params: Record<string, string | number> = learningOn(["Rack:status"]);
       for (let i = 0; i < 3; i++) {
-        notePressForLearning({ ruleId: "id-rack_on", base: "rack", want: "on", params });
+        press({ ruleId: "id-rack_on", base: "rack", want: "on", params });
         await tick(SETTLE_MS + SETTLE_POLL_MS);
         params = writes.at(-1)!.patch;
       }
@@ -497,9 +512,9 @@ describe("watching a press", () => {
   test("a second press inside the window restarts the watch rather than running two", async () => {
     values = new Map([["Rack:status", "Standby"]]);
     const params = learningOn(["Rack:status"]);
-    notePressForLearning({ ruleId: "id-rack_on", base: "rack", want: "on", params });
+    press({ ruleId: "id-rack_on", base: "rack", want: "on", params });
     await tick(SETTLE_POLL_MS);
-    notePressForLearning({ ruleId: "id-rack_on", base: "rack", want: "off", params });
+    press({ ruleId: "id-rack_on", base: "rack", want: "off", params });
     values.set("Rack:status", "Idle");
     await tick(SETTLE_MS + SETTLE_POLL_MS);
     // ONE write, for the second press's direction. Two watches on one pair
@@ -516,7 +531,7 @@ describe("watching a press", () => {
     const lines = await captureConsoleDuringAsync(["warn"], async () => {
       values = new Map([["Rack:status", "Standby"]]);
       writeFails = "EROFS: read-only file system";
-      notePressForLearning({
+      press({
         ruleId: "id-rack_on",
         base: "rack",
         want: "on",
@@ -533,7 +548,7 @@ describe("watching a press", () => {
 
   test("an unreachable Companion mid-window learns nothing and spends the press", async () => {
     values = new Map([["Rack:status", "Standby"]]);
-    notePressForLearning({
+    press({
       ruleId: "id-rack_on",
       base: "rack",
       want: "on",
@@ -568,7 +583,7 @@ describe("a candidate ref that is a key on Object.prototype", () => {
 
   test("a `constructor` candidate is folded in rather than taking the process down", async () => {
     values = new Map([["constructor", "Idle"]]);
-    notePressForLearning({ ruleId: "id-rack_on", base: "rack", want: "on", params: hand("constructor") });
+    press({ ruleId: "id-rack_on", base: "rack", want: "on", params: hand("constructor") });
     await tick(0);
     values.set("constructor", "Active");
     await tick(SETTLE_POLL_MS * 3);
@@ -581,7 +596,7 @@ describe("a candidate ref that is a key on Object.prototype", () => {
 
   test("a `__proto__` candidate is remembered, and pollutes nothing", async () => {
     values = new Map([["__proto__", "Idle"]]);
-    notePressForLearning({ ruleId: "id-rack_on", base: "rack", want: "on", params: hand("__proto__") });
+    press({ ruleId: "id-rack_on", base: "rack", want: "on", params: hand("__proto__") });
     await tick(0);
     values.set("__proto__", "Active");
     await tick(SETTLE_POLL_MS * 3);

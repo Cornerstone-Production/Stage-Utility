@@ -8,7 +8,7 @@
 import type * as http from "node:http";
 
 import { ScreenWriteError, ViewSurfaceChangedError } from "../stage-controller.js";
-import { isLayoutShape, type CreateScreenInput } from "../../types/views.js";
+import { isLayoutBody, LAYOUT_BODY_ERROR, type CreateScreenInput } from "../../types/views.js";
 import { error, isDisplayKind, json, replyShown, replyFailure } from "./context.js";
 
 /** The creation fields a body may carry. A claim that names an existing screen
@@ -56,7 +56,7 @@ export function readCreateScreenBody(body: Record<string, unknown>): CreateScree
     input.viewKind = body.viewKind;
   }
   if ("layout" in body) {
-    if (!isLayoutShape(body.layout)) return { error: "body.layout must be an object with an objects array and a canvas of numeric width and height" };
+    if (!isLayoutBody(body.layout)) return { error: LAYOUT_BODY_ERROR };
     input.layout = body.layout;
   }
   if ("expectSurface" in body) {

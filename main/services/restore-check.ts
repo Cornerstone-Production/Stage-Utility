@@ -24,23 +24,43 @@ import { isOneLine, isRecord } from "../types/is-record.js";
 import { isSafeKey } from "./safe-key.js";
 import { scrub } from "./scrub.js";
 
+/** Set while config-snapshot runs the files already on disk through their
+ *  checks at boot, where nothing is restored: see restoredAround. A plain flag,
+ *  not AsyncLocalStorage: the renderer bundles this module, and the browser has
+ *  no node:async_hooks. The check runs before the server listens, so no restore
+ *  can interleave with it. */
+let checkingOnDisk = false;
+
+/** Run `fn` as the boot check of a file already on disk (checkOnDisk). */
+export async function checkingStoredFile<R>(fn: () => Promise<R>): Promise<R> {
+  checkingOnDisk = true;
+  try {
+    return await fn();
+  } finally {
+    checkingOnDisk = false;
+  }
+}
+
 /**
  * Say that a restore went around one bad field rather than refusing the backup: which
  * field (`what`), the value it held, and what was done with it (`outcome`: "kept as it
- * is, for the reader to skip", "dropped"). The value is cut and scrubbed.
+ * is, for the reader to skip", "dropped"). The value is cut and scrubbed. On a
+ * [config-snapshot] line during a restore; at boot, when the same check reads the
+ * file already on disk and nothing is being restored, on the store's own `area`.
  */
-export function restoredAround(what: string, value: unknown, outcome: string): void {
-  if (value === undefined) {
-    console.warn(`[config-snapshot] restore: ${scrub(what)} is missing; ${scrub(outcome)}`);
-    return;
-  }
+export function restoredAround(area: string, what: string, value: unknown, outcome: string): void {
+  // A store's own tag at boot, where nothing is being restored.
+  const boot = checkingOnDisk;
+  const tag = boot ? area : "config-snapshot";
+  const doing = boot ? "stored" : "restore:";
   let shown: string;
   try {
-    shown = JSON.stringify(value) ?? String(value);
+    shown = value === undefined ? "" : (JSON.stringify(value) ?? String(value));
   } catch {
     shown = String(value);
   }
-  console.warn(`[config-snapshot] restore: ${scrub(what)} was ${scrub(shown.slice(0, 120))}; ${scrub(outcome)}`);
+  const held = value === undefined ? "is missing" : `was ${shown.slice(0, 120)}`;
+  console.warn(`[${scrub(tag)}] ${scrub(doing)} ${scrub(what)} ${scrub(held)}; ${scrub(outcome)}`);
 }
 
 export type RestoreResult = { ok: true; value: unknown } | { ok: false; reason: string };
@@ -111,11 +131,11 @@ export function textList(v: unknown, what: string): string[] {
  * rather than refused: names past them are dropped, and so is the tail past
  * `maxItems`, said once on [config-snapshot].
  */
-export function boundedNames(v: unknown, what: string, maxItems: number, maxLen: number): string[] {
+export function boundedNames(v: unknown, what: string, maxItems: number, maxLen: number, area: string): string[] {
   const list = textList(v, what);
   const kept = list.filter((s) => isOneLine(s, maxLen)).slice(0, maxItems);
   if (kept.length < list.length) {
-    restoredAround(what, `${list.length} names`, `${list.length - kept.length} past ${maxItems} names of ${maxLen} characters on one line dropped, the rest kept`);
+    restoredAround(area, what, `${list.length} names`, `${list.length - kept.length} past ${maxItems} names of ${maxLen} characters on one line dropped, the rest kept`);
   }
   return kept;
 }

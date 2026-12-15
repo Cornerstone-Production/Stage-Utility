@@ -14,8 +14,10 @@ import {
   viewBoardId,
   repointBoards,
 } from "./slot-boards.js";
+import { fitColumnWidth, MAX_BOARD_NAME, MAX_COLUMN_WIDTH_IN, readableSlots } from "./slot-shape.js";
+import { isOneLine } from "../types/is-record.js";
 import { checkBoards, noCapsuleSlots } from "./board-check.js";
-import { mapLayoutObjects, walkLayoutObjects } from "./layout-walk.js";
+import { keepUnreadableObjects, mapLayoutObjects, walkLayoutObjects } from "./layout-walk.js";
 import type { OwnedBy } from "../types/automation.js";
 import { migrateSurfaces, migrationLog } from "./surface-migration.js";
 import { asMigratedConsole, findLeftoverCopy, planScreenRoles } from "./screen-role-migration.js";
@@ -3011,8 +3013,13 @@ export class StageController {
     const boardId = this.boardFor(scope, key);
     const promoted = await slotsStore.promoteOverride(boardId, planId);
     if (!promoted) {
+      // Saved but not promoted: the store skips a slot list it cannot read.
+      const saved = (await slotsStore.getOverride(boardId, planId)) !== null;
       throw new SlotsNotFoundError(
-        `No slots are saved for that plan on ${scope} ${key}, so there is nothing to promote.`,
+        saved
+          ? `The slots saved for that plan on ${scope} ${key} are not a list the server can read, so they were not made the default. They stay saved as they are; the log names them.`
+          : `No slots are saved for that plan on ${scope} ${key}, so there is nothing to promote.`,
+        saved ? 409 : 404,
       );
     }
     console.log(
@@ -3156,10 +3163,13 @@ export class StageController {
       .sort((a, b) => a.name.localeCompare(b.name) || (a.id < b.id ? -1 : 1));
   }
 
-  /** A name a board may have: trimmed and not blank. */
+  /** A name a board may have: trimmed, not blank, one line, and at most
+   *  MAX_BOARD_NAME characters. It is drawn on one line on the Mic slots page
+   *  and quoted in every refusal that names the board. */
   private boardName(name: unknown): string {
     const trimmed = typeof name === "string" ? name.trim() : "";
     if (!trimmed) throw new SlotsNotFoundError("A board needs a name.", 400);
+    if (!isOneLine(trimmed, MAX_BOARD_NAME)) throw new SlotsNotFoundError(`A board name must be one line of at most ${MAX_BOARD_NAME} characters.`, 400);
     return trimmed;
   }
 
@@ -3186,7 +3196,7 @@ export class StageController {
       // The same check a slot save makes: an override under another type's plan
       // is one resolve never shows and pruning never dates.
       await this.assertTargetPlanBelongs(into);
-      const slots = preset.slots.map((s) => ({ ...s, id: randomUUID() }));
+      const slots = this.presetSlots(preset).map((s) => ({ ...s, id: randomUUID() }));
       const dated = this.datedTarget(into);
       const layouts =
         dated.kind === "default"
@@ -3207,8 +3217,11 @@ export class StageController {
     const before = this.boards.get(this.boardFor("board", boardId)) as SlotBoardMeta;
     const name = patch.name !== undefined ? this.boardName(patch.name) : undefined;
     const cw = patch.columnWidthIn;
-    if (cw !== undefined && cw !== null && positiveOrNull(cw) === null) {
-      throw new SlotsNotFoundError("A column width must be a positive number of inches, or null.", 400);
+    if (cw !== undefined && cw !== null && (positiveOrNull(cw) === null || cw > MAX_COLUMN_WIDTH_IN)) {
+      throw new SlotsNotFoundError(
+        `A column width must be more than 0 and at most ${MAX_COLUMN_WIDTH_IN} inches, or null.`,
+        400,
+      );
     }
     const saved = await slotsStore.updateBoard(boardId, { ...(name !== undefined ? { name } : {}), ...(cw !== undefined ? { columnWidthIn: cw } : {}) });
     if (!saved) throw new SlotsNotFoundError(`There is no board ${boardId}.`);
@@ -4185,11 +4198,30 @@ export class StageController {
     console.log(`[stage-controller] applyPreset "${scrub(preset.name)}" (${scrub(id)}) for view=${scrub(viewId)}`);
 
     // Deep-clone with fresh slot ids so applied slots are independent of the preset.
-    const slots: Slot[] = preset.slots.map((s) => ({ ...s, id: randomUUID() }));
+    const slots: Slot[] = this.presetSlots(preset).map((s) => ({ ...s, id: randomUUID() }));
     // Lands on whichever target the editor is showing: recalling an arrangement
     // while looking at this week's board must not rewrite the type's default.
     const state = await this.setViewSlots(viewId, slots, slotsTarget);
     return { state, viewId };
+  }
+
+  /**
+   * A saved layout's slots, to recall. Refused (400) when any of them cannot
+   * be read: recalling the rest would report success having placed less than
+   * the layout holds. The preset stays saved as it is, and the log names each
+   * slot (readableSlots); saving over it replaces them.
+   */
+  private presetSlots(preset: SlotPreset): Slot[] {
+    const stored: unknown = preset.slots;
+    const slots = readableSlots(stored, `saved layout "${preset.name}"`);
+    const unreadable = Array.isArray(stored) ? stored.length - slots.length : 1;
+    if (unreadable > 0) {
+      throw new SlotsNotFoundError(
+        `The saved layout "${preset.name}" has ${unreadable === 1 ? "a slot" : `${unreadable} slots`} the server cannot read, so it was not recalled. The log names ${unreadable === 1 ? "it" : "them"}; save over the layout to replace ${unreadable === 1 ? "it" : "them"}.`,
+        400,
+      );
+    }
+    return slots;
   }
 
   async deletePreset(id: string): Promise<SlotPreset[]> {
@@ -4488,14 +4520,26 @@ export class StageController {
     return this.viewWrites.enqueue(() => this.setViewSlotsLayoutNow(id, slotsLayout));
   }
 
+  /**
+   * The column width a screen's or widget's old `slotsLayout` sets on its board:
+   * a positive number, held to the ceiling a PATCH is (MAX_COLUMN_WIDTH_IN, as a
+   * restore and an import hold it). Anything else sets nothing, as a
+   * non-positive one never did, rather than failing a save half-way through.
+   */
+  private async adoptColumnWidth(boardId: string | null, raw: unknown): Promise<void> {
+    const sent = positiveOrNull(raw);
+    const columnWidthIn = fitColumnWidth(sent);
+    if (columnWidthIn === null || !boardId || !this.boards.has(boardId) || this.boards.get(boardId)?.columnWidthIn === columnWidthIn) return;
+    if (sent !== columnWidthIn) {
+      console.log(`[boards] "${scrub(this.boards.get(boardId)!.name)}" (${scrub(boardId)}): a column width of ${scrub(sent)}in was held to ${scrub(MAX_COLUMN_WIDTH_IN)}in, the widest a board may be`);
+    }
+    await this.updateBoard(boardId, { columnWidthIn });
+  }
+
   private async setViewSlotsLayoutNow(id: string, slotsLayout: ViewSlotsLayout | null): Promise<StageState> {
     const view = this.requireView(id, "views:setSlotsLayout");
     const displayWidthIn = slotsLayout ? positiveOrNull(slotsLayout.displayWidthIn) : null;
-    const columnWidthIn = slotsLayout ? positiveOrNull(slotsLayout.columnWidthIn) : null;
-    const boardId = viewBoardId(view);
-    if (columnWidthIn !== null && boardId && this.boards.has(boardId) && this.boards.get(boardId)?.columnWidthIn !== columnWidthIn) {
-      await this.updateBoard(boardId, { columnWidthIn });
-    }
+    await this.adoptColumnWidth(viewBoardId(view), slotsLayout?.columnWidthIn);
     return this.commitViewPatch(
       id,
       { slotsLayout: displayWidthIn !== null ? { displayWidthIn } : null },
@@ -4592,7 +4636,10 @@ export class StageController {
     // start may be weeks away. A failure is logged and the layout saves as sent.
     const converted = await runActionButtonMigration([{ ...current, layout: pointedGrids }], { onSave: true, deps: await liveRulesDeps() });
     if (converted.failure) console.error(scrub(converted.failure));
-    const pointed = converted.views[0]!.layout!;
+    const sent = converted.views[0]!.layout!;
+    // What the editor never showed (an entry that is not a layout object) is
+    // kept: see keepUnreadableObjects.
+    const pointed = { ...sent, objects: keepUnreadableObjects(current.layout?.objects, sent.objects) };
     const views = this.state.views.map((v) => (v.id === id ? { ...v, layout: pointed, layoutRev: rev + 1 } : v));
     const objectCount = Array.isArray(layout.objects) ? layout.objects.length : 0;
     console.log(`[stage-controller] setViewLayout id=${scrub(id)} (${scrub(objectCount)} objects) rev=${scrub(rev + 1)}`);
@@ -4708,10 +4755,7 @@ export class StageController {
       } else {
         boardId = typeof c.boardId === "string" && c.boardId ? c.boardId : (stored.get(objectId) ?? null);
       }
-      const columnWidthIn = positiveOrNull(c.slotsLayout?.columnWidthIn);
-      if (columnWidthIn !== null && boardId && this.boards.has(boardId) && this.boards.get(boardId)?.columnWidthIn !== columnWidthIn) {
-        await this.updateBoard(boardId, { columnWidthIn });
-      }
+      await this.adoptColumnWidth(boardId, c.slotsLayout?.columnWidthIn);
       const displayWidthIn = "slotsLayout" in c ? positiveOrNull(c.slotsLayout?.displayWidthIn) : gridDisplayWidthIn(c);
       replace.set(objectId, pointedGrid(c, boardId, displayWidthIn));
     }

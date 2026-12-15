@@ -23,9 +23,9 @@ import { replyMessage, replyStatus } from "../reply-error.js";
 import { scrub } from "../scrub.js";
 import { isStringList } from "../../types/is-record.js";
 import { type RouteCtx, json, error, BodyTooLargeError, isDisplayKind, MAX_CONFIG_BODY_BYTES, readJsonObject, replyFailure, typedFields } from "./context.js";
-import { isLayoutShape, isSlotsLayoutValue, type ViewSurface } from "../../types/views.js";
+import { isLayoutBody, isSlotsLayoutValue, LAYOUT_BODY_ERROR, type ViewSurface } from "../../types/views.js";
 import type { ViewKind, LayoutDTO, LayoutObject, Slot, ViewSlotsLayout, SlotsPreviewTarget, SlotsScope } from "../../types/stage.js";
-import { readSlotsTarget, INVALID_TARGET, TARGET_ERROR } from "../slots-target-body.js";
+import { readSlotsTarget, slotsBodyProblem, INVALID_TARGET, TARGET_ERROR } from "../slots-target-body.js";
 import { LayoutConflictError, SlotsNotFoundError, stageController, ViewScreensChangedError, ViewShownError } from "../stage-controller.js";
 import { isSelectionList } from "../../types/calendar.js";
 import { calendarBroadcaster } from "../calendar-broadcaster.js";
@@ -124,8 +124,9 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     // /api/views/:id/slots matcher.
     if (method === "POST" && pathname === "/api/views/resolve-slots") {
       const body = await readJsonObject(req);
-      if (!Array.isArray(body.slots)) {
-        error(res, "body.slots (array) required");
+      const slotsProblem = slotsBodyProblem(body.slots);
+      if (slotsProblem) {
+        error(res, slotsProblem);
         return;
       }
       // Validated rather than coerced. A half-understood target would resolve
@@ -225,8 +226,9 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     const viewSlotsMatch = pathname.match(/^\/api\/views\/([^/]+)\/slots$/);
     if (method === "POST" && viewSlotsMatch) {
       const body = await readJsonObject(req);
-      if (!Array.isArray(body.slots)) {
-        error(res, "body.slots (array) required");
+      const slotsProblem = slotsBodyProblem(body.slots);
+      if (slotsProblem) {
+        error(res, slotsProblem);
         return;
       }
       const target = readSlotsTarget(body.target);
@@ -246,8 +248,9 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     const objectSlotsMatch = pathname.match(/^\/api\/layout-objects\/([^/]+)\/slots$/);
     if (method === "POST" && objectSlotsMatch) {
       const body = await readJsonObject(req);
-      if (!Array.isArray(body.slots)) {
-        error(res, "body.slots (array) required");
+      const slotsProblem = slotsBodyProblem(body.slots);
+      if (slotsProblem) {
+        error(res, slotsProblem);
         return;
       }
       const target = readSlotsTarget(body.target);
@@ -433,11 +436,11 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
       const hasKind = isDisplayKind(body.kind);
       const hasNdiSource = "ndiSource" in body
         && (typeof body.ndiSource === "string" || body.ndiSource === null);
-      const hasLayout = "layout" in body && isLayoutShape(body.layout);
+      const hasLayout = "layout" in body && isLayoutBody(body.layout);
       // Present but malformed is a client error, not "no layout given" — falling
       // through would report the generic "one of these fields is required".
       if ("layout" in body && !hasLayout) {
-        error(res, "body.layout must be an object with an objects array and a canvas of numeric width and height");
+        error(res, LAYOUT_BODY_ERROR);
         return;
       }
       const hasSlotsLayout = "slotsLayout" in body && isSlotsLayoutValue(body.slotsLayout);
@@ -573,8 +576,8 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
 
     if (method === "POST" && pathname === "/api/layout-templates") {
       const body = await readJsonObject(req);
-      if (typeof body.name !== "string" || !isLayoutShape(body.layout)) {
-        error(res, "body.name (string) and body.layout (objects array + numeric canvas) required");
+      if (typeof body.name !== "string" || !isLayoutBody(body.layout)) {
+        error(res, `body.name (string) required, and ${LAYOUT_BODY_ERROR}`);
         return;
       }
       // A template is instantiated into a view later, so a malformed one crashes
@@ -591,8 +594,8 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
       if (!named) return;
       const patch: { name?: string; layout?: LayoutDTO } = named;
       if ("layout" in body) {
-        if (!isLayoutShape(body.layout)) {
-          error(res, "body.layout must be an object with an objects array and a canvas of numeric width and height");
+        if (!isLayoutBody(body.layout)) {
+          error(res, LAYOUT_BODY_ERROR);
           return;
         }
         patch.layout = body.layout;

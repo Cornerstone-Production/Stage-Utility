@@ -42,7 +42,8 @@ import {
   parseLearning,
   shouldProbe,
 } from "./companion-state-learn.js";
-import { stateBindingParams, type CuePair } from "./cue-pairs.js";
+import { sameJson } from "./canonical-json.js";
+import { cuePairs, stateBindingParams, type CuePair } from "./cue-pairs.js";
 import { SETTLE_MS, SETTLE_POLL_MS } from "./cue-states.js";
 import type { CompanionButton } from "./companion-export.js";
 import { armTimeout } from "./timers.js";
@@ -69,8 +70,17 @@ export const stateProbeDeps: {
   read: (ref: string) => Promise<{ value: string } | { error: string }>;
   setTimeout: (fn: () => void, ms: number) => NodeJS.Timeout;
   clearTimeout: (t: NodeJS.Timeout) => void;
-  /** Merge these trigger params onto one cue. Rejects when the write failed. */
-  updateTrigger: (ruleId: string, patch: Record<string, string>) => Promise<void>;
+  /**
+   * Merge what `build` makes of the `_on` half's trigger params, as they stand
+   * when the save's turn comes, onto it. Nothing is written while the pair is
+   * bound or is no longer a pair, or when `build` returns null. Resolves to
+   * whether it wrote; rejects when the write failed.
+   */
+  updateTrigger: (
+    ruleId: string,
+    base: string,
+    build: (params: Record<string, string | number>) => Record<string, string> | null,
+  ) => Promise<boolean>;
 } = {
   now: () => Date.now(),
   read: (ref) => companionApi.readVariable(ref),
@@ -82,19 +92,23 @@ export const stateProbeDeps: {
     return t;
   },
   clearTimeout: (t) => clearTimeout(t),
-  updateTrigger: async (ruleId, patch) => {
+  updateTrigger: async (ruleId, base, build) => {
     const { automationEngine } = await import("./automation-engine.js");
-    // RE-READ immediately before the write, never from a snapshot: the watch
-    // runs eight seconds after the press and an operator may have saved the
-    // rule in between. Every other field of the trigger goes back as it is now.
-    const rule = automationEngine.listRules().find((r) => r.id === ruleId);
-    if (!rule) throw new Error("the command was deleted while its state source was being learned");
-    await automationEngine.updateRule(rule.id, {
-      trigger: {
-        ...rule.trigger,
-        params: { ...rule.trigger.params, ...patch },
-      },
+    if (!automationEngine.listRules().some((r) => r.id === ruleId)) {
+      throw new Error("the command was deleted while its state source was being learned");
+    }
+    // In the save's turn, never from a snapshot: the watch writes eight seconds
+    // after the press, and an operator may have bound the pair or pressed Learn
+    // again in between. The last call is the turn's (the first is updateRule's
+    // check), so `written` is what the turn decided.
+    let written = false;
+    const rules = await automationEngine.updateRule(ruleId, (rule, list) => {
+      const pair = cuePairs(list).find((p) => p.base === base && p.on.id === ruleId);
+      const patch = pair && !pair.binding ? build(rule.trigger.params) : null;
+      written = patch !== null;
+      return patch && { trigger: { ...rule.trigger, params: { ...rule.trigger.params, ...patch } } };
     });
+    return written && rules.some((r) => r.id === ruleId);
   },
 };
 
@@ -282,15 +296,6 @@ interface Watch {
   base: string;
   want: "on" | "off";
   candidates: string[];
-  /**
-   * What learning knew when the press was dispatched.
-   *
-   * Carried on the watch rather than re-read eight seconds later, because
-   * nothing else writes it in between — the only writer is this file, one watch
-   * per pair at a time — and reaching the engine for it would be a second
-   * dependency on the engine in a path that already has one for the write.
-   */
-  previous: LearningState;
   before: Map<string, string>;
   after: Map<string, string>;
   startedAt: number;
@@ -346,7 +351,6 @@ export function notePressForLearning(input: {
     base: input.base,
     want: input.want,
     candidates,
-    previous: state,
     before: new Map(),
     after: new Map(),
     startedAt: stateProbeDeps.now(),
@@ -442,19 +446,24 @@ async function poll(watch: Watch): Promise<void> {
   await finish(watch, after);
 }
 
-/** Fold the readings in, write the result, log what it decided. */
+/**
+ * Fold the readings into learning as it stands when the write's turn comes, write
+ * the result, log what it decided. A pair whose candidates changed in the window
+ * (Learn again, or a new probe) learned nothing from this press.
+ */
 async function finish(watch: Watch, after: ReadonlyMap<string, string>): Promise<void> {
-  const outcome = observePress(
-    watch.previous,
-    { want: watch.want, before: watch.before, after },
-    watch.candidates,
-  );
-  const patch: Record<string, string> = {
-    ...learningParams(outcome.binding ? [] : watch.candidates, outcome.state),
-    ...(outcome.binding ? stateBindingParams(outcome.binding) : {}),
-  };
+  const turn: { outcome?: ReturnType<typeof observePress> } = {};
+  let written: boolean;
   try {
-    await stateProbeDeps.updateTrigger(watch.ruleId, patch);
+    written = await stateProbeDeps.updateTrigger(watch.ruleId, watch.base, (params) => {
+      if (!sameJson(parseCandidates(params), watch.candidates)) return null;
+      const outcome = observePress(parseLearning(params), { want: watch.want, before: watch.before, after }, watch.candidates);
+      turn.outcome = outcome;
+      return {
+        ...learningParams(outcome.binding ? [] : watch.candidates, outcome.state),
+        ...(outcome.binding ? stateBindingParams(outcome.binding) : {}),
+      };
+    });
   } catch (err) {
     // NOT swallowed: nothing downstream is waiting on this, so the failure is
     // said on the log with what was lost — the observation is gone and the next
@@ -462,6 +471,11 @@ async function finish(watch: Watch, after: ReadonlyMap<string, string>): Promise
     console.warn(
       `[cues] pair ${scrub(watch.base)}: could not record what it learned: ${scrubCause(errorMessage(err))}`,
     );
+    return;
+  }
+  const outcome = turn.outcome;
+  if (!written || !outcome) {
+    console.warn(`[cues] pair ${scrub(watch.base)}: changed while learning (bound, or Learn again); this press's observation was dropped`);
     return;
   }
   if (outcome.binding) {

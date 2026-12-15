@@ -21,13 +21,13 @@ const store = new DataStore<CategoryRole[]>("servicecue-roles.json", [], "config
       const what = `servicecue-roles.json role ${i + 1}`;
       const kept = cleanRoles([r]);
       if (!kept.length) {
-        restoredAround(what, r, "dropped: a role needs a text id and a name");
+        restoredAround("servicecue", what, r, "dropped: a role needs a text id and a name");
         return [];
       }
       const members = (r as Record<string, unknown>).members;
-      if (members !== undefined && !Array.isArray(members)) restoredAround(`${what}'s members`, members, "restored as none, as they are not a list");
+      if (members !== undefined && !Array.isArray(members)) restoredAround("servicecue", `${what}'s members`, members, "restored as none, as they are not a list");
       else if (Array.isArray(members) && members.some((m) => typeof m !== "string")) {
-        restoredAround(`${what}'s members`, members.filter((m) => typeof m !== "string"), "dropped, as they are not text");
+        restoredAround("servicecue", `${what}'s members`, members.filter((m) => typeof m !== "string"), "dropped, as they are not text");
       }
       return kept;
     });

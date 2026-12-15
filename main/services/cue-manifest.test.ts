@@ -278,6 +278,17 @@ describe("the version", () => {
     assert.equal(String(next > before), "true");
     assert.equal((await cueManifest()).version, next);
   });
+
+  test("a rule saved while the manifest is being built does not label the old rules with its version", async () => {
+    // An integration re-reads only when the version moves, so old rules sent
+    // under the new version are kept until some unrelated change.
+    const before = manifestVersion();
+    cueManifestDeps.rules = async () => {
+      bumpManifestVersion();
+      return RULES;
+    };
+    assert.equal((await cueManifest()).version, before, "the rules read before the save went out as the version after it");
+  });
 });
 
 describe("a panel sees every cue, Home Assistant sees the shown ones", () => {

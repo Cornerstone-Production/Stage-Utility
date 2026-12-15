@@ -7,7 +7,7 @@
 //
 // Imports nothing from Testing Library, as fetch-log.ts does not.
 
-import { planOwnedPress, type OwnedPressRequest } from "@main/services/owned-press-plan.js";
+import { planOwnedPress, rewriteOf, type OwnedPressRequest } from "@main/services/owned-press-plan.js";
 import type { ParamDef, Rule } from "@main/types/automation.js";
 import type { CuesLive } from "../main/use-cue-live.js";
 import { reply, stubFetchWithLog } from "./fetch-log.js";
@@ -133,10 +133,11 @@ export function serve(opts: {
       const usage = new Map(Object.entries((opts.usage ?? {}) as Record<string, { viewId: string; objectId: string }[]>));
       const plan = await planOwnedPress(request, { rules: s.rules, usage: usage as never, manifest: () => manifest().manifest });
       if (plan.kind === "update") {
-        s.patches.push({ id: plan.id, patch: plan.patch });
-        if (opts.refuse) return reply(400, { error: "refused" });
         const at = s.rules.findIndex((r) => r.id === plan.id);
-        const merged = { ...s.rules[at], ...plan.patch } as unknown as Rule;
+        const patch = rewriteOf(plan, s.rules[at]!);
+        s.patches.push({ id: plan.id, patch });
+        if (opts.refuse) return reply(400, { error: "refused" });
+        const merged = { ...s.rules[at], ...patch } as unknown as Rule;
         s.rules[at] = merged;
         return held(reply(200, { cue: plan.cue, rule: { ...merged, issues: [] }, layoutRev: opts.layoutRev }));
       }
