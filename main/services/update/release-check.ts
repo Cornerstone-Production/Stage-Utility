@@ -15,6 +15,7 @@ import type { UpdateStatus } from "../../types/stage.js";
 import { GITHUB_API_REPO, rateLimitMessage } from "../github-repo.js";
 import { compareTags, latestOnTrack, newerThan, releaseTagOf, type ParsedTag } from "../release-tags.js";
 import { parseReleaseIntro, parseReleaseSections, mergeReleaseSections, type ReleaseSection } from "./release-notes.js";
+import { parseJsonResponse } from "../parse-json.js";
 
 const RELEASES_URL = `${GITHUB_API_REPO}/releases?per_page=30`;
 // The list endpoint is newest-first regardless of prerelease flag, so when many
@@ -214,7 +215,7 @@ export type FetchLike = (
 ) => Promise<{
   ok: boolean;
   status: number;
-  json(): Promise<unknown>;
+  text(): Promise<string>;
   /** Optional so the canned responses in tests need not grow a header bag. */
   headers?: { get(name: string): string | null };
 }>;
@@ -261,7 +262,7 @@ function getJson(url: string, doFetch: FetchLike) {
  */
 async function bodyOf(
   url: string,
-  res: { ok: boolean; status: number; json(): Promise<unknown>; headers?: { get(n: string): string | null } },
+  res: { ok: boolean; status: number; text(): Promise<string>; headers?: { get(n: string): string | null } },
 ): Promise<unknown | null> {
   if (res.status === 304) {
     const known = conditional.get(url);
@@ -270,7 +271,7 @@ async function bodyOf(
     return known ? known.body : null;
   }
   if (!res.ok) return null;
-  const body = await res.json();
+  const body = await parseJsonResponse(res, "GitHub's answer");
   const etag = res.headers?.get("etag");
   if (etag) conditional.set(url, { etag, body });
   return body;

@@ -11,6 +11,7 @@
 import assert from "node:assert/strict";
 import { after, beforeEach, describe, it } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import { setPcoAccount } from "./fixtures/pco-request.js";
 
 tempDataDir("stage-plan-select-", { home: true });
 
@@ -22,8 +23,6 @@ const { OutageLog } = await import("./repeat-log.js");
 
 const ctl = stageController as unknown as {
   state: Record<string, unknown>;
-  pcoAppId: string | null;
-  pcoSecret: string | null;
   broadcast: () => void;
   currentPlanSortDate: string | null;
   loadAllViewRawSlots: (typeId: string | null, planId: string | null) => Promise<void>;
@@ -45,15 +44,14 @@ const HELD = { id: "p-held", title: "Held plan", seriesTitle: "Series", sortDate
 const WED = { id: "p-wed", title: "Midweek", seriesTitle: null, sortDate: "2026-11-18T00:00:00Z", dates: "Nov 18" };
 
 beforeEach(async () => {
-  ctl.pcoAppId = "app";
-  ctl.pcoSecret = "secret";
+  setPcoAccount(pcoService, "app", "secret");
   ctl.broadcast = () => {};
   ctl.loadAllViewRawSlots = realLoadSlots;
   pco.listServiceTypes = async () => [
     { id: "1", name: "Sunday" },
     { id: "2", name: "Wednesday" },
   ];
-  pco.listUpcomingPlans = async (_a: string, _s: string, typeId: string) => (typeId === "1" ? [HELD] : [WED]);
+  pco.listUpcomingPlans = async (typeId: string) => (typeId === "1" ? [HELD] : [WED]);
   pco.listRecentPlans = async () => [];
   pco.getServiceEnd = async () => null;
   pco.listTeamMembers = async () => [];
@@ -105,7 +103,7 @@ describe("switching the service type", () => {
   it("never shows no plan beside the old plan's dates while auto mode moves to another type", async (t) => {
     captureConsole(t, "log", "warn", "error");
     ctl.state = { ...ctl.state, planMode: "auto" };
-    pco.listUpcomingPlans = async (_a: string, _s: string, typeId: string) => (typeId === "2" ? [WED] : []);
+    pco.listUpcomingPlans = async (typeId: string) => (typeId === "2" ? [WED] : []);
     // What a broadcast during the switch would publish: the state as the boards reload.
     const seen: { planId: unknown; planDates: unknown }[] = [];
     ctl.loadAllViewRawSlots = async (typeId, planId) => {
@@ -129,7 +127,7 @@ describe("finding a plan by id", () => {
 
   it("lets the manual picker choose a past plan it offers", async (t) => {
     captureConsole(t, "log", "warn", "error");
-    pco.listRecentPlans = async (_a: string, _s: string, typeId: string) => (typeId === "1" ? [PAST] : []);
+    pco.listRecentPlans = async (typeId: string) => (typeId === "1" ? [PAST] : []);
     const offered = await stageController.listPlans("1");
     assert.ok(offered.some((p) => p.id === PAST.id && p.past), "the picker does not offer the past plan, so the test below proves nothing");
     await stageController.setPlan(PAST.id);

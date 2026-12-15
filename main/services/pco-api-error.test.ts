@@ -3,9 +3,12 @@
 // because the message becomes a toast ("Refresh failed: …").
 
 import assert from "node:assert/strict";
+import { setPcoAccount } from "./fixtures/pco-request.js";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 
 import { pcoService } from "./pco-service.js";
+
+setPcoAccount(pcoService, "app", "secret");
 
 type Internals = {
   pcoFetch: (url: string) => Promise<Response>;
@@ -41,7 +44,7 @@ describe("a refused Planning Center answer", () => {
   it("says the status and PCO's short title, not the JSON body", async () => {
     answer(503, BODY);
     await assert.rejects(
-      () => pcoService.getPerson("app", "secret", "100000001"),
+      () => pcoService.getPerson("100000001"),
       (err: Error) => {
         assert.equal(err.message, "PCO API error 503: Service Unavailable");
         return true;
@@ -51,16 +54,16 @@ describe("a refused Planning Center answer", () => {
 
   it("keeps the whole body on a tagged log line", async () => {
     answer(403, BODY);
-    await assert.rejects(() => pcoService.getPerson("app", "secret", "100000001"));
+    await assert.rejects(() => pcoService.getPerson("100000001"));
     assert.equal(warned.filter((l) => l.startsWith("[pco] 403 from ") && l.includes("abc123")).length, 1, JSON.stringify(warned));
   });
 
   it("falls back to the status text for a body that is not JSON, and caps a long reason", async () => {
     answer(502, "<html>Bad gateway</html>", "Bad Gateway");
-    await assert.rejects(() => pcoService.getPerson("app", "secret", "100000001"), /^Error: PCO API error 502: Bad Gateway$/);
+    await assert.rejects(() => pcoService.getPerson("100000001"), /^Error: PCO API error 502: Bad Gateway$/);
     answer(403, JSON.stringify({ errors: [{ detail: "y".repeat(500) }] }));
     await assert.rejects(
-      () => pcoService.getPerson("app", "secret", "100000001"),
+      () => pcoService.getPerson("100000001"),
       (err: Error) => err.message.length < 160 && err.message.endsWith("…"),
     );
   });
@@ -68,7 +71,7 @@ describe("a refused Planning Center answer", () => {
   it("logs a 404 with its body too, as information: a 404 is often an answer, not a fault", async () => {
     answer(404, JSON.stringify({ errors: [{ title: "Not Found", meta: { trace: "def456" } }] }));
     await assert.rejects(
-      () => pcoService.listPlanTimes("app", "secret", "1", "2"),
+      () => pcoService.listPlanTimes("1", "2"),
       (err: Error) => err.name === "PcoNotFoundError" && err.message === "PCO API error 404: Not Found",
     );
     assert.equal(logged.filter((l) => l.startsWith("[pco] 404 from ") && l.includes("def456")).length, 1, JSON.stringify(logged));
@@ -81,11 +84,11 @@ describe("a refused Planning Center answer", () => {
     svc.pcoFetch = async () => new Response(JSON.stringify({ errors: [{ title: "Not Found", meta: { trace: `t${n++}` } }] }), { status: 404 });
     for (let i = 0; i < 10; i++) {
       pcoService.clearCache();
-      await assert.rejects(() => pcoService.listPlanTimes("app", "secret", "7", "8"));
+      await assert.rejects(() => pcoService.listPlanTimes("7", "8"));
     }
     assert.equal(logged.filter((l) => l.startsWith("[pco] 404 from ")).length, 1, JSON.stringify(logged));
     pcoService.clearCache();
-    await assert.rejects(() => pcoService.listPlanTimes("app", "secret", "9", "10"));
+    await assert.rejects(() => pcoService.listPlanTimes("9", "10"));
     assert.equal(logged.filter((l) => l.startsWith("[pco] 404 from ")).length, 2, "a different URL is its own outage");
   });
 
@@ -95,22 +98,22 @@ describe("a refused Planning Center answer", () => {
     const lines = () => logged.filter((l) => l.includes("/plans/12/plan_times"));
     answer(404, JSON.stringify({ errors: [{ title: "Not Found" }] }));
     pcoService.clearCache();
-    await assert.rejects(() => pcoService.listPlanTimes("app", "secret", "11", "12"));
+    await assert.rejects(() => pcoService.listPlanTimes("11", "12"));
     assert.equal(lines().length, 1);
     answer(200, JSON.stringify({ data: [] }));
     now += 5 * 60_000;
     pcoService.clearCache();
-    await pcoService.listPlanTimes("app", "secret", "11", "12");
+    await pcoService.listPlanTimes("11", "12");
     assert.equal(lines().filter((l) => l.includes("reads again")).length, 1, JSON.stringify(logged));
     answer(404, JSON.stringify({ errors: [{ title: "Not Found" }] }));
     pcoService.clearCache();
-    await assert.rejects(() => pcoService.listPlanTimes("app", "secret", "11", "12"));
+    await assert.rejects(() => pcoService.listPlanTimes("11", "12"));
     assert.equal(lines().filter((l) => l.startsWith("[pco] 404 from ")).length, 2, "the new outage was not logged");
   });
 
   it("keeps a title with a line break in it on one line", async () => {
     answer(403, JSON.stringify({ errors: [{ title: "Forbidden\r\nfor this app\n" }] }));
-    await assert.rejects(() => pcoService.getPerson("app", "secret", "100000001"), (err: Error) => {
+    await assert.rejects(() => pcoService.getPerson("100000001"), (err: Error) => {
       assert.equal(err.message, "PCO API error 403: Forbidden for this app");
       return true;
     });

@@ -114,6 +114,7 @@ import { broadcast } from "./broadcaster.js";
 import { StatusIntegration } from "./integration-base.js";
 import { pinToOrigin } from "./pinned-origin.js";
 import { retryAfterMs } from "./retry-after.js";
+import { parseJsonResponse } from "./parse-json.js";
 
 
 const AUTH_URL = "https://auth.sensourceinc.com/oauth/token";
@@ -1762,7 +1763,8 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
           : `Vea's token endpoint answered HTTP ${res.status}`,
       );
     }
-    const json = (await res.json()) as { access_token?: string; expires_in?: number };
+    // Never res.json(): its error would quote this answer, which is the token.
+    const json = (await parseJsonResponse(res, "Vea's token answer")) as { access_token?: string; expires_in?: number };
     if (!json.access_token) throw new Error("Auth response had no access_token");
     const exchangeBack = this.recovered("token-exchange");
     if (exchangeBack.log) {
@@ -1851,7 +1853,7 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
     // never learned it had cleared.
     const authBack = this.recovered(`auth:${path}`);
     if (authBack.log) console.log(`[sensource] ${path} is answering again${authBack.note}`);
-    return (await res.json()) as T;
+    return (await parseJsonResponse(res, `Vea's answer to ${path}`)) as T;
   }
 
   // ── Poll ──────────────────────────────────────────────────────────────────

@@ -14,6 +14,7 @@
 //    mistake, and the same shape as `safe()` applied on write but not on read.
 
 import assert from "node:assert/strict";
+import { setPcoAccount } from "./fixtures/pco-request.js";
 import { describe, it } from "node:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -22,6 +23,8 @@ import { fileURLToPath } from "node:url";
 import { consoleCalls, describeOffender, logOffenders } from "./console-scan.js";
 import type { PcoUrl } from "./pco-path.js";
 import { sameOrigin, pcoUrlFrom, nextOffset, pcoService, withOffset, pinnedToPco } from "./pco-service.js";
+
+setPcoAccount(pcoService, "app", "secret");
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -152,7 +155,7 @@ describe("the URL actually handed to fetch()", () => {
       return new Response(JSON.stringify({ data: [] }), { status: 200 });
     });
     await assert.rejects(
-      pcoService.listTeamPositions("app", "secret", "7/../../../people/v2/people?x="),
+      pcoService.listTeamPositions("7/../../../people/v2/people?x="),
       /serviceTypeId is not a Planning Center id/,
     );
     assert.deepEqual(sent, [], "a request left for another endpoint");
@@ -467,8 +470,7 @@ describe("a path that tries to be a host", () => {
       for (const path of PATH_THAT_WANTS_TO_BE_A_HOST) {
         await pcoService.requestProduct(
           `https://api.planningcenteronline.com${path}`,
-          "app",
-          "secret",
+          pcoService.account(),
           "2018-11-01",
         );
       }
@@ -512,7 +514,7 @@ describe("requestProduct, the one PUBLIC way into a credentialed fetch", () => {
         "not a url",
       ]) {
         await assert.rejects(
-          () => pcoService.requestProduct(bad, "app", "secret", "2018-11-01"),
+          () => pcoService.requestProduct(bad, pcoService.account(), "2018-11-01"),
           /refusing to send credentials/,
           `credentials were sent to ${bad}`,
         );
@@ -536,8 +538,7 @@ describe("requestProduct, the one PUBLIC way into a credentialed fetch", () => {
     try {
       await pcoService.requestProduct(
         "https://api.planningcenteronline.com/calendar/v2/calendars?per_page=100",
-        "app",
-        "secret",
+        pcoService.account(),
         "2018-11-01",
       );
     } finally {

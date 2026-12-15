@@ -10,26 +10,28 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, type TestContext } from "node:test";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
+import { setPcoAccount } from "../fixtures/pco-request.js";
 
 tempDataDir("stage-update-lock-route-", { home: true });
 
 const { systemRoutes } = await import("./system-routes.js");
 const { callRoute } = await import("./route-harness.js");
 const { stageController } = await import("../stage-controller.js");
+const { pcoService } = await import("../pco-service.js");
 const { updater } = await import("../updater.js");
 const { captureConsole } = await import("../fixtures/capture-console.js");
 
-const ctl = stageController as unknown as { lastLive: unknown; pcoAppId: string | null; pcoSecret: string | null };
+const ctl = stageController as unknown as { lastLive: unknown };
 const u = updater as unknown as Record<string, unknown>;
 const real = { restart: u.restart, applyUpdate: u.applyUpdate, switchTrack: u.switchTrack };
-let was: { lastLive: unknown; pcoAppId: string | null; pcoSecret: string | null };
+let was: { lastLive: unknown };
+let account: [string | null, string | null];
 /** What reached the updater, in order. */
 let called: string[];
 
 beforeEach(() => {
-  was = { lastLive: ctl.lastLive, pcoAppId: ctl.pcoAppId, pcoSecret: ctl.pcoSecret };
-  ctl.pcoAppId = null;
-  ctl.pcoSecret = null;
+  was = { lastLive: ctl.lastLive };
+  account = setPcoAccount(pcoService, null, null);
   ctl.lastLive = null;
   called = [];
   u.restart = () => { called.push("restart"); return { phase: "idle" }; };
@@ -38,6 +40,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   Object.assign(ctl, was);
+  setPcoAccount(pcoService, ...account);
   Object.assign(u, real);
 });
 

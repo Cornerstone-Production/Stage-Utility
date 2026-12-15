@@ -24,7 +24,7 @@ before(async () => {
   await fs.writeFile(
     path.join(dataDir, "kiosk-devices.json"),
     JSON.stringify([
-      { id: "mac-1", token: "", outputId: "wall", label: "Wall", macs: [], output: { kind: "display", name: "Display 1", port: "Display 1" } },
+      { id: "mac-1", token: "", outputId: "display-1", label: "Wall", macs: [], output: { kind: "display", name: "Display 1", port: "Display 1" } },
       { id: "mac-2", token: "pinned-secret", outputId: "side", label: "Side", macs: [], output: { kind: "display", name: "Display 2", port: "Display 2" } },
     ]),
   );

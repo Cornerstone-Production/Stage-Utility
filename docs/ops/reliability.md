@@ -14,8 +14,10 @@ Built for a room full of always-on screens.
 - **Writes are atomic and durable** — temp file, flushed to disk, then rename,
   then the directory flushed — so a power cut leaves the old file or the new one,
   never an empty one. A store's readers see an edit only once it is on disk. A
-  file that will not parse is backed up rather than overwritten. One that cannot
-  be read at all is never taken for empty: see
+  file that will not parse is backed up rather than overwritten, and the log says
+  where it broke (its line and column, unless the text is too short to place
+  the fault for certain) but never quotes it: a store, a snapshot or an integration's answer can hold a
+  credential. One that cannot be read at all is never taken for empty: see
   [When a store file cannot be read](#when-a-store-file-cannot-be-read), and
   for recordings,
   [When a recorded file cannot be read](#when-a-recorded-file-cannot-be-read).
@@ -194,12 +196,16 @@ secrets.bin's permissions or the mount it is on and restart`).
 
 A file that decrypts but holds something other than text where a credential
 belongs (a hand edit, a damaged write) reads that one credential as not set, and
-`/log` names it once under `[secrets]`, for example `[secrets] planning-center.secret
-(number) in secrets.bin is not text`. The value is never logged and the file is left
-as it is until a save replaces the slot it sits in. That save drops the entry and
-logs it, once the write lands, naming the key (`[secrets] dropped
-planning-center.secret (number) from secrets.bin: the save replaced its slot`);
-saving a different integration's credential keeps it.
+`/log` says so once under `[secrets]`, for example `[secrets] the planning-center
+slot in secrets.bin has 1 field(s) that are not text (number)`. Only the slot is
+named, and only when it is one the app writes: a wireless connection's or a video
+feed's slot is named by its kind, any other as `a slot this version does not use`.
+No field name and no value is logged, since a damaged file can hold credential
+text in either place, and the file is left as it is until a save replaces the slot
+it sits in. That save drops the entry and says so once the write lands (`[secrets]
+replaced the planning-center slot, which has 1 field(s) that are not text
+(number): the save wrote text over it in secrets.bin`); saving a different
+integration's credential keeps it.
 
 A file that decrypts with the right key to something that is not JSON, or not a
 JSON object, is damaged, never a wrong key, and `/log` says so in a fixed sentence

@@ -10,6 +10,7 @@
 
 import { DataStore } from "./data-store.js";
 import { asObject, checked, optional, refuse } from "./restore-check.js";
+import { PUBLISH_SECRET_SLOT } from "./secret-slots.js";
 import { secretsStore } from "./secrets.js";
 import { parsePublishUrl, type PublishOrigin } from "./servicecue-publish-rules.js";
 
@@ -44,9 +45,6 @@ export const servicecuePublishStore = new DataStore<ServiceCuePublishSettings>(
     }),
   },
 );
-
-/** The slot in secrets.bin that holds the token, under `token`, and the origin it is for, under `origin`. */
-export const PUBLISH_SECRET_SLOT = "servicecue-publish";
 
 /** The token saved for `origin`, or "" when none is, or when the one saved is for another address. */
 export async function readPublishToken(origin: string): Promise<string> {
