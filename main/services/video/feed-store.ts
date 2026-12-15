@@ -7,6 +7,7 @@ import { audioFieldsOf } from "./audio-input.js";
 import { FEED_ID_PATTERN } from "./feed-id.js";
 import { feedUrlOf, MAX_FEEDS, MAX_URL_LENGTH, OFFERED_KINDS, parseFeedInput } from "./feed-input.js";
 import { parsePorts } from "./ports.js";
+import { urlWithoutCredentials } from "./redact-url.js";
 
 /**
  * A restored video-feeds.json, held to what adding or editing a feed takes:
@@ -26,11 +27,12 @@ const restoreCheck = checked((raw) => {
     if (seen.has(id)) refuse(`the video feed id "${id}" is listed twice`);
     seen.add(id);
     const { password: _password, ...stored } = feed;
-    // An address past MAX_URL_LENGTH is not a reason to refuse the backup: kept, and said.
+    // An address past MAX_URL_LENGTH is not a reason to refuse the backup: kept, and said,
+    // after the parse has refused credentials in it and with any left stripped.
     const url = feedUrlOf(stored.source);
-    if (url !== undefined && url.length > MAX_URL_LENGTH) restoredAround(`video feed "${id}"'s address`, url, `over ${MAX_URL_LENGTH} characters; kept as it is`);
     const parsed = parseFeedInput(stored, OFFERED_KINDS, undefined, url);
     if (!parsed.ok) refuse(`video feed "${id}": ${parsed.error}`);
+    if (url !== undefined && url.length > MAX_URL_LENGTH) restoredAround(`video feed "${id}"'s address`, urlWithoutCredentials(url), `over ${MAX_URL_LENGTH} characters; kept as it is`);
     // The audio fields as parseFeedInput normalised them (trimmed, defaults and a
     // kind that takes none left out): the address becomes part of a command line.
     const { audioConversion: _conversion, audioSourceUrl: _audioUrl, ...rest } = stored;

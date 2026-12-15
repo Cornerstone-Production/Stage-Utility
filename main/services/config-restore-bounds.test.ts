@@ -71,4 +71,15 @@ describe("a restore past the save bounds", () => {
     await assert.rejects(() => configSnapshot.apply(bundleOf({ "settings.json": { checklistNoteCategories: "Notes" } })), /checklistNoteCategories/);
     await assert.rejects(() => configSnapshot.apply(bundleOf({ "settings.json": { backupSchedule: { destination: 7 } } })), /destination/);
   });
+
+  it("never logs a credential in a long address: one with a password in it is refused, not quoted", async (t: TestContext) => {
+    const lines = captureConsole(t, "warn", "log", "error");
+    const MARK = "SEKRIT-MARKER-9f3";
+    const url = `https://admin:${MARK}@example.org/${"a".repeat(MAX_URL_LENGTH)}.m3u8`;
+    await assert.rejects(() => configSnapshot.apply(bundleOf({
+      "video-feeds.json": { feeds: [{ id: "cam-x", name: "Cam X", source: { kind: "external", url } }], ports: DEFAULT_VIDEO_PORTS },
+    })));
+    assert.equal(lines.some((l) => l.includes(MARK)), false, lines.filter((l) => l.includes(MARK)).join("\n"));
+  });
 });
+
