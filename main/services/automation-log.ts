@@ -7,10 +7,13 @@
 import type { AutomationLogEntry } from "../types/automation.js";
 import { broadcast } from "./broadcaster.js";
 import { DataStore } from "./data-store.js";
-import { scrubError } from "./scrub.js";
+import { hideAddresses, scrub, scrubError } from "./scrub.js";
 
 /** Enough to cover several services; small enough to keep in memory and on disk. */
 const CAP = 500;
+/** Longest a rule name, caller or detail is kept: the entry count above bounds nothing if one entry can be megabytes. */
+const NAME_MAX = 200;
+const DETAIL_MAX = 500;
 
 const store = new DataStore<AutomationLogEntry[]>("automation-log.json", [], "runtime");
 let entries: AutomationLogEntry[] = [];
@@ -26,7 +29,18 @@ export const automationLog = {
     loaded = true;
   },
 
-  add(entry: AutomationLogEntry): void {
+  /**
+   * Record what the engine did, and return the entry as kept. A rule name is typed
+   * into an HTTP body and a detail is whatever a device said back, so each is made
+   * one line, capped, and stripped of network addresses before it is stored.
+   */
+  add(raw: AutomationLogEntry): AutomationLogEntry {
+    const entry: AutomationLogEntry = {
+      ...raw,
+      ruleName: scrub(raw.ruleName, NAME_MAX),
+      detail: scrub(hideAddresses(raw.detail), DETAIL_MAX),
+      ...(raw.caller !== undefined ? { caller: scrub(raw.caller, NAME_MAX) } : {}),
+    };
     entries = [entry, ...entries].slice(0, CAP);
     broadcast("automation:log", { entries: entries.slice(0, 50) });
     // Fire-and-forget: losing the tail of the log on a hard kill is acceptable,
@@ -47,6 +61,7 @@ export const automationLog = {
         );
       });
     }
+    return entry;
   },
 
   list(): AutomationLogEntry[] {

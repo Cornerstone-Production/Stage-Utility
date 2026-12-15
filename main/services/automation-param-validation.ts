@@ -237,9 +237,10 @@ function simpleStepIssues(
   lookup: StepSpecLookup,
   id: string,
   params: Record<string, unknown>,
+  unknownSteps: boolean,
 ): RuleIssue[] {
   const spec = lookup(step, id);
-  if (!spec) return [];
+  if (!spec) return unknownSteps ? [unknownStep(step, id)] : [];
   return validateParams(spec.params, params).map((issue) => ({
     ...issue,
     step,
@@ -256,15 +257,28 @@ function simpleStepIssues(
  * disambiguate, and a rule's trigger and action fields never need a prefix at
  * all: a rule has exactly one of each.
  */
-export function ruleIssues(rule: RuleStepsLike, lookup: StepSpecLookup): RuleIssue[] {
+export function ruleIssues(
+  rule: RuleStepsLike,
+  lookup: StepSpecLookup,
+  opts: {
+    /** Flag a step whose id is empty or not in the registry. The server judges a
+     *  STORED rule this way, since such a rule can never run (a hand-edited file,
+     *  an id a later release removed); a draft in the browser is still choosing. */
+    unknownSteps?: boolean;
+  } = {},
+): RuleIssue[] {
   const out: RuleIssue[] = [];
+  const unknownSteps = opts.unknownSteps === true;
 
-  out.push(...simpleStepIssues("trigger", lookup, rule.trigger.id, rule.trigger.params));
+  out.push(...simpleStepIssues("trigger", lookup, rule.trigger.id, rule.trigger.params, unknownSteps));
 
   const multipleConditions = rule.conditions.length > 1;
   rule.conditions.forEach((c, index) => {
     const condition = lookup("condition", c.id);
-    if (!condition) return;
+    if (!condition) {
+      if (unknownSteps) out.push({ ...unknownStep("condition", c.id), index });
+      return;
+    }
     for (const issue of validateParams(condition.params, c.params)) {
       const own = fieldLabel(condition.params, issue.key);
       out.push({
@@ -276,9 +290,20 @@ export function ruleIssues(rule: RuleStepsLike, lookup: StepSpecLookup): RuleIss
     }
   });
 
-  out.push(...simpleStepIssues("action", lookup, rule.action.id, rule.action.params));
+  out.push(...simpleStepIssues("action", lookup, rule.action.id, rule.action.params, unknownSteps));
 
   return out;
+}
+
+/** A step no registry entry answers for: never chosen, or one this version does not have. */
+function unknownStep(step: RuleIssue["step"], id: string): RuleIssue {
+  const label = step === "trigger" ? "Trigger" : step === "action" ? "Action" : "Condition";
+  return {
+    key: "id",
+    step,
+    label,
+    message: id === "" ? `Choose ${step === "action" ? "an" : "a"} ${step}` : `"${id}" is not a ${step} this version has`,
+  };
 }
 
 /** A field's own label, off its spec — falls back to the key when a spec is
