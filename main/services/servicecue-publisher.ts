@@ -19,7 +19,7 @@
 // one, so a loop left suspended across a restart cannot send to the new address with the new token.
 //
 // SUNDAY COMES FIRST. Planning Center is read through the gate and cache the live poller shares
-// (pco-service.ts). A round is skipped whole while the gate reports tight headroom, and outside the
+// (pco-http.ts). A round is skipped whole while the gate reports tight headroom, and outside the
 // service windows the app already knows about (service-window.ts) the plan list is read hourly and
 // each plan every few hours, not every minute and every quarter hour.
 //

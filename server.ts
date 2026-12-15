@@ -95,6 +95,7 @@ import "./main/services/service-activity.js";
 import { cacheMaintenance } from "./main/services/cache-maintenance.js";
 import { calendarBroadcaster } from "./main/services/calendar-broadcaster.js";
 import { reconcileAtBoot } from "./main/services/boot-reconcile.js";
+import { updater } from "./main/services/updater.js";
 import { videoService } from "./main/services/video/video-service.js";
 import { servicecuePublisher } from "./main/services/servicecue-publisher-instance.js";
 import { stageplotsPublisher } from "./main/services/stageplots-publish-instance.js";
@@ -170,6 +171,9 @@ backupScheduler.start();
 // Close any history record left open by a prior run (crash / restart mid/after a
 // service) before the poller starts — a genuinely-live service reopens on the next tick.
 await reconcileAtBoot();
+// An update script an earlier run spawned may still be running: hold it, so a
+// new update is refused until it exits, or clear its record if it is gone.
+updater.recoverApplyRecord();
 
 // Wire the remote URL into stage state so clients can see it.
 stageController.setRemoteUrl(remoteServer.getLanUrl());

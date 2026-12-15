@@ -18,9 +18,9 @@ tempDataDir("stage-update-lock-route-", { home: true });
 const { systemRoutes } = await import("./system-routes.js");
 const { callRoute } = await import("./route-harness.js");
 const { stageController } = await import("../stage-controller.js");
-const { pcoService } = await import("../pco-service.js");
+const { pcoHttp } = await import("../pco-http.js");
 // As integrationManager.init() does at boot: Planning Center's credentials are loaded (none here).
-pcoService.configure(null, null);
+pcoHttp.configure(null, null);
 const { updater } = await import("../updater.js");
 const { captureConsole } = await import("../fixtures/capture-console.js");
 const { configSnapshot } = await import("../config-snapshot.js");
@@ -40,7 +40,7 @@ let called: string[];
 
 beforeEach(() => {
   was = { lastLive: ctl.lastLive };
-  account = setPcoAccount(pcoService, null, null);
+  account = setPcoAccount(pcoHttp, null, null);
   ctl.lastLive = null;
   called = [];
   u.restart = () => { called.push("restart"); return { phase: "idle" }; };
@@ -51,7 +51,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   Object.assign(ctl, was);
-  setPcoAccount(pcoService, ...account);
+  setPcoAccount(pcoHttp, ...account);
   Object.assign(u, real);
   Object.assign(snap, realSnap);
 });
@@ -115,7 +115,7 @@ describe("while the service state is not known", () => {
     const { serviceWindow } = await import("../service-window.js");
     const { STATE_UNKNOWN } = await import("../stage-controller.js");
     // Planning Center set up, and not yet read: just after a start, or while its reads fail.
-    setPcoAccount(pcoService, "app", "secret");
+    setPcoAccount(pcoHttp, "app", "secret");
     serviceWindow.markUnknown();
     t.after(() => serviceWindow.setWindows([]));
     for (const [route, , body] of ROUTES) {
@@ -132,7 +132,7 @@ describe("with Planning Center not set up", () => {
   it("nothing is unknown: the lock is open and a restart goes ahead, even before any window is read", async (t: TestContext) => {
     captureConsole(t, "log", "warn");
     const { serviceWindow } = await import("../service-window.js");
-    setPcoAccount(pcoService, null, null);
+    setPcoAccount(pcoHttp, null, null);
     serviceWindow.markUnknown();
     t.after(() => serviceWindow.setWindows([]));
     assert.deepEqual((await callRoute(systemRoutes, "/api/update/lock")).json, { active: false, reasons: [] });
@@ -145,7 +145,7 @@ describe("an unknown service state past the 30-minute hold", () => {
     const lines = captureConsole(t, "log", "warn");
     const { serviceWindow } = await import("../service-window.js");
     const { UNKNOWN_HOLD_MS } = await import("../stage-controller.js");
-    setPcoAccount(pcoService, "app", "secret");
+    setPcoAccount(pcoHttp, "app", "secret");
     serviceWindow.markUnknown();
     t.after(() => serviceWindow.setWindows([]));
     t.mock.timers.enable({ apis: ["Date"], now: stageController.unknownHoldEndsAt() + 60_000 });
@@ -156,3 +156,30 @@ describe("an unknown service state past the 30-minute hold", () => {
   });
 });
 
+
+// An update script asks this just before it restarts the server, however long
+// after it started. A stalled script that resumed hours later restarted the
+// server mid-service; held, it leaves the build installed with a restart pending.
+describe("GET /api/update/may-restart, asked by an update script before its restart", () => {
+  const ask = () => callRoute(systemRoutes, "/api/update/may-restart", { method: "GET", headers: { host: "127.0.0.1:8788" } });
+
+  it("holds the restart while a service is under way, and says so on [updater]", async (t: TestContext) => {
+    const lines = captureConsole(t, "log", "warn");
+    underWay();
+    const r = await ask();
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.json, { mayRestart: false, reasons: ["A PCO service is live"] });
+    assert.equal(
+      lines.filter((l) => /^\[updater\] an update script asked to restart the server while a service is under way \(A PCO service is live\); held/.test(l)).length,
+      1,
+      lines.join("\n"),
+    );
+  });
+
+  it("allows it with nothing under way, and logs nothing", async (t: TestContext) => {
+    const lines = captureConsole(t, "log", "warn");
+    const r = await ask();
+    assert.deepEqual(r.json, { mayRestart: true, reasons: [] });
+    assert.equal(lines.some((l) => /asked to restart/.test(l)), false);
+  });
+});

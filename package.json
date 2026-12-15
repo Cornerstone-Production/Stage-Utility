@@ -1,6 +1,6 @@
 {
   "name": "stage-utility",
-  "version": "1.31.0-beta.9",
+  "version": "1.31.0-beta.10",
   "description": "Display band lineup and wireless device status pulled from Planning Center Online and Shure wireless systems.",
   "private": true,
   "license": "GPL-3.0-or-later",
@@ -29,6 +29,7 @@
     "icons": "node scripts/build-icons.ts",
     "docs:screenshots": "node scripts/docs-screenshots/run.ts",
     "test": "node scripts/run-tests.ts",
+    "test:affected": "node scripts/affected-tests.ts",
     "type-check": "tsc --noEmit && tsc --noEmit -p tsconfig.tooling.json",
     "format": "oxfmt ."
   },

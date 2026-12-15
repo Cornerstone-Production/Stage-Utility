@@ -6,7 +6,7 @@
 // what went wrong mid-service. `scrub()` exists for this and is deliberately
 // written in a shape static analysis recognises as a barrier.
 //
-// It was applied across the route handlers and pco-service and missed entirely
+// It was applied across the route handlers and the Planning Center client and missed entirely
 // in stage-controller, where 28 interpolations went straight to the console —
 // including `setTimezone`, which CodeQL found as js/log-injection because the
 // time zone comes off an HTTP body. The repeated-pattern drift CLAUDE.md calls
@@ -162,13 +162,17 @@ const REQUEST_FACING = [
   // host or the disk said back, which is text from outside.
   "output-helper-download.ts",
   "patch-store.ts",
+  // The transport's lines name the URL asked for and what Planning Center said back.
+  "pco-http.ts",
+  // Its lines name a live item's title and the plan times' failure, read from Planning Center.
+  "pco-live.ts",
   // Names a tag value and a tag-group error typed into Planning Center and read
   // back over HTTP, and a person id off a response body; scrubbed at the logger.
   "pco-prep-tags.ts",
   // Logs the outage lines its callers build from Planning Center's answers and the
   // names in them: service types, plans, a rundown part.
   "pco-read-cache.ts",
-  "pco-service.ts",
+  "pco-services-api.ts",
   "person-directory.ts",
   // GET /photos?u= hands the caller's string to every one of its log lines: the
   // refusal, the redirect, the status, the size cap and the failed attempt each
@@ -270,7 +274,7 @@ const REQUEST_FACING = [
   // Planning Center PLAN ITEM TITLE on their re-run and carry-over lines. A title
   // is typed into Planning Center and arrives here in an HTTP response body —
   // outside data by every measure this file uses, and the same exposure
-  // pco-service.ts is scanned for.
+  // pco-http.ts, pco-live.ts and pco-services-api.ts are scanned for.
   "service-timeline-recorder.ts",
   // Its line names stored service type ids it leaves out, which arrived in the body of
   // POST /api/servicecue/config before that route checked them.
@@ -351,7 +355,7 @@ function loggingServices(dir = HERE, prefix = ""): string[] {
 }
 
 /** Held to the same rule by a different guard. */
-const ELSEWHERE = "held to this rule by pco-link-safety.test.ts, which scans both PCO clients";
+const ELSEWHERE = "held to this rule by pco-link-safety.test.ts, which scans every PCO client";
 
 /** The scope this file's header already states, applied consistently. */
 const DEVICE =
@@ -652,11 +656,15 @@ function requestFacingFiles(): string[] {
     // Each value it leaves out of patch.json is named with the sheet's and variant's names and
     // the override's key, which arrive in the body of POST /api/patch.
     path.join(HERE, "patch-store.ts"),
+    // The transport's lines name the URL asked for and what Planning Center said back.
+    path.join(HERE, "pco-http.ts"),
+    // Its lines name a live item's title and the plan times' failure, read from Planning Center.
+    path.join(HERE, "pco-live.ts"),
     // Names a tag value, an error and a person id read from Planning Center.
     path.join(HERE, "pco-prep-tags.ts"),
     // The outage lines of Planning Center's reads, built by their callers.
     path.join(HERE, "pco-read-cache.ts"),
-    path.join(HERE, "pco-service.ts"),
+    path.join(HERE, "pco-services-api.ts"),
     // Its lines name a by-person slot's person ID, which the operator types into
     // the slot editor and saves over HTTP; scrubbed at the logger.
     path.join(HERE, "person-directory.ts"),

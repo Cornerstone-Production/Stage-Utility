@@ -2,7 +2,7 @@
 // path, and that URL carries the operator's App ID and secret. An id of `1/plans`,
 // `1?x=`, `1%2F2` or `..` is a request for some other endpoint made with them.
 //
-// Driven through the real routes, the real controller and the real pcoService, with
+// Driven through the real routes, the real controller and the real Planning Center clients, with
 // only `fetch` replaced, because what is under test is whether anything leaves the
 // process and what the caller is told. Each route below takes the id straight from
 // its query string.
@@ -18,14 +18,14 @@ const { stateRoutes } = await import("./state-routes.js");
 const { serviceCueRoutes } = await import("./servicecue-routes.js");
 const { callRoute } = await import("./route-harness.js");
 await import("../stage-controller.js");
-const { pcoService } = await import("../pco-service.js");
+const { pcoHttp } = await import("../pco-http.js");
 const { captureConsole } = await import("../fixtures/capture-console.js");
 
 const realFetch = globalThis.fetch;
 let sent: string[] = [];
 
 beforeEach(() => {
-  setPcoAccount(pcoService, "app", "secret");
+  setPcoAccount(pcoHttp, "app", "secret");
   sent = [];
   globalThis.fetch = (async (url: string) => {
     sent.push(String(url));

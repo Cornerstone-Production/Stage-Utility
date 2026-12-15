@@ -406,6 +406,7 @@ class means for backups.
 |---|---|---|
 | `attendance-history.json` | runtime | Attendance recordings, one file per service in a folder of the same name |
 | `automation-log.json` | runtime | The Activity log |
+| `automation-once-per-service.json` | runtime | Which service occurrence each **Once per service** rule last ran in, kept across a restart; one entry per rule, dropped with the rule |
 | `automation-rules.json` | config | [Automation](../automation.md) rules and commands |
 | `automation-settings.json` | config | Simulate and disarm |
 | `baptism-triggers.json` | config | Which plan items start the baptism timer's phases, per plan |

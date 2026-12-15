@@ -93,7 +93,7 @@ describe("a PCO read that fails answers 502, not 500", () => {
       const original = controller[method];
       assert.equal(typeof original, "function", `stageController.${method} is not a method any more`);
       controller[method] = () => Promise.reject(new Error(OUTAGE));
-      // The operator's only evidence: pco-service logs a retry, never the read
+      // The operator's only evidence: pco-http logs a retry, never the read
       // that finally failed, so the route has to say it or nothing does.
       const warned = captureConsole(t, "warn");
       try {

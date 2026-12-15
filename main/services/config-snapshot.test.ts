@@ -144,6 +144,7 @@ const EXPECTED_CONFIG = [
 const EXPECTED_RUNTIME = [
   "attendance-history.json",
   "automation-log.json",
+  "automation-once-per-service.json",
   "baptism.json",
   "checklist-ticks.json",
   // Which one-time repairs of THIS machine's history have run.

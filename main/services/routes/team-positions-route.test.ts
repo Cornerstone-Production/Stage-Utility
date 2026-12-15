@@ -1,6 +1,6 @@
 // GET /api/team-positions, driven through the real handler and the real
 // controller, with Planning Center replaced at the one seam below it: the
-// `pcoService` singleton's two reads.
+// `pcoServicesApi` singleton's two reads.
 //
 // The slot editor edits ONE service type's board, which is not always the selected
 // type. The route used to take no type at all, so editing another type's board
@@ -19,12 +19,13 @@ tempDataDir("team-positions-route-");
 const { stateRoutes } = await import("./state-routes.js");
 const { callRoute } = await import("./route-harness.js");
 const { stageController } = await import("../stage-controller.js");
-const { pcoService } = await import("../pco-service.js");
+const { pcoHttp } = await import("../pco-http.js");
+const { pcoServicesApi } = await import("../pco-services-api.js");
 
 const ctl = stageController as unknown as {
   state: Record<string, unknown>;
 };
-const pco = pcoService as unknown as {
+const pco = pcoServicesApi as unknown as {
   listServiceTypes: (a: string, s: string) => Promise<ServiceTypeDTO[]>;
   listTeamPositions: (a: string, s: string, serviceTypeId: string) => Promise<TeamPositionDTO[]>;
 };
@@ -51,7 +52,7 @@ beforeEach((t) => {
   asked = [];
   failing = new Set();
   warned = captureConsole(t, "warn");
-  setPcoAccount(pcoService, "app", "secret");
+  setPcoAccount(pcoHttp, "app", "secret");
   ctl.state = { ...ctl.state, serviceTypeId: "101" };
   pco.listServiceTypes = async () => TYPES;
   pco.listTeamPositions = async (id) => {

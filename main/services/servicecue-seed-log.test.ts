@@ -17,10 +17,10 @@ import { setPcoAccount } from "./fixtures/pco-request.js";
 tempDataDir("su-seed-log-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
-const { pcoService } = await import("./pco-service.js");
+const { pcoHttp } = await import("./pco-http.js");
 const { serviceCueRolesStore } = await import("./servicecue-roles-store.js");
 
-setPcoAccount(pcoService, "app", "secret");
+setPcoAccount(pcoHttp, "app", "secret");
 
 afterEach(() => mock.restoreAll());
 
@@ -52,12 +52,12 @@ test("a seed that adds nothing says why", async () => {
 });
 
 test("a seed with Planning Center not connected says so, and reads nothing", async () => {
-  setPcoAccount(pcoService, null, "secret");
+  setPcoAccount(pcoHttp, null, "secret");
   try {
     const { lines } = await linesOf(() => stageController.seedServiceCueRoles("st1", ["Audio"]));
     assert.deepEqual(lines, ["[servicecue] made no roles for service type st1: Planning Center is not connected"]);
   } finally {
-    setPcoAccount(pcoService, "app", "secret");
+    setPcoAccount(pcoHttp, "app", "secret");
   }
 });
 
