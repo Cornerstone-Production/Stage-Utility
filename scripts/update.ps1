@@ -39,6 +39,50 @@ function Persist-Run($outcome) {
   } catch {}
 }
 
+# Ask the running server whether it may restart now: its update lock holds a
+# restart while a service is live, a recorder is open, or the service state is
+# not yet known. An update script can finish long after it started, so only an
+# answer at the restart counts. Only a refused connection means the server is
+# down, with nothing to interrupt. A server that is slow or busy, or any other
+# failure to ask, holds the restart while the server's process still runs; once
+# that process is gone, the restart goes ahead. Refused is told by the socket
+# error inside the exception, which Windows PowerShell 5.1 (WebException) and
+# PowerShell 7 (HttpRequestException) both carry. The same function is in
+# scripts/update.ps1 and install.ps1. Returns @(restart?, what it decided).
+function Ask-MayRestart {
+  if (-not $env:STAGE_UPDATE_SERVER_URL) { return @($true, "") }
+  $why = $null
+  try {
+    $r = Invoke-WebRequest -Uri "$($env:STAGE_UPDATE_SERVER_URL)/api/update/may-restart" -TimeoutSec 10 -MaximumRedirection 0 -UseBasicParsing -ErrorAction Stop
+    if ($r.Content -match '"mayRestart"\s*:\s*true') { return @($true, "") }
+    $answer = [string]$r.Content
+  } catch {
+    $e = $_.Exception
+    if ($e.Response) {
+      $answer = "HTTP $([int]$e.Response.StatusCode)"
+    } else {
+      for ($x = $e; $x; $x = $x.InnerException) {
+        if ($x -is [System.Net.Sockets.SocketException] -and $x.SocketErrorCode -eq [System.Net.Sockets.SocketError]::ConnectionRefused) {
+          return @($true, "the server refused the may-restart question: it is down, so there is nothing to interrupt; restarting")
+        }
+      }
+      $why = $e.Message
+    }
+  }
+  if ($null -eq $why) {
+    if ($answer.Length -gt 300) { $answer = $answer.Substring(0, 300) }
+    return @($false, "restart held: the server says a service is under way ($answer); the new build is installed and waits for a restart from Settings")
+  }
+  $serverPid = $env:STAGE_UPDATE_SERVER_PID
+  if (-not $serverPid) {
+    return @($false, "restart held: the server did not answer whether it may restart ($why) and no server pid was given, so a service may be under way; the new build is installed and waits for a restart from Settings")
+  }
+  if (Get-Process -Id ([int]$serverPid) -ErrorAction SilentlyContinue) {
+    return @($false, "restart held: the server did not answer whether it may restart ($why) but its process (pid $serverPid) is still running, so a service may be under way; the new build is installed and waits for a restart from Settings")
+  }
+  return @($true, "could not ask the server whether it may restart ($why) and its process (pid $serverPid) has exited; restarting, since nothing is running to interrupt")
+}
+
 function Write-Result($ok) {
   $logText = ""
   try { $logText = Get-Content -Raw $log } catch {}
@@ -61,16 +105,31 @@ try {
   # A tag is verified code (the release workflow tests and builds before tagging);
   # the branch tip may still be in CI or have failed it. The tag is resolved by the
   # server, which orders versions properly. Empty = the track has never released,
-  # so follow the tip rather than refusing to update at all.
+  # so follow the tip rather than refusing to update at all. Set and missing fails.
   $tag = $env:STAGE_UPDATE_TAG
   "[update] git fetch --tags --force origin $branch" | Out-File -Append $log
   git fetch --tags --force origin $branch *>> $log; if ($LASTEXITCODE -ne 0) { throw "git fetch failed" }
 
+  # The server pinned this release; landing anywhere else is not this update. The
+  # branch tip may still be in CI, so a missing tag fails the run rather than
+  # quietly installing whatever merged last.
   if ($tag) {
     git rev-parse -q --verify "refs/tags/$tag^{commit}" *>> $log
     if ($LASTEXITCODE -ne 0) {
-      "[update] tag $tag not found after fetch - falling back to the branch tip" | Out-File -Append $log
-      $tag = ""
+      "[update] release tag $tag is not on origin after the fetch - refusing to update to the branch tip instead; nothing was changed" | Out-File -Append $log
+      throw "release tag $tag missing"
+    }
+    # `fetch --tags --force` takes whatever origin says the tag is, so the commit
+    # GitHub names for it (passed by the server when it could read it) has the
+    # final say. A mismatch is a tag moved or served from somewhere else.
+    $tagCommit = $env:STAGE_UPDATE_TAG_COMMIT
+    if ($tagCommit) {
+      $have = (git rev-parse -q --verify "refs/tags/$tag^{commit}" 2>$null)
+      if ($have -ne $tagCommit) {
+        $haveShort = if ($have) { $have.Substring(0, 12) } else { "" }
+        "[update] release tag $tag is at $haveShort after the fetch, but GitHub names $($tagCommit.Substring(0, [Math]::Min(12, $tagCommit.Length))) for it - refusing; nothing was changed" | Out-File -Append $log
+        throw "release tag $tag moved"
+      }
     }
   }
   $target = if ($tag) { $tag } else { "origin/$branch" }
@@ -161,13 +220,20 @@ try {
 # auto-install mode: the build is applied but the operator chooses when the
 # displays go dark. Leave the marker the app reports as "restart pending" and stop
 # here — the running process keeps serving the OLD build until someone restarts.
-if ($env:STAGE_UPDATE_DEFER_RESTART) {
+# A restart the server holds (a service under way) ends the same way.
+$restartHeld = $false
+if (-not $env:STAGE_UPDATE_DEFER_RESTART) {
+  $gate = Ask-MayRestart
+  $restartHeld = -not $gate[0]
+  if ($gate[1]) { "[update] $($gate[1])" | Out-File -Append $log }
+}
+if ($env:STAGE_UPDATE_DEFER_RESTART -or $restartHeld) {
   Write-Result $true
   if ($env:STAGE_UPDATE_RESTART_PENDING) {
     (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ") |
       Out-File -FilePath $env:STAGE_UPDATE_RESTART_PENDING -Encoding ascii -Force
   }
-  "[update] build applied; restart deferred (auto-install mode)" | Out-File -Append $log
+  if (-not $restartHeld) { "[update] build applied; restart deferred (auto-install mode)" | Out-File -Append $log }
   exit 0
 }
 

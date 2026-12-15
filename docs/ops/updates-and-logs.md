@@ -13,6 +13,20 @@ fetch  →  fast-forward to the target release  →  npm ci --include=dev  →  
 The target is a **release tag**, not the tip of the branch — see
 [distribution.md](distribution.md). The merge is `--ff-only`, so a checkout that has
 somehow diverged fails loudly instead of having its history rewritten underneath it.
+A tag the server picked that is not on origin after the fetch fails the run (`[update]
+release tag v1.28.0 is not on origin after the fetch - refusing to update to the branch
+tip instead`) with nothing changed; only a track that has never released follows its
+tip. The fetch takes tags with `--force`, so a release that was retagged still
+arrives. Before the fetch, the server reads the commit GitHub names for the tag (its
+`git/ref/tags` entry, peeled through an annotated tag) and the script refuses a
+fetched tag at any other commit (`[update] release tag v1.28.0 is at <commit> after
+the fetch, but GitHub names <commit> for it - refusing`), again with nothing changed.
+That catches a checkout whose `origin` is not the GitHub repository, or serves a
+different commit for the tag. A tag moved on GitHub itself moves both answers, so it
+does not catch that.
+When GitHub cannot be read the update goes ahead unchecked and `[updater]` says
+`could not read the commit GitHub names for v1.28.0; the fetched tag is not checked
+against it this time`.
 
 The release workflow pushes a tag first and publishes its GitHub release (the notes
 and the signed helper and kiosk assets) last, so a tag can exist for a while without
@@ -26,7 +40,10 @@ when no published release is among the checkout's tags, since nothing older woul
 left to update to. The
 `[updater]` log says `v1.28.0 is tagged but its release is not published yet; waiting
 for it` once per tag, and `could not read the published releases; choosing among all
-tags` once per outage.
+tags` once per outage. Every GitHub API read refuses a redirect and stops reading an
+answer over 4 MB; either fails that read with why (`GitHub answered <url> with a
+redirect, which is refused`, `GitHub's answer for <url> is over 4 MB; not read`) on the
+`[updater]` line of whatever asked.
 
 The server stays alive through pull/install/build, polling two files the script
 writes (`update-progress.json`, `update-result.json`) and broadcasting sub-phase
@@ -34,6 +51,60 @@ progress on the `update:status` SSE channel. On success the script writes the
 result file, sleeps briefly, then **kills the server** — the service manager
 relaunches it on the new build. On failure it writes the result and leaves the
 server running on the old build.
+
+Just before it restarts the server, the script asks it whether it may
+(`GET /api/update/may-restart`, on the machine's loopback address), however long the
+update took. While a service is under way, a recorder is open, or the service state
+is not yet known (the [update lock](#the-update-lock)), the restart is **held**: the
+new build stays installed and the restart is left pending, as **Install** mode does,
+for the operator to take from Settings once the service is over. The server logs
+`[updater] an update script asked to restart the server while a service is under
+way (…); held`, and the script `[update] restart held: …`. Only a server that
+refuses the connection is down, and is restarted, since there is nothing to
+interrupt (`[update] the server refused the may-restart question …`). A server that
+accepts the connection but does not answer within 10 seconds, or any other failure to
+ask, holds the restart the same way while the server's process is still running
+(`[update] restart held: the server did not answer whether it may restart (<why>) but
+its process (pid N) is still running …`); only once that process has exited does the
+restart go ahead. The four
+scripts that restart a server this way all ask: `update.sh`, `update.ps1`, and the
+one-line installers `install.sh` and `install.ps1`. A Homebrew update cannot: `brew
+upgrade` stops the service itself before it finishes.
+
+An update that writes nothing at all (no step, no log line, no result) for 10 minutes
+is marked **stalled**: the page leaves "updating", the result says the update stopped
+responding, and `[updater]` says `update STALLED at step <step> … still watching it`.
+Nothing is stopped at the mark, because a healthy step can be that quiet (`npm ci`
+prints nothing until it is done). The script is still watched: if it writes again,
+`the update marked stalled is writing again; following it` and the page follows it
+once more. Until it has exited, a new update or track switch is refused (`refused a new
+update: the earlier update script (pid N) has not exited yet`). The refusal survives a
+restart of the server: the script's pid is kept in `update-script.json` in the data
+dir, and at boot a script still running is held (`an update script from before this
+server started (pid N) is still running; new updates are refused until it exits`),
+while a record whose script is gone, or that dates from before the machine last
+booted, is cleared (`cleared the record of an earlier update script`). A script held
+this way is watched as the server's own is, and the hard ceiling below counts its
+silence from its last write, not from the restart.
+
+At **60 minutes** of silence, the hard ceiling, the server stops the script and
+everything it started (`the update has written nothing for 60 minutes, the hard
+ceiling; stopping it`): `SIGTERM` to the script's process group, so git can remove its
+lock files, and `SIGKILL` 5 seconds later to whatever is left (`taskkill /T /F` on
+Windows).
+
+A stop that does not take (`could not stop the update script (pid N, <how>): <why>`)
+leaves the script running, so new updates stay refused. The update's result in
+Settings → Advanced → Updates and the refusal both say so, with the pid. End that
+process by hand, as the account the service runs as or an administrator: `kill -9
+-N` (its process group) on Linux and macOS, `taskkill /PID N /T /F` or Task Manager
+on Windows. The server notices it has gone, and updates start again.
+
+A script stopped during `install` or `build` can leave the checkout on the new release
+with `node_modules` or `build/` incomplete. The server keeps running the old code from
+memory, so nothing breaks until it restarts. Before restarting it, finish the update
+by hand in the checkout, as the account the service runs as: `npm ci --include=dev &&
+npm run build`, then restart from Settings → Advanced → Updates.
 
 ### Automatic updates
 
@@ -368,7 +439,7 @@ a path or a credential. If you see one, report it.
 | `[reaper]` | Polling state, and transport command results: [Reaper](../integrations/reaper.md) |
 | `[reconcile]` | Orphaned open recordings (attendance, SPL, service timeline) closed at boot, and a rundown whose last item is closed with no length because no in-service people count came after it. Once, on the first start of a version with the repair (and for the records an archive import or a Rebuild from raw brings in): each record a boot-time close left with an item running or the item on air with no length, named as `repaired` (what was filled, and that the file as it was is kept as `*.before-repair`), `left as it is` (nothing measured it, more than one item with the gap, or an item with no length that was not on air at the end), or `could not repair` (at boot, tried again next boot), then a count of each at boot. `not repaired while an attendance record cannot be read` means no end could be measured, so nothing was written; `runs again next boot` means a history record could not be read; `failed, and runs again next boot` means the repair itself threw (the orphan close still runs): [What gets recorded](../features/attendance-and-history.md#what-gets-recorded) |
 | `[reconnect]` | The switch into or out of service-window-aware backoff, and a window or run of overlapping windows longer than four days cut back to its last four, naming the early part dropped (once each): [Winding down between services](reliability.md#winding-down-between-services) |
-| `[relaunch]` | The server exiting on purpose and expecting its service manager to bring it back: the Restart button, a config import, a snapshot recall, a crash. On macOS (Homebrew and one-line installs) launchd can park the automatic respawn, so each of those exits is paired with a `launchctl kickstart`, and one line names the job being kicked (`com.stageutility.server`, or `com.cornerstone.stage-utility` on an install made before that name; `homebrew.mxcl.<formula>` on Homebrew). `cannot kick this server back up through launchd: …` means the job could not be identified: either none of the known jobs is loaded, or `launchctl` could not be run (the reason says which). Nothing was kicked, so launchd may leave the server stopped until `sudo launchctl kickstart system/<label>` is run by hand; the restart, import and recall replies carry the same reason. Also the warning when nothing will start the server again. An update does not use this path: on a one-line install the installer signals the server and launchd relaunches it, and a Homebrew update kickstarts the service itself |
+| `[relaunch]` | The server exiting on purpose and expecting its service manager to bring it back: the Restart button, a config import, a snapshot recall, a crash. On macOS (Homebrew and one-line installs) launchd can park the automatic respawn, so each of those exits is paired with a `launchctl kickstart`, and one line names the job being kicked (`com.stageutility.server`, or `com.cornerstone.stage-utility` on an install made before that name; `homebrew.mxcl.<formula>` on Homebrew). `cannot kick this server back up through launchd: …` means the job could not be identified: either none of the known jobs is loaded, or `launchctl` could not be run (the reason says which). Nothing was kicked, so launchd may leave the server stopped until `sudo launchctl kickstart system/<label>` is run by hand; the restart, import and recall replies carry the same reason. Also the warning when nothing will start the server again. A crash within 60 s of starting extends a streak kept in `crash-streak.json` in the data dir, and each kick after it waits longer, 2, 4, 8, 16, 32 then 60 s (`crashed N times in a row within 60 s of starting; kickstarting again in 8 s instead of 2 s`), so a server that crashes at every boot is not restarted every 2 s forever; a crash after longer uptime, or more than 5 minutes after the last one, is kicked after the ordinary 2 s, and a streak that cannot be kept is said once (`could not keep the crash count`). launchd's own `KeepAlive` respawn, when it is not parked, keeps its own pace. An update does not use this path: on a one-line install the installer signals the server and launchd relaunches it, and a Homebrew update kickstarts the service itself |
 | `[remote-server]` | The HTTP/SSE server listening, a port conflict and its retries, kiosk discovery failing to start, the server id being made when discovery first starts, a request that failed (`handler error`, with its path and the full cause), a reply whose text named a file on the server (shortened for the caller, logged whole), a cross-origin write refused, and (under `STAGE_UTILITY_DEBUG`) every request |
 | `[resi]` | Encoder status polling, and broadcast-list availability for encoder names: [Resi](../integrations/resi.md) |
 | `[rosstalk]` | Connection state to a Carbonite or Ultrix device, and an unreachable one once per outage ([Connection outages](#connection-outages)), and a target removed or switched off, or simulate turned on, whose save failed, and a removal or switch-off saved later or still not saved ([When a target or rule will not save](reliability.md#when-a-target-or-rule-will-not-save)): [RossTalk](../integrations/rosstalk.md); browser-side, a RossTalk button that did not send |
@@ -406,7 +477,7 @@ a path or a credential. If you see one, report it.
 | `[surface-migration]` | A one-time pass that makes a view holding a button a console, and so the screens showing it control surfaces, on an install that predates surfaces: [Upgrading an existing install](../reference/data-model.md#upgrading-an-existing-install) |
 | `[timers]` | A repeating timer asked to run outside the range its owner allows, with the cadence asked for and the one it runs at instead: a Planning Center refresh interval (1 minute to 1 day), an OSC subscribe interval (1 to 60 s), a wireless connection's poll or heartbeat (100 ms to 1 minute). And an error when a one-shot timer is asked to wait NaN or Infinity ms, which it never fires: `a timeout was asked to wait NaN ms; it will never fire (<file>.ts:<line>)`, naming the code that asked. A cadence or wait past about 24.8 days would otherwise run every millisecond |
 | `[tsl]` | Connection state to a Ross multiviewer over TSL UMD, and an unreachable one once per outage ([Connection outages](#connection-outages)): [Ross MultiViewer](../integrations/ross-tsl.md); browser-side, TSL feeds that could not be saved |
-| `[updater]` | The update flow described above; an update, track switch or restart that went ahead of a service under way by override (`… went ahead while a service is under way (…): the update lock was overridden, as asked`); a tag held back until its release is published, and the releases being unreadable so none is; What's new failing to read the running release's notes (`could not load the release notes for v<version>: <why>`), or reading them and failing to keep them (`fetched the release notes for v<version> but could not keep them: <why>`); a file `.gitattributes` pins (`-text`) checked out again because, with every CRLF made LF, it was byte for byte the committed file, before the dirty-tree check, and each such file it could not check (`could not check <file> for line ends .gitattributes pins`, with why); and (browser side) the update lock failing to read, and What's new's request for the notes failing (`could not read the release notes for What's new: <why>`); browser-side, the release notice that could not be read or dismissed |
+| `[updater]` | The update flow described above, including a stalled update marked, then stopped at the 60-minute hard ceiling, a stop that did not take (`could not stop the update script …`), and a new one refused until it exits; on a Homebrew install, the tap's formula version unreadable (`could not read the Homebrew tap's formula version (<why>)`: no release is held back as still building), once per stretch of failures with a reminder if it goes on, and `reads the Homebrew tap's formula version again`; an update, track switch or restart that went ahead of a service under way by override (`… went ahead while a service is under way (…): the update lock was overridden, as asked`); a tag held back until its release is published, and the releases being unreadable so none is; What's new failing to read the running release's notes (`could not load the release notes for v<version>: <why>`), or reading them and failing to keep them (`fetched the release notes for v<version> but could not keep them: <why>`); a file `.gitattributes` pins (`-text`) checked out again because, with every CRLF made LF, it was byte for byte the committed file, before the dirty-tree check, and each such file it could not check (`could not check <file> for line ends .gitattributes pins`, with why); and (browser side) the update lock failing to read, and What's new's request for the notes failing (`could not read the release notes for What's new: <why>`); browser-side, the release notice that could not be read or dismissed |
 | `[video-export]` | Exporting video feeds: the count, and whether passwords or relay ports were included: [Moving feeds between servers](../integrations/video-feeds.md#moving-feeds-between-servers) |
 | `[video-import]` | Importing video feeds: how many were added, replaced, kept, already the same or skipped (with the reason), and whether passwords or relay ports were applied: [Moving feeds between servers](../integrations/video-feeds.md#moving-feeds-between-servers) |
 | `[video]` | Relay starts (once per process), exits and restarts, downloads and checksums, port conflicts, a relay left over from the last run, the relay not answering, reconcile and proxy failures, feeds going live, delayed or offline, a pull feed's device not answering the relay's dial or the page's camera check, B-frames detected, a push feed's password rotating, a pull feed's stored password cleared because its address moved to another camera or off an encrypted scheme, or because a new feed landed on the slot of an earlier one, a screen struggling with a feed or playing it smoothly again, and a screen lagging on a feed (holding the delay in its own browser) or no longer; browser-side, a Video widget's feed failing on a screen (once per failing streak: the first failure, a reminder at most every 5 minutes, the recovery), a feed falling back to HLS on a screen and back to WebRTC, a feed refused by a screen's own HLS switch and allowed again, a screen's playback stats failing to read and reading again, and a widget crashing: [Video feeds](../integrations/video-feeds.md#logging) |
