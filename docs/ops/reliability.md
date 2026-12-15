@@ -508,7 +508,9 @@ holds to follow this rule: a checklist list past 200 names or 100 characters a
 name, and a context bar set past 100 items, are cut to the bounds; a backup
 destination that is not a usable path is dropped, so backups go to the data
 directory; a feed address over 2,048 characters, and more than 200 feeds, are
-kept (no feed can be added until some are removed). Older rules still refuse where
+kept (no feed can be added until some are removed); a sidebar section name holding a
+line break, control or text-direction character has it taken out (an empty name
+becomes *Section n*). Older rules still refuse where
 a save refuses: a feed whose address is not one this build plays, for one. Every uploaded image in it must
 have the name saving it would give it (its own content hash and a known image
 extension) and be within 12 MB; a branding image must also be the type its name

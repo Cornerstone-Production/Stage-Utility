@@ -66,6 +66,27 @@ describe("a restore past the save bounds", () => {
     assert.equal(said.some((l) => l.includes("checklistNoteTeams")), false, "a list within the bounds was said");
   });
 
+  it("restores a sidebar section whose name holds a line separator or text-direction mark, cleaned, and says so", async (t: TestContext) => {
+    const lines = captureConsole(t, "warn", "log");
+    await configSnapshot.apply(bundleOf({
+      "settings.json": { appName: "Sidebar kept" },
+      "sidebar-config.json": {
+        sections: [
+          { id: "top", kind: "top", label: "", members: [] },
+          { id: "prod", kind: "pages", label: "Prod\u2028uction", members: [] },
+          { id: "odd", kind: "pages", label: "\u202e", members: [] },
+          { id: "consoles", kind: "consoles", label: "Consoles", members: [] },
+        ],
+        hidden: [],
+      },
+    }));
+    assert.equal((await onDisk("settings.json")).appName, "Sidebar kept");
+    const sections = (await onDisk("sidebar-config.json")).sections as { label: string }[];
+    assert.deepEqual(sections.map((s) => s.label), ["", "Production", "Section 3", "Consoles"]);
+    const said = lines.filter((l) => l.startsWith("[config-snapshot] restore: sidebar section"));
+    assert.equal(said.length, 2, lines.join("\n"));
+  });
+
   it("still refuses a value of the wrong top-level type", async (t: TestContext) => {
     captureConsole(t, "warn", "log");
     await assert.rejects(() => configSnapshot.apply(bundleOf({ "settings.json": { checklistNoteCategories: "Notes" } })), /checklistNoteCategories/);
