@@ -98,8 +98,11 @@ interface Outcome {
   wrongKind: boolean;
   /** The seeded file's bytes changed, or it is gone. */
   changed: boolean;
-  /** A `.corrupt-*` copy beside it holds the seeded bytes. */
+  /** Every `.corrupt-*` copy beside it holds the seeded bytes, named on the line
+   *  that says the file held the wrong kind. */
   keptAside: boolean;
+  /** The `.corrupt-*` copies the boot set beside it. */
+  corrupt: string[];
   /** Copies of the file the boot set beside it (`<file>.<anything>`). */
   added: string[];
   /** Copies a SECOND boot set beside it on top of the first's. */
@@ -122,7 +125,11 @@ async function run(c: Case, into?: string): Promise<Outcome> {
   mkdirSync(path.dirname(target), { recursive: true });
   writeFileSync(target, c.json);
   const before = bytesOf(target);
-  const booted = await bootServer(dir, 120_000);
+  // A copy aside is set by the line that names it, in the same read: wait for
+  // that line, since a store read after the server listens says it late.
+  const base = path.basename(c.file);
+  const named = (output: string) => copiesOf(dir, c.file).filter((f) => f.includes(".corrupt-")).every((f) => output.includes(`Moved aside to ${f}`));
+  const booted = await bootServer(dir, 120_000, named);
   const added = copiesOf(dir, c.file);
   let addedAgain: string[] = [];
   // Boot again only where the first boot set a copy aside: a copy made on
@@ -131,9 +138,10 @@ async function run(c: Case, into?: string): Promise<Outcome> {
     await bootServer(dir, 120_000);
     addedAgain = copiesOf(dir, c.file).filter((f) => !added.includes(f));
   }
-  const wrongKind = booted.output.includes(`[data-store] ${c.file} holds `);
-  const keptAside = added.some((f) => f.includes(".corrupt-") && bytesOf(path.join(path.dirname(target), f)) === before);
-  return { booted, wrongKind, changed: bytesOf(target) !== before, keptAside, added, addedAgain };
+  const wrongKind = booted.output.includes(`[data-store] ${base} holds `);
+  const corrupt = added.filter((f) => f.includes(".corrupt-"));
+  const keptAside = corrupt.length > 0 && corrupt.every((f) => bytesOf(path.join(path.dirname(target), f)) === before && booted.output.includes(`[data-store] ${base} holds `) && booted.output.includes(`Moved aside to ${f}`));
+  return { booted, wrongKind, changed: bytesOf(target) !== before, keptAside, corrupt, added, addedAgain };
 }
 
 /** Run `fn` over `items`, `width` at a time. */
@@ -201,6 +209,11 @@ describe("every store file, holding a shape no reader expects, at boot", { timeo
   it("starts, serves /api/state, moves a wrong-kind file aside whole, and sets at most one copy aside, once", { timeout: 900_000 }, async () => {
     const cases: Case[] = FILES.flatMap((file) => VALUES.map(([what, json]) => ({ file, what, json })));
     const outcomes = await pool(cases, 2, (c) => run(c));
+    // The kinds each store reads, by the registry: a seeded file of one of them
+    // is never moved aside, whatever it holds.
+    const kindOf = (v: unknown) => (Array.isArray(v) ? "list" : v !== null && typeof v === "object" ? "object" : "other");
+    const readKinds = new Map(allStores().map((s) => [s.filename, s.jsonKinds ?? []]));
+    const keeps = (file: string, json: string) => readKinds.get(file)!.some((k) => k === "other" || k === kindOf(JSON.parse(json)));
     const failures: string[] = [];
     const rewritten: string[] = [];
     outcomes.forEach((o, i) => {
@@ -214,9 +227,9 @@ describe("every store file, holding a shape no reader expects, at boot", { timeo
       }
       if (o.booted.stateStatus !== 200) failures.push(`${name}: /api/state answered ${o.booted.stateStatus}`);
       if (o.wrongKind && !o.keptAside) failures.push(`${name}: read as the wrong kind, and its bytes not kept in a .corrupt- copy: ${o.added.join(", ")}`);
-      // A store read after the server listens says so after this boot's output
-      // was taken: the copy of its bytes beside it is the evidence then.
-      if (o.changed && !o.wrongKind && !o.keptAside) rewritten.push(name);
+      if (o.corrupt.length > 0 && keeps(c.file, c.json)) failures.push(`${name}: a file of the kind its store keeps was moved aside`);
+      if (o.corrupt.length > 0 && !o.keptAside) failures.push(`${name}: moved aside to ${o.corrupt.join(", ")} without the line that says it held the wrong kind and names the copy`);
+      if (o.changed && !o.wrongKind) rewritten.push(name);
       if (o.added.length > 1) failures.push(`${name}: set aside ${o.added.length} copies: ${o.added.join(", ")}`);
       if (o.addedAgain.length > 0) failures.push(`${name}: the next start set aside another: ${o.addedAgain.join(", ")}`);
     });

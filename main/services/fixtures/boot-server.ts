@@ -23,18 +23,23 @@ export interface Booted {
 }
 
 /** Start server.ts on `dir` and stop it once /api/state has answered (or the
- *  process ended, or `timeoutMs` passed). */
-export async function bootServer(dir: string, timeoutMs = 60_000): Promise<Booted> {
+ *  process ended, or `timeoutMs` passed). With `settled`, it is stopped only
+ *  once `settled(output)` is true as well, for up to SETTLE_MS more: a store
+ *  read after the server listens says so after /api/state answers. */
+export async function bootServer(dir: string, timeoutMs = 60_000, settled?: (output: string) => boolean): Promise<Booted> {
   // A free port is free when asked, not when the server binds it: under a full
   // suite another boot can take it in between. Only that is tried again; any
   // other way a start ends is the test's answer.
   for (let attempt = 1; ; attempt++) {
-    const booted = await bootOnce(dir, timeoutMs);
+    const booted = await bootOnce(dir, timeoutMs, settled);
     if (attempt === 3 || booted.ended === "listening" || !booted.output.includes("EADDRINUSE")) return booted;
   }
 }
 
-async function bootOnce(dir: string, timeoutMs: number): Promise<Booted> {
+const SETTLE_MS = 15_000;
+const QUIET_MS = 1_000;
+
+async function bootOnce(dir: string, timeoutMs: number, settled?: (output: string) => boolean): Promise<Booted> {
   const port = await tcpPort();
   const child = spawn(process.execPath, ["--import", "tsx", path.join(ROOT, "server.ts")], {
     cwd: ROOT,
@@ -47,6 +52,10 @@ async function bootOnce(dir: string, timeoutMs: number): Promise<Booted> {
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
+  // Whatever it printed before the kill is read to the end, so a line written
+  // just before it is not lost. Listened for from the start: a process that
+  // ended on its own may have closed before the kill.
+  const closed = new Promise((r) => child.once("close", r));
   let output = "";
   let stateStatus: number | null = null;
   const ended = await new Promise<Booted["ended"]>((resolve) => {
@@ -75,7 +84,20 @@ async function bootOnce(dir: string, timeoutMs: number): Promise<Booted> {
       resolve(code ?? -1);
     });
   });
+  if (ended === "listening" && settled) {
+    // True twice, QUIET_MS apart: a store that moved its file aside between
+    // two checks says so a moment later, and a kill in that moment loses it.
+    const until = Date.now() + SETTLE_MS;
+    const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    while (Date.now() < until) {
+      if (settled(output)) {
+        await pause(QUIET_MS);
+        if (settled(output)) break;
+      } else await pause(50);
+    }
+  }
   child.kill("SIGKILL");
+  await closed;
   return { ended, stateStatus, output };
 }
 

@@ -158,6 +158,7 @@ export class DataStore<T> {
       kind: "file",
       renamedFrom: options.renamedFrom,
       restoreCheck: options.restoreCheck,
+      jsonKinds: options.kinds ?? [jsonKind(defaultValue)],
     });
   }
 
