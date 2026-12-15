@@ -61,8 +61,10 @@ export type OwnedPressPlan =
       kind: "update";
       id: string;
       cue: string;
-      /** `says` is what a Button with no label of its own draws, so it follows the pick; the command's own name never changes. */
-      patch: Pick<Rule, "name" | "action" | "trigger"> & { enabled: true };
+      patch: Pick<Rule, "name" | "action"> & { enabled: true };
+      /** What a Button with no label of its own draws, so it follows the pick. Set on the trigger as it is when the save's
+       *  turn comes, so a rename or a learned state written meanwhile is kept; the command's own name never changes. */
+      says: string;
     }
   | {
       kind: "add";
@@ -96,6 +98,11 @@ function otherUsers(facts: OwnedPressFacts, cue: string, req: OwnedPressRequest)
   });
 }
 
+/** An update plan's patch against `rule` as it is now: `says` set on its current trigger, nothing else of it touched. */
+export function rewriteOf(plan: Extract<OwnedPressPlan, { kind: "update" }>, rule: Rule): Pick<Rule, "name" | "action" | "trigger"> & { enabled: true } {
+  return { ...plan.patch, trigger: { ...rule.trigger, params: { ...rule.trigger.params, says: plan.says } } };
+}
+
 export async function planOwnedPress(req: OwnedPressRequest, facts: OwnedPressFacts): Promise<OwnedPressPlan> {
   const pickName = req.target.name.trim() || req.target.action.id;
   // The rule's name, in the Automation list, is the label first. What the Button DRAWS when
@@ -108,8 +115,7 @@ export async function planOwnedPress(req: OwnedPressRequest, facts: OwnedPressFa
     const cue = calledCueName(owned.trigger);
     const sharer = otherUsers(facts, cue, req)[0];
     if (!sharer) {
-      const trigger = { id: owned.trigger.id, params: { ...owned.trigger.params, says: pickName } };
-      return { kind: "update", id: owned.id, cue, patch: { name: ruleName, action: req.target.action, enabled: true, trigger } };
+      return { kind: "update", id: owned.id, cue, patch: { name: ruleName, action: req.target.action, enabled: true }, says: pickName };
     }
     handOver = { id: owned.id, to: { viewId: sharer.viewId, objectId: sharer.objectId } };
   }

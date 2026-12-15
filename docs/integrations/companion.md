@@ -338,6 +338,15 @@ rebooting would refuse every command in the building. The failure is on a
 and disappearance is on a `[companion] cue <name>:` line, and each run ends with
 `[companion] reconciled N cues: N in place, N moved, N missing`.
 
+A command you save while a check runs keeps what you saved. The check decided
+from the rules as they were when it started, so it writes nothing to that command
+or the other half of its pair, says `[companion] cue <name>: edited while
+reconciling; left for the next pass`, and the next check decides it again.
+If Companion is read again while a check runs (a new host saved, or
+**Refresh**), the check stops writing, since it decided about the export it read
+before, and says `[companion] Companion was read again while reconciling; this
+pass wrote nothing more`.
+
 Commands imported from Companion and buttons chosen with the picker are fingerprinted
 as they are created. A rule that predates this has no fingerprint, shows no pill,
 and is adopted at its own coordinates by the first check.
@@ -684,6 +693,13 @@ and once it has bound, it stops for good:
 A learned binding is an ordinary binding — editable, clearable. Clearing it does
 **not** restart learning, because a pair you unbound on purpose would otherwise
 be re-bound within the hour. **Learn again** on the rule is what starts over.
+
+A press is watched for eight seconds. If the pair is bound, or Learn again is
+pressed, in that time, the press teaches nothing and says so:
+
+```
+[cues] pair projectors: changed while learning (bound, or Learn again); this press's observation was dropped
+```
 
 #### A custom variable your buttons set
 

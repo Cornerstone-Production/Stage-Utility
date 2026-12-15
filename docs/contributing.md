@@ -682,6 +682,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/app-timezone.ts` | What day or hour is it? | `zonedDateKey`, `zonedParts`, `startOfZonedDay`, `addDays` (civil days; never `instant ± n * 24h`), `addZonedDays` (the same clock time n civil days on) |
 | `main/services/broadcaster.ts` | Is anyone watching this SSE channel? | `channelHasSubscribers` |
 | `main/services/bytes-format.ts` | A byte count | `formatBytes` |
+| `main/services/cached-read.ts` | One read shared while it is out and kept for a while, that an invalidate stops any read already out from filling | `CachedRead` |
 | `main/services/canonical-json.ts` | Do two records say the same thing? | `canonicalJson`, `sameJson` |
 | `main/services/capped-download.ts` | Downloading under a size cap and a stall timeout | `readCapped`, `streamToPart`, `downloadWatchdog` |
 | `main/services/commit-subject.ts` | Reading a commit subject | `parseSubject`, `isShownInNotes` |

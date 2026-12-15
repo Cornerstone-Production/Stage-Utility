@@ -42,8 +42,8 @@ describe("planOwnedPress", () => {
     assert.equal(plan.patch.name, "My label");
     assert.deepEqual(plan.patch.action, ACTION);
     assert.equal(plan.patch.enabled, true);
-    assert.equal(plan.patch.trigger.params.says, "Picked");
-    assert.equal(plan.patch.trigger.params.name, "Btn_Old", "the command's own name never changes");
+    assert.equal(plan.says, "Picked");
+    assert.equal("trigger" in plan.patch, false, "the command's own name never changes");
   });
 
   it("uses the pick's name as the rule name when the label is blank", async () => {
@@ -99,6 +99,6 @@ describe("planOwnedPress", () => {
   it("names the rule for the action's id when the pick has no name", async () => {
     const plan = await planOwnedPress(request({ target: { action: ACTION, name: "  " } }), facts([ownedRule("btn_old")]));
     assert.equal(plan.kind === "update" && plan.patch.name, "companion.press");
-    assert.equal(plan.kind === "update" && plan.patch.trigger.params.says, "companion.press");
+    assert.equal(plan.kind === "update" && plan.says, "companion.press");
   });
 });

@@ -48,6 +48,7 @@ import {
   parseVariableRef,
   substituteVariables,
 } from "./companion-export.js";
+import { CachedRead } from "./cached-read.js";
 import { armTimeout } from "./timers.js";
 import { parseJsonResponse } from "./parse-json.js";
 
@@ -165,9 +166,8 @@ export interface PressResult {
   detail: string;
 }
 
-/** The parsed export plus when it was read. */
-interface ExportCache {
-  at: number;
+/** The parsed export. */
+interface ExportData {
   buttons: CompanionButton[];
   pairs: CompanionPair[];
   build: string | null;
@@ -178,18 +178,11 @@ interface ExportCache {
   pageViews: CompanionPageView[];
 }
 
-export type ExportResult =
-  | {
-      ok: true;
-      buttons: CompanionButton[];
-      pairs: CompanionPair[];
-      build: string | null;
-      customVariables: string[];
-      pages: CompanionPageSummary[];
-      pageViews: CompanionPageView[];
-      cachedAt: number;
-    }
-  | { ok: false; reason: string };
+export type ExportResult = ({ ok: true; cachedAt: number } & ExportData) | { ok: false; reason: string };
+/** One export read, before the cache says when it was read. */
+type ExportReadResult = ({ ok: true } & ExportData) | { ok: false; reason: string };
+/** One connection-list read, likewise. */
+type ConnectionsReadResult = { ok: true; health: ConnectionHealth } | { ok: false; unsupported: boolean; reason: string };
 
 /**
  * One custom variable read: the value, or why there is not one.
@@ -204,11 +197,18 @@ export type VariableResult = { value: string } | { error: string };
 export type { ConnectionsResult };
 
 class CompanionApi {
-  private cache: ExportCache | null = null;
-  /** In-flight fetch, so a page of pickers opening at once reads one export. */
-  private inFlight: Promise<ExportResult> | null = null;
-  /** The last connection list read, and when. See CONNECTIONS_CACHE_MS. */
-  private connections: { at: number; health: ConnectionHealth } | null = null;
+  /** One read shared, so a page of pickers opening at once reads one export. */
+  private exportRead = new CachedRead<ExportReadResult>({
+    ttlMs: EXPORT_CACHE_MS,
+    read: () => this.fetchExportOnce(),
+    keep: (r) => r.ok,
+  });
+  /** The last connection list read. See CONNECTIONS_CACHE_MS. */
+  private connectionsRead = new CachedRead<ConnectionsReadResult>({
+    ttlMs: CONNECTIONS_CACHE_MS,
+    read: () => this.readConnectionsOnce(),
+    keep: (r) => r.ok,
+  });
   /** Values (null: unreadable) of the variables a drawn page names, for PAGE_VARIABLE_CACHE_MS. */
   private pageVariables = new Map<string, { at: number; value: string | null }>();
   /** Reads out at Companion for a drawn page, by variable: every call joins one rather than starting its own. */
@@ -218,6 +218,11 @@ class CompanionApi {
   private pageSlotWaiters: Array<() => void> = [];
   /** Bumped by invalidate(), so a read of the old host cannot write the cache of the new one. */
   private pageGeneration = 0;
+
+  /** Moves whenever the caches are dropped (a new host saved, or Refresh): a pass that read the export before it decided about another Companion. A forced read (Test) does not move it. */
+  get generation(): number {
+    return this.pageGeneration;
+  }
   /** One run per variable, so a variable that is gone is one line, not one per page view. */
   private variableOutages = new OutageLog();
 
@@ -285,28 +290,11 @@ class CompanionApi {
    * screen as a Companion with no buttons, and the operator needs to know which.
    */
   async fetchExport(opts: { force?: boolean } = {}): Promise<ExportResult> {
-    const now = Date.now();
-    if (!opts.force && this.cache && now - this.cache.at < EXPORT_CACHE_MS) {
-      const c = this.cache;
-      return {
-        ok: true,
-        buttons: c.buttons,
-        pairs: c.pairs,
-        build: c.build,
-        customVariables: c.customVariables,
-        pages: c.pages,
-        pageViews: c.pageViews,
-        cachedAt: c.at,
-      };
-    }
-    if (this.inFlight) return this.inFlight;
-    this.inFlight = this.fetchExportOnce().finally(() => {
-      this.inFlight = null;
-    });
-    return this.inFlight;
+    const { at, value } = await this.exportRead.get(opts);
+    return value.ok ? { ...value, cachedAt: at } : value;
   }
 
-  private async fetchExportOnce(): Promise<ExportResult> {
+  private async fetchExportOnce(): Promise<ExportReadResult> {
     // Inside the try, like the other two: getTarget reaches the config store,
     // and a rejection here would reject the shared in-flight promise for every
     // picker waiting on it.
@@ -342,8 +330,7 @@ class CompanionApi {
         `[companion] export fetched: ${pages.length} pages (${pages.filter((p) => p.labelled > 0).length} with buttons), ` +
           `${buttons.length} buttons, ${customVariables.length} custom variables`,
       );
-      this.cache = { at: Date.now(), buttons, pairs, build, customVariables, pages, pageViews };
-      return { ok: true, buttons, pairs, build, customVariables, pages, pageViews, cachedAt: this.cache.at };
+      return { ok: true, buttons, pairs, build, customVariables, pages, pageViews };
     } catch (e) {
       const reason = fetchFailureMessage(e, base);
       console.warn(`[companion] export unavailable: ${scrubCause(reason)}`);
@@ -461,21 +448,13 @@ class CompanionApi {
    * Nothing is logged here. The two callers each have something different to say
    * about the answer, and a line written at this level would appear twice for
    * one Test.
-   *
-   * No in-flight dedupe, unlike fetchExport, and that is a decision rather than
-   * an omission: the export is 4 MB and a page of pickers can open at once,
-   * while this is a small list with exactly two callers — a Test somebody
-   * pressed, and an hourly sweep. The only way to overlap them is to press Test
-   * on the hour, and the cost of that is one extra small GET.
    */
   async readConnections(opts: { force?: boolean } = {}): Promise<ConnectionsResult> {
-    const now = Date.now();
-    if (!opts.force && this.connections && now - this.connections.at < CONNECTIONS_CACHE_MS) {
-      return { ok: true, health: this.connections.health, cachedAt: this.connections.at };
-    }
-    // Inside the try, like every other read: getTarget reaches the integration
-    // manager and its config store, and a rejection there escaped a method
-    // documented as never throwing.
+    const { at, value } = await this.connectionsRead.get(opts);
+    return value.ok ? { ...value, cachedAt: at } : value;
+  }
+
+  private async readConnectionsOnce(): Promise<ConnectionsReadResult> {
     let base = "";
     try {
       const resolved = await this.baseUrl();
@@ -496,9 +475,7 @@ class CompanionApi {
       if (!res.ok) {
         return { ok: false, unsupported: false, reason: `Companion answered HTTP ${res.status}` };
       }
-      const health = summariseConnections(parseConnections(await parseJsonResponse(res, "Companion's connection list")));
-      this.connections = { at: Date.now(), health };
-      return { ok: true, health, cachedAt: this.connections.at };
+      return { ok: true, health: summariseConnections(parseConnections(await parseJsonResponse(res, "Companion's connection list"))) };
     } catch (e) {
       return { ok: false, unsupported: false, reason: fetchFailureMessage(e, base) };
     }
@@ -629,10 +606,10 @@ class CompanionApi {
     else this.pageSlotsUsed--;
   }
 
-  /** Drop the cache, so the next read goes to Companion. */
+  /** Drop the caches, so the next read goes to Companion, and no read already out fills them. */
   invalidate(): void {
-    this.cache = null;
-    this.connections = null;
+    this.exportRead.invalidate();
+    this.connectionsRead.invalidate();
     this.pageVariables.clear();
     this.pageReads.clear();
     this.pageGeneration++;

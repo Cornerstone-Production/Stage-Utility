@@ -43,10 +43,11 @@ type CompanionButton = import("../companion-export.js").CompanionButton;
 const { stageController } = await import("../stage-controller.js");
 const { integrationManager } = await import("../integration-manager.js");
 const { AUTOMATION_TRIGGERS, CALL_TRIGGER_ID } = await import("../automation-triggers.js");
-const { readFingerprint } = await import("../companion-fingerprint.js");
+const { fingerprintParams, readFingerprint } = await import("../companion-fingerprint.js");
 const { runCompanionReconcile } = await import("../companion-reconcile.js");
 const { cueStates, SETTLE_MS } = await import("../cue-states.js");
 const { __resetWatches, stateProbeDeps } = await import("../companion-state-probe.js");
+const { learnAgainParams } = await import("../companion-state-learn.js");
 const { reaperDeps, reaperService } = await import("../reaper-service.js");
 const { builtinCuesDeps, __resetBuiltinCues } = await import("../builtin-cues.js");
 
@@ -357,14 +358,14 @@ describe("the token gate on a call", () => {
 //    emits, which is the documented integration path.
 
 describe("the secrets file will not take the write", () => {
-  const realSetSecret = secretsStore.setSecret.bind(secretsStore);
+  const realUpdateSecret = secretsStore.updateSecret.bind(secretsStore);
 
   test("the cue still fires, and BOTH fields of touch's answer are the failure", async () => {
     // The unit half: two fields, and the detail is the operator's whole
     // evidence. `{ ok: false }` with an empty detail is a line in the log that
     // says nothing.
     const minted = await cueTokens.mint("Read-only disk");
-    secretsStore.setSecret = async () => {
+    secretsStore.updateSecret = async () => {
       throw new Error("EROFS: read-only file system, open 'secrets.bin'");
     };
     try {
@@ -372,7 +373,7 @@ describe("the secrets file will not take the write", () => {
       assert.equal(touched.ok, false);
       assert.match(touched.detail, /could not record token use: EROFS: read-only file system/);
     } finally {
-      secretsStore.setSecret = realSetSecret;
+      secretsStore.updateSecret = realUpdateSecret;
     }
   });
 
@@ -383,14 +384,14 @@ describe("the secrets file will not take the write", () => {
     const realWarn = console.warn;
     let r;
     try {
-      secretsStore.setSecret = async () => {
+      secretsStore.updateSecret = async () => {
         throw new Error("ENOSPC: no space left on device");
       };
       console.warn = (...a: unknown[]) => void warns.push(a.map(String).join(" "));
       r = await call("projectors_on", { headers: { authorization: `Bearer ${minted.secret}` } });
     } finally {
       console.warn = realWarn;
-      secretsStore.setSecret = realSetSecret;
+      secretsStore.updateSecret = realUpdateSecret;
     }
 
     // The cue FIRED. A write that failed must never stop a projector turning on.
@@ -425,6 +426,65 @@ describe("the secrets file will not take the write", () => {
     //
     // What the operator actually has either way is the two things above: the
     // `detail` in the answer and the [cues] line in the log.
+  });
+});
+
+// ── Two token writes at once ──────────────────────────────────────────────────
+//
+// mint, revoke and touch each rewrite the whole list. Built from a read taken
+// before an await, a touch landing after a revoke wrote the revoked token back,
+// and one landing after a mint wrote the new token out. Each test holds touch's
+// read of the list open while the other write lands, then lets it finish.
+
+/** Hold the next read of the secrets until the returned function is called. */
+function holdNextSecretsRead(): () => void {
+  const real = secretsStore.getSecrets.bind(secretsStore);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let armed = true;
+  secretsStore.getSecrets = async (id) => {
+    const value = await real(id);
+    if (armed) {
+      armed = false;
+      await held;
+    }
+    return value;
+  };
+  return () => {
+    release();
+    secretsStore.getSecrets = real;
+  };
+}
+
+describe("a touch landing beside another token write", () => {
+  test("a token revoked while a call with it records its use stays revoked", async () => {
+    const minted = await cueTokens.mint("Being revoked");
+    const release = holdNextSecretsRead();
+    let touching: Promise<{ ok: boolean; detail: string }>;
+    try {
+      touching = cueTokens.touch(minted.token.id);
+      assert.equal(await cueTokens.revoke(minted.token.id), true);
+    } finally {
+      release();
+    }
+    await touching;
+    assert.equal(await cueTokens.verify(minted.secret), null, "the revoked token works again");
+  });
+
+  test("a token minted while a call records its use is still there", async () => {
+    const using = await cueTokens.mint("In use");
+    const release = holdNextSecretsRead();
+    let touching: Promise<{ ok: boolean; detail: string }>;
+    let fresh: Awaited<ReturnType<typeof cueTokens.mint>>;
+    try {
+      touching = cueTokens.touch(using.token.id);
+      fresh = await cueTokens.mint("Minted meanwhile");
+    } finally {
+      release();
+    }
+    assert.deepEqual(await touching, { ok: true, detail: "" });
+    assert.equal((await cueTokens.verify(fresh.secret))?.label, "Minted meanwhile", "the minted token was lost");
+    assert.notEqual((await cueTokens.list()).find((t) => t.id === using.token.id)?.lastUsedAt, null);
   });
 });
 
@@ -2135,6 +2195,127 @@ describe("reconciling a cue's Companion button", () => {
     assert.equal(readFingerprint(paramsOf("big_screens_please")).label, "Screens ON");
   });
 
+  test("a button re-picked while the pass runs keeps the operator's pick", async (t) => {
+    // The pass decides from the rules it read before dialling Companion. Both
+    // buttons are deleted, so both cues are decided missing; while the first
+    // status saves, the operator re-picks the other cue's button. Written over,
+    // that cue refused every press until the next hourly pass.
+    await importPageOne();
+    const d = exportDoc as unknown as Doc;
+    delete d.pages["1"]!.controls["0"]!["1"];
+    delete d.pages["1"]!.controls["0"]!["2"];
+    const cueNamed = (name: string) =>
+      automationEngine.cueRules().find((x) => automationEngine.cueNameOf(x) === name)!;
+    const ids = [cueNamed("room_a_screens_projectors_on").id, cueNamed("room_a_screens_projectors_off").id];
+    const real = automationEngine.updateRule.bind(automationEngine);
+    let repicked = "";
+    automationEngine.updateRule = async (id, patch) => {
+      if (!repicked) {
+        repicked = ids.find((x) => x !== id)!;
+        const rule = automationEngine.listRules().find((x) => x.id === repicked)!;
+        const pick = fingerprintParams(
+          { page: 1, row: 4, col: 6, pageId: FIXTURE_PAGE_IDS[1]!, label: "Moved by hand", actionIds: [fixtureActionId(1, 0, 3, 0)] },
+          "in-place",
+          new Date().toISOString(),
+        );
+        await real(repicked, { action: { ...rule.action, params: { ...rule.action.params, ...pick } } });
+      }
+      return real(id, patch);
+    };
+    const warns = captureConsole(t, "warn");
+    try {
+      await callRoute(cueRoutes, "/api/companion/buttons/refresh", { method: "POST", headers: browser });
+    } finally {
+      automationEngine.updateRule = real;
+    }
+    const after = readFingerprint(automationEngine.listRules().find((x) => x.id === repicked)!.action.params);
+    assert.deepEqual([after.status, after.row, after.col], ["in-place", 4, 6], "the pass wrote over a button re-picked while it ran");
+    assert.ok(warns.some((w) => /edited while reconciling; left for the next pass/.test(w)), warns.join("\n"));
+  });
+
+  /** Refresh with `during` run inside the pass's first save, before that save; returns the warn lines. */
+  async function refreshRacing(
+    t: TestContext,
+    during: (id: string, real: typeof automationEngine.updateRule) => void | Promise<void>,
+    answered: (json: unknown) => void = () => {},
+  ): Promise<string[]> {
+    const real = automationEngine.updateRule.bind(automationEngine);
+    let raced = false;
+    automationEngine.updateRule = async (id, patch) => {
+      if (!raced) {
+        raced = true;
+        await during(id, real);
+      }
+      return real(id, patch);
+    };
+    const warns = captureConsole(t, "warn");
+    try {
+      answered((await callRoute(cueRoutes, "/api/companion/buttons/refresh", { method: "POST", headers: browser })).json);
+    } finally {
+      automationEngine.updateRule = real;
+    }
+    assert.ok(raced, "the pass wrote nothing, so nothing raced it");
+    return warns;
+  }
+
+  const cueNamed = (name: string) => automationEngine.cueRules().find((x) => automationEngine.cueNameOf(x) === name)!;
+
+  for (const [param, what, typed] of [
+    ["name", "a name", "typed_by_hand"],
+    ["aliases", "aliases", "kept_by_hand"],
+  ] as const) {
+    test(`${what} typed on one half while the pass renames the pair are kept`, async (t) => {
+      await importPageOne();
+      relabel("0", "1", "Screens ON");
+      relabel("0", "2", "Screens OFF");
+      const ids = [cueNamed("room_a_screens_projectors_on").id, cueNamed("room_a_screens_projectors_off").id];
+      let other = "";
+      const warns = await refreshRacing(t, async (id, real) => {
+        other = ids.find((x) => x !== id)!;
+        const rule = automationEngine.listRules().find((x) => x.id === other)!;
+        await real(other, { trigger: { ...rule.trigger, params: { ...rule.trigger.params, [param]: typed } } });
+      });
+      const after = automationEngine.listRules().find((x) => x.id === other)!;
+      assert.equal(String(after.trigger.params[param]), typed, `the pass wrote over ${what} typed while it ran`);
+      assert.ok(warns.some((w) => /edited while reconciling/.test(w)), warns.join("\n"));
+    });
+  }
+
+  test("a re-pick still saving when the pass writes the same cue keeps the pick", async (t) => {
+    // Not awaited: queued ahead of the pass's save, landed only in its turn.
+    await importPageOne();
+    const d = exportDoc as unknown as Doc;
+    delete d.pages["1"]!.controls["0"]!["1"];
+    delete d.pages["1"]!.controls["0"]!["2"];
+    let target = "";
+    await refreshRacing(t, (id, real) => {
+      target = id;
+      const rule = automationEngine.listRules().find((x) => x.id === id)!;
+      const pick = fingerprintParams(
+        { page: 1, row: 4, col: 6, pageId: FIXTURE_PAGE_IDS[1]!, label: "Moved by hand", actionIds: [fixtureActionId(1, 0, 3, 0)] },
+        "in-place",
+        new Date().toISOString(),
+      );
+      void real(id, { action: { ...rule.action, params: { ...rule.action.params, ...pick } } });
+    });
+    const after = readFingerprint(automationEngine.listRules().find((x) => x.id === target)!.action.params);
+    assert.deepEqual([after.status, after.row, after.col], ["in-place", 4, 6], "the pass wrote over a re-pick still saving");
+  });
+
+  test("a pass whose export was read before the host changed writes nothing more", async (t) => {
+    await importPageOne();
+    const d = exportDoc as unknown as Doc;
+    delete d.pages["1"]!.controls["0"]!["1"];
+    delete d.pages["1"]!.controls["0"]!["2"];
+    let answer: { reconcile?: { superseded?: boolean } } = {};
+    const warns = await refreshRacing(t, () => companionApi.invalidate(), (json) => (answer = json as typeof answer));
+    for (const name of ["room_a_screens_projectors_on", "room_a_screens_projectors_off"]) {
+      assert.equal(readFingerprint(paramsOf(name)).status, "in-place", `${name} was decided about another Companion and written`);
+    }
+    assert.ok(warns.some((w) => /read again while reconciling; this pass wrote nothing more/.test(w)), warns.join("\n"));
+    assert.equal(answer.reconcile?.superseded, true, "Refresh answered as if the pass had finished");
+  });
+
   test("a status that could not be SAVED comes back in the answer, not as ok:true", async () => {
     // The catch used to log and carry on, and the route answered ok:true — so a
     // read-only rules file read as a successful refresh, with the pills on the
@@ -2355,6 +2536,329 @@ describe("reconciling a cue's Companion button", () => {
       );
       assert.equal(String(on.trigger.params.stateVariable ?? ""), "", "a probe never binds");
     } finally {
+      delete variables["Lighting:status"];
+      delete variables["Lighting:mute"];
+    }
+  });
+
+  test("two passes at once write the move once and call neither an edit", async (t) => {
+    // Refresh pressed while the hourly pass runs: both decide the same move,
+    // each stamped with its own time. The second to save finds it done.
+    await importPageOne();
+    const d = exportDoc as unknown as Doc;
+    const control = d.pages["1"]!.controls["0"]!["1"];
+    delete d.pages["1"]!.controls["0"]!["1"];
+    d.pages["1"]!.controls["4"] = { "6": control };
+    companionApi.invalidate();
+    const real = automationEngine.updateRule.bind(automationEngine);
+    let second: Promise<unknown> | null = null;
+    automationEngine.updateRule = async (id, patch) => {
+      if (!second) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        second = runCompanionReconcile();
+        await second;
+      }
+      return real(id, patch);
+    };
+    const warns = captureConsole(t, "warn");
+    try {
+      await runCompanionReconcile();
+    } finally {
+      automationEngine.updateRule = real;
+    }
+    assert.ok(second, "the first pass wrote nothing, so nothing overlapped");
+    const f = readFingerprint(paramsOf("room_a_screens_projectors_on"));
+    assert.deepEqual([f.status, f.row, f.col], ["moved", 4, 6]);
+    assert.deepEqual(warns.filter((w) => /edited while reconciling/.test(w)), [], "a concurrent pass's own write was called an edit");
+  });
+
+  test("two passes probing one pair at once write its candidates once and call neither an edit", async (t) => {
+    // Each probe stamps its own probedAt; the second to save finds the same
+    // candidates already there.
+    for (const rule of automationEngine.listRules()) await automationEngine.removeRule(rule.id);
+    exportDoc = companionExportFixture();
+    exportOk = true;
+    companionApi.invalidate();
+    variables["Lighting:status"] = "Standby";
+    variables["Lighting:mute"] = "0";
+    const real = automationEngine.updateRule.bind(automationEngine);
+    let second: Promise<unknown> | null = null;
+    try {
+      const offer = (await callRoute(cueRoutes, "/api/companion/pairs")).json as { pairs: { page: number; base: string }[] };
+      await callRoute(cueRoutes, "/api/automation/rules/import-pairs", {
+        method: "POST",
+        headers: browser,
+        body: { pairs: offer.pairs.filter((p) => p.page === 2 && p.base === "Projectors") },
+      });
+      automationEngine.updateRule = async (id, patch) => {
+        if (!second) {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          second = runCompanionReconcile();
+          await second;
+        }
+        return real(id, patch);
+      };
+      const warns = captureConsole(t, "warn");
+      await runCompanionReconcile();
+      assert.ok(second, "the first pass wrote nothing, so nothing overlapped");
+      const on = automationEngine.cueRules().find((r) => automationEngine.cueNameOf(r).endsWith("_on"))!;
+      assert.equal(String(on.trigger.params.stateCandidates), "Lighting:status,Lighting:mute");
+      assert.deepEqual(warns.filter((w) => /edited while reconciling/.test(w)), [], "a concurrent probe's own write was called an edit");
+    } finally {
+      automationEngine.updateRule = real;
+      delete variables["Lighting:status"];
+      delete variables["Lighting:mute"];
+    }
+  });
+
+  test("a pair bound by hand while the pass probes it gets no candidates beside the binding", async (t) => {
+    // Bound on the OFF half, which the probe's write to the ON half never
+    // re-reads. Candidates written beside the binding left learning live, so
+    // clearing the binding later re-bound it on the next press.
+    for (const rule of automationEngine.listRules()) await automationEngine.removeRule(rule.id);
+    exportDoc = companionExportFixture();
+    exportOk = true;
+    companionApi.invalidate();
+    variables["Lighting:status"] = "Standby";
+    variables["Lighting:mute"] = "0";
+    const real = automationEngine.updateRule.bind(automationEngine);
+    try {
+      const offer = (await callRoute(cueRoutes, "/api/companion/pairs")).json as { pairs: { page: number; base: string }[] };
+      await callRoute(cueRoutes, "/api/automation/rules/import-pairs", {
+        method: "POST",
+        headers: browser,
+        body: { pairs: offer.pairs.filter((p) => p.page === 2 && p.base === "Projectors") },
+      });
+      const half = (end: string) => automationEngine.cueRules().find((r) => automationEngine.cueNameOf(r).endsWith(end))!;
+      let bound = false;
+      automationEngine.updateRule = async (id, patch) => {
+        if (!bound) {
+          bound = true;
+          const off = half("_off");
+          await real(off.id, {
+            trigger: {
+              ...off.trigger,
+              params: { ...off.trigger.params, stateVariable: "Lighting:status", stateOnValue: "Running", stateOffValue: "Standby" },
+            },
+          });
+        }
+        return real(id, patch);
+      };
+      const warns = captureConsole(t, "warn");
+      await runCompanionReconcile();
+      assert.equal(bound, true, "the pass wrote nothing, so nothing raced it");
+      assert.equal(String(half("_on").trigger.params.stateCandidates ?? ""), "", "the probe wrote candidates beside a binding");
+      assert.ok(warns.some((w) => /edited while reconciling/.test(w)), warns.join("\n"));
+    } finally {
+      automationEngine.updateRule = real;
+      delete variables["Lighting:status"];
+      delete variables["Lighting:mute"];
+    }
+  });
+
+  test("Learn again pressed while a press is being watched is not undone by the watch", async (t) => {
+    // The watch writes eight seconds after the press. Built from the params it
+    // saw at the press, it wrote the old candidates back over Learn again.
+    for (const rule of automationEngine.listRules()) await automationEngine.removeRule(rule.id);
+    exportDoc = companionExportFixture();
+    exportOk = true;
+    companionApi.invalidate();
+    variables["Lighting:status"] = "Standby";
+    variables["Lighting:mute"] = "0";
+    const timers: (() => void)[] = [];
+    const realSetTimeout = stateProbeDeps.setTimeout;
+    const realNow = stateProbeDeps.now;
+    let clock = Date.now();
+    stateProbeDeps.now = () => clock;
+    stateProbeDeps.setTimeout = (fn, ms) => {
+      timers.push(() => {
+        clock += ms;
+        fn();
+      });
+      return { unref: () => undefined } as unknown as NodeJS.Timeout;
+    };
+    const turns = async () => {
+      for (let i = 0; i < 40; i++) await new Promise((resolve) => setImmediate(resolve));
+    };
+    try {
+      const offer = (await callRoute(cueRoutes, "/api/companion/pairs")).json as { pairs: { page: number; base: string }[] };
+      await callRoute(cueRoutes, "/api/automation/rules/import-pairs", {
+        method: "POST",
+        headers: browser,
+        body: { pairs: offer.pairs.filter((p) => p.page === 2 && p.base === "Projectors") },
+      });
+      await runCompanionReconcile();
+      const onRule = () => automationEngine.cueRules().find((r) => automationEngine.cueNameOf(r).endsWith("_on"))!;
+      assert.equal(String(onRule().trigger.params.stateCandidates), "Lighting:status,Lighting:mute");
+
+      assert.equal((await call(automationEngine.cueNameOf(onRule()))).status, 200);
+      await turns();
+      assert.equal(timers.length, 1, "the press was not watched");
+
+      const rule = onRule();
+      await automationEngine.updateRule(rule.id, {
+        trigger: { ...rule.trigger, params: { ...rule.trigger.params, ...learnAgainParams() } },
+      });
+      variables["Lighting:status"] = "Running";
+      const warns = captureConsole(t, "warn");
+      for (let fn = timers.shift(); fn; fn = timers.shift()) {
+        fn();
+        await turns();
+      }
+      // The watch's write is a save to disk, which no count of turns waits for.
+      const candidates = () => String(onRule().trigger.params.stateCandidates);
+      for (let i = 0; i < 100 && candidates() === "" && !warns.some((w) => /changed while learning/.test(w)); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      assert.equal(String(onRule().trigger.params.stateCandidates), "", "the watch wrote its candidates back over Learn again");
+      assert.ok(warns.some((w) => /changed while learning/.test(w)), warns.join("\n"));
+    } finally {
+      stateProbeDeps.setTimeout = realSetTimeout;
+      stateProbeDeps.now = realNow;
+      __resetWatches();
+      delete variables["Lighting:status"];
+      delete variables["Lighting:mute"];
+    }
+  });
+
+  test("Learn again still saving when the watch writes is not undone by it", async (t) => {
+    // Queued ahead of the watch's own save but not yet landed when the watch
+    // decided: only the decision made in the save's turn sees it.
+    for (const rule of automationEngine.listRules()) await automationEngine.removeRule(rule.id);
+    exportDoc = companionExportFixture();
+    exportOk = true;
+    companionApi.invalidate();
+    variables["Lighting:status"] = "Standby";
+    variables["Lighting:mute"] = "0";
+    const timers: (() => void)[] = [];
+    const realSetTimeout = stateProbeDeps.setTimeout;
+    const realNow = stateProbeDeps.now;
+    let clock = Date.now();
+    stateProbeDeps.now = () => clock;
+    stateProbeDeps.setTimeout = (fn, ms) => {
+      timers.push(() => {
+        clock += ms;
+        fn();
+      });
+      return { unref: () => undefined } as unknown as NodeJS.Timeout;
+    };
+    let restoreUpdate = () => {};
+    const turns = async () => {
+      for (let i = 0; i < 40; i++) await new Promise((resolve) => setImmediate(resolve));
+    };
+    try {
+      const offer = (await callRoute(cueRoutes, "/api/companion/pairs")).json as { pairs: { page: number; base: string }[] };
+      await callRoute(cueRoutes, "/api/automation/rules/import-pairs", {
+        method: "POST",
+        headers: browser,
+        body: { pairs: offer.pairs.filter((p) => p.page === 2 && p.base === "Projectors") },
+      });
+      await runCompanionReconcile();
+      const onRule = () => automationEngine.cueRules().find((r) => automationEngine.cueNameOf(r).endsWith("_on"))!;
+      assert.equal(String(onRule().trigger.params.stateCandidates), "Lighting:status,Lighting:mute");
+
+      assert.equal((await call(automationEngine.cueNameOf(onRule()))).status, 200);
+      await turns();
+      assert.equal(timers.length, 1, "the press was not watched");
+
+      const real = automationEngine.updateRule.bind(automationEngine);
+      let watchWrite: Promise<unknown> | null = null;
+      automationEngine.updateRule = (id, patch) => {
+        if (watchWrite || id !== onRule().id) return real(id, patch);
+        const rule = onRule();
+        void real(id, { trigger: { ...rule.trigger, params: { ...rule.trigger.params, ...learnAgainParams() } } });
+        watchWrite = real(id, patch);
+        return watchWrite as ReturnType<typeof real>;
+      };
+      restoreUpdate = () => (automationEngine.updateRule = real);
+      variables["Lighting:status"] = "Running";
+      const warns = captureConsole(t, "warn");
+      for (let fn = timers.shift(); fn; fn = timers.shift()) {
+        fn();
+        await turns();
+      }
+      // The watch's write is a save to disk, which no count of turns waits for.
+      for (let i = 0; i < 100 && !watchWrite; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+      await watchWrite;
+      await turns();
+      assert.equal(String(onRule().trigger.params.stateCandidates), "", "the watch wrote its candidates back over Learn again");
+      assert.ok(warns.some((w) => /changed while learning/.test(w)), warns.join("\n"));
+    } finally {
+      restoreUpdate();
+      stateProbeDeps.setTimeout = realSetTimeout;
+      stateProbeDeps.now = realNow;
+      __resetWatches();
+      delete variables["Lighting:status"];
+      delete variables["Lighting:mute"];
+    }
+  });
+
+  test("a binding typed on the OFF half while a press is watched is not shadowed by a learned one", async (t) => {
+    // The ON half's params do not change, so only the pair check stops the
+    // watch binding the ON half, which is read first.
+    for (const rule of automationEngine.listRules()) await automationEngine.removeRule(rule.id);
+    exportDoc = companionExportFixture();
+    exportOk = true;
+    companionApi.invalidate();
+    variables["Lighting:status"] = "Standby";
+    variables["Lighting:mute"] = "0";
+    const timers: (() => void)[] = [];
+    const realSetTimeout = stateProbeDeps.setTimeout;
+    const realNow = stateProbeDeps.now;
+    let clock = Date.now();
+    stateProbeDeps.now = () => clock;
+    stateProbeDeps.setTimeout = (fn, ms) => {
+      timers.push(() => {
+        clock += ms;
+        fn();
+      });
+      return { unref: () => undefined } as unknown as NodeJS.Timeout;
+    };
+    const turns = async () => {
+      for (let i = 0; i < 40; i++) await new Promise((resolve) => setImmediate(resolve));
+    };
+    try {
+      const offer = (await callRoute(cueRoutes, "/api/companion/pairs")).json as { pairs: { page: number; base: string }[] };
+      await callRoute(cueRoutes, "/api/automation/rules/import-pairs", {
+        method: "POST",
+        headers: browser,
+        body: { pairs: offer.pairs.filter((p) => p.page === 2 && p.base === "Projectors") },
+      });
+      await runCompanionReconcile();
+      const onRule = () => automationEngine.cueRules().find((r) => automationEngine.cueNameOf(r).endsWith("_on"))!;
+      assert.equal(String(onRule().trigger.params.stateCandidates), "Lighting:status,Lighting:mute");
+
+      assert.equal((await call(automationEngine.cueNameOf(onRule()))).status, 200);
+      await turns();
+      assert.equal(timers.length, 1, "the press was not watched");
+
+      const offRule = automationEngine.cueRules().find((r) => automationEngine.cueNameOf(r).endsWith("_off"))!;
+      const learning = JSON.stringify([onRule().trigger.params.stateCandidates, onRule().trigger.params.stateLearning]);
+      await automationEngine.updateRule(offRule.id, {
+        trigger: {
+          ...offRule.trigger,
+          params: { ...offRule.trigger.params, stateVariable: "Lighting:mute", stateOnValue: "1", stateOffValue: "0" },
+        },
+      });
+      variables["Lighting:status"] = "Running";
+      variables["Lighting:mute"] = "1";
+      const warns = captureConsole(t, "warn");
+      for (let fn = timers.shift(); fn; fn = timers.shift()) {
+        fn();
+        await turns();
+      }
+      // The watch's write is a save to disk, which no count of turns waits for.
+      const now = () => JSON.stringify([onRule().trigger.params.stateCandidates, onRule().trigger.params.stateLearning]);
+      for (let i = 0; i < 100 && now() === learning && !warns.some((w) => /changed while learning/.test(w)); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      assert.equal(String(onRule().trigger.params.stateVariable ?? ""), "", "the watch bound the ON half over a binding typed on the OFF half");
+      assert.equal(now(), learning, "the watch wrote learning beside a binding");
+      assert.ok(warns.some((w) => /changed while learning/.test(w)), warns.join("\n"));
+    } finally {
+      stateProbeDeps.setTimeout = realSetTimeout;
+      stateProbeDeps.now = realNow;
+      __resetWatches();
       delete variables["Lighting:status"];
       delete variables["Lighting:mute"];
     }

@@ -22,7 +22,7 @@ import { reservedCueNames } from "../builtin-cues.js";
 import { cueUsage, ownerHolds } from "../button-ownership.js";
 import { viewsStore } from "../views-store.js";
 import { cueManifest } from "../cue-manifest.js";
-import { planOwnedPress, type DraftButton, type OwnedPressRequest } from "../owned-press-plan.js";
+import { planOwnedPress, rewriteOf, type DraftButton, type OwnedPressRequest } from "../owned-press-plan.js";
 import type { OwnedBy } from "../../types/automation.js";
 import { bearerOf, cueTokens, isSameOriginBrowser, refusalReason } from "../cue-tokens.js";
 import { propresenterManager } from "../propresenter-service.js";
@@ -233,7 +233,7 @@ async function writeOwnedPress(req: OwnedPressRequest): Promise<OwnedPressOutcom
     // Refused as a make is: a stale tab's action list can be older than this server's, and a
     // Button's command must not be saved turned off under it.
     if (issues.length > 0) return refusedForSetup(req, issues);
-    await automationEngine.updateRule(plan.id, plan.patch as never);
+    await automationEngine.updateRule(plan.id, (rule) => rewriteOf(plan, rule));
     const rule = automationEngine.listRules().find((r) => r.id === plan.id)!;
     return { status: 200, body: { cue: plan.cue, rule: { ...rule, issues: issuesFor(rule) }, ...(await bindStored(req, plan.cue)) } };
   }
