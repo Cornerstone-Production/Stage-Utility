@@ -26,6 +26,7 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 tempDataDir("stage-calendar-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
+const { pcoService } = await import("./pco-service.js");
 const { pcoCalendarService } = await import("./pco-calendar-service.js");
 const { gridWindow } = await import("./calendar-grid.js");
 
@@ -42,15 +43,11 @@ let asked: CalendarWindow[] = [];
 before(() => {
   // The seam the client's own tests use, one level up: nothing here should reach
   // the network, and a test that did would be answering about the internet.
-  (pcoCalendarService as unknown as { listEventInstances: unknown }).listEventInstances = async (
-    _appId: string,
-    _secret: string,
-    opts: CalendarWindow,
-  ) => {
+  (pcoCalendarService as unknown as { listEventInstances: unknown }).listEventInstances = async (opts: CalendarWindow) => {
     asked.push(opts);
     return [];
   };
-  stageController.setPcoCredentials("test-app-id", "test-secret");
+  pcoService.configure("test-app-id", "test-secret");
 });
 
 beforeEach(() => {

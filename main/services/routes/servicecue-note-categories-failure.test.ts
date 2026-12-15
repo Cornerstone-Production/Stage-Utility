@@ -10,18 +10,17 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
+import { setPcoAccount } from "../fixtures/pco-request.js";
 
 tempDataDir("stage-note-cats-", { home: true });
 
 const { serviceCueRoutes } = await import("./servicecue-routes.js");
-const { stageController } = await import("../stage-controller.js");
+await import("../stage-controller.js");
 const { pcoService } = await import("../pco-service.js");
 const { callRoute } = await import("./route-harness.js");
 const { captureConsole } = await import("../fixtures/capture-console.js");
 const { serviceCueRolesStore } = await import("../servicecue-roles-store.js");
 
-type Mutable = { pcoAppId: string | null; pcoSecret: string | null };
-const ctl = stageController as unknown as Mutable;
 const realFetch = globalThis.fetch;
 let status = 200;
 let asked = 0;
@@ -31,8 +30,7 @@ beforeEach(() => {
   pcoService.resetRateLimit();
   status = 200;
   asked = 0;
-  ctl.pcoAppId = "app";
-  ctl.pcoSecret = "secret";
+  setPcoAccount(pcoService, "app", "secret");
   globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
     const url = String(input);
     if (!url.startsWith("https://api.planningcenteronline.com")) return realFetch(input as string, init);
@@ -110,8 +108,7 @@ describe("POST /api/servicecue/roles/seed", () => {
   });
 
   it("says Planning Center is not connected, not that it listed no categories", async (t) => {
-    ctl.pcoAppId = null;
-    ctl.pcoSecret = null;
+    setPcoAccount(pcoService, null, null);
     const lines = captureConsole(t, "warn", "log");
     const res = await seed("100");
     assert.equal(res.status, 200, JSON.stringify(res.json));

@@ -3,9 +3,12 @@
 // network is stubbed (pcoFetch); the join is the real code.
 
 import assert from "node:assert/strict";
+import { setPcoAccount } from "./fixtures/pco-request.js";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
 import { pcoService } from "./pco-service.js";
+
+setPcoAccount(pcoService, "app", "secret");
 
 type Fetcher = { pcoFetch: (url: string, appId: string, secret: string) => Promise<Response> };
 const svc = pcoService as unknown as Fetcher;
@@ -33,7 +36,7 @@ describe("team members: included nodes", () => {
       included: order === "person-first" ? [person, team] : [team, person],
     };
     svc.pcoFetch = async () => new Response(JSON.stringify(body), { status: 200 });
-    const [member] = await pcoService.listTeamMembers("app", "secret", "11", "21");
+    const [member] = await pcoService.listTeamMembers("11", "21");
     return member;
   }
 
