@@ -3,7 +3,7 @@
 // Every route must finish responding before it returns (see RouteCtx).
 
 import { isRecord } from "../../types/is-record.js";
-import { type RouteCtx, error, json, readObjectBody, replyFailure } from "./context.js";
+import { type RouteCtx, error, json, readObjectBody, replyFailure, typedFields } from "./context.js";
 import { replyMessage } from "../reply-error.js";
 import { AUTOMATION_ACTIONS } from "../automation-actions.js";
 import { invokeAction } from "../action-invoke.js";
@@ -537,9 +537,8 @@ export async function automationRoutes(c: RouteCtx): Promise<void> {
   if (method === "POST" && pathname === "/api/automation/settings") {
     const body = await readObjectBody(req, res);
     if (!body) return;
-    const patch: Record<string, boolean> = {};
-    if (typeof body.simulate === "boolean") patch.simulate = body.simulate;
-    if (typeof body.disarmed === "boolean") patch.disarmed = body.disarmed;
+    const patch = typedFields(res, body, { simulate: "boolean", disarmed: "boolean" });
+    if (!patch) return;
     json(res, await automationEngine.setSettings(patch));
     return;
   }

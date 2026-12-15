@@ -9,7 +9,7 @@
 // two machines should be reading the same strip.
 
 import { DataStore } from "./data-store.js";
-import { asObject, checked, optional, textList } from "./restore-check.js";
+import { asObject, boundedNames, checked, optional } from "./restore-check.js";
 import { toError } from "./errors.js";
 
 export interface BarConfig {
@@ -65,10 +65,17 @@ const SCHEMA = 1;
  *  write: there is nothing older to rewrite. */
 const DEFAULT: BarConfig = { items: [], mobileItems: [], schema: SCHEMA };
 
-/** POST /api/bar-items: each list of item ids is a list of text. */
+/** How many context bar items a set may hold, and how long an item id may be: both sets
+ *  ride every state broadcast. */
+export const MAX_BAR_ITEMS = 100;
+export const MAX_BAR_ITEM_LENGTH = 60;
+
+/** POST /api/bar-items' bounds, restored around: see boundedNames. */
 const restoreCheck = checked((raw) => {
-  const file = asObject(raw, "the bar");
-  for (const k of ["items", "mobileItems"] as const) if (file[k] !== undefined) textList(file[k], `the bar's ${k}`);
+  const file = { ...asObject(raw, "the bar") };
+  for (const k of ["items", "mobileItems"] as const) {
+    if (file[k] !== undefined) file[k] = boundedNames(file[k], `the bar's ${k}`, MAX_BAR_ITEMS, MAX_BAR_ITEM_LENGTH);
+  }
   optional(file.schema, "number", "the bar's schema");
   return file;
 });

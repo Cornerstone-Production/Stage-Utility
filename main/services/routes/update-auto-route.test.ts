@@ -37,8 +37,7 @@ describe("POST /api/update/auto", () => {
       method: "POST",
       body: { mode: "yolo" },
     });
-    assert.equal(out.status, 200);
-    const state = out.json as { autoUpdate?: { mode?: string } };
-    assert.notEqual(state.autoUpdate?.mode, "yolo", "a bogus mode must not be stored verbatim");
+    // Refused, not dropped with a 200 that read as saved.
+    assert.equal(out.status, 400, out.body);
   });
 });

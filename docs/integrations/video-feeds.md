@@ -190,6 +190,10 @@ since nothing outside this machine ever reaches them:
 
 ## What a feed is
 
+A server keeps at most 200 feeds: every feed rides each video state push and the
+relay's config, so an add or an import that would pass 200 is refused with the
+reason, and nothing changes. A pull or external address is at most 2,048 characters.
+
 A feed is a name (up to 60 characters) and a source, `{id, name, source}`, and for a pull or push feed two audio settings (see [Listening to a feed's audio](#listening-to-a-feeds-audio)). The `id` is a slug of the
 name it was given when created and never changes, even across a rename — so
 renaming a feed on the Video feeds page does not break any layout or Home card
@@ -630,7 +634,9 @@ on this server, each tagged:
   feed is skipped.
 
 An import never removes a feed: the ones the file does not have are named and
-left alone. It never touches the **Video feeds** on/off switch, and it works
+left alone. A file of more than 200 feeds is refused, and so is an import whose
+new feeds would take this server past 200; replacing feeds already here is not
+limited. It never touches the **Video feeds** on/off switch, and it works
 with the switch off. A file that carries ports shows a **Use the file's relay
 ports** box, off by default; ticking it saves them, which restarts a running
 relay. A file with no passwords leaves this server's passwords alone on a feed

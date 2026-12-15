@@ -701,19 +701,18 @@ code: the module exists and exports every name in its Call column.
 | `main/services/repeat-log.ts` | Logging a failure once per outage, not once per retry | `OutageLog`, `RepeatLog` |
 | `main/services/reply-error.ts` | What a failure says to the caller: no path, no stack | `replyMessage` for a thrown value, `replyText` for a message in hand; a route's `error()` already runs its message through it |
 | `main/services/retry-after.ts` | A `Retry-After` header | `retryAfterMs` |
-| `main/services/routes/context.ts` | Reading a request body; a numeric query parameter | `readJsonObject` for an object, `readBody` for any JSON value, `queryNumber`; `readBodyOrEmpty`, `readBodyTolerant` and `readObjectBody` for the cases their comments name |
+| `main/services/routes/context.ts` | Reading a request body; a partial update's typed fields; a numeric query parameter | `readJsonObject` for an object, `readBody` for any JSON value, `typedFields`, `queryNumber`; `readBodyOrEmpty`, `readBodyTolerant` and `readObjectBody` for the cases their comments name |
 | `main/services/saved-list.ts` | Editing a list a manager holds in memory and saves whole: one edit at a time, applied once saved | `SavedList` |
 | `main/services/scrub.ts` | Outside text in a log line; a network address in text that is kept | `scrub`, `scrubCause`, `scrubError`, `hideAddresses` |
 | `main/services/secret-compare.ts` | Comparing a presented secret | `secretsMatch` |
-| `main/services/service-activity.ts` | May the server restart, update or deploy now? | `serviceActivity` |
+| `main/services/service-activity.ts` | May the server restart, update or deploy now? | `serviceActivity`; `unknownHolds`, whether not knowing the service state holds an update now (30 minutes at most; every update asks it: the server's, a Mac helper's, the page deploy); `restartLock` for the server's own restart |
 | `main/services/service-key.ts` | Which service occurrence is this? | `currentServiceKey` |
 | `main/services/service-recorder.ts` | Opening and closing a service record | `ServiceRecorder`, `ItemRecorder`, `closeTimelineItems` |
 | `main/services/slug.ts` | Text to a slug | `slugText` |
 | `main/services/ticker.ts` | A repeating timer that never overlaps itself | `Ticker` |
 | `main/services/timers.ts` | Arming a timer whose delay is not a constant (Node runs one past 2^31-1 ms as 1 ms); clearing a timer held in a nullable field; the next delay of a backing-off retry | `armTimeout`, `armInterval` (with the range the caller allows), `cleared` (a timeout handle), `clearedInterval` (an interval handle), `backoffMs` |
-| `main/services/unsafe-text.ts` | May this name be shown as one line? (no control or text-direction character) | `UNSAFE_TEXT`, `isOneLine` |
 | `main/services/write-queue.ts` | Serialised, atomic writes to one file outside a store | `WriteQueue`, `atomicWrite` |
-| `main/types/is-record.ts` | Is this value a plain object? | `isRecord` |
+| `main/types/is-record.ts` | Is this value a plain object? A bounded single line (no control, line-separator or text-direction character), or a bounded list of names? May a stored value skip a newer bound? | `isRecord`, `UNSAFE_TEXT`, `isOneLine`, `isNameList`, `storedOr` |
 | `renderer/components/ui/number-input.tsx` | A numeric field | `NumberInput` |
 | `renderer/lib/age-label.ts` | How long ago, in words | `ageLabel`, `formatAge` |
 | `renderer/lib/api.ts` | Showing a write's reply that the server also pushes, without painting over a newer push | `applyReplyUnlessPushed` |

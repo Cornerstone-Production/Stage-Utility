@@ -7,7 +7,7 @@
 // resolves: a plot's venue and background exist, a venue lists exactly its own
 // plots, and its default is one of them.
 
-import { UNSAFE_TEXT } from "./unsafe-text.js";
+import { UNSAFE_TEXT } from "../types/is-record.js";
 import { STAGEPLOTS_HASH, STAGEPLOTS_ID, isStagePlotsSecret } from "../types/servicecue-publish.js";
 import {
   PENDING_REASONS,

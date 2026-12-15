@@ -13,7 +13,7 @@
 import { DEVICE_OUTPUT_KINDS, type DeviceOutput, type DiscoveryProbe, type DiscoveryReply } from "../types/kiosk.js";
 import { isRecord } from "../types/is-record.js";
 import { sameJson } from "./canonical-json.js";
-import { UNSAFE_TEXT } from "./unsafe-text.js";
+import { UNSAFE_TEXT } from "../types/is-record.js";
 
 /** Marks our datagrams so we ignore whatever else is on the port. */
 const MAGIC = "stageUtility";

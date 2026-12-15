@@ -490,12 +490,29 @@ Two backups exist in the app, and they cover different things:
 
 ### Restoring a config snapshot
 
+A restore restarts the server, so it takes the [update lock](updates-and-logs.md#the-update-lock):
+while a service is under way, or its state is not known (for at most 30 minutes
+from the start or the last time the service state was known; see
+[The update lock](updates-and-logs.md#the-update-lock)), Advanced asks before it
+goes ahead, and the API answers `409 locked` unless the request says
+`override: true`.
+
 A restore is checked the way a save is. Every file in the snapshot goes through
 the rules its settings page applies — a video feed's address, a command's name, a
 screen's address, a port range, a color. Where a save trims, lowercases, clamps
 or leaves out a value rather than refusing it, the restore does the same to that
-value; where a save refuses, the restore refuses. A value of a type no settings
-page sends (text where a number belongs, say) is refused. Every uploaded image in it must
+value. A restore does not refuse a backup for one bad value: it clamps, drops or
+keeps that value, as fits it, says so on one `[config-snapshot]` line, and restores
+the rest. Only a value of a type no settings page sends (text where a number
+belongs, say), or a key that cannot be read, is refused. The size bounds a save
+holds to follow this rule: a checklist list past 200 names or 100 characters a
+name, and a context bar set past 100 items, are cut to the bounds; a backup
+destination that is not a usable path is dropped, so backups go to the data
+directory; a feed address over 2,048 characters, and more than 200 feeds, are
+kept (no feed can be added until some are removed); a sidebar section name holding a
+line break, control or text-direction character has it taken out (an empty name
+becomes *Section n*). Older rules still refuse where
+a save refuses: a feed whose address is not one this build plays, for one. Every uploaded image in it must
 have the name saving it would give it (its own content hash and a known image
 extension) and be within 12 MB; a branding image must also be the type its name
 says, as a branding upload is checked, while a layout image is held to only what

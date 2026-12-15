@@ -24,7 +24,7 @@ import { getUserDataPath } from "./app-paths.js";
 import { configSnapshot } from "./config-snapshot.js";
 import { settingsStore } from "./settings-store.js";
 import { atomicWrite } from "./write-queue.js";
-import { scrubCause } from "./scrub.js";
+import { scrub, scrubCause } from "./scrub.js";
 import { clearedInterval } from "./timers.js";
 
 export interface BackupSchedule {
@@ -135,7 +135,7 @@ class BackupScheduler {
       await prune(dir, CONFIG_PREFIX, sched.keep, ".json");
       if (sched.includeArchive) await prune(dir, ARCHIVE_PREFIX, sched.keep, ".zip");
 
-      console.log(`[backup] wrote ${at} to ${dir}`);
+      console.log(`[backup] wrote ${scrub(at)} to ${scrub(dir)}`);
       return this.persistResult(sched, { lastRunAt: new Date().toISOString(), lastError: null });
     } catch (err) {
       const msg = errorMessage(err);
