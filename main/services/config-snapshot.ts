@@ -45,6 +45,7 @@ import { checkingStoredFile } from "./restore-check.js";
 import { StoreReadError } from "./data-store.js";
 import { MAX_CONFIG_BODY_BYTES } from "./routes/context.js";
 import { errorMessage, isNotFound } from "./errors.js";
+import { parseJson } from "./parse-json.js";
 
 // main/services/config-snapshot.ts → repo root is two levels up.
 const REPO_ROOT = APP_ROOT;
@@ -1069,10 +1070,11 @@ class ConfigSnapshotService {
       throw err;
     }
     try {
-      return JSON.parse(raw) as ConfigSnapshot;
+      return parseJson(raw, `snapshot ${id}.json`) as ConfigSnapshot;
     } catch (err) {
       // A damaged file is the store's fault, not a bad request: 503 (StoreReadError).
-      console.warn(`[config-snapshot] snapshot ${id}.json is not valid JSON: ${scrubCause(errorMessage(err))}`);
+      // `err` says where, never what (parse-json.ts): a snapshot carries settings.json.
+      console.warn(`[config-snapshot] ${scrubCause(errorMessage(err))}`);
       throw new StoreReadError(`snapshot ${id}.json`, err, "is damaged and cannot be recalled");
     }
   }

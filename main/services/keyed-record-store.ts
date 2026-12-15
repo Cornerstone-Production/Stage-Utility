@@ -27,6 +27,7 @@ import { getUserDataPath } from "./app-paths.js";
 import { isRecord } from "../types/is-record.js";
 import { StoreReadError } from "./data-store.js";
 import { errorMessage, isNotFound } from "./errors.js";
+import { parseJson } from "./parse-json.js";
 import { scrub } from "./scrub.js";
 import { registerStore, type StoreClass } from "./store-registry.js";
 import { WriteQueue, atomicWrite } from "./write-queue.js";
@@ -122,7 +123,7 @@ export class KeyedRecordStore<T extends Keyed> {
     if (this.dirFailure) return;
     let parsed: unknown;
     try {
-      parsed = JSON.parse(raw);
+      parsed = parseJson(raw, this.legacyFile) as typeof parsed;
     } catch (err) {
       this.legacyUnread(new StoreReadError(this.legacyFile, err, "will not parse"));
       return;
@@ -210,7 +211,7 @@ export class KeyedRecordStore<T extends Keyed> {
         continue;
       }
       try {
-        const r = JSON.parse(raw) as T;
+        const r = parseJson(raw, name) as T;
         if (r?.serviceKey) map.set(r.serviceKey, r);
       } catch (err) {
         this.markUnread(name, new StoreReadError(`${name} in ${this.dirName}`, err, "will not parse"));

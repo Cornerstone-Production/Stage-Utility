@@ -139,3 +139,25 @@ describe("a secrets.bin that cannot be opened", () => {
     }
   });
 });
+
+// A key is as much the file's content as a value is. A hand-edited or damaged
+// file can put credential text where a field or slot name goes, and the
+// not-text report named the key it read, so the marker reached the log whole.
+describe("a secrets.bin whose key names hold the text", () => {
+  const KEYED: [string, unknown][] = [
+    ["a field name", { "planning-center": { [MARKER]: 5 } }],
+    ["a slot name", { [MARKER]: 5, [`wireless:${MARKER}`]: { pin: 1 } }],
+  ];
+  for (const [name, blob] of KEYED) {
+    it(`says nothing of ${name} on load, or when a save replaces the slot`, async () => {
+      await seed(JSON.stringify(blob));
+      const lines = await captureConsoleDuringAsync(["log", "warn", "error", "info", "debug"], async () => {
+        await secretsStore.getSecrets("planning-center");
+        await secretsStore.setSecrets("planning-center", { secret: "fresh" });
+      });
+      const text = lines.join("\n");
+      assert.deepEqual(leaked(text), [], `a key from the file reached the log:\n${text}`);
+      assert.match(text, /^\[secrets\] .* in secrets\.bin (has|is not a slot)/m, text);
+    });
+  }
+});

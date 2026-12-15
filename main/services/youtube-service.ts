@@ -46,6 +46,7 @@
 import { errorMessage } from "./errors.js";
 import type { YouTubeStatusDTO } from "../types/stage.js";
 import { StatusIntegration } from "./integration-base.js";
+import { parseJsonResponse } from "./parse-json.js";
 
 const OAUTH_TOKEN = "https://oauth2.googleapis.com/token";
 const API = "https://www.googleapis.com/youtube/v3";
@@ -356,7 +357,7 @@ class YouTubeService extends StatusIntegration<YouTubeStatusDTO> {
       }
       throw new Error(`YouTube returned HTTP ${res.status}`);
     }
-    const body = (await res.json()) as T;
+    const body = (await parseJsonResponse(res, "YouTube's answer")) as T;
     this.quotaSpent = false;
     return body;
   }
