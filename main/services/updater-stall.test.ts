@@ -9,6 +9,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it, before, after } from "node:test";
+import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { until } from "./fixtures/within.js";
@@ -75,5 +76,84 @@ describe("an apply that never reports", () => {
     assert.equal(recorded.ok, false);
     assert.match(recorded.log, /stopped responding/i, "must say what happened, in the operator's terms");
     assert.match(recorded.log, /still running the current version/i, "and that the box is not broken");
+  });
+});
+
+// The stall verdict used to stop at the UI. The script itself was left running,
+// and update.sh has no timeout of its own, so a hung fetch or npm could resume
+// hours later, finish, and kill the server mid-service; meanwhile a second
+// update could start in the same tree. Here the "script" is a real detached
+// bash that ignores SIGTERM and leaves a grandchild in its group, spawned with
+// the Updater's own options, so dropping `detached` or signalling only the
+// leader leaves a pid alive and the test red.
+describe("a stalled apply's script", () => {
+  const pidDir = fs.mkdtempSync(path.join(TMP, "stall-pids-"));
+  const parentPidFile = path.join(pidDir, "parent.pid");
+  const childPidFile = path.join(pidDir, "child.pid");
+  const started: number[] = [];
+  let savedKind: string | undefined;
+
+  /** Runs a hung stand-in script under the options launch() passes. */
+  const hungSpawn = ((_cmd: string, _args: string[], opts: Parameters<typeof spawn>[2]) =>
+    spawn(
+      "bash",
+      ["-c", `trap '' TERM; sleep 300 & echo $! > "${childPidFile}"; echo $$ > "${parentPidFile}"; wait`],
+      opts,
+    )) as never;
+
+  const alive = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  before(() => {
+    savedKind = process.env.STAGE_UTILITY_INSTALL_KIND;
+    process.env.STAGE_UTILITY_INSTALL_KIND = "tarball";
+  });
+  after(() => {
+    // Only the pids this test started, whatever state it failed in.
+    for (const pid of started) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        /* already gone */
+      }
+    }
+    if (savedKind === undefined) delete process.env.STAGE_UTILITY_INSTALL_KIND;
+    else process.env.STAGE_UTILITY_INSTALL_KIND = savedKind;
+  });
+
+  it("is stopped with everything it started, and no second update starts until it has exited", async () => {
+    const u = new Updater({
+      git: noRepoGit,
+      fetchReleases: async () => RELEASES,
+      version: () => "1.10.0-beta.30",
+      spawn: hungSpawn,
+      stallMs: 40,
+      stopGraceMs: 1500,
+    });
+    await u.checkForUpdate();
+    await u.applyUpdate();
+
+    await until(() => fs.existsSync(parentPidFile) && fs.existsSync(childPidFile), "the stand-in script to start", 15_000);
+    const parent = Number(fs.readFileSync(parentPidFile, "utf8"));
+    const child = Number(fs.readFileSync(childPidFile, "utf8"));
+    started.push(parent, child);
+    assert.ok(alive(parent) && alive(child), "both stand-in processes run before the stall");
+
+    await until(() => u.getStatus().phase === "idle", "the stall verdict", 15_000);
+
+    // The script ignores SIGTERM, so it is still alive inside the grace period:
+    // the phase says idle, and a new update must still be refused.
+    assert.ok(alive(parent), "the script outlives SIGTERM until the grace period ends");
+    await assert.rejects(u.applyUpdate(), /earlier update is still running/, "a second update must not start beside the first");
+
+    await until(() => !alive(parent) && !alive(child), "the script and its child to be killed", 15_000);
+    const recorded = JSON.parse(fs.readFileSync(resultFile(), "utf8")) as { log: string };
+    assert.match(recorded.log, /was stopped/);
   });
 });

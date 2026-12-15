@@ -47,7 +47,7 @@ import { plural } from "./plural.js";
 import { latestOnTrack, newerThan, unpublishedTags } from "./release-tags.js";
 import { appendUpdateLog, updateLogPath } from "./update-log.js";
 import { scrubCause, scrubError } from "./scrub.js";
-import { clearedInterval } from "./timers.js";
+import { armTimeout, clearedInterval } from "./timers.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -94,9 +94,22 @@ interface UpdaterDeps {
   spawn?: typeof spawn;
   /** Shortened in tests; production waits the full STALL_TIMEOUT_MS. */
   stallMs?: number;
+  /** How long a stalled script's process group has to go after SIGTERM before
+   *  it is sent SIGKILL. Tests only; production uses STOP_GRACE_MS. */
+  stopGraceMs?: number;
   /** The raw git and file reads update/pinned-line-ends.ts needs. Tests only;
    *  production uses the checkout at the app root. */
   pinned?: PinnedDeps;
+}
+
+/** A stalled script's process group gets this long to exit after SIGTERM (git
+ *  removes its lock files on TERM) before it is sent SIGKILL. */
+const STOP_GRACE_MS = 5_000;
+
+/** The detached update script this process spawned, until it exits. */
+interface ApplyChild {
+  pid: number;
+  exited: boolean;
 }
 
 export class Updater {
@@ -139,6 +152,10 @@ export class Updater {
   /** Bounds an apply that dies without reporting — the UI must always be
    *  able to leave the "updating" phase. */
   private readonly watchdog = new ApplyWatchdog();
+  /** The script the last apply spawned, held until it exits. A stall verdict
+   *  drops the phase to idle, but a script that has not exited can still resume
+   *  and restart the server, so a new apply is refused until it is gone. */
+  private applyChild: ApplyChild | null = null;
 
   /** Before the dirty-tree check: a file pinned `-text` that differs only in its
    *  line ends is put back rather than blocking every update (see
@@ -668,8 +685,19 @@ export class Updater {
     }
   }
 
-  async applyUpdate(opts: { deferRestart?: boolean } = {}): Promise<UpdateStatus> {
+  /** Refuse to start an apply while one runs: in the updating phase, or after a
+   *  stall verdict while the script it gave up on has still not exited. */
+  private refuseWhileApplying(): void {
     if (this.status.phase === "updating") throw new Error("An update is already running.");
+    const child = this.applyChild;
+    if (child && !child.exited) {
+      this.logEvent(`refused a new update: the earlier update script (pid ${child.pid}) has not exited yet`);
+      throw new Error("An earlier update is still running; wait for it to finish, then try again.");
+    }
+  }
+
+  async applyUpdate(opts: { deferRestart?: boolean } = {}): Promise<UpdateStatus> {
+    this.refuseWhileApplying();
     // Can this install update at all? Asked of the strategy layer, not of
     // isGitRepo: a Homebrew or tarball install is not a checkout and updates
     // through its own strategy. Refusing on isGitRepo blocked exactly those.
@@ -761,7 +789,7 @@ export class Updater {
    */
   async switchTrack(branch: string): Promise<UpdateStatus> {
     if (!TRACKS.includes(branch)) throw new Error(`Unknown update track: ${branch}`);
-    if (this.status.phase === "updating") throw new Error("An update is already running.");
+    this.refuseWhileApplying();
     const { canUpdate, updateBlockedReason } = this.updatability();
     if (!canUpdate) throw new Error(updateBlockedReason ?? "Switching tracks is not available for this install.");
 
@@ -811,6 +839,9 @@ export class Updater {
 
   /** Spawn the detached update/switch script and enter the "updating" phase. */
   private launch(branch: string, checkout: boolean, deferRestart: boolean, tag: string | null): UpdateStatus {
+    // Again here, after the awaits in applyUpdate and switchTrack: the one place
+    // that spawns is the one place that must not spawn twice.
+    this.refuseWhileApplying();
     // How this copy was installed decides how it updates. A git checkout pulls
     // and builds; a packaged install re-runs its own installer; a Homebrew
     // install asks brew. Refusing here rather than spawning is the point: the
@@ -919,6 +950,7 @@ export class Updater {
       ...(process.platform === "win32" ? { windowsHide: true } : {}),
     });
     child.unref();
+    this.trackApplyChild(child);
 
     this.status = { ...this.status, phase: "updating", step: "pull" };
     this.startProgressPolling();
@@ -1024,8 +1056,12 @@ export class Updater {
       // claiming an update is running that ended long ago.
       if (this.watchdog.stalled(Date.now(), this.deps.stallMs)) {
         const silence = this.watchdog.silentFor(Date.now());
-        this.logEvent(`update STALLED — nothing written for ${silence}; giving up (see update.log)`);
-        this.writeStalledResult(silence);
+        const step = this.status.step ?? "pull";
+        this.logEvent(`update STALLED at step ${step} — nothing written for ${silence}; giving up (see update.log)`);
+        // Silent is not dead. Left alone, a hung script can resume hours later
+        // and restart the server mid-service, so it is stopped here.
+        this.stopApplyChild();
+        this.writeStalledResult(silence, step);
         this.status = { ...this.status, phase: "idle", step: null };
         this.stopProgressPolling();
         this.broadcast();
@@ -1037,20 +1073,85 @@ export class Updater {
 
   /** Report the stall through the same result file the scripts use, so the
    *  verdict survives a reload instead of living only in this process. */
-  private writeStalledResult(silence: string): void {
+  private writeStalledResult(silence: string, step: string): void {
     try {
       fs.writeFileSync(
         this.resultFile(),
         JSON.stringify({
           ok: false,
           finishedAt: new Date().toISOString(),
-          log: `The update stopped responding — nothing was written for ${silence}. The server is still running the current version; see update.log.`,
+          log: `The update stopped responding at the ${step} step — nothing was written for ${silence}, so it was stopped. The server is still running the current version; see update.log.`,
         }),
       );
     } catch (err) {
       // Not fatal: the phase still drops back to idle in this process. Say so,
       // because the operator's page will then disagree after a reload.
       this.logEvent(`could not record the stalled update: ${String(err)}`);
+    }
+  }
+
+  /** Hold the spawned script until it exits. A spawn that failed has no pid
+   *  and nothing to wait for. */
+  private trackApplyChild(child: ReturnType<typeof spawn>): void {
+    const pid = child.pid;
+    if (!Number.isInteger(pid) || (pid as number) <= 1) {
+      this.applyChild = null;
+      return;
+    }
+    const held: ApplyChild = { pid: pid as number, exited: false };
+    this.applyChild = held;
+    const gone = () => {
+      held.exited = true;
+    };
+    child.once?.("exit", gone);
+    child.once?.("error", gone);
+  }
+
+  /**
+   * Stop a stalled script and everything it started.
+   *
+   * The script is spawned detached, so it leads its own process group (on
+   * POSIX), and signalling the group reaches git, npm and the build under it.
+   * SIGTERM first, so git can remove its lock files; SIGKILL for whatever is
+   * left after the grace period. Windows has no process group: taskkill /T
+   * walks the tree.
+   */
+  private stopApplyChild(): void {
+    const child = this.applyChild;
+    if (!child || child.exited) {
+      this.logEvent("no update script is left to stop");
+      return;
+    }
+    const pid = child.pid;
+    if (process.platform === "win32") {
+      execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, (err) => {
+        if (err) this.logEvent(`could not stop the update script (pid ${pid}): ${scrubError(err)}; new updates are refused until it exits`);
+      });
+      this.logEvent(`stopping the update script (pid ${pid}) and everything it started`);
+      return;
+    }
+    if (!this.signalApplyGroup(pid, "SIGTERM")) return;
+    this.logEvent(`stopping the update script (pid ${pid}) and everything it started`);
+    const graceMs = this.deps.stopGraceMs ?? STOP_GRACE_MS;
+    armTimeout(() => {
+      // The group, not the leader: a child that outlived its script still holds
+      // the tree. A group id is not reused while any member lives.
+      if (this.signalApplyGroup(pid, "SIGKILL")) {
+        this.logEvent(`the update script (pid ${pid}) was still running ${graceMs / 1000} s after SIGTERM; sent SIGKILL`);
+      }
+    }, graceMs).unref?.();
+  }
+
+  /** Signal the script's process group. False when there is nothing left to
+   *  signal, or the signal could not be sent (said on the log). */
+  private signalApplyGroup(pid: number, signal: NodeJS.Signals): boolean {
+    try {
+      process.kill(-pid, signal);
+      return true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ESRCH") return false;
+      this.logEvent(`could not send ${signal} to the update script (pid ${pid}): ${scrubError(err)}; new updates are refused until it exits`);
+      return false;
     }
   }
 

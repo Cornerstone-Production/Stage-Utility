@@ -39,6 +39,20 @@ result file, sleeps briefly, then **kills the server** — the service manager
 relaunches it on the new build. On failure it writes the result and leaves the
 server running on the old build.
 
+An update that writes nothing at all (no step, no log line, no result) for 10 minutes
+is **stalled**. A slow download that is still writing never is. The server records a
+failed result naming the step it stopped at, then stops the script and everything it
+started: `SIGTERM` to the script's process group, so git can remove its lock files,
+and `SIGKILL` 5 seconds later to whatever is left (`taskkill /T /F` on Windows). A
+hung script left alone could finish hours later and restart the server mid-service.
+Until it has exited, a new update or track switch is refused. The `[updater]` lines
+are `update STALLED at step <step> …`, `stopping the update script (pid N) and
+everything it started`, `… sent SIGKILL` when `SIGTERM` was not enough, and `refused
+a new update: the earlier update script (pid N) has not exited yet`. A script stopped
+during `install` or `build` can leave the checkout on the new release with its
+dependencies or build incomplete; the server keeps running the old code until it
+restarts, so run `npm ci --include=dev && npm run build` in the checkout before restarting it.
+
 ### Automatic updates
 
 Settings → Advanced → Updates can install a new release on its own: **Install**
