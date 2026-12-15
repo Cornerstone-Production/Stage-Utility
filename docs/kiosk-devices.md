@@ -554,6 +554,13 @@ A binding is to an **output**, not to a name — so a replacement Pi claimed as
 *Left Mic Display* inherits that output's view, its slug and every QR code
 pointing at it.
 
+A claim names a screen that exists, and the device is sent only to that screen on
+this server. Deleting a screen does not release the device bound to it: that device
+shows the holding screen and logs `[kiosk] … does not exist` once. Screens has no
+card to release it from, so release it with `POST /api/devices/release`
+(`{"deviceId": "<id>"}`, see [API](reference/api.md)), and it can then be set up
+again.
+
 A device carries its own binding, which is what keeps two servers out of each
 other's way:
 
