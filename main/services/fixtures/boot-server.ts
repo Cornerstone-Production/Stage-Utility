@@ -25,6 +25,16 @@ export interface Booted {
 /** Start server.ts on `dir` and stop it once /api/state has answered (or the
  *  process ended, or `timeoutMs` passed). */
 export async function bootServer(dir: string, timeoutMs = 60_000): Promise<Booted> {
+  // A free port is free when asked, not when the server binds it: under a full
+  // suite another boot can take it in between. Only that is tried again; any
+  // other way a start ends is the test's answer.
+  for (let attempt = 1; ; attempt++) {
+    const booted = await bootOnce(dir, timeoutMs);
+    if (attempt === 3 || booted.ended === "listening" || !booted.output.includes("EADDRINUSE")) return booted;
+  }
+}
+
+async function bootOnce(dir: string, timeoutMs: number): Promise<Booted> {
   const port = await tcpPort();
   const child = spawn(process.execPath, ["--import", "tsx", path.join(ROOT, "server.ts")], {
     cwd: ROOT,
