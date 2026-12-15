@@ -235,3 +235,36 @@ describe("the commit a checkout's update is checked against", () => {
     );
   });
 });
+
+// A Homebrew box reads the tap's formula on every check. A failure there used to
+// return null without a word, so a tap that never answered looked exactly like
+// a tap with nothing to say. It is said once per stretch of failures, not once
+// per hourly check.
+describe("an unreadable Homebrew tap", () => {
+  let savedKind: string | undefined;
+  before(() => {
+    savedKind = process.env.STAGE_UTILITY_INSTALL_KIND;
+    process.env.STAGE_UTILITY_INSTALL_KIND = "homebrew";
+  });
+  after(() => {
+    if (savedKind === undefined) delete process.env.STAGE_UTILITY_INSTALL_KIND;
+    else process.env.STAGE_UTILITY_INSTALL_KIND = savedKind;
+  });
+
+  it("is logged once across repeated checks, with why", async (t: TestContext) => {
+    const lines = captureConsole(t, "log", "warn");
+    const u = new Updater({
+      git: noRepoGit,
+      fetchReleases: async () => RELEASES,
+      version: () => "1.10.0-beta.30",
+      fetchTap: async () => new Response("", { status: 503 }),
+    });
+    const installableHere = (u as unknown as { installableHere(track: string): Promise<unknown> }).installableHere.bind(u);
+    await installableHere("beta");
+    await installableHere("beta");
+    await installableHere("beta");
+    const said = lines.filter((l) => /could not read the Homebrew tap's formula version/.test(l));
+    assert.equal(said.length, 1, JSON.stringify(lines));
+    assert.match(said[0], /^\[updater\] .*the tap answered 503/);
+  });
+});

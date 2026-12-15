@@ -35,7 +35,7 @@ import { detectInstallKind } from "./update/install-kind.js";
 import { detectTrack } from "./update/detect-track.js";
 import { CHANGELOG_CAP, NOTES_CAP, fetchReleases, fetchTagCommit, packagedUpdateStatus, type ReleaseInfo } from "./update/release-check.js";
 import { mergeReleaseSections, parseReleaseIntro, parseReleaseSections, type ReleaseSection } from "./update/release-notes.js";
-import { fetchTapVersion, homebrewInstallable, tarballInstallable } from "./update/package-availability.js";
+import { fetchTapVersion, homebrewInstallable, tarballInstallable, type TapFetch } from "./update/package-availability.js";
 import { FORMULA } from "./update/homebrew-strategy.js";
 import { selectStrategy } from "./update/select-strategy.js";
 import { ApplyWatchdog } from "./update/apply-watchdog.js";
@@ -46,7 +46,8 @@ import { broadcast } from "./broadcaster.js";
 import { plural } from "./plural.js";
 import { latestOnTrack, newerThan, unpublishedTags } from "./release-tags.js";
 import { appendUpdateLog, updateLogPath } from "./update-log.js";
-import { scrubCause, scrubError } from "./scrub.js";
+import { scrub, scrubCause, scrubError } from "./scrub.js";
+import { OutageLog } from "./repeat-log.js";
 import { armTimeout, clearedInterval } from "./timers.js";
 
 const execFileAsync = promisify(execFile);
@@ -88,6 +89,8 @@ export function pkgVersion(): string {
 interface UpdaterDeps {
   git?: (args: string[], timeoutMs?: number) => Promise<string>;
   fetchReleases?: typeof fetchReleases;
+  /** The Homebrew tap's HTTP read. Tests only. */
+  fetchTap?: TapFetch;
   /** The commit GitHub names for a tag. Tests only. */
   fetchTagCommit?: (tag: string) => Promise<string>;
   version?: () => string;
@@ -158,6 +161,8 @@ export class Updater {
    *  drops the phase to idle, but a script that has not exited can still resume
    *  and restart the server, so a new apply is refused until it is gone. */
   private applyChild: ApplyChild | null = null;
+  /** The Homebrew tap read's failures, logged once per stretch. */
+  private readonly tapOutage = new OutageLog();
 
   /** Before the dirty-tree check: a file pinned `-text` that differs only in its
    *  line ends is put back rather than blocking every update (see
@@ -581,13 +586,27 @@ export class Updater {
       const formula = track === "beta" ? FORMULA.beta : FORMULA.main;
       // Null when the tap cannot be read — homebrewInstallable then allows
       // everything, so an unreachable tap never invents a "still building".
-      const tapVersion = await fetchTapVersion(formula, (url) => fetch(url, { signal: AbortSignal.timeout(10_000) }));
-      return (r) => homebrewInstallable(r, tapVersion);
+      const tap = await fetchTapVersion(formula, this.deps.fetchTap);
+      this.reportTap(tap.failure);
+      return (r) => homebrewInstallable(r, tap.version);
     }
     if (kind === "tarball") {
       return (r) => tarballInstallable(r, process.platform, process.arch);
     }
     return () => true;
+  }
+
+  /** Say when the tap cannot be read, once per stretch of failures (with a
+   *  reminder if it goes on), and when it reads again. */
+  private reportTap(failure: string | null): void {
+    const now = Date.now();
+    if (failure) {
+      const d = this.tapOutage.fail("tap", failure, now);
+      if (d.log) this.logEvent(`could not read the Homebrew tap's formula version (${scrub(failure)}); no release is held back for it${d.note}`);
+    } else {
+      const d = this.tapOutage.ok("tap", now);
+      if (d.log) this.logEvent(`reads the Homebrew tap's formula version again${d.note}`);
+    }
   }
 
   private async checkPackaged(): Promise<UpdateStatus> {
