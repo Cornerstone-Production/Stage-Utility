@@ -5,7 +5,7 @@
 // and answered "none": no teams for the checklist picker, no plan times, no zone. Nothing
 // said so, and the reconnect windows' own gap check could never fire, because a failed
 // plan-times read looked like a plan with no times. They now throw (held for
-// TTL_FAILED_MS, as a failure), and each caller decides: the picker's route answers 502,
+// PCO_FAILURE_HOLD_MS, as a failure), and each caller decides: the picker's route answers 502,
 // the reconnect windows count the gap, the rundown and the live reading answer without
 // them and say so once on [pco].
 //
@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { restorePcoRequest, setPcoAccount, stubPcoRequest } from "./fixtures/pco-request.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import type { PlanDTO } from "../types/stage.js";
+import type { PcoReadCache } from "./pco-read-cache.js";
 
 tempDataDir("stage-pco-failed-reads-", { home: true });
 
@@ -34,8 +35,7 @@ setPcoAccount(pcoService, "app", "secret");
 
 type Mutable = {
   state: Record<string, unknown>;
-  plansOutage: InstanceType<typeof OutageLog>;
-  rundownLastGood: Map<string, unknown>;
+  reads: PcoReadCache;
 };
 const ctl = stageController as unknown as Mutable;
 const svc = pcoService as unknown as Record<string, unknown>;
@@ -59,8 +59,8 @@ beforeEach(() => {
   pcoService.clearCache();
   setPcoAccount(pcoService, "app", "secret");
   ctl.state = { ...keptState, serviceTypeId: TYPE, planId: PLAN, allowedServiceTypeIds: [] };
-  ctl.plansOutage = new OutageLog();
-  ctl.rundownLastGood.clear();
+  ctl.reads.outages = new OutageLog();
+  ctl.reads.clear();
   svc.listUpcomingPlans = async () => [plan];
   svc.listRecentPlans = async () => [];
   svc.listPlanItems = async () => [];
@@ -204,7 +204,7 @@ describe("a part that fails after a good read", () => {
   });
 });
 
-describe("what heldRead holds", () => {
+describe("what a held read holds", () => {
   it("an organization with no time zone set is asked once, not on every rundown", async () => {
     answer = async (url: string) => {
       asked.push(String(url));

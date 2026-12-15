@@ -66,18 +66,17 @@ import { buildGrid, gridWindow, monthAnchor } from "./calendar-grid.js";
 import { errorMessage } from "./errors.js";
 import { serviceRunning, shouldRecordLive } from "./live-service-gate.js";
 import { isStringList } from "../types/is-record.js";
-import { OutageLog } from "./repeat-log.js";
+import { PCO_FAILURE_HOLD_MS, PcoReadCache } from "./pco-read-cache.js";
 import {
   incompleteOf,
   isDefaultRundownPlan,
   planWindow,
-  sameIds,
   sortUpcoming,
   switcherTypes,
   toUpcoming,
   UPCOMING_CACHE_MS,
-  UPCOMING_OUTAGE_CACHE_MS,
   UPCOMING_PARTIAL_CACHE_MS,
+  type UpcomingList,
 } from "./upcoming-plans.js";
 import { pcoCalendarService } from "./pco-calendar-service.js";
 import type {
@@ -136,6 +135,12 @@ const PRIMARY_DISPLAY_ID = "display-1";
  *  writes all four, in memory and to settings.json: one left behind is the old
  *  plan's dates shown under "No plan selected", and restored at the next boot. */
 const NO_PLAN = { planId: null, planTitle: null, planSeriesTitle: null, planDates: null } as const;
+/** The upcoming list's keys in the controller's read cache: each window and allowlist's
+ *  entry, and the last good list, whatever window it was read for. */
+const UPCOMING_LIST = "upcoming-list";
+/** The upcoming list could not be read from Planning Center: an answer, held and said,
+ *  where any other throw is a bug. */
+class UpcomingUnavailable extends Error {}
 
 /**
  * The embedded-view font size that shipped as the palette default, and the one
@@ -582,38 +587,20 @@ export class StageController {
   private currentPlanSortDate: string | null = null;
 
   /**
-   * The last upcoming-plan list read from Planning Center.
+   * The controller's Planning Center reads (pco-read-cache.ts). Its outage keys:
+   * `recent:`, `followed:`, `upcoming:`, `end:` and `hold:<serviceTypeId>`, `upcoming`,
+   * and a rundown part's (rundownPart): `note categories:<serviceTypeId>`, `service
+   * times:<serviceTypeId>`, and the org-wide `the time zone` and `service types`.
    *
-   * Kept for two reasons: the switcher is opened over and over while an operator
-   * edits three service types in a row, and when PCO goes down mid-edit the last
-   * good list is a far better answer than an empty one.
+   * It also keeps the last upcoming-plan list read (UPCOMING_LIST), for two reasons:
+   * the switcher is opened over and over while an operator edits three service types
+   * in a row, and when PCO goes down mid-edit the last good list is a far better
+   * answer than an empty one.
    */
-  private upcomingCache: {
-    at: number;
-    days: number;
-    allowed: string[];
-    plans: UpcomingPlan[];
-    /** Service types whose plans could not be read in full (the type itself, or its
-     *  recent plans): reused for a shorter time, and named to the caller. */
-    incomplete: string[];
-  } | null = null;
-  /** The last unavailable answer, held for UPCOMING_OUTAGE_CACHE_MS under the
-   *  window and allowlist it was asked for. Cleared by a good read. */
-  private upcomingOutage: { at: number; days: number; allowed: string[]; reason: string } | null = null;
-  /** Upcoming-list reads in flight, by window and allowlist, shared by every
-   *  caller that asks while one runs. */
-  private readonly upcomingInFlight = new Map<string, Promise<UpcomingPlansDTO>>();
+  private readonly reads = new PcoReadCache();
   /** What the last `[plans] upcoming list refreshed` line said, so an unchanged list is not
    *  said again every time its cache expires. */
   private lastRefreshLine = "";
-  /** Planning Center reads that keep failing, said once per outage. Keys:
-   *  `followed:<serviceTypeId>`, `upcoming:<serviceTypeId>`, `hold:<serviceTypeId>`, and
-   *  a rundown part's (rundownPart): `note categories:<serviceTypeId>`,
-   *  `service times:<serviceTypeId>`, and the org-wide `the time zone` and `service types`. */
-  private readonly plansOutage = new OutageLog();
-  /** Each rundown part's last good answer, by part and what it is for (rundownPart):
-   *  what a failed read answers with, so a degraded rundown is not an emptied one. */
-  private readonly rundownLastGood = new Map<string, unknown>();
   /** Daily sweep for overrides whose plan is long past. */
   private slotsPruneTimer: ReturnType<typeof setInterval> | null = null;
   /** The one-shot sweep shortly after boot, held so it can be cancelled too. */
@@ -1374,23 +1361,19 @@ export class StageController {
     // Said once per outage of the type, not once per list: every open picker asks.
     const key = `recent:${serviceTypeId}`;
     const [past, future] = await Promise.all([
-      pcoService.listRecentPlans(serviceTypeId, acct).then(
-        (plans) => {
-          const back = this.plansOutage.ok(key, Date.now());
-          if (back.log) console.log(`[plans] the last 30 days of plans for service type ${scrub(serviceTypeId)} can be read again${scrub(back.note)}`);
-          return plans;
-        },
-        (err: unknown) => {
+      this.reads
+        .read(key, () => pcoService.listRecentPlans(serviceTypeId, acct), {
+          outage: {
+            key,
+            back: (note) => `[plans] the last 30 days of plans for service type ${scrub(serviceTypeId)} can be read again${note}`,
+            down: (cause, note) =>
+              `[plans] the last 30 days of plans could not be read for service type ${scrub(serviceTypeId)}, so only its upcoming plans are listed: ${cause}${note}`,
+          },
+        })
+        .catch(() => {
           recentFailed = true;
-          const decision = this.plansOutage.fail(key, errorMessage(err), Date.now());
-          if (decision.log) {
-            console.warn(
-              `[plans] the last 30 days of plans could not be read for service type ${scrub(serviceTypeId)}, so only its upcoming plans are listed: ${scrubCause(errorMessage(err))}${scrub(decision.note)}`,
-            );
-          }
           return [] as PlanDTO[];
-        },
-      ),
+        }),
       pcoService.listUpcomingPlans(serviceTypeId, acct),
     ]);
     // Oldest → newest, and de-duplicated: a plan happening today can come back
@@ -1447,104 +1430,96 @@ export class StageController {
    * keeps its own copy must not take their absent plans for deleted ones.
    */
   async getUpcomingPlanList(days: number): Promise<UpcomingPlansDTO> {
-    // Every open page asks: one that asks while a read runs waits for that read
-    // instead of starting its own.
     // Read once: the read, its key, its cache entry and a held outage are all for
-    // this allowlist, whatever the operator sets while it runs.
+    // this allowlist, whatever the operator sets while it runs. Keyed on the ALLOWLIST
+    // as well as the window, because the list is built from it: an entry made under
+    // another allowlist answers for service types the operator has since turned on or
+    // off. setAllowedServiceTypes drops the entries outright; this is the second half.
     const allowed = [...this.state.allowedServiceTypeIds];
-    const key = `${days}|${allowed.join(",")}`;
-    const running = this.upcomingInFlight.get(key);
-    if (running) return running;
-    const read = this.readUpcomingPlanList(days, allowed).finally(() => this.upcomingInFlight.delete(key));
-    this.upcomingInFlight.set(key, read);
-    return read;
+    const key = `${UPCOMING_LIST}:${days}|${allowed.join(",")}`;
+    try {
+      const read = (): Promise<UpcomingList> =>
+        this.readUpcomingPlanList(days, allowed).catch((err: unknown) => {
+          // One held unavailable answer: a failure replaces any other window's hold.
+          if (err instanceof UpcomingUnavailable) {
+            this.reads.clear((k) => k.startsWith(`${UPCOMING_LIST}:`) && this.reads.get(k) === undefined);
+          }
+          throw err;
+        });
+      const list = await this.reads.read(key, read, {
+        // A list missing a type is reused only briefly, so the type is asked for again soon.
+        ttl: (l) => (l.incomplete.length > 0 ? UPCOMING_PARTIAL_CACHE_MS : UPCOMING_CACHE_MS),
+        // Held briefly: while Planning Center is down every open page asks.
+        holdFailureMs: PCO_FAILURE_HOLD_MS,
+        isOutage: (err) => err instanceof UpcomingUnavailable,
+        coalesce: true,
+        keepLastGood: UPCOMING_LIST,
+        pinLastGood: true,
+        outage: {
+          key: "upcoming",
+          back: (note) => `[plans] upcoming list available again${note}`,
+          down: (cause, note) =>
+            `[plans] upcoming list unavailable: ${cause}; the answer is held ${scrub(PCO_FAILURE_HOLD_MS / 1000)} s before Planning Center is asked again${note}`,
+        },
+      });
+      // Its age by the clock its TTL runs on: when the entry was written.
+      const now = Date.now();
+      return { plans: list.plans, cacheAgeMs: now - (this.reads.writtenAt(key) ?? now), ...incompleteOf(list.incomplete) };
+    } catch (err) {
+      // Planning Center's failure is an answer; anything else is a bug and propagates.
+      if (!(err instanceof UpcomingUnavailable)) throw err;
+      // The last good list, from any window, with `unavailable` set, or an empty one.
+      const last = this.reads.lastGood<UpcomingList>(UPCOMING_LIST);
+      return { plans: last?.value.plans ?? [], cacheAgeMs: last ? Date.now() - last.at : 0, unavailable: err.message };
+    }
   }
 
-  private async readUpcomingPlanList(days: number, allowed: string[]): Promise<UpcomingPlansDTO> {
-    const now = Date.now();
-    const cached = this.upcomingCache;
-    // Keyed on the ALLOWLIST as well as the window. The list is built from it, so
-    // an entry made under a different allowlist answers for service types the
-    // operator has since turned on or off. setAllowedServiceTypes drops the cache
-    // outright; this is the second half of that, for anything that changes the
-    // allowlist without going through it.
-    if (
-      cached &&
-      cached.days === days &&
-      sameIds(cached.allowed, allowed) &&
-      now - cached.at < (cached.incomplete.length > 0 ? UPCOMING_PARTIAL_CACHE_MS : UPCOMING_CACHE_MS)
-    ) {
-      return { plans: cached.plans, cacheAgeMs: now - cached.at, ...incompleteOf(cached.incomplete) };
-    }
-    const outage = this.upcomingOutage;
-    if (
-      outage &&
-      outage.days === days &&
-      sameIds(outage.allowed, allowed) &&
-      now - outage.at < UPCOMING_OUTAGE_CACHE_MS
-    ) {
-      return this.unavailableAnswer(outage.reason, now);
-    }
-
-    let types: ServiceTypeDTO[];
+  /** The list, read whole. Throws UpcomingUnavailable when no type can be read. */
+  private async readUpcomingPlanList(days: number, allowed: string[]): Promise<UpcomingList> {
+    let all: ServiceTypeDTO[];
     try {
-      types = switcherTypes(await this.listServiceTypes(), allowed);
+      all = await this.listServiceTypes();
     } catch (err) {
-      return this.upcomingUnavailable(errorMessage(err), days, allowed, now);
+      throw new UpcomingUnavailable(errorMessage(err));
     }
-
-    const w = planWindow(now, days);
+    const types = switcherTypes(all, allowed);
+    const w = planWindow(Date.now(), days);
     const currentPlanId = this.state.planId;
     const failures: string[] = [];
     const incomplete: string[] = [];
     const perType = await Promise.all(
       types.map(async (t) => {
+        // Once per outage per type, not once per refresh: a partial list is reused for
+        // only thirty seconds, so a type that stays down would otherwise repeat its line
+        // every thirty seconds until it came back.
         const key = `upcoming:${t.id}`;
         try {
-          const read = await this.readPlans(t.id);
+          const read = await this.reads.read(key, () => this.readPlans(t.id), {
+            outage: {
+              key,
+              back: (note) => `[plans] upcoming list: ${scrub(t.name)} can be read again${note}`,
+              down: (cause, note) => `[plans] upcoming list incomplete: ${scrub(t.name)} could not be read — ${cause}${note}`,
+            },
+          });
           if (read.recentFailed) incomplete.push(t.id);
-          const rows = toUpcoming(t, read.plans, w, currentPlanId);
-          const recovered = this.plansOutage.ok(key, now);
-          if (recovered.log) {
-            console.log(`[plans] upcoming list: ${scrub(t.name)} can be read again${scrub(recovered.note)}`);
-          }
-          return rows;
+          return toUpcoming(t, read.plans, w, currentPlanId);
         } catch (err) {
-          // Returned to the caller as a shortfall in the list, not swallowed: a
-          // total failure below becomes `unavailable`, and a partial one is
-          // logged so an operator with a missing type has something to read.
-          const reason = errorMessage(err);
-          failures.push(`${t.name}: ${reason}`);
+          // Returned to the caller as a shortfall in the list, not swallowed: a total
+          // failure below becomes `unavailable`, and a partial one is logged above so an
+          // operator with a missing type has something to read.
+          failures.push(`${t.name}: ${errorMessage(err)}`);
           incomplete.push(t.id);
-          // Once per outage per type, not once per refresh: a partial list is
-          // reused for only thirty seconds, so a type that stays down would
-          // otherwise repeat this line every thirty seconds until it came back.
-          const decision = this.plansOutage.fail(key, reason, now);
-          if (decision.log) {
-            console.warn(
-              `[plans] upcoming list incomplete: ${scrub(t.name)} could not be read — ${scrubCause(reason)}${scrub(decision.note)}`,
-            );
-          }
           return [] as UpcomingPlan[];
         }
       }),
     );
 
-    if (types.length > 0 && failures.length === types.length) {
-      return this.upcomingUnavailable(failures[0]!, days, allowed, now);
-    }
+    if (types.length > 0 && failures.length === types.length) throw new UpcomingUnavailable(failures[0]!);
+    // One list: a good read ends a held outage and replaces the list, whatever window
+    // and allowlist either was for.
+    this.reads.clear((key) => key.startsWith(UPCOMING_LIST));
 
-    this.upcomingOutage = null;
-    const back = this.plansOutage.ok("upcoming", now);
-    if (back.log) console.log(`[plans] upcoming list available again${scrub(back.note)}`);
     const plans = sortUpcoming(perType.flat());
-    this.upcomingCache = {
-      at: now,
-      days,
-      allowed,
-      plans,
-      incomplete,
-    };
     // Said when it changes, not every time the cache expires: a list nobody edited is the
     // same line every five minutes, all week.
     const shape = `${plans.length} plans across ${types.length} types`;
@@ -1552,36 +1527,14 @@ export class StageController {
       this.lastRefreshLine = shape;
       console.log(`[plans] upcoming list refreshed: ${scrub(plans.length)} plans across ${scrub(types.length)} types`);
     }
-    return { plans, cacheAgeMs: 0, ...incompleteOf(incomplete) };
-  }
-
-  /** The unavailable answer, held for UPCOMING_OUTAGE_CACHE_MS. Logged once per
-   *  outage: the hold ends every thirty seconds, so a long outage lands here
-   *  again and again. */
-  private upcomingUnavailable(reason: string, days: number, allowed: string[], now: number): UpcomingPlansDTO {
-    // Held briefly: while Planning Center is down every open page asks.
-    this.upcomingOutage = { at: now, days, allowed, reason };
-    const decision = this.plansOutage.fail("upcoming", reason, now);
-    if (decision.log) {
-      console.warn(
-        `[plans] upcoming list unavailable: ${scrubCause(reason)}; the answer is held ${scrub(UPCOMING_OUTAGE_CACHE_MS / 1000)} s before Planning Center is asked again${scrub(decision.note)}`,
-      );
-    }
-    return this.unavailableAnswer(reason, now);
-  }
-
-  /** The last good list with `unavailable` set, or an empty one. */
-  private unavailableAnswer(reason: string, now: number): UpcomingPlansDTO {
-    const cached = this.upcomingCache;
-    if (cached) return { plans: cached.plans, cacheAgeMs: now - cached.at, unavailable: reason };
-    return { plans: [], cacheAgeMs: 0, unavailable: reason };
+    return { plans, incomplete };
   }
 
   /** One switcher row from the cached list, for labelling a target that is not
    *  the machine's own plan. Never reaches for the network. */
   private cachedUpcoming(planId: string | null): UpcomingPlan | null {
     if (!planId) return null;
-    return this.upcomingCache?.plans.find((p) => p.planId === planId) ?? null;
+    return this.reads.lastGood<UpcomingList>(UPCOMING_LIST)?.value.plans.find((p) => p.planId === planId) ?? null;
   }
 
   /**
@@ -1596,7 +1549,7 @@ export class StageController {
   private cachedTypeName(serviceTypeId: string | null): string | null {
     if (!serviceTypeId) return null;
     if (serviceTypeId === this.state.serviceTypeId) return this.state.serviceTypeName;
-    return this.upcomingCache?.plans.find((p) => p.serviceTypeId === serviceTypeId)?.serviceTypeName ?? null;
+    return this.reads.lastGood<UpcomingList>(UPCOMING_LIST)?.value.plans.find((p) => p.serviceTypeId === serviceTypeId)?.serviceTypeName ?? null;
   }
 
   /** How the editor's plan switcher steps. Operator setting; changes nothing the
@@ -1812,29 +1765,22 @@ export class StageController {
     none: { value: T; without: string };
   }): Promise<T> {
     const { what, serviceTypeId, read, none } = part;
-    const outageKey = serviceTypeId === null ? what : `${what}:${serviceTypeId}`;
     const keepKey = `${what}:${part.keep}`;
     const forWhom = serviceTypeId === null ? "" : ` for service type ${serviceTypeId}`;
+    const kept = () => this.reads.lastGood<T>(keepKey);
     try {
-      const value = await read();
-      // Re-set, so the most recently used stay when the map is bounded below.
-      this.rundownLastGood.delete(keepKey);
-      this.rundownLastGood.set(keepKey, value);
-      if (this.rundownLastGood.size > 500) this.rundownLastGood.delete(this.rundownLastGood.keys().next().value!);
-      const back = this.plansOutage.ok(outageKey, Date.now());
-      if (back.log) console.log(`[pco] ${scrub(what)}${scrub(forWhom)} can be read again${scrub(back.note)}`);
-      return value;
-    } catch (err) {
-      const kept = this.rundownLastGood.has(keepKey);
-      const value = kept ? (this.rundownLastGood.get(keepKey) as T) : none.value;
-      const without = kept ? `with the ${what} last read` : none.without;
-      const decision = this.plansOutage.fail(outageKey, errorMessage(err), Date.now());
-      if (decision.log) {
-        console.warn(
-          `[pco] ${scrub(what)}${scrub(forWhom)} could not be read (${scrubCause(errorMessage(err))}); rundowns still answer, ${scrub(without)}${scrub(decision.note)}`,
-        );
-      }
-      return value;
+      return await this.reads.read(keepKey, read, {
+        keepLastGood: keepKey,
+        outage: {
+          key: serviceTypeId === null ? what : `${what}:${serviceTypeId}`,
+          back: (note) => `[pco] ${scrub(what)}${scrub(forWhom)} can be read again${note}`,
+          down: (cause, note) =>
+            `[pco] ${scrub(what)}${scrub(forWhom)} could not be read (${cause}); rundowns still answer, ${scrub(kept() ? `with the ${what} last read` : none.without)}${note}`,
+        },
+      });
+    } catch {
+      const last = kept();
+      return last ? last.value : none.value;
     }
   }
 
@@ -2218,12 +2164,12 @@ export class StageController {
     if (isActiveType && this.state.planId) {
       try {
         followed = await resolve(this.state.planId);
-        const recovered = this.plansOutage.ok(`followed:${serviceTypeId}`, Date.now());
+        const recovered = this.reads.outages.ok(`followed:${serviceTypeId}`, Date.now());
         if (recovered.log) console.log(`[plans] the followed plan can be read again${scrub(recovered.note)}`);
       } catch (err) {
         if (!planId) throw err;
         followedUnresolved = true;
-        const decision = this.plansOutage.fail(`followed:${serviceTypeId}`, errorMessage(err), Date.now());
+        const decision = this.reads.outages.fail(`followed:${serviceTypeId}`, errorMessage(err), Date.now());
         if (decision.log) {
           console.warn(
             `[plans] could not resolve the followed plan to label a rundown; comparing against the app's own plan instead: ${scrubCause(errorMessage(err))}${scrub(decision.note)}`,
@@ -2447,16 +2393,16 @@ export class StageController {
     const key = `end:${serviceTypeId}`;
     let endIso: string | null;
     try {
-      endIso = await pcoService.getServiceEnd(serviceTypeId, planId, acct);
-    } catch (err) {
-      const decision = this.plansOutage.fail(key, errorMessage(err), Date.now());
-      if (decision.log) {
-        console.warn(`[plans] could not read when a plan's service ends, so it is not treated as over: ${scrubCause(errorMessage(err))}${scrub(decision.note)}`);
-      }
+      endIso = await this.reads.read(key, () => pcoService.getServiceEnd(serviceTypeId, planId, acct), {
+        outage: {
+          key,
+          back: (note) => `[plans] plan service ends can be read again${note}`,
+          down: (cause, note) => `[plans] could not read when a plan's service ends, so it is not treated as over: ${cause}${note}`,
+        },
+      });
+    } catch {
       return null;
     }
-    const recovered = this.plansOutage.ok(key, Date.now());
-    if (recovered.log) console.log(`[plans] plan service ends can be read again${scrub(recovered.note)}`);
     const at = endIso ? Date.parse(endIso) : NaN;
     if (!Number.isFinite(at)) return null;
     return { at, over: Date.now() > at + StageController.ROLLOVER_GRACE_MS };
@@ -2544,7 +2490,7 @@ export class StageController {
     for (const type of candidates) {
       try {
         const plans = await pcoService.listUpcomingPlans(type.id, acct);
-        const recovered = this.plansOutage.ok(`hold:${type.id}`, Date.now());
+        const recovered = this.reads.outages.ok(`hold:${type.id}`, Date.now());
         if (recovered.log) {
           console.log(`[plans] ${scrub(type.name)}'s plans can be read again; auto mode follows the nearest plan again${scrub(recovered.note)}`);
         }
@@ -2694,7 +2640,7 @@ export class StageController {
     const typeId = this.state.serviceTypeId!;
     const typeName = candidates.find((t) => t.id === typeId)?.name ?? this.state.serviceTypeName ?? typeId;
     // The kind carries `why`, so a live read that starts failing mid-hold is news.
-    const decision = this.plansOutage.fail(`hold:${typeId}`, `${reason}|${why}`, Date.now());
+    const decision = this.reads.outages.fail(`hold:${typeId}`, `${reason}|${why}`, Date.now());
     if (decision.log) {
       console.warn(
         `[plans] holding the followed plan ${scrub(this.state.planId)} (${scrub(this.state.planTitle)}): ${scrub(typeName)}'s plans could not be read — ${scrubCause(reason)}; ${scrub(why)}${scrub(decision.note)}`,
@@ -2713,8 +2659,7 @@ export class StageController {
     // to five minutes, and a type just removed lingered in it — where stepping
     // onto one of its plans wrote a real override for a service type the operator
     // had turned off, under an ordinary success toast.
-    this.upcomingCache = null;
-    this.upcomingOutage = null;
+    this.reads.clear((key) => key.startsWith(UPCOMING_LIST));
     this.broadcast();
 
     // Returns NOW. The re-selection sweep used to be awaited here, which froze the
