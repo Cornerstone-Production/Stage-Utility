@@ -17,7 +17,7 @@
 
 import type { Slot, SlotLink, SlotPreset } from "../types/stage.js";
 import { isRecord } from "../types/is-record.js";
-import { hasUnsafeText } from "./unsafe-text.js";
+import { hasUnsafeText, UNSAFE_TEXT } from "./unsafe-text.js";
 import { scrub } from "./scrub.js";
 
 /** Most slots one list may hold. A wall of chargers is a few dozen. */
@@ -28,6 +28,23 @@ export const MAX_POSITIONS = 50;
 export const MAX_SLOT_TEXT = 200;
 /** Widest column, in inches, a board or a slot may be: wider is not a charger. */
 export const MAX_COLUMN_WIDTH_IN = 48;
+/** Longest name a slot board may have, as long as the app's own name. */
+export const MAX_BOARD_NAME = 80;
+
+/**
+ * A board name carried in from a file (a restore, an imported bundle) made to
+ * fit what a save would take: one line, at most `max` characters. Never refused:
+ * the file was written by a build, or a hand, that did not hold it to these.
+ * Returns the fitted name, "" when nothing printable is left.
+ */
+export function fitBoardName(name: string, max = MAX_BOARD_NAME): string {
+  return name.replace(new RegExp(UNSAFE_TEXT.source, "g"), " ").replace(/\s+/g, " ").trim().slice(0, max).trim();
+}
+
+/** A carried-in column width held to MAX_COLUMN_WIDTH_IN. Anything else as it is. */
+export function fitColumnWidth<T>(w: T): T | number {
+  return typeof w === "number" && w > MAX_COLUMN_WIDTH_IN ? MAX_COLUMN_WIDTH_IN : w;
+}
 
 type Tier = "write" | "read";
 
@@ -192,7 +209,7 @@ export function readableSlots(stored: unknown, where: string): Slot[] {
   }
   const out: Slot[] = [];
   for (const [i, s] of stored.entries()) {
-    const slot = isRecord(s) && isRecord(s.link) && isLegacyPositionLink(s.link) ? { ...s, link: migrateSlotLink(s.link) } : s;
+    const slot = asRead(s);
     const problem = slotReadProblem(slot);
     if (!problem) {
       out.push(slot as Slot);
@@ -203,6 +220,16 @@ export function readableSlots(stored: unknown, where: string): Slot[] {
     }
   }
   return out;
+}
+
+/** A stored slot as a reader takes it: a legacy position link migrated, on a copy. */
+function asRead(s: unknown): unknown {
+  return isRecord(s) && isRecord(s.link) && isLegacyPositionLink(s.link) ? { ...s, link: migrateSlotLink(s.link) } : s;
+}
+
+/** Whether readableSlots would skip this stored slot. */
+export function isUnreadableSlot(s: unknown): boolean {
+  return slotReadProblem(asRead(s)) !== null;
 }
 
 /** True the first time `key` is seen (since the set last filled). */
@@ -222,5 +249,16 @@ export function resetSkippedSlotLog(): void {
  *  readableSlots), and an entry that is not a saved layout left out. What the
  *  bank's replies and exports carry; presets.json is not changed. */
 export function readablePresets(presets: readonly SlotPreset[]): SlotPreset[] {
-  return presets.flatMap((p) => (isRecord(p) ? [{ ...p, slots: readableSlots(p.slots, `saved layout "${String(p.name)}"`) }] : []));
+  return presets.flatMap((p) => {
+    if (!isRecord(p)) return [];
+    const stored: unknown = p.slots;
+    const slots = readableSlots(stored, `saved layout "${String(p.name)}"`);
+    // The Mic slots page recalls a saved layout from this list, in the browser,
+    // so this is the line that says the recall places fewer slots than it holds.
+    const skipped = Array.isArray(stored) ? stored.length - slots.length : 0;
+    if (skipped > 0 && firstTime(`preset|${String(p.id)}|${skipped}`)) {
+      console.warn(`[slots] saved layout "${scrub(String(p.name))}": ${scrub(skipped)} slot(s) cannot be read and are left out when it is recalled; it stays saved as it is`);
+    }
+    return [{ ...p, slots }];
+  });
 }

@@ -76,3 +76,55 @@ export function cloneWithFreshIds(o: LayoutObject, mint: () => string): LayoutOb
     children: o.children?.map((c) => cloneWithFreshIds(c, mint)),
   };
 }
+
+/**
+ * The objects a reader can draw, at every depth: an entry that is not a layout
+ * object (see isWalkable) is left out, and a `children` that is not a list read
+ * as none. Reference-preserving, like mapLayoutObjects: a tree with nothing to
+ * leave out comes back as the very same array. The stored file is not changed;
+ * see keepUnreadableObjects for the way back.
+ */
+export function readableObjects(objects: readonly LayoutObject[]): LayoutObject[] {
+  let changed = false;
+  const out: LayoutObject[] = [];
+  for (const o of objects) {
+    if (!isWalkable(o)) {
+      changed = true;
+      continue;
+    }
+    const kids: unknown = o.children;
+    const next = Array.isArray(kids) ? (kids.length ? readableObjects(kids) : kids) : undefined;
+    if (next === kids) out.push(o);
+    else {
+      changed = true;
+      out.push({ ...o, children: next });
+    }
+  }
+  return changed ? out : (objects as LayoutObject[]);
+}
+
+const NO_CHILDREN: LayoutObject[] = [];
+
+/**
+ * `next` with the `stored` tree's entries that are not layout objects put back:
+ * at the top level after the rest, and in each container `next` still has (by
+ * id) after its children. A save sends what readableObjects let the editor see,
+ * which is no decision to delete what it never showed; a container the save
+ * removed takes its unreadable children with it. Reference-preserving.
+ */
+export function keepUnreadableObjects(stored: unknown, next: LayoutObject[]): LayoutObject[] {
+  if (!Array.isArray(stored)) return next;
+  const lost = stored.filter((o) => !isWalkable(o)) as LayoutObject[];
+  const containers = new Map<string, unknown>();
+  for (const o of stored) if (isWalkable(o) && Array.isArray(o.children)) containers.set(o.id, o.children);
+  let changed = lost.length > 0;
+  const out = next.map((o) => {
+    if (!isWalkable(o) || !containers.has(o.id)) return o;
+    const own = o.children ?? NO_CHILDREN;
+    const kids = keepUnreadableObjects(containers.get(o.id), own);
+    if (kids === own) return o;
+    changed = true;
+    return { ...o, children: kids };
+  });
+  return changed ? [...out, ...lost] : next;
+}

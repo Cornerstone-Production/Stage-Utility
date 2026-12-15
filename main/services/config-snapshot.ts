@@ -41,6 +41,7 @@ import { isStagePlotsSecret } from "../types/servicecue-publish.js";
 import type { StagePlotsDoc } from "../types/stageplots.js";
 import { isRecord } from "../types/is-record.js";
 import { atomicWrite } from "./write-queue.js";
+import { checkingStoredFile } from "./restore-check.js";
 import { StoreReadError } from "./data-store.js";
 import { MAX_CONFIG_BODY_BYTES } from "./routes/context.js";
 import { errorMessage, isNotFound } from "./errors.js";
@@ -931,7 +932,8 @@ class ConfigSnapshotService {
         continue;
       }
       if (value === undefined || value === null) continue;
-      const result = await this.runCheck(name, value);
+      // Its per-field lines are the store's own, not a restore's: see restoredAround.
+      const result = await checkingStoredFile(() => this.runCheck(name, value));
       if (!result.ok) failures.push(`${name}: ${result.reason}`);
     }
     for (const f of failures) {

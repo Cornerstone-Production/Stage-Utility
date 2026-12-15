@@ -497,8 +497,12 @@ image breaks a rule, the whole restore is refused with each one and the reason,
 and nothing on the machine changes: nothing is written, no stored credential is
 cleared, and nothing that runs in the background is paused.
 
-The ServiceCue layouts, landing page settings and category roles are the exception:
-one bad field in them never refuses the restore. A field that fails its check is
+The ServiceCue layouts, landing page settings and category roles, the mic slots
+and saved layouts, the views and the context bar are the exception: one bad field
+in them never refuses the restore. A slot, a `views.json` entry or a context bar
+item set that no reader can use is kept as stored for the reader to skip; a slot
+board's name is cut to one line of 80 characters and its column width held to 48
+inches. A field that fails its check is
 dropped (a malformed layout address or `autoNamed`, a service type id or a role member
 that is not text, a role with no id or name), restored as empty (service type ids or
 members that are not a list), or kept as stored for the reader to skip (a layout whose

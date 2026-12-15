@@ -1,0 +1,94 @@
+// A view whose stored layout holds an entry that is not a layout object (a
+// hand-edited or restored views.json: `null`, or an object with no config) is
+// drawn with the rest of its objects. The server keeps such an entry in the
+// file (views-store.ts, keepUnreadableObjects) and sends it as it is; the page
+// used to read `.hidden` and `.config` off it and replace the whole console
+// with "Display error — please reload". use-stage-state.ts leaves it out.
+//
+// Run through the real console route against a stubbed /api/state, so what is
+// asserted is what the page draws. NOT asserted: where the text sits or how
+// large it is (jsdom lays nothing out); that was driven in a browser.
+//
+// Every id and name is invented.
+
+import { strict as assert } from "node:assert";
+import { after, afterEach, describe, test } from "node:test";
+
+import { eventually, installDom, resetClientCaches, unmountAndTeardown } from "../test-dom.js";
+import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+
+const teardown = installDom(undefined, { intersectionObserver: true, matchMedia: true });
+
+/** api.ts opens an SSE stream on first use; nothing here pushes on it. */
+class FakeEventSource {
+  readyState = 1;
+  addEventListener(): void {}
+  removeEventListener(): void {}
+  close(): void {}
+}
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
+
+const { render, cleanup, screen } = await import("@testing-library/react");
+const React = (await import("react")).default;
+const { createRootRoute, createRoute, createRouter, createMemoryHistory, RouterProvider } = await import("@tanstack/react-router");
+const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { TooltipProvider } = await import("../components/ui/index.js");
+const { ConsoleRoute } = await import("./console-route.js");
+
+let restoreFetch = () => {};
+afterEach(async () => {
+  cleanup();
+  restoreFetch();
+  await resetClientCaches();
+});
+after(() => unmountAndTeardown(cleanup, teardown));
+
+const text = (id: string, words: string) => ({ id, x: 0, y: 0, w: 0.2, h: 0.2, z: 1, config: { type: "text", text: words }, style: {} });
+
+const PAD = {
+  id: "pad-console",
+  name: "Booth pad",
+  kind: "custom",
+  surface: "console",
+  createdAt: "2026-01-01T00:00:00.000Z",
+  layout: {
+    version: 1,
+    canvas: { width: 1920, height: 1080, background: null },
+    objects: [
+      null,
+      { id: "no-config", x: 0, y: 0, w: 0.1, h: 0.1, z: 2, config: null },
+      text("top", "Walk in"),
+      { ...text("group", ""), config: { type: "container" }, children: [null, text("inner", "Band ready")] },
+    ],
+  },
+};
+
+describe("a console whose stored layout holds an entry that is not a layout object", () => {
+  test("draws the objects it can, and no display error", async () => {
+    const f = stubFetchWithLog((u) => {
+      if (u.includes("/api/state")) return ok({ views: [PAD], outputs: [], appName: "Stage Utility", pcoConfigured: true });
+      if (u.includes("/api/cues/manifest")) return ok({ version: 1, switches: [], buttons: [] });
+      if (u.includes("/api/layout-groups")) return ok([]);
+      return ok({});
+    });
+    restoreFetch = f.restore;
+    const rootRoute = createRootRoute();
+    const route = createRoute({ getParentRoute: () => rootRoute, path: "/consoles/$viewId", component: ConsoleRoute });
+    const router = createRouter({
+      routeTree: rootRoute.addChildren([route]),
+      history: createMemoryHistory({ initialEntries: [`/consoles/${PAD.id}`] }),
+    });
+    render(
+      React.createElement(
+        QueryClientProvider,
+        { client: new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }) },
+        React.createElement(TooltipProvider, null, React.createElement(RouterProvider, { router })),
+      ),
+    );
+    await eventually(() => {
+      assert.equal(screen.queryByText(/Display error/), null, "the console was replaced by a display error");
+      assert.ok(screen.queryByText("Walk in"), "the readable top-level object was not drawn");
+    });
+    assert.ok(screen.queryByText("Band ready"), "the readable object inside the container was not drawn");
+  });
+});

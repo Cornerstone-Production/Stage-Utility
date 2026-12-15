@@ -31,22 +31,22 @@ const store = new DataStore<ServiceCueLayout[]>("servicecue-layouts.json", [], "
     asArray(raw, "the ServiceCue layouts").map((entry, i) => {
       const what = `servicecue-layouts.json layout ${i + 1}`;
       if (!isRecord(entry)) {
-        restoredAround(what, entry, "kept as it is, for the reader to skip");
+        restoredAround("servicecue-layouts", what, entry, "kept as it is, for the reader to skip");
         return entry;
       }
       let l: Record<string, unknown> = entry;
       if (l.slug !== undefined && !isSlug(l.slug)) {
-        restoredAround(`${what}'s slug`, l.slug, "dropped; the layout is given an address from its name");
+        restoredAround("servicecue-layouts", `${what}'s slug`, l.slug, "dropped; the layout is given an address from its name");
         const { slug: _slug, ...rest } = l;
         l = rest;
       }
       if (l.autoNamed !== undefined && typeof l.autoNamed !== "boolean") {
-        restoredAround(`${what}'s autoNamed`, l.autoNamed, "dropped");
+        restoredAround("servicecue-layouts", `${what}'s autoNamed`, l.autoNamed, "dropped");
         const { autoNamed: _flag, ...rest } = l;
         l = rest;
       }
       const problem = layoutProblem(l, what);
-      if (problem) restoredAround(what, problem, "kept as it is, for the reader to skip");
+      if (problem) restoredAround("servicecue-layouts", what, problem, "kept as it is, for the reader to skip");
       return l;
     }),
   ),

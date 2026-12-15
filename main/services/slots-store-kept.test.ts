@@ -9,7 +9,7 @@ tempDataDir("stage-slots-kept-", { home: true });
 
 const { normaliseSlotsFile, serialiseSlotsFile, slotsStore } = await import("./slots-store.js");
 const { migrateBoards } = await import("./slot-boards.js");
-const { readableSlots, resetSkippedSlotLog } = await import("./slot-shape.js");
+const { readablePresets, readableSlots, resetSkippedSlotLog } = await import("./slot-shape.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
 
 const row = (id: string) => ({ id, channel: "1", order: 0, link: { kind: "static", label: id, color: "#334455" } });
@@ -129,4 +129,47 @@ describe("every reader of a stored slot", () => {
       assert.equal(await fs.readFile(file, "utf8"), before, `${name} changed slots.json`);
     });
   }
+});
+
+describe("every save over a list holding a slot no reader can use", () => {
+  // The editor never shows such a slot (readableSlots skips it), so a save of
+  // what it shows is no decision to delete it: each write keeps it, after the
+  // slots it sent, and keeps nothing twice. Sorted, one per line.
+  const bad = { id: "bad", order: 1, link: { kind: "pco", matchBy: "person", personId: 5 } };
+  const WRITERS: [string, () => Promise<unknown>, (doc: Record<string, any>) => unknown[]][] = [
+    ["promoteOverride", () => slotsStore.promoteOverride("b-write", "200"), (d) => d.defaults["b-write"]["100"]],
+    ["saveMany (default)", () => slotsStore.saveMany([{ boardId: "b-write", target: { kind: "default", serviceTypeId: "100" }, slots: [row("new") as never] }]), (d) => d.defaults["b-write"]["100"]],
+    ["saveMany (plan)", () => slotsStore.saveMany([{ boardId: "b-write", target: { kind: "plan", planId: "200", serviceTypeId: "100" }, slots: [row("new") as never] }]), (d) => d.overrides["b-write"]["200"].slots],
+    ["setDefault", () => slotsStore.setDefault("b-write", "100", [row("new") as never]), (d) => d.defaults["b-write"]["100"]],
+    ["setOverride", () => slotsStore.setOverride("b-write", "200", "100", [row("new") as never]), (d) => d.overrides["b-write"]["200"].slots],
+  ];
+  for (const [name, write, listOf] of WRITERS) {
+    it(`${name} keeps it`, async () => {
+      await slotsStore.createBoard("b-write", { name: "Write", columnWidthIn: null, createdAt: "" }).catch(() => {});
+      const { promises: fs } = await import("node:fs");
+      const pathMod = await import("node:path");
+      const file = pathMod.join(process.env.STAGE_UTILITY_DATA!, "slots.json");
+      const doc = JSON.parse(await fs.readFile(file, "utf8"));
+      doc.defaults["b-write"] = { "100": [row("a"), bad, null] };
+      doc.overrides["b-write"] = { "200": { serviceTypeId: "100", sortDate: null, slots: [row("p"), 5] } };
+      await fs.writeFile(file, JSON.stringify(doc));
+      await slotsStore.reload();
+      await write();
+      const list = listOf(JSON.parse(await fs.readFile(file, "utf8")));
+      const unreadable = list.filter((s) => s === null || s === 5 || (s as { id?: unknown }).id === "bad");
+      assert.ok(unreadable.length >= 1, `${name} dropped what it could not read: ${JSON.stringify(list)}`);
+      assert.equal(new Set(unreadable.map((s) => JSON.stringify(s))).size, unreadable.length, `${name} kept one twice: ${JSON.stringify(list)}`);
+    });
+  }
+});
+
+describe("a saved layout holding slots no reader can use", () => {
+  it("is listed without them, and one [slots] line names it and how many a recall leaves out", (t) => {
+    resetSkippedSlotLog();
+    const lines = captureConsole(t, "warn");
+    const preset = { id: "p-1", name: "Easter", createdAt: "", slots: [row("a"), null, 5] };
+    for (let i = 0; i < 2; i++) assert.deepEqual(readablePresets([preset as never])[0]?.slots.map((s) => s.id), ["a"]);
+    const said = lines.filter((l) => l.startsWith('[slots] saved layout "Easter": 2 slot(s)'));
+    assert.equal(said.length, 1, lines.join("\n"));
+  });
 });

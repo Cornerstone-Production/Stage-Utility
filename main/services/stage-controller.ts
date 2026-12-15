@@ -14,10 +14,10 @@ import {
   viewBoardId,
   repointBoards,
 } from "./slot-boards.js";
-import { MAX_COLUMN_WIDTH_IN, readableSlots } from "./slot-shape.js";
+import { MAX_BOARD_NAME, MAX_COLUMN_WIDTH_IN, readableSlots } from "./slot-shape.js";
 import { hasUnsafeText } from "./unsafe-text.js";
 import { checkBoards, noCapsuleSlots } from "./board-check.js";
-import { mapLayoutObjects, walkLayoutObjects } from "./layout-walk.js";
+import { keepUnreadableObjects, mapLayoutObjects, walkLayoutObjects } from "./layout-walk.js";
 import type { OwnedBy } from "../types/automation.js";
 import { migrateSurfaces, migrationLog } from "./surface-migration.js";
 import { asMigratedConsole, findLeftoverCopy, planScreenRoles } from "./screen-role-migration.js";
@@ -235,9 +235,6 @@ function boardColumnWidth(v: unknown): number | null {
   const w = positiveOrNull(v);
   return w !== null && w <= MAX_COLUMN_WIDTH_IN ? w : null;
 }
-
-/** Longest name a slot board may have, as long as the app's own name. */
-export const MAX_BOARD_NAME = 80;
 
 export class SlotsNotFoundError extends Error {
   readonly code = "slots-target";
@@ -4686,7 +4683,10 @@ export class StageController {
     // start may be weeks away. A failure is logged and the layout saves as sent.
     const converted = await runActionButtonMigration([{ ...current, layout: pointedGrids }], { onSave: true, deps: await liveRulesDeps() });
     if (converted.failure) console.error(scrub(converted.failure));
-    const pointed = converted.views[0]!.layout!;
+    const sent = converted.views[0]!.layout!;
+    // What the editor never showed (an entry that is not a layout object) is
+    // kept: see keepUnreadableObjects.
+    const pointed = { ...sent, objects: keepUnreadableObjects(current.layout?.objects, sent.objects) };
     const views = this.state.views.map((v) => (v.id === id ? { ...v, layout: pointed, layoutRev: rev + 1 } : v));
     const objectCount = Array.isArray(layout.objects) ? layout.objects.length : 0;
     console.log(`[stage-controller] setViewLayout id=${scrub(id)} (${scrub(objectCount)} objects) rev=${scrub(rev + 1)}`);

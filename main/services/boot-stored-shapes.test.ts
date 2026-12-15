@@ -52,10 +52,10 @@ const FILES = allStores()
 /**
  * The right-kind cases a start-up migration rewrites, as observed. Each is a
  * store's own reading of junk of the kind it keeps, not a crash, and is listed
- * so a new one is a decision: sorted, one per line. Three of them drop what
- * they cannot read (bar-config resets its lists, messages its unknown keys,
- * views its entries that are not views). history-repairs and settings keep
- * every key and add their own. slots reads a list as its v0 shape and an
+ * so a new one is a decision: sorted, one per line. bar-config and views keep
+ * what they cannot read and write it back (store-keep-aside.test.ts); messages
+ * is runtime, cleared nightly, and says on [messages] what it drops.
+ * history-repairs and settings keep every key and add their own. slots reads a list as its v0 shape and an
  * object holding a list as its v1 shape, and moves either onto a board. The
  * three keyed stores split their old single file and move it aside whole, as
  * `<file>.migrated`.

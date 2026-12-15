@@ -55,7 +55,7 @@ import { announceSlotsSaved } from "./boards-changed.js";
 import { assertSafeKey, isSafeKey } from "./safe-key.js";
 import { isRecord } from "../types/is-record.js";
 import { asArray, asObject, checked, refuse, required, restoredAround } from "./restore-check.js";
-import { migrateSlotLink, readableSlots, slotReadProblem, SlotShapeError } from "./slot-shape.js";
+import { fitBoardName, fitColumnWidth, isUnreadableSlot, MAX_BOARD_NAME, MAX_COLUMN_WIDTH_IN, migrateSlotLink, readableSlots, slotReadProblem, SlotShapeError } from "./slot-shape.js";
 
 /** SERIALISED defaults — the on-disk and API shape. Outer key = board id, inner
  *  key = serviceTypeId. */
@@ -146,7 +146,8 @@ store.onSaved(announceSlotsSaved);
  * board, service type and plan key one assertSafeKey accepts, every slot list a
  * list, every override naming its service type, and every board a non-blank
  * name and a column width that is a positive number or null. A slot a reader
- * cannot use is kept and logged, not refused.
+ * cannot use is kept and logged, not refused; a board name or width past what a
+ * save takes is fitted to it and logged, not refused.
  * Normalised on a copy, since the link migration edits slots in place; the file
  * is written as the backup holds it and migrated on the next load, as any old
  * file is.
@@ -165,13 +166,16 @@ function checkRestoredSlots(raw: unknown): unknown {
   const slotList = (v: unknown, what: string): void => {
     asArray(v, what).forEach((slot, i) => {
       const problem = slotReadProblem(slot);
-      if (problem) restoredAround(`slot ${i + 1} of ${what} (${problem})`, slot, "kept as it is, for the reader to skip");
+      if (problem) restoredAround("slots", `slot ${i + 1} of ${what} (${problem})`, slot, "kept as it is, for the reader to skip");
     });
   };
   // Checked on the RAW boards, not the normalised ones: normalising coerces a bad
   // name or width into something loadable, which is right for a file already on
   // disk and wrong for a backup about to replace it.
   const rawBoards = isRecord(raw) && raw.boards !== undefined ? asObject(raw.boards, "the slot boards") : {};
+  // A name or width past what a save takes is fitted, not refused: one board
+  // named before the cap never refuses a whole backup.
+  const fitted: Record<string, unknown> = {};
   for (const [id, b] of Object.entries(rawBoards)) {
     refuseKey(id, "the slot boards");
     const board = asObject(b, `slot board ${id}`);
@@ -180,6 +184,11 @@ function checkRestoredSlots(raw: unknown): unknown {
     if (w !== null && w !== undefined && !(typeof w === "number" && Number.isFinite(w) && w > 0)) {
       refuse(`slot board ${id}'s column width must be a positive number or null`);
     }
+    const name = fitBoardName(board.name) || "Untitled board";
+    if (name !== board.name) restoredAround("slots", `slot board ${id}'s name`, board.name, `restored as "${name}", one line of at most ${MAX_BOARD_NAME} characters`);
+    const width = fitColumnWidth(w);
+    if (width !== w) restoredAround("slots", `slot board ${id}'s column width`, w, `restored as ${MAX_COLUMN_WIDTH_IN}, the widest a board may be`);
+    if (name !== board.name || width !== w) fitted[id] = { ...board, name, columnWidthIn: width };
   }
   for (const [loser, survivor] of file.pendingMerges ?? []) {
     refuseKey(loser, "the pending board merges");
@@ -201,7 +210,8 @@ function checkRestoredSlots(raw: unknown): unknown {
       slotList(override.slots, `the slots for ${key} on plan ${planId}`);
     }
   }
-  return raw;
+  if (Object.keys(fitted).length === 0) return raw;
+  return { ...(raw as Record<string, unknown>), boards: { ...rawBoards, ...fitted } };
 }
 
 function emptyKept(): KeptAside {
@@ -459,7 +469,7 @@ function writeInto(file: SlotsFile, w: SlotsWrite): void {
       byType = new Map();
       file.defaults.set(boardId, byType);
     }
-    byType.set(target.serviceTypeId, stripResolvedFields(slots));
+    byType.set(target.serviceTypeId, [...stripResolvedFields(slots), ...unreadableIn(byType.get(target.serviceTypeId))]);
     return;
   }
   let byPlan = file.overrides.get(boardId);
@@ -467,7 +477,19 @@ function writeInto(file: SlotsFile, w: SlotsWrite): void {
     byPlan = new Map();
     file.overrides.set(boardId, byPlan);
   }
-  byPlan.set(target.planId, { serviceTypeId: target.serviceTypeId, sortDate: target.sortDate ?? null, slots: stripResolvedFields(slots) });
+  const stored: unknown = byPlan.get(target.planId);
+  const kept = unreadableIn(isRecord(stored) ? stored.slots : undefined);
+  byPlan.set(target.planId, { serviceTypeId: target.serviceTypeId, sortDate: target.sortDate ?? null, slots: [...stripResolvedFields(slots), ...kept] });
+}
+
+/**
+ * The stored slots at a target that no reader can use, to write back after the
+ * slots a save sends. The editor never showed them (readableSlots skipped them),
+ * so a save of what it shows is no decision to delete them: they stay in the
+ * file, after the rest, until the board or the plan's exception is deleted.
+ */
+function unreadableIn(stored: unknown): Slot[] {
+  return Array.isArray(stored) ? (stored.filter(isUnreadableSlot) as Slot[]) : [];
 }
 
 /** Refuse a slot list a reader could not use. The routes hold incoming slots to

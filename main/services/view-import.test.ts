@@ -1179,3 +1179,24 @@ describe("an import beside an edit and a delete of other views", () => {
     assert.deepEqual(stageController.getState().views.map((v) => v.name).sort(), names, "memory is not what the file has");
   });
 });
+
+describe("a bundle's board name or width past what a save takes", () => {
+  beforeEach(async () => {
+    await seedViews([] as never);
+  });
+
+  test("is fitted, not refused, and the report says so", async () => {
+    const long = `Mic\nBoard ${"x".repeat(120)}`;
+    const report = await applyViewBundle(
+      bundle({
+        views: [{ id: "view-1", name: "Mic Board", kind: "slots", createdAt: 0, layout: null, boardId: "b-src" }],
+        sideData: { slots: {}, boards: { "b-src": { name: long, columnWidthIn: 96 } }, notes: {}, serviceCueLayouts: [] },
+      }),
+    );
+    const boardId = (await viewsStore.load()).find((v) => v.id === report.views[0]!.id)!.boardId!;
+    const meta = (await slotsStore.listBoards()).get(boardId)!;
+    assert.equal(meta.columnWidthIn, 48);
+    assert.ok(meta.name.length <= 80 && !meta.name.includes("\n") && meta.name.startsWith("Mic Board x"), meta.name);
+    assert.equal(report.skipped.length, 2, report.skipped.join("\n"));
+  });
+});

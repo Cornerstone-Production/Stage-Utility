@@ -18,7 +18,7 @@ import { stageController } from "./stage-controller.js";
 import { settingsStore } from "./settings-store.js";
 import { slotsStore, type NewBoard } from "./slots-store.js";
 import { stripResolvedFields } from "./slot-resolver.js";
-import { slotListProblem } from "./slot-shape.js";
+import { fitBoardName, fitColumnWidth, MAX_BOARD_NAME, MAX_COLUMN_WIDTH_IN, slotListProblem } from "./slot-shape.js";
 import { PatchLinksNotUpdated, patchStore } from "./patch-store.js";
 import { presetsStore } from "./presets-store.js";
 import { scrub, scrubCause } from "./scrub.js";
@@ -422,8 +422,17 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
       defaults.set(landing, withFreshIds(rows, randomUUID));
     }
     const meta = Object.hasOwn(incomingBoards, oldId) ? incomingBoards[oldId] : undefined;
-    const name = freeName(meta?.name ?? "Imported board", boardNames);
+    // Fitted to what a save takes rather than refused: the bundle may come from
+    // a build that held names and widths to nothing.
+    const carriedName = meta?.name ?? "Imported board";
+    const fittedName = fitBoardName(carriedName) || "Imported board";
+    let name = freeName(fittedName, boardNames);
+    // " (imported 2)" can push a name past the cap: make room for it.
+    if (name.length > MAX_BOARD_NAME) name = freeName(fitBoardName(fittedName, MAX_BOARD_NAME - 16), boardNames);
     boardNames.add(name);
+    if (fittedName !== carriedName) skipped.push(`a board's name was cut to "${fittedName}": a board name is one line of at most ${MAX_BOARD_NAME} characters`);
+    const columnWidthIn = fitColumnWidth(meta?.columnWidthIn ?? null);
+    if (columnWidthIn !== (meta?.columnWidthIn ?? null)) skipped.push(`board "${fittedName}"'s column width was set to ${MAX_COLUMN_WIDTH_IN} inches, the widest a board may be`);
     // The bundle carries defaults only (see view-export), so this is where they
     // land — an imported board starts on its defaults, with no per-plan
     // exception to inherit.
@@ -432,7 +441,7 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
     // board written here is one nothing on this machine has ever used. There is
     // nothing of the operator's to overwrite, and the Keep/Replace choice on the
     // import screen says as much.
-    newBoards.push({ boardId: newId, meta: { name, columnWidthIn: meta?.columnWidthIn ?? null, createdAt }, layouts: { defaults } });
+    newBoards.push({ boardId: newId, meta: { name, columnWidthIn, createdAt }, layouts: { defaults } });
     for (const [type, rows] of defaults) landedBoards.set(`${newId}\u0000${type}`, rows.length);
   }
   // The boards BEFORE the views that show them, in one write, the order

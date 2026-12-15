@@ -41,3 +41,42 @@ describe("a restore holding a slot no reader can use", () => {
     assert.ok(said.some((l) => l.includes("link.personId must be text")), said.join("\n"));
   });
 });
+
+describe("a restore holding a board name or width past what a save takes", () => {
+  it("fits each one, names the field on one line, and restores the rest", async (t) => {
+    const lines = captureConsole(t, "warn");
+    const long = `Wall\nby the door ${"x".repeat(120)}`;
+    const slots = {
+      ...SLOTS,
+      boards: {
+        "b-1": { name: long, columnWidthIn: 96, createdAt: "" },
+        "b-2": { name: "Fine", columnWidthIn: 12, createdAt: "" },
+      },
+    };
+    const applied = await configSnapshot.apply({
+      kind: "stage-utility-config",
+      version: 1,
+      createdAt: "2026-12-14T00:00:00.000Z",
+      files: { "slots.json": slots },
+    });
+    assert.ok(applied.includes("slots.json"), `restored: ${applied.join(", ")}`);
+    const boards = JSON.parse(await fs.readFile(path.join(TMP, "slots.json"), "utf8")).boards;
+    assert.equal(boards["b-1"].columnWidthIn, 48);
+    assert.equal(boards["b-1"].name.length, 80);
+    assert.ok(boards["b-1"].name.startsWith("Wall by the door x"), boards["b-1"].name);
+    assert.deepEqual(boards["b-2"], slots.boards["b-2"]);
+    const said = lines.filter((l) => l.startsWith("[config-snapshot] restore: slot board b-1"));
+    assert.equal(said.length, 2, said.join("\n") || lines.join("\n"));
+  });
+});
+
+describe("the boot check of a slots.json already on disk", () => {
+  it("names each bad slot on [slots], not as a restore", async (t) => {
+    await fs.writeFile(path.join(TMP, "slots.json"), JSON.stringify(SLOTS));
+    const lines = captureConsole(t, "warn");
+    await configSnapshot.checkOnDisk();
+    assert.deepEqual(lines.filter((l) => l.includes("restore:")), [], "a boot check said it restored something");
+    const said = lines.filter((l) => l.startsWith("[slots] stored slot") && l.includes("b-1/100"));
+    assert.equal(said.length, 2, said.join("\n") || lines.join("\n"));
+  });
+});

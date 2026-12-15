@@ -8,8 +8,9 @@
 // That is deliberate: the bar is shared context, and two operators looking at
 // two machines should be reading the same strip.
 
-import { DataStore } from "./data-store.js";
-import { asObject, checked, optional, textList } from "./restore-check.js";
+import { DataStore, type KeepAside } from "./data-store.js";
+import { scrub } from "./scrub.js";
+import { asObject, checked, optional, restoredAround, textList } from "./restore-check.js";
 import { toError } from "./errors.js";
 
 export interface BarConfig {
@@ -65,15 +66,50 @@ const SCHEMA = 1;
  *  write: there is nothing older to rewrite. */
 const DEFAULT: BarConfig = { items: [], mobileItems: [], schema: SCHEMA };
 
-/** POST /api/bar-items: each list of item ids is a list of text. */
+/** POST /api/bar-items: each list of item ids is a list of text. One that is
+ *  not a list at all is restored as it is and read as no items (see keep), as a
+ *  load of the same file reads it, rather than refusing the whole backup. */
 const restoreCheck = checked((raw) => {
   const file = asObject(raw, "the bar");
-  for (const k of ["items", "mobileItems"] as const) if (file[k] !== undefined) textList(file[k], `the bar's ${k}`);
+  for (const k of ["items", "mobileItems"] as const) {
+    if (file[k] === undefined) continue;
+    if (Array.isArray(file[k])) textList(file[k], `the bar's ${k}`);
+    else restoredAround("bar-config", `the bar's ${k}`, file[k], "kept as it is and read as no items, until the bar is next saved");
+  }
   optional(file.schema, "number", "the bar's schema");
   return file;
 });
 
-const store = new DataStore<BarConfig>("bar-config.json", DEFAULT, "config", { restoreCheck });
+const KNOWN = new Set(["items", "mobileItems", "schema"]);
+
+/** The fields the file holds that the bar cannot read: an `items` or
+ *  `mobileItems` that is not a list. Set by the last load. */
+let unreadableLists: ("items" | "mobileItems")[] = [];
+
+/**
+ * What the bar does not read, kept in the file: fields this build does not know
+ * (a newer build's, a hand edit's), and a list that is not a list until the
+ * operator next saves that set. Written back under what a save writes.
+ */
+const keep: KeepAside<BarConfig> = {
+  split(parsed) {
+    const file = parsed as unknown as Record<string, unknown>;
+    unreadableLists = (["items", "mobileItems"] as const).filter((k) => file[k] !== undefined && !Array.isArray(file[k]));
+    const kept = Object.fromEntries(Object.entries(file).filter(([k]) => !KNOWN.has(k) || (unreadableLists as string[]).includes(k)));
+    if (Object.keys(kept).length === 0) return { value: parsed, kept: undefined };
+    console.warn(`[bar-config] bar-config.json holds ${scrub(Object.keys(kept).length)} field(s) the bar does not read; kept in the file as they are`);
+    return { value: parsed, kept };
+  },
+  join(bar, kept) {
+    const held = kept as Record<string, unknown>;
+    const out: Record<string, unknown> = { ...held, ...bar };
+    // A set the operator has not saved since is still the file's, not the empty one read for it.
+    for (const k of unreadableLists) out[k] = held[k];
+    return out;
+  },
+};
+
+const store = new DataStore<BarConfig>("bar-config.json", DEFAULT, "config", { restoreCheck, keep });
 
 let cache: BarConfig = DEFAULT;
 
@@ -192,6 +228,8 @@ export const barConfigStore = {
     //
     // Built inside the store's queue on what is committed then, so a save of the
     // other list landing meanwhile is kept, and served once it is on disk.
+    // A set saved now replaces whatever the file held for it, readable or not.
+    unreadableLists = unreadableLists.filter((k) => next[k] === undefined);
     cache = await store.update((raw) => {
       const base = current(raw);
       return normalize({

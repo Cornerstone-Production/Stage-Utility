@@ -9,8 +9,10 @@
 import type { View } from "../types/stage.js";
 import { isSelectionList } from "../types/calendar.js";
 import { isDisplayKind, isLayoutShape, isSlotsLayoutValue } from "../types/views.js";
-import { DataStore } from "./data-store.js";
-import { asArray, checked, namedEntries, optional, refuse, textOrNull, uniqueIds } from "./restore-check.js";
+import { DataStore, type KeepAside } from "./data-store.js";
+import { isRecord } from "../types/is-record.js";
+import { scrub } from "./scrub.js";
+import { asArray, checked, namedEntries, optional, refuse, restoredAround, textOrNull, uniqueIds } from "./restore-check.js";
 import { adoptLegacyViewFields } from "./servicecue-legacy-names.js";
 import { isSafeKey } from "./safe-key.js";
 
@@ -24,7 +26,13 @@ import { isSafeKey } from "./safe-key.js";
  */
 const restoreCheck = checked((raw) => {
   const views = adoptLegacyViewFields(asArray(raw, "the views"));
-  const list = namedEntries(views, "the views");
+  // An entry that is not a view is restored as it is and kept aside by the
+  // store (isViewEntry), as a load of the same file keeps it: one never refuses
+  // a whole backup.
+  views.forEach((v, i) => {
+    if (!isViewEntry(v)) restoredAround("stage-controller", `views.json entry ${i + 1}`, v, "kept as it is; it is not a view, and nothing reads it");
+  });
+  const list = namedEntries(views.filter(isViewEntry), "the views");
   list.forEach((v, i) => {
     const what = `view "${String(v.name).slice(0, 40) || i + 1}"`;
     // slots.json, notes and screens key on a view's id.
@@ -56,8 +64,29 @@ const restoreCheck = checked((raw) => {
  * added nothing else, in seven files. It had to be edited every time the store's
  * own API grew, and it hid update() and reload() from callers for no reason.
  */
+/** An entry of views.json a reader can take as a view: an object with a text id. */
+function isViewEntry(v: unknown): boolean {
+  return isRecord(v) && typeof v.id === "string";
+}
+
+/**
+ * Entries of views.json that are not views (a hand edit, a restore), held aside
+ * and written back after the views on every save: the list every reader and
+ * every migration sees holds views only, and no save drops what it never read.
+ */
+const keep: KeepAside<View[]> = {
+  split(parsed) {
+    const kept = parsed.filter((v) => !isViewEntry(v));
+    if (kept.length === 0) return { value: parsed, kept: undefined };
+    console.warn(`[stage-controller] views.json holds ${scrub(kept.length)} entr${kept.length === 1 ? "y" : "ies"} that ${kept.length === 1 ? "is not a view" : "are not views"}; left out of every screen and kept in the file as ${kept.length === 1 ? "it is" : "they are"}`);
+    return { value: parsed.filter(isViewEntry), kept };
+  },
+  join: (views, kept) => [...views, ...(kept as unknown[])],
+};
+
 export const viewsStore = new DataStore<View[]>("views.json", [], "config", {
   restoreCheck,
+  keep,
   // A view saved before ServiceCue was renamed names its layout with the old
   // field; it is read as the new one and written as the new one on the next save.
   normalize: adoptLegacyViewFields,

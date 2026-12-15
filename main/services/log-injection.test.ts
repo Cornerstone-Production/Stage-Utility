@@ -710,6 +710,9 @@ function requestFacingFiles(): string[] {
     // logged nothing at all before the plan import, which is when it acquired
     // the exposure.
     path.join(HERE, "view-import.ts"),
+    // Its one warning counts the entries of a views.json, restorable from an
+    // uploaded backup, that are not views.
+    path.join(HERE, "views-store.ts"),
     // A connection's name and an update's patch keys arrive in an HTTP body.
     path.join(HERE, "wireless-manager.ts"),
     // The channel title on a successful Connect is read back from Google over

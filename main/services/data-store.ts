@@ -39,6 +39,18 @@ interface StoreOptions<T> {
   normalize?: (parsed: T) => T;
   /** The top-level JSON kinds the file may hold. Default: the default value's. */
   kinds?: readonly JsonKind[];
+  /**
+   * What in the file no reader can use, held aside and written back with every
+   * save, so a rewrite of the rest never drops it. `split` takes it out of what a
+   * load parses, before `normalize`, and answers `kept: undefined` when there is
+   * none; `join` puts it back into what a save writes. Saying so is `split`'s.
+   */
+  keep?: KeepAside<T>;
+}
+
+export interface KeepAside<T> {
+  split: (parsed: T) => { value: T; kept: unknown };
+  join: (value: T, kept: unknown) => unknown;
 }
 
 type JsonKind = "list" | "object" | "other";
@@ -104,6 +116,8 @@ export class DataStore<T> {
   // (see load()); readFailure holds the failure then.
   private wrongKind = false;
   private filePath: string | null = null;
+  // What options.keep took out of the last file read, written back on each save.
+  private kept: unknown = undefined;
   // Serializes writes so concurrent saves/updates can't interleave (the file
   // write isn't atomic) or clobber each other's read-modify-write. Critical
   // because `settings.json` is patched both by user actions and by background
@@ -182,7 +196,8 @@ export class DataStore<T> {
     this.writesBegun++;
     this.writing++;
     try {
-      await atomicWrite(await this.getFilePath(), JSON.stringify(data, null, 2));
+      const onDisk = this.options.keep && this.kept !== undefined ? this.options.keep.join(data, this.kept) : data;
+      await atomicWrite(await this.getFilePath(), JSON.stringify(onDisk, null, 2));
     } finally {
       this.writing--;
     }
@@ -339,6 +354,11 @@ export class DataStore<T> {
     }
     // Outside the try on purpose: a normalizer that threw would otherwise be
     // read as a corrupt file and the operator's data quarantined for a bug of ours.
+    if (this.options.keep) {
+      const { value, kept } = this.options.keep.split(parsed);
+      parsed = value;
+      this.kept = kept;
+    }
     this.cache = this.options.normalize ? this.options.normalize(parsed) : parsed;
     return this.cache;
   }

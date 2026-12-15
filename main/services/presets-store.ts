@@ -14,7 +14,7 @@ const restoreCheck = checked((raw) => {
     if (!(p.name as string).trim()) refuse(`preset ${i + 1} has no name`);
     asArray(p.slots, `preset ${i + 1}'s slots`).forEach((slot, j) => {
       const problem = slotReadProblem(slot);
-      if (problem) restoredAround(`slot ${j + 1} of preset ${i + 1} (${problem})`, slot, "kept as it is, for the reader to skip");
+      if (problem) restoredAround("slots", `slot ${j + 1} of preset ${i + 1} (${problem})`, slot, "kept as it is, for the reader to skip");
     });
   });
   return raw;
