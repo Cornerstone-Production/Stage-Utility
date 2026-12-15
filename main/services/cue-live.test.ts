@@ -343,6 +343,32 @@ describe("a round read under the old rules", () => {
   });
 });
 
+describe("a round read before the poll stopped", () => {
+  test("pushes nothing and fills no comparison for the next session", async () => {
+    const held: (() => void)[] = [];
+    cueLiveDeps.read = async () => {
+      reads++;
+      const snapshot = new Map(Object.entries(STATES));
+      await new Promise<void>((resolve) => held.push(resolve));
+      return { states: snapshot };
+    };
+    STATES = { projectors: { state: "on" } };
+    subscribed = true;
+    try {
+      cueLive.subscriptionsChanged();
+      await settle();
+      await stopEverything();
+      held.shift()?.();
+      await settle();
+      assert.deepEqual(events, [], "a round read before the stop was pushed after it");
+      assert.equal(String(reads), "1", "a stopped poll read again");
+    } finally {
+      for (const release of held) release();
+      await stopEverything();
+    }
+  });
+});
+
 describe("the all-cues channel", () => {
   test("a hidden pair is pushed on cues:all and not on cues", async () => {
     STATES = {
