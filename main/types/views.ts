@@ -10,7 +10,7 @@
 
 import type { CalendarSelection } from "./calendar.js";
 import { externKeyed } from "./extern-keyed.js";
-import { isOneLine, storedOr } from "./is-record.js";
+import { isOneLine, isRecord, storedOr } from "./is-record.js";
 import { isWalkable } from "./layout-object.js";
 import type { Rotation } from "./output-format.js";
 
@@ -1594,4 +1594,13 @@ export function nameProblem(v: unknown, field: string, opts: { stored?: string; 
  *  default. An array is neither. */
 export function isSlotsLayoutValue(v: unknown): v is ViewSlotsLayout | null {
   return v === null || (typeof v === "object" && !Array.isArray(v));
+}
+
+/** A `slotsLayout` PATCH /api/views/:id may set: null to clear it, or a display
+ *  width that is a positive number, with a positive column width beside it from
+ *  an editor that still sends one. Anything else turned the alignment off under
+ *  a 200. */
+export function isSlotsLayoutBody(v: unknown): v is ViewSlotsLayout | null {
+  const positive = (n: unknown) => typeof n === "number" && Number.isFinite(n) && n > 0;
+  return v === null || (isRecord(v) && positive(v.displayWidthIn) && (v.columnWidthIn === undefined || positive(v.columnWidthIn)));
 }

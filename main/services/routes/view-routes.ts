@@ -23,7 +23,7 @@ import { replyMessage, replyStatus } from "../reply-error.js";
 import { scrub } from "../scrub.js";
 import { isNameList, isStringList } from "../../types/is-record.js";
 import { type RouteCtx, json, error, BodyTooLargeError, isDisplayKind, MAX_CONFIG_BODY_BYTES, readJsonObject, replyFailure, typedFields } from "./context.js";
-import { isLayoutBody, isSlotsLayoutValue, LAYOUT_BODY_ERROR, nameProblem, type ViewSurface } from "../../types/views.js";
+import { isLayoutBody, isSlotsLayoutBody, LAYOUT_BODY_ERROR, nameProblem, type ViewSurface } from "../../types/views.js";
 import type { ViewKind, LayoutDTO, LayoutObject, Slot, ViewSlotsLayout, SlotsPreviewTarget, SlotsScope } from "../../types/stage.js";
 import { readSlotsTarget, slotsBodyProblem, INVALID_TARGET, TARGET_ERROR } from "../slots-target-body.js";
 import { LayoutConflictError, SlotsNotFoundError, stageController, ViewScreensChangedError, ViewShownError } from "../stage-controller.js";
@@ -472,12 +472,12 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         error(res, LAYOUT_BODY_ERROR);
         return;
       }
-      const hasSlotsLayout = "slotsLayout" in body && isSlotsLayoutValue(body.slotsLayout);
+      const hasSlotsLayout = "slotsLayout" in body && isSlotsLayoutBody(body.slotsLayout);
       // Present but malformed is refused before anything is written, as layout
       // and showInSidebar are: beside a good field it would otherwise be dropped
       // without a word while the rest saved.
       if ("slotsLayout" in body && !hasSlotsLayout) {
-        error(res, "body.slotsLayout must be an object or null");
+        error(res, "body.slotsLayout must be null, or an object whose displayWidthIn is a positive number (and columnWidthIn, if sent, too)");
         return;
       }
       // `scriptViewLayoutId` is what this field was called before ServiceCue was
