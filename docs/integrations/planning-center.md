@@ -13,8 +13,11 @@ who is not on any Services team also reads that person from the People API with 
 same credentials, so the token needs People read access for those slots; without it
 `/log` shows `[pco] could not read Planning Center person <id>; retrying in 10 min: People API: … 403`.
 Every request pins the API version with
-an `X-PCO-API-Version` header (see [API version](#api-version)). The client
-(`pco-service.ts`) flattens JSON:API responses into slim DTOs and caches by
+an `X-PCO-API-Version` header (see [API version](#api-version)). One transport
+(`pco-http.ts`) carries every request — Services, Live, People and Calendar — with
+the one concurrency gate, rate limit and retry budget. The Services reads
+(`pco-services-api.ts`) flatten JSON:API responses into slim DTOs, and the Live
+reading and plan times (`pco-live.ts`) read them in turn; both cache by
 volatility, in one read cache (`pco-read-cache.ts`) that the calendar client and
 the plan switcher's list also use, each with its own entries:
 
@@ -232,9 +235,9 @@ beside its pin:
 
 | Product | Constant | Pinned | File |
 |---|---|---|---|
-| Services | `PCO_API_VERSION` | `2018-11-01` | `pco-service.ts` |
+| Services | `PCO_API_VERSION` | `2018-11-01` | `pco-http.ts` |
 | Calendar | `CALENDAR_API_VERSION` | `2026-06-22` | `pco-calendar-service.ts` |
-| People | `PEOPLE_API_VERSION` | `2026-10-05` | `pco-service.ts` |
+| People | `PEOPLE_API_VERSION` | `2026-10-05` | `pco-http.ts` |
 
 Always an exact date, never a "give me the newest" sentinel — a floating request
 would let a PCO release change field names, defaults or pagination under a running
@@ -407,7 +410,7 @@ narrowed to Production but not to a single position within it.
 ## Calendar
 
 A second PCO product, read by a second client (`pco-calendar-service.ts`) against
-`https://api.planningcenteronline.com/calendar/v2`, sharing the Services client's
+`https://api.planningcenteronline.com/calendar/v2`, sharing the transport's
 credentials, concurrency gate and retry budget. It pins
 `X-PCO-API-Version: 2026-06-22`, Calendar's newest published version — taken from
 Calendar's own list, not from the Services client beside it (see

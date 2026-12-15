@@ -27,7 +27,7 @@ const { serviceCueRoutes } = await import("./servicecue-routes.js");
 const { appSource, servicecuePublisher } = await import("../servicecue-publisher-instance.js");
 const { callRoute } = await import("./route-harness.js");
 const { stageController } = await import("../stage-controller.js");
-const { pcoService } = await import("../pco-service.js");
+const { pcoHttp } = await import("../pco-http.js");
 const { applyViewBundle } = await import("../view-import.js");
 const { acceptedDoc, harness, installPublisherHooks, publishAll } = await import("../fixtures/publisher-harness.js");
 installPublisherHooks();
@@ -116,9 +116,9 @@ describe("a role seeded from a long category name", () => {
     const category = "C".repeat(300);
     mock.method(stageController, "listServiceCueNoteCategories", async () => [category]);
     // Seeding makes nothing without Planning Center credentials; nothing here asks Planning Center.
-    setPcoAccount(pcoService, "app", "secret");
+    setPcoAccount(pcoHttp, "app", "secret");
     const seeded = await callRoute(serviceCueRoutes, "/api/servicecue/roles/seed", { method: "POST", body: { serviceTypeId: "100" } });
-    setPcoAccount(pcoService, null, null);
+    setPcoAccount(pcoHttp, null, null);
     mock.restoreAll();
     assert.equal(seeded.status, 200, seeded.body);
     const role = (seeded.json as { id: string; name: string; members: string[] }[]).find((r) => r.name === category)!;

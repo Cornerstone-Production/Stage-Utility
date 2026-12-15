@@ -7,20 +7,21 @@ import assert from "node:assert/strict";
 import { setPcoAccount } from "./fixtures/pco-request.js";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 
-import { pcoService } from "./pco-service.js";
+import { pcoServicesApi } from "./pco-services-api.js";
+import { pcoHttp } from "./pco-http.js";
 
-setPcoAccount(pcoService, "app", "secret");
+setPcoAccount(pcoHttp, "app", "secret");
 
 type Internals = {
   pcoFetch: (url: string) => Promise<Response>;
   sleep: (ms: number) => Promise<void>;
 };
-const svc = pcoService as unknown as Internals;
+const svc = pcoHttp as unknown as Internals;
 const real = { pcoFetch: svc.pcoFetch, sleep: svc.sleep };
 
 /** Answers 429 with `header` once, then 200; returns the first wait the client took. */
 async function firstWait(header: string | null): Promise<number> {
-  pcoService.clearCache();
+  pcoServicesApi.clearCache();
   const waits: number[] = [];
   let calls = 0;
   svc.pcoFetch = async () => {
@@ -32,13 +33,13 @@ async function firstWait(header: string | null): Promise<number> {
   svc.sleep = async (ms) => {
     waits.push(ms);
   };
-  await pcoService.getPerson("100000001");
+  await pcoServicesApi.getPerson("100000001");
   return waits[0]!;
 }
 
 describe("the wait after a rate-limited Planning Center answer", () => {
   beforeEach(() => {
-    pcoService.clearCache();
+    pcoServicesApi.clearCache();
     mock.method(console, "warn", () => {});
   });
   afterEach(() => {

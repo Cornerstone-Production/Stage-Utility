@@ -32,7 +32,7 @@ addBroadcastListener((channel, payload) => {
 const logged: string[] = [];
 mock.method(console, "log", (...a: unknown[]) => void logged.push(a.map(String).join(" ")));
 
-// Item mode always carries the live item's id (pco-service.ts getLive).
+// Item mode always carries the live item's id (pco-live.ts getLive).
 const live = (mode: "item" | "preservice" | "none", over: { currentItemId?: string; serviceEnded?: boolean } = {}) =>
   broadcast("pco:live", { mode, currentItemId: mode === "item" ? "item-1" : null, ...over });
 /** Wait for every write already queued on `h`, by queueing one behind them: a

@@ -11,7 +11,8 @@
 // has pwsh, and sets UPDATE_REQUIRE_PWSH so that a missing pwsh there is a failure.
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import net from "node:net";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -44,6 +45,86 @@ function stubBin(dir: string): string {
   return bin;
 }
 
+/** A stand-in for the running server: a process the script may signal. Started
+ *  through sh so it is not this process's child, and is reaped when it dies. */
+const standIns: number[] = [];
+function standInServer(): number {
+  const pid = Number(spawnSync("sh", ["-c", "sleep 60 >/dev/null 2>&1 & echo $!"], { encoding: "utf8" }).stdout.trim());
+  standIns.push(pid);
+  return pid;
+}
+after(() => {
+  for (const pid of standIns) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      /* already gone */
+    }
+  }
+});
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** A server in its own process answering the may-restart question with `body`,
+ *  so it can answer while a synchronous script run blocks this one. */
+async function gate(body: unknown): Promise<{ url: string; close: () => void }> {
+  const p = spawn(process.execPath, [
+    "-e",
+    `require("http").createServer((q, r) => { r.setHeader("content-type", "application/json"); r.end(${JSON.stringify(JSON.stringify(body))}); }).listen(0, "127.0.0.1", function () { console.log(this.address().port); });`,
+  ]);
+  const port = await new Promise<string>((resolve) => p.stdout.once("data", (d) => resolve(String(d).trim())));
+  return { url: `http://127.0.0.1:${port}`, close: () => p.kill() };
+}
+
+/** An address nothing listens on: the server is down. */
+async function nobody(): Promise<string> {
+  const srv = net.createServer();
+  await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  const port = (srv.address() as net.AddressInfo).port;
+  await new Promise((resolve) => srv.close(resolve));
+  return `http://127.0.0.1:${port}`;
+}
+
+/** A server that accepts the connection and never answers: alive, but too busy
+ *  to reply before the script gives up (curl exit 28). Its own process, as
+ *  gate()'s is, so it keeps accepting while a synchronous run blocks this one. */
+async function silent(): Promise<{ url: string; close: () => void }> {
+  const p = spawn(process.execPath, [
+    "-e",
+    `const held = []; require("net").createServer((s) => held.push(s)).listen(0, "127.0.0.1", function () { console.log(this.address().port); });`,
+  ]);
+  const port = await new Promise<string>((resolve) => p.stdout.once("data", (d) => resolve(String(d).trim())));
+  return { url: `http://127.0.0.1:${port}`, close: () => p.kill() };
+}
+
+/** The pid of a process that has exited: the server is gone. */
+function gonePid(): number {
+  const pid = standInServer();
+  process.kill(pid, "SIGKILL");
+  for (let i = 0; i < 200 && alive(pid); i++) spawnSync("sleep", ["0.05"]);
+  assert.equal(alive(pid), false, `pid ${pid} did not exit`);
+  return pid;
+}
+
+/** Run a command to completion without blocking this process, so several can
+ *  wait out a timeout at once. Resolves with its trimmed stdout. */
+function runAsync(command: string, args: string[], env: NodeJS.ProcessEnv): Promise<string> {
+  return new Promise((resolve) => {
+    const p = spawn(command, args, { env });
+    let out = "";
+    p.stdout.on("data", (d) => (out += String(d)));
+    p.stderr.resume();
+    p.on("close", () => resolve(out.trim()));
+  });
+}
+
 interface Case {
   /** Files the update changes, by path. */
   changes: string[];
@@ -53,10 +134,20 @@ interface Case {
   marker?: "this-commit" | "older-commit";
   /** The checkout's change helpers exit non-zero without answering (3 and 4, so the log can tell them apart), as an unrunnable one does. */
   brokenHelpers?: boolean;
+  /** The release tag the server pinned, and whether origin has it on the update's commit. */
+  tag?: { name: string; pushed: boolean; commit?: "the-tagged-one" | "another" };
+  /** The run is expected to fail: exit non-zero with ok:false. */
+  fails?: boolean;
+  /** Restart for real: no auto-install deferral, a stand-in server pid to signal,
+   *  and the URL the script asks whether it may restart. */
+  restart?: { url: string };
 }
 
 /** One update, whole: what npm was asked to do, and the run's log as the result file carries it. */
-function runUpdate(script: "update.sh" | "update.ps1", c: Case): { calls: string[]; marker: string | null; head: string; log: string } {
+function runUpdate(
+  script: "update.sh" | "update.ps1",
+  c: Case,
+): { calls: string[]; marker: string | null; head: string; before: string; second: string; log: string; serverAlive: boolean; restartPending: boolean } {
   const dir = fs.mkdtempSync(path.join(SCRATCH, "case-"));
   const origin = path.join(dir, "origin.git");
   const repo = path.join(dir, "repo");
@@ -82,6 +173,8 @@ function runUpdate(script: "update.sh" | "update.ps1", c: Case): { calls: string
   if (c.hasBundle !== false) write(repo, "build/servicecue/deploy.json", "{}");
   if (c.marker) write(repo, "build/servicecue.failed", `${c.marker === "this-commit" ? git(repo, "rev-parse", "HEAD").trim() : "0".repeat(40)}\nthe reason\n`);
 
+  const before = git(repo, "rev-parse", "HEAD").trim();
+
   // The update lands: a second commit on origin, from another clone.
   const other = path.join(dir, "other");
   git(dir, "clone", "-q", origin, other);
@@ -89,6 +182,11 @@ function runUpdate(script: "update.sh" | "update.ps1", c: Case): { calls: string
   git(other, "add", "-A");
   git(other, "commit", "-q", "-m", "second");
   git(other, "push", "-q", "origin", "main");
+  const second = git(other, "rev-parse", "HEAD").trim();
+  if (c.tag?.pushed) {
+    git(other, "tag", c.tag.name);
+    git(other, "push", "-q", "origin", c.tag.name);
+  }
 
   const bin = stubBin(dir);
   const env = {
@@ -99,23 +197,33 @@ function runUpdate(script: "update.sh" | "update.ps1", c: Case): { calls: string
     STAGE_UPDATE_RESULT: path.join(dir, "result.json"),
     STAGE_UPDATE_PROGRESS: path.join(dir, "progress.json"),
     STAGE_UPDATE_LIVE_LOG: path.join(dir, "live.log"),
-    STAGE_UPDATE_DEFER_RESTART: "1",
-    STAGE_UPDATE_TAG: "",
+    STAGE_UPDATE_DEFER_RESTART: c.restart ? "" : "1",
+    STAGE_UPDATE_RESTART_PENDING: path.join(dir, "restart-pending"),
+    ...(c.restart ? { STAGE_UPDATE_SERVER_URL: c.restart.url, STAGE_UPDATE_SERVER_PID: String(standInServer()) } : {}),
+    STAGE_UPDATE_TAG: c.tag?.name ?? "",
+    // What the server read from GitHub for the tag: the commit origin tagged, or another one.
+    STAGE_UPDATE_TAG_COMMIT: c.tag?.commit === "the-tagged-one" ? second : c.tag?.commit === "another" ? before : "",
   };
   const run =
     script === "update.sh"
       ? spawnSync("bash", [path.join(SCRIPTS, "update.sh")], { env, encoding: "utf8" })
       : spawnSync("pwsh", ["-NoProfile", "-File", path.join(SCRIPTS, "update.ps1")], { env, encoding: "utf8" });
   const log = fs.existsSync(path.join(dir, "live.log")) ? fs.readFileSync(path.join(dir, "live.log"), "utf8") : "";
-  assert.equal(run.status, 0, `${script}: ${run.stdout}${run.stderr}\n${log}`);
+  if (c.fails) assert.notEqual(run.status, 0, `${script} must fail: ${log}`);
+  else assert.equal(run.status, 0, `${script}: ${run.stdout}${run.stderr}\n${log}`);
   const result = JSON.parse(fs.readFileSync(path.join(dir, "result.json"), "utf8")) as { ok: boolean; log: string };
-  assert.equal(result.ok, true, log);
+  assert.equal(result.ok, !c.fails, log);
+  const serverPid = Number((env as Record<string, string | undefined>).STAGE_UPDATE_SERVER_PID ?? 0);
   const calls = path.join(dir, "npm-calls");
   const marker = path.join(repo, "build/servicecue.failed");
   return {
     calls: fs.existsSync(calls) ? fs.readFileSync(calls, "utf8").trim().split("\n") : [],
     marker: fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : null,
+    serverAlive: serverPid > 0 && alive(serverPid),
+    restartPending: fs.existsSync(path.join(dir, "restart-pending")),
     head: git(repo, "rev-parse", "HEAD").trim(),
+    before,
+    second,
     log: result.log,
   };
 }
@@ -168,6 +276,61 @@ for (const [script, available] of SCRIPT_LIST) {
       assert.match(r.log, /\[update\] manifest-changed\.ts exited 3 - reinstalling and rebuilding/);
       assert.match(r.log, /\[update\] build-inputs\.ts exited 4 - rebuilding/);
     });
+
+    test("a pinned release tag on origin is where the checkout lands", () => {
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tag: { name: "v1.0.1", pushed: true } });
+      assert.equal(r.head, r.second);
+      assert.match(r.log, /\[update\] now on release v1\.0\.1/);
+    });
+
+    test("a pinned release tag at the commit GitHub names is where the checkout lands", () => {
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tag: { name: "v1.0.1", pushed: true, commit: "the-tagged-one" } });
+      assert.equal(r.head, r.second);
+    });
+
+    test("a fetched tag at a commit other than the one GitHub names fails the run, and nothing moves", () => {
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tag: { name: "v1.0.1", pushed: true, commit: "another" }, fails: true });
+      assert.equal(r.head, r.before, "the checkout must not move to a tag GitHub does not name");
+      assert.deepEqual(r.calls, [], "nothing is installed or built");
+      assert.match(r.log, /\[update\] release tag v1\.0\.1 is at [0-9a-f]{12} after the fetch, but GitHub names [0-9a-f]{12} for it - refusing/);
+    });
+
+    test("a restart the server holds leaves the new build installed, a restart pending, and the server running", async () => {
+      const g = await gate({ mayRestart: false, reasons: ["A PCO service is live"] });
+      try {
+        const r = runUpdate(script, { changes: ["README.md"], restart: { url: g.url } });
+        assert.equal(r.head, r.second, "the build is installed");
+        assert.equal(r.serverAlive, true, "the server must not be restarted during a service");
+        assert.equal(r.restartPending, true, "the restart waits for the operator");
+        assert.match(r.log, /\[update\] restart held: the server says a service is under way/);
+      } finally {
+        g.close();
+      }
+    });
+
+    test("a restart the server allows goes ahead", async () => {
+      const g = await gate({ mayRestart: true, reasons: [] });
+      try {
+        const r = runUpdate(script, { changes: ["README.md"], restart: { url: g.url } });
+        assert.equal(r.serverAlive, false, "the server is signalled to restart");
+        assert.equal(r.restartPending, false);
+      } finally {
+        g.close();
+      }
+    });
+
+    test("a server that refuses the connection is down, and is restarted: there is nothing to interrupt", async () => {
+      const r = runUpdate(script, { changes: ["README.md"], restart: { url: await nobody() } });
+      assert.equal(r.serverAlive, false);
+      assert.match(r.log, /\[update\] the server refused the may-restart question/);
+    });
+
+    test("a pinned release tag missing from origin fails the run, and the branch tip is not installed", () => {
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tag: { name: "v1.0.1", pushed: false }, fails: true });
+      assert.equal(r.head, r.before, "the checkout must not move to the branch tip");
+      assert.deepEqual(r.calls, [], "nothing is installed or built");
+      assert.match(r.log, /\[update\] release tag v1\.0\.1 is not on origin after the fetch - refusing/);
+    });
   });
 }
 
@@ -195,6 +358,216 @@ describe("the .mjs forwarders older update scripts call", () => {
       fs.copyFileSync(path.join(SCRIPTS, `${name}.mjs`), path.join(dir, `${name}.mjs`));
       write(dir, `${name}.ts`, "process.exit(3);\n");
       assert.equal(spawnSync(process.execPath, [path.join(dir, `${name}.mjs`)], { input: "", encoding: "utf8" }).status, 3);
+    });
+  }
+});
+
+// install.sh and install.ps1 are the tarball installs' update scripts, and end the
+// same way. They cannot run whole here (they download a release), so their
+// may-restart function is run on its own against the same answers, and held to
+// the same text as update.sh's and update.ps1's so the copies cannot drift.
+describe("the installers ask before they restart, as the update scripts do", () => {
+  const ROOT = path.dirname(SCRIPTS);
+  const fn = (file: string, start: RegExp): string => {
+    const lines = fs.readFileSync(file, "utf8").split("\n");
+    const from = lines.findIndex((l) => start.test(l));
+    assert.ok(from >= 0, `${file} has no ${start}`);
+    const to = lines.findIndex((l, i) => i > from && l === "}");
+    return lines.slice(from, to + 1).join("\n");
+  };
+  const bashFn = (file: string) => fn(file, /^may_restart\(\) \{$/);
+  const psFn = (file: string) => fn(file, /^function Ask-MayRestart \{$/);
+
+  test("install.sh and update.sh carry the same function; install.ps1 and update.ps1 too", () => {
+    assert.equal(bashFn(path.join(ROOT, "install.sh")), bashFn(path.join(SCRIPTS, "update.sh")));
+    assert.equal(psFn(path.join(ROOT, "install.ps1")), psFn(path.join(SCRIPTS, "update.ps1")));
+  });
+
+  const env = (url: string, pid?: number) => ({ ...process.env, STAGE_UPDATE_SERVER_URL: url, STAGE_UPDATE_SERVER_PID: pid === undefined ? "" : String(pid) });
+  const runBash = (url: string, pid?: number) =>
+    runAsync("bash", ["-c", `set -euo pipefail; ${bashFn(path.join(ROOT, "install.sh"))}\nif out="$(may_restart)"; then echo "go|$out"; else echo "hold|$out"; fi`], env(url, pid));
+  const runPs = (url: string, pid?: number) =>
+    runAsync("pwsh", ["-NoProfile", "-Command", `${psFn(path.join(ROOT, "install.ps1"))}\n$g = Ask-MayRestart; "$(if ($g[0]) { 'go' } else { 'hold' })|$($g[1])"`], env(url, pid));
+
+  const shells: [string, (url: string, pid?: number) => Promise<string>, boolean | string][] = [
+    ["install.sh", runBash, true],
+    ["install.ps1", runPs, pwsh || pwshRequired ? true : "pwsh is not installed (CI requires it)"],
+  ];
+  for (const [name, run, available] of shells) {
+    const skip = available === true ? false : String(available);
+    test(`${name}: held during a service, allowed otherwise, and allowed when the server refuses the connection`, { skip }, async () => {
+      const hold = await gate({ mayRestart: false, reasons: ["A PCO service is live"] });
+      const go = await gate({ mayRestart: true, reasons: [] });
+      try {
+        const live = standInServer();
+        assert.match(await run(hold.url, live), /^hold\|restart held: the server says a service is under way/);
+        assert.equal(await run(go.url, live), "go|");
+        assert.match(await run(await nobody(), live), /^go\|the server refused the may-restart question[^:]*: it is down/);
+      } finally {
+        hold.close();
+        go.close();
+      }
+    });
+
+    // A slow server is not a down one. Each case waits out the 10 s ask, so they run at once.
+    test(`${name}: a server that accepts and never answers holds while its process runs, and restarts once it is gone`, { skip }, async () => {
+      const busy = await silent();
+      try {
+        const [whileRunning, unknown, gone] = await Promise.all([run(busy.url, standInServer()), run(busy.url), run(busy.url, gonePid())]);
+        assert.match(whileRunning, /^hold\|restart held: the server did not answer whether it may restart \(.+\) but its process \(pid \d+\) is still running/);
+        assert.match(unknown, /^hold\|restart held: the server did not answer whether it may restart \(.+\) and no server pid was given/);
+        assert.match(gone, /^go\|could not ask the server whether it may restart \(.+\) and its process \(pid \d+\) has exited; restarting/);
+      } finally {
+        busy.close();
+      }
+    });
+  }
+});
+
+// The installers' swap path, run whole: the call to the may-restart function is
+// what a test of the function alone cannot see. A stand-in curl (install.sh) or
+// stand-in cmdlets (install.ps1) serve a fixture release in place of GitHub and
+// pass the may-restart question through to a real server.
+//
+// install.ps1 is not quite whole: off Windows its Administrator check cannot run
+// (WindowsIdentity throws), so that one expression is replaced with $true, and
+// its junction is made as a symlink. Everything from the download to the restart
+// is the real script. Windows PowerShell 5.1 itself is not run here.
+describe("the installers' swap path asks before it restarts", () => {
+  const ROOT = path.dirname(SCRIPTS);
+  const VERSION = "1.0.1";
+  const PLATFORMS = ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64", "win-x64"];
+
+  /** A release archive holding a runtime, and its sha256. */
+  function fixture(dir: string): { archive: string; digest: string } {
+    const pkg = path.join(dir, "pkg");
+    fs.mkdirSync(pkg, { recursive: true });
+    for (const f of ["node", "node.exe"]) fs.writeFileSync(path.join(pkg, f), "#!/bin/sh\n", { mode: 0o755 });
+    const archive = path.join(dir, "fixture.tar.gz");
+    const tar = spawnSync("tar", ["-czf", archive, "-C", pkg, "."], { encoding: "utf8" });
+    assert.equal(tar.status, 0, tar.stderr);
+    const sum = spawnSync("shasum", ["-a", "256", archive], { encoding: "utf8" });
+    const digest = sum.status === 0 ? sum.stdout.split(" ")[0] : spawnSync("sha256sum", [archive], { encoding: "utf8" }).stdout.split(" ")[0];
+    assert.match(digest, /^[0-9a-f]{64}$/);
+    return { archive, digest };
+  }
+
+  function runInstall(script: "install.sh" | "install.ps1", url: string) {
+    const dir = fs.mkdtempSync(path.join(SCRATCH, "swap-"));
+    const { archive, digest } = fixture(dir);
+    const prefix = path.join(dir, "prefix");
+    fs.mkdirSync(prefix);
+    const serverPid = standInServer();
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      STAGE_UPDATE_MODE: "swap",
+      STAGE_VERSION: `v${VERSION}`,
+      STAGE_PREFIX: prefix,
+      STAGE_DATA: path.join(dir, "data"),
+      STAGE_USER: os.userInfo().username,
+      STAGE_UPDATE_RESULT: path.join(dir, "result.json"),
+      STAGE_UPDATE_PROGRESS: path.join(dir, "progress.json"),
+      STAGE_UPDATE_LIVE_LOG: path.join(dir, "live.log"),
+      STAGE_UPDATE_RESTART_PENDING: path.join(dir, "restart-pending"),
+      STAGE_UPDATE_DEFER_RESTART: "",
+      STAGE_UPDATE_SERVER_URL: url,
+      STAGE_UPDATE_SERVER_PID: String(serverPid),
+    };
+    let run;
+    if (script === "install.sh") {
+      // The releases API's pretty-printed form, which install.sh reads line by line.
+      const release = path.join(dir, "release.json");
+      fs.writeFileSync(
+        release,
+        `{\n  "tag_name": "v${VERSION}",\n  "assets": [\n` +
+          PLATFORMS.map((p) => `    {\n      "name": "stage-utility-${VERSION}-${p}.tar.gz",\n      "digest": "sha256:${digest}"\n    }`).join(",\n") +
+          `\n  ]\n}\n`,
+      );
+      const realCurl = spawnSync("sh", ["-c", "command -v curl"], { encoding: "utf8" }).stdout.trim();
+      const bin = path.join(dir, "bin");
+      fs.mkdirSync(bin);
+      fs.writeFileSync(
+        path.join(bin, "curl"),
+        `#!/bin/sh
+case "$*" in
+  *127.0.0.1*) exec "${realCurl}" "$@" ;;
+  *api.github.com*) cat "${release}" ;;
+  *releases/download*) while [ $# -gt 0 ]; do [ "$1" = "-o" ] && out="$2"; shift; done; cp "${archive}" "$out" ;;
+  *) echo "unexpected curl $*" >&2; exit 99 ;;
+esac
+`,
+        { mode: 0o755 },
+      );
+      run = spawnSync("bash", [path.join(ROOT, "install.sh")], { env: { ...env, PATH: `${bin}${path.delimiter}${process.env.PATH}` }, encoding: "utf8" });
+    } else {
+      const source = fs.readFileSync(path.join(ROOT, "install.ps1"), "utf8");
+      const admin = /\$isAdmin = \(\[Security\.Principal\.WindowsPrincipal\][\s\S]*?\.IsInRole\(\[Security\.Principal\.WindowsBuiltInRole\]::Administrator\)/g;
+      assert.equal(source.match(admin)?.length, 1, "install.ps1's Administrator check moved; update this test");
+      const copy = path.join(dir, "install.ps1");
+      fs.writeFileSync(copy, source.replace(admin, "$isAdmin = $true"));
+      const q = (p: string) => `'${p.replace(/'/g, "''")}'`;
+      const shims = `
+function Invoke-WebRequest { param($Uri, $OutFile, [switch]$UseBasicParsing, $TimeoutSec, $MaximumRedirection, $ErrorAction)
+  if ($OutFile) { Copy-Item ${q(archive)} $OutFile; return }
+  Microsoft.PowerShell.Utility\\Invoke-WebRequest -Uri $Uri -TimeoutSec $TimeoutSec -MaximumRedirection $MaximumRedirection -UseBasicParsing -ErrorAction Stop
+}
+function Invoke-RestMethod { param($Uri, $Headers)
+  [pscustomobject]@{ tag_name = "v${VERSION}"; assets = @([pscustomobject]@{ name = "stage-utility-${VERSION}-win-x64.tar.gz"; digest = "sha256:${digest}" }) }
+}
+function New-Item { param($Path, $ItemType, $Target, [switch]$Force)
+  if ($ItemType -eq "Junction") { $ItemType = "SymbolicLink" }
+  $a = @{ Path = $Path; ItemType = $ItemType; Force = $Force }
+  if ($Target) { $a.Target = $Target }
+  Microsoft.PowerShell.Management\\New-Item @a
+}
+# Native tar takes the script's Windows paths literally; pwsh's own cmdlets turn backslashes into slashes.
+function tar { & (Get-Command tar -CommandType Application)[0] @($args | ForEach-Object { $_ -replace '\\\\', '/' }) }
+& ${q(copy)}
+exit $LASTEXITCODE
+`;
+      run = spawnSync("pwsh", ["-NoProfile", "-Command", shims], { env: { ...env, PROCESSOR_ARCHITECTURE: "AMD64", TEMP: dir }, encoding: "utf8" });
+    }
+    const log = fs.existsSync(path.join(dir, "live.log")) ? fs.readFileSync(path.join(dir, "live.log"), "utf8") : "";
+    assert.equal(run.status, 0, `${script}: ${run.stdout}${run.stderr}\n${log}`);
+    const result = JSON.parse(fs.readFileSync(path.join(dir, "result.json"), "utf8").replace(/^\uFEFF/, "")) as { ok: boolean };
+    assert.equal(result.ok, true, log);
+    return {
+      swapped: fs.realpathSync(path.join(prefix, "current")) === fs.realpathSync(path.join(prefix, "releases", VERSION)),
+      serverAlive: alive(serverPid),
+      restartPending: fs.existsSync(path.join(dir, "restart-pending")),
+      log,
+    };
+  }
+
+  const installers: ["install.sh" | "install.ps1", boolean | string][] = [
+    ["install.sh", true],
+    ["install.ps1", pwsh || pwshRequired ? true : "pwsh is not installed (CI requires it)"],
+  ];
+  for (const [script, available] of installers) {
+    const skip = available === true ? false : String(available);
+    test(`${script}: a restart the server holds leaves the release swapped in, a restart pending, and the server running`, { skip }, async () => {
+      const g = await gate({ mayRestart: false, reasons: ["A PCO service is live"] });
+      try {
+        const r = runInstall(script, g.url);
+        assert.equal(r.swapped, true, "the new release is in place");
+        assert.equal(r.serverAlive, true, "the server must not be restarted during a service");
+        assert.equal(r.restartPending, true, "the restart waits for the operator");
+        assert.match(r.log, /^\[update\] restart held: the server says a service is under way/m, "and /log says why");
+      } finally {
+        g.close();
+      }
+    });
+
+    test(`${script}: a restart the server allows goes ahead`, { skip }, async () => {
+      const g = await gate({ mayRestart: true, reasons: [] });
+      try {
+        const r = runInstall(script, g.url);
+        assert.equal(r.swapped, true);
+        assert.equal(r.serverAlive, false, "the server is signalled to restart");
+        assert.equal(r.restartPending, false);
+      } finally {
+        g.close();
+      }
     });
   }
 });

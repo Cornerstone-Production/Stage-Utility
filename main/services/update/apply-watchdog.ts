@@ -18,8 +18,13 @@
 
 import { plural } from "../plural.js";
 
-/** No progress file change, no log growth, no result, for this long → dead. */
+/** No progress file change, no log growth, no result, for this long → marked
+ *  stalled: the UI leaves "updating" and the log says so. Nothing is killed. */
 export const STALL_TIMEOUT_MS = 10 * 60 * 1000;
+
+/** Silent this long → the script and everything it started are stopped. Far
+ *  past any quiet-but-healthy step (npm ci prints nothing until it is done). */
+export const HARD_STALL_MS = 60 * 60 * 1000;
 
 export class ApplyWatchdog {
   private lastActivityAt = 0;

@@ -16,6 +16,7 @@
 
 import "./attendance-store.js";
 import "./automation-log.js";
+import "./automation-once-store.js";
 import "./automation-store.js";
 import "./baptism-store.js";
 import "./baptism-triggers-store.js";

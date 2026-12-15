@@ -54,6 +54,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { logToServer } from "./client-log";
+import { tickOnBoundary } from "./use-now";
 
 /**
  * How far back samples are kept, in both pools.
@@ -497,10 +498,10 @@ export function useServerNow(intervalMs = 1000, enabled = true): number {
   const [now, setNow] = useState(() => serverClock.now());
   useEffect(() => {
     if (!enabled) return;
-    // Cleanup is load-bearing: the operator app is a persistent shell, so an
-    // interval that outlives its component runs for the whole service.
-    const id = setInterval(() => setNow(serverClock.now()), intervalMs);
-    return () => clearInterval(id);
+    // Cleanup is load-bearing: the operator app is a persistent shell, so a
+    // timer that outlives its component runs for the whole service. Ticks land
+    // on the server's second, not on whatever instant the page mounted.
+    return tickOnBoundary(() => serverClock.now(), intervalMs, () => setNow(serverClock.now()));
   }, [intervalMs, enabled]);
   // And redraw on a correction rather than at the next tick. A calendar ticks
   // once a MINUTE, so without this a display whose clock is days out marks the

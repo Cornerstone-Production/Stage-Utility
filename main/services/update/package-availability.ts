@@ -17,6 +17,8 @@
 
 import type { ReleaseInfo } from "./release-check.js";
 import { compareTags, parseTag, releaseTagOf } from "../release-tags.js";
+import { readCapped } from "../capped-download.js";
+import { errorMessage } from "../errors.js";
 
 /** The archive name build-artifacts.sh publishes for a platform. */
 export function platformAsset(version: string, platform: NodeJS.Platform, arch: string): string | null {
@@ -69,23 +71,34 @@ export function tapFormulaUrl(formula: string): string {
   return `https://raw.githubusercontent.com/${TAP_REPO}/main/Formula/${formula}.rb`;
 }
 
+/** A formula is about 3 KB; anything near this is not a formula. */
+export const TAP_FORMULA_MAX_BYTES = 64 * 1024;
+
+/** What reading the tap found: the version, or why there is none. */
+export type TapRead = { version: string; failure: null } | { version: null; failure: string };
+
+/** The fetch the tap read needs: a real Response, so the body can be capped. */
+export type TapFetch = (url: string, init: { redirect: "error"; signal: AbortSignal }) => Promise<Response>;
+
 /**
- * The version the tap would install right now, or null when it cannot be read.
+ * The version the tap would install right now, or why it cannot be read.
  *
  * Read from the tap over HTTP rather than from the local clone: the clone is
  * only refreshed by `brew update`, so a stale one would report a lag that is
- * not real (or miss one that is). Null on any failure — an unreadable tap must
- * never manufacture a "still building" warning.
+ * not real (or miss one that is). A failure carries no version — an unreadable
+ * tap must never manufacture a "still building" warning — and is returned for
+ * the caller to log. Redirects are refused (raw.githubusercontent.com answers
+ * the formula directly) and the body is capped.
  */
-export async function fetchTapVersion(
-  formula: string,
-  doFetch: (url: string) => Promise<{ ok: boolean; text(): Promise<string> }>,
-): Promise<string | null> {
+export async function fetchTapVersion(formula: string, doFetch: TapFetch = fetch): Promise<TapRead> {
   try {
-    const res = await doFetch(tapFormulaUrl(formula));
-    if (!res.ok) return null;
-    return /^\s*version\s+"([^"]+)"/m.exec(await res.text())?.[1] ?? null;
-  } catch {
-    return null;
+    const res = await doFetch(tapFormulaUrl(formula), { redirect: "error", signal: AbortSignal.timeout(10_000) });
+    if (!res.ok) return { version: null, failure: `the tap answered ${res.status}` };
+    const body = await readCapped(res, TAP_FORMULA_MAX_BYTES);
+    if (!body) return { version: null, failure: `the formula is over ${TAP_FORMULA_MAX_BYTES / 1024} KB` };
+    const version = /^\s*version\s+"([^"]+)"/m.exec(body.toString("utf8"))?.[1];
+    return version ? { version, failure: null } : { version: null, failure: "the formula has no version line" };
+  } catch (err) {
+    return { version: null, failure: errorMessage(err) };
   }
 }

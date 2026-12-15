@@ -15,7 +15,9 @@ import type { UpdateStatus } from "../../types/stage.js";
 import { GITHUB_API_REPO, rateLimitMessage } from "../github-repo.js";
 import { compareTags, latestOnTrack, newerThan, releaseTagOf, type ParsedTag } from "../release-tags.js";
 import { parseReleaseIntro, parseReleaseSections, mergeReleaseSections, type ReleaseSection } from "./release-notes.js";
-import { parseJsonResponse } from "../parse-json.js";
+import { parseJson } from "../parse-json.js";
+import { readCapped } from "../capped-download.js";
+import { errorMessage } from "../errors.js";
 
 const RELEASES_URL = `${GITHUB_API_REPO}/releases?per_page=30`;
 // The list endpoint is newest-first regardless of prerelease flag, so when many
@@ -211,11 +213,14 @@ export function packagedUpdateStatus(
  *  canned responses without touching the network. */
 export type FetchLike = (
   url: string,
-  init: { headers: Record<string, string>; signal: AbortSignal },
+  init: { headers: Record<string, string>; signal: AbortSignal; redirect: "error" },
 ) => Promise<{
   ok: boolean;
   status: number;
   text(): Promise<string>;
+  /** Present on a real Response: read through readCapped so an oversized answer
+   *  stops being read. Canned test answers go through text() and the same cap. */
+  body?: ReadableStream<Uint8Array> | null;
   /** Optional so the canned responses in tests need not grow a header bag. */
   headers?: { get(name: string): string | null };
 }>;
@@ -244,7 +249,16 @@ export function clearReleaseCache(): void {
   conditional.clear();
 }
 
-function getJson(url: string, doFetch: FetchLike) {
+/** The most a GitHub API answer may weigh. The releases page, notes and all,
+ *  is about 0.7 MB; this leaves room for it to grow without reading without end. */
+export const GITHUB_ANSWER_MAX_BYTES = 4 * 1024 * 1024;
+
+/**
+ * One GitHub API request. Redirects are refused: api.github.com answers these
+ * URLs directly, and a redirect is somewhere else answering for it. The thrown
+ * message says so, and every caller logs it on [updater].
+ */
+async function getJson(url: string, doFetch: FetchLike) {
   const headers: Record<string, string> = {
     Accept: "application/vnd.github+json",
     "User-Agent": "stage-utility-updater",
@@ -252,7 +266,27 @@ function getJson(url: string, doFetch: FetchLike) {
   // Only when we have something to compare against. A 304 costs no quota.
   const known = conditional.get(url);
   if (known) headers["If-None-Match"] = known.etag;
-  return doFetch(url, { headers, signal: AbortSignal.timeout(15_000) });
+  try {
+    return await doFetch(url, { headers, signal: AbortSignal.timeout(15_000), redirect: "error" });
+  } catch (err) {
+    if (/redirect/i.test(errorMessage((err as { cause?: unknown }).cause ?? err))) {
+      throw new Error(`GitHub answered ${url} with a redirect, which is refused`, { cause: err });
+    }
+    throw err;
+  }
+}
+
+/** The answer's text, or a throw once it passes GITHUB_ANSWER_MAX_BYTES. */
+async function cappedText(url: string, res: Parameters<typeof bodyOf>[1]): Promise<string> {
+  const over = () => new Error(`GitHub's answer for ${url} is over ${GITHUB_ANSWER_MAX_BYTES / (1024 * 1024)} MB; not read`);
+  if (res.body) {
+    const buf = await readCapped(res as unknown as Response, GITHUB_ANSWER_MAX_BYTES);
+    if (!buf) throw over();
+    return buf.toString("utf8");
+  }
+  const text = await res.text();
+  if (Buffer.byteLength(text) > GITHUB_ANSWER_MAX_BYTES) throw over();
+  return text;
 }
 
 /**
@@ -262,7 +296,13 @@ function getJson(url: string, doFetch: FetchLike) {
  */
 async function bodyOf(
   url: string,
-  res: { ok: boolean; status: number; text(): Promise<string>; headers?: { get(n: string): string | null } },
+  res: {
+    ok: boolean;
+    status: number;
+    text(): Promise<string>;
+    body?: ReadableStream<Uint8Array> | null;
+    headers?: { get(n: string): string | null };
+  },
 ): Promise<unknown | null> {
   if (res.status === 304) {
     const known = conditional.get(url);
@@ -271,7 +311,7 @@ async function bodyOf(
     return known ? known.body : null;
   }
   if (!res.ok) return null;
-  const body = await parseJsonResponse(res, "GitHub's answer");
+  const body = parseJson(await cappedText(url, res), "GitHub's answer");
   const etag = res.headers?.get("etag");
   if (etag) conditional.set(url, { etag, body });
   return body;
@@ -356,4 +396,37 @@ export async function fetchReleaseByTag(tag: string, doFetch: FetchLike = fetch)
   const [release] = parseReleases([await bodyOf(url, res)]);
   if (release?.tag !== tag) throw new Error(`Release read failed: GitHub's answer is not the release ${tag}`);
   return release;
+}
+
+const SHA = /^[0-9a-f]{40}$/;
+
+/**
+ * The commit GitHub names for a release tag, for the update script to check the
+ * tag it fetched against.
+ *
+ * The releases API does not carry it: `target_commitish` is the branch the
+ * release was cut from ("main"), not a commit. The tag's ref does. A lightweight
+ * tag points straight at its commit; an annotated one points at a tag object,
+ * read once more to reach the commit. Two requests at most, each under the same
+ * timeout and conditional cache as the list.
+ *
+ * Throws when GitHub has no such tag, answers anything else, or names something
+ * that is not a commit.
+ */
+export async function fetchTagCommit(tag: string, doFetch: FetchLike = fetch): Promise<string> {
+  let url = `${GITHUB_API_REPO}/git/ref/tags/${encodeURIComponent(tag)}`;
+  for (let hop = 0; hop < 2; hop++) {
+    const res = await getJson(url, doFetch);
+    if (!res.ok && res.status !== 304) {
+      const quota = res.status === 403 ? rateLimitMessage(res) : null;
+      throw new Error(quota ? `Tag read failed: ${quota}` : `Tag read failed: GitHub answered ${res.status} for ${tag}`);
+    }
+    const object = ((await bodyOf(url, res)) as { object?: { sha?: unknown; type?: unknown } } | null)?.object;
+    const sha = typeof object?.sha === "string" && SHA.test(object.sha) ? object.sha : null;
+    if (!sha) throw new Error(`Tag read failed: GitHub's answer for ${tag} names no commit`);
+    if (object?.type === "commit") return sha;
+    if (object?.type !== "tag") break;
+    url = `${GITHUB_API_REPO}/git/tags/${sha}`;
+  }
+  throw new Error(`Tag read failed: GitHub's answer for ${tag} names no commit`);
 }

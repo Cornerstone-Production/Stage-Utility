@@ -30,7 +30,8 @@ tempDataDir("stage-cal-cast-", { home: true });
 
 const { calendarBroadcaster, CALENDAR_CHANNEL } = await import("./calendar-broadcaster.js");
 const { stageController } = await import("./stage-controller.js");
-const { pcoService } = await import("./pco-service.js");
+const { pcoHttp } = await import("./pco-http.js");
+const { pcoLive } = await import("./pco-live.js");
 const { addBroadcastListener, setSubscriberCheck } = await import("./broadcaster.js");
 const { settingsStore } = await import("./settings-store.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
@@ -354,31 +355,31 @@ describe("what the grid is built from changing", () => {
 
   beforeEach(() => {
     ctl.refreshServiceWindows = async () => {};
-    setPcoAccount(pcoService, null, null);
+    setPcoAccount(pcoHttp, null, null);
   });
 
   it("connecting credentials refreshes the grid once", async () => {
-    pcoService.configure("app-1", "secret-1");
+    pcoHttp.configure("app-1", "secret-1");
     assert.equal(await startedRead(), true);
     assert.equal(reads, 1);
     assert.equal(frames.length, 1);
   });
 
   it("clearing credentials refreshes the grid once", async () => {
-    pcoService.configure("app-1", "secret-1");
+    pcoHttp.configure("app-1", "secret-1");
     await startedRead();
     reads = 0;
-    pcoService.configure(null, null);
+    pcoHttp.configure(null, null);
     assert.equal(await startedRead(), true);
     assert.equal(reads, 1);
   });
 
   it("applying the same credentials again refreshes nothing", async () => {
-    pcoService.configure("app-1", "secret-1");
+    pcoHttp.configure("app-1", "secret-1");
     await startedRead();
     reads = 0;
-    pcoService.setCountdownTarget("service-time");
-    pcoService.configure("app-1", "secret-1");
+    pcoLive.setCountdownTarget("service-time");
+    pcoHttp.configure("app-1", "secret-1");
     assert.equal(await startedRead(), false);
     assert.equal(reads, 0);
   });
@@ -398,17 +399,17 @@ describe("what the grid is built from changing", () => {
 
   it("a change does not force past the subscriber gate", async () => {
     setSubscriberCheck(() => false);
-    pcoService.configure("app-2", "secret-2");
+    pcoHttp.configure("app-2", "secret-2");
     await startedRead();
     setSubscriberCheck(() => true);
     assert.equal(reads, 0);
   });
 
   it("a secret rotated under the same app id refreshes the grid", async () => {
-    pcoService.configure("app-1", "secret-1");
+    pcoHttp.configure("app-1", "secret-1");
     await startedRead();
     reads = 0;
-    pcoService.configure("app-1", "secret-2");
+    pcoHttp.configure("app-1", "secret-2");
     assert.equal(await startedRead(), true);
     assert.equal(reads, 1);
   });
