@@ -514,10 +514,15 @@ export function logBuiltinCues(stored: readonly Rule[]): void {
  */
 export function builtinUnavailable(rule: Pick<Rule, "id">): string | null {
   if (!isBuiltinRule(rule)) return null;
-  const base = rule.id.slice(BUILTIN_ID_PREFIX.length);
+  return offline(rule.id.slice(BUILTIN_ID_PREFIX.length))
+    ? "Planning Center is not connected, so there is no Live to advance"
+    : null;
+}
+
+/** Is this built-in's base waiting on an integration that is not connected? */
+function offline(base: string): boolean {
   const needs = FIXED_BUTTONS.find((b) => b.base === base)?.pressableWhile;
-  if (needs === undefined || builtinCuesDeps.connected().has(needs)) return null;
-  return "Planning Center is not connected, so there is no Live to advance";
+  return needs !== undefined && !builtinCuesDeps.connected().has(needs);
 }
 
 /** The tone for a built-in switch's base, or undefined for the default one. */
@@ -565,7 +570,8 @@ export function __resetBuiltinCues(): void {
 /**
  * The OFFERED set, as one comparable string.
  *
- * The cue names themselves, not the inputs they are derived from. Built from
+ * The cue names themselves (and which are unpressable), not the inputs they
+ * are derived from. Built from
  * the inputs, this said "something changed" for every integration in the app:
  * switching ProPresenter on offers no built-in and must not make every Home
  * Assistant entity re-read, and a ProVideoPlayer that drops off the network
@@ -578,7 +584,13 @@ export function __resetBuiltinCues(): void {
  */
 function signature(): string {
   const { switches, buttons } = offeredDefs();
-  return [...switches.map((s) => s.base), ...buttons.map((b) => b.base)].join(",");
+  // `!` marks a built-in offered but not pressable: its `available` is part of
+  // the manifest, so a flip must move the version for an integration to
+  // refetch. The id stays, so nothing is dropped and re-added.
+  return [
+    ...switches.map((s) => s.base),
+    ...buttons.map((b) => (offline(b.base) ? `${b.base}!` : b.base)),
+  ].join(",");
 }
 
 let lastSignature: string | null = null;

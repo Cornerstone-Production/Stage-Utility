@@ -456,7 +456,7 @@ describe("Next item while Planning Center comes and goes", () => {
     assert.equal((await nextItem())!.available, true);
   });
 
-  test("a disconnect and reconnect changes neither the cue set nor the version", async () => {
+  test("a disconnect and reconnect keep every id and flip only available", async () => {
     CONFIGURED = new Set(["planning-center"]);
     CONNECTED = new Set(["planning-center"]);
     __resetBuiltinCues();
@@ -467,18 +467,36 @@ describe("Next item while Planning Center comes and goes", () => {
       return [...m.switches.map((s) => s.id), ...m.buttons.map((b) => b.id)].sort();
     };
     const before = await ids();
-    const version = manifestVersion();
-    events = [];
     CONNECTED = new Set();
     broadcast("integrations:state-changed", []);
     await settle();
     assert.deepEqual(await ids(), before, "the disconnect changed the cue set");
+    assert.equal((await nextItem())!.available, false);
     CONNECTED = new Set(["planning-center"]);
     broadcast("integrations:state-changed", []);
     await settle();
     assert.deepEqual(await ids(), before, "the reconnect changed the cue set");
-    assert.equal(manifestVersion(), version, "a reconnect moved the manifest version");
-    assert.deepEqual(events, []);
+    assert.equal((await nextItem())!.available, true);
+  });
+
+  test("the version moves when Next item's availability changes", async () => {
+    CONFIGURED = new Set(["planning-center"]);
+    CONNECTED = new Set(["planning-center"]);
+    __resetBuiltinCues();
+    broadcast("integrations:state-changed", []);
+    await settle();
+    events = [];
+    const v0 = manifestVersion();
+    CONNECTED = new Set();
+    broadcast("integrations:state-changed", []);
+    await settle();
+    const v1 = manifestVersion();
+    assert.equal(v1 > v0, true, "a disconnect did not move the version");
+    assert.equal(events.some((e) => e.type === "manifest"), true);
+    CONNECTED = new Set(["planning-center"]);
+    broadcast("integrations:state-changed", []);
+    await settle();
+    assert.equal(manifestVersion() > v1, true, "a reconnect did not move the version");
   });
 
   test("an unconfigured Planning Center offers nothing", async () => {

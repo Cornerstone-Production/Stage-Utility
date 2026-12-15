@@ -384,21 +384,23 @@ describe("the set changing", () => {
     assert.equal(CHANGED, 0);
   });
 
-  test("Planning Center disconnecting and reconnecting announces nothing", () => {
-    // The offered set follows CONFIGURED, so a reconnect cannot move it: a
-    // Next item that left Home Assistant on every drop broke the automations
-    // naming it.
+  test("Planning Center disconnecting and reconnecting announces its availability, not a new set", () => {
     builtinInputsChanged();
+    const names = () => cueNames(builtinCueRules([])).sort();
+    const before = names();
     CONNECTED = new Set();
     builtinInputsChanged();
-    assert.equal(CHANGED, 0, "a disconnect announced a change");
+    assert.equal(CHANGED, 1, "a disconnect did not announce that Next item is unavailable");
+    assert.deepEqual(names(), before, "a disconnect changed which cues are offered");
     CONNECTED = new Set(["planning-center"]);
     builtinInputsChanged();
-    assert.equal(CHANGED, 0, "a reconnect announced a change");
-    // Taking the credentials away is a real change to what is offered.
+    assert.equal(CHANGED, 2, "a reconnect did not announce that Next item is available");
+    assert.deepEqual(names(), before, "a reconnect changed which cues are offered");
+    // Taking the credentials away removes the cue.
     CONFIGURED = new Set();
     builtinInputsChanged();
-    assert.equal(CHANGED, 1);
+    assert.equal(CHANGED, 3);
+    assert.equal(names().includes("pco_advance"), false);
   });
 
   test("PVP going offline and back announces nothing", () => {
