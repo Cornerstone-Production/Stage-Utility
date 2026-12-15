@@ -357,14 +357,14 @@ describe("the token gate on a call", () => {
 //    emits, which is the documented integration path.
 
 describe("the secrets file will not take the write", () => {
-  const realSetSecret = secretsStore.setSecret.bind(secretsStore);
+  const realUpdateSecret = secretsStore.updateSecret.bind(secretsStore);
 
   test("the cue still fires, and BOTH fields of touch's answer are the failure", async () => {
     // The unit half: two fields, and the detail is the operator's whole
     // evidence. `{ ok: false }` with an empty detail is a line in the log that
     // says nothing.
     const minted = await cueTokens.mint("Read-only disk");
-    secretsStore.setSecret = async () => {
+    secretsStore.updateSecret = async () => {
       throw new Error("EROFS: read-only file system, open 'secrets.bin'");
     };
     try {
@@ -372,7 +372,7 @@ describe("the secrets file will not take the write", () => {
       assert.equal(touched.ok, false);
       assert.match(touched.detail, /could not record token use: EROFS: read-only file system/);
     } finally {
-      secretsStore.setSecret = realSetSecret;
+      secretsStore.updateSecret = realUpdateSecret;
     }
   });
 
@@ -383,14 +383,14 @@ describe("the secrets file will not take the write", () => {
     const realWarn = console.warn;
     let r;
     try {
-      secretsStore.setSecret = async () => {
+      secretsStore.updateSecret = async () => {
         throw new Error("ENOSPC: no space left on device");
       };
       console.warn = (...a: unknown[]) => void warns.push(a.map(String).join(" "));
       r = await call("projectors_on", { headers: { authorization: `Bearer ${minted.secret}` } });
     } finally {
       console.warn = realWarn;
-      secretsStore.setSecret = realSetSecret;
+      secretsStore.updateSecret = realUpdateSecret;
     }
 
     // The cue FIRED. A write that failed must never stop a projector turning on.
@@ -425,6 +425,65 @@ describe("the secrets file will not take the write", () => {
     //
     // What the operator actually has either way is the two things above: the
     // `detail` in the answer and the [cues] line in the log.
+  });
+});
+
+// ── Two token writes at once ──────────────────────────────────────────────────
+//
+// mint, revoke and touch each rewrite the whole list. Built from a read taken
+// before an await, a touch landing after a revoke wrote the revoked token back,
+// and one landing after a mint wrote the new token out. Each test holds touch's
+// read of the list open while the other write lands, then lets it finish.
+
+/** Hold the next read of the secrets until the returned function is called. */
+function holdNextSecretsRead(): () => void {
+  const real = secretsStore.getSecrets.bind(secretsStore);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let armed = true;
+  secretsStore.getSecrets = async (id) => {
+    const value = await real(id);
+    if (armed) {
+      armed = false;
+      await held;
+    }
+    return value;
+  };
+  return () => {
+    release();
+    secretsStore.getSecrets = real;
+  };
+}
+
+describe("a touch landing beside another token write", () => {
+  test("a token revoked while a call with it records its use stays revoked", async () => {
+    const minted = await cueTokens.mint("Being revoked");
+    const release = holdNextSecretsRead();
+    let touching: Promise<{ ok: boolean; detail: string }>;
+    try {
+      touching = cueTokens.touch(minted.token.id);
+      assert.equal(await cueTokens.revoke(minted.token.id), true);
+    } finally {
+      release();
+    }
+    await touching;
+    assert.equal(await cueTokens.verify(minted.secret), null, "the revoked token works again");
+  });
+
+  test("a token minted while a call records its use is still there", async () => {
+    const using = await cueTokens.mint("In use");
+    const release = holdNextSecretsRead();
+    let touching: Promise<{ ok: boolean; detail: string }>;
+    let fresh: Awaited<ReturnType<typeof cueTokens.mint>>;
+    try {
+      touching = cueTokens.touch(using.token.id);
+      fresh = await cueTokens.mint("Minted meanwhile");
+    } finally {
+      release();
+    }
+    assert.deepEqual(await touching, { ok: true, detail: "" });
+    assert.equal((await cueTokens.verify(fresh.secret))?.label, "Minted meanwhile", "the minted token was lost");
+    assert.notEqual((await cueTokens.list()).find((t) => t.id === using.token.id)?.lastUsedAt, null);
   });
 });
 

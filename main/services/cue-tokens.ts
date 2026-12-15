@@ -123,37 +123,45 @@ export function refusalReason(authorization: string | undefined): string {
   return "token not recognised — minted on another server, revoked, or mistyped";
 }
 
+/** The stored list, from the text secrets.bin holds for it. Throws when it will not parse. */
+function parseList(raw: string | undefined): CueTokenRecord[] {
+  if (!raw) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    // Not swallowed: a token list that will not parse means every caller is
+    // about to get a 401, and the operator has to be told which failure that
+    // is. Rethrown so the route answers 500 rather than "your token is wrong".
+    // A fixed sentence with no cause: JSON.parse's message quotes the stored
+    // list, which is secret material out of secrets.bin.
+    throw new Error("command tokens are unreadable: the stored list is not valid JSON");
+  }
+  if (!Array.isArray(parsed)) return [];
+  return parsed.filter((t): t is CueTokenRecord => {
+    const o = t as Record<string, unknown> | null;
+    return (
+      !!o &&
+      typeof o === "object" &&
+      typeof o.id === "string" &&
+      typeof o.label === "string" &&
+      typeof o.hash === "string"
+    );
+  });
+}
+
 class CueTokenStore {
   private async read(): Promise<CueTokenRecord[]> {
-    const secrets = await secretsStore.getSecrets(SLOT);
-    const raw = secrets[KEY];
-    if (!raw) return [];
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      // Not swallowed: a token list that will not parse means every caller is
-      // about to get a 401, and the operator has to be told which failure that
-      // is. Rethrown so the route answers 500 rather than "your token is wrong".
-      // A fixed sentence with no cause: JSON.parse's message quotes the stored
-      // list, which is secret material out of secrets.bin.
-      throw new Error("command tokens are unreadable: the stored list is not valid JSON");
-    }
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter((t): t is CueTokenRecord => {
-      const o = t as Record<string, unknown> | null;
-      return (
-        !!o &&
-        typeof o === "object" &&
-        typeof o.id === "string" &&
-        typeof o.label === "string" &&
-        typeof o.hash === "string"
-      );
-    });
+    return parseList((await secretsStore.getSecrets(SLOT))[KEY]);
   }
 
-  private async write(list: CueTokenRecord[]): Promise<void> {
-    await secretsStore.setSecret(SLOT, KEY, JSON.stringify(list));
+  /** Change the list as the secrets write queue holds it, never as read before an await:
+   *  a touch built on a read from before a revoke put the revoked token back. */
+  private async change(change: (list: CueTokenRecord[]) => CueTokenRecord[] | null): Promise<void> {
+    await secretsStore.updateSecret(SLOT, KEY, (raw) => {
+      const next = change(parseList(raw));
+      return next === null ? null : JSON.stringify(next);
+    });
   }
 
   /** Labels, ids and last use. Never a hash — there is no route that returns one. */
@@ -179,19 +187,21 @@ class CueTokenStore {
       createdAt: new Date().toISOString(),
       lastUsedAt: null,
     };
-    await this.write([...(await this.read()), record]);
+    await this.change((list) => [...list, record]);
     console.log(`[cues] minted a token for "${scrub(clean)}"`);
     return { token: summarise(record), secret };
   }
 
   /** Revoke by id. Returns whether anything was removed. */
   async revoke(id: string): Promise<boolean> {
-    const list = await this.read();
-    const next = list.filter((t) => t.id !== id);
-    if (next.length === list.length) return false;
-    await this.write(next);
-    console.log("[cues] revoked a token");
-    return true;
+    let removed = false;
+    await this.change((list) => {
+      const next = list.filter((t) => t.id !== id);
+      removed = next.length < list.length;
+      return removed ? next : null;
+    });
+    if (removed) console.log("[cues] revoked a token");
+    return removed;
   }
 
   /**
@@ -218,12 +228,13 @@ class CueTokenStore {
    */
   async touch(id: string): Promise<{ ok: boolean; detail: string }> {
     try {
-      const list = await this.read();
-      const t = list.find((x) => x.id === id);
-      if (!t) return { ok: false, detail: "token no longer exists" };
-      t.lastUsedAt = new Date().toISOString();
-      await this.write(list);
-      return { ok: true, detail: "" };
+      let found = false;
+      const at = new Date().toISOString();
+      await this.change((list) => {
+        found = list.some((t) => t.id === id);
+        return found ? list.map((t) => (t.id === id ? { ...t, lastUsedAt: at } : t)) : null;
+      });
+      return found ? { ok: true, detail: "" } : { ok: false, detail: "token no longer exists" };
     } catch (e) {
       return { ok: false, detail: `could not record token use: ${errorMessage(e)}` };
     }
