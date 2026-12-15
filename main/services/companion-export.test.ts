@@ -400,6 +400,11 @@ describe("customVariableNames", () => {
 });
 
 describe("parseVariableRef", () => {
+  test("rejects names made entirely of dots", () => {
+    const refs = [".", "custom:..", "Device:...", "internal:."];
+    assert.deepEqual(refs.map(parseVariableRef), [null, null, null, null]);
+  });
+
   test("a bare name stays a CUSTOM variable", () => {
     // Every binding written before module variables could be named is a bare
     // name, and each has to go on meaning exactly what it meant.

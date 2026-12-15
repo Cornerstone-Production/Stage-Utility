@@ -1089,14 +1089,14 @@ export function importedCueNames(label: string, pageName: string): string[] {
  *
  * Letters, digits, `_`, `-` and `.`, which is Companion's own rule for the name
  * inside `$(custom:…)`. Bounded in length because the name is pasted into a URL
- * path (`/api/custom-variable/<name>/value`) — that is this app's reason for a
- * cap, not Companion's rule, and 100 is longer than any name a person types.
+ * path (`/api/custom-variable/<name>/value`). Dot-only names are also refused
+ * so a variable name stays a path component.
  *
  * Lives here rather than beside the cue that binds one, because this is the
  * module that knows what Companion's document says. cue-pairs.ts validates a
  * binding with it and companion-api.ts refuses to fetch a name it rejects.
  */
-const COMPANION_VARIABLE_RE = /^[A-Za-z0-9_.-]{1,100}$/;
+const COMPANION_VARIABLE_RE = /^(?!\.+$)[A-Za-z0-9_.-]{1,100}$/;
 
 /** Is this a name Companion could have as a custom variable? */
 export function isCompanionVariableName(name: string): boolean {

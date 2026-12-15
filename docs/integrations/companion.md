@@ -584,7 +584,8 @@ A binding names one of two things:
 | `Booth-Overhead-Light:power_state` | a **module variable** — one a connection publishes for itself |
 
 A bare name is a custom variable, so every binding written before module
-variables could be named goes on meaning what it meant.
+variables could be named goes on meaning what it meant. A variable name can include
+dots and must contain at least one character other than a dot.
 
 #### Inferred, from what the button drives
 
