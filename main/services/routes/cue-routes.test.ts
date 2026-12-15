@@ -49,6 +49,7 @@ const { cueStates, SETTLE_MS } = await import("../cue-states.js");
 const { __resetWatches, stateProbeDeps } = await import("../companion-state-probe.js");
 const { reaperDeps, reaperService } = await import("../reaper-service.js");
 const { builtinCuesDeps, __resetBuiltinCues } = await import("../builtin-cues.js");
+const { onceStore } = await import("../automation-once-store.js");
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────
 
@@ -2997,6 +2998,35 @@ describe("a bound cue does not press when the device is already there", () => {
       press.release();
       press.restore();
     }
+  });
+
+  test("a repeat after the press returns, while its once-per-service record is still saving, presses nothing", async (t) => {
+    // The press stopped counting as in flight before that write landed, and only
+    // counted as just pressed after it, so a repeat in between pressed again.
+    await withPair();
+    const on = automationEngine.listRules().find((r) => r.name === "projectors_on")!;
+    await automationEngine.updateRule(on.id, { oncePerService: true });
+    setPco({ mode: "preservice", serviceTimeId: "st-once", serviceTimeStartsAt: "2099-01-01T00:00:00.000Z", targetAt: null });
+    variables.projectors_state = "off";
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    const real = onceStore.update.bind(onceStore);
+    const write = t.mock.method(onceStore, "update", async (...args: Parameters<typeof real>) => {
+      await gate;
+      return real(...args);
+    });
+    const first = call("projectors_on");
+    while (presses.length === 0) await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(write.mock.callCount(), 1, "the rule's once-per-service write never started");
+    // A second, separate on-call can only be a repeat of the same state; the
+    // rule's own once-per-service would refuse it, so ask the half with none.
+    await automationEngine.updateRule(on.id, { oncePerService: false });
+    const repeat = (await call("projectors_on")).json as Record<string, unknown>;
+    release();
+    await first;
+    assert.equal(presses.length, 1, "a repeat pressed the toggle again while the first call was finishing");
+    assert.equal(String(repeat.detail), "already on (just pressed)");
   });
 
   test("the OPPOSITE half while a press is in flight still presses", async () => {

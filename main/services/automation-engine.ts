@@ -967,6 +967,12 @@ class AutomationEngine {
       result = await this.runAction(rule, `call by ${opts.caller}`, opts.caller);
     } finally {
       if (desired && inFlight) {
+        // THE PRESS IS REMEMBERED: what the variable holds is from before it,
+        // so the press is what a repeat is compared against for SETTLE_MS, and
+        // cue-states re-reads until the device catches up. Only a press that
+        // reached a device (this entry exists only outside simulate). In the same
+        // turn as it stops being the press in flight, so no repeat finds neither.
+        if (result?.ok) cueStates.noteCommand(desired);
         inFlight.settle(result ?? { ok: false, detail: "the press did not finish" });
         if (this.pressing.get(desired.base) === inFlight) this.pressing.delete(desired.base);
       }
@@ -982,22 +988,11 @@ class AutomationEngine {
         ? "dispatched (simulated)"
         : "dispatched";
     console.log(`[cues] ${scrub(said)} by ${scrub(opts.caller)}: ${scrub(verdict)}`);
-    // THE PRESS IS REMEMBERED. What the variable holds is now a value from
-    // BEFORE it, for as long as Companion takes to poll the device, so this
-    // drops the cached answer, is what the next repeat is compared against for
-    // eight seconds, and starts the one-second re-read that notices the device
-    // catching up. See SETTLE_MS.
-    //
-    // Only when something REALLY reached a device: a simulated call and a failed
-    // action both leave the cached state accurate, and a window opened by
-    // either would have the app overriding a truthful reading with a command
-    // nothing carried out.
-    if (desired && result.ok && !this.settings.simulate) cueStates.noteCommand(desired);
     // A pair with NO binding whose connections the verified table does not
     // cover: the press is what learning has to watch, because a variable's two
     // values can only be read off a device that has just been told to move.
     // Fire and forget — the window is eight seconds and the caller is a voice
-    // assistant holding the line. Same three conditions as the command above:
+    // assistant holding the line. Same three conditions as the settling command:
     // a simulated or failed press moved nothing, so there is nothing to watch.
     if (!desired && result.ok && !this.settings.simulate) {
       const learning = this.learningPressOf(rule);
