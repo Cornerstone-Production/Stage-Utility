@@ -17,6 +17,7 @@ const { automationLog } = await import("./automation-log.js");
 const { AUTOMATION_TRIGGERS } = await import("./automation-triggers.js");
 const { AUTOMATION_ACTIONS } = await import("./automation-actions.js");
 const { automationStore } = await import("./automation-store.js");
+const { onceStore } = await import("./automation-once-store.js");
 
 // A trigger that fires on ANY snapshot, ignoring prev entirely. The real triggers
 // all carry their own `prev === null` guard, which means they mask whether the
@@ -187,6 +188,32 @@ describe("suppression", () => {
     const after = JSON.parse(await fs.readFile(path.join(DATA, "automation-once-per-service.json"), "utf8")) as [string, string][];
     assert.deepEqual(after.map(([ruleId]) => ruleId), [id], "records of deleted rules, or a second one for this rule, were kept");
     assert.match(after[0]![1], /st2/);
+  });
+
+  test("an unreadable once-per-service record is skipped and named, and boot and the next run go on", async (t) => {
+    const file = path.join(DATA, "automation-once-per-service.json");
+    const warns: string[] = [];
+    t.mock.method(console, "warn", (...a: unknown[]) => void warns.push(a.map(String).join(" ")));
+    // Valid JSON that is not a list, then a list holding things that are not pairs.
+    for (const [raw, n] of [['{"rule": "st1"}', 1], ['[null, 7, ["only-one"], ["kept", "st1"]]', 3]] as const) {
+      warns.length = 0;
+      await fs.writeFile(file, raw);
+      await onceStore.reload();
+      await automationEngine.init();
+      await automationEngine.setSettings({ simulate: false });
+      assert.deepEqual(
+        warns.filter((w) => w.includes("once-per-service record")),
+        [`[automation] once-per-service record: ${n} unreadable entr${n === 1 ? "y" : "ies"} skipped; those rules may run again this service`],
+        `nothing named the bad record ${raw}`,
+      );
+      await ruleFiringOnServiceStart({ oncePerService: true, cooldownSec: 0, action: { id: "test.record", params: {} } });
+      sent.length = 0;
+      await automationEngine.__handleBroadcast("pco:live", live("preservice"), NOW);
+      await automationEngine.__handleBroadcast("pco:live", live("item"), NOW + 1000);
+      assert.deepEqual(sent, ["sent"], `the rule did not run over ${raw}`);
+      const onDisk = JSON.parse(await fs.readFile(file, "utf8")) as unknown[];
+      assert.ok(Array.isArray(onDisk) && onDisk.every((e) => Array.isArray(e) && e.length === 2), `left ${JSON.stringify(onDisk)}`);
+    }
   });
 
   test("oncePerService fires again for a different service", async () => {

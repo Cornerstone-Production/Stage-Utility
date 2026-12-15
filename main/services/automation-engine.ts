@@ -23,7 +23,7 @@ import { sampleArchive } from "./archive/sample-archive.js";
 import { automationLog } from "./automation-log.js";
 import { automationStore } from "./automation-store.js";
 import type { StoreReadError } from "./data-store.js";
-import { onceStore } from "./automation-once-store.js";
+import { onceStore, oncePairs } from "./automation-once-store.js";
 import { integrationManager } from "./integration-manager.js";
 import { signalStore } from "./signal-store.js";
 import { obsService } from "./obs-service.js";
@@ -248,11 +248,13 @@ class AutomationEngine {
     this.lastFiredAt.clear();
     // NOT an edge: which service each once-per-service rule has run for survives
     // a restart, or a mid-service update runs the cue again.
-    this.firedForService = new Map(
-      (await onceStore.load()).filter(
-        (e): e is [string, string] => Array.isArray(e) && typeof e[0] === "string" && typeof e[1] === "string",
-      ),
-    );
+    const once = oncePairs(await onceStore.load());
+    if (once.skipped > 0) {
+      console.warn(
+        `[automation] once-per-service record: ${once.skipped} unreadable entr${once.skipped === 1 ? "y" : "ies"} skipped; those rules may run again this service`,
+      );
+    }
+    this.firedForService = new Map(once.pairs);
     this.pendingConfirm.clear();
     this.saidBroken.clear();
     this.pressing.clear();
@@ -1199,7 +1201,10 @@ class AutomationEngine {
     if (!key) return Promise.resolve();
     this.firedForService.set(rule.id, key);
     return onceStore
-      .update((pairs) => [...pairs.filter(([id]) => id !== rule.id && this.hasRule(id)), [rule.id, key]])
+      .update((stored) => [
+        ...oncePairs(stored).pairs.filter(([id]) => id !== rule.id && this.hasRule(id)),
+        [rule.id, key],
+      ])
       .then(
         () => undefined,
         (e: unknown) => {
