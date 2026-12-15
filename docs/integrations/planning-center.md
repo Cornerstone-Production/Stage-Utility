@@ -15,7 +15,8 @@ same credentials, so the token needs People read access for those slots; without
 Every request pins the API version with
 an `X-PCO-API-Version` header (see [API version](#api-version)). The client
 (`pco-service.ts`) flattens JSON:API responses into slim DTOs and caches by
-volatility:
+volatility, in one read cache (`pco-read-cache.ts`) that the calendar client and
+the plan switcher's list also use, each with its own entries:
 
 ![The Plan page: plan selection, the active service types and the pre-service checklist settings](../images/plan-selection.png)
 
@@ -25,6 +26,12 @@ volatility:
   content — plan list, items, team members, attachments.
 - **Uncached:** the live on-air timer (`getLive()`), so the countdown stays
   real-time.
+
+A failed read is not cached, except where the read throws its failure rather than
+answering empty (service types, note categories, team names, the organization's
+time zone, plan times): that failure is held for 30 seconds, as is the plan
+switcher's unavailable answer, so every caller during a 429 episode does not ask
+again.
 
 The live read is `GET …/live?include=current_item_time` and nothing more. The
 include carries `live_start_at` and `length_offset`, which exist nowhere else,

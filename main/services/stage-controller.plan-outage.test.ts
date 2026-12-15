@@ -19,6 +19,7 @@
 import assert from "node:assert/strict";
 import { after, beforeEach, describe, it } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import type { PcoReadCache } from "./pco-read-cache.js";
 import { setPcoAccount } from "./fixtures/pco-request.js";
 
 tempDataDir("stage-plan-outage-", { home: true });
@@ -33,7 +34,7 @@ const ctl = stageController as unknown as {
   broadcast: () => void;
   lastLive: unknown;
   liveStale: boolean;
-  plansOutage: InstanceType<typeof OutageLog>;
+  reads: PcoReadCache;
   autoAdvancedFromPlanId: string | null;
   rolloverRetry: unknown;
   rolloverWaitSaidFor: string | null;
@@ -70,7 +71,7 @@ beforeEach(() => {
   ctl.lastLive = null;
   ctl.liveStale = false;
   // Settles at once, so a recovery is said on the first good read.
-  ctl.plansOutage = new OutageLog(0);
+  ctl.reads.outages = new OutageLog(0);
   broadcasts = 0;
   liveProbes = [];
   ctl.broadcast = () => {

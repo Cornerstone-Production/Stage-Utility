@@ -19,6 +19,7 @@ import { CALENDAR_REFRESH_MS } from "../types/calendar.js";
 import type { PcoNode, PcoResponse } from "./pco-service.js";
 import { pcoService, pcoUrlFrom, readPcoPages, type PcoAccount } from "./pco-service.js";
 import { PcoUrlRefused, type PcoUrl } from "./pco-path.js";
+import { PcoReadCache } from "./pco-read-cache.js";
 import { scrub } from "./scrub.js";
 
 const CALENDAR_BASE = "https://api.planningcenteronline.com/calendar/v2";
@@ -62,8 +63,6 @@ export type CalendarApiVersion = (typeof CALENDAR_API_VERSIONS)[number];
  */
 export const CALENDAR_API_VERSION: CalendarApiVersion = "2026-06-22";
 
-/** Its own cache map, so calendar browsing cannot evict the live path's entries. */
-const MAX_CACHE_ENTRIES = 200;
 /** Event instances: shorter than CALENDAR_REFRESH_MS. Entries are stamped when the
  *  read completes, so an equal TTL would serve the next tick stale. */
 const TTL_EVENTS_MS = CALENDAR_REFRESH_MS - 60_000;
@@ -71,16 +70,12 @@ const TTL_EVENTS_MS = CALENDAR_REFRESH_MS - 60_000;
 const TTL_METADATA_MS = 15 * 60_000;
 /** A failure never reaches the cache; this holds an empty success briefly. */
 const TTL_EMPTY_MS = 30_000;
+const metadataTtl = (result: unknown[]): number => (result.length > 0 ? TTL_METADATA_MS : TTL_EMPTY_MS);
 
 const PER_PAGE = 100;
 /** Pagination ceiling. 100 × 12 is far past the busiest month this has to draw,
  *  and a bound is what stops a malformed next-link becoming an infinite loop. */
 const MAX_PAGES = 12;
-
-interface CacheEntry<T> {
-  value: T;
-  expiresAt: number;
-}
 
 /** A non-empty trimmed string, or null. */
 function trimmedOrNull(value: unknown): string | null {
@@ -166,28 +161,11 @@ function mapEventInstance(node: PcoNode, tags: Map<string, CalendarTagRefDTO>): 
 }
 
 class PcoCalendarService {
-  private cache = new Map<string, CacheEntry<unknown>>();
-
-  private cacheGet<T>(key: string): T | null {
-    const entry = this.cache.get(key);
-    if (!entry) return null;
-    if (Date.now() > entry.expiresAt) {
-      this.cache.delete(key);
-      return null;
-    }
-    return entry.value as T;
-  }
-
-  private cacheSet<T>(key: string, value: T, ttlMs: number): void {
-    if (this.cache.size >= MAX_CACHE_ENTRIES) {
-      const oldest = this.cache.keys().next().value;
-      if (oldest !== undefined) this.cache.delete(oldest);
-    }
-    this.cache.set(key, { value, expiresAt: Date.now() + ttlMs });
-  }
+  /** Its own cache, so calendar browsing cannot evict the live path's entries. */
+  private readonly reads = new PcoReadCache();
 
   clearCache(): void {
-    this.cache.clear();
+    this.reads.clear();
   }
 
   /**
@@ -268,69 +246,63 @@ class PcoCalendarService {
     const calendarIds = [...opts.calendarIds].filter((id) => id !== "");
     const tagIds = [...opts.tagIds].filter((id) => id !== "");
 
-    const cacheKey = `events:${acct.appId}:${opts.fromIso}:${opts.toIso}:${calendarIds.join(",")}:${tagIds.join(",")}`;
-    const cached = this.cacheGet<CalendarEventDTO[]>(cacheKey);
-    if (cached) return cached;
+    return this.reads.read(`events:${acct.appId}:${opts.fromIso}:${opts.toIso}:${calendarIds.join(",")}:${tagIds.join(",")}`, async () => {
+      // Literal brackets, because that is how PCO documents the filter and how it
+      // reads in a log line. Only the VALUES are escaped; URL() percent-encodes the
+      // brackets on the way to fetch, which PCO decodes back to the same key.
+      const query = [
+        `where[starts_at][lte]=${encodeURIComponent(opts.toIso)}`,
+        `where[ends_at][gte]=${encodeURIComponent(opts.fromIso)}`,
+        "include=tags",
+        "order=starts_at",
+        `per_page=${PER_PAGE}`,
+      ];
+      // Omitted, not empty. `where[calendar_ids]=` is a different request from no
+      // filter at all — it asks PCO to match the empty set.
+      if (calendarIds.length > 0) {
+        query.push(`where[calendar_ids]=${encodeURIComponent(calendarIds.join(","))}`);
+      }
+      if (tagIds.length > 0) {
+        query.push(`where[tag_ids]=${encodeURIComponent(tagIds.join(","))}`);
+      }
 
-    // Literal brackets, because that is how PCO documents the filter and how it
-    // reads in a log line. Only the VALUES are escaped; URL() percent-encodes the
-    // brackets on the way to fetch, which PCO decodes back to the same key.
-    const query = [
-      `where[starts_at][lte]=${encodeURIComponent(opts.toIso)}`,
-      `where[ends_at][gte]=${encodeURIComponent(opts.fromIso)}`,
-      "include=tags",
-      "order=starts_at",
-      `per_page=${PER_PAGE}`,
-    ];
-    // Omitted, not empty. `where[calendar_ids]=` is a different request from no
-    // filter at all — it asks PCO to match the empty set.
-    if (calendarIds.length > 0) {
-      query.push(`where[calendar_ids]=${encodeURIComponent(calendarIds.join(","))}`);
-    }
-    if (tagIds.length > 0) {
-      query.push(`where[tag_ids]=${encodeURIComponent(tagIds.join(","))}`);
-    }
+      const { data, included } = await this.readAll(
+        `${CALENDAR_BASE}/event_instances?${query.join("&")}`,
+        acct,
+      );
 
-    const { data, included } = await this.readAll(
-      `${CALENDAR_BASE}/event_instances?${query.join("&")}`,
-      acct,
-    );
+      const tags = tagsById(included);
+      const events: CalendarEventDTO[] = [];
+      let unplaceable = 0;
+      for (const node of data) {
+        const event = mapEventInstance(node, tags);
+        if (event) events.push(event);
+        else unplaceable++;
+      }
+      if (unplaceable > 0) {
+        console.warn(`[pco-calendar] ${scrub(unplaceable)} instance(s) had no start time and were not drawn`);
+      }
 
-    const tags = tagsById(included);
-    const events: CalendarEventDTO[] = [];
-    let unplaceable = 0;
-    for (const node of data) {
-      const event = mapEventInstance(node, tags);
-      if (event) events.push(event);
-      else unplaceable++;
-    }
-    if (unplaceable > 0) {
-      console.warn(`[pco-calendar] ${scrub(unplaceable)} instance(s) had no start time and were not drawn`);
-    }
-
-    this.cacheSet(cacheKey, events, TTL_EVENTS_MS);
-    return events;
+      return events;
+    }, { ttl: TTL_EVENTS_MS });
   }
 
   /** Every calendar the org has, for the picker. */
   async listCalendars(): Promise<CalendarSourceDTO[]> {
     const acct = pcoService.account();
-    const cacheKey = `calendars:${acct.appId}`;
-    const cached = this.cacheGet<CalendarSourceDTO[]>(cacheKey);
-    if (cached) return cached;
+    return this.reads.read(`calendars:${acct.appId}`, async () => {
+      const { data } = await this.readAll(`${CALENDAR_BASE}/calendars?per_page=${PER_PAGE}`, acct);
 
-    const { data } = await this.readAll(`${CALENDAR_BASE}/calendars?per_page=${PER_PAGE}`, acct);
+      const result: CalendarSourceDTO[] = [];
+      for (const node of data) {
+        const name = trimmedOrNull(node.attributes.name);
+        if (!name) continue;
+        result.push({ id: node.id, name });
+      }
+      result.sort((a, b) => a.name.localeCompare(b.name));
 
-    const result: CalendarSourceDTO[] = [];
-    for (const node of data) {
-      const name = trimmedOrNull(node.attributes.name);
-      if (!name) continue;
-      result.push({ id: node.id, name });
-    }
-    result.sort((a, b) => a.name.localeCompare(b.name));
-
-    this.cacheSet(cacheKey, result, result.length > 0 ? TTL_METADATA_MS : TTL_EMPTY_MS);
-    return result;
+      return result;
+    }, { ttl: metadataTtl });
   }
 
   /**
@@ -342,39 +314,36 @@ class PcoCalendarService {
    */
   async listCalendarTags(): Promise<CalendarTagDTO[]> {
     const acct = pcoService.account();
-    const cacheKey = `tags:${acct.appId}`;
-    const cached = this.cacheGet<CalendarTagDTO[]>(cacheKey);
-    if (cached) return cached;
+    return this.reads.read(`tags:${acct.appId}`, async () => {
+      const { data, included } = await this.readAll(
+        `${CALENDAR_BASE}/tags?include=tag_group&order=position&per_page=${PER_PAGE}`,
+        acct,
+      );
 
-    const { data, included } = await this.readAll(
-      `${CALENDAR_BASE}/tags?include=tag_group&order=position&per_page=${PER_PAGE}`,
-      acct,
-    );
+      const groupNames = new Map<string, string>();
+      for (const node of included) {
+        if (node.type !== "TagGroup") continue;
+        const name = trimmedOrNull(node.attributes.name);
+        if (name) groupNames.set(node.id, name);
+      }
 
-    const groupNames = new Map<string, string>();
-    for (const node of included) {
-      if (node.type !== "TagGroup") continue;
-      const name = trimmedOrNull(node.attributes.name);
-      if (name) groupNames.set(node.id, name);
-    }
+      const result: CalendarTagDTO[] = [];
+      for (const node of data) {
+        const name = trimmedOrNull(node.attributes.name);
+        if (!name) continue;
+        const [groupId] = relatedIds(node, "tag_group");
+        result.push({
+          id: node.id,
+          name,
+          color: hexColor(node.attributes.color),
+          // PCO's own name for the ungrouped bucket in its UI, so a picker can
+          // group on this field without special-casing an empty string.
+          groupName: (groupId ? groupNames.get(groupId) : null) ?? "Individual Tags",
+        });
+      }
 
-    const result: CalendarTagDTO[] = [];
-    for (const node of data) {
-      const name = trimmedOrNull(node.attributes.name);
-      if (!name) continue;
-      const [groupId] = relatedIds(node, "tag_group");
-      result.push({
-        id: node.id,
-        name,
-        color: hexColor(node.attributes.color),
-        // PCO's own name for the ungrouped bucket in its UI, so a picker can
-        // group on this field without special-casing an empty string.
-        groupName: (groupId ? groupNames.get(groupId) : null) ?? "Individual Tags",
-      });
-    }
-
-    this.cacheSet(cacheKey, result, result.length > 0 ? TTL_METADATA_MS : TTL_EMPTY_MS);
-    return result;
+      return result;
+    }, { ttl: metadataTtl });
   }
 }
 
