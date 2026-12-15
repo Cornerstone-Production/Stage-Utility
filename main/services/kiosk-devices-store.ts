@@ -37,15 +37,23 @@ export const MAX_LABEL = 128;
  * authorise() treats as unpinned.
  */
 const restoreCheck = checked((raw) =>
-  asArray(raw, "the bound devices").map((entry, i) => {
+  asArray(raw, "the bound devices").flatMap((entry, i) => {
     const d = asObject(entry, `bound device ${i + 1}`);
     if (typeof d.id !== "string" || d.id === "") refuse(`bound device ${i + 1} has no device id`);
-    if (d.id.length > MAX_DEVICE_ID) refuse(`bound device ${i + 1}'s device id is longer than ${MAX_DEVICE_ID} characters`);
+    // One binding no claim could have made is dropped, not the whole restore: that
+    // device is set up again from Screens.
+    if (d.id.length > MAX_DEVICE_ID) {
+      console.warn(`[config-snapshot] restore: bound device ${i + 1}'s device id is longer than ${MAX_DEVICE_ID} characters, so that binding was not restored; set the device up again from Screens`);
+      return [];
+    }
     if (!isSafeKey(d.id)) refuse(`bound device ${i + 1}'s device id is not allowed`);
     // The claim route refuses a claim that names no screen.
     if (typeof d.outputId !== "string" || d.outputId === "") refuse(`bound device ${i + 1} names no screen`);
     const { label, enabled, ...rest } = d;
-    return {
+    if (label !== undefined && !isOneLine(label, MAX_LABEL)) {
+      console.warn(`[config-snapshot] restore: bound device ${i + 1}'s label is not one line of at most ${MAX_LABEL} characters, so it restores without one`);
+    }
+    return [{
       ...rest,
       // Only false is ever stored; anything else restores as the default, on.
       ...(enabled === false ? { enabled: false as const } : {}),
@@ -56,7 +64,7 @@ const restoreCheck = checked((raw) =>
       // one is a binding whose hardware hints are unknown, which is an empty list.
       macs: Array.isArray(d.macs) ? d.macs.filter((m) => typeof m === "string") : [],
       token: "",
-    };
+    }];
   }),
 );
 

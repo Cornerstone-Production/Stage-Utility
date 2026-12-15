@@ -449,7 +449,6 @@ describe("config restore checks", () => {
       ["views.json", [{ ...view, id: "constructor" }], /id is not allowed/],
       ["kiosk-devices.json", [{ id: "prototype", token: "", outputId: "1", macs: [] }], /device id is not allowed/],
       ["kiosk-devices.json", [{ id: "dev-1", token: "", outputId: "", macs: [] }], /names no screen/],
-      ["kiosk-devices.json", [{ id: "d".repeat(129), token: "", outputId: "1", macs: [] }], /longer than 128/],
     ];
     for (const [name, value, says] of cases) {
       await assert.rejects(() => configSnapshot.apply(bundleOf({ [name]: value })), says);
@@ -463,6 +462,28 @@ describe("config restore checks", () => {
       { replacesOriginal: true },
     );
     assert.deepEqual(await readOnDisk("kiosk-devices.json"), [{ id: "dev-1", outputId: "1", macs: [], token: "" }]);
+  });
+
+  test("a bound device whose id is too long is dropped with a line, and the rest restores", async () => {
+    const warned: string[] = [];
+    const orig = console.warn;
+    console.warn = (...a: unknown[]) => void warned.push(a.join(" "));
+    try {
+      await configSnapshot.apply(
+        bundleOf({
+          "settings.json": { serverId: "5e0c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b" },
+          "kiosk-devices.json": [
+            { id: "d".repeat(129), token: "", outputId: "1", macs: [] },
+            { id: "dev-2", token: "", outputId: "2", macs: [] },
+          ],
+        }),
+        { replacesOriginal: true },
+      );
+    } finally {
+      console.warn = orig;
+    }
+    assert.deepEqual(await readOnDisk("kiosk-devices.json"), [{ id: "dev-2", outputId: "2", macs: [], token: "" }]);
+    assert.equal(warned.filter((l) => l.includes("[config-snapshot]") && l.includes("longer than 128")).length, 1);
   });
 
   test("a bound device's label that is not one line is dropped, and the binding kept", async () => {
