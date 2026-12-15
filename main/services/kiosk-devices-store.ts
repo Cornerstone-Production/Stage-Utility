@@ -174,9 +174,10 @@ export function setEnabled(devices: readonly BoundDevice[], id: string, enabled:
 }
 
 /** Unbind a device. The output is untouched — it keeps its view and its slug and
- *  simply has no machine showing it. */
+ *  simply has no machine showing it. Returns the SAME array when no such device
+ *  is bound. */
 export function release(devices: readonly BoundDevice[], id: string): BoundDevice[] {
-  return devices.filter((d) => d.id !== id);
+  return devices.some((d) => d.id === id) ? devices.filter((d) => d.id !== id) : (devices as BoundDevice[]);
 }
 
 /**

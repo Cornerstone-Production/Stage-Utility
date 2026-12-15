@@ -601,7 +601,11 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
     }
     try {
       const output = findById(await kioskDevicesStore.loadStrict(), id)?.output;
-      await updateDevices((current) => release(current, id));
+      // Nothing released is nothing to tell: a refresh here reloads every screen.
+      if (!(await updateDevices((current) => release(current, id)))) {
+        error(res, "no device with that id is set up", 404);
+        return;
+      }
       forgetHealth(id);
       forgetSecretMismatch(id);
       forgetSecret(id);

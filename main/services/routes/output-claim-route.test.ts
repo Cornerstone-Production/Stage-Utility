@@ -17,6 +17,7 @@ const { kioskDeviceRoutes } = await import("./kiosk-device-routes.js");
 const { callRoute } = await import("./route-harness.js");
 const { kioskDevicesStore } = await import("../kiosk-devices-store.js");
 const { recordSeen, recordHealth, healthList, resetKioskPresence } = await import("../kiosk-presence.js");
+const { stageController } = await import("../stage-controller.js");
 
 const MAC = "02:aa:00:bb:11:cc";
 const output = { kind: "decklink" as const, name: "SDI 1 · Card A", port: "SDI 1", modes: ["1080p59.94", "720p60"] };
@@ -95,4 +96,26 @@ describe("where a claim can send a screen", () => {
       assert.equal((await kioskDevicesStore.load()).length, 1, "the binding was dropped");
     });
   }
+});
+
+// A release reloads every screen in the building, so one that released nothing
+// must say so and reload nothing.
+describe("releasing", () => {
+  const releaseDevice = (deviceId: string) => callRoute(kioskDeviceRoutes, "/api/devices/release", { method: "POST", body: { deviceId } });
+
+  it("an unknown device is 404, and no screen reloads", async (t) => {
+    const refresh = t.mock.method(stageController, "refreshDisplays", () => {});
+    const r = await releaseDevice("nobody-at-all");
+    assert.equal(r.status, 404, r.body);
+    assert.equal(refresh.mock.callCount(), 0, "every screen was told to reload for a release of nothing");
+  });
+
+  it("a bound device is released, and the screens reload", async (t) => {
+    await kioskDevicesStore.save([{ id: "pi-r", token: "fake-token-r", outputId: "display-1", macs: [] }]);
+    const refresh = t.mock.method(stageController, "refreshDisplays", () => {});
+    const r = await releaseDevice("pi-r");
+    assert.equal(r.status, 200, r.body);
+    assert.deepEqual(await kioskDevicesStore.load(), []);
+    assert.equal(refresh.mock.callCount(), 1);
+  });
 });
