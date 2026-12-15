@@ -608,6 +608,31 @@ describe("the older routes, as aliases onto the board a screen shows", () => {
     assert.deepEqual(ctl.state.views.find((v) => v.id === "wall-1")!.slotsLayout, { displayWidthIn: 30 });
     assert.equal((await slotsStore.listBoards()).get("b-left")?.columnWidthIn, 3.8);
   });
+
+  // A board's width is at most 48 inches, as a PATCH, a restore and an import
+  // hold it: an old slotsLayout wider than that sets 48, and says so.
+  const held = (lines: string[]) => lines.filter((l) => l.startsWith('[boards] "Left" (b-left): a column width of 60in was held to 48in'));
+
+  it("PATCH /api/views/:id with a column width over 48 holds the board to 48, on a [boards] line", async (t) => {
+    const { captureConsole } = await import("../fixtures/capture-console.js");
+    const lines = captureConsole(t, "log");
+    const r = await call(viewRoutes, "/api/views/wall-1", "PATCH", { slotsLayout: { displayWidthIn: 30, columnWidthIn: 60 } });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    assert.equal((await slotsStore.listBoards()).get("b-left")?.columnWidthIn, 48);
+    assert.equal(held(lines).length, 1, lines.join("\n"));
+  });
+
+  it("a layout save whose widget's old slotsLayout is wider than 48 holds its board to 48, on a [boards] line", async (t) => {
+    const { captureConsole } = await import("../fixtures/capture-console.js");
+    const lines = captureConsole(t, "log");
+    const layout = { version: 1, canvas: { width: 1920, height: 1080 }, objects: [
+      { id: "g-1", x: 0, y: 0, w: 1, h: 1, z: 0, config: { type: "slots-grid", boardId: "b-left", slotsLayout: { displayWidthIn: 20, columnWidthIn: 60 } } },
+    ] };
+    const r = await call(viewRoutes, "/api/views/pad", "PATCH", { layout });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    assert.equal((await slotsStore.listBoards()).get("b-left")?.columnWidthIn, 48);
+    assert.equal(held(lines).length, 1, lines.join("\n"));
+  });
 });
 
 describe("pointing a screen or widget at a board", () => {

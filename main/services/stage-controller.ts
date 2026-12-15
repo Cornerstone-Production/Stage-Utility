@@ -234,10 +234,6 @@ function slotsRev(rows: Slot[] | null): string {
   return createHash("sha1").update(JSON.stringify(rows)).digest("hex").slice(0, 16);
 }
 
-/** A column width a screen's or widget's old `slotsLayout` may still set on its
- *  board: a positive number, held to the ceiling a PATCH is (fitColumnWidth, as
- *  a restore and an import hold it), or null for none to set. */
-const boardColumnWidth = (v: unknown): number | null => fitColumnWidth(positiveOrNull(v));
 export class SlotsNotFoundError extends Error {
   readonly code = "slots-target";
   constructor(
@@ -4579,14 +4575,26 @@ export class StageController {
     return this.viewWrites.enqueue(() => this.setViewSlotsLayoutNow(id, slotsLayout));
   }
 
+  /**
+   * The column width a screen's or widget's old `slotsLayout` sets on its board:
+   * a positive number, held to the ceiling a PATCH is (MAX_COLUMN_WIDTH_IN, as a
+   * restore and an import hold it). Anything else sets nothing, as a
+   * non-positive one never did, rather than failing a save half-way through.
+   */
+  private async adoptColumnWidth(boardId: string | null, raw: unknown): Promise<void> {
+    const sent = positiveOrNull(raw);
+    const columnWidthIn = fitColumnWidth(sent);
+    if (columnWidthIn === null || !boardId || !this.boards.has(boardId) || this.boards.get(boardId)?.columnWidthIn === columnWidthIn) return;
+    if (sent !== columnWidthIn) {
+      console.log(`[boards] "${scrub(this.boards.get(boardId)!.name)}" (${scrub(boardId)}): a column width of ${scrub(sent)}in was held to ${MAX_COLUMN_WIDTH_IN}in, the widest a board may be`);
+    }
+    await this.updateBoard(boardId, { columnWidthIn });
+  }
+
   private async setViewSlotsLayoutNow(id: string, slotsLayout: ViewSlotsLayout | null): Promise<StageState> {
     const view = this.requireView(id, "views:setSlotsLayout");
     const displayWidthIn = slotsLayout ? positiveOrNull(slotsLayout.displayWidthIn) : null;
-    const columnWidthIn = slotsLayout ? boardColumnWidth(slotsLayout.columnWidthIn) : null;
-    const boardId = viewBoardId(view);
-    if (columnWidthIn !== null && boardId && this.boards.has(boardId) && this.boards.get(boardId)?.columnWidthIn !== columnWidthIn) {
-      await this.updateBoard(boardId, { columnWidthIn });
-    }
+    await this.adoptColumnWidth(viewBoardId(view), slotsLayout?.columnWidthIn);
     return this.commitViewPatch(
       id,
       { slotsLayout: displayWidthIn !== null ? { displayWidthIn } : null },
@@ -4802,10 +4810,7 @@ export class StageController {
       } else {
         boardId = typeof c.boardId === "string" && c.boardId ? c.boardId : (stored.get(objectId) ?? null);
       }
-      const columnWidthIn = boardColumnWidth(c.slotsLayout?.columnWidthIn);
-      if (columnWidthIn !== null && boardId && this.boards.has(boardId) && this.boards.get(boardId)?.columnWidthIn !== columnWidthIn) {
-        await this.updateBoard(boardId, { columnWidthIn });
-      }
+      await this.adoptColumnWidth(boardId, c.slotsLayout?.columnWidthIn);
       const displayWidthIn = "slotsLayout" in c ? positiveOrNull(c.slotsLayout?.displayWidthIn) : gridDisplayWidthIn(c);
       replace.set(objectId, pointedGrid(c, boardId, displayWidthIn));
     }
