@@ -208,6 +208,9 @@ consequences worth knowing before you build a rule:
 - For the same reason the first message on any address after a restart is a
   baseline, not an event. A rule on `/record` will not fire on the `1` that was
   already there when the app came back up — it fires on the next change.
+- An equals rule fires when the value goes from not matching to matching. A
+  value that only changes how it is written (`1` to `1.0` or `true`, `ON` to
+  `on`) was already a match and fires nothing.
 - Feedback is broadcast at most every 200 ms. Two changes inside that window
   arrive as one snapshot, so `/x 1` immediately followed by `/x 0` is a single
   change to `0` and the `1` never happened as far as a rule is concerned.

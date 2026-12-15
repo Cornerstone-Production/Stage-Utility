@@ -878,9 +878,11 @@ export const AUTOMATION_TRIGGERS: Record<string, TriggerDef> = externKeyed({
       // EQUALS is an edge too: the value must have CHANGED into a match. The
       // channel re-sends every address whenever any one of them moves, so a
       // level test would fire this rule every time somebody touched a fader
-      // somewhere else on the desk. An absent `before` counts as changed — the
-      // first time an address appears with the value is the moment it happened.
-      return before !== after && oscEquals(after, params.value);
+      // somewhere else on the desk. "Changed into" is judged by the rule's own
+      // comparison, not by identity: 1 becoming "1.0" or true, or "ON" becoming
+      // "on", was already a match and is no edge. An absent `before` matches
+      // nothing, so the first time an address appears with the value fires.
+      return !oscEquals(before, params.value) && oscEquals(after, params.value);
     },
   }),
 
