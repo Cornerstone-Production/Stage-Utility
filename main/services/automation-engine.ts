@@ -18,7 +18,7 @@ import type { PcoLiveDTO } from "../types/stage.js";
 import { addBroadcastListener, addChannelDemandSource, broadcast } from "./broadcaster.js";
 import { AUTOMATION_ACTIONS } from "./automation-actions.js";
 import { missingSentence, readFingerprint } from "./companion-fingerprint.js";
-import { AUTOMATION_CONDITIONS, allConditionsHold, firstFailingCondition, serviceQuietness } from "./automation-conditions.js";
+import { AUTOMATION_CONDITIONS, firstFailingCondition, serviceQuietness } from "./automation-conditions.js";
 import { sampleArchive } from "./archive/sample-archive.js";
 import { automationLog } from "./automation-log.js";
 import { automationStore } from "./automation-store.js";
@@ -161,6 +161,7 @@ class AutomationEngine {
   private prev = new Map<string, unknown>();
   private lastFiredAt = new Map<string, number>();
   private firedForService = new Map<string, string>();
+  private readonly warnedInvalidConditions = new Set<string>();
   /** The last pco:live snapshot off the bus, for oncePerService's occurrence.
    *  Preferred over stageController so the engine stays drivable by a broadcast
    *  alone — which is what makes oncePerService testable without the controller.
@@ -549,6 +550,7 @@ class AutomationEngine {
     const saving = this.saved.withdraw(id, "remove");
     this.rulesChanged();
     await saving;
+    this.warnedInvalidConditions.delete(id);
     // A cue's name is a URL somebody else holds, and Buttons name it: say which went and how many are left pressing nothing.
     const cue = calledCueName(gone.trigger);
     const pressing = cue ? (cueUsage(stageController.getState().views)[cueKey(cue)] ?? []).length : 0;
@@ -701,7 +703,7 @@ class AutomationEngine {
     }
 
     const ctx = this.conditionCtx();
-    const failing = firstFailingCondition(rule.conditions, ctx, now);
+    const failing = this.failingCondition(rule, ctx, now);
     if (failing !== null) {
       // `service.is-not-live` is called out by name because it is the guard that
       // exists for this feature — "not during a service" — and a caller reading
@@ -1022,7 +1024,7 @@ class AutomationEngine {
       }
       if (!fired) continue;
 
-      if (!allConditionsHold(rule.conditions, ctx, now)) {
+      if (this.failingCondition(rule, ctx, now) !== null) {
         this.log(rule, "condition-not-met", "a condition did not hold");
         continue;
       }
@@ -1040,6 +1042,14 @@ class AutomationEngine {
       }
       await this.runAction(rule, "trigger");
     }
+  }
+
+  private failingCondition(rule: Rule, ctx: ConditionCtx, now: number): string | null {
+    return firstFailingCondition(rule.conditions, ctx, now, (condition) => {
+      if (this.warnedInvalidConditions.has(rule.id)) return;
+      this.warnedInvalidConditions.add(rule.id);
+      console.warn(`[automation] Rule "${scrub(rule.name)}" (${scrub(rule.id)}) has invalid values for ${scrub(condition.label)}.`);
+    });
   }
 
   /** Why this rule may not fire right now, or null if it may. */

@@ -78,6 +78,26 @@ const RULES = [
     cooldownSec: 0,
     oncePerService: false,
   },
+  {
+    id: "rule-bad-clock",
+    name: "Restored clock rule",
+    enabled: true,
+    trigger: { id: "obs.streaming-started", params: {} },
+    conditions: [{ id: "time.between", params: { from: "6pm", to: "23:59" } }],
+    action: { id: "log.message", params: { message: "must not run" } },
+    cooldownSec: 0,
+    oncePerService: false,
+  },
+  {
+    id: "rule-bad-days",
+    name: "Restored days rule",
+    enabled: true,
+    trigger: { id: "call.by-name", params: { name: "restored_days" } },
+    conditions: [{ id: "time.day-of-week", params: { days: "1," } }],
+    action: { id: "log.message", params: { message: "must not run" } },
+    cooldownSec: 0,
+    oncePerService: false,
+  },
 ];
 
 await fs.writeFile(path.join(TMP, "automation-rules.json"), JSON.stringify(RULES), "utf-8");
@@ -86,6 +106,7 @@ const { automationEngine } = await import("./automation-engine.js");
 const { automationLog } = await import("./automation-log.js");
 const { broadcast } = await import("./broadcaster.js");
 const { errorMessage } = await import("./errors.js");
+const { setAppTimeZone } = await import("./app-timezone.js");
 
 before(async () => {
   await automationEngine.init();
@@ -97,10 +118,8 @@ before(async () => {
 
 after(async () => {
   process.off("unhandledRejection", onUnhandled);
-  // Retries because the engine stays subscribed to the bus for the life of the
-  // process and the automation log writes after the last case returns: a plain
-  // rm races it and fails the FILE with ENOTEMPTY while every case passed.
-  await fs.rm(TMP, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+  await automationLog.whenIdle();
+  await fs.rm(TMP, { recursive: true, force: true });
 });
 
 // Item mode always carries the live item's id (pco-service.ts getLive).
@@ -111,7 +130,13 @@ describe("a restored rules file naming prototype members", () => {
     // The premise of everything below: if the store had refused the file, the
     // cases would pass with nothing to evaluate.
     const ids = automationEngine.listRules().map((r) => r.id);
-    assert.deepEqual(ids.sort(), ["rule-bad-action", "rule-bad-condition", "rule-bad-trigger"]);
+    assert.deepEqual(ids.sort(), [
+      "rule-bad-action",
+      "rule-bad-clock",
+      "rule-bad-condition",
+      "rule-bad-days",
+      "rule-bad-trigger",
+    ]);
   });
 
   test("a broadcast over it does not take the process down", async () => {
@@ -156,5 +181,39 @@ describe("a restored rules file naming prototype members", () => {
   test("nothing fired", () => {
     const fired = automationLog.list().filter((e) => e.outcome === "fired" || e.outcome === "simulated");
     assert.deepEqual(fired, [], "a rule with a prototype-named id reached its action");
+  });
+});
+
+describe("malformed time and day values restored from disk", () => {
+  const sunday = Date.parse("2026-07-26T19:00:00Z");
+
+  test("a malformed clock window blocks a triggered rule twice and warns once", async (t) => {
+    const warn = t.mock.method(console, "warn", () => {});
+    for (const streaming of [false, true, false, true]) {
+      broadcast("obs:status", { connected: true, streaming });
+    }
+    const outcomes = () => automationLog.list()
+      .filter((entry) => entry.ruleId === "rule-bad-clock").map((entry) => entry.outcome);
+    await until(() => outcomes().length >= 2, "both OBS starts to reach the restored clock rule");
+    assert.deepEqual(outcomes(), ["condition-not-met", "condition-not-met"]);
+    assert.deepEqual(warn.mock.calls.map((call) => call.arguments[0]), [
+      '[automation] Rule "Restored clock rule" (rule-bad-clock) has invalid values for Time is between.',
+    ]);
+  });
+
+  test("a malformed day list blocks a called rule on Sunday twice and warns once", async (t) => {
+    setAppTimeZone("UTC");
+    t.after(() => setAppTimeZone(null));
+    const warn = t.mock.method(console, "warn", () => {});
+    const results = [];
+    for (let i = 0; i < 2; i++) {
+      results.push(await automationEngine.callByName("restored_days", { caller: "test", now: sunday }));
+    }
+    assert.deepEqual(results.map((result) => result.status), [409, 409]);
+    const outcomes = automationLog.list().filter((entry) => entry.ruleId === "rule-bad-days");
+    assert.deepEqual(outcomes.map((entry) => entry.outcome), ["condition-not-met", "condition-not-met"]);
+    assert.deepEqual(warn.mock.calls.map((call) => String(call.arguments[0])).filter((line) => line.startsWith("[automation]")), [
+      '[automation] Rule "Restored days rule" (rule-bad-days) has invalid values for Day of week is.',
+    ]);
   });
 });

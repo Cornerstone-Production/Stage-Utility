@@ -84,6 +84,34 @@ export function choiceList(value: unknown): string[] {
   return String(value ?? "").split(",").map((v) => v.trim()).filter(Boolean);
 }
 
+/** Strict 24-hour clock text, in minutes since midnight. */
+export function clockMinutes(value: unknown): number | null {
+  if (typeof value !== "string" || value.length !== 5) return null;
+  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(value);
+  return match ? Number(match[1]) * 60 + Number(match[2]) : null;
+}
+
+/** The editor's comma-separated day indices. No selection means every day. */
+export function weekdayList(value: unknown): number[] | null {
+  if (value === undefined || value === "") return [];
+  if (typeof value !== "string") return null;
+  const days = value.split(",").map((day) => day.trim());
+  if (days.some((day) => !/^[0-6]$/.test(day)) || new Set(days).size !== days.length) return null;
+  return days.map(Number);
+}
+
+/** A malformed condition value is refused when submitted, even on a disabled rule. */
+export function conditionValueProblem(id: string, params: Record<string, unknown>): string | null {
+  if (id === "time.between") {
+    if (clockMinutes(params.from) === null) return "From must be a 24-hour time in HH:MM format (00:00–23:59).";
+    if (clockMinutes(params.to) === null) return "To must be a 24-hour time in HH:MM format (00:00–23:59).";
+  }
+  if (id === "time.day-of-week" && weekdayList(params.days) === null) {
+    return "Days must be comma-separated integers from 0 to 6 with no blanks or duplicates.";
+  }
+  return null;
+}
+
 /** A "key-value" param's stored JSON, as key/value pairs — [] for blank, null for
  *  text that is not a JSON object at all. A row with a blank key can never reach
  *  here: KeyValueField filters one out before it ever calls onChange, so "every

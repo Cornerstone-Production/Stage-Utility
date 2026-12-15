@@ -347,10 +347,17 @@ read — never stored on the rule.
 
 POST and PATCH validate the same way and answer the rule itself with `issues`
 attached — the same shape GET's list items carry, not a wrapper — so a script
-reading the rule off the response is unaffected (POST is `201`). A save with
-issues does not fail: it writes the rule with `enabled: false`
-regardless of what was asked, and reports why. There are two refusals, both
-`409` with `{error, code: "invalid-params", issues}` and nothing written: a
+reading the rule off the response is unaffected (POST is `201`). A submitted
+`time.between` condition requires `from` and `to` as 24-hour `HH:MM` strings
+(`00:00` through `23:59`). A submitted `time.day-of-week` condition takes
+`days` as a comma-separated string of distinct integers from `0` (Sunday)
+through `6` (Saturday), with no empty entries. Omit `days` or send `""` to
+match every day. Invalid values for these conditions return `400` with an
+`{error}` sentence before writing the rule.
+
+Other setup issues normally save the rule with `enabled: false` and report
+why. Two requests with setup issues return `409` with
+`{error, code: "invalid-params", issues}` before writing the rule: a
 `PATCH` whose *entire* content is turning a rule with issues ON (`{enabled:
 true}` and nothing else, which is what the rules list's switch sends), and a
 `POST` that creates a rule with issues and asks for `enabled: true`. A rule

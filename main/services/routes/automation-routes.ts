@@ -12,6 +12,7 @@ import { automationEngine } from "../automation-engine.js";
 import { automationLog } from "../automation-log.js";
 import { AUTOMATION_TRIGGERS } from "../automation-triggers.js";
 import {
+  conditionValueProblem,
   fieldsNeedAttention,
   ruleIssues,
   type RuleIssue,
@@ -99,6 +100,8 @@ function normalizeSteps(
     for (const [i, c] of body.conditions.entries()) {
       const step = stepOf(`conditions[${i}]`, c);
       if (typeof step === "string") return { problem: step };
+      const problem = conditionValueProblem(step.id, step.params);
+      if (problem) return { problem };
       steps.push(step);
     }
     out.conditions = steps;
