@@ -1,23 +1,24 @@
 import { strict as assert } from "node:assert";
 import { afterEach, test } from "node:test";
-import { pcoService } from "./pco-service.js";
+
+import { pcoHttp } from "./pco-http.js";
 import { sleep } from "./fixtures/within.js";
 
 /**
- * The request gate in pco-service, driven through the real service.
+ * The request gate in pco-http, driven through the real service.
  *
  * A burst of concurrent calls is what earns a 429, and retrying does not help
  * while the burst that caused it is still in flight — so the cap is the part
  * worth pinning. This file used to test a hand-written copy of the gate, which
- * could not fail when pco-service's own gate regressed.
+ * could not fail when pco-http's own gate regressed.
  */
 type Gate = {
   acquireSlot(): Promise<() => void>;
   inFlight: number;
   pending: unknown[];
 };
-const gate = pcoService as unknown as Gate;
-/** MAX_CONCURRENT in pco-service.ts, while Planning Center is not tight. */
+const gate = pcoHttp as unknown as Gate;
+/** MAX_CONCURRENT in pco-http.ts, while Planning Center is not tight. */
 const CAP = 4;
 
 let peak = 0;

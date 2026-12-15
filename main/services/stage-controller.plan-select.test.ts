@@ -17,7 +17,9 @@ import { setPcoAccount } from "./fixtures/pco-request.js";
 tempDataDir("stage-plan-select-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
-const { pcoService } = await import("./pco-service.js");
+const { pcoHttp } = await import("./pco-http.js");
+const { pcoLive } = await import("./pco-live.js");
+const { pcoServicesApi } = await import("./pco-services-api.js");
 const { settingsStore } = await import("./settings-store.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
 const { OutageLog } = await import("./repeat-log.js");
@@ -29,12 +31,13 @@ const ctl = stageController as unknown as {
   loadAllViewRawSlots: (typeId: string | null, planId: string | null) => Promise<void>;
   reads: PcoReadCache;
 };
-const pco = pcoService as unknown as Record<string, unknown>;
+const pco = pcoServicesApi as unknown as Record<string, unknown>;
+const liveSvc = pcoLive as unknown as Record<string, unknown>;
 const real = {
   listServiceTypes: pco.listServiceTypes,
   listUpcomingPlans: pco.listUpcomingPlans,
   listRecentPlans: pco.listRecentPlans,
-  getServiceEnd: pco.getServiceEnd,
+  getServiceEnd: liveSvc.getServiceEnd,
   listTeamMembers: pco.listTeamMembers,
   listPersonPrepTags: pco.listPersonPrepTags,
 };
@@ -45,7 +48,7 @@ const HELD = { id: "p-held", title: "Held plan", seriesTitle: "Series", sortDate
 const WED = { id: "p-wed", title: "Midweek", seriesTitle: null, sortDate: "2026-11-18T00:00:00Z", dates: "Nov 18" };
 
 beforeEach(async () => {
-  setPcoAccount(pcoService, "app", "secret");
+  setPcoAccount(pcoHttp, "app", "secret");
   ctl.broadcast = () => {};
   ctl.loadAllViewRawSlots = realLoadSlots;
   pco.listServiceTypes = async () => [
@@ -54,7 +57,7 @@ beforeEach(async () => {
   ];
   pco.listUpcomingPlans = async (typeId: string) => (typeId === "1" ? [HELD] : [WED]);
   pco.listRecentPlans = async () => [];
-  pco.getServiceEnd = async () => null;
+  liveSvc.getServiceEnd = async () => null;
   pco.listTeamMembers = async () => [];
   pco.listPersonPrepTags = async () => [];
   const plan = { serviceTypeId: "1", serviceTypeName: "Sunday", planId: HELD.id, planTitle: HELD.title, planSeriesTitle: HELD.seriesTitle, planDates: HELD.dates };

@@ -13,7 +13,7 @@ import type { CategoryRole } from "../../main/types/servicecue-roles.js";
 // one place. Callers supply the column spec; this owns the row structure.
 
 /** SERVICE START / END headers get a stronger band than ordinary section rows.
- *  Mirrors the server-side detection in pco-service (kept loose on purpose). */
+ *  Mirrors the server-side detection in pco-plan-markers (kept loose on purpose). */
 export function rundownHeaderKind(title: string): "start" | "end" | null {
   const t = title.trim().toUpperCase();
   if (/\bSERVICE\s+(START|BEGIN)\b|\bSTART OF SERVICE\b/.test(t)) return "start";

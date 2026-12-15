@@ -304,7 +304,9 @@ function isFetch(node: ts.Node): boolean {
 const fetchCalls = (file: string, text?: string): string[] => scanSource(file, isFetch, text).map((c) => c.at);
 
 const CREDENTIALED = [
-  "main/services/pco-service.ts",
+  "main/services/pco-http.ts",
+  "main/services/pco-live.ts",
+  "main/services/pco-services-api.ts",
   "main/services/pvp-service.ts",
   "main/services/safespace-client.ts",
   "main/services/sensource-service.ts",
@@ -315,7 +317,7 @@ const CREDENTIALED = [
 // One entry per line, sorted: two branches adding different entries merge without
 // a conflict, and an add plus a remove is not the same as no change.
 const EXPECTED = `
-main/services/pco-service.ts:pcoFetch
+main/services/pco-http.ts:pcoFetch
 main/services/pvp-service.ts:pvpFetch
 main/services/safespace-client.ts:safeSpaceFetch
 main/services/sensource-service.ts:senSourceAuthFetch

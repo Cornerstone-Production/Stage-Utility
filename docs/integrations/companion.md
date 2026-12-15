@@ -760,8 +760,8 @@ read always presses.
 **A bound command is idempotent.** Calling `<pair>_on` while the variable already
 says `on` presses nothing and answers `200 {detail: "already on", state: "on",
 skipped: true}`; the Activity log records it as `skipped`. Inside the
-[settle window](#the-settle-window) the last press is what a repeat is compared
-against instead. That is what makes a
+[settle window](#the-settle-window), and while a press is still being sent, the
+last press is what a repeat is compared against instead. That is what makes a
 [toggle button](#toggle-buttons) safe, and it also absorbs a Home Assistant that
 repeats `turn_on`, or an assistant that hears the same sentence twice. Only a
 call is checked — a rule the engine fires from a trigger of its own presses

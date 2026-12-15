@@ -27,7 +27,7 @@
 //
 // Planning Center's "preservice" mode is NOT a service under way. It is the
 // countdown every plan with a service time reports, days ahead, whenever no item
-// is live (pco-service.ts getLive). Counting it held every update all week.
+// is live (pco-live.ts getLive). Counting it held every update all week.
 //
 // What this does not decide: whether to RECORD. The recorders' gate is
 // live-service-gate.ts, and is independent of this on purpose.

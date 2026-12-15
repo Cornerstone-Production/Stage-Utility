@@ -20,10 +20,12 @@ import { setPcoAccount } from "./fixtures/pco-request.js";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 
 import { computePcoTimer } from "../../renderer/main/pco-timer.js";
-import { pcoService } from "./pco-service.js";
+import { pcoLive } from "./pco-live.js";
+import { pcoServicesApi } from "./pco-services-api.js";
+import { pcoHttp } from "./pco-http.js";
 import { DEFAULT_RECONNECT_SCHEDULE, serviceWindow } from "./service-window.js";
 
-setPcoAccount(pcoService, "app", "sec");
+setPcoAccount(pcoHttp, "app", "sec");
 
 const SERVICE_START = "2099-12-13T15:00:00.000Z";
 const LIVE_START = "2099-12-13T15:10:00.000Z";
@@ -84,7 +86,7 @@ beforeEach(() => {
   mock.timers.enable({ apis: ["Date"], now: AT });
   serviceWindow.setWindows([]);
   serviceWindow.setSchedule({ ...DEFAULT_RECONNECT_SCHEDULE });
-  pcoService.clearCache();
+  pcoServicesApi.clearCache();
   // A plan of its own per test, so no reading carries over between them.
   planId = String(9000 + ++plan);
   st = { itemTimeId: "it-77", liveStartAt: LIVE_START, lengthOffset: 0, itemLength: 300, title: "Announcements", liveItem: "item-2" };
@@ -105,12 +107,12 @@ afterEach(() => {
   console.warn = orig.warn;
   console.error = orig.error;
   globalThis.fetch = realFetch;
-  pcoService.clearCache();
+  pcoServicesApi.clearCache();
 });
 
 /** One poll, read as the timer a second apart. */
 async function poll() {
-  const dto = await pcoService.getLive("11", planId);
+  const dto = await pcoLive.getLive("11", planId);
   const a = computePcoTimer(dto, AT);
   const b = computePcoTimer(dto, AT + 1000);
   assert.ok(a && b, "a live item has a timer");

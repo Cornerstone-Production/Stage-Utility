@@ -18,7 +18,7 @@ const { settingsStore } = await import("./settings-store.js");
 const { secretsStore } = await import("./secrets.js");
 const { stageController, STATE_UNKNOWN } = await import("./stage-controller.js");
 const { integrationManager } = await import("./integration-manager.js");
-const { pcoService } = await import("./pco-service.js");
+const { pcoServicesApi } = await import("./pco-services-api.js");
 const { livePoller } = await import("./live-poller.js");
 const { restartLock } = await import("./service-activity.js");
 const { zonedParts } = await import("./app-timezone.js");
@@ -37,7 +37,7 @@ test("a box with stored Planning Center credentials is not applied before they l
   await settingsStore.patchIntegrationConfig("planning-center", { appId: "app-id-for-test" });
   await secretsStore.setSecrets("planning-center", { secret: "secret-for-test" });
   await settingsStore.patch({ autoUpdate: { mode: "auto-full", dayOfWeek: null, hour: zonedParts(now.getTime()).hour } } as never);
-  const pco = pcoService as unknown as Record<string, unknown>;
+  const pco = pcoServicesApi as unknown as Record<string, unknown>;
   pco.listServiceTypes = async () => [];
   const im = integrationManager as unknown as { verifyPcoCredentials: () => Promise<boolean>; startPco: () => Promise<void> };
   im.verifyPcoCredentials = async () => true;

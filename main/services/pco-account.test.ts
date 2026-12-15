@@ -7,7 +7,7 @@
 // has its own service types, plan files, signed links and calendars, and a read handed
 // the other account's answer shows up as the wrong name rather than a request count.
 //
-// Not driven through pcoService's own methods: what this pins is the controller's and the
+// Not driven through the Planning Center clients' own methods: what this pins is the controller's and the
 // integration manager's answer, whichever way the client below them holds the account.
 
 import assert from "node:assert/strict";
@@ -20,7 +20,7 @@ const { integrationManager } = await import("./integration-manager.js");
 const { stageController } = await import("./stage-controller.js");
 const { settingsStore } = await import("./settings-store.js");
 const { secretsStore } = await import("./secrets.js");
-const { pcoService } = await import("./pco-service.js");
+const { pcoServicesApi } = await import("./pco-services-api.js");
 const { pcoCalendarService } = await import("./pco-calendar-service.js");
 const { livePoller } = await import("./live-poller.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
@@ -97,7 +97,7 @@ beforeEach(() => {
   asked = [];
   hold = null;
   type1Plans = null;
-  pcoService.clearCache();
+  pcoServicesApi.clearCache();
   pcoCalendarService.clearCache();
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -340,7 +340,7 @@ describe("a read started before Planning Center was switched off", () => {
     await applyAccount("app-a");
     // The switch-on's background reads settle first, and nothing they cached answers below.
     await new Promise((resolve) => setTimeout(resolve, 100));
-    pcoService.clearCache();
+    pcoServicesApi.clearCache();
     asked = [];
     const warned = captureConsole(t as never, "warn");
     let entered!: () => void;
