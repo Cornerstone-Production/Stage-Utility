@@ -6,9 +6,7 @@
 //
 // The SPL metric list used to be the exception — it lived in
 // settingsStore.splVisibleMetrics, server-wide — so one person clicking a legend
-// entry changed what everybody saw. It is a localStorage entry now, SEEDED once
-// from the server value (seedStoredKeys) so nobody's existing selection is lost
-// in the move.
+// entry changed what everybody saw. It is a localStorage entry now.
 
 import { useCallback, useEffect, useState } from "react";
 import { readStored, storeFailure, writeStored } from "../../../lib/safe-storage";
@@ -52,22 +50,6 @@ export function writeStoredKeys(storageKey: string, keys: readonly string[]): Er
   const failure = storeFailure(storageKey, JSON.stringify(keys));
   if (!failure) notifyStoredKeys(storageKey);
   return failure;
-}
-
-/** True when this browser has a stored choice at all — as opposed to an EMPTY
- *  one, which is a real choice and reads back as `[]`. Callers that offer a
- *  default only to a browser that has never chosen ask this. */
-export function hasStoredChoice(storageKey: string): boolean {
-  return readStored(storageKey, (raw) => raw != null, false);
-}
-
-/** Write a starting choice, but only into a browser that has never made one.
- *  Seeds a per-browser preference from the server-side setting it is taking
- *  over from, so nobody's existing selection is lost in the move. */
-export function seedStoredKeys(storageKey: string, keys: string[]): void {
-  // Private mode or a full quota: the browser simply takes the defaults.
-  if (hasStoredChoice(storageKey)) return;
-  writeStored(storageKey, JSON.stringify(keys));
 }
 
 /** The strings in a stored JSON list, or null when nothing is stored or it is not
@@ -149,7 +131,7 @@ export function useStoredKeys(
   storageKey: string,
   allowed: readonly string[] | null,
   fallback: string[],
-): [string[], (key: string) => Error | null, () => void, (keys: string[]) => Error | null] {
+): [string[], (key: string) => Error | null, (keys: string[]) => Error | null] {
   const [keys, setKeys] = useState<string[]>(() => readStoredKeys(storageKey, allowed, fallback));
   /**
    * Replace the whole selection at once.
@@ -187,21 +169,5 @@ export function useStoredKeys(
       }),
     [storageKey, latest],
   );
-  /**
-   * Re-read the store.
-   *
-   * For the one case where something else writes it after this hook has already
-   * initialised: a seed arriving from the server (seedStoredKeys). Without it
-   * the seeded choice does not appear until the page is opened again, so the
-   * first visit after the preference moved shows the defaults instead of the
-   * operator's actual selection — the exact thing the seed exists to prevent.
-   */
-  const reload = useCallback(() => {
-    setKeys(readStoredKeys(storageKey, allowed, fallback));
-    // `allowed` and `fallback` are fresh arrays on every render, so they are
-    // deliberately NOT dependencies: including them would rebuild `reload` each
-    // render and re-fire any effect that depends on it, forever.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storageKey]);
-  return [keys, toggle, reload, replace];
+  return [keys, toggle, replace];
 }

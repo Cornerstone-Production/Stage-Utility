@@ -1,12 +1,13 @@
 // unsafe-text.ts — the characters a one-line name may not hold.
-//
-// Control characters (a line break among them) and the bidirectional overrides
-// and isolates, which can make a name read as something other than what it
-// holds. Shared by every check of a name an operator types: a sidebar heading,
-// a slot board, a slot's labels.
 
+/**
+ * Control characters (a newline among them) and the bidirectional overrides and
+ * isolates, which can make a name read as something other than what it holds.
+ * A name an operator types is checked against this on the way in; one already
+ * stored is never refused for it.
+ */
 // eslint-disable-next-line no-control-regex
-export const UNSAFE_TEXT = /[\u0000-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/;
+export const UNSAFE_TEXT = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
 
 /** True when `s` holds a character a one-line name may not. */
 export function hasUnsafeText(s: string): boolean {

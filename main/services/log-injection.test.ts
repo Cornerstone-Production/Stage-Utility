@@ -855,7 +855,6 @@ const FORMAT_STRING_ALLOWED = new Map<string, string>([
   ["data-store.ts", "`this.filename`, the store's own constant"],
   ["live-poller.ts", "`who`, the internal name of the caller that ticked"],
   ["osc-manager.ts", "a port number"],
-  ["secrets.ts", "a Node errno code"],
 ]);
 
 describe("a value never becomes the format string", () => {

@@ -6,6 +6,8 @@
 // are what is read. The chart module is reused for the full-width trend plot
 // below the tiles, which is the place that wants all of it.
 
+import { maxOf, minOf } from "../../../lib/extent";
+
 /** A line through `values`, filling the box. A single value draws a flat rule
  *  at the middle rather than nothing — one recording is a fact worth showing. */
 export function Sparkline({
@@ -27,8 +29,8 @@ export function Sparkline({
 }) {
   const finite = values.filter((v) => Number.isFinite(v));
   if (!finite.length) return null;
-  const lo = Math.min(...finite);
-  const hi = Math.max(...finite);
+  const lo = minOf(finite);
+  const hi = maxOf(finite);
   const span = hi - lo;
   // 2px of inset top and bottom so the 1.5px stroke is not half-clipped at the
   // extremes — the highest and lowest points are exactly the ones being read.

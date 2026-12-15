@@ -131,11 +131,13 @@ class CueTokenStore {
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
-    } catch (e) {
+    } catch {
       // Not swallowed: a token list that will not parse means every caller is
       // about to get a 401, and the operator has to be told which failure that
       // is. Rethrown so the route answers 500 rather than "your token is wrong".
-      throw new Error(`command tokens are unreadable: ${errorMessage(e)}`, { cause: e });
+      // A fixed sentence with no cause: JSON.parse's message quotes the stored
+      // list, which is secret material out of secrets.bin.
+      throw new Error("command tokens are unreadable: the stored list is not valid JSON");
     }
     if (!Array.isArray(parsed)) return [];
     return parsed.filter((t): t is CueTokenRecord => {

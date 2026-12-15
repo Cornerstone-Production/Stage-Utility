@@ -61,6 +61,19 @@ describe("stageplots store restore check", () => {
     assert.deepEqual(await check(goodDoc()), { ok: true, value: { ...goodDoc(), venues: goodDoc().venues.map((v) => ({ ...v, slug: null, oldSlugs: [] })), overrides: [], pendingRemovals: [] } });
   });
 
+  test("a name already stored with a line break still loads", () => {
+    // Only a SAVE is held to one line (inputNameProblem); a document an older
+    // build wrote, or a backup, is never refused for it.
+    const doc = goodDoc();
+    doc.venues[0].name = "Main\nroom";
+    doc.plots[0].name = "Standard\r\nplot";
+    doc.backgrounds[0].name = "Plan\t1";
+    const out = checkStagePlotsDoc(doc);
+    assert.equal(out.venues[0].name, "Main\nroom");
+    assert.equal(out.plots[0].name, "Standard\r\nplot");
+    assert.equal(out.backgrounds[0].name, "Plan\t1");
+  });
+
   test("restore check accepts the empty doc", () => {
     assert.deepEqual(checkStagePlotsDoc({ venues: [], backgrounds: [], plots: [], overrides: [] }), { venues: [], backgrounds: [], plots: [], overrides: [], pendingRemovals: [] });
   });
