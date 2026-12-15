@@ -162,6 +162,9 @@ const REQUEST_FACING = [
   // Names a tag value and a tag-group error typed into Planning Center and read
   // back over HTTP, and a person id off a response body; scrubbed at the logger.
   "pco-prep-tags.ts",
+  // Logs the outage lines its callers build from Planning Center's answers and the
+  // names in them: service types, plans, a rundown part.
+  "pco-read-cache.ts",
   "pco-service.ts",
   "person-directory.ts",
   // GET /photos?u= hands the caller's string to every one of its log lines: the
@@ -632,6 +635,8 @@ function requestFacingFiles(): string[] {
     path.join(HERE, "patch-store.ts"),
     // Names a tag value, an error and a person id read from Planning Center.
     path.join(HERE, "pco-prep-tags.ts"),
+    // The outage lines of Planning Center's reads, built by their callers.
+    path.join(HERE, "pco-read-cache.ts"),
     path.join(HERE, "pco-service.ts"),
     // Its lines name a by-person slot's person ID, which the operator types into
     // the slot editor and saves over HTTP; scrubbed at the logger.

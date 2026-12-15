@@ -75,7 +75,9 @@ export class PcoReadCache {
       if (opts.holdFailureMs !== undefined) this.write(key, { at: Date.now(), ttl: opts.holdFailureMs, error: err });
       if (outage) {
         const decision = this.outages.fail(outage.key, errorMessage(err), Date.now());
-        if (decision.log) console.warn(outage.down(scrubCause(errorMessage(err)), scrub(decision.note)));
+        // The whole line scrubbed too: the caller's text around the parts is a template
+        // this file cannot see into.
+        if (decision.log) console.warn(scrubCause(outage.down(scrubCause(errorMessage(err)), scrub(decision.note))));
       }
       throw err;
     }
@@ -88,7 +90,7 @@ export class PcoReadCache {
     }
     if (outage) {
       const back = this.outages.ok(outage.key, Date.now());
-      if (back.log) console.log(outage.back(scrub(back.note)));
+      if (back.log) console.log(scrubCause(outage.back(scrub(back.note))));
     }
     return value;
   }
