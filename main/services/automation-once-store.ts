@@ -11,12 +11,11 @@ import { DataStore } from "./data-store.js";
 export const onceStore = new DataStore<[string, string][]>("automation-once-per-service.json", [], "runtime");
 
 /** The readable [rule id, service] pairs in what the file holds, and how many
- *  entries were not one. A hand-edited or truncated file can hold any JSON (an
- *  object, a list of anything), and nothing in it may stop the engine. */
-export function oncePairs(raw: unknown): { pairs: [string, string][]; skipped: number } {
-  if (!Array.isArray(raw)) return { pairs: [], skipped: 1 };
-  const pairs = raw.filter(
+ *  entries were not one. DataStore moves aside a file that is not a list, but a
+ *  hand edit can leave a list of anything, and nothing in it may stop the engine. */
+export function oncePairs(stored: readonly unknown[]): { pairs: [string, string][]; skipped: number } {
+  const pairs = stored.filter(
     (e): e is [string, string] => Array.isArray(e) && typeof e[0] === "string" && typeof e[1] === "string",
   );
-  return { pairs, skipped: raw.length - pairs.length };
+  return { pairs, skipped: stored.length - pairs.length };
 }

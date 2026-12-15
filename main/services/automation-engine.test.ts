@@ -194,8 +194,10 @@ describe("suppression", () => {
     const file = path.join(DATA, "automation-once-per-service.json");
     const warns: string[] = [];
     t.mock.method(console, "warn", (...a: unknown[]) => void warns.push(a.map(String).join(" ")));
-    // Valid JSON that is not a list, then a list holding things that are not pairs.
-    for (const [raw, n] of [['{"rule": "st1"}', 1], ['[null, 7, ["only-one"], ["kept", "st1"]]', 3]] as const) {
+    // Valid JSON that is not a list (DataStore moves that file aside and logs it,
+    // so the engine has nothing to skip), then a list holding things that are not pairs.
+    const lines = (n: number) => [`[automation] once-per-service record: ${n} unreadable entries skipped; those rules may run again this service`];
+    for (const [raw, said] of [['{"rule": "st1"}', []], ['[null, 7, ["only-one"], ["kept", "st1"]]', lines(3)]] as const) {
       warns.length = 0;
       await fs.writeFile(file, raw);
       await onceStore.reload();
@@ -203,7 +205,7 @@ describe("suppression", () => {
       await automationEngine.setSettings({ simulate: false });
       assert.deepEqual(
         warns.filter((w) => w.includes("once-per-service record")),
-        [`[automation] once-per-service record: ${n} unreadable entr${n === 1 ? "y" : "ies"} skipped; those rules may run again this service`],
+        said,
         `nothing named the bad record ${raw}`,
       );
       await ruleFiringOnServiceStart({ oncePerService: true, cooldownSec: 0, action: { id: "test.record", params: {} } });
