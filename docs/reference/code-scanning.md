@@ -72,7 +72,7 @@ the TypeScript compiler API asserts the exact list of `fetch` call sites in them
 
 | Integration | Fetch function | Pinned to |
 |---|---|---|
-| Planning Center | `pcoFetch` in `main/services/pco-service.ts` | `https://api.planningcenteronline.com` |
+| Planning Center | `pcoFetch` in `main/services/pco-http.ts` | `https://api.planningcenteronline.com` |
 | SenSource token exchange | `senSourceAuthFetch` in `main/services/sensource-service.ts` | `https://auth.sensourceinc.com` |
 | SenSource Vea API | `veaFetch` in `main/services/sensource-service.ts` | `https://vea.sensourceinc.com` |
 | SafeSpace | `safeSpaceFetch` in `main/services/safespace-client.ts` | `https://app.safespace.io` |

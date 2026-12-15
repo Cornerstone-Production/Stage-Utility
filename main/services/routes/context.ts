@@ -194,7 +194,7 @@ export function refuseCrossOrigin(c: Pick<RouteCtx, "req" | "res" | "method" | "
  * A Planning Center read that failed: 502 with PCO's own reason, and a [pco]
  * line naming which read.
  *
- * The line is the point. pco-service logs a retry, never the read that finally
+ * The line is the point. pco-http logs a retry, never the read that finally
  * failed, so an outage used to leave a screen saying "Couldn't load the plan"
  * and a log with nothing in it. 502 rather than 500 because the request was
  * well-formed and the upstream is what is down — see pco-outage-status.test.ts.

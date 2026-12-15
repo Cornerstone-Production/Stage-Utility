@@ -17,7 +17,7 @@
 // "PCO's rate limit is 100 req/20s" is NOT a fact to plan against. PCO documents
 // the limit as dynamic and per-endpoint and says applications should never
 // hard-code one. So the cadence backs off from what PCO actually reports on its
-// response headers — see pcoService.rateLimitTight() and pco-rate-limit.ts.
+// response headers — see pcoHttp.rateLimitTight() and pco-rate-limit.ts.
 
 import type { PcoLiveDTO } from "../types/stage.js";
 import { inLiveItem } from "./live-service-gate.js";
@@ -27,7 +27,7 @@ import { broadcast, channelHasSubscribers } from "./broadcaster.js";
 import { splRecorder } from "./spl-recorder.js";
 import { attendanceRecorder } from "./attendance-recorder.js";
 import { serviceTimelineRecorder } from "./service-timeline-recorder.js";
-import { PcoAuthError, pcoService } from "./pco-service.js";
+import { PcoAuthError, pcoHttp } from "./pco-http.js";
 import { RepeatLog } from "./repeat-log.js";
 import { serviceWindow } from "./service-window.js";
 import { stageController } from "./stage-controller.js";
@@ -225,10 +225,10 @@ class LivePoller {
    * change that actually returns headroom — the concurrency gate only stops a
    * burst, and this is a steady drip. The countdown ticks client-side from
    * liveStartAt, so a longer poll costs the freshness of an item CHANGE, not
-   * the smoothness of the clock. pcoService logs the transition once.
+   * the smoothness of the clock. pcoHttp logs the transition once.
    */
   private rateFactor(): number {
-    return pcoService.rateLimitTight() ? RATE_TIGHT_FACTOR : 1;
+    return pcoHttp.rateLimitTight() ? RATE_TIGHT_FACTOR : 1;
   }
 
   /** A read that finished after a start() or stop(); nothing acts on it. */
