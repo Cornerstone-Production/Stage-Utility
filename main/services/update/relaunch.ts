@@ -177,7 +177,7 @@ function launchdKind(kind: InstallKind, appRoot: string): "tarball" | "beta" | "
 export function exitForRestart(delayMs: number, code = 0): RelaunchPrep {
   // Only launchd's kick waits longer: everywhere else the supervisor keeps its
   // own restart pace (systemd RestartSec, the Windows service's delay).
-  const kickStep = code !== 0 && process.platform === "darwin" ? crashKickStep(crashStreakFile(), process.uptime()) : 0;
+  const kickStep = code !== 0 && process.platform === "darwin" ? crashKickStep(crashStreakFile, process.uptime()) : 0;
   const prep = scheduleRelaunch({ kickStep });
   // Say so when nothing is coming. A config restore on a hand-run checkout
   // exited cleanly here and the log simply STOPPED mid-sentence — no error, no
@@ -251,15 +251,18 @@ export function nextCrashStreak(prev: CrashStreak | null, uptimeSec: number, now
 }
 
 /**
- * The kick step for a crash, keeping the streak in `file`.
+ * The kick step for a crash, keeping the streak in the file `where` names.
  *
- * On the uncaught-exception path, so nothing here may throw: an unreadable
- * streak is a first crash, and a streak that cannot be written is said on the
- * log and costs only the backoff.
+ * On the uncaught-exception path, so nothing here may throw, the path lookup
+ * included (a data dir that cannot be resolved must not cost the kickstart): an
+ * unreadable streak is a first crash, and a streak that cannot be written is
+ * said on the log and costs only the backoff.
  */
-export function crashKickStep(file: string, uptimeSec: number, now = Date.now(), log: Pick<Console, "warn"> = console): number {
+export function crashKickStep(where: () => string, uptimeSec: number, now = Date.now(), log: Pick<Console, "warn"> = console): number {
+  let file: string | null = null;
   let prev: CrashStreak | null = null;
   try {
+    file = where();
     const raw = JSON.parse(fs.readFileSync(file, "utf8")) as { count?: unknown; at?: unknown };
     if (Number.isInteger(raw?.count) && (raw.count as number) > 0 && Number.isFinite(raw?.at)) {
       prev = { count: raw.count as number, at: raw.at as number };
@@ -269,6 +272,7 @@ export function crashKickStep(file: string, uptimeSec: number, now = Date.now(),
   }
   const next = nextCrashStreak(prev, uptimeSec, now);
   try {
+    if (file === null) throw new Error("the data dir could not be resolved");
     fs.writeFileSync(file, JSON.stringify(next));
   } catch (err) {
     log.warn(`[relaunch] could not keep the crash count (${scrub(errorMessage(err))}); a crash at every start will restart every ${KICK_DELAYS_SEC[0]} s`);

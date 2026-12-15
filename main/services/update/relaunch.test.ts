@@ -258,7 +258,10 @@ describe("scheduleRelaunch: the real exit path, with launchd and the spawn faked
 describe("a crash loop at boot backs off", () => {
   const T0 = 1_800_000_000_000;
   const quiet = { warn: () => {} };
-  const streakFile = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), "crash-streak-")), "crash-streak.json");
+  const streakFile = () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "crash-streak-")), "crash-streak.json");
+    return () => file;
+  };
 
   it("waits longer with each early crash, up to the ceiling", () => {
     const file = streakFile();
@@ -281,12 +284,17 @@ describe("a crash loop at boot backs off", () => {
 
   it("never throws on the crash path: an unreadable or unwritable streak is a first crash, and says so", () => {
     const corrupt = streakFile();
-    fs.writeFileSync(corrupt, "{not json");
+    fs.writeFileSync(corrupt(), "{not json");
     assert.equal(crashKickStep(corrupt, 3, T0, quiet), 0);
     const warned: string[] = [];
     const nowhere = path.join(os.tmpdir(), "no-such-dir-for-crash-streak", "crash-streak.json");
-    assert.equal(crashKickStep(nowhere, 3, T0, { warn: (m: string) => void warned.push(m) }), 0);
+    assert.equal(crashKickStep(() => nowhere, 3, T0, { warn: (m: string) => void warned.push(m) }), 0);
     assert.match(warned[0] ?? "", /^\[relaunch\] could not keep the crash count/);
+    // The data dir itself failing to resolve still leaves a kick to schedule.
+    const unresolvable = () => {
+      throw new Error("no data dir");
+    };
+    assert.equal(crashKickStep(unresolvable, 3, T0, quiet), 0);
   });
 
   it("says when it waits longer than usual", () => {
