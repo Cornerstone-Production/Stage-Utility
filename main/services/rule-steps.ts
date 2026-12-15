@@ -5,8 +5,9 @@
 // `rule.trigger.id` and `rule.action.params` without asking. One rule with no
 // `trigger` stopped the server booting. A step that is not an object with a
 // string id becomes `{ id: "", params: {} }`, an id no trigger, condition or
-// action has, so the rule never fires and the rules page shows it as needing
-// setup; a step with no params gets empty ones. The rule is never dropped.
+// action has, so the rule never fires; engine init names it once on /log (the
+// rules page's issues list does not flag an unknown step id). A step with no
+// params gets empty ones. The rule is never dropped.
 
 import type { Rule } from "../types/automation.js";
 import { isRecord } from "../types/is-record.js";
