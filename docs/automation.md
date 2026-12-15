@@ -867,6 +867,13 @@ Because of that, set **Only if the next item is** on the action. If the plan is 
 sitting where the rule expected, it does nothing and logs why. Leave it blank only
 when you genuinely want an unconditional single step.
 
+The check asks Planning Center where Live is at the moment of the step, not the
+last poll, and steps run one at a time in the order they fired. Two rules firing
+together cannot both see the same item next: the second sees where the first left
+the plan and skips. If Planning Center cannot be read, the step fails rather than
+trusting an older reading. A simulated run asks Planning Center nothing and judges
+the last poll.
+
 **It never takes control.** The action is permission-gated, not possession-gated:
 the connected account has to be permitted to control Live for that service type,
 and if it is not, PCO's own refusal appears in the Activity log. Stage will not
