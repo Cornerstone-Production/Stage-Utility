@@ -263,6 +263,11 @@ export type SlotLink =
 
 export interface SlotDevice {
   status: "none" | "ok" | "warn" | "error";
+  /** The bound device's own name (its DeviceStatus.name), which is what an
+   *  automation rule's wireless triggers name. A slot id cannot: slots are given
+   *  new ids when a saved layout is recalled or a plan's board is copied. Absent
+   *  on an unbound slot. */
+  name?: string | null;
   rf: number | null;
   battery: number | null;
   freq: string | null;
