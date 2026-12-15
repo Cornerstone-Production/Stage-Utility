@@ -12,7 +12,7 @@ import { isDisplayKind, isLayoutShape, isSlotsLayoutValue } from "../types/views
 import { DataStore, type KeepAside } from "./data-store.js";
 import { isRecord } from "../types/is-record.js";
 import { scrub } from "./scrub.js";
-import { asArray, checked, namedEntries, optional, refuse, restoredAround, textOrNull, uniqueIds } from "./restore-check.js";
+import { asArray, checked, restoredAround } from "./restore-check.js";
 import { adoptLegacyViewFields } from "./servicecue-legacy-names.js";
 import { isSafeKey } from "./safe-key.js";
 
@@ -22,7 +22,8 @@ import { isSafeKey } from "./safe-key.js";
  * predicates: a kind the app has (isDisplayKind), a layout of the layout shape,
  * `slotsLayout` an object or null, the slot board, the ServiceCue layout and
  * NDI source text or null, the two flags booleans, the calendar lists `{ id, name }` lists, the
- * surface display or console. No id twice.
+ * surface display or console. No id twice. What fails is cleaned or left out,
+ * never refused (below).
  */
 const restoreCheck = checked((raw) => {
   const views = adoptLegacyViewFields(asArray(raw, "the views"));
@@ -32,29 +33,47 @@ const restoreCheck = checked((raw) => {
   views.forEach((v, i) => {
     if (!isViewEntry(v)) restoredAround("stage-controller", `views.json entry ${i + 1}`, v, "kept as it is; it is not a view, and nothing reads it");
   });
-  const list = namedEntries(views.filter(isViewEntry), "the views");
-  list.forEach((v, i) => {
-    const what = `view "${String(v.name).slice(0, 40) || i + 1}"`;
+  // Every other field a save would refuse is restored as a load reads it: a
+  // field the reader cannot use is dropped back to its default, and an entry no
+  // screen can use (an id that is not allowed, or twice, or a kind this app
+  // does not have) is left out. Each on one [config-snapshot] line; nothing
+  // here refuses the backup.
+  const said = (what: string, v: unknown, outcome: string): void => restoredAround("stage-controller", what, v, outcome);
+  const seen = new Set<string>();
+  return views.flatMap((raw) => {
+    if (!isViewEntry(raw)) return [raw];
+    const v = { ...(raw as Record<string, unknown>) };
+    const id = v.id as string;
+    const what = `view "${typeof v.name === "string" && v.name ? v.name.slice(0, 40) : id.slice(0, 40)}"`;
     // slots.json, notes and screens key on a view's id.
-    if (!isSafeKey(v.id as string)) refuse(`${what}'s id is not allowed`);
-    if (!isDisplayKind(v.kind)) refuse(`${what} has a kind this app does not have`);
-    if (v.layout !== undefined && v.layout !== null && !isLayoutShape(v.layout)) refuse(`${what}'s layout is not a layout`);
-    if (v.slotsLayout !== undefined && !isSlotsLayoutValue(v.slotsLayout)) refuse(`${what}'s slots layout must be an object or null`);
-    textOrNull(v.boardId, `${what}'s slot board`);
-    if (typeof v.boardId === "string" && !isSafeKey(v.boardId)) refuse(`${what}'s slot board id is not allowed`);
-    textOrNull(v.serviceCueLayoutId, `${what}'s ServiceCue layout`);
-    textOrNull(v.ndiSource, `${what}'s NDI source`);
-    optional(v.hideChrome, "boolean", `${what}'s hideChrome`);
-    optional(v.showInSidebar, "boolean", `${what}'s showInSidebar`);
-    for (const k of ["calendarSources", "calendarTags"] as const) {
-      if (v[k] !== undefined && !isSelectionList(v[k])) refuse(`${what}'s ${k} must be a list of { id, name }`);
+    if (!isSafeKey(id) || seen.has(id)) {
+      said(`${what}'s id`, id, seen.has(id) ? "listed twice; the second left out" : "not allowed; the view left out");
+      return [];
     }
-    if (v.surface !== undefined && v.surface !== "display" && v.surface !== "console") {
-      refuse(`${what}'s surface must be display or console`);
+    if (!isDisplayKind(v.kind)) {
+      said(`${what}'s kind`, v.kind, "not a kind this app has; the view left out");
+      return [];
     }
+    seen.add(id);
+    const drop = (k: string, outcome = "dropped back to its default"): void => {
+      said(`${what}'s ${k}`, v[k], outcome);
+      delete v[k];
+    };
+    if (typeof v.name !== "string") {
+      said(`${what}'s name`, v.name, `restored as "${id}"`);
+      v.name = id;
+    }
+    if (v.layout !== undefined && v.layout !== null && !isLayoutShape(v.layout)) drop("layout", "not a layout; dropped, so the view starts empty");
+    if (v.slotsLayout !== undefined && !isSlotsLayoutValue(v.slotsLayout)) drop("slotsLayout");
+    for (const k of ["boardId", "serviceCueLayoutId", "ndiSource"]) {
+      if (v[k] !== undefined && v[k] !== null && typeof v[k] !== "string") drop(k);
+    }
+    if (typeof v.boardId === "string" && !isSafeKey(v.boardId)) drop("boardId", "not an allowed board id; dropped, so the view shows no board");
+    for (const k of ["hideChrome", "showInSidebar"]) if (v[k] !== undefined && typeof v[k] !== "boolean") drop(k);
+    for (const k of ["calendarSources", "calendarTags"]) if (v[k] !== undefined && !isSelectionList(v[k])) drop(k);
+    if (v.surface !== undefined && v.surface !== "display" && v.surface !== "console") drop("surface");
+    return [v];
   });
-  uniqueIds(list, "the views");
-  return views;
 });
 
 /**

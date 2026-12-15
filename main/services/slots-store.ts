@@ -191,6 +191,15 @@ function checkRestoredSlots(raw: unknown): unknown {
     refuseKey(loser, "the pending board merges");
     refuseKey(survivor, "the pending board merges");
   }
+  // What a load leaves out of the boards: said here too, as each restored line is.
+  const merges = isRecord(raw) ? raw.pendingMerges : undefined;
+  if (merges !== undefined && !isRecord(merges)) restoredAround("slots", "the pending board merges", merges, "not a map of board ids; dropped, as a load drops them");
+  for (const [loser, survivor] of isRecord(merges) ? Object.entries(merges) : []) {
+    if (typeof survivor !== "string" || !survivor) restoredAround("slots", `the pending board merge of ${loser}`, survivor, "names no board; dropped, as a load drops it");
+  }
+  for (const half of ["defaults", "overrides"] as const) {
+    for (const [key, v] of file.unreadable?.[half] ?? []) kept(`the ${half === "defaults" ? "default slots" : "plan exceptions"} of ${key}`, v, "nothing, since it is not a board's map");
+  }
   for (const [key, byType] of file.defaults) {
     refuseKey(key, "the slots");
     for (const [typeId, slots] of byType) {

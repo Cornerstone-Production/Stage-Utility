@@ -2,23 +2,39 @@
 
 import type { SlotPreset } from "../types/stage.js";
 import { DataStore } from "./data-store.js";
-import { asArray, checked, namedEntries, refuse, restoredAround } from "./restore-check.js";
+import { asArray, checked, restoredAround } from "./restore-check.js";
+import { isRecord } from "../types/is-record.js";
 import { slotReadProblem } from "./slot-shape.js";
 
-/** The preset routes: a name that is not blank, and a list of slots. One slot
- *  a reader cannot use never refuses the restore: it is kept as the backup
- *  holds it and named on a [config-snapshot] line, and recalling that layout
- *  is refused until it is saved over. */
-const restoreCheck = checked((raw) => {
-  namedEntries(raw, "the presets").forEach((p, i) => {
-    if (!(p.name as string).trim()) refuse(`preset ${i + 1} has no name`);
-    asArray(p.slots, `preset ${i + 1}'s slots`).forEach((slot, j) => {
-      const problem = slotReadProblem(slot);
-      if (problem) restoredAround("slots", `slot ${j + 1} of preset ${i + 1} (${problem})`, slot, "kept as it is, for the reader to skip");
-    });
-  });
-  return raw;
-});
+/** The preset routes: an id, a name that is not blank, and a list of slots.
+ *  Nothing refuses the restore but a file that is not a list: an entry with no
+ *  id is left out, a blank name restored as "Saved layout N", and slots a
+ *  reader cannot use (one slot, or a value that is not a list) kept as the
+ *  backup holds them, recalling that layout refused until it is saved over.
+ *  Each on one [config-snapshot] line. */
+const restoreCheck = checked((raw) =>
+  asArray(raw, "the presets").flatMap((p, i) => {
+    const what = `preset ${i + 1}`;
+    if (!isRecord(p) || typeof p.id !== "string" || !p.id) {
+      restoredAround("slots", what, p, "not a saved layout with an id; left out");
+      return [];
+    }
+    const entry = { ...p };
+    if (typeof p.name !== "string" || !p.name.trim()) {
+      entry.name = `Saved layout ${i + 1}`;
+      restoredAround("slots", `${what}'s name`, p.name, `restored as "${entry.name}"`);
+    }
+    if (!Array.isArray(p.slots)) {
+      restoredAround("slots", `${what}'s slots`, p.slots, "kept as it is and read as no slots, so recalling it is refused until it is saved over");
+    } else {
+      p.slots.forEach((slot, j) => {
+        const problem = slotReadProblem(slot);
+        if (problem) restoredAround("slots", `slot ${j + 1} of ${what} (${problem})`, slot, "kept as it is, for the reader to skip");
+      });
+    }
+    return [entry];
+  }),
+);
 
 /**
  * This IS the DataStore — there is no wrapper.
