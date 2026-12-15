@@ -78,6 +78,50 @@ const RULES = [
     cooldownSec: 0,
     oncePerService: false,
   },
+  // A hand edit that lost a step. Each of these stopped something: no trigger
+  // stopped the server booting (the cue-name readers at start-up), and no action
+  // threw out of the pass, so every rule after it on the channel never ran.
+  {
+    id: "rule-no-trigger",
+    name: "no trigger at all",
+    enabled: true,
+    conditions: [],
+    action: { id: "log.message", params: { message: "must not run" } },
+    cooldownSec: 0,
+    oncePerService: false,
+  },
+  {
+    id: "rule-no-action",
+    name: "no action at all",
+    enabled: true,
+    trigger: { id: "pco.service-started", params: {} },
+    conditions: [],
+    cooldownSec: 0,
+    oncePerService: false,
+  },
+  // A trigger that throws on every snapshot (registered below, test only): what
+  // a step the trigger cannot read does. It used to be swallowed with no word.
+  {
+    id: "rule-throws",
+    name: "trigger that throws",
+    enabled: true,
+    trigger: { id: "test.throws", params: {} },
+    conditions: [],
+    action: { id: "log.message", params: { message: "must not run" } },
+    cooldownSec: 0,
+    oncePerService: false,
+  },
+  // LAST, so everything above it on pco:live gets its chance to stop it.
+  {
+    id: "rule-good",
+    name: "an ordinary rule after the broken ones",
+    enabled: true,
+    trigger: { id: "pco.service-started", params: {} },
+    conditions: [],
+    action: { id: "log.message", params: { message: "ran" } },
+    cooldownSec: 0,
+    oncePerService: false,
+  },
 ];
 
 await fs.writeFile(path.join(TMP, "automation-rules.json"), JSON.stringify(RULES), "utf-8");
@@ -86,8 +130,32 @@ const { automationEngine } = await import("./automation-engine.js");
 const { automationLog } = await import("./automation-log.js");
 const { broadcast } = await import("./broadcaster.js");
 const { errorMessage } = await import("./errors.js");
+const { AUTOMATION_TRIGGERS } = await import("./automation-triggers.js");
+const { runActionButtonMigration } = await import("./action-button-migration.js");
+
+AUTOMATION_TRIGGERS["test.throws"] = {
+  id: "test.throws",
+  label: "Throws (test only)",
+  help: "test",
+  channel: "pco:live",
+  params: [],
+  didFire: () => {
+    throw new TypeError("Cannot read properties of undefined (reading 'threshold')");
+  },
+};
+
+/** What the start-up pass and init said, and what the broadcasts below add. */
+const warned: string[] = [];
+const realWarn = console.warn;
+console.warn = (...args: unknown[]) => {
+  warned.push(args.map(String).join(" "));
+};
+
+/** The start-up Button pass, run as boot runs it: from the store, before the engine. */
+let bootPass: Awaited<ReturnType<typeof runActionButtonMigration>> | Error;
 
 before(async () => {
+  bootPass = await runActionButtonMigration([]).catch((e: unknown) => e as Error);
   await automationEngine.init();
   // Simulate: an action must never reach real gear from a test. Every rule here
   // is expected to be refused before its action anyway.
@@ -96,6 +164,7 @@ before(async () => {
 });
 
 after(async () => {
+  console.warn = realWarn;
   process.off("unhandledRejection", onUnhandled);
   // Retries because the engine stays subscribed to the bus for the life of the
   // process and the automation log writes after the last case returns: a plain
@@ -111,7 +180,23 @@ describe("a restored rules file naming prototype members", () => {
     // The premise of everything below: if the store had refused the file, the
     // cases would pass with nothing to evaluate.
     const ids = automationEngine.listRules().map((r) => r.id);
-    assert.deepEqual(ids.sort(), ["rule-bad-action", "rule-bad-condition", "rule-bad-trigger"]);
+    assert.deepEqual(ids.sort(), [
+      "rule-bad-action",
+      "rule-bad-condition",
+      "rule-bad-trigger",
+      "rule-good",
+      "rule-no-action",
+      "rule-no-trigger",
+      "rule-throws",
+    ]);
+  });
+
+  test("a rule with no trigger does not stop the start-up pass or init, and is named once", () => {
+    assert.ok(!(bootPass instanceof Error), `the start-up Button pass threw: ${errorMessage(bootPass)}`);
+    const said = warned.filter((l) => l.includes('rule "no trigger at all" has no usable trigger'));
+    assert.equal(said.length, 1, `init said:\n${warned.join("\n")}`);
+    const noAction = automationEngine.listRules().find((r) => r.id === "rule-no-action");
+    assert.deepEqual(noAction?.action, { id: "", params: {} }, "kept, with a step nothing runs");
   });
 
   test("a broadcast over it does not take the process down", async () => {
@@ -124,8 +209,8 @@ describe("a restored rules file naming prototype members", () => {
     // Both surviving rules record an outcome; waiting for them is what makes
     // this deterministic rather than a sleep long enough to usually work.
     await until(
-      () => automationLog.list().length >= 2 || escaped.length > before,
-      "the engine to finish evaluating pco:live",
+      () => automationLog.list().some((e) => e.ruleId === "rule-good") || escaped.length > before,
+      "the engine to reach the last rule on pco:live",
     );
     assert.deepEqual(
       escaped.slice(before).map(errorMessage),
@@ -153,8 +238,24 @@ describe("a restored rules file naming prototype members", () => {
     assert.equal(byRule.get("rule-bad-trigger"), undefined);
   });
 
-  test("nothing fired", () => {
+  test("only the ordinary rule fired: the broken ones before it did not stop it", () => {
     const fired = automationLog.list().filter((e) => e.outcome === "fired" || e.outcome === "simulated");
-    assert.deepEqual(fired, [], "a rule with a prototype-named id reached its action");
+    assert.deepEqual(
+      fired.map((e) => e.ruleId),
+      ["rule-good"],
+      "a broken rule reached its action, or stopped the rule after it",
+    );
+  });
+
+  test("a rule that throws is named once, however many broadcasts it throws on", async () => {
+    for (const mode of ["preservice", "item", "preservice", "item"]) {
+      await automationEngine.__handleBroadcast("pco:live", live(mode), Date.now());
+    }
+    const said = warned.filter((l) => l.includes('rule "trigger that throws" skipped'));
+    assert.equal(said.length, 1, `said:\n${warned.join("\n")}`);
+    assert.match(said[0]!, /reading 'threshold'/);
+    // Kept: a broken rule is reported, never deleted.
+    assert.ok(automationEngine.listRules().some((r) => r.id === "rule-throws"));
+    await automationLog.whenIdle();
   });
 });

@@ -30,6 +30,7 @@ import type { Rule } from "../types/automation.js";
 import type { View } from "../types/stage.js";
 import type { LayoutObject } from "../types/views.js";
 import { calledCueName } from "./cue-aliases.js";
+import { withSteps } from "./rule-steps.js";
 import { deriveCueName } from "./cue-name.js";
 import { BUTTON_CUE, buttonCueRule, chosenLabel, namesTakenForNewCue, ruleParams } from "./cue-naming.js";
 import { slugForNewCue } from "./cue-slug.js";
@@ -185,7 +186,9 @@ async function storeDeps(): Promise<ActionButtonMigrationDeps> {
   // Lazily: the action registry reaches back into the stage controller, which calls this.
   const { AUTOMATION_ACTIONS } = await import("./automation-actions.js");
   return {
-    loadRules: () => automationStore.loadRules(),
+    // Steps made readable as the engine makes them (rule-steps.ts): this pass runs at boot,
+    // before the engine, and one rule with no trigger stopped the server starting here.
+    loadRules: async () => (await automationStore.loadRules()).map((r) => withSteps(r).rule),
     addRules: async (rules) => automationStore.saveRules([...(await automationStore.loadRules()), ...rules]),
     refusal: () => automationStore.refusingSaves() ?? viewsStore.refusingSaves(),
     actionLabel: (id) => AUTOMATION_ACTIONS[id]?.label,

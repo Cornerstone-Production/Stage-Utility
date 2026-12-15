@@ -57,6 +57,7 @@ import { splRecorder } from "./spl-recorder.js";
 import { stageController } from "./stage-controller.js";
 import { plural } from "./plural.js";
 import { SavedList } from "./saved-list.js";
+import { withSteps } from "./rule-steps.js";
 import { cueUsage, ownedByProblem, watchOwnedRules } from "./button-ownership.js";
 
 /**
@@ -171,6 +172,8 @@ class AutomationEngine {
    *  a confirmation must not survive a restart, which is thirty seconds of
    *  nobody watching turning into a cue that fires on a call made yesterday. */
   private pendingConfirm = new Map<string, { token: string; expiresAt: number }>();
+  /** Rules skipBroken has already named, so a broken rule is one line, not one per broadcast. */
+  private saidBroken = new Set<string>();
   private subscribed = false;
   /** Has init read the rules? Before that, a pass that wants to add rules writes the store and init loads them. */
   private rulesLoaded = false;
@@ -184,7 +187,15 @@ class AutomationEngine {
     await automationLog.init();
     // Populate the signal cache before any client can ask for the hello burst.
     await signalStore.init();
-    this.rules = await automationStore.loadRules();
+    this.rules = (await automationStore.loadRules()).map((stored) => {
+      const { rule, malformed } = withSteps(stored);
+      if (malformed.length > 0) {
+        console.warn(
+          `[automation] rule "${scrub(rule.name || rule.id)}" has no usable ${scrub(malformed.join(", "))}: kept, and it will not run until it is set up again`,
+        );
+      }
+      return rule;
+    });
     this.rulesLoaded = true;
     this.rulesUnread = automationStore.rulesUnreadable();
     this.settings = await automationStore.loadSettings();
@@ -217,6 +228,7 @@ class AutomationEngine {
     this.lastFiredAt.clear();
     this.firedForService.clear();
     this.pendingConfirm.clear();
+    this.saidBroken.clear();
     this.liveFromBus = null;
 
     // Said once per process however many times init runs: a Button that owned a
@@ -447,6 +459,7 @@ class AutomationEngine {
    * they typed until the window passes. See cue-states.ts.
    */
   private rulesChanged(): void {
+    this.saidBroken.clear();
     broadcast("automation:rules", { rules: this.listRules() });
     cueStates.invalidate();
     // The cues manifest is a different audience — a Home Assistant integration
@@ -995,42 +1008,63 @@ class AutomationEngine {
 
     const ctx = this.conditionCtx();
     for (const rule of this.rules) {
-      if (!rule.enabled) continue;
-      const trigger = AUTOMATION_TRIGGERS[rule.trigger.id];
-      if (!trigger || trigger.channel !== channel) continue;
-      // A CALLED cue never fires from the bus. `didFire` returns false for it as
-      // well, but that is the trigger author's discipline and this is the
-      // engine's: a cue that pressed a real button because a snapshot changed is
-      // the one failure this whole feature must not have.
-      if (trigger.channel === CALL_CHANNEL) continue;
-
-      let fired: boolean;
       try {
-        fired = trigger.didFire(prev, payload, rule.trigger.params, now);
-      } catch {
-        // A malformed payload must not take the engine down.
-        fired = false;
+        await this.evaluate(rule, channel, prev, payload, ctx, now);
+      } catch (e) {
+        // The per-rule guard, and the intended handling: one rule that throws (a
+        // restored rule's step the trigger or condition cannot read) is skipped and
+        // said once, and the rest of the pass runs. The bus is the caller and can do
+        // nothing with it, so the operator reading /log is who it goes to.
+        this.skipBroken(rule, errorMessage(e));
       }
-      if (!fired) continue;
-
-      if (!allConditionsHold(rule.conditions, ctx, now)) {
-        this.log(rule, "condition-not-met", "a condition did not hold");
-        continue;
-      }
-
-      const suppression = this.suppressionFor(rule, now);
-      if (suppression) {
-        this.log(rule, "suppressed", suppression);
-        continue;
-      }
-
-      this.lastFiredAt.set(rule.id, now);
-      if (rule.oncePerService) {
-        const key = this.serviceKey();
-        if (key) this.firedForService.set(rule.id, key);
-      }
-      await this.runAction(rule, "trigger");
     }
+  }
+
+  private async evaluate(
+    rule: Rule,
+    channel: string,
+    prev: unknown,
+    payload: unknown,
+    ctx: ConditionCtx,
+    now: number,
+  ): Promise<void> {
+    if (!rule.enabled) return;
+    const trigger = AUTOMATION_TRIGGERS[rule.trigger.id];
+    if (!trigger || trigger.channel !== channel) return;
+    // A CALLED cue never fires from the bus. `didFire` returns false for it as
+    // well, but that is the trigger author's discipline and this is the
+    // engine's: a cue that pressed a real button because a snapshot changed is
+    // the one failure this whole feature must not have.
+    if (trigger.channel === CALL_CHANNEL) return;
+    if (!trigger.didFire(prev, payload, rule.trigger.params, now)) return;
+
+    if (!allConditionsHold(rule.conditions, ctx, now)) {
+      this.log(rule, "condition-not-met", "a condition did not hold");
+      return;
+    }
+
+    const suppression = this.suppressionFor(rule, now);
+    if (suppression) {
+      this.log(rule, "suppressed", suppression);
+      return;
+    }
+
+    this.lastFiredAt.set(rule.id, now);
+    if (rule.oncePerService) {
+      const key = this.serviceKey();
+      if (key) this.firedForService.set(rule.id, key);
+    }
+    await this.runAction(rule, "trigger");
+  }
+
+  /** Say once per rule, until the rules next change, that a rule was skipped. Never
+   *  writes the activity log: its entry reads the rule's steps, which may be what threw. */
+  private skipBroken(rule: Rule, why: string): void {
+    if (this.saidBroken.has(rule.id)) return;
+    this.saidBroken.add(rule.id);
+    console.warn(
+      `[automation] rule "${scrub(rule.name || rule.id)}" skipped, the other rules still run: ${scrubCause(why)}`,
+    );
   }
 
   /** Why this rule may not fire right now, or null if it may. */
