@@ -46,14 +46,12 @@ export async function checkingStoredFile<R>(fn: () => Promise<R>): Promise<R> {
  * Say that a restore went around one bad field rather than refusing the backup: which
  * field (`what`), the value it held, and what was done with it (`outcome`: "kept as it
  * is, for the reader to skip", "dropped"). The value is cut and scrubbed. On a
- * [config-snapshot] line during a restore; at boot, when the same check reads the
- * file already on disk and nothing is being restored, on the store's own `area`.
+ * [config-snapshot] line during a restore. At boot, when the same check reads the
+ * file already on disk and nothing is being restored, on the store's own `area`, and
+ * worded as what a restore would do: the check changes nothing on disk, and the
+ * store's reader decides how the value is used.
  */
 export function restoredAround(area: string, what: string, value: unknown, outcome: string): void {
-  // A store's own tag at boot, where nothing is being restored.
-  const boot = checkingOnDisk;
-  const tag = boot ? area : "config-snapshot";
-  const doing = boot ? "stored" : "restore:";
   let shown: string;
   try {
     shown = value === undefined ? "" : (JSON.stringify(value) ?? String(value));
@@ -61,7 +59,11 @@ export function restoredAround(area: string, what: string, value: unknown, outco
     shown = String(value);
   }
   const held = value === undefined ? "is missing" : `was ${cutText(shown, 120)}`;
-  console.warn(`[${scrub(tag)}] ${scrub(doing)} ${scrub(what)} ${scrub(held)}; ${scrub(outcome)}`);
+  if (checkingOnDisk) {
+    console.warn(`[${scrub(area)}] stored ${scrub(what)} ${scrub(held)}; a restore would take it as: ${scrub(outcome)}. Left on disk as it is until that is next saved`);
+  } else {
+    console.warn(`[config-snapshot] restore: ${scrub(what)} ${scrub(held)}; ${scrub(outcome)}`);
+  }
 }
 
 export type RestoreResult = { ok: true; value: unknown } | { ok: false; reason: string };
