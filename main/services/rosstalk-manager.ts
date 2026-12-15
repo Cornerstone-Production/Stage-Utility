@@ -121,7 +121,7 @@ class RossTalkManager {
       this.targets = withLiveState(list, this.targets);
     },
     save: (next) => rosstalkStore.saveTargets(next.map(configOf)),
-    switchOff: (t) => ({ ...t, enabled: false }),
+    switching: { off: (t) => ({ ...t, enabled: false }), back: (t, was) => ({ ...t, enabled: was.enabled }) },
   });
 
   async init(): Promise<void> {

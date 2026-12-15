@@ -36,6 +36,7 @@ import {
   textList,
   textOrNull,
   restoredAround,
+  restoredName,
   uniqueIds,
 } from "./restore-check.js";
 import { isSafeKey } from "./safe-key.js";
@@ -48,6 +49,10 @@ import {
   ICON_GLYPH,
   MAX_CHECKLIST_NAME_LENGTH,
   MAX_CHECKLIST_NAMES,
+  MAX_SERVICE_TYPE_ID,
+  MAX_SERVICE_TYPE_IDS,
+  MAX_SPL_METRIC,
+  MAX_SPL_METRICS,
   MAX_TESTIMONY_KEYWORD,
   METER_RATE_MS,
   PCO_REFRESH_MIN,
@@ -83,7 +88,17 @@ const text: KeyCheck = (v, k) => {
   return v;
 };
 
-const texts: KeyCheck = (v, k) => textList(v, k);
+/** A settings list of names held to `maxItems` of `maxLen` (boundedNames), and
+ *  left out, so it runs at its default, when it is not a list at all: a route
+ *  once stored a number in the service-type allowlist, and every backup after it
+ *  was refused. */
+const namesOrDefault =
+  (maxItems: number, maxLen: number): KeyCheck =>
+  (v, k) => {
+    if (Array.isArray(v)) return boundedNames(v, k, maxItems, maxLen, "settings");
+    restoredAround("settings", k, v, "not a list; left out, so it runs at its default");
+    return LEFT_OUT;
+  };
 
 /** POST /api/checklist-sources' bounds, restored around: see boundedNames. */
 const checklistNames: KeyCheck = (v, k) => boundedNames(v, k, MAX_CHECKLIST_NAMES, MAX_CHECKLIST_NAME_LENGTH, "settings");
@@ -189,7 +204,8 @@ const outputs: KeyCheck = (v, k) => {
     const what = `screen "${typeof o.name === "string" ? o.name.slice(0, 40) : i + 1}"`;
     required(o.id, "string", `${what}'s id`);
     if (!OUTPUT_ID.test(o.id as string) || !isSafeKey(o.id as string)) refuse(`${what}'s id is not allowed`);
-    required(o.name, "string", `${what}'s name`);
+    // Fitted, never refused: a name a save would not take is restored as one it would.
+    const name = restoredName("settings", `${what}'s name`, o.name, o.id as string);
     optional(o.slug, "string", `${what}'s address`);
     const slug = typeof o.slug === "string" ? o.slug.trim().toLowerCase() : "";
     if (slug) {
@@ -213,7 +229,7 @@ const outputs: KeyCheck = (v, k) => {
     if (o.rotation !== undefined && !isRotation(o.rotation)) refuse(`${what}'s rotation is not one a screen takes`);
     if (o.videoMode !== undefined && !isVideoMode(o.videoMode)) refuse(`${what}'s video mode is not one a screen takes`);
     const { slug: _slug, ...rest } = o;
-    return slug ? { ...rest, slug } : rest;
+    return slug ? { ...rest, name, slug } : { ...rest, name };
   });
   uniqueIds(out, "the screens");
   return out;
@@ -457,7 +473,7 @@ const KEYS: { [K in keyof Required<SettingsData>]: KeyCheck } = {
   // Plans and service types
   planSwitcherMode: oneOf("within-type", "upcoming"),
   planMode: oneOf("auto", "manual"),
-  allowedServiceTypeIds: texts,
+  allowedServiceTypeIds: namesOrDefault(MAX_SERVICE_TYPE_IDS, MAX_SERVICE_TYPE_ID),
   serviceTypeId: text,
   serviceTypeName: text,
   planId: text,
@@ -480,7 +496,7 @@ const KEYS: { [K in keyof Required<SettingsData>]: KeyCheck } = {
   displays,
   integrationConfigs,
   integrationEnabled,
-  splVisibleMetrics: texts,
+  splVisibleMetrics: namesOrDefault(MAX_SPL_METRICS, MAX_SPL_METRIC),
   oscFeedbackPort: (v, k) => clampOscFeedbackPort(number(v, k)),
   wirelessMeterRateMs: (v, k) => timerSetting(v, k, METER_RATE_MS),
   // Start-up migrations that have run: see above.
