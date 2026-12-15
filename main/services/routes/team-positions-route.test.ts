@@ -11,6 +11,8 @@ import assert from "node:assert/strict";
 import { after, beforeEach, describe, test } from "node:test";
 import { captureConsole } from "../fixtures/capture-console.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
+import { setPcoAccount } from "../fixtures/pco-request.js";
+import type { ServiceTypeDTO, TeamPositionDTO } from "../../types/stage.js";
 
 tempDataDir("team-positions-route-");
 
@@ -20,8 +22,6 @@ const { stageController } = await import("../stage-controller.js");
 const { pcoService } = await import("../pco-service.js");
 
 const ctl = stageController as unknown as {
-  pcoAppId: string | null;
-  pcoSecret: string | null;
   state: Record<string, unknown>;
 };
 const pco = pcoService as unknown as {
@@ -51,11 +51,10 @@ beforeEach((t) => {
   asked = [];
   failing = new Set();
   warned = captureConsole(t, "warn");
-  ctl.pcoAppId = "app";
-  ctl.pcoSecret = "secret";
+  setPcoAccount(pcoService, "app", "secret");
   ctl.state = { ...ctl.state, serviceTypeId: "101" };
   pco.listServiceTypes = async () => TYPES;
-  pco.listTeamPositions = async (_a, _s, id) => {
+  pco.listTeamPositions = async (id) => {
     asked.push(id);
     if (failing.has(id)) throw new Error("Planning Center returned 503");
     return POSITIONS[id] ?? [];

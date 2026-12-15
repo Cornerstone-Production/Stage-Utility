@@ -18,6 +18,7 @@ import assert from "node:assert/strict";
 import { test, describe, beforeEach, afterEach, mock } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import { setPcoAccount } from "./fixtures/pco-request.js";
 
 tempDataDir("roster-window-", { home: true });
 
@@ -29,8 +30,6 @@ const MIN = 60_000;
 
 type Internals = {
   state: Record<string, unknown>;
-  pcoAppId: string | null;
-  pcoSecret: string | null;
   teamMembers: unknown[];
   teamMembersKey: string | null;
   rosterRefreshTimer: unknown;
@@ -67,8 +66,7 @@ describe("roster refresh inside a service window", () => {
 
     // No service-type or plan id from any real organisation: made-up strings.
     ctl.state = { ...ctl.state, pcoConfigured: true, serviceTypeId: "1001", planId: "2001" };
-    ctl.pcoAppId = "app-id";
-    ctl.pcoSecret = "secret";
+    setPcoAccount(pcoService, "app-id", "secret");
     ctl.teamMembers = [];
     ctl.teamMembersKey = null;
 

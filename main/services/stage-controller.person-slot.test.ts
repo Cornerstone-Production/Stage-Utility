@@ -8,6 +8,8 @@
 import assert from "node:assert/strict";
 import { describe, it, before, beforeEach, after } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import { setPcoAccount } from "./fixtures/pco-request.js";
+import type { Slot, TeamMemberDTO } from "../types/stage.js";
 
 tempDataDir("stage-person-slot-", { home: true });
 
@@ -18,8 +20,6 @@ type Mutable = {
   state: Record<string, unknown>;
   broadcast: () => void;
   teamMembers: TeamMemberDTO[];
-  pcoAppId: string | null;
-  pcoSecret: string | null;
   personDirectory: { reset: () => void };
 };
 const ctl = stageController as unknown as Mutable;
@@ -46,7 +46,7 @@ before(() => {
   ctl.broadcast = () => {
     broadcasts++;
   };
-  (pcoService as unknown as { getPerson: unknown }).getPerson = async (_a: string, _s: string, id: string) => {
+  (pcoService as unknown as { getPerson: unknown }).getPerson = async (id: string) => {
     asked.push(id);
     return id === "100000002" ? { name: "Jordan Lee", photoUrl: null } : null;
   };
@@ -59,8 +59,7 @@ after(async () => {
 beforeEach(() => {
   ctl.personDirectory.reset();
   ctl.teamMembers = [];
-  ctl.pcoAppId = "app";
-  ctl.pcoSecret = "secret";
+  setPcoAccount(pcoService, "app", "secret");
   asked = [];
   broadcasts = 0;
 });
@@ -79,14 +78,13 @@ describe("a by-person slot whose person is not on the plan", () => {
   });
 
   it("is not read without Planning Center credentials", async () => {
-    ctl.pcoAppId = null;
-    ctl.pcoSecret = null;
+    setPcoAccount(pcoService, null, null);
     await stageController.resolveSlotsPreview([personSlot("s1", "100000002")]);
     assert.deepEqual(asked, []);
   });
 
   it("is read again after the Planning Center credentials change", async () => {
-    // setPcoCredentials also recomputes service windows, which is network; that is
+    // configure also recomputes the service windows, which is network; that is
     // not what this pins, so it is silenced.
     const refresh = (ctl as unknown as { refreshServiceWindows: unknown }).refreshServiceWindows;
     (ctl as unknown as { refreshServiceWindows: unknown }).refreshServiceWindows = async () => {};
@@ -94,7 +92,7 @@ describe("a by-person slot whose person is not on the plan", () => {
       const board = [personSlot("s1", "100000002")];
       await stageController.resolveSlotsPreview(board);
       await tick();
-      stageController.setPcoCredentials("other-app", "other-secret");
+      pcoService.configure("other-app", "other-secret");
       await stageController.resolveSlotsPreview(board);
       assert.deepEqual(asked, ["100000002", "100000002"], "a person read under the old credentials was kept");
     } finally {

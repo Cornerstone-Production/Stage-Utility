@@ -31,6 +31,10 @@ export const REPLAY_LINES = 10_000;
  *  loses at most this much. */
 const FLUSH_MS = 2000;
 
+/** Marks a line whose backslashes are escaped (every line written since). A level
+ *  never contains a colon, so an older line cannot carry it. */
+const ESCAPED = ":e";
+
 let queue: string[] = [];
 let flushTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -44,8 +48,11 @@ export function serverLogPath(): string {
  *  not written, so accepting the narrower shape says so in the signature. */
 export function persistLogLine(line: StoredLogLine): void {
   // A tab-separated head keeps the parse on replay unambiguous even when the
-  // message itself contains spaces or colons.
-  queue.push(`${line.t}\t${line.level}\t${line.msg.replace(/\n/g, "\\n")}`);
+  // message itself contains spaces or colons. Backslashes are escaped as well as
+  // newlines, so a literal \n (a scrubbed stack, a Windows path) replays as
+  // written; the level carries ESCAPED so the reader can tell these lines from
+  // older ones, which escaped newlines only.
+  queue.push(`${line.t}\t${line.level}${ESCAPED}\t${line.msg.replace(/\\/g, "\\\\").replace(/\n/g, "\\n")}`);
 }
 
 export function flushLogQueue(): void {
@@ -81,11 +88,15 @@ export function readServerLogTail(maxLines = REPLAY_LINES): StoredLogLine[] {
       out.push({ t: "", level: "log", msg: l }); // pre-format or hand-edited line
       continue;
     }
-    const level = l.slice(a + 1, b) as StoredLogLine["level"];
+    const head = l.slice(a + 1, b);
+    const escaped = head.endsWith(ESCAPED);
+    const level = (escaped ? head.slice(0, -ESCAPED.length) : head) as StoredLogLine["level"];
+    const body = l.slice(b + 1);
     out.push({
       t: l.slice(0, a),
       level: ["log", "info", "warn", "error"].includes(level) ? level : "log",
-      msg: l.slice(b + 1).replace(/\\n/g, "\n"),
+      // A line written before backslashes were escaped is read as it always was.
+      msg: escaped ? body.replace(/\\(\\|n)/g, (_, c: string) => (c === "n" ? "\n" : "\\")) : body.replace(/\\n/g, "\n"),
     });
   }
   return out;

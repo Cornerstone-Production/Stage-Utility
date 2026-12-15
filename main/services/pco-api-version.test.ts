@@ -13,10 +13,13 @@
 // repository keeps repeating.
 
 import assert from "node:assert/strict";
+import { setPcoAccount } from "./fixtures/pco-request.js";
 import { test, describe, beforeEach, afterEach } from "node:test";
 
 import { CALENDAR_API_VERSION, CALENDAR_API_VERSIONS } from "./pco-calendar-service.js";
 import { PCO_API_VERSION, PEOPLE_API_VERSION, PEOPLE_API_VERSIONS, SERVICES_API_VERSIONS, pcoService, resolvePcoApiVersion } from "./pco-service.js";
+
+setPcoAccount(pcoService, "app-id", "secret");
 
 /** The pinned version, restated here so a bump has to be deliberate in two places. */
 const EXPECTED_VERSION = "2018-11-01";
@@ -59,7 +62,7 @@ describe("X-PCO-API-Version", () => {
 
   test("a GET carries the pinned version", async () => {
     stubFetch({ data: [], included: [] });
-    await pcoService.listTeamMembers("app-id", "secret", "11", "21");
+    await pcoService.listTeamMembers("11", "21");
 
     assert.equal(seen.length, 1, "expected exactly one request");
     assert.equal(seen[0].headers["X-PCO-API-Version"], EXPECTED_VERSION);
@@ -67,7 +70,7 @@ describe("X-PCO-API-Version", () => {
 
   test("the Live control POST carries the pinned version", async () => {
     stubFetch({ data: { id: "live-1", type: "Live", attributes: {}, links: {} } });
-    await pcoService.controlLive("app-id", "secret", "11", "21", "next");
+    await pcoService.controlLive("11", "21", "next");
 
     // A GET to resolve the Live session, then the POST that drives it.
     assert.equal(seen.length, 2, `expected a GET then a POST, got ${seen.length}`);
@@ -85,7 +88,7 @@ describe("X-PCO-API-Version", () => {
     stubFetch({
       data: { id: "a1", type: "Attachment", attributes: { attachment_url: "https://example.invalid/f.pdf" } },
     });
-    await pcoService.openAttachment("app-id", "secret", "11", "21", "31");
+    await pcoService.openAttachment("11", "21", "31");
 
     assert.equal(seen.length, 1);
     assert.equal(seen[0].method, "POST");
@@ -108,8 +111,7 @@ describe("X-PCO-API-Version", () => {
     stubFetch({ data: [] });
     await pcoService.requestProduct(
       "https://api.planningcenteronline.com/calendar/v2/calendars",
-      "app-id",
-      "secret",
+      pcoService.account(),
       "2021-06-01",
     );
 
@@ -119,7 +121,7 @@ describe("X-PCO-API-Version", () => {
 
   test("the pin is an exact date, never a floating 'latest'", async () => {
     stubFetch({ data: [], included: [] });
-    await pcoService.listServiceTypes("app-id", "secret");
+    await pcoService.listServiceTypes();
 
     const sent = seen[0].headers["X-PCO-API-Version"];
     assert.match(
@@ -133,7 +135,7 @@ describe("X-PCO-API-Version", () => {
 
   test("the Authorization header survived being folded into the shared builder", async () => {
     stubFetch({ data: [], included: [] });
-    await pcoService.listServiceTypes("app-id", "secret");
+    await pcoService.listServiceTypes();
 
     const expected = `Basic ${Buffer.from("app-id:secret").toString("base64")}`;
     assert.equal(seen[0].headers.Authorization, expected);
@@ -144,7 +146,7 @@ describe("X-PCO-API-Version", () => {
     stubFetch({
       data: { id: "a1", type: "Attachment", attributes: { attachment_url: "https://example.invalid/f.pdf" } },
     });
-    await pcoService.openAttachment("app-id", "secret", "11", "21", "31");
+    await pcoService.openAttachment("11", "21", "31");
     assert.equal(seen[0].method, "POST", "pcoFetch spreads init before headers; a swap would drop the method");
   });
 });

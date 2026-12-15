@@ -44,10 +44,10 @@ test("turning Planning Center back on loads its stored credentials again", LIMIT
   const realVerify = im.verifyPcoCredentials.bind(integrationManager);
   im.verifyPcoCredentials = async () => false;
   const calls: [string | null, string | null][] = [];
-  const realSet = stageController.setPcoCredentials.bind(stageController);
-  stageController.setPcoCredentials = (appId, secret, target) => {
+  const realSet = pcoService.configure.bind(pcoService);
+  pcoService.configure = (appId, secret) => {
     calls.push([appId, secret]);
-    realSet(appId, secret, target);
+    realSet(appId, secret);
   };
   try {
     await integrationManager.setEnabled("planning-center", false);
@@ -60,7 +60,7 @@ test("turning Planning Center back on loads its stored credentials again", LIMIT
       "switched back on, the stage controller was never given its credentials again",
     );
   } finally {
-    stageController.setPcoCredentials = realSet;
+    pcoService.configure = realSet;
     im.verifyPcoCredentials = realVerify;
   }
 });
@@ -70,10 +70,10 @@ test("a switch-off that lands while a switch-on is still loading has the last wo
   const realVerify = im.verifyPcoCredentials.bind(integrationManager);
   im.verifyPcoCredentials = async () => false;
   const calls: [string | null, string | null][] = [];
-  const realSet = stageController.setPcoCredentials.bind(stageController);
-  stageController.setPcoCredentials = (appId, secret, target) => {
+  const realSet = pcoService.configure.bind(pcoService);
+  pcoService.configure = (appId, secret) => {
     calls.push([appId, secret]);
-    realSet(appId, secret, target);
+    realSet(appId, secret);
   };
   // The switch-on is held mid-load, reading the secret, while the switch-off runs.
   const slow = integrationManager as unknown as { getPcoSecret: () => Promise<string | null> };
@@ -96,7 +96,7 @@ test("a switch-off that lands while a switch-on is still loading has the last wo
     await Promise.all([on, off]);
     assert.deepEqual(calls.at(-1), [null, null], "switched off last, the stage controller still holds credentials");
   } finally {
-    stageController.setPcoCredentials = realSet;
+    pcoService.configure = realSet;
     im.verifyPcoCredentials = realVerify;
     slow.getPcoSecret = realSecret;
   }
@@ -105,16 +105,16 @@ test("a switch-off that lands while a switch-on is still loading has the last wo
 test("saving Planning Center's settings while it is switched off loads no credentials", LIMIT, async () => {
   await integrationManager.setEnabled("planning-center", false);
   const calls: [string | null, string | null][] = [];
-  const realSet = stageController.setPcoCredentials.bind(stageController);
-  stageController.setPcoCredentials = (appId, secret, target) => {
+  const realSet = pcoService.configure.bind(pcoService);
+  pcoService.configure = (appId, secret) => {
     calls.push([appId, secret]);
-    realSet(appId, secret, target);
+    realSet(appId, secret);
   };
   try {
     await integrationManager.setConfig("planning-center", { appId: "app-id-for-test" });
     assert.deepEqual(calls.at(-1), [null, null], "saved while off, the stage controller was given credentials");
   } finally {
-    stageController.setPcoCredentials = realSet;
+    pcoService.configure = realSet;
     // A save restarts the hourly refresh, whose timers would keep the test alive.
     stageController.stopAutoRefresh();
   }
@@ -133,6 +133,7 @@ test("a credential check that answers after Planning Center was switched off cha
   const answered = new Promise<void>((resolve) => (answer = resolve));
   const real = {
     list: pcoService.listServiceTypes,
+    check: pcoService.checkCredentials,
     start: livePoller.start,
     refresh: stageController.refresh,
   };
@@ -143,6 +144,7 @@ test("a credential check that answers after Planning Center was switched off cha
     await answered;
     return [{ id: "1", name: "Sunday" }];
   }) as typeof pcoService.listServiceTypes;
+  pcoService.checkCredentials = async () => (await pcoService.listServiceTypes()).length;
   livePoller.start = () => void starts++;
   stageController.refresh = (async () => {
     refreshes++;
@@ -164,6 +166,7 @@ test("a credential check that answers after Planning Center was switched off cha
     assert.equal(refreshes, 0, "a check that answered after the switch-off refreshed the stage");
   } finally {
     pcoService.listServiceTypes = real.list;
+    pcoService.checkCredentials = real.check;
     livePoller.start = real.start;
     stageController.refresh = real.refresh;
   }
@@ -172,11 +175,12 @@ test("a credential check that answers after Planning Center was switched off cha
 test("a credential check that answers while Planning Center is still on connects it", LIMIT, async () => {
   // The other half of the test above: the switch check must not drop a good answer.
   await integrationManager.setEnabled("planning-center", false);
-  const real = { list: pcoService.listServiceTypes, start: livePoller.start, refresh: stageController.refresh };
+  const real = { list: pcoService.listServiceTypes, check: pcoService.checkCredentials, start: livePoller.start, refresh: stageController.refresh };
   let starts = 0;
   let refreshed!: () => void;
   const refreshing = new Promise<void>((resolve) => (refreshed = resolve));
   pcoService.listServiceTypes = (async () => [{ id: "1", name: "Sunday" }]) as typeof pcoService.listServiceTypes;
+  pcoService.checkCredentials = async () => (await pcoService.listServiceTypes()).length;
   livePoller.start = () => void starts++;
   stageController.refresh = (async () => {
     refreshed();
@@ -189,6 +193,7 @@ test("a credential check that answers while Planning Center is still on connects
     assert.equal(starts, 1, "a good answer did not restart the live poller");
   } finally {
     pcoService.listServiceTypes = real.list;
+    pcoService.checkCredentials = real.check;
     livePoller.start = real.start;
     stageController.refresh = real.refresh;
   }
@@ -206,17 +211,17 @@ test("a restart with Planning Center switched off comes back off", LIMIT, async 
     return false;
   };
   const calls: [string | null, string | null][] = [];
-  const realSet = stageController.setPcoCredentials.bind(stageController);
-  stageController.setPcoCredentials = (appId, secret, target) => {
+  const realSet = pcoService.configure.bind(pcoService);
+  pcoService.configure = (appId, secret) => {
     calls.push([appId, secret]);
-    realSet(appId, secret, target);
+    realSet(appId, secret);
   };
   try {
     await im.startPco();
     assert.deepEqual(calls, [[null, null]], "booted with the switch off, the stage controller was given the stored credentials");
     assert.equal(checks, 0, "booted with the switch off, Planning Center was asked to check the credentials");
   } finally {
-    stageController.setPcoCredentials = realSet;
+    pcoService.configure = realSet;
     im.verifyPcoCredentials = realVerify;
   }
 });

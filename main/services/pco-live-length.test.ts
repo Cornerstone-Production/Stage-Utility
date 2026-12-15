@@ -16,11 +16,14 @@
 // colour for a zero-length item.
 
 import assert from "node:assert/strict";
+import { setPcoAccount } from "./fixtures/pco-request.js";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 
 import { computePcoTimer } from "../../renderer/main/pco-timer.js";
 import { pcoService } from "./pco-service.js";
 import { DEFAULT_RECONNECT_SCHEDULE, serviceWindow } from "./service-window.js";
+
+setPcoAccount(pcoService, "app", "sec");
 
 const SERVICE_START = "2099-12-13T15:00:00.000Z";
 const LIVE_START = "2099-12-13T15:10:00.000Z";
@@ -107,7 +110,7 @@ afterEach(() => {
 
 /** One poll, read as the timer a second apart. */
 async function poll() {
-  const dto = await pcoService.getLive("app", "sec", "11", planId);
+  const dto = await pcoService.getLive("11", planId);
   const a = computePcoTimer(dto, AT);
   const b = computePcoTimer(dto, AT + 1000);
   assert.ok(a && b, "a live item has a timer");

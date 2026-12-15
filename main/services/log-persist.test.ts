@@ -68,6 +68,21 @@ test("a multi-line message round-trips as one entry", () => {
   assert.ok(last.msg.includes("\n"));
 });
 
+test("a literal backslash-n, and backslashes generally, replay as written", () => {
+  for (const msg of [String.raw`C:\new\temp`, String.raw`Error: x\n    at y`, "ends with \\", String.raw`\\n twice \\\n`]) {
+    persistLogLine(line(msg));
+    flushLogQueue();
+    assert.equal(readServerLogTail().at(-1)?.msg, msg);
+  }
+});
+
+test("a line written before backslashes were escaped reads as it always did", () => {
+  fs.appendFileSync(serverLogPath(), "2026-08-01T04:00:00.000Z\twarn\tError: boom\\n    at one\n");
+  const last = readServerLogTail().at(-1);
+  assert.equal(last?.level, "warn");
+  assert.equal(last?.msg, "Error: boom\n    at one");
+});
+
 test("a line written by hand, without the expected shape, is still surfaced", () => {
   fs.appendFileSync(serverLogPath(), "somebody echoed this straight into the file\n");
   assert.equal(readServerLogTail().at(-1)?.msg, "somebody echoed this straight into the file");
