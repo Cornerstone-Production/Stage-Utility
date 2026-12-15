@@ -38,11 +38,11 @@ const CONTEXT = 10;
 
 /** Where the quoting form says it broke, found by locating its snippet in `text`, or
  *  null when that is not certain: a text short enough to be quoted whole, a snippet
- *  found twice, or one whose token is not where the offset lands. */
+ *  found twice, or one whose named character is not where the offset lands. */
 function quotedOffset(message: string, text: string): number | null {
   const m = QUOTED.exec(message);
   if (!m) return null;
-  const [, token, cutBefore, snippet = "", cutAfter] = m;
+  const [, faultChar, cutBefore, snippet = "", cutAfter] = m;
   let start: number;
   if (cutBefore && cutAfter) {
     start = text.indexOf(snippet);
@@ -58,7 +58,7 @@ function quotedOffset(message: string, text: string): number | null {
     return null;
   }
   const pos = start + CONTEXT;
-  return text[pos] === token ? pos : null;
+  return text[pos] === faultChar ? pos : null;
 }
 
 /** `err`'s fault as a JsonParseError: only an offset is taken from its message, and
