@@ -2659,6 +2659,13 @@ function ensureEventSource(): EventSource {
 // failing server is backed off from instead of queued against.
 const POLL_INTERVAL_MS = 2000;
 /**
+ * A poll answers at once (the server never holds one open), so one that takes this long is
+ * hung, and the loop gives up on it and goes through its backoff. Under the 20 s ceiling below
+ * and the server's 30 s client expiry. An AbortController rather than AbortSignal.timeout: the
+ * Ultritouch fallback browser this transport exists for predates it.
+ */
+const POLL_TIMEOUT_MS = 15_000;
+/**
  * Ceiling on the backoff, and it must stay UNDER the server's 30 s poll-client
  * TTL (`POLL_CLIENT_TTL_MS` in event-poll.ts).
  *
@@ -2707,10 +2714,14 @@ function schedulePoll(ms: number): void {
 async function pollOnce(): Promise<void> {
   if (pollInFlight) return; // a slow answer must not stack a second request on it
   pollInFlight = true;
+  const abort = new AbortController();
+  const deadline = setTimeout(() => abort.abort(), POLL_TIMEOUT_MS);
   try {
     const since = pollSince === null ? "" : `&since=${pollSince}`;
     const sentAt = monotonicNow();
-    const res = await fetch(`/api/events/poll?cid=${encodeURIComponent(CLIENT_ID)}${since}`, { cache: "no-store" });
+    // The deadline covers the body as well as the headers: the abort stays armed until the text is
+    // read, and clears in the finally below.
+    const res = await fetch(`/api/events/poll?cid=${encodeURIComponent(CLIENT_ID)}${since}`, { cache: "no-store", signal: abort.signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     // Read as text, stamp the arrival, THEN parse. `res.json()` reads the body
     // and parses it in one call, so the parse lands inside both the measured
@@ -2733,7 +2744,7 @@ async function pollOnce(): Promise<void> {
       pollFailures = 0;
     }
     pollDelayMs = POLL_INTERVAL_MS;
-    // Each answer is the proof, and a poll that hangs fails on its own timeout, so
+    // Each answer is the proof, and a poll that hangs is aborted by POLL_TIMEOUT_MS, so
     // this transport needs no silence deadline.
     noteStream(true);
     if (body.resync) {
@@ -2758,6 +2769,7 @@ async function pollOnce(): Promise<void> {
     if (pollFailures === 1) console.warn("[api] event poll failed — backing off", err);
     pollDelayMs = Math.min(pollDelayMs * 2, POLL_MAX_INTERVAL_MS);
   } finally {
+    clearTimeout(deadline);
     pollInFlight = false;
     schedulePoll(pollDelayMs);
   }
