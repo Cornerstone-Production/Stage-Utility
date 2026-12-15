@@ -58,8 +58,10 @@ that is not known holds the update as a service under way would: before the firs
 read after the server starts (its credentials not yet loaded included), and while
 reads fail. That hold lasts 30 minutes from the start or from the last good read,
 whichever is later; past it, an unknown state is taken as nothing live, and the
-update applies with `[updater] service state unknown for 30 min (…); updating
-anyway`. A service Planning Center last read as live, or a recorder still open,
+update applies. The first update or restart to find the hold run out says so, once
+for each stretch of not knowing: `[updater] service state unknown for 30 min (…);
+updates and restarts go ahead`. The same 30 minutes hold the Mac helpers' updates
+and the public ServiceCue page's deploy. A service Planning Center last read as live, or a recorder still open,
 holds whatever the time. A plan, or a service
 type's plan list, that could not be read keeps the window its last good read gave,
 while that window is still to come: a failed read an hour before a service does not
@@ -97,7 +99,7 @@ the reason "A PCO service, if one is live (Planning Center has not answered sinc
 the server started, or its last read failed)": a restart then cannot tell whether
 it would interrupt a service. That lasts at most 30 minutes from the start or the
 last good read, whichever is later; past it, a restart or update goes ahead and
-says so on `[updater]`. The same check holds the [automatic update](#automatic-updates), the
+says so on `[updater]`, as above. The same check holds the [automatic update](#automatic-updates), the
 [Mac helpers' updates](../kiosk-devices.md#keeping-the-helper-on-the-servers-version)
 and the [public ServiceCue page's](servicecue-on-the-web.md#keeping-it-up-to-date)
 update, whose **Update the page now** has the same override. Every

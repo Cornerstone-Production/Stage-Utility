@@ -8,7 +8,7 @@ import { type RouteCtx, json, error, readBody, readJsonObject, readObjectBody, r
 import { BindingsRestoring, MAX_DEVICE_ID, MAX_LABEL, bindingWritesHeld, kioskDevicesStore, authorise, claim, release, findById, findByOutput, matchByMac, withoutTokens, pinSecret, setEnabled, updateDevices } from "../kiosk-devices-store.js";
 import { seenDevices, startScan, stopScan, scanning, forgetSeen, rememberSecret, secretFor, rememberScreen, recordHealth, noteSwitchAnswer, takeChange, forgetChange, healthList, forgetHealth, firstSecretMismatch, forgetSecretMismatch, forgetSecret, announceDevices } from "../kiosk-presence.js";
 import { MachineUpdates, minutes, parseCheck, REPORT_TTL_MS } from "../machine-updates.js";
-import { serviceActivity } from "../service-activity.js";
+import { serviceActivity, unknownHolds } from "../service-activity.js";
 import { serviceWindow } from "../service-window.js";
 import { parseHealthReport } from "../output-health.js";
 import { headerValue } from "../http-origin.js";
@@ -433,7 +433,7 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
       auto: stageController.getState().autoUpdateMachines,
       live: serviceActivity().active,
       windowCloses: serviceWindow.activeUntil(),
-      serviceTimesKnown: stageController.serviceTimesKnown(),
+      unknownHolds: unknownHolds(),
     });
     json(res, { version: want, update: m.update, reason: m.reason });
     return;

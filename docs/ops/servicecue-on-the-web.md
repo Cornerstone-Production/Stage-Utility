@@ -266,7 +266,7 @@ the build it carries. When they differ:
 |---|---|
 | a service is under way: Planning Center is in one of the plan's items, or a recorder (SPL, attendance, service history) still has its record open. The check the app's own updates use, [the update lock](updates-and-logs.md#the-update-lock); the countdown before a service is not one | waits, looking again every 30 seconds, and deploys when it ends: a deploy reloads every open page and can drop viewers' connections. Only "Update the page now", overridden in its confirm, goes ahead of it |
 | the window around a rehearsal or service is open (the window integration reconnects use, [Winding down between services](reliability.md#winding-down-between-services), which the Mac helpers' updates also wait out) | waits the same way until the window closes. "Update the page now" goes ahead of it |
-| the live state is not known: the server has just started and not yet read Planning Center, or Planning Center cannot be reached | waits the same way, counting unknown as live. Only an explicit "Update the page now" goes ahead of it |
+| the live state is not known: the server has just started and not yet read Planning Center, or Planning Center cannot be reached | waits the same way, counting unknown as live, for at most 30 minutes from the start or Planning Center's last good read; then it deploys, as [the server's own update](updates-and-logs.md#automatic-updates) does. An explicit "Update the page now" goes ahead of it sooner |
 
 | the page was deployed from a **newer** version than this server runs, or from this server's own version by **another build** | leaves it |
 | otherwise | deploys, and logs the files uploaded and the files Cloudflare already held |
@@ -354,7 +354,7 @@ changed the page and is not asked about.
 | Updating the page… N files to upload, M already on Cloudflare | a deploy is under way |
 | Waiting for the service to end, then updating to build X (version) | a service is under way (Planning Center in an item, or a recorder open); the page is left alone until it ends, and the line below names what updating now would interrupt. **Update anyway** overrides it after a confirm |
 | Waiting for the service window to close at *time*, then updating to build X (version) | the window around a service is open; the time is in the app's time zone, followed by its day when that is not today (*1:15 PM Sunday*), and Update the page now goes ahead |
-| Waiting to hear whether a service is live, then updating | the live state is not known yet (the server has just started, or Planning Center cannot be reached); Update the page now goes ahead when the state is merely unknown |
+| Waiting to hear whether a service is live, then updating | the live state is not known yet (the server has just started, or Planning Center cannot be reached), for at most 30 minutes; Update the page now goes ahead when the state is merely unknown |
 | Couldn't update the page: *reason*. The page is unchanged. | the last attempt, or a read of what is deployed, failed |
 | Couldn't update the page: *reason*. Whether the page took it is not known. | the last attempt got no answer, and what Cloudflare holds could not be read to see whether it went through |
 | The page runs build X (version), newer than this server's Y | the page is left alone (no-downgrade rule) |

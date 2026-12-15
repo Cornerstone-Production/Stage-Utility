@@ -152,7 +152,7 @@ describe("an unknown service state past the 30-minute hold", () => {
     assert.ok(UNKNOWN_HOLD_MS > 0);
     assert.equal((await post("/api/update/restart", {})).status, 200);
     assert.deepEqual(called, ["restart"]);
-    assert.equal(lines.filter((l) => /^\[updater\] Restart: service state unknown for 30 min .*; going ahead$/.test(l)).length, 1, lines.join("\n"));
+    assert.equal(lines.filter((l) => /^\[updater\] service state unknown for 30 min .*; updates and restarts go ahead$/.test(l)).length, 1, lines.join("\n"));
   });
 });
 

@@ -421,6 +421,11 @@ const NOT_SCANNED = new Map<string, string>([
   ["scores-service.ts", DEVICE],
   ["secrets.ts", UNAUDITED],
   ["sensource-service.ts", DEVICE],
+  [
+    "service-activity.ts",
+    "logs one fixed sentence when an unknown service state stops holding updates, interpolating only " +
+      "the hold's length, a constant. Audited, not just excused.",
+  ],
   ["service-recorder.ts", UNAUDITED],
   [
     "service-window.ts",

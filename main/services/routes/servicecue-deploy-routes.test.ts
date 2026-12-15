@@ -647,10 +647,12 @@ describe("what the deployer reads from the app", () => {
     serviceWindow.setWindows([]);
     assert.equal(deployerDeps.windowCloses(), null);
 
+    // An unknown state holds the deploy as it holds every update: for 30 minutes, then not (service-activity.test.ts).
     t.mock.method(stageController, "serviceTimesKnown", () => false);
-    assert.equal(deployerDeps.serviceTimesKnown(), false, "the deployer does not see that the service times are unknown");
+    t.mock.method(stageController, "unknownHoldEndsAt", () => Date.now() + 60_000);
+    assert.equal(deployerDeps.unknownHolds(), true, "the deployer does not see that the service times are unknown");
     t.mock.method(stageController, "serviceTimesKnown", () => true);
-    assert.equal(deployerDeps.serviceTimesKnown(), true);
+    assert.equal(deployerDeps.unknownHolds(), false);
     assert.equal(deployerDeps.version(), pkgVersion());
     assert.equal(deployerDeps.bundleDir, BUNDLE);
   });

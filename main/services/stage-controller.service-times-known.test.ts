@@ -422,7 +422,7 @@ describe("the unknown-state hold lasts 30 minutes", () => {
     t.mock.timers.setTime(now.getTime() + 2 * MIN);
     now = new Date(now.getTime() + 2 * MIN);
     assert.equal(scheduled(now).apply, true);
-    assert.deepEqual(restartLock(), { active: false, reasons: [], unknownLapsed: true });
+    assert.deepEqual(restartLock(), { active: false, reasons: [] });
     const u = updater as unknown as Record<string, unknown>;
     const realCheck = u.checkForUpdate;
     const realApply = u.applyUpdate;
@@ -430,7 +430,7 @@ describe("the unknown-state hold lasts 30 minutes", () => {
     u.applyUpdate = async () => ({});
     t.after(() => { u.checkForUpdate = realCheck; u.applyUpdate = realApply; });
     await (stageController as unknown as { updateCheckTick(n: Date): Promise<void> }).updateCheckTick(now);
-    assert.equal(lines.filter((l) => /^\[updater\] service state unknown for 30 min .*; updating anyway$/.test(l)).length, 1, lines.join("\n"));
+    assert.equal(lines.filter((l) => /^\[updater\] service state unknown for 30 min .*; updates and restarts go ahead$/.test(l)).length, 1, lines.join("\n"));
   });
 
   it("a good read restarts the 30 minutes", async (t) => {
@@ -460,7 +460,7 @@ describe("the unknown-state hold lasts 30 minutes", () => {
     now = new Date(now.getTime() + 5 * MIN);
     t.mock.timers.setTime(now.getTime());
     assert.deepEqual(scheduled(now), { apply: false, why: "live" });
-    assert.deepEqual(restartLock(), { active: true, reasons: ["A PCO service is live"], unknownLapsed: true });
+    assert.deepEqual(restartLock(), { active: true, reasons: ["A PCO service is live"] });
   });
 
   it("with Planning Center not set up, nothing is ever held", (t) => {

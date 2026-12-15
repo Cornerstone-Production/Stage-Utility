@@ -3970,9 +3970,6 @@ export class StageController {
       }
       if (decision.apply) {
         this.updateOwed = null;
-        if (this.serviceActivity().unknownLapsed) {
-          console.log(`[updater] service state unknown for ${scrub(UNKNOWN_HOLD_MS / 60_000)} min (Planning Center unreachable, or not read since the server started); updating anyway`);
-        }
         if (decision.late) console.log("[stage-controller] auto-update applying late: what held it at its scheduled time is over");
         else console.log("[stage-controller] auto-update window — applying update");
         // auto-install applies the build but leaves the restart to the operator,
