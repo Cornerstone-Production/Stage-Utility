@@ -226,7 +226,7 @@ export function titleSlug(title: string, run = 0): string {
  */
 export function rebuildTimelineRecord(prior: ServiceTimeline, rows: EventRow[]): ServiceTimeline {
   const items: ServiceTimelineItem[] = [];
-  /** Titles already warned about, so a title that ran six times says so once. */
+  /** Warnings already given, so a title that ran six times says so once. */
   const warned = new Set<string>();
   let open: ServiceTimelineItem | null = null;
 
@@ -240,13 +240,14 @@ export function rebuildTimelineRecord(prior: ServiceTimeline, rows: EventRow[]):
   }
   /** Entries CREATED per title so far — "the Nth run of this title". */
   const runsByTitle = new Map<string, ServiceTimelineItem[]>();
-  /** Warn about a title once, however many rows carry it. `what` is fixed
-   *  prose chosen by the caller — the title itself is scrubbed here, so no call
-   *  site can forget to. */
-  const warnOnce = (title: string, what: string) => {
-    if (warned.has(title)) return;
-    warned.add(title);
-    console.warn(`[service-timeline] rebuild: ${scrub(what)}`);
+  /** Say a thing once, however many rows cause it. Keyed on the message, which
+   *  carries its title, so two titles stay apart and so do two different things
+   *  said about a blank one. `what` is fixed prose except for the title, which
+   *  the caller scrubs. */
+  const warnOnce = (what: string) => {
+    if (warned.has(what)) return;
+    warned.add(what);
+    console.warn(`[service-timeline] rebuild: ${what}`);
   };
 
   let skipped = 0;
@@ -297,20 +298,20 @@ export function rebuildTimelineRecord(prior: ServiceTimeline, rows: EventRow[]):
         if (byPosition) {
           title = byPosition.title;
           itemId = byPosition.itemId;
-          warnOnce("", "a row has no title, matched by position");
+          warnOnce("a row has no title, matched by position");
         } else {
           itemId = titleSlug("", items.length);
           forceNew = true; // nothing to prove two blank rows are the same item
-          warnOnce("", "a row has no title and no stored item to match it to");
+          warnOnce("a row has no title and no stored item to match it to");
         }
       } else if (openRun && isStepBackTo(openRun, atMs)) {
         itemId = openRun.itemId; // same run — whatever that run was given
       } else if (sameTitle.length > 1) {
         itemId = sameTitle[runs.length]?.itemId ?? titleSlug(title, runs.length);
-        warnOnce(title, `"${scrub(title)}" is not unique in this record, matched by position`);
+        warnOnce(`"${scrub(title)}" is not unique in this record, matched by position`);
       } else {
         itemId = sameTitle[0]?.itemId ?? titleSlug(title);
-        warnOnce(title, `no item id for "${scrub(title)}", matched by title`);
+        warnOnce(`no item id for "${scrub(title)}", matched by title`);
       }
     }
 
