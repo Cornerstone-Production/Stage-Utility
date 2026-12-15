@@ -374,7 +374,11 @@ class AutomationEngine {
     } catch (e) {
       // Again after the await: a save that resolved meanwhile may have set it back.
       this.settings = { ...this.settings, ...safer };
-      console.warn(`[automation] settings not saved, ${Object.keys(safer).length > 0 ? "applied until a restart" : "unchanged"}: ${scrubCause(errorMessage(e))}`);
+      if (Object.keys(safer).length > 0) {
+        console.warn(`[automation] settings not saved, applied until a restart: ${scrubCause(errorMessage(e))}`);
+      } else {
+        console.warn(`[automation] settings not saved, unchanged: ${scrubCause(errorMessage(e))}`);
+      }
       throw e;
     } finally {
       broadcast("automation:settings", this.getSettings());
