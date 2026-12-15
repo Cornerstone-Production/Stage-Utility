@@ -20,20 +20,24 @@ function chunk(type: string, data: Buffer): Buffer {
 /** A solid-colour square PNG `size` pixels across. `seed` changes the colour, so two
  *  images with different seeds are different files. */
 export function pngDataUrl(size: number, seed = 0): string {
+  return `data:image/png;base64,${pngBytes(size, size, seed).toString("base64")}`;
+}
+
+/** A solid-colour PNG with independent width and height. */
+export function pngBytes(width: number, height: number, seed = 0): Buffer {
   const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(size, 0);
-  ihdr.writeUInt32BE(size, 4);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
   ihdr[8] = 8;
   ihdr[9] = 2; // RGB
-  const row = Buffer.concat([Buffer.from([0]), Buffer.alloc(size * 3, seed & 0xff)]);
-  const raw = Buffer.concat(Array.from({ length: size }, () => row));
-  const png = Buffer.concat([
+  const row = Buffer.concat([Buffer.from([0]), Buffer.alloc(width * 3, seed & 0xff)]);
+  const raw = Buffer.concat(Array.from({ length: height }, () => row));
+  return Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     chunk("IHDR", ihdr),
     chunk("IDAT", zlib.deflateSync(raw)),
     chunk("IEND", Buffer.alloc(0)),
   ]);
-  return `data:image/png;base64,${png.toString("base64")}`;
 }
 
 /** A complete, valid icon request: each image the size the server requires. */

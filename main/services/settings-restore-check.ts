@@ -130,8 +130,8 @@ function iconSetProblem(settings: Record<string, unknown>): string | null {
   return set.length === 0 || set.length === keys.length ? null : `the app icon has ${set.join(", ")} but not all of ${keys.join(", ")}`;
 }
 
-/** POST /api/branding reads a crop with parseCrop, which makes a bad one null. */
-const crop: KeyCheck = (v) => (v === null ? null : parseCrop(v));
+/** Keep the crop shape used by older backups. New uploads also validate the numbers. */
+const crop: KeyCheck = (v) => parseCrop(v, { stored: true });
 
 const hex6: KeyCheck = (v, k) => {
   if (!isHex6(v)) refuse(`${k} must be a #rrggbb hex`);
