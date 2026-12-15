@@ -297,9 +297,18 @@ describe("a restored rules file naming prototype members", () => {
     for (const mode of ["preservice", "item", "preservice", "item"]) {
       await automationEngine.__handleBroadcast("pco:live", live(mode), Date.now());
     }
-    const said = warned.slice(start).filter((l) => l.includes('rule "trigger that throws" skipped'));
+    const said = warned.slice(start).filter((l) => l.includes('rule "trigger that throws" failed: skipped, the other rules still run'));
     assert.equal(said.length, 1, `said:\n${warned.join("\n")}`);
     assert.match(said[0]!, /reading 'threshold'/);
+    // And once in the Activity log, where an operator on /automation looks.
+    assert.deepEqual(
+      automationLog
+        .list()
+        .filter((e) => e.ruleId === "rule-throws")
+        .map((e) => [e.outcome, e.detail.replace(/: .*/, "")]),
+      [["failed", "skipped, the other rules still run"]],
+      "the Activity log does not say the rule was skipped",
+    );
     // Kept: a broken rule is reported, never deleted.
     assert.ok(automationEngine.listRules().some((r) => r.id === "rule-throws"));
     await automationLog.whenIdle();

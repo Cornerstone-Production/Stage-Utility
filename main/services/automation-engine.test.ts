@@ -241,6 +241,33 @@ describe("suppression", () => {
     assert.equal(fires(), 1, "the rule ran twice in a service that reopened");
   });
 
+  test("a once-per-service record that will not save is in the Activity log and on /log", async (t) => {
+    // The action has gone ahead, so the failure goes to the operator, not back
+    // to a caller. It used to be a console line only.
+    await ruleFiringOnServiceStart({ name: "once rule", oncePerService: true, cooldownSec: 0 });
+    t.mock.method(onceStore, "update", async () => {
+      throw new Error("ENOSPC: no space left on device");
+    });
+    const warns: string[] = [];
+    t.mock.method(console, "warn", (...a: unknown[]) => void warns.push(a.map(String).join(" ")));
+    await automationEngine.__handleBroadcast("pco:live", live("preservice"), NOW);
+    await automationEngine.__handleBroadcast("pco:live", live("item"), NOW + 1000);
+    const said = "ran, but could not save that it ran this service; a restart before it ends could run it again: ENOSPC: no space left on device";
+    assert.deepEqual(
+      automationLog
+        .list()
+        .filter((e) => e.outcome === "failed")
+        .map((e) => e.detail),
+      [said],
+      "the Activity log does not say the record was not saved",
+    );
+    assert.deepEqual(
+      warns.filter((w) => w.startsWith("[automation]")),
+      [`[automation] rule "once rule" failed: ${said}`],
+    );
+    assert.equal(fires(), 1, "the rule did not run");
+  });
+
   test("a failed condition is logged rather than silently dropped", async () => {
     await ruleFiringOnServiceStart({
       conditions: [{ id: "service.type-is", params: { serviceTypeId: "nope" } }],

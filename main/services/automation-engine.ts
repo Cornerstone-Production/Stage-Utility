@@ -1196,8 +1196,8 @@ class AutomationEngine {
       } catch (e) {
         // The per-rule guard, and the intended handling: one rule that throws (a
         // restored rule's step the trigger or condition cannot read) is skipped and
-        // said once, and the rest of the pass runs. The bus is the caller and can do
-        // nothing with it, so the operator reading /log is who it goes to.
+        // said once, and the rest of the pass runs. Not returned: the bus is the
+        // caller and can do nothing with it, so it goes to the operator instead.
         this.skipBroken(rule, errorMessage(e));
       }
     }
@@ -1259,11 +1259,13 @@ class AutomationEngine {
       .then(
         () => undefined,
         (e: unknown) => {
-          // Logged, not returned: the action has gone ahead and memory still holds
-          // the rule to this service, so only a restart before the service ends
-          // could repeat it, and nothing the caller could do changes that.
-          console.warn(
-            `[automation] could not save that rule "${scrub(rule.name)}" ran this service; a restart before it ends could run it again: ${scrubCause(errorMessage(e))}`,
+          // Not returned: the action has already gone ahead, so no caller can act
+          // on it, and memory still holds the rule to this service. The operator
+          // is told instead, in the Activity log and on /log (log() writes both).
+          this.log(
+            rule,
+            "failed",
+            `ran, but could not save that it ran this service; a restart before it ends could run it again: ${scrubCause(errorMessage(e))}`,
           );
         },
       );
@@ -1274,14 +1276,13 @@ class AutomationEngine {
     return id.startsWith(BUILTIN_ID_PREFIX) || this.rules.some((r) => r.id === id);
   }
 
-  /** Say once per rule, until the rules next change, that a rule was skipped. Never
-   *  writes the activity log: its entry reads the rule's steps, which may be what threw. */
+  /** Say once per rule, until the rules next change, that a rule was skipped: in
+   *  the Activity log and on /log, which log() writes both of. Its entry reads only
+   *  the steps' ids, which withSteps made strings for every rule in memory. */
   private skipBroken(rule: Rule, why: string): void {
     if (this.saidBroken.has(rule.id)) return;
     this.saidBroken.add(rule.id);
-    console.warn(
-      `[automation] rule "${scrub(rule.name || rule.id)}" skipped, the other rules still run: ${scrubCause(why)}`,
-    );
+    this.log(rule, "failed", `skipped, the other rules still run: ${scrubCause(why)}`);
   }
 
   /** Why this rule may not fire right now, or null if it may. */
