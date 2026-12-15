@@ -11,6 +11,7 @@ import { externKeyed } from "../types/extern-keyed.js";
 import { errorMessage, isNotFound } from "./errors.js";
 import { WriteQueue, atomicWrite } from "./write-queue.js";
 import { scrub } from "./scrub.js";
+import { INTEGRATION_IDS } from "./integration-ids.js";
 
 type SecretsBlob = Record<string, Record<string, string>>;
 
@@ -37,21 +38,46 @@ const textOf = (slot: unknown): Record<string, string> =>
 const kindOf = (v: unknown): string => (v === null ? "null" : typeof v);
 
 /**
- * Say, once per load, which entries of the parsed file are not text: a slot that
- * is not an object, or a field that is not a string. A hand-edited or damaged
- * secrets.bin decrypts and parses fine, so this is the one place that sees it.
- * Names only, never a value (these are credentials). The entries stay in the
- * cache, and so in the file: reads skip them (getSecrets) and a save of
- * the slot that holds one replaces it and says so (putSlot).
+ * The slot names a log line may carry: the ones this app writes, fixed here, never
+ * a name read out of the file. A key of the decrypted blob is as much the file's
+ * content as a value is, and a hand-edited or damaged file can put credential text
+ * in a key's place, which then reached the log whole. A slot named by a
+ * connection or a feed id is said by its kind alone, the id being file content too.
+ */
+const NAMED_SLOTS = new Set<string>([...INTEGRATION_IDS, "servicecue-deploy", "servicecue-publish"]);
+const SLOT_KINDS: readonly [prefix: string, said: string][] = [
+  ["video:", "a video feed's slot"],
+  ["wireless:", "a wireless connection's slot"],
+];
+
+/** How a log line names slot `id`, from the lists above only. Exported for its test. */
+export function slotLabel(id: string): string {
+  if (NAMED_SLOTS.has(id)) return `the ${id} slot`;
+  return SLOT_KINDS.find(([prefix]) => id.startsWith(prefix))?.[1] ?? "a slot this version does not use";
+}
+
+/** What is not text in `slot`, as a sentence naming no field and no value: how
+ *  many fields, and their kinds (JavaScript type names, never file text). */
+function nonTextIn(slot: unknown): string | null {
+  if (!isRecord(slot)) return `is not a slot (it holds ${kindOf(slot)})`;
+  const kinds = Object.values(slot).filter((v) => typeof v !== "string").map(kindOf);
+  if (kinds.length === 0) return null;
+  return `has ${kinds.length} field(s) that are not text (${[...new Set(kinds)].sort().join(", ")})`;
+}
+
+/**
+ * Say, once per load, which slots of the parsed file hold something that is not
+ * text: a slot that is not an object, or a field that is not a string. A
+ * hand-edited or damaged secrets.bin decrypts and parses fine, so this is the one
+ * place that sees it. Slot labels and kinds only (see slotLabel), never a field
+ * name or a value. The entries stay in the cache, and so in the file: reads skip
+ * them (getSecrets) and a save of the slot that holds one replaces it and says so
+ * (putSlot).
  */
 function reportNonText(blob: SecretsBlob): void {
   for (const [id, slot] of Object.entries(blob as Record<string, unknown>)) {
-    const bad = isRecord(slot)
-      ? Object.entries(slot).filter(([, v]) => typeof v !== "string").map(([k, v]) => `${id}.${k} (${kindOf(v)})`)
-      : [`${id} (${kindOf(slot)}, not a slot)`];
-    for (const what of bad) {
-      console.error(`[secrets] ${scrub(what, 200)} in secrets.bin is not text, so it reads as absent. The file has been left untouched.`);
-    }
+    const what = nonTextIn(slot);
+    if (what) console.error(`[secrets] ${slotLabel(id)} in secrets.bin ${what}, so it reads as absent. The file has been left untouched.`);
   }
 }
 
@@ -59,16 +85,15 @@ function reportNonText(blob: SecretsBlob): void {
  * THE rule for writing a slot, for every writer below: a save replaces the slot
  * with `text` (none removes it). Callers only ever read text (getSecrets), so a
  * non-text entry the slot held (see reportNonText) goes with it, and is returned
- * by name for commit() to log once the write has landed. Never a value.
+ * as a sentence for commit() to log once the write has landed. Never a field
+ * name or a value.
  */
 function putSlot(blob: SecretsBlob, id: string, text: Record<string, string>): string[] {
   const old = (blob as Record<string, unknown>)[id];
-  const dropped = isRecord(old)
-    ? Object.entries(old).filter(([, v]) => typeof v !== "string").map(([k, v]) => `${scrub(id)}.${scrub(k)} (${kindOf(v)})`)
-    : old === undefined ? [] : [`${scrub(id)} (${kindOf(old)}, not a slot)`];
+  const what = old === undefined ? null : nonTextIn(old);
   if (Object.keys(text).length === 0) delete blob[id];
   else blob[id] = { ...text };
-  return dropped;
+  return what ? [`${slotLabel(id)}, which ${what}`] : [];
 }
 
 /** Where the encrypted secrets live. encryption.ts reads it to tell a fresh
@@ -309,7 +334,7 @@ class SecretsStore {
       }
       this.cache = next;
       // After the bytes are down, so the line is never about a save that failed.
-      for (const what of dropped) console.error(`[secrets] dropped ${what} from secrets.bin: the save replaced its slot.`);
+      for (const what of dropped) console.error(`[secrets] replaced ${what}: the save wrote text over it in secrets.bin.`);
     });
   }
 
