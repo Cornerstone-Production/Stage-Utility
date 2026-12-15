@@ -3,14 +3,19 @@
 import type { SlotPreset } from "../types/stage.js";
 import { DataStore } from "./data-store.js";
 import { asArray, checked, restoredAround } from "./restore-check.js";
-import { isRecord } from "../types/is-record.js";
+import { fitOneLine, isOneLine, isRecord } from "../types/is-record.js";
 import { slotReadProblem } from "./slot-shape.js";
 
-/** The preset routes: an id, a name that is not blank, and a list of slots.
+/** Longest name a saved layout may carry. */
+export const MAX_PRESET_NAME = 80;
+
+/** The preset routes: an id, a non-empty single-line name of at most
+ *  MAX_PRESET_NAME characters, and a list of slots.
  *  Nothing refuses the restore but a file that is not a list: an entry with no
- *  id is left out, a blank name restored as "Saved layout N", and slots a
- *  reader cannot use (one slot, or a value that is not a list) kept as the
- *  backup holds them, recalling that layout refused until it is saved over.
+ *  id is left out, a missing, blank, multi-line or over-long name fitted to one
+ *  line (or restored as "Saved layout N" when nothing printable is left), and
+ *  slots a reader cannot use (one slot, or a value that is not a list) kept as
+ *  the backup holds them, recalling that layout refused until it is saved over.
  *  Each on one [config-snapshot] line. */
 const restoreCheck = checked((raw) =>
   asArray(raw, "the presets").flatMap((p, i) => {
@@ -20,9 +25,10 @@ const restoreCheck = checked((raw) =>
       return [];
     }
     const entry = { ...p };
-    if (typeof p.name !== "string" || !p.name.trim()) {
-      entry.name = `Saved layout ${i + 1}`;
-      restoredAround("slots", `${what}'s name`, p.name, `restored as "${entry.name}"`);
+    if (typeof p.name !== "string" || !isOneLine(p.name, MAX_PRESET_NAME) || !p.name.trim()) {
+      const fitted = typeof p.name === "string" ? fitOneLine(p.name, MAX_PRESET_NAME) : "";
+      entry.name = fitted || `Saved layout ${i + 1}`;
+      restoredAround("slots", `${what}'s name`, p.name, `restored as "${entry.name}": one line of 1 to ${MAX_PRESET_NAME} characters`);
     }
     if (!Array.isArray(p.slots)) {
       restoredAround("slots", `${what}'s slots`, p.slots, "kept as it is and read as no slots, so recalling it is refused until it is saved over");

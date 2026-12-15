@@ -327,7 +327,14 @@ running first: `node scripts/check-public-hygiene.ts` (see
 
 `npm test` runs three test files at once (`--test-concurrency=3` in
 `scripts/run-tests.ts`), so two runs side by side still leave cores free; a later
-`--test-concurrency` passed after `--` wins.
+`--test-concurrency` passed after `--` wins. Each test file's process loads tsx
+through `scripts/tsx-cached.mjs`, which keeps tsx's compiled output in the checkout's
+`node_modules/.cache/tsx` rather than the machine-wide temporary directory. tsx keys an
+entry on the file's absolute path and its source, so a checkout shares nothing with
+another, and an edited file is compiled afresh rather than run stale. A cache holding
+one checkout's files keeps the expiry pass tsx makes on each miss cheap. A test's own
+temporary files still go to the system temporary directory. Delete the folder to start
+cold.
 
 CI runs them side by side rather than one after another: lint, type-check, build
 and the audit in one job, the test suite split across four more with
@@ -735,7 +742,8 @@ code: the module exists and exports every name in its Call column.
 | `main/services/ticker.ts` | A repeating timer that never overlaps itself | `Ticker` |
 | `main/services/timers.ts` | Arming a timer whose delay is not a constant (Node runs one past 2^31-1 ms as 1 ms); clearing a timer held in a nullable field; the next delay of a backing-off retry | `armTimeout`, `armInterval` (with the range the caller allows), `cleared` (a timeout handle), `clearedInterval` (an interval handle), `backoffMs` |
 | `main/services/write-queue.ts` | Serialised, atomic writes to one file outside a store | `WriteQueue`, `atomicWrite` |
-| `main/types/is-record.ts` | Is this value a plain object? A bounded single line (no control, line-separator or text-direction character), or a bounded list of names? May a stored value skip a newer bound? | `isRecord`, `UNSAFE_TEXT`, `isOneLine`, `isNameList`, `storedOr` |
+| `main/types/css-color.ts` | Is this text a color the app stores, and what is it as numbers? (the picker and the server read one grammar) | `parseColor`, `isColorText` |
+| `main/types/is-record.ts` | Is this value a plain object? A bounded single line (no control, line-separator or text-direction character), or a bounded list of names? May a stored value skip a newer bound? Text from a file fitted to one line; text cut without splitting a surrogate pair | `isRecord`, `UNSAFE_TEXT`, `isOneLine`, `isNameList`, `storedOr`, `fitOneLine`, `cutText` |
 | `renderer/components/ui/number-input.tsx` | A numeric field | `NumberInput` |
 | `renderer/lib/age-label.ts` | How long ago, in words | `ageLabel`, `formatAge` |
 | `renderer/lib/api.ts` | Showing a write's reply that the server also pushes, without painting over a newer push | `applyReplyUnlessPushed` |

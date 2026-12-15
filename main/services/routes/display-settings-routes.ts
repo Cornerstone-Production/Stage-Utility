@@ -7,7 +7,8 @@
 // means "handled, stop" (see RouteCtx). Ordering within this module is preserved.
 
 import { errorMessage } from "../errors.js";
-import { isNameList } from "../../types/is-record.js";
+import { isNameList, storedOr } from "../../types/is-record.js";
+import { isColorText, MAX_COLOR_LENGTH } from "../../types/css-color.js";
 import { barConfigStore, MAX_BAR_ITEM_LENGTH, MAX_BAR_ITEMS } from "../bar-config-store.js";
 import { type RouteCtx, json, error, readJsonObject, replyFailure, typedFields } from "./context.js";
 import { hostNames } from "../host-names.js";
@@ -70,15 +71,18 @@ export async function displaySettingsRoutes(c: RouteCtx): Promise<void> {
     // The operator's own palette, kept beside the app's. Global config.
     if (method === "POST" && pathname === "/api/saved-colors") {
       const body = await readJsonObject(req);
-      if (typeof body.color !== "string" || !body.color.trim()) {
-        error(res, "body.color (string) required");
-        return;
-      }
       if (typeof body.keep !== "boolean") {
         error(res, "body.keep (boolean) required");
         return;
       }
-      json(res, await stageController.setSavedColor(body.color.trim(), body.keep));
+      const color = typeof body.color === "string" ? body.color.trim() : "";
+      // A colour kept is one the picker can read back. One stored before this
+      // check, whatever it holds, can still be forgotten.
+      if (!(body.keep ? isColorText(color) : storedOr(color, stageController.getState().savedColors, isColorText))) {
+        error(res, `body.color must be a color the picker reads (#rgb, #rrggbb, #rrggbbaa, rgb() or rgba()) of at most ${MAX_COLOR_LENGTH} characters`);
+        return;
+      }
+      json(res, await stageController.setSavedColor(color, body.keep));
       return;
     }
 
