@@ -248,11 +248,11 @@ describe("what is in the bundle", () => {
       "main/services/errors.ts",
       // The layout tree walkers: use-stage-state.ts leaves out a stored layout
       // entry that is not a layout object. Pure functions over the state the page
-      // already holds; no data, strings or imports of their own beyond types.
+      // already holds; no data or strings, and imports only layout-object.ts.
       "main/services/layout-walk.ts",
       // Is a service running: pco-timer.ts and servicecue-body.tsx ask the gate the
       // recorders ask. Pure. It also imports is-record.ts, for asPcoLive, which no
-      // public file calls, so the build drops it and it is not listed.
+      // public file calls; is-record.ts ships for layout-object.ts instead.
       "main/services/live-service-gate.ts",
       "main/services/plural.ts",
       // The address a layout is found under, shared with the server that assigns it.
@@ -263,6 +263,11 @@ describe("what is in the bundle", () => {
       "main/services/stageplots-doc.ts",
       // renderer/lib/api.ts gives Update the page now its timeout from here: two
       // numbers, and types the build erases.
+      // isRecord, for layout-object.ts: the module's other guards and
+      // constants are pure, and hold no data.
+      "main/types/is-record.ts",
+      // isWalkable, the one test for a drawable layout object: pure.
+      "main/types/layout-object.ts",
       // The size limits stageplots.ts reads: constants only, no imports.
       "main/types/limits.ts",
       "main/types/servicecue-deploy.ts",

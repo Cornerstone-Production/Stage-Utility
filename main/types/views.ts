@@ -10,7 +10,7 @@
 
 import type { CalendarSelection } from "./calendar.js";
 import { externKeyed } from "./extern-keyed.js";
-import { isWalkable } from "../services/layout-walk.js";
+import { isWalkable } from "./layout-object.js";
 import type { Rotation } from "./output-format.js";
 
 export type ViewKind =

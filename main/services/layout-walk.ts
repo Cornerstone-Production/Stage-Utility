@@ -3,20 +3,10 @@
 // rewrites "every object" goes through here rather than carrying its own
 // recursion, where a container's children are one forgotten line from missing.
 //
-// Dependency-free on purpose: the renderer imports it as well as the server.
+// Pure, and importing only main/types: the renderer imports it as well as the server.
 
 import type { LayoutObject } from "../types/views.js";
-
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-
-/** An entry a walker hands to its callback, and the one shape a route takes
- *  (isLayoutBody): a record with a `config` record. Anything else (a
- *  hand-edited or restored file: `null`, `config: null`, `config: []`) is no
- *  layout object any reader can draw, and a callback reading `o.config.type`
- *  on it made every boot exit. */
-export function isWalkable(o: unknown): o is LayoutObject {
-  return isRecord(o) && isRecord(o.config);
-}
+import { isWalkable } from "../types/layout-object.js";
 
 /** Visit every object, parent before children. An entry that is not a layout
  *  object (see isWalkable) is skipped, not visited. */
