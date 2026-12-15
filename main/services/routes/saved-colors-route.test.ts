@@ -24,6 +24,8 @@ const save = (body: unknown) => callRoute(displaySettingsRoutes, "/api/saved-col
 describe("POST /api/saved-colors", () => {
   const NOT_COLORS: [string, unknown][] = [
     ["a 2 MB colour", `#${"f".repeat(2 * 1024 * 1024)}`],
+    // Read by the grammar, so only the length limit refuses it.
+    ["a colour the picker reads, past 64 characters", `rgb(${"0".repeat(60)},0,0)`],
     ["text that is no colour", "the blue from last year"],
     ["a named colour the picker cannot read", "red"],
     ["no colour", undefined],
