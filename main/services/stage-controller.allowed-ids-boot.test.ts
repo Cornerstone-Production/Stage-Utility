@@ -37,9 +37,8 @@ test("boot names the entries a restore would drop, holds only the rest, and leav
   const lines = captureConsole(t, "warn");
   await configSnapshot.checkOnDisk();
   const said = lines.filter((l) => l.startsWith("[settings] stored allowedServiceTypeIds"));
-  assert.equal(said.length, 2, lines.join("\n"));
-  assert.match(said[0]!, /2 not text/);
-  assert.match(said[1]!, /1 not one line of at most 64 characters/);
+  assert.equal(said.length, 1, lines.join("\n"));
+  assert.match(said[0]!, /2 not text, 1 not one line of at most 64 characters dropped/);
   // Worded as what a restore would do: the check changes nothing on disk.
   for (const line of said) assert.match(line, /; a restore would take it as: .*\. Left on disk as it is until that is next saved$/);
 

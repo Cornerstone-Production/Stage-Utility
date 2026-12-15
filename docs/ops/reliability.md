@@ -553,8 +553,8 @@ are the exception: one bad field in them never refuses the restore.
   metrics and the plan-note categories and teams are held to their save bounds
   (the allowlist to 500 ids of up to 64 characters): an entry that is not text, or
   not one line within the length, is dropped, and so is the tail past the count,
-  a line for each. An allowlist or metrics value that is not a list is left out,
-  so it runs at its default. A service-type allowlist already on disk with such an
+  all said on one line per list. An allowlist or metrics value that is not a list
+  is left out, so it runs at its default. A service-type allowlist already on disk with such an
   entry is named at start-up on `[settings]` and read without it; the file loses
   it the next time the allowlist is saved.
 - **Notes.** A note's text that is not text, or checklist rows that are not

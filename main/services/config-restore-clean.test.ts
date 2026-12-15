@@ -67,14 +67,15 @@ describe("a restored view or screen name a rename would refuse", () => {
 });
 
 describe("a restored settings list of text", () => {
-  it("drops an entry that is not text, and an id past the route's 64 characters, a line each, and the backup restores", async (t) => {
+  it("drops an entry that is not text, and an id past the route's 64 characters, on one line, and the backup restores", async (t) => {
     const lines = captureConsole(t, "warn");
     const huge = "9".repeat(2 * 1024 * 1024);
     await configSnapshot.apply(bundle({ "settings.json": { allowedServiceTypeIds: ["1501", 7, null, huge], splVisibleMetrics: "laeq" } }));
     const settings = await onDisk("settings.json");
     assert.deepEqual(settings.allowedServiceTypeIds, ["1501"]);
     assert.equal(settings.splVisibleMetrics, undefined);
-    assert.equal(said(lines).length, 3, said(lines).join("\n"));
+    assert.equal(said(lines).length, 2, said(lines).join("\n"));
+    assert.ok(said(lines).some((l) => l.includes("2 not text, 1 not one line of at most 64 characters dropped")), said(lines).join("\n"));
     assert.ok(said(lines).every((l) => l.length < 1000), "a line carried the 2 MB id");
   });
 
