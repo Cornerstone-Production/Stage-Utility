@@ -173,3 +173,20 @@ describe("a saved layout holding slots no reader can use", () => {
     assert.equal(said.length, 1, lines.join("\n"));
   });
 });
+
+describe("the whole file, read and written back by the boot migration", () => {
+  it("carries what was kept aside (loadFile, then replaceFile)", async () => {
+    const { promises: fs } = await import("node:fs");
+    const pathMod = await import("node:path");
+    const file = pathMod.join(process.env.STAGE_UTILITY_DATA!, "slots.json");
+    const doc = JSON.parse(await fs.readFile(file, "utf8"));
+    doc.defaults.junk = 7;
+    doc.overrides.odd = "x";
+    await fs.writeFile(file, JSON.stringify(doc));
+    await slotsStore.reload();
+    await slotsStore.replaceFile(await slotsStore.loadFile());
+    const back = JSON.parse(await fs.readFile(file, "utf8"));
+    assert.equal(back.defaults.junk, 7);
+    assert.equal(back.overrides.odd, "x");
+  });
+});
