@@ -26,11 +26,13 @@ import { APP_ROOT } from "./app-root.js";
 import { summarizeChangelog } from "./changelog.js";
 import { updateNoticesStore } from "./update-notices-store.js";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 
 import type { UpdateStatus } from "../types/stage.js";
 import { getUserDataPath } from "./app-paths.js";
+import { parseJson } from "./parse-json.js";
 import { detectInstallKind } from "./update/install-kind.js";
 import { detectTrack } from "./update/detect-track.js";
 import { CHANGELOG_CAP, NOTES_CAP, fetchReleases, fetchTagCommit, packagedUpdateStatus, type ReleaseInfo } from "./update/release-check.js";
@@ -101,6 +103,8 @@ interface UpdaterDeps {
   stallMs?: number;
   /** Shortened in tests; production stops a silent script at HARD_STALL_MS. */
   hardStallMs?: number;
+  /** When this machine booted, epoch ms. Tests only; production asks the OS. */
+  bootAt?: () => number;
   /** How long a stalled script's process group has to go after SIGTERM before
    *  it is sent SIGKILL. Tests only; production uses STOP_GRACE_MS. */
   stopGraceMs?: number;
@@ -117,7 +121,17 @@ const STOP_GRACE_MS = 5_000;
 interface ApplyChild {
   pid: number;
   exited: boolean;
+  /** Recorded by an earlier run of the server: no exit event will come, so
+   *  whether it lives is asked of the OS each time. */
+  adopted?: boolean;
 }
+
+/** Two boot times further apart than this are two boots: a recorded script
+ *  cannot have survived a reboot, whatever now holds its pid. */
+const SAME_BOOT_MS = 2 * 60 * 1000;
+
+/** The machine's boot time, epoch ms. */
+const osBootAt = (): number => Date.now() - os.uptime() * 1000;
 
 export class Updater {
   constructor(private readonly deps: UpdaterDeps = {}) {}
@@ -1179,7 +1193,73 @@ export class Updater {
 
   /** Is the script the last apply spawned still running? */
   private applyChildAlive(): boolean {
-    return this.applyChild !== null && !this.applyChild.exited;
+    this.recoverApplyRecord();
+    const child = this.applyChild;
+    if (child === null || child.exited) return false;
+    if (child.adopted && !pidAlive(child.pid)) {
+      child.exited = true;
+      this.logEvent(`the update script from before this server started (pid ${child.pid}) has exited; updates may start again`);
+      this.clearApplyRecord();
+      return false;
+    }
+    return true;
+  }
+
+  private applyRecordFile(): string {
+    return path.join(getUserDataPath(), "update-script.json");
+  }
+
+  private recordChecked = false;
+
+  /**
+   * At boot (and before the first apply, whichever is first): a script an
+   * earlier run of this server spawned may still be running, and this run has
+   * no handle on it. A live one is held as if this run had spawned it, so a new
+   * update is refused until it exits; a dead one's record is cleared.
+   */
+  recoverApplyRecord(): void {
+    if (this.recordChecked) return;
+    this.recordChecked = true;
+    let rec: { pid?: unknown; bootAt?: unknown };
+    try {
+      rec = parseJson(fs.readFileSync(this.applyRecordFile(), "utf8"), "update-script.json") as typeof rec;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+        this.logEvent(`could not read the record of the last update script (${scrubError(err)}); clearing it`);
+        this.clearApplyRecord();
+      }
+      return;
+    }
+    const pid = rec.pid;
+    if (!Number.isInteger(pid) || (pid as number) <= 1 || typeof rec.bootAt !== "number") {
+      this.logEvent("the record of the last update script is not one this build can read; clearing it");
+      this.clearApplyRecord();
+      return;
+    }
+    const sameBoot = Math.abs((this.deps.bootAt ?? osBootAt)() - rec.bootAt) <= SAME_BOOT_MS;
+    if (!sameBoot || !pidAlive(pid as number)) {
+      this.logEvent(`cleared the record of an earlier update script (pid ${pid}): it is no longer running`);
+      this.clearApplyRecord();
+      return;
+    }
+    this.applyChild = { pid: pid as number, exited: false, adopted: true };
+    this.logEvent(`an update script from before this server started (pid ${pid}) is still running; new updates are refused until it exits`);
+  }
+
+  private writeApplyRecord(pid: number): void {
+    try {
+      fs.writeFileSync(this.applyRecordFile(), JSON.stringify({ pid, bootAt: (this.deps.bootAt ?? osBootAt)() }));
+    } catch (err) {
+      this.logEvent(`could not record the update script's pid (${scrubError(err)}); a restart before it exits will not know it is running`);
+    }
+  }
+
+  private clearApplyRecord(): void {
+    try {
+      fs.rmSync(this.applyRecordFile(), { force: true });
+    } catch (err) {
+      this.logEvent(`could not clear the record of the last update script (${scrubError(err)})`);
+    }
   }
 
   /** Hold the spawned script until it exits. A spawn that failed has no pid
@@ -1192,8 +1272,12 @@ export class Updater {
     }
     const held: ApplyChild = { pid: pid as number, exited: false };
     this.applyChild = held;
+    this.recordChecked = true; // this run's own script supersedes any record
+    this.writeApplyRecord(held.pid);
     const gone = () => {
+      if (held.exited) return;
       held.exited = true;
+      if (this.applyChild === held) this.clearApplyRecord();
     };
     child.once?.("exit", gone);
     child.once?.("error", gone);
@@ -1258,3 +1342,13 @@ export class Updater {
 }
 
 export const updater = new Updater();
+
+/** Is there a process with this pid? EPERM means there is, owned by someone else. */
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}

@@ -59,7 +59,12 @@ Nothing is stopped at the mark, because a healthy step can be that quiet (`npm c
 prints nothing until it is done). The script is still watched: if it writes again,
 `the update marked stalled is writing again; following it` and the page follows it
 once more. Until it has exited, a new update or track switch is refused (`refused a new
-update: the earlier update script (pid N) has not exited yet`).
+update: the earlier update script (pid N) has not exited yet`). The refusal survives a
+restart of the server: the script's pid is kept in `update-script.json` in the data
+dir, and at boot a script still running is held (`an update script from before this
+server started (pid N) is still running; new updates are refused until it exits`),
+while a record whose script is gone, or that dates from before the machine last
+booted, is cleared (`cleared the record of an earlier update script`).
 
 At **60 minutes** of silence, the hard ceiling, the server stops the script and
 everything it started (`the update has written nothing for 60 minutes, the hard

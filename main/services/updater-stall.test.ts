@@ -167,8 +167,11 @@ describe("a stalled apply's script", () => {
     assert.ok(alive(parent) && alive(child), "the stall mark must not kill a quiet script");
     assert.ok(!lines.some((l) => /stopping/.test(l)), `nothing may be stopped at the mark: ${lines.join("\n")}`);
     await assert.rejects(u.applyUpdate(), /earlier update is still running/, "a second update must not start beside the first");
+    const record = path.join(TMP, "update-script.json");
+    assert.equal(JSON.parse(fs.readFileSync(record, "utf8")).pid, parent, "the running script is recorded, for a restart to find");
 
     await until(() => !alive(parent) && !alive(child), "the script and its child to be stopped at the ceiling", 20_000);
+    await until(() => !fs.existsSync(record), "the record to be cleared once the script exits", 5_000);
     assert.ok(lines.some((l) => /^\[updater\] the update has written nothing for .*, the hard ceiling; stopping it/.test(l)), lines.join("\n"));
     assert.ok(lines.some((l) => /^\[updater\] stopping the update script \(pid \d+\) and everything it started/.test(l)));
   });
@@ -289,5 +292,81 @@ describe("an unreadable Homebrew tap", () => {
     const said = lines.filter((l) => /could not read the Homebrew tap's formula version/.test(l));
     assert.equal(said.length, 1, JSON.stringify(lines));
     assert.match(said[0], /^\[updater\] .*the tap answered 503/);
+  });
+});
+
+// The refusal lived in memory, so a server restarted while an update script was
+// still running would start a second one beside it. The script's pid is kept in
+// the data dir; the next run holds it while it lives and clears it once it is
+// gone. A record from another boot is gone whatever holds its pid now.
+describe("an update script from before a restart", () => {
+  const record = path.join(TMP, "update-script.json");
+  const BOOT = 1_800_000_000_000;
+  let savedKind: string | undefined;
+  const mine: number[] = [];
+  before(() => {
+    savedKind = process.env.STAGE_UTILITY_INSTALL_KIND;
+    process.env.STAGE_UTILITY_INSTALL_KIND = "tarball";
+  });
+  after(() => {
+    for (const pid of mine) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        /* already gone */
+      }
+    }
+    fs.rmSync(record, { force: true });
+    if (savedKind === undefined) delete process.env.STAGE_UTILITY_INSTALL_KIND;
+    else process.env.STAGE_UTILITY_INSTALL_KIND = savedKind;
+  });
+
+  const fresh = () =>
+    new Updater({
+      git: noRepoGit,
+      fetchReleases: async () => RELEASES,
+      version: () => "1.10.0-beta.30",
+      spawn: deadSpawn,
+      stallMs: 40,
+      bootAt: () => BOOT + 5_000,
+    });
+
+  it("is held while it lives: a new update is refused, and allowed once it has exited", async (t: TestContext) => {
+    const lines = captureConsole(t, "log", "warn");
+    const sleeper = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
+    const pid = sleeper.pid!;
+    mine.push(pid);
+    const exited = new Promise((r) => sleeper.once("exit", r));
+    fs.writeFileSync(record, JSON.stringify({ pid, bootAt: BOOT }));
+
+    const u = fresh();
+    u.recoverApplyRecord();
+    assert.ok(lines.some((l) => new RegExp(`^\\[updater\\] an update script from before this server started \\(pid ${pid}\\) is still running`).test(l)), lines.join("\n"));
+    await u.checkForUpdate();
+    await assert.rejects(u.applyUpdate(), /earlier update is still running/);
+
+    process.kill(pid, "SIGKILL");
+    await exited;
+    await u.applyUpdate();
+    assert.ok(lines.some((l) => /has exited; updates may start again/.test(l)), lines.join("\n"));
+    assert.equal(fs.existsSync(record), false, "the record of the exited script is cleared");
+    await until(() => u.getStatus().phase === "idle", "the stand-in apply to end", 15_000);
+  });
+
+  it("a recorded pid that is gone is cleared at boot", (t: TestContext) => {
+    const lines = captureConsole(t, "log", "warn");
+    fs.writeFileSync(record, JSON.stringify({ pid: 999_999, bootAt: BOOT }));
+    fresh().recoverApplyRecord();
+    assert.equal(fs.existsSync(record), false);
+    assert.ok(lines.some((l) => /cleared the record of an earlier update script \(pid 999999\)/.test(l)), lines.join("\n"));
+  });
+
+  it("a record from another boot is cleared, whatever holds its pid now", (t: TestContext) => {
+    const lines = captureConsole(t, "log", "warn");
+    // This test runner's own pid is certainly alive.
+    fs.writeFileSync(record, JSON.stringify({ pid: process.pid, bootAt: BOOT - 3_600_000 }));
+    fresh().recoverApplyRecord();
+    assert.equal(fs.existsSync(record), false);
+    assert.ok(lines.some((l) => /cleared the record/.test(l)), lines.join("\n"));
   });
 });
