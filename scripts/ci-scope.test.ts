@@ -261,12 +261,12 @@ describe("run-tests.ts", () => {
   });
 
   it("runs the patterns unless a test file is named, keeping every other argument in order", () => {
-    const tail = (args: string[]) => runnerArgs(args, "P").slice(6);
+    const tail = (args: string[]) => runnerArgs(args, "P").slice(7);
     assert.deepEqual(tail([]), TEST_PATTERNS);
     assert.deepEqual(tail(["--test-shard=2/4"]), ["--test-shard=2/4", ...TEST_PATTERNS]);
     assert.deepEqual(tail(["--test-name-pattern", "reads"]), ["--test-name-pattern", "reads", ...TEST_PATTERNS]);
     assert.deepEqual(tail(["a.test.ts", "--test-reporter", "spec", "b/c.test.tsx"]), ["--test-reporter", "spec", "a.test.ts", "b/c.test.tsx"]);
-    assert.deepEqual(runnerArgs([], "P").slice(0, 6), ["--import", "tsx", "--import", "P", "--test", "--test-timeout=120000"]);
+    assert.deepEqual(runnerArgs([], "P").slice(0, 7), ["--import", "tsx", "--import", "P", "--test", "--test-timeout=120000", "--test-concurrency=3"]);
   });
 
   it("passes a run that reads nothing it should not, and runs only the file it is given", () => {
