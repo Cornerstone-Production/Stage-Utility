@@ -5,7 +5,7 @@
 // SD card holds no display number and the server decides what a screen shows.
 
 import { type RouteCtx, json, error, readBody, readJsonObject, readObjectBody, replyFailure } from "./context.js";
-import { BindingsRestoring, bindingWritesHeld, kioskDevicesStore, authorise, claim, release, findById, findByOutput, matchByMac, withoutTokens, pinSecret, setEnabled, updateDevices } from "../kiosk-devices-store.js";
+import { BindingsRestoring, MAX_DEVICE_ID, MAX_LABEL, bindingWritesHeld, kioskDevicesStore, authorise, claim, release, findById, findByOutput, matchByMac, withoutTokens, pinSecret, setEnabled, updateDevices } from "../kiosk-devices-store.js";
 import { seenDevices, startScan, stopScan, scanning, forgetSeen, rememberSecret, secretFor, rememberScreen, recordHealth, noteSwitchAnswer, takeChange, forgetChange, healthList, forgetHealth, firstSecretMismatch, forgetSecretMismatch, forgetSecret, announceDevices } from "../kiosk-presence.js";
 import { MachineUpdates, minutes, parseCheck, REPORT_TTL_MS } from "../machine-updates.js";
 import { serviceActivity } from "../service-activity.js";
@@ -30,6 +30,8 @@ import { OutputHelperDownloads, parseHelperPath } from "../output-helper-downloa
 import { pkgVersion } from "../updater.js";
 import { readSigningKey } from "../release-signing-key.js";
 import { scrub, scrubCause } from "../scrub.js";
+import { isSafeKey } from "../safe-key.js";
+import { isOneLine } from "../unsafe-text.js";
 import { isStamped, originFromHost, stampOrigin } from "../kiosk-installer-origin.js";
 
 /** Exactly what may be served from scripts/kiosk. An allowlist rather than a
@@ -104,11 +106,20 @@ const helperDownloads = new OutputHelperDownloads({ dataDir: getUserDataPath, ve
 
 /** A device id from a query string is untrusted. Bound like the datagram is. */
 const clean = (v: string | null): string | undefined =>
-  v && v.length > 0 && v.length <= 128 ? v : undefined;
+  v && v.length > 0 && v.length <= MAX_DEVICE_ID ? v : undefined;
 
 /** True once an unreadable screen list has been logged, until it reads again: one
  *  line per failure run, not one per kiosk reload. */
 let enrollUnreadableLogged = false;
+
+/** Bound devices already logged as naming no screen, until they enrol to one. A
+ *  Set of ids from the bindings file, so it is no larger than that file. */
+const missingScreenLogged = new Set<string>();
+function noteMissingScreen(id: string, outputId: string): void {
+  if (missingScreenLogged.has(id)) return;
+  missingScreenLogged.add(id);
+  console.warn(`[kiosk] ${scrub(id)} is set up for screen "${scrub(outputId)}", which does not exist, so it gets the holding screen; Screens has no card to release it from, so release it with POST /api/devices/release and set it up again`);
+}
 
 export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
   const { req, res, pathname, url, method } = c;
@@ -156,30 +167,39 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
       if (device.token === "" && token && !bindingWritesHeld()) {
         await updateDevices((current) => pinSecret(current, id, token));
       }
-      // Bound and proven. Straight to its display — this is the path taken on
-      // every boot forever after the one time somebody claimed it.
+      // The redirect is built from a screen that exists, never from the stored text:
+      // a binding naming none (its screen deleted, or written before claims were
+      // checked) gets the holding screen until it is released, not a broken page.
+      const screen = stageController.getOutputs().find((o) => o.id === device.outputId);
+      if (screen) {
+        missingScreenLogged.delete(id);
+        // Bound and proven. Straight to its display — this is the path taken on
+        // every boot forever after the one time somebody claimed it.
+        //
+        // The device id rides along so its heartbeats are attributable. Without it
+        // ANY browser opening this screen's URL — a phone checking the wall panel —
+        // reports its own size as the screen's, and the card then shows 390 x 844
+        // until the real device next checks in.
+        res.writeHead(302, {
+          location: `/${encodeURIComponent(screen.id)}?device=${encodeURIComponent(id)}`,
+          "cache-control": "no-store",
+        });
+        res.end();
+        return;
+      }
+      noteMissingScreen(id, device.outputId);
+    } else {
+      // Unbound, or a token that does not match. Both are the same thing from
+      // here: this device is not (yet) allowed to show a display.
       //
-      // The device id rides along so its heartbeats are attributable. Without it
-      // ANY browser opening this screen's URL — a phone checking the wall panel —
-      // reports its own size as the screen's, and the card then shows 390 x 844
-      // until the real device next checks in.
-      res.writeHead(302, {
-        location: `/${device.outputId}?device=${encodeURIComponent(device.id)}`,
-        "cache-control": "no-store",
-      });
-      res.end();
-      return;
-    }
-    // Unbound, or a token that does not match. Both are the same thing from
-    // here: this device is not (yet) allowed to show a display.
-    //
-    // A helper output whose token was replaced on its Mac is the second, and its
-    // screen only says "waiting to be assigned", so the log says why, once.
-    const pinned = findById(devices, id);
-    if (token && pinned?.output && firstSecretMismatch(id)) {
-      console.log(
-        `[output-helper] ${scrub(id)} showed a token other than the one pinned for screen ${scrub(pinned.outputId)}, so it gets the holding screen; if its token was replaced on its Mac, release it from that screen and set it up again`,
-      );
+      // A helper output whose token was replaced on its Mac is the second, and its
+      // screen only says "waiting to be assigned", so the log says why, once.
+      const pinned = findById(devices, id);
+      if (token && pinned?.output && firstSecretMismatch(id)) {
+        console.log(
+          `[output-helper] ${scrub(id)} showed a token other than the one pinned for screen ${scrub(pinned.outputId)}, so it gets the holding screen; if its token was replaced on its Mac, release it from that screen and set it up again`,
+        );
+      }
     }
     // The holding screen puts its own size on the reload URL. It is the only
     // way a Mac or a PC reports one before it is claimed — the physical mode in
@@ -449,12 +469,18 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
       return `This device was set up as "${screen?.name ?? on}" meanwhile, so it is not made a new screen. Release it from that screen first.`;
     };
     const body = await readJsonObject(req);
-    const id = typeof body.deviceId === "string" ? body.deviceId : "";
+    // Held to what /enroll takes, and what a restore of the bindings takes.
+    const id = typeof body.deviceId === "string" ? clean(body.deviceId) : undefined;
     let outputId = typeof body.outputId === "string" ? body.outputId : "";
-    if (!id) {
-      error(res, "body.deviceId is required");
+    if (!id || !isSafeKey(id)) {
+      error(res, `body.deviceId is required: 1 to ${MAX_DEVICE_ID} characters, not a reserved name`);
       return;
     }
+    if (body.label !== undefined && !isOneLine(body.label, MAX_LABEL)) {
+      error(res, `body.label must be one line of at most ${MAX_LABEL} characters`);
+      return;
+    }
+    const label = body.label;
     // Refused before a screen is made for it: a restore is landing, and the binding
     // could not be written. The dispatcher answers it 503, try again in a moment.
     if (bindingWritesHeld()) throw new BindingsRestoring();
@@ -506,6 +532,10 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
       // mistake, and quietly ignoring the description would hide which.
       error(res, `body.outputId names an existing screen, so ${CREATE_SCREEN_FIELDS.join(", ")} (which describe a new one) must not be sent`);
       return;
+    } else if (!stageController.getOutputs().some((o) => o.id === outputId)) {
+      // /enroll sends the device to this screen, so it must be one.
+      error(res, "body.outputId names no screen");
+      return;
     }
     let displacedId: string | null = null;
     const bind = (target: string) =>
@@ -520,7 +550,7 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
           macs: seen?.macs, hostname: seen?.hostname, os: seen?.os, ip: seen?.ip,
           screen: seen?.screen,
           output: seen?.output,
-          label: typeof body.label === "string" ? body.label : undefined,
+          label,
           now: Date.now(),
         });
         displacedId = displaced?.id ?? null;
@@ -582,7 +612,11 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
     }
     try {
       const output = findById(await kioskDevicesStore.loadStrict(), id)?.output;
-      await updateDevices((current) => release(current, id));
+      // Nothing released is nothing to tell: a refresh here reloads every screen.
+      if (!(await updateDevices((current) => release(current, id)))) {
+        error(res, "no device with that id is set up", 404);
+        return;
+      }
       forgetHealth(id);
       forgetSecretMismatch(id);
       forgetSecret(id);
