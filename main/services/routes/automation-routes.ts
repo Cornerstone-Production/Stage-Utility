@@ -51,7 +51,7 @@ const specLookup: StepSpecLookup = (kind, id) => {
  * with an empty or non-empty result. See docs/automation.md.
  */
 function issuesFor(rule: RuleStepsLike): RuleIssue[] {
-  return ruleIssues(rule, specLookup, { unknownSteps: true });
+  return ruleIssues(rule, specLookup);
 }
 
 /** One trigger, condition or action as the engine reads it: a string `id` and a
@@ -382,7 +382,11 @@ export async function automationRoutes(c: RouteCtx): Promise<void> {
     const views = owned && !viewsStore.unreadable() ? await viewsStore.load() : null;
     const rules = automationEngine.listRules().map((rule) => ({
       ...rule,
-      issues: issuesFor(rule),
+      // The list also names a step this build has no entry for (a hand-edited
+      // file, a removed integration): such a rule can never run. Only here, not
+      // on a save, where the editor judges a draft the same way and would be
+      // left with a rule turned off and no field marked.
+      issues: ruleIssues(rule, specLookup, { unknownSteps: true }),
       ...(views && !ownerHolds(rule, views) ? { ownerMissing: true as const } : {}),
     }));
     json(res, { rules, settings: automationEngine.getSettings() });
