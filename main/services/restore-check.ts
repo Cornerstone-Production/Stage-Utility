@@ -19,19 +19,26 @@
 // whole backup. Checks may be async, so one can import
 // its rules lazily where a static import would be a cycle.
 
-import { AsyncLocalStorage } from "node:async_hooks";
 import { errorMessage } from "./errors.js";
 import { isRecord } from "../types/is-record.js";
 import { isSafeKey } from "./safe-key.js";
 import { scrub } from "./scrub.js";
 
 /** Set while config-snapshot runs the files already on disk through their
- *  checks at boot, where nothing is restored: see restoredAround. */
-const checkingOnDisk = new AsyncLocalStorage<true>();
+ *  checks at boot, where nothing is restored: see restoredAround. A plain flag,
+ *  not AsyncLocalStorage: the renderer bundles this module, and the browser has
+ *  no node:async_hooks. The check runs before the server listens, so no restore
+ *  can interleave with it. */
+let checkingOnDisk = false;
 
 /** Run `fn` as the boot check of a file already on disk (checkOnDisk). */
-export function checkingStoredFile<R>(fn: () => R): R {
-  return checkingOnDisk.run(true, fn);
+export async function checkingStoredFile<R>(fn: () => Promise<R>): Promise<R> {
+  checkingOnDisk = true;
+  try {
+    return await fn();
+  } finally {
+    checkingOnDisk = false;
+  }
 }
 
 /**
@@ -43,7 +50,7 @@ export function checkingStoredFile<R>(fn: () => R): R {
  */
 export function restoredAround(area: string, what: string, value: unknown, outcome: string): void {
   // A store's own tag at boot, where nothing is being restored.
-  const boot = checkingOnDisk.getStore() === true;
+  const boot = checkingOnDisk;
   const tag = boot ? area : "config-snapshot";
   const doing = boot ? "stored" : "restore:";
   let shown: string;
