@@ -174,6 +174,9 @@ Ross Ultritouch's fallback browser is the case it was built for: it holds the
 event stream and releases a minute's worth of frames at once, so the panel shows
 a minute-old service. See [Ultritouch](integrations/ultritouch.md).
 
+A request that gets no answer within 15 seconds is abandoned and counts as a failed poll: the page
+backs off and asks again, rather than waiting on a dropped connection for ever.
+
 Clocks and countdowns stay right on this transport, and they settle faster than
 on the stream. Each poll response carries the server's clock stamped as it is
 sent, and the page places the server against its own monotonic clock using half
