@@ -17,16 +17,27 @@ A tag the server picked that is not on origin after the fetch fails the run (`[u
 release tag v1.28.0 is not on origin after the fetch - refusing to update to the branch
 tip instead`) with nothing changed; only a track that has never released follows its
 tip. The fetch takes tags with `--force`, so a release that was retagged still
-arrives. Before the fetch, the server reads the commit GitHub names for the tag (its
-`git/ref/tags` entry, peeled through an annotated tag) and the script refuses a
-fetched tag at any other commit (`[update] release tag v1.28.0 is at <commit> after
-the fetch, but GitHub names <commit> for it - refusing`), again with nothing changed.
-That catches a checkout whose `origin` is not the GitHub repository, or serves a
-different commit for the tag. A tag moved on GitHub itself moves both answers, so it
-does not catch that.
-When GitHub cannot be read the update goes ahead unchecked and `[updater]` says
+arrives. Before the fetch, the server reads the commit the release was cut from, and
+the script refuses a fetched tag at any other commit (`[update] release tag v1.28.0 is
+at <commit> after the fetch, but GitHub names <commit> for it - refusing`), again with
+nothing changed.
+
+The release pins that commit: the release workflow attaches an asset named
+`release-commit-<commit>.txt` for the commit it tagged, and a published release here
+cannot be changed, so a tag moved on GitHub afterwards no longer matches and is
+refused. The commit is read from the asset's name in the release's own JSON, so it
+costs no request beyond the release. A release with no such asset (every release
+before it was added) or one that cannot be read falls back to the tag's own
+`git/ref/tags` entry, peeled through an annotated tag, and `[updater]` says so once per
+update: `could not pin the commit for v1.28.0: its release has no release-commit asset;
+checking the fetched tag against GitHub's tag ref instead, which moves with the tag`.
+That fallback still catches a checkout whose `origin` is not the GitHub repository, or
+serves a different commit for the tag, but not a tag moved on GitHub itself. When
+GitHub cannot be read at all the update goes ahead unchecked and `[updater]` says
 `could not read the commit GitHub names for v1.28.0; the fetched tag is not checked
-against it this time`.
+against it this time`. A release whose `release-commit-*` assets do not name exactly
+one commit is not updated to: the update fails with `Cannot update to v1.28.0: the
+release has 2 release-commit-* asset(s) that do not name one commit`.
 
 The release workflow pushes a tag first and publishes its GitHub release (the notes
 and the signed helper and kiosk assets) last, so a tag can exist for a while without

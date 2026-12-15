@@ -36,7 +36,8 @@ import { serverPort } from "./server-port.js";
 import { parseJson } from "./parse-json.js";
 import { detectInstallKind } from "./update/install-kind.js";
 import { detectTrack } from "./update/detect-track.js";
-import { CHANGELOG_CAP, NOTES_CAP, fetchReleases, fetchTagCommit, packagedUpdateStatus, type ReleaseInfo } from "./update/release-check.js";
+import { CHANGELOG_CAP, NOTES_CAP, fetchReleaseByTag, fetchReleases, fetchTagCommit, packagedUpdateStatus, type ReleaseInfo } from "./update/release-check.js";
+import { releaseCommitFrom } from "./update/release-commit-asset.js";
 import { mergeReleaseSections, parseReleaseIntro, parseReleaseSections, type ReleaseSection } from "./update/release-notes.js";
 import { fetchTapVersion, homebrewInstallable, tarballInstallable, type TapFetch } from "./update/package-availability.js";
 import { FORMULA } from "./update/homebrew-strategy.js";
@@ -96,6 +97,8 @@ interface UpdaterDeps {
   fetchTap?: TapFetch;
   /** The commit GitHub names for a tag. Tests only. */
   fetchTagCommit?: (tag: string) => Promise<string>;
+  /** One release by its tag, for the commit it pins. Tests only. */
+  fetchReleaseByTag?: (tag: string) => Promise<ReleaseInfo | null>;
   version?: () => string;
   /** Replaced in tests so the real polling path can run without launching an
    *  installer. Production always uses node's spawn. */
@@ -812,15 +815,44 @@ export class Updater {
   }
 
   /**
-   * The commit GitHub names for the tag a checkout is about to land on, which
-   * the update script checks the fetched tag against (`fetch --tags --force`
-   * takes whatever the fetch says the tag is). Empty when there is nothing to
-   * check: no tag (the track follows its tip), a packaged install (it installs
-   * from release assets, not a fetched tag), or GitHub could not be read, which
-   * goes ahead unchecked and says so, as the published-release hold does.
+   * The commit the tag a checkout is about to land on must be at, which the update
+   * script checks the fetched tag against (`fetch --tags --force` takes whatever the
+   * fetch says the tag is).
+   *
+   * The release pins it: the workflow attaches a release-commit asset naming the
+   * commit it tagged (release-commit-asset.ts), and a published release cannot be
+   * changed, so a tag moved on GitHub afterwards no longer matches. A release with
+   * no such asset (every one before it existed) or one that cannot be read falls
+   * back to the tag's ref, which catches an origin that is not GitHub but moves with
+   * a tag moved there, and says so. An asset that names no single commit refuses the
+   * update: the workflow attaches exactly one.
+   *
+   * Empty when there is nothing to check: no tag (the track follows its tip), a
+   * packaged install (it installs from release assets, not a fetched tag), or GitHub
+   * could not be read at all, which goes ahead unchecked and says so, as the
+   * published-release hold does.
    */
   private async tagCommitFor(tag: string | null): Promise<string> {
     if (!tag || !(await this.isCheckout())) return "";
+    let release: ReleaseInfo | null;
+    let why: string;
+    try {
+      release = await (this.deps.fetchReleaseByTag ?? fetchReleaseByTag)(tag);
+      why = release ? "its release has no release-commit asset" : "GitHub has no release for it";
+    } catch (err) {
+      release = null;
+      why = `its release could not be read — ${scrubError(err)}`;
+    }
+    if (release) {
+      let pinned: string | null;
+      try {
+        pinned = releaseCommitFrom(release.assets);
+      } catch (err) {
+        throw new Error(`Cannot update to ${tag}: ${errorMessage(err)}, so the commit it was released from is not known.`, { cause: err });
+      }
+      if (pinned) return pinned;
+    }
+    this.logEvent(`could not pin the commit for ${tag}: ${why}; checking the fetched tag against GitHub's tag ref instead, which moves with the tag`);
     try {
       return await (this.deps.fetchTagCommit ?? fetchTagCommit)(tag);
     } catch (err) {
