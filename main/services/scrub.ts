@@ -108,3 +108,18 @@ export function scrubError(value: unknown, max = MAX_ERROR): string {
   if (value instanceof Error && typeof value.stack === "string") return scrub(value.stack, max);
   return scrub(value, max);
 }
+
+/** An IPv4 address, an IPv6 address written with `::` or in brackets, or a
+ *  `.local`, `.lan` or `.home.arpa` host name, each with any port after it. */
+const ADDRESS =
+  /\b\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?\b|\[[0-9a-f:.]+\](?::\d{1,5})?|(?<![\w:])[0-9a-f]{0,4}(?::[0-9a-f]{0,4})*::[0-9a-f:.]*(?::\d{1,5})?|\b[\w-]+(?:\.[\w-]+)*\.(?:local|lan|home\.arpa)\b(?::\d{1,5})?/gi;
+
+/**
+ * `text` with every network address in it replaced by `<address>`: for what a
+ * device said back (`connect ECONNREFUSED 10.0.0.5:8000`) where it is kept
+ * somewhere that outlives the moment, such as the automation activity log and
+ * the service archives it is mirrored into. The server log keeps the address.
+ */
+export function hideAddresses(text: string): string {
+  return text.replace(ADDRESS, "<address>");
+}
