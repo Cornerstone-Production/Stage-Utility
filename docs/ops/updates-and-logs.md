@@ -83,7 +83,9 @@ restart of the server: the script's pid is kept in `update-script.json` in the d
 dir, and at boot a script still running is held (`an update script from before this
 server started (pid N) is still running; new updates are refused until it exits`),
 while a record whose script is gone, or that dates from before the machine last
-booted, is cleared (`cleared the record of an earlier update script`).
+booted, is cleared (`cleared the record of an earlier update script`). A script held
+this way is watched as the server's own is, and the hard ceiling below counts its
+silence from its last write, not from the restart.
 
 At **60 minutes** of silence, the hard ceiling, the server stops the script and
 everything it started (`the update has written nothing for 60 minutes, the hard

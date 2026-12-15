@@ -355,6 +355,35 @@ describe("an update script from before a restart", () => {
     await until(() => u.getStatus().phase === "idle", "the stand-in apply to end", 15_000);
   });
 
+  // Adopted, it is watched as this run's own script is: a restart must not lift
+  // the hard ceiling. Its silence counts from its last write; what it wrote
+  // before this server started is not replayed onto /log.
+  it("is stopped at the hard ceiling, and what it wrote before the restart is not replayed", async (t: TestContext) => {
+    const lines = captureConsole(t, "log", "warn");
+    const sleeper = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
+    const pid = sleeper.pid!;
+    mine.push(pid);
+    let gone = false;
+    sleeper.once("exit", () => (gone = true));
+    fs.writeFileSync(path.join(TMP, "update-live.log"), "[update] said before the restart\n");
+    fs.writeFileSync(record, JSON.stringify({ pid, bootAt: BOOT }));
+
+    const u = new Updater({
+      git: noRepoGit,
+      fetchReleases: async () => RELEASES,
+      version: () => "1.10.0-beta.30",
+      spawn: deadSpawn,
+      bootAt: () => BOOT + 5_000,
+      hardStallMs: 1500,
+    });
+    u.recoverApplyRecord();
+    await until(() => gone, "the adopted script to be stopped at the ceiling", 20_000);
+    assert.ok(lines.some((l) => /^\[updater\] the update has written nothing for .*, the hard ceiling; stopping it/.test(l)), lines.join("\n"));
+    assert.ok(lines.some((l) => new RegExp(`^\\[updater\\] stopping the update script \\(pid ${pid}\\)`).test(l)), lines.join("\n"));
+    assert.ok(!lines.some((l) => /said before the restart/.test(l)), `the old log must not be replayed: ${lines.join("\n")}`);
+    await until(() => !fs.existsSync(record), "the record to be cleared once it exits", 5_000);
+  });
+
   it("a recorded pid that is gone is cleared at boot", (t: TestContext) => {
     const lines = captureConsole(t, "log", "warn");
     fs.writeFileSync(record, JSON.stringify({ pid: 999_999, bootAt: BOOT }));

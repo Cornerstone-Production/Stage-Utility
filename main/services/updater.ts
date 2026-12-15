@@ -1249,6 +1249,39 @@ export class Updater {
     }
     this.applyChild = { pid: pid as number, exited: false, adopted: true };
     this.logEvent(`an update script from before this server started (pid ${pid}) is still running; new updates are refused until it exits`);
+    this.watchAdopted();
+  }
+
+  /**
+   * Watch an adopted script as this run's own is watched past a stall mark:
+   * followed if it writes, and stopped at the hard ceiling. Its silence is
+   * counted from its last write, not from this boot, so a restart does not
+   * reset the ceiling. What it wrote before this run, and its old verdict, are
+   * not news. The pid was checked against this boot at adoption and is asked
+   * of the OS every tick, so a reused pid has at most a tick to be mistaken
+   * for it.
+   */
+  private watchAdopted(): void {
+    const now = Date.now();
+    this.applyStartedAt = now;
+    this.stallMark = null;
+    this.stopSent = false;
+    this.lastStep = this.readProgressStep();
+    let lastWrite = 0;
+    for (const file of [this.liveLogFile(), this.progressFile()]) {
+      try {
+        lastWrite = Math.max(lastWrite, fs.statSync(file).mtimeMs);
+      } catch {
+        /* not written yet */
+      }
+    }
+    this.watchdog.begin(lastWrite > 0 ? Math.min(lastWrite, now) : now);
+    try {
+      this.liveLogOffset = fs.readFileSync(this.liveLogFile(), "utf8").length;
+    } catch {
+      this.liveLogOffset = 0;
+    }
+    this.startProgressPolling();
   }
 
   private writeApplyRecord(pid: number): void {
