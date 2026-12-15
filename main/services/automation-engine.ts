@@ -172,6 +172,8 @@ class AutomationEngine {
    *  a confirmation must not survive a restart, which is thirty seconds of
    *  nobody watching turning into a cue that fires on a call made yesterday. */
   private pendingConfirm = new Map<string, { token: string; expiresAt: number }>();
+  /** Pair base -> the press a call has sent and not yet heard back from. See callByName. */
+  private pressing = new Map<string, { want: "on" | "off" }>();
   /** Rules skipBroken has already named, so a broken rule is one line, not one per broadcast. */
   private saidBroken = new Set<string>();
   private subscribed = false;
@@ -229,6 +231,7 @@ class AutomationEngine {
     this.firedForService.clear();
     this.pendingConfirm.clear();
     this.saidBroken.clear();
+    this.pressing.clear();
     this.liveFromBus = null;
 
     // Said once per process however many times init runs: a Button that owned a
@@ -649,7 +652,7 @@ class AutomationEngine {
     // rule that owns a built-in's name resolves to itself. builtinCueRules
     // leaves that built-in out anyway; this is the belt to its braces.
     const callable = this.rulesWithBuiltins();
-    const rule =
+    const found =
       wanted === ""
         ? undefined
         : (callable.find((r) => this.cueNameOf(r) === wanted) ??
@@ -659,13 +662,16 @@ class AutomationEngine {
     // with an arrow — otherwise the only trace of a Home Assistant still holding
     // a stale name is a line naming a cue nobody can find in the rules list.
     // Scrubbed as one string at each log site below; see scrub.ts.
-    const canonical = rule ? this.cueNameOf(rule) : wanted;
+    const canonical = found ? this.cueNameOf(found) : wanted;
     const said = canonical === wanted ? wanted : `${wanted} → ${canonical}`;
 
-    if (!rule) {
+    const unknown = (): CueCallResult => {
       console.warn(`[cues] ${scrub(wanted)} by ${scrub(opts.caller)}: blocked (unknown)`);
       return { status: 404, body: { error: `There is no command called ${wanted}`, reason: "unknown" } };
-    }
+    };
+    if (!found) return unknown();
+    /** The rule this call acts on: re-read after the state read, which may outlast an edit. */
+    let rule: Rule = found;
 
     const blocked = (
       reason: CueBlockReason,
@@ -687,60 +693,68 @@ class AutomationEngine {
       return { status: 409, body: { error: sentence, reason, ...extra } };
     };
 
-    if (!rule.enabled) {
-      return blocked("disabled", `The command ${wanted} is switched off`);
-    }
-    if (this.settings.disarmed) {
-      return blocked("disarmed", "Automation is disarmed, so nothing will run");
-    }
-    // The button this cue presses is not in Companion's export any more. Refused
-    // before the conditions, because it is the one refusal that no amount of
-    // waiting fixes — a caller told "not right now" would try again all morning.
-    // The action itself refuses too, for every other way a rule can fire.
-    if (rule.action.id === "companion.press") {
-      const f = readFingerprint(rule.action.params);
-      if (f.status === "missing") {
-        return blocked("button-missing", missingSentence(f));
+    // Every guard on whether this call may act, on the rule as it stands now. Run
+    // again after the state read below, because the read can take Companion's
+    // whole timeout and the rule or the disarm switch may change meanwhile.
+    const refusal = (r: Rule): CueCallResult | null => {
+      if (!r.enabled) {
+        return blocked("disabled", `The command ${wanted} is switched off`);
       }
-    }
-
-    const ctx = this.conditionCtx();
-    const failing = firstFailingCondition(rule.conditions, ctx, now);
-    if (failing !== null) {
-      // `service.is-not-live` is called out by name because it is the guard that
-      // exists for this feature — "not during a service" — and a caller reading
-      // "a condition did not hold" down a phone line learns nothing. Its three
-      // failing answers are three different things to say.
-      if (failing === "service.is-not-live") {
-        const plan = stageController.getState().planTitle;
-        switch (serviceQuietness(ctx, now)) {
-          case "live":
-            return blocked("service-live", plan ? `${plan} is live` : "A service is live", plan ? { plan } : {});
-          case "starting":
-            return blocked(
-              "service-live",
-              plan ? `${plan} is about to start` : "A service is about to start",
-              plan ? { plan } : {},
-            );
-          case "unknown":
-            // Logged as well as answered: an operator hearing "I cannot tell"
-            // needs somewhere to find out that PCO is the thing that is broken.
-            console.warn(
-              `[cues] ${scrub(said)} by ${scrub(opts.caller)}: Planning Center state is unreadable, refusing`,
-            );
-            return blocked(
-              "planning-center-unknown",
-              "I cannot tell whether a service is running — Planning Center is not answering",
-            );
-          case "quiet":
-            // Unreachable: the condition holds when it is quiet. Falls through to
-            // the generic wording rather than claiming a service is live.
-            break;
+      if (this.settings.disarmed) {
+        return blocked("disarmed", "Automation is disarmed, so nothing will run");
+      }
+      // The button this cue presses is not in Companion's export any more. Refused
+      // before the conditions, because it is the one refusal that no amount of
+      // waiting fixes — a caller told "not right now" would try again all morning.
+      // The action itself refuses too, for every other way a rule can fire.
+      if (r.action.id === "companion.press") {
+        const f = readFingerprint(r.action.params);
+        if (f.status === "missing") {
+          return blocked("button-missing", missingSentence(f));
         }
       }
-      const label = AUTOMATION_CONDITIONS[failing]?.label ?? failing;
-      return blocked("condition-not-met", `Not right now — ${label.toLowerCase()} is not satisfied`);
-    }
+
+      const ctx = this.conditionCtx();
+      const failing = firstFailingCondition(r.conditions, ctx, now);
+      if (failing !== null) {
+        // `service.is-not-live` is called out by name because it is the guard that
+        // exists for this feature — "not during a service" — and a caller reading
+        // "a condition did not hold" down a phone line learns nothing. Its three
+        // failing answers are three different things to say.
+        if (failing === "service.is-not-live") {
+          const plan = stageController.getState().planTitle;
+          switch (serviceQuietness(ctx, now)) {
+            case "live":
+              return blocked("service-live", plan ? `${plan} is live` : "A service is live", plan ? { plan } : {});
+            case "starting":
+              return blocked(
+                "service-live",
+                plan ? `${plan} is about to start` : "A service is about to start",
+                plan ? { plan } : {},
+              );
+            case "unknown":
+              // Logged as well as answered: an operator hearing "I cannot tell"
+              // needs somewhere to find out that PCO is the thing that is broken.
+              console.warn(
+                `[cues] ${scrub(said)} by ${scrub(opts.caller)}: Planning Center state is unreadable, refusing`,
+              );
+              return blocked(
+                "planning-center-unknown",
+                "I cannot tell whether a service is running — Planning Center is not answering",
+              );
+            case "quiet":
+              // Unreachable: the condition holds when it is quiet. Falls through to
+              // the generic wording rather than claiming a service is live.
+              break;
+          }
+        }
+        const label = AUTOMATION_CONDITIONS[failing]?.label ?? failing;
+        return blocked("condition-not-met", `Not right now — ${label.toLowerCase()} is not satisfied`);
+      }
+      return null;
+    };
+    const refused = refusal(rule);
+    if (refused) return refused;
 
     // DESIRED STATE, and only here — ABOVE the cooldown on purpose.
     //
@@ -789,8 +803,8 @@ class AutomationEngine {
       // variable is not consulted for the decision at all. See SETTLE_MS: the
       // reading lags the press it is supposed to reflect, so a repeat compared
       // against it is answered from before the press it is repeating.
-      const command = cueStates.commandedWithin(desired.base, now);
-      if (command?.want === desired.want) {
+      let command = this.commanded(desired.base, now);
+      if (command === desired.want) {
         // No read: nothing the variable could say would change this, and a
         // Companion that is down would make an idempotent repeat wait three
         // seconds to be told nothing.
@@ -798,6 +812,16 @@ class AutomationEngine {
       }
 
       const read = await this.readCueState(desired.base);
+      // After the await, everything is asked again of the rule as it stands now:
+      // it may have been deleted, switched off or disarmed, and a press of this
+      // pair may have started. Nothing awaits from here to the press.
+      const current = this.rulesWithBuiltins().find((r) => r.id === rule.id);
+      if (!current) return unknown();
+      rule = current;
+      const refusedNow = refusal(rule);
+      if (refusedNow) return refusedNow;
+      command = this.commanded(desired.base, now);
+      if (command === desired.want) return skip(`already ${desired.want} (just pressed)`);
       state = read.state;
       if (command) {
         // The OPPOSITE of what was just commanded. It presses whatever the
@@ -853,7 +877,17 @@ class AutomationEngine {
       const key = this.serviceKey();
       if (key) this.firedForService.set(rule.id, key);
     }
-    const result = await this.runAction(rule, `call by ${opts.caller}`, opts.caller);
+    // The press is this pair's command from the moment it is sent, not from when
+    // it returns: a repeat arriving while it is in flight is "just pressed", not
+    // a second press of a toggle. Only a real press; see noteCommand below.
+    const inFlight = desired && !this.settings.simulate ? { want: desired.want } : null;
+    if (desired && inFlight) this.pressing.set(desired.base, inFlight);
+    let result: Awaited<ReturnType<typeof this.runAction>>;
+    try {
+      result = await this.runAction(rule, `call by ${opts.caller}`, opts.caller);
+    } finally {
+      if (desired && this.pressing.get(desired.base) === inFlight) this.pressing.delete(desired.base);
+    }
     // "dispatched (simulated)" and not a bare "dispatched": in simulate mode the
     // line read identically to a real press while nothing reached a device, so
     // an operator reading /log with the projectors dark had nothing to go on.
@@ -896,6 +930,11 @@ class AutomationEngine {
     return this.settings.simulate
       ? { status: 200, body: { ...body, simulated: true } }
       : { status: 200, body };
+  }
+
+  /** What a bound pair was last told, by a press still in flight or one still settling (cue-states' SETTLE_MS), or null. */
+  private commanded(base: string, now: number): "on" | "off" | null {
+    return this.pressing.get(base)?.want ?? cueStates.commandedWithin(base, now)?.want ?? null;
   }
 
   /**

@@ -483,10 +483,12 @@ before the press. If it already says what the call is asking for, nothing is
 pressed and the answer is `200 {ok: true, detail: "already on", state: "on",
 skipped: true}` — mirrored for off. This is checked before the command's cooldown,
 so a repeated call is answered "already on" rather than refused `cooldown`.
-Within eight seconds of a press the last press is what a repeat is compared
-against rather than the variable, which lags it by however long Companion takes
-to poll the device — the same state answers `already on (just pressed)`, the
-opposite presses. See [The settle
+From the moment a press is sent until eight seconds after it, the last press is
+what a repeat is compared against rather than the variable, which lags it by
+however long Companion takes to poll the device — the same state answers
+`already on (just pressed)`, the opposite presses. Every guard (disarm, the
+command's switch, its conditions) is asked again after the variable is read, so
+disarming while a call waits on the read stops it. See [The settle
 window](integrations/companion.md#the-settle-window). The Activity log records it as its own
 outcome, `skipped`, not as a suppression: nothing refused the call.
 

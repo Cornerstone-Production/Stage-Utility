@@ -2888,6 +2888,117 @@ describe("a bound cue does not press when the device is already there", () => {
     setQuiet();
   });
 
+  /**
+   * Hold every Companion request whose URL matches `held` until `release()`,
+   * and say when the first one arrives. The stub underneath still answers it.
+   */
+  function holdCompanion(held: RegExp): { arrived: Promise<void>; release: () => void; restore: () => void } {
+    const real = companionDeps.fetch;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let arrive: () => void = () => {};
+    const arrived = new Promise<void>((resolve) => (arrive = resolve));
+    companionDeps.fetch = async (input, init) => {
+      if (held.test(String(input))) {
+        arrive();
+        await gate;
+      }
+      return real(input, init);
+    };
+    return { arrived, release, restore: () => (companionDeps.fetch = real) };
+  }
+
+  test("disarmed while the state is being read: refused, nothing pressed", async () => {
+    // The read can take Companion's whole three-second timeout, and every guard
+    // used to run before it and none after, so the panic switch did not stop a
+    // call already waiting on the read.
+    await withPair();
+    variables.projectors_state = "off";
+    const read = holdCompanion(/custom-variable/);
+    try {
+      const pending = call("projectors_on");
+      await read.arrived;
+      await automationEngine.setSettings({ disarmed: true });
+      read.release();
+      const r = await pending;
+      assert.equal(r.status, 409);
+      assert.equal(String((r.json as Record<string, unknown>).reason), "disarmed");
+      assert.equal(presses.length, 0, "a call pressed after automation was disarmed");
+    } finally {
+      read.restore();
+      await automationEngine.setSettings({ disarmed: false });
+    }
+  });
+
+  test("switched off while the state is being read: refused, nothing pressed", async () => {
+    await withPair();
+    variables.projectors_state = "off";
+    const on = automationEngine.listRules().find((r) => r.name === "projectors_on")!;
+    const read = holdCompanion(/custom-variable/);
+    try {
+      const pending = call("projectors_on");
+      await read.arrived;
+      await automationEngine.updateRule(on.id, { enabled: false });
+      read.release();
+      const r = await pending;
+      assert.equal(r.status, 409);
+      assert.equal(String((r.json as Record<string, unknown>).reason), "disabled");
+      assert.equal(presses.length, 0, "a call pressed a rule switched off during its read");
+    } finally {
+      read.restore();
+    }
+  });
+
+  test("a repeat while the first press is still in flight presses once, at cooldown 0", async () => {
+    // The press is recorded as commanded only once it returns, so a repeat that
+    // arrived while it was in flight read the pre-press "off" and pressed the
+    // toggle a second time, leaving the light off.
+    await withPair();
+    variables.projectors_state = "off";
+    const press = holdCompanion(/\/press/);
+    try {
+      const first = call("projectors_on");
+      await press.arrived;
+      // A repeat that presses waits on the held press; that is the bug, so it is
+      // an answer here rather than a hang.
+      const repeat = await Promise.race([
+        call("projectors_on"),
+        new Promise<null>((r) => setTimeout(() => r(null), 2000)),
+      ]);
+      assert.ok(repeat, "the repeat went on to press the toggle while the first press was in flight");
+      assert.equal(repeat.status, 200);
+      const body = repeat.json as Record<string, unknown>;
+      assert.equal(String(body.detail), "already on (just pressed)");
+      assert.equal(body.skipped, true);
+      press.release();
+      assert.equal((await first).status, 200);
+      assert.equal(presses.length, 1, "a toggle was pressed twice for one state");
+    } finally {
+      press.release();
+      press.restore();
+    }
+  });
+
+  test("the OPPOSITE half while a press is in flight still presses", async () => {
+    await withPair();
+    variables.projectors_state = "off";
+    const press = holdCompanion(/\/press/);
+    try {
+      const first = call("projectors_on");
+      await press.arrived;
+      const off = call("projectors_off");
+      // Until off has decided: its press joins the held one, or it answers.
+      await new Promise((r) => setTimeout(r, 50));
+      press.release();
+      await first;
+      const body = (await off).json as Record<string, unknown>;
+      assert.equal(body.skipped, undefined, "off was skipped while on was still being pressed");
+      assert.equal(presses.length, 2);
+    } finally {
+      press.restore();
+    }
+  });
+
   // ── The settle window ───────────────────────────────────────────────────────
   //
   // Companion polls the device on its own interval, so for a second or two
