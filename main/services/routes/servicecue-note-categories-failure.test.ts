@@ -5,7 +5,7 @@
 // and the route answers its existing 502 and says so on a tagged line. The failure is held
 // for a short while, as a failure and never as an empty list, so pages polling through a
 // 429 episode do not keep it going. Driven through the real route, controller and
-// pcoService; only the network is stubbed.
+// pcoServicesApi; only the network is stubbed.
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
@@ -16,7 +16,8 @@ tempDataDir("stage-note-cats-", { home: true });
 
 const { serviceCueRoutes } = await import("./servicecue-routes.js");
 await import("../stage-controller.js");
-const { pcoService } = await import("../pco-service.js");
+const { pcoHttp } = await import("../pco-http.js");
+const { pcoServicesApi } = await import("../pco-services-api.js");
 const { callRoute } = await import("./route-harness.js");
 const { captureConsole } = await import("../fixtures/capture-console.js");
 const { serviceCueRolesStore } = await import("../servicecue-roles-store.js");
@@ -26,11 +27,11 @@ let status = 200;
 let asked = 0;
 
 beforeEach(() => {
-  pcoService.clearCache();
-  pcoService.resetRateLimit();
+  pcoServicesApi.clearCache();
+  pcoHttp.resetRateLimit();
   status = 200;
   asked = 0;
-  setPcoAccount(pcoService, "app", "secret");
+  setPcoAccount(pcoHttp, "app", "secret");
   globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
     const url = String(input);
     if (!url.startsWith("https://api.planningcenteronline.com")) return realFetch(input as string, init);
@@ -108,7 +109,7 @@ describe("POST /api/servicecue/roles/seed", () => {
   });
 
   it("says Planning Center is not connected, not that it listed no categories", async (t) => {
-    setPcoAccount(pcoService, null, null);
+    setPcoAccount(pcoHttp, null, null);
     const lines = captureConsole(t, "warn", "log");
     const res = await seed("100");
     assert.equal(res.status, 200, JSON.stringify(res.json));

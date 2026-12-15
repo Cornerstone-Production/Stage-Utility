@@ -1,6 +1,6 @@
 // What Planning Center's read caches do, pinned from the outside before they become one.
 //
-// pcoService, the calendar client and the controller each cache reads their own way today.
+// pcoServicesApi, the calendar client and the controller each cache reads their own way today.
 // These cases drive only their public reads (and the controller's plan reads), with the
 // network stubbed and the clock fixed, so they say the same thing whichever file the cache
 // lives in. The tiers, holds and lines already pinned elsewhere are not repeated here:
@@ -15,7 +15,9 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-pco-read-cache-", { home: true });
 
-const { pcoService } = await import("./pco-service.js");
+const { pcoHttp } = await import("./pco-http.js");
+const { pcoLive } = await import("./pco-live.js");
+const { pcoServicesApi } = await import("./pco-services-api.js");
 const { pcoCalendarService } = await import("./pco-calendar-service.js");
 const { stageController } = await import("./stage-controller.js");
 const { serviceWindow, DEFAULT_RECONNECT_SCHEDULE } = await import("./service-window.js");
@@ -50,16 +52,16 @@ beforeEach(() => {
   // Well outside every window, so MEDIUM is its three minutes.
   serviceWindow.setSchedule({ ...DEFAULT_RECONNECT_SCHEDULE });
   serviceWindow.setWindows([{ open: T0 + 48 * 60 * MIN, close: T0 + 49 * 60 * MIN }]);
-  setPcoAccount(pcoService, A.appId, A.secret);
-  pcoService.clearCache();
+  setPcoAccount(pcoHttp, A.appId, A.secret);
+  pcoServicesApi.clearCache();
   pcoCalendarService.clearCache();
-  stubPcoRequest(pcoService, respond);
-  stubPcoRequest(pcoCalendarService, respond);
+  stubPcoRequest(pcoHttp, respond);
+  stubPcoRequest(pcoHttp, respond);
 });
 afterEach(() => {
   Date.now = realNow;
-  restorePcoRequest(pcoService);
-  restorePcoRequest(pcoCalendarService);
+  restorePcoRequest(pcoHttp);
+  restorePcoRequest(pcoHttp);
 });
 
 /** How many requests one call makes. */
@@ -71,19 +73,19 @@ async function cost(call: () => Promise<unknown>): Promise<number> {
 
 describe("Planning Center's read cache: tiers", () => {
   it("serves a LONG read for exactly fifteen minutes, and asks again a millisecond later", async () => {
-    assert.equal(await cost(() => pcoService.listServiceTypes()), 1);
+    assert.equal(await cost(() => pcoServicesApi.listServiceTypes()), 1);
     now = T0 + 15 * MIN;
-    assert.equal(await cost(() => pcoService.listServiceTypes()), 0, "a LONG read expired at its fifteen minutes");
+    assert.equal(await cost(() => pcoServicesApi.listServiceTypes()), 0, "a LONG read expired at its fifteen minutes");
     now = T0 + 15 * MIN + 1;
-    assert.equal(await cost(() => pcoService.listServiceTypes()), 1, "a LONG read outlived its fifteen minutes");
+    assert.equal(await cost(() => pcoServicesApi.listServiceTypes()), 1, "a LONG read outlived its fifteen minutes");
   });
 
   it("serves a MEDIUM read for exactly three minutes outside a window, and asks again a millisecond later", async () => {
-    assert.equal(await cost(() => pcoService.listUpcomingPlans("1")), 1);
+    assert.equal(await cost(() => pcoServicesApi.listUpcomingPlans("1")), 1);
     now = T0 + 3 * MIN;
-    assert.equal(await cost(() => pcoService.listUpcomingPlans("1")), 0, "a MEDIUM read expired at its three minutes");
+    assert.equal(await cost(() => pcoServicesApi.listUpcomingPlans("1")), 0, "a MEDIUM read expired at its three minutes");
     now = T0 + 3 * MIN + 1;
-    assert.equal(await cost(() => pcoService.listUpcomingPlans("1")), 1, "a MEDIUM read outlived its three minutes");
+    assert.equal(await cost(() => pcoServicesApi.listUpcomingPlans("1")), 1, "a MEDIUM read outlived its three minutes");
   });
 
   it("serves a signed attachment link for two minutes", async () => {
@@ -95,12 +97,12 @@ describe("Planning Center's read cache: tiers", () => {
       return new Response(JSON.stringify({ data: { id: "1", type: "AttachmentActivity", attributes: { attachment_url: "https://files.invalid/x" } } }), { status: 200 });
     }) as typeof fetch;
     try {
-      await pcoService.openAttachment("1", "2", "3");
+      await pcoServicesApi.openAttachment("1", "2", "3");
       now = T0 + 2 * MIN;
-      await pcoService.openAttachment("1", "2", "3");
+      await pcoServicesApi.openAttachment("1", "2", "3");
       assert.equal(posts, 1, "a signed link expired at its two minutes");
       now = T0 + 2 * MIN + 1;
-      await pcoService.openAttachment("1", "2", "3");
+      await pcoServicesApi.openAttachment("1", "2", "3");
       assert.equal(posts, 2, "a signed link outlived its two minutes");
     } finally {
       globalThis.fetch = realFetch;
@@ -111,20 +113,20 @@ describe("Planning Center's read cache: tiers", () => {
 describe("Planning Center's read cache: failures", () => {
   it("does not hold a failed MEDIUM read: the next caller asks again", async () => {
     failing = ["/items"];
-    await assert.rejects(pcoService.listPlanItems("1", "2"), /503/);
-    await assert.rejects(pcoService.listPlanItems("1", "2"), /503/);
+    await assert.rejects(pcoServicesApi.listPlanItems("1", "2"), /503/);
+    await assert.rejects(pcoServicesApi.listPlanItems("1", "2"), /503/);
     assert.equal(asked.filter((u) => u.includes("/items")).length, 2, "a failed plan-items read was held");
   });
 
   it("holds a failed LONG read for exactly thirty seconds, then asks again", async () => {
     failing = ["/plan_times"];
-    await assert.rejects(pcoService.listPlanServiceTimes("1", "2"), /503/);
+    await assert.rejects(pcoLive.listPlanServiceTimes("1", "2"), /503/);
     now = T0 + 30 * SEC;
-    await assert.rejects(pcoService.listPlanServiceTimes("1", "2"), /503/);
+    await assert.rejects(pcoLive.listPlanServiceTimes("1", "2"), /503/);
     assert.equal(asked.length, 1, "a held failure was asked again inside its thirty seconds");
     failing = [];
     now = T0 + 30 * SEC + 1;
-    assert.deepEqual(await pcoService.listPlanServiceTimes("1", "2"), []);
+    assert.deepEqual(await pcoLive.listPlanServiceTimes("1", "2"), []);
     assert.equal(asked.length, 2, "a held failure outlived its thirty seconds");
   });
 
@@ -132,27 +134,27 @@ describe("Planning Center's read cache: failures", () => {
     // Two cold callers: the first answers, the second fails after it. Beta held the failure
     // under its own key and read the good answer first, so a third caller got the list.
     let n = 0;
-    stubPcoRequest(pcoService, async () => {
+    stubPcoRequest(pcoHttp, async () => {
       n++;
       if (n === 1) return { data: [{ id: "1", type: "ServiceType", attributes: { name: "Sunday" } }] };
       await new Promise((resolve) => setTimeout(resolve, 20));
       throw new Error("Planning Center returned 503");
     });
-    const first = pcoService.listServiceTypes();
-    const second = pcoService.listServiceTypes().catch((err: unknown) => err);
+    const first = pcoServicesApi.listServiceTypes();
+    const second = pcoServicesApi.listServiceTypes().catch((err: unknown) => err);
     await first;
     await second;
-    const types = await pcoService.listServiceTypes().then((t) => t.length, (err: unknown) => `threw ${String(err)}`);
+    const types = await pcoServicesApi.listServiceTypes().then((t) => t.length, (err: unknown) => `threw ${String(err)}`);
     assert.equal(types, 1, "a failure that landed after a good answer replaced it");
     assert.equal(n, 2, "the third caller asked again");
   });
 
   it("drops a held failure with its plan's cache", async () => {
     failing = ["/plan_times"];
-    await assert.rejects(pcoService.listPlanServiceTimes("1", "2"), /503/);
+    await assert.rejects(pcoLive.listPlanServiceTimes("1", "2"), /503/);
     failing = [];
-    pcoService.clearPlanCache("2");
-    assert.deepEqual(await pcoService.listPlanServiceTimes("1", "2"), []);
+    pcoServicesApi.clearPlanCache("2");
+    assert.deepEqual(await pcoLive.listPlanServiceTimes("1", "2"), []);
     assert.equal(asked.length, 2, "clearing a plan's cache kept its held failure");
   });
 
@@ -166,37 +168,37 @@ describe("Planning Center's read cache: failures", () => {
 
 describe("Planning Center's read cache: what a clear drops", () => {
   it("clears one plan's entries and keeps another plan's", async () => {
-    await pcoService.listPlanItems("1", "2");
-    await pcoService.listPlanItems("1", "3");
-    pcoService.clearPlanCache("2");
-    assert.equal(await cost(() => pcoService.listPlanItems("1", "2")), 1, "the cleared plan was still cached");
-    assert.equal(await cost(() => pcoService.listPlanItems("1", "3")), 0, "another plan's items were cleared too");
+    await pcoServicesApi.listPlanItems("1", "2");
+    await pcoServicesApi.listPlanItems("1", "3");
+    pcoServicesApi.clearPlanCache("2");
+    assert.equal(await cost(() => pcoServicesApi.listPlanItems("1", "2")), 1, "the cleared plan was still cached");
+    assert.equal(await cost(() => pcoServicesApi.listPlanItems("1", "3")), 0, "another plan's items were cleared too");
   });
 
   it("clears a plan's roster alone, keeping its items", async () => {
-    await pcoService.listPlanItems("1", "2");
-    await pcoService.listTeamMembers("1", "2");
-    pcoService.clearTeamMembersCache("1", "2");
-    assert.ok((await cost(() => pcoService.listTeamMembers("1", "2"))) > 0, "the roster was still cached");
-    assert.equal(await cost(() => pcoService.listPlanItems("1", "2")), 0, "clearing the roster cleared the items too");
+    await pcoServicesApi.listPlanItems("1", "2");
+    await pcoServicesApi.listTeamMembers("1", "2");
+    pcoServicesApi.clearTeamMembersCache("1", "2");
+    assert.ok((await cost(() => pcoServicesApi.listTeamMembers("1", "2"))) > 0, "the roster was still cached");
+    assert.equal(await cost(() => pcoServicesApi.listPlanItems("1", "2")), 0, "clearing the roster cleared the items too");
   });
 
   it("keeps the services cache and the calendar's apart", async () => {
-    await pcoService.listServiceTypes();
+    await pcoServicesApi.listServiceTypes();
     await pcoCalendarService.listCalendars();
-    pcoService.clearCache();
+    pcoServicesApi.clearCache();
     assert.equal(await cost(() => pcoCalendarService.listCalendars()), 0, "clearing the services cache cleared the calendar's");
-    assert.equal(await cost(() => pcoService.listServiceTypes()), 1);
+    assert.equal(await cost(() => pcoServicesApi.listServiceTypes()), 1);
   });
 });
 
 describe("Planning Center's read cache: its bound", () => {
   it("holds 200 entries and lets the oldest go first", async () => {
-    for (let i = 0; i < 200; i++) await pcoService.listPlanItems("1", String(1000 + i));
-    assert.equal(await cost(() => pcoService.listPlanItems("1", "1000")), 0, "the 200th entry pushed one out");
-    await pcoService.listPlanItems("1", "2000");
-    assert.equal(await cost(() => pcoService.listPlanItems("1", "1000")), 1, "the oldest entry outlived the bound");
-    assert.equal(await cost(() => pcoService.listPlanItems("1", "1199")), 0, "a newer entry went first");
+    for (let i = 0; i < 200; i++) await pcoServicesApi.listPlanItems("1", String(1000 + i));
+    assert.equal(await cost(() => pcoServicesApi.listPlanItems("1", "1000")), 0, "the 200th entry pushed one out");
+    await pcoServicesApi.listPlanItems("1", "2000");
+    assert.equal(await cost(() => pcoServicesApi.listPlanItems("1", "1000")), 1, "the oldest entry outlived the bound");
+    assert.equal(await cost(() => pcoServicesApi.listPlanItems("1", "1199")), 0, "a newer entry went first");
   });
 });
 
@@ -204,21 +206,21 @@ describe("Planning Center's read cache: one account's answers", () => {
   // Every cached read, called for one account, then another, then the first again: the
   // second account asks for itself, and the first is still answered from its own entry.
   const reads: [string, (acct: typeof A) => Promise<unknown>][] = [
-    ["service types", (acct) => pcoService.listServiceTypes(acct)],
-    ["upcoming plans", (acct) => pcoService.listUpcomingPlans("1", acct)],
-    ["recent plans", (acct) => pcoService.listRecentPlans("1", acct)],
-    ["item note categories", (acct) => pcoService.listItemNoteCategories("1", acct)],
-    ["plan note categories", (acct) => pcoService.listPlanNoteCategories("1", acct)],
-    ["team names", (acct) => pcoService.listTeamNames("1", acct)],
-    ["plan notes", (acct) => pcoService.listPlanNotes("1", "2", acct)],
-    ["plan items", (acct) => pcoService.listPlanItems("1", "2", acct)],
-    ["plan times", (acct) => pcoService.listPlanServiceTimes("1", "2", acct)],
-    ["time zone", (acct) => pcoService.listOrgTimeZone(acct)],
-    ["person", (acct) => pcoService.getPerson("5", acct)],
-    ["prep tags", (acct) => pcoService.listPersonPrepTags(acct)],
-    ["team members", (acct) => pcoService.listTeamMembers("1", "2", acct)],
-    ["team positions", (acct) => pcoService.listTeamPositions("1", acct)],
-    ["attachments", (acct) => pcoService.listPlanAttachments("1", "2", acct)],
+    ["service types", (acct) => pcoServicesApi.listServiceTypes(acct)],
+    ["upcoming plans", (acct) => pcoServicesApi.listUpcomingPlans("1", acct)],
+    ["recent plans", (acct) => pcoServicesApi.listRecentPlans("1", acct)],
+    ["item note categories", (acct) => pcoServicesApi.listItemNoteCategories("1", acct)],
+    ["plan note categories", (acct) => pcoServicesApi.listPlanNoteCategories("1", acct)],
+    ["team names", (acct) => pcoServicesApi.listTeamNames("1", acct)],
+    ["plan notes", (acct) => pcoServicesApi.listPlanNotes("1", "2", acct)],
+    ["plan items", (acct) => pcoServicesApi.listPlanItems("1", "2", acct)],
+    ["plan times", (acct) => pcoLive.listPlanServiceTimes("1", "2", acct)],
+    ["time zone", (acct) => pcoServicesApi.listOrgTimeZone(acct)],
+    ["person", (acct) => pcoServicesApi.getPerson("5", acct)],
+    ["prep tags", (acct) => pcoServicesApi.listPersonPrepTags(acct)],
+    ["team members", (acct) => pcoServicesApi.listTeamMembers("1", "2", acct)],
+    ["team positions", (acct) => pcoServicesApi.listTeamPositions("1", acct)],
+    ["attachments", (acct) => pcoServicesApi.listPlanAttachments("1", "2", acct)],
   ];
   for (const [name, read] of reads) {
     it(`keys ${name} by the account`, async () => {
@@ -230,19 +232,19 @@ describe("Planning Center's read cache: one account's answers", () => {
 
   it("holds a failure for the account that had it, not the next one", async () => {
     failing = ["/plan_times"];
-    await assert.rejects(pcoService.listPlanServiceTimes("1", "2", A), /503/);
+    await assert.rejects(pcoLive.listPlanServiceTimes("1", "2", A), /503/);
     failing = [];
-    assert.deepEqual(await pcoService.listPlanServiceTimes("1", "2", B), [], "the first account's held failure answered the second");
+    assert.deepEqual(await pcoLive.listPlanServiceTimes("1", "2", B), [], "the first account's held failure answered the second");
   });
 
   it("keys the calendar's reads by the account", async () => {
     const window = { fromIso: "2026-03-01T06:00:00Z", toIso: "2026-03-08T06:00:00Z", calendarIds: [], tagIds: [] };
     for (const read of [() => pcoCalendarService.listCalendars(), () => pcoCalendarService.listCalendarTags(), () => pcoCalendarService.listEventInstances(window)]) {
-      setPcoAccount(pcoService, A.appId, A.secret);
+      setPcoAccount(pcoHttp, A.appId, A.secret);
       assert.equal(await cost(read), 1);
-      setPcoAccount(pcoService, B.appId, B.secret);
+      setPcoAccount(pcoHttp, B.appId, B.secret);
       assert.equal(await cost(read), 1, "a calendar read answered the second account from the first's entry");
-      setPcoAccount(pcoService, A.appId, A.secret);
+      setPcoAccount(pcoHttp, A.appId, A.secret);
       assert.equal(await cost(read), 0, "a calendar read lost the first account's entry");
     }
   });
@@ -265,7 +267,8 @@ describe("the controller's plan reads", () => {
     noteCategoryOrder(serviceTypeId: string): Promise<string[]>;
   };
   const ctl = stageController as unknown as Ctl;
-  const svc = pcoService as unknown as Record<string, unknown>;
+  const svc = pcoServicesApi as unknown as Record<string, unknown>;
+  const liveSvc = pcoLive as unknown as Record<string, unknown>;
   const real = { ...svc };
   afterEach(() => Object.assign(svc, real));
 
@@ -306,7 +309,7 @@ describe("the controller's plan reads", () => {
     svc.listUpcomingPlans = async () => [{ id: "92", title: "Sunday", seriesTitle: null, sortDate: null, dates: null }];
     svc.listPlanItems = async () => [];
     svc.listItemNoteCategories = async () => [];
-    svc.listPlanServiceTimes = async () => [];
+    liveSvc.listPlanServiceTimes = async () => [];
     let down = false;
     svc.listOrgTimeZone = async () => {
       if (down) throw new Error("Planning Center returned 503");
@@ -319,7 +322,7 @@ describe("the controller's plan reads", () => {
     const good = await stageController.getServiceCueRundown("91");
     assert.equal(good.timeZone, "Pacific/Chatham");
     assert.equal(good.itemTypeColors?.length, 1);
-    setPcoAccount(pcoService, B.appId, B.secret);
+    setPcoAccount(pcoHttp, B.appId, B.secret);
     down = true;
     const other = await stageController.getServiceCueRundown("91");
     // A zone no host runs in, so this server's own zone cannot pass for it.
@@ -337,7 +340,7 @@ describe("the controller's plan reads", () => {
     svc.listOrgTimeZone = async () => null;
     svc.listServiceTypes = async () => [];
     const TIMES = ["2026-03-01T15:00:00Z"];
-    svc.listPlanServiceTimes = async (_type: string, planId: string) => {
+    liveSvc.listPlanServiceTimes = async (_type: string, planId: string) => {
       if (planId === "97") throw new Error("Planning Center returned 503");
       return TIMES;
     };

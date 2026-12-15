@@ -16,11 +16,13 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 
 import { pcoCalendarService } from "./pco-calendar-service.js";
-import { PcoAuthError, pcoService } from "./pco-service.js";
+import { PcoAuthError, pcoHttp } from "./pco-http.js";
+import { pcoLive } from "./pco-live.js";
+import { pcoServicesApi } from "./pco-services-api.js";
 import { setPcoAccount } from "./fixtures/pco-request.js";
 import { until } from "./fixtures/within.js";
 
-setPcoAccount(pcoService, "app", "secret");
+setPcoAccount(pcoHttp, "app", "secret");
 
 const realFetch = globalThis.fetch;
 
@@ -49,9 +51,9 @@ function stubFetch(answer: (url: string, method: string) => Response | Promise<R
 
 beforeEach(() => {
   asked = [];
-  pcoService.clearCache();
+  pcoServicesApi.clearCache();
   pcoCalendarService.clearCache();
-  pcoService.resetRateLimit();
+  pcoHttp.resetRateLimit();
   mock.method(console, "log", () => {});
   mock.method(console, "warn", () => {});
 });
@@ -59,9 +61,9 @@ beforeEach(() => {
 afterEach(() => {
   globalThis.fetch = realFetch;
   mock.restoreAll();
-  pcoService.clearCache();
+  pcoServicesApi.clearCache();
   pcoCalendarService.clearCache();
-  pcoService.resetRateLimit();
+  pcoHttp.resetRateLimit();
 });
 
 describe("the Calendar client shares the Services transport", () => {
@@ -73,7 +75,7 @@ describe("the Calendar client shares the Services transport", () => {
           held.push(() => resolve(json({ data: [] })));
         }),
     );
-    const services = ["2", "3", "4", "5"].map((plan) => pcoService.listPlanItems("1", plan));
+    const services = ["2", "3", "4", "5"].map((plan) => pcoServicesApi.listPlanItems("1", plan));
     let calendar: Promise<unknown> = Promise.resolve();
     try {
       await until(() => asked.length >= 4, "four Services reads in flight");
@@ -102,9 +104,9 @@ describe("the Calendar client shares the Services transport", () => {
         "X-PCO-API-Request-Rate-Count": "90",
       }),
     );
-    assert.equal(pcoService.rateLimitTight(), false);
+    assert.equal(pcoHttp.rateLimitTight(), false);
     await pcoCalendarService.listCalendars();
-    assert.equal(pcoService.rateLimitTight(), true, "the Calendar's answer did not count against the shared budget");
+    assert.equal(pcoHttp.rateLimitTight(), true, "the Calendar's answer did not count against the shared budget");
   });
 });
 
@@ -121,20 +123,20 @@ describe("a plan's times are one cached read", () => {
   });
 
   it("serves the ServiceCue clock, the live reading and the service end from one request", async () => {
-    assert.deepEqual(await pcoService.listPlanServiceTimes("1", "2"), ["2099-01-01T16:00:00Z", "2099-01-01T18:00:00Z"]);
-    const live = await pcoService.getLive("1", "2");
+    assert.deepEqual(await pcoLive.listPlanServiceTimes("1", "2"), ["2099-01-01T16:00:00Z", "2099-01-01T18:00:00Z"]);
+    const live = await pcoLive.getLive("1", "2");
     assert.equal(live.serviceTimeId, "t1");
-    assert.equal(await pcoService.getServiceEnd("1", "2"), "2099-01-01T17:00:00Z");
+    assert.equal(await pcoLive.getServiceEnd("1", "2"), "2099-01-01T17:00:00Z");
     assert.equal(planTimeReads(), 1);
   });
 
   it("is dropped by clearing the cache, and by clearing its plan's cache", async () => {
-    await pcoService.getServiceEnd("1", "2");
-    pcoService.clearCache();
-    await pcoService.getServiceEnd("1", "2");
+    await pcoLive.getServiceEnd("1", "2");
+    pcoServicesApi.clearCache();
+    await pcoLive.getServiceEnd("1", "2");
     assert.equal(planTimeReads(), 2, "clearing the cache kept the plan's times");
-    pcoService.clearPlanCache("2");
-    await pcoService.getServiceEnd("1", "2");
+    pcoServicesApi.clearPlanCache("2");
+    await pcoLive.getServiceEnd("1", "2");
     assert.equal(planTimeReads(), 3, "clearing the plan's cache kept its times");
   });
 });
@@ -144,8 +146,8 @@ describe("stepping Live", () => {
 
   it("reads the session, then posts the action to the documented endpoint", async () => {
     stubFetch((_url, method) => (method === "POST" ? json(null, 204) : json(SESSION)));
-    await pcoService.controlLive("1", "2", "next");
-    await pcoService.controlLive("1", "2", "previous");
+    await pcoLive.controlLive("1", "2", "next");
+    await pcoLive.controlLive("1", "2", "previous");
     assert.deepEqual(
       asked.map((a) => `${a.method} ${new URL(a.url).pathname}`),
       [
@@ -159,17 +161,17 @@ describe("stepping Live", () => {
 
   it("says there is no session when the plan has none, and posts nothing", async () => {
     stubFetch(() => json({ data: [] }));
-    await assert.rejects(pcoService.controlLive("1", "2", "next"), { message: "No PCO live session for this plan" });
+    await assert.rejects(pcoLive.controlLive("1", "2", "next"), { message: "No PCO live session for this plan" });
     assert.deepEqual(asked.map((a) => a.method), ["GET"]);
   });
 
   it("says why on a 403, and is a credentials fault on a 401", async () => {
     stubFetch((_url, method) => (method === "POST" ? json({ errors: [] }, 403) : json(SESSION)));
-    await assert.rejects(pcoService.controlLive("1", "2", "next"), {
+    await assert.rejects(pcoLive.controlLive("1", "2", "next"), {
       message:
         "Can't control PCO Live — start a Live session for this plan in Planning Center, and make sure the connected account can control Live for this service type.",
     });
     stubFetch((_url, method) => (method === "POST" ? json({ errors: [] }, 401) : json(SESSION)));
-    await assert.rejects(pcoService.controlLive("1", "2", "next"), PcoAuthError);
+    await assert.rejects(pcoLive.controlLive("1", "2", "next"), PcoAuthError);
   });
 });

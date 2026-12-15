@@ -10,10 +10,11 @@
 import assert from "node:assert/strict";
 import { describe, it, beforeEach } from "node:test";
 
-import { pcoService } from "./pco-service.js";
+import { pcoServicesApi } from "./pco-services-api.js";
+import { pcoHttp } from "./pco-http.js";
 import { jsonApi, restorePcoRequest, setPcoAccount, stubPcoRequest } from "./fixtures/pco-request.js";
 
-setPcoAccount(pcoService, "app", "secret");
+setPcoAccount(pcoHttp, "app", "secret");
 
 const TEAMS = [
   { id: "t-prod", type: "Team", attributes: { name: "Production" } },
@@ -34,17 +35,17 @@ let urls: string[] = [];
 
 /** Stub PCO with a fixed payload; returns the urls it was asked for. */
 function stub(data: unknown[], included: unknown[] = TEAMS) {
-  urls = stubPcoRequest(pcoService, () => jsonApi(data, included)).urls;
+  urls = stubPcoRequest(pcoHttp, () => jsonApi(data, included)).urls;
 }
 
 describe("a plan's notes", () => {
   beforeEach(() => {
-    pcoService.clearCache();
+    pcoServicesApi.clearCache();
   });
 
   it("reads content and category off the note's own attributes", async () => {
     stub([noteNode("n1", "Production", "- Batteries fresh", { id: "t-prod", type: "Team" })]);
-    const notes = await pcoService.listPlanNotes("11", "21");
+    const notes = await pcoServicesApi.listPlanNotes("11", "21");
     assert.equal(notes.length, 1);
     assert.equal(notes[0].categoryName, "Production");
     assert.equal(notes[0].content, "- Batteries fresh");
@@ -52,7 +53,7 @@ describe("a plan's notes", () => {
 
   it("resolves team names from the included nodes", async () => {
     stub([noteNode("n1", "Production", "x", { id: "t-prod", type: "Team" })]);
-    const [note] = await pcoService.listPlanNotes("11", "21");
+    const [note] = await pcoServicesApi.listPlanNotes("11", "21");
     assert.deepEqual(note.teamNames, ["Production"]);
   });
 
@@ -65,25 +66,25 @@ describe("a plan's notes", () => {
         { id: "t-band", type: "Team" },
       ]),
     ]);
-    const [note] = await pcoService.listPlanNotes("11", "21");
+    const [note] = await pcoServicesApi.listPlanNotes("11", "21");
     assert.deepEqual(note.teamNames, ["Production", "Band"]);
   });
 
   it("survives a note assigned to no team", async () => {
     stub([noteNode("n1", "General", "x", null)]);
-    const [note] = await pcoService.listPlanNotes("11", "21");
+    const [note] = await pcoServicesApi.listPlanNotes("11", "21");
     assert.deepEqual(note.teamNames, []);
   });
 
   it("drops an empty note rather than making a blank row", async () => {
     stub([noteNode("n1", "Production", "   \n ", null), noteNode("n2", "Production", "- Real", null)]);
-    const notes = await pcoService.listPlanNotes("11", "21");
+    const notes = await pcoServicesApi.listPlanNotes("11", "21");
     assert.deepEqual(notes.map((n) => n.id), ["n2"]);
   });
 
   it("asks for the teams it needs, in one request", async () => {
     stub([]);
-    await pcoService.listPlanNotes("11", "21");
+    await pcoServicesApi.listPlanNotes("11", "21");
     assert.equal(urls.length, 1);
     assert.ok(urls[0].includes("include=teams"), `no team include: ${urls[0]}`);
     assert.ok(urls[0].includes("/plans/21/notes"), `wrong endpoint: ${urls[0]}`);
@@ -93,19 +94,19 @@ describe("a plan's notes", () => {
     // Two orgs must not share an entry: the plan id alone is not unique across
     // installs, and a shared cache would serve one church another's notes.
     stub([noteNode("n1", "Production", "- One", null)]);
-    setPcoAccount(pcoService, "appA", "secret");
-    await pcoService.listPlanNotes("11", "21");
+    setPcoAccount(pcoHttp, "appA", "secret");
+    await pcoServicesApi.listPlanNotes("11", "21");
     stub([noteNode("n2", "Production", "- Two", null)]);
-    setPcoAccount(pcoService, "appB", "secret");
-    const second = await pcoService.listPlanNotes("11", "21");
+    setPcoAccount(pcoHttp, "appB", "secret");
+    const second = await pcoServicesApi.listPlanNotes("11", "21");
     assert.deepEqual(second.map((n) => n.id), ["n2"], "the second org was served the first org's notes");
   });
 
   it("serves a repeat reader from cache rather than PCO", async () => {
     stub([noteNode("n1", "Production", "- One", null)]);
-    setPcoAccount(pcoService, "app", "secret");
-    await pcoService.listPlanNotes("11", "21");
-    await pcoService.listPlanNotes("11", "21");
+    setPcoAccount(pcoHttp, "app", "secret");
+    await pcoServicesApi.listPlanNotes("11", "21");
+    await pcoServicesApi.listPlanNotes("11", "21");
     assert.equal(urls.length, 1, `notes were fetched ${urls.length} times`);
   });
 });
@@ -113,5 +114,5 @@ describe("a plan's notes", () => {
 // Put the real requester back, so a stub cannot leak into another test file
 // sharing this module instance.
 process.on("exit", () => {
-  restorePcoRequest(pcoService);
+  restorePcoRequest(pcoHttp);
 });

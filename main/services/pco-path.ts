@@ -12,7 +12,7 @@
 // attachment id) or `pcoSegment` (a fixed word of the code's own).
 //
 // What the compiler enforces: `pcoUrl` returns a `PcoUrl`, a branded string,
-// and every credentialed request entry point in pco-service.ts takes a
+// and every credentialed request entry point in pco-http.ts takes a
 // `PcoUrl`. A plain string, including PCO_BASE + "/service_types/" + id, does
 // not type-check there. A `PcoUrl` is made in two places: the `pcoUrl` tag, and
 // `pcoUrlOf` (a URL object rebuilt on PCO's own origin, which pcoUrlFrom and

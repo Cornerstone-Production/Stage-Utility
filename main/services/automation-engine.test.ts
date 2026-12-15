@@ -52,7 +52,7 @@ AUTOMATION_ACTIONS["test.fail"] = {
 };
 
 const NOW = Date.parse("2026-07-26T10:00:00Z");
-// Item mode always carries the live item's id (pco-service.ts getLive).
+// Item mode always carries the live item's id (pco-live.ts getLive).
 const live = (mode: string) => ({ mode, currentItemId: mode === "item" ? "i1" : null, currentItemTitle: null, serviceTimeId: "st1" });
 
 async function ruleFiringOnServiceStart(over: Record<string, unknown> = {}) {

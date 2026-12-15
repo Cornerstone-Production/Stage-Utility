@@ -2,7 +2,7 @@
 //
 // The engine used to key oncePerService on the live serviceTimeId. That id rolls
 // on to the NEXT occurrence once the current one passes its planned end
-// (pick-service-time.ts), so a cue that ran in the last stretch of a long 9am was
+// (pickServiceTime in pco-live.ts), so a cue that ran in the last stretch of a long 9am was
 // filed under the 11am, and at the 11am's own moment it was suppressed as
 // "already fired this service". The recorders hold their occurrence across that
 // roll-over; the engine now asks the timeline recorder which occurrence a tick

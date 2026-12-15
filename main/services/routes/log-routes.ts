@@ -11,7 +11,7 @@ import { getLevelCounts, getLogSince } from "../log-buffer.js";
 import { buildLogChecks } from "../log-checks.js";
 import { integrationManager } from "../integration-manager.js";
 import { renderLogPage } from "../log-page.js";
-import { pcoService } from "../pco-service.js";
+import { pcoHttp } from "../pco-http.js";
 import { secretsMatch } from "../secret-compare.js";
 import { SERVER_VERSION } from "../server-version.js";
 import { type RouteCtx, error, json, queryNumber } from "./context.js";
@@ -82,7 +82,7 @@ export async function logRoutes(c: RouteCtx): Promise<void> {
         // PCO's own report of the quota, from the headers it puts on every
         // response. Not a connection state, so not in the integration row: PCO
         // can be perfectly reachable and one request from refusing the next.
-        pcoRate: pcoService.rateLimitStatus(),
+        pcoRate: pcoHttp.rateLimitStatus(),
       }),
     });
     return;

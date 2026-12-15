@@ -6,16 +6,17 @@ import assert from "node:assert/strict";
 import { setPcoAccount } from "./fixtures/pco-request.js";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
-import { pcoService } from "./pco-service.js";
+import { pcoServicesApi } from "./pco-services-api.js";
+import { pcoHttp } from "./pco-http.js";
 
-setPcoAccount(pcoService, "app", "secret");
+setPcoAccount(pcoHttp, "app", "secret");
 
 type Fetcher = { pcoFetch: (url: string, appId: string, secret: string) => Promise<Response> };
-const svc = pcoService as unknown as Fetcher;
+const svc = pcoHttp as unknown as Fetcher;
 const realFetch = svc.pcoFetch;
 
 describe("team members: included nodes", () => {
-  beforeEach(() => pcoService.clearCache());
+  beforeEach(() => pcoServicesApi.clearCache());
   afterEach(() => {
     svc.pcoFetch = realFetch;
   });
@@ -36,7 +37,7 @@ describe("team members: included nodes", () => {
       included: order === "person-first" ? [person, team] : [team, person],
     };
     svc.pcoFetch = async () => new Response(JSON.stringify(body), { status: 200 });
-    const [member] = await pcoService.listTeamMembers("11", "21");
+    const [member] = await pcoServicesApi.listTeamMembers("11", "21");
     return member;
   }
 
