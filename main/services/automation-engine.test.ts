@@ -154,6 +154,7 @@ describe("suppression", () => {
 
   test("oncePerService fires once across repeated edges in one service", async () => {
     await ruleFiringOnServiceStart({ oncePerService: true, cooldownSec: 0 });
+    await automationEngine.setSettings({ simulate: false });
     for (const t of [0, 1000, 2000, 3000]) {
       await automationEngine.__handleBroadcast("pco:live", { ...live("preservice"), serviceTimeId: "st1" }, NOW + t);
       await automationEngine.__handleBroadcast("pco:live", { ...live("item"), serviceTimeId: "st1" }, NOW + t + 500);
@@ -218,6 +219,39 @@ describe("suppression", () => {
     }
   });
 
+  test("a simulated run does not use up the once-per-service run", async (t) => {
+    const logs: string[] = [];
+    t.mock.method(console, "log", (...a: unknown[]) => void logs.push(a.map(String).join(" ")));
+    await ruleFiringOnServiceStart({ name: "once rule", oncePerService: true, cooldownSec: 0, action: { id: "test.record", params: {} } });
+    sent.length = 0;
+    await automationEngine.setSettings({ simulate: true });
+    await automationEngine.__handleBroadcast("pco:live", live("preservice"), NOW);
+    await automationEngine.__handleBroadcast("pco:live", live("item"), NOW + 1000);
+    assert.equal(sent.length, 0, "simulate must not send");
+    assert.equal(fires(), 1, "the simulated run is still logged");
+    assert.deepEqual(
+      logs.filter((l) => l.includes("ran simulated")),
+      ['[automation] rule "once rule" ran simulated: not counted against once per service'],
+    );
+    await automationEngine.setSettings({ simulate: false });
+    await automationEngine.__handleBroadcast("pco:live", live("preservice"), NOW + 2000);
+    await automationEngine.__handleBroadcast("pco:live", live("item"), NOW + 3000);
+    assert.equal(sent.length, 1, "the real run must still happen in the same service");
+    await automationEngine.__handleBroadcast("pco:live", live("preservice"), NOW + 4000);
+    await automationEngine.__handleBroadcast("pco:live", live("item"), NOW + 5000);
+    assert.equal(sent.length, 1, "and the real run uses it up");
+  });
+
+  test("a failed real run still uses up the once-per-service run", async () => {
+    await ruleFiringOnServiceStart({ oncePerService: true, cooldownSec: 0, action: { id: "test.fail", params: {} } });
+    await automationEngine.setSettings({ simulate: false });
+    for (const t of [0, 2000]) {
+      await automationEngine.__handleBroadcast("pco:live", live("preservice"), NOW + t);
+      await automationEngine.__handleBroadcast("pco:live", live("item"), NOW + t + 1000);
+    }
+    assert.equal(automationLog.list().filter((e) => e.outcome === "failed").length, 1, "a failed real run repeated");
+  });
+
   test("oncePerService fires again for a different service", async () => {
     await ruleFiringOnServiceStart({ oncePerService: true, cooldownSec: 0 });
     await automationEngine.__handleBroadcast("pco:live", { ...live("preservice"), serviceTimeId: "st1" }, NOW);
@@ -232,6 +266,7 @@ describe("suppression", () => {
     // Pruning the record on the first reading of the next service let the rule
     // run a second time in the one that came back.
     await ruleFiringOnServiceStart({ oncePerService: true, cooldownSec: 0 });
+    await automationEngine.setSettings({ simulate: false });
     const at = (mode: string, serviceTimeId: string) => ({ ...live(mode), serviceTimeId });
     await automationEngine.__handleBroadcast("pco:live", at("preservice", "st1"), NOW);
     await automationEngine.__handleBroadcast("pco:live", at("item", "st1"), NOW + 1000);
@@ -243,6 +278,7 @@ describe("suppression", () => {
 
   test("removing a once-per-service rule drops its record", async () => {
     const id = await ruleFiringOnServiceStart({ oncePerService: true, cooldownSec: 0 });
+    await automationEngine.setSettings({ simulate: false });
     await automationEngine.__handleBroadcast("pco:live", live("preservice"), NOW);
     await automationEngine.__handleBroadcast("pco:live", live("item"), NOW + 1000);
     const file = path.join(DATA, "automation-once-per-service.json");
@@ -257,6 +293,7 @@ describe("suppression", () => {
     // The action has gone ahead, so the failure goes to the operator, not back
     // to a caller. It used to be a console line only.
     await ruleFiringOnServiceStart({ name: "once rule", oncePerService: true, cooldownSec: 0 });
+    await automationEngine.setSettings({ simulate: false });
     t.mock.method(onceStore, "update", async () => {
       throw new Error("ENOSPC: no space left on device");
     });

@@ -53,6 +53,12 @@ coming back on the same airing. An item put live after those ten minutes is the
 next service's (see
 [Back-to-back services on one plan](features/attendance-and-history.md#back-to-back-services-on-one-plan)).
 
+Only a real run uses up a once-per-service rule's run. A run in
+[Simulate](#safety) sends nothing, so it does not count and the real run
+still happens later in the service; `/log` says
+`[automation] rule "<name>" ran simulated: not counted against once per service`
+for each one. A run that failed does count.
+
 Which service a once-per-service rule has run in is saved as it fires, so a
 restart or an update partway through the service does not let it run again. The
 record is one per rule, replaced when the rule next fires, and dropped with the
