@@ -6,6 +6,7 @@
 
 import { addDays, startOfZonedDay, zonedDateKey, type TimeZone } from "@main/services/app-timezone";
 import { displayTimeZone } from "../../../lib/clock-format";
+import { maxOf, minOf } from "../../../lib/extent";
 
 /** One sampled point. `t` is epoch ms so nothing re-parses an ISO string per frame. */
 export interface ChartPoint {
@@ -128,8 +129,8 @@ export function niceAxis(values: number[], scale: YScale): Axis {
   const finite = values.filter((v) => Number.isFinite(v));
   if (scale.kind === "db") {
     if (!finite.length) return { lo: 60, hi: 100, ticks: [60, 80, 100] };
-    const min = Math.min(...finite);
-    const max = Math.max(...finite);
+    const min = minOf(finite);
+    const max = maxOf(finite);
     const lo = Math.floor((min - 3) / 5) * 5;
     // The SPAN is a multiple of ten, not just the ends, so the middle tick is a
     // multiple of five. 65–100 put "83" between them, which reads as a data
@@ -139,7 +140,7 @@ export function niceAxis(values: number[], scale: YScale): Axis {
     return { lo, hi, ticks: [lo, (lo + hi) / 2, hi] };
   }
   if (scale.banded && finite.length) return bandedCountAxis(finite);
-  const dataMax = Math.max(1, ...finite);
+  const dataMax = Math.max(1, maxOf(finite));
   let step = niceStep(dataMax / 2);
   let hi = 2 * step;
   while (hi <= dataMax) {
@@ -184,8 +185,8 @@ const BAND_MAX_INTERVALS = 6;
  * it is multiplied up — 2.5 × 100 is 250, which is a perfectly good step.
  */
 function bandedCountAxis(finite: number[]): Axis {
-  const min = Math.min(...finite);
-  const max = Math.max(...finite);
+  const min = minOf(finite);
+  const max = maxOf(finite);
   // A flat series has no range to frame. Give it one, so the line sits in the
   // middle of the plot rather than along an edge — the same reason the
   // sparkline draws a flat series down the middle.

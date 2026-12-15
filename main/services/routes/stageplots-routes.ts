@@ -132,7 +132,7 @@ import {
   checkItems,
   itemsWithin,
   limitProblem,
-  nameProblem,
+  inputNameProblem,
   readOverrideChange,
   slugFromName,
   stageplotsStore,
@@ -780,7 +780,7 @@ function refuseUpload(name: string, size: number | null, why: string, opts: { st
 /** The upload's name off ?name=, or a refusal said on [stageplots]. */
 function uploadName(url: URL): string {
   const name = (url.searchParams.get("name") ?? "").trim();
-  const problem = nameProblem(name, "the background");
+  const problem = inputNameProblem(name, "the background");
   if (problem) refuseUpload(name || "(no name)", null, problem);
   return name;
 }
@@ -929,7 +929,7 @@ async function updateBackground(c: RouteCtx, id: string): Promise<void> {
   const body = await readObjectBody(c.req, c.res);
   if (!body) return;
   await answerRefusal(c.res, async () => {
-    if (body.name !== undefined) orRefuse(nameProblem(body.name, "the background"));
+    if (body.name !== undefined) orRefuse(inputNameProblem(body.name, "the background"));
     if (body.cleanup !== undefined && typeof body.cleanup !== "boolean") throw new Refused(400, "cleanup must be true or false");
     const current = (await stageplotsStore.get()).backgrounds.find((b) => b.id === id);
     if (!current) throw new Refused(404, "no such background");

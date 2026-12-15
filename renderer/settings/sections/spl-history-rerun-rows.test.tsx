@@ -75,7 +75,6 @@ const DETAIL = {
 };
 
 test("two runs of one item are two rows, with no duplicate-key warning", async () => {
-  // The metric picker asks the server which metrics to surface on mount.
   const beforeFetch = globalThis.fetch;
   // Routed by URL. A single catch-all answer handed the SERIES route the
   // visible-metrics body, and the section then read `.buckets` off it — a

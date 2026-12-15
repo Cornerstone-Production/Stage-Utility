@@ -736,9 +736,10 @@ with no reading for its metric).
 Every one of these is remembered **per browser** — they are view preferences,
 not recording settings: `attendance:visibleMetrics`, `spl:visibleFigures`,
 `spl:visibleSeries`, `spl:visibleMetrics` (the table columns) and `spl:plotMetric`
-(the plotted metric). A browser that has never chosen table columns is seeded
-once from the server's shared metric list, and after that its own choice is its
-own. A plotted metric picked in one tab reaches the browser's other open tabs; a
+(the plotted metric). A browser that has never chosen table columns shows
+each recording's own default: its *SPL* and *LAeq* metrics, whichever it
+carries, or its first two when it carries neither. Once it chooses, that choice
+is its own. A plotted metric picked in one tab reaches the browser's other open tabs; a
 browser that will not store it (private mode, a full quota) plots it anyway
 until the page is closed, and says it could not remember the choice.
 
