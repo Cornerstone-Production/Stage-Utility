@@ -66,7 +66,7 @@ function makeDeployer(timings: Partial<DeployTimings> = FAST): ServiceCueDeploye
     version: () => world.version,
     serviceActivity: () => activityOf(world.live),
     windowCloses: () => world.windowCloses,
-    serviceTimesKnown: () => world.known,
+    unknownHolds: () => !world.known,
     credentials: async () => world.creds,
     apiOrigin: cloudflareOrigin(fake.origin),
     timings,
@@ -836,7 +836,7 @@ describe("another server at the same version", () => {
       first.consider("cccccccccccc");
       await first.settled();
       assert.equal(puts(), 1, "the first server deploys over an older page");
-      const other = new ServiceCueDeployer({ bundleDir: second.dir, version: () => "1.28.0", serviceActivity: () => activityOf(false), windowCloses: () => null, serviceTimesKnown: () => true, credentials: async () => CREDS, apiOrigin: cloudflareOrigin(fake.origin), timings: FAST });
+      const other = new ServiceCueDeployer({ bundleDir: second.dir, version: () => "1.28.0", serviceActivity: () => activityOf(false), windowCloses: () => null, unknownHolds: () => false, credentials: async () => CREDS, apiOrigin: cloudflareOrigin(fake.origin), timings: FAST });
       deployers.push(other);
       // The first server's page is what the other reads: another build, the same version.
       other.consider(BUILD_B);

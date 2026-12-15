@@ -35,6 +35,12 @@ export interface ApiError extends Error {
   body?: Record<string, unknown>;
 }
 
+/** The reasons a request the update lock refused (409 `locked`) gives, or null for any other failure. */
+export function lockedReasons(e: unknown): string[] | null {
+  const refused = e as Partial<ApiError>;
+  return refused.status === 409 && Array.isArray(refused.body?.reasons) ? refused.body.reasons.map(String) : null;
+}
+
 /** What a non-2xx answer carries: a message, a machine-readable code, and
  *  whatever else that refusal needs. */
 type ErrorBody = { error?: string; code?: string; [k: string]: unknown };
@@ -1309,7 +1315,7 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
 
     case "config:recallSnapshot": {
       const id = p.id as string;
-      return post<T>(`/api/config/snapshots/${encodeURIComponent(id)}/recall`, { replacesOriginal: p.replacesOriginal === true });
+      return post<T>(`/api/config/snapshots/${encodeURIComponent(id)}/recall`, { replacesOriginal: p.replacesOriginal === true, override: p.override === true });
     }
 
     case "config:deleteSnapshot": {
@@ -1318,7 +1324,7 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
     }
 
     case "config:import":
-      return post<T>("/api/config/import", { bundle: p.bundle, replacesOriginal: p.replacesOriginal === true });
+      return post<T>("/api/config/import", { bundle: p.bundle, replacesOriginal: p.replacesOriginal === true, override: p.override === true });
 
     case "displays:refresh":
       return post<T>("/api/displays/refresh", p);

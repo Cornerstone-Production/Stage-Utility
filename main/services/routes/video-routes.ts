@@ -2,7 +2,7 @@
 //
 // Every route must finish responding before it returns (see RouteCtx).
 
-import { type RouteCtx, json, error, readJsonObject, queryFlag, refuseCrossOrigin, MAX_CONFIG_BODY_BYTES } from "./context.js";
+import { type RouteCtx, json, error, readJsonObject, queryFlag, refuseCrossOrigin } from "./context.js";
 import { attachmentDisposition, datedExportFilename } from "../export-filename.js";
 import { scrub } from "../scrub.js";
 import { loadFfmpegPath } from "../video/ffmpeg-path-store.js";
@@ -39,8 +39,7 @@ export async function videoRoutes(c: RouteCtx): Promise<void> {
       error(res, `${ports === null ? "ports" : "passwords"} must be 1, 0, true or false.`);
       return;
     }
-    // With passwords this GET answers live secrets, like the push address
-    // route below: a browser cross-site request is refused the same way.
+    // With passwords it answers live secrets: refuse a cross-origin browser read.
     if (passwords && refuseCrossOrigin(c)) return;
     const r = await videoService.exportBundle(url.searchParams.get("feeds"), ports, passwords);
     if (!r.ok) {
@@ -59,16 +58,15 @@ export async function videoRoutes(c: RouteCtx): Promise<void> {
     res.end(JSON.stringify(r.bundle, null, 2));
     return;
   }
-  // The file's own size is small, but it is the config ceiling every import
-  // route here shares, and a file can be edited by hand.
+  // The ordinary JSON ceiling: a file holds at most MAX_FEEDS feeds.
   if (method === "POST" && pathname === "/api/video/import/preview") {
-    const r = await videoService.previewImport(await readJsonObject(req, MAX_CONFIG_BODY_BYTES));
+    const r = await videoService.previewImport(await readJsonObject(req));
     if (r.ok) json(res, r.preview);
     else error(res, r.error);
     return;
   }
   if (method === "POST" && pathname === "/api/video/import") {
-    const r = await videoService.importFeeds(await readJsonObject(req, MAX_CONFIG_BODY_BYTES));
+    const r = await videoService.importFeeds(await readJsonObject(req));
     if (r.ok) json(res, r.report);
     else error(res, r.error);
     return;
@@ -78,8 +76,6 @@ export async function videoRoutes(c: RouteCtx): Promise<void> {
     json(res, { path: await loadFfmpegPath(), status: publicFfmpegStatus(await findFfmpeg()) });
     return;
   }
-  // Saves the path (empty finds it automatically) and checks again; the same
-  // value saved twice is "check again".
   if (method === "PATCH" && pathname === "/api/video/ffmpeg") {
     const r = await setFfmpegPath(await readJsonObject(req));
     if (r.ok) {
@@ -105,32 +101,24 @@ export async function videoRoutes(c: RouteCtx): Promise<void> {
 
   const usage = pathname.match(/^\/api\/video\/feeds\/([^/]+)\/usage$/);
   if (method === "GET" && usage) {
-    json(res, { layouts: await videoService.usage(decodeURIComponent(usage[1])) });
+    const layouts = await videoService.usage(decodeURIComponent(usage[1]));
+    if (layouts) json(res, { layouts });
+    else error(res, "No such feed", 404);
     return;
   }
 
-  const push = pathname.match(/^\/api\/video\/feeds\/([^/]+)\/push$/);
-  if (method === "GET" && push) {
-    // This route answers a live secret (the feed's own publish
-    // password), unlike every other GET here — a browser cross-site request
-    // must be refused the same way a mutating one already is
-    // (remote-server.ts's own gate only covers POST/PATCH/PUT/DELETE; reads
-    // stay open by design for LAN peers, which this one route cannot be).
-    if (refuseCrossOrigin(c)) return;
-    // The editor's protocol segmented control previews another
-    // protocol's address (same feed, same password) before Save — an
-    // invalid or absent value just falls back to the feed's own saved one.
-    const protocolParam = url.searchParams.get("protocol");
-    const protocol = isPushProtocol(protocolParam) ? protocolParam : undefined;
-    const address = await videoService.pushAddress(decodeURIComponent(push[1]), protocol);
-    if (address) json(res, address);
-    else error(res, "No such push feed", 404);
-    return;
-  }
-
-  const newPassword = pathname.match(/^\/api\/video\/feeds\/([^/]+)\/push\/new-password$/);
-  if (method === "POST" && newPassword) {
-    const address = await videoService.newPushPassword(decodeURIComponent(newPassword[1]));
+  // A push feed's address (GET, ?protocol previews another) or a new password (POST).
+  const push = pathname.match(/^\/api\/video\/feeds\/([^/]+)\/push(\/new-password)?$/);
+  if (push && method === (push[2] ? "POST" : "GET")) {
+    const id = decodeURIComponent(push[1]);
+    let address;
+    if (push[2]) address = await videoService.newPushPassword(id);
+    else {
+      // Answers a live secret: refuse a cross-origin browser read (the server's gate covers writes only).
+      if (refuseCrossOrigin(c)) return;
+      const protocolParam = url.searchParams.get("protocol");
+      address = await videoService.pushAddress(id, isPushProtocol(protocolParam) ? protocolParam : undefined);
+    }
     if (address) json(res, address);
     else error(res, "No such push feed", 404);
     return;

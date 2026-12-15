@@ -30,7 +30,7 @@ import { AudioMemory } from "./audio-memory.js";
 import { embedSrc } from "./embed.js";
 import { FEED_ID_PATTERN, feedIdFor, feedSecretSlot, isReservedFeedId, feedOwnerOf } from "./feed-id.js";
 import { feedState, type BFramesMark } from "./feed-state.js";
-import { OFFERED_KINDS, externalProtocol, parseFeedInput, pullCredentialTarget } from "./feed-input.js";
+import { MAX_FEEDS, OFFERED_KINDS, externalProtocol, feedUrlOf, parseFeedInput, pullCredentialTarget } from "./feed-input.js";
 import { credentialTargetMoved, describeTarget, type CredentialTarget } from "../credential-target.js";
 import {
   assertVideoBundle,
@@ -82,6 +82,11 @@ import {
 } from "../../types/video.js";
 
 type Result = { ok: true; feed: VideoFeedView } | { ok: false; error: string };
+
+/** The refusal for an add or an import that would pass MAX_FEEDS. */
+function tooManyFeeds(adding: number): string {
+  return `This server keeps at most ${MAX_FEEDS} feeds; adding ${adding} would pass that. Remove some first.`;
+}
 
 /** newPushPassword()'s own rotation-summary line, per KickResult — never
  *  the password either side of it. */
@@ -2079,13 +2084,17 @@ class VideoService {
     // nothing changed.
     if (parsed.source.kind === "pull" || parsed.source.kind === "push") await secretsStore.assertWritable();
 
-    // The id is chosen INSIDE the store's queued update, against the list as
-    // it stands at that moment. Chosen from a read taken before it, two adds
-    // of one name in flight together both saw the same list and both took the
-    // same id.
+    // The id is chosen, and the feeds counted against MAX_FEEDS, INSIDE the
+    // store's queued update, against the list as it stands at that moment.
+    // Chosen from a read taken before it, two adds of one name in flight
+    // together both saw the same list and both took the same id, and two adds
+    // at 199 feeds both passed the cap.
     let feed: VideoFeed | undefined;
+    let full = false;
     await videoFeedsStore.update((current) => {
       const feeds = feedsOf(current);
+      full = feeds.length >= MAX_FEEDS;
+      if (full) return current;
       feed = {
         id: feedIdFor(parsed.name, new Set(feeds.map((f) => f.id))),
         name: parsed.name,
@@ -2094,6 +2103,7 @@ class VideoService {
       };
       return { ...current, feeds: [...feeds, feed] };
     });
+    if (full) return { ok: false, error: tooManyFeeds(1) };
     if (!feed) throw new Error("[video] the feed store's update never ran");
     const added = feed;
 
@@ -2156,7 +2166,7 @@ class VideoService {
     // is fixed it would go to the new address.
     if (credentialTargetMoved(targetBefore, targetAfter)) await secretsStore.assertWritable();
     const movedAway = stored !== undefined && credentialTargetMoved(targetBefore, targetAfter);
-    const parsed = parseFeedInput(patched, this.allowedKinds(), movedAway ? undefined : stored);
+    const parsed = parseFeedInput(patched, this.allowedKinds(), movedAway ? undefined : stored, feedUrlOf(existing.source));
     if (!parsed.ok) return { ok: false, error: parsed.error };
 
     // The id never changes on update — it is the layout binding's permanent
@@ -2482,6 +2492,7 @@ class VideoService {
     interface Landed { plan: FeedPlan; outcome: "added" | "replaced" | "kept" | "same"; prior?: VideoFeed }
     const landed: Landed[] = [];
     const changed: { name: string; reason: string }[] = [];
+    let adds = 0;
     try {
       await videoFeedsStore.update((current) => {
         landed.length = 0;
@@ -2513,6 +2524,12 @@ class VideoService {
             landed.push({ plan, outcome: "replaced", prior });
           }
         }
+        // Replacing what is here never adds; only new feeds count toward the cap, on the list as it stands.
+        adds = next.length - feeds.length;
+        if (adds > 0 && next.length > MAX_FEEDS) {
+          landed.length = 0;
+          return current;
+        }
         // Nothing to write: hand back the object it was given, which the store reads as "no change".
         if (!landed.some((l) => l.outcome === "added" || l.outcome === "replaced")) return current;
         return { ...current, feeds: next };
@@ -2520,6 +2537,10 @@ class VideoService {
     } catch (err) {
       await restoreCleared(() => false);
       throw err;
+    }
+    if (landed.length === 0 && adds > 0) {
+      await restoreCleared(() => false);
+      return { ok: false, error: tooManyFeeds(adds) };
     }
     // A feed the write left alone (changed on this server since the review)
     // keeps the password it had.
@@ -2648,7 +2669,9 @@ class VideoService {
     return { ok: true, report };
   }
 
-  async usage(id: string): Promise<{ viewId: string; name: string }[]> {
+  /** The layouts bound to a feed; null when there is no such feed. */
+  async usage(id: string): Promise<{ viewId: string; name: string }[] | null> {
+    if (!(await loadFeedsFile()).feeds.some((f) => f.id === id)) return null;
     const out: { viewId: string; name: string }[] = [];
     for (const v of await viewsStore.load()) {
       if (!v.layout) continue;

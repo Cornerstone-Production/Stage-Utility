@@ -20,6 +20,11 @@ tempDataDir("stage-restore-id-route-", { home: true });
 
 const { RemoteServer } = await import("./remote-server.js");
 const { configSnapshot } = await import("./config-snapshot.js");
+// The controller listens for the account; imported for that.
+await import("./stage-controller.js");
+const { pcoService } = await import("./pco-service.js");
+// As integrationManager.init() does at boot: Planning Center's credentials are loaded (none here).
+pcoService.configure(null, null);
 
 let server: SocketServer;
 const realApply = configSnapshot.apply;

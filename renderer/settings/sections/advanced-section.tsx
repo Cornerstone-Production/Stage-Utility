@@ -3,7 +3,7 @@ import { availableCount } from "@main/services/update/availability";
 import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2Icon, RefreshCwIcon, DownloadIcon, CheckCircle2Icon, AlertTriangleIcon, XIcon, RotateCwIcon, LockIcon, FileTextIcon } from "lucide-react";
-import { invoke, onNotification, type ApiError } from "../../lib/api";
+import { invoke, lockedReasons, onNotification } from "../../lib/api";
 import { useServerNow } from "../../lib/server-clock";
 import { useFailedReads } from "../../lib/use-failed-reads";
 import {
@@ -93,6 +93,38 @@ export function offersServerLog(query: string): boolean {
  */
 
 /** An install with no usable updater draws only the status line. Gated on a check having confirmed it. */
+/**
+ * What the operator is asked before an action overrides a service under way:
+ * `consequence` opens the sentence the reasons finish, `verb` ends the button.
+ */
+function confirmServiceOverride(consequence: string, reasons: string[], verb: string): Promise<boolean> {
+  return confirm({
+    title: "Service in progress",
+    message: `${consequence} ${reasons.join(", ")}. It's safest to wait until the service is over.`,
+    confirmLabel: `Override & ${verb}`,
+    destructive: true,
+  });
+}
+
+/**
+ * Send an action the server refuses (409 `locked`) while a service is under way. A
+ * refusal is asked about once, with confirmServiceOverride, and sent again with
+ * `override` only if confirmed. Undefined when the operator kept the service; any
+ * other failure is thrown.
+ */
+async function sendUnderLock<T>(send: (override: boolean) => Promise<T>, consequence: string, verb: string): Promise<T | undefined> {
+  try {
+    return await send(false);
+  } catch (e) {
+    const reasons = lockedReasons(e);
+    if (!reasons) throw e;
+    return (await confirmServiceOverride(consequence, reasons, verb)) ? send(true) : undefined;
+  }
+}
+
+const SWITCH_INTERRUPTS = "Switching tracks reinstalls, rebuilds, and restarts the server, interrupting:";
+const RESTORE_INTERRUPTS = "Restoring restarts the server and would interrupt:";
+
 function hasNoUpdater(s: SectionProps["updateStatus"]): boolean {
   return !!s && s.canUpdate === false && !!s.lastCheckedAt;
 }
@@ -326,33 +358,20 @@ export function UpdatesPanel({
   const restartGuard = guard ?? (lockUnread ? ["the service state could not be checked"] : null);
 
   async function onUpdateNow() {
+    const confirmOverride = (reasons: string[]) => confirmServiceOverride("Updating restarts the server and would interrupt:", reasons, "update anyway");
     if (lock?.active) {
-      if (
-        await confirm({
-          title: "Service in progress",
-          message: `Updating restarts the server and would interrupt: ${lock.reasons.join(", ")}. It's safest to wait until the service is over.`,
-          confirmLabel: "Override & update anyway",
-          destructive: true,
-        })
-      ) {
-        handlers.handleApplyUpdate(true);
-      }
+      if (await confirmOverride(lock.reasons)) await handlers.handleApplyUpdate(true);
       return;
     }
     if (await confirm({ title: "Update now?", message: "The displays will go blank and reload for a few seconds while the server restarts.", confirmLabel: "Update now" })) {
-      handlers.handleApplyUpdate();
+      // A lock the page had not read is refused by the server with its reasons, and asked about then, once.
+      const reasons = await handlers.handleApplyUpdate();
+      if (reasons && (await confirmOverride(reasons))) await handlers.handleApplyUpdate(true);
     }
   }
 
   async function onRestart() {
-    /** What the operator is asked before a restart overrides a service under way. */
-    const confirmOverride = (reasons: string[]) =>
-      confirm({
-        title: "Service in progress",
-        message: `Restarting the server would interrupt: ${reasons.join(", ")}. It's safest to wait until the service is over.`,
-        confirmLabel: "Override & restart anyway",
-        destructive: true,
-      });
+    const confirmOverride = (reasons: string[]) => confirmServiceOverride("Restarting the server would interrupt:", reasons, "restart anyway");
     // `override` is sent only after a confirm said so. A lock that started after it was read is refused by the
     // server with its reasons, and asked about then; asked once, never in a loop.
     const doRestart = (override = false): void =>
@@ -361,8 +380,7 @@ export function UpdatesPanel({
           if (r?.relaunchFailure) window.alert(restartOutcome(s?.selfRecovers, "Restarting.", r.relaunchFailure));
         })
         .catch(async (e: unknown) => {
-          const refused = e as Partial<ApiError>;
-          const reasons = refused.status === 409 && Array.isArray(refused.body?.reasons) ? refused.body.reasons.map(String) : null;
+          const reasons = lockedReasons(e);
           if (reasons && !override) {
             if (await confirmOverride(reasons)) doRestart(true);
             return;
@@ -397,25 +415,19 @@ export function UpdatesPanel({
     const branch = trackSel ?? s?.branch ?? null;
     if (!branch || branch === s?.branch) return;
     const locked = lock?.active ?? false;
-    const ok = await confirm(
-      locked
-        ? {
-            title: "Service in progress",
-            message: `Switching tracks reinstalls, rebuilds, and restarts the server, interrupting: ${lock!.reasons.join(", ")}. It's safest to wait until the service is over.`,
-            confirmLabel: "Override & switch",
-            destructive: true,
-          }
-        : {
-            title: `Switch to "${branch}"?`,
-            message: `The server will reinstall + rebuild and restart (displays go blank for a few seconds), then follow the ${branch} branch.`,
-            confirmLabel: "Switch track",
-          },
+    const ok = locked
+      ? await confirmServiceOverride(SWITCH_INTERRUPTS, lock!.reasons, "switch")
+      : await confirm({
+          title: `Switch to "${branch}"?`,
+          message: `The server will reinstall + rebuild and restart (displays go blank for a few seconds), then follow the ${branch} branch.`,
+          confirmLabel: "Switch track",
+        });
+    if (!ok) return;
+    // Overridden already when the page read the lock; one it had not read is asked about once.
+    const send = (override: boolean) => invoke("update:setTrack", { branch, override: locked || override });
+    await (locked ? send(true) : sendUnderLock(send, SWITCH_INTERRUPTS, "switch")).catch((e: unknown) =>
+      window.alert(`Track switch failed: ${errorMessage(e)}`),
     );
-    if (ok) {
-      void invoke("update:setTrack", { branch, override: locked }).catch((e) =>
-        window.alert(`Track switch failed: ${errorMessage(e)}`),
-      );
-    }
   }
 
   // No usable updater → say so. Gated on canUpdate, NOT on isGitRepo: a Homebrew
@@ -953,7 +965,8 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
     });
     if (!answer.ok) return;
     try {
-      toastRestored(await invoke<RestartAnswer>("config:recallSnapshot", { id, replacesOriginal: answer.checked }));
+      const restored = await sendUnderLock((override) => invoke<RestartAnswer>("config:recallSnapshot", { id, replacesOriginal: answer.checked, override }), RESTORE_INTERRUPTS, "restore anyway");
+      if (restored) toastRestored(restored);
     } catch (e) {
       toast.error(`Recall failed: ${errorMessage(e)}`);
     }
@@ -990,7 +1003,8 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
         ...restoreQuestion(facts, "Restore as replacement"),
       });
       if (answer.ok) {
-        toastRestored(await invoke<RestartAnswer>("config:import", { bundle, replacesOriginal: answer.checked }));
+        const restored = await sendUnderLock((override) => invoke<RestartAnswer>("config:import", { bundle, replacesOriginal: answer.checked, override }), RESTORE_INTERRUPTS, "restore anyway");
+        if (restored) toastRestored(restored);
       }
     } catch (err) {
       toast.error(`Import failed: ${errorMessage(err)}`);

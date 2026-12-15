@@ -22,7 +22,7 @@ import { errorMessage } from "../errors.js";
 import { replyMessage, replyStatus } from "../reply-error.js";
 import { scrub } from "../scrub.js";
 import { isStringList } from "../../types/is-record.js";
-import { type RouteCtx, json, error, BodyTooLargeError, isDisplayKind, MAX_CONFIG_BODY_BYTES, readJsonObject, replyFailure } from "./context.js";
+import { type RouteCtx, json, error, BodyTooLargeError, isDisplayKind, MAX_CONFIG_BODY_BYTES, readJsonObject, replyFailure, typedFields } from "./context.js";
 import { isLayoutShape, isSlotsLayoutValue, type ViewSurface } from "../../types/views.js";
 import type { ViewKind, LayoutDTO, LayoutObject, Slot, ViewSlotsLayout, SlotsPreviewTarget, SlotsScope } from "../../types/stage.js";
 import { readSlotsTarget, INVALID_TARGET, TARGET_ERROR } from "../slots-target-body.js";
@@ -587,8 +587,9 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     const tplPatchMatch = pathname.match(/^\/api\/layout-templates\/([^/]+)$/);
     if (method === "PATCH" && tplPatchMatch) {
       const body = await readJsonObject(req);
-      const patch: { name?: string; layout?: LayoutDTO } = {};
-      if (typeof body.name === "string") patch.name = body.name;
+      const named = typedFields(res, body, { name: "string" });
+      if (!named) return;
+      const patch: { name?: string; layout?: LayoutDTO } = named;
       if ("layout" in body) {
         if (!isLayoutShape(body.layout)) {
           error(res, "body.layout must be an object with an objects array and a canvas of numeric width and height");

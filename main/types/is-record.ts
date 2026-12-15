@@ -14,3 +14,40 @@ export function isRecord(v: unknown): v is Record<string, unknown> {
 export function isStringList(v: unknown): v is string[] {
   return Array.isArray(v) && v.every((x) => typeof x === "string");
 }
+
+/**
+ * What a one-line name may not hold: a line break or other control character, a
+ * Unicode line or paragraph separator, or a bidirectional mark, override or
+ * isolate, which can make a name read as something other than what it holds. A
+ * name an operator types is checked against this on the way in; one already
+ * stored is never refused for it (see storedOr).
+ */
+// eslint-disable-next-line no-control-regex
+export const UNSAFE_TEXT = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+
+/** Longest path a setting may name. */
+export const MAX_PATH_LENGTH = 1024;
+
+/** One line of at most `max` characters, holding nothing UNSAFE_TEXT refuses. */
+export function isOneLine(v: unknown, max: number): v is string {
+  return typeof v === "string" && v.length <= max && !UNSAFE_TEXT.test(v);
+}
+
+/**
+ * A value held to a bound added after it may have been saved: true when it is the
+ * value stored now (`stored`, or one of them), or passes `ok`. A stored value saves
+ * back with the rest of an edit; only what a save adds or changes is checked.
+ */
+export function storedOr<T>(v: T, stored: T | readonly T[] | undefined, ok: (v: T) => boolean): boolean {
+  return (Array.isArray(stored) ? stored.includes(v) : v === stored) || ok(v);
+}
+
+/**
+ * A list of at most `maxItems` names, each a line of at most `maxLen` characters.
+ * `kept` is the list stored now: what it already holds is not held to the bounds, so
+ * a value saved before them still saves back, and only what a save adds is checked.
+ */
+export function isNameList(v: unknown, maxItems: number, maxLen: number, kept: readonly string[] = []): v is string[] {
+  if (!Array.isArray(v) || (v.length > maxItems && v.length > kept.length)) return false;
+  return v.every((x) => typeof x === "string" && storedOr(x, kept, (s) => isOneLine(s, maxLen)));
+}
