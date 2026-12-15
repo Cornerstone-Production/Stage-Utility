@@ -12,6 +12,7 @@ import { errorMessage, isNotFound } from "./errors.js";
 import { WriteQueue, atomicWrite } from "./write-queue.js";
 import { scrub } from "./scrub.js";
 import { INTEGRATION_IDS } from "./integration-ids.js";
+import { DEPLOY_SECRET_SLOT, PUBLISH_SECRET_SLOT } from "./secret-slots.js";
 
 type SecretsBlob = Record<string, Record<string, string>>;
 
@@ -44,7 +45,7 @@ const kindOf = (v: unknown): string => (v === null ? "null" : typeof v);
  * in a key's place, which then reached the log whole. A slot named by a
  * connection or a feed id is said by its kind alone, the id being file content too.
  */
-const NAMED_SLOTS = new Set<string>([...INTEGRATION_IDS, "servicecue-deploy", "servicecue-publish"]);
+const NAMED_SLOTS = new Set<string>([...INTEGRATION_IDS, DEPLOY_SECRET_SLOT, PUBLISH_SECRET_SLOT]);
 const SLOT_KINDS: readonly [prefix: string, said: string][] = [
   ["video:", "a video feed's slot"],
   ["wireless:", "a wireless connection's slot"],
