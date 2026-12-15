@@ -53,6 +53,12 @@ coming back on the same airing. An item put live after those ten minutes is the
 next service's (see
 [Back-to-back services on one plan](features/attendance-and-history.md#back-to-back-services-on-one-plan)).
 
+Which service a once-per-service rule has run in is saved as it fires, so a
+restart or an update partway through the service does not let it run again. The
+record is dropped once that service is no longer the current one. If it cannot be
+saved, the rule still runs, the record is held until the next restart, and `/log`
+says `[automation] could not save that rule … ran this service`.
+
 ![The Automation page: Simulate and Disarm above the tabs, and the Commands tab listing each command with its badges, the screens it is used on and a Run button](images/automation-rules.png)
 
 A rule is made with **New command** (Commands tab) or **New rule** (Rules tab),

@@ -5,10 +5,12 @@
 
 import assert from "node:assert/strict";
 import { test, describe, beforeEach } from "node:test";
+import * as fs from "node:fs/promises";
+import * as path from "node:path";
 import { captureConsole, captureConsoleDuringAsync } from "./fixtures/capture-console.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-tempDataDir("stage-automation-", { home: true });
+const DATA = tempDataDir("stage-automation-", { home: true });
 
 const { automationEngine } = await import("./automation-engine.js");
 const { automationLog } = await import("./automation-log.js");
@@ -156,6 +158,33 @@ describe("suppression", () => {
       await automationEngine.__handleBroadcast("pco:live", { ...live("item"), serviceTimeId: "st1" }, NOW + t + 500);
     }
     assert.equal(fires(), 1);
+  });
+
+  test("oncePerService holds across a restart in the same service", async () => {
+    // A mid-service update restarts the server; the cue must not run again.
+    await automationEngine.setSettings({ simulate: false });
+    const id = await ruleFiringOnServiceStart({ oncePerService: true, cooldownSec: 0, action: { id: "test.record", params: {} } });
+    sent.length = 0;
+    const st1 = (mode: string) => ({ ...live(mode), serviceTimeId: "st1" });
+    await automationEngine.__handleBroadcast("pco:live", st1("preservice"), NOW);
+    await automationEngine.__handleBroadcast("pco:live", st1("item"), NOW + 1000);
+    assert.deepEqual(sent, ["sent"]);
+
+    await automationEngine.init(); // the restart
+    await automationEngine.__handleBroadcast("pco:live", st1("preservice"), NOW + 2000); // seeds
+    await automationEngine.__handleBroadcast("pco:live", st1("item"), NOW + 3000);
+    assert.deepEqual(sent, ["sent"], "the rule ran a second time in one service after a restart");
+    assert.match(automationLog.list()[0]!.detail, /already fired this service/);
+    // On disk, not only in the store's cache: what the next process reads.
+    const onDisk = JSON.parse(await fs.readFile(path.join(DATA, "automation-once-per-service.json"), "utf8")) as [string, string][];
+    assert.ok(onDisk.some(([ruleId]) => ruleId === id), "the once-per-service record was not written");
+
+    // The next service prunes it and runs it again.
+    await automationEngine.__handleBroadcast("pco:live", { ...live("preservice"), serviceTimeId: "st2" }, NOW + 4000);
+    await automationEngine.__handleBroadcast("pco:live", { ...live("item"), serviceTimeId: "st2" }, NOW + 5000);
+    assert.deepEqual(sent, ["sent", "sent"]);
+    const after = JSON.parse(await fs.readFile(path.join(DATA, "automation-once-per-service.json"), "utf8")) as [string, string][];
+    assert.deepEqual(after.filter(([, key]) => !key.includes("st2")), [], "a finished service's records were kept");
   });
 
   test("oncePerService fires again for a different service", async () => {

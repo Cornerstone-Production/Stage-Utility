@@ -124,6 +124,7 @@ machine's history rather than how you set it up:
 | `messages.json` | the day's stage messages: a message describes one day, and last winter's would only reappear on this Sunday's screens |
 | `checklist-ticks.json` | which checklist rows are ticked, per plan |
 | `automation-log.json` | the Activity log |
+| `automation-once-per-service.json` | which service each **Once per service** rule has already run in |
 | `signals.json` | the values Companion reads |
 | `stream-starts.json` | when each platform was first seen live |
 | `update-notices.json` | which release has been announced, the after-update notice until it is dismissed, and the running release's notes for What's new |

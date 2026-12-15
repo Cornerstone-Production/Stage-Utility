@@ -23,6 +23,7 @@ import { sampleArchive } from "./archive/sample-archive.js";
 import { automationLog } from "./automation-log.js";
 import { automationStore } from "./automation-store.js";
 import type { StoreReadError } from "./data-store.js";
+import { onceStore } from "./automation-once-store.js";
 import { integrationManager } from "./integration-manager.js";
 import { signalStore } from "./signal-store.js";
 import { obsService } from "./obs-service.js";
@@ -228,7 +229,13 @@ class AutomationEngine {
     // edges from the previous process.
     this.prev.clear();
     this.lastFiredAt.clear();
-    this.firedForService.clear();
+    // NOT an edge: which service each once-per-service rule has run for survives
+    // a restart, or a mid-service update runs the cue again.
+    this.firedForService = new Map(
+      (await onceStore.load()).filter(
+        (e): e is [string, string] => Array.isArray(e) && typeof e[0] === "string" && typeof e[1] === "string",
+      ),
+    );
     this.pendingConfirm.clear();
     this.saidBroken.clear();
     this.pressing.clear();
@@ -890,11 +897,7 @@ class AutomationEngine {
       this.pendingConfirm.delete(rule.id);
     }
 
-    this.lastFiredAt.set(rule.id, now);
-    if (rule.oncePerService) {
-      const key = this.serviceKey();
-      if (key) this.firedForService.set(rule.id, key);
-    }
+    const marked = this.markFired(rule, now);
     // The press is this pair's command from the moment it is sent, not from when
     // it returns: a repeat arriving while it is in flight is "just pressed", not
     // a second press of a toggle. Only a real press; see noteCommand below.
@@ -906,6 +909,7 @@ class AutomationEngine {
     } finally {
       if (desired && this.pressing.get(desired.base) === inFlight) this.pressing.delete(desired.base);
     }
+    await marked;
     // "dispatched (simulated)" and not a bare "dispatched": in simulate mode the
     // line read identically to a real press while nothing reached a device, so
     // an operator reading /log with the projectors dark had nothing to go on.
@@ -1049,6 +1053,7 @@ class AutomationEngine {
     // oncePerService keys on it and must not depend on evaluation order.
     if (channel === "pco:live" && payload && typeof payload === "object") {
       this.liveFromBus = payload as PcoLiveDTO;
+      this.pruneFired();
     }
 
     const triggers = triggersForChannel(channel);
@@ -1108,12 +1113,46 @@ class AutomationEngine {
       return;
     }
 
-    this.lastFiredAt.set(rule.id, now);
-    if (rule.oncePerService) {
-      const key = this.serviceKey();
-      if (key) this.firedForService.set(rule.id, key);
-    }
+    const marked = this.markFired(rule, now);
     await this.runAction(rule, "trigger");
+    await marked;
+  }
+
+  /**
+   * Note that a rule is firing now: its cooldown starts, and a once-per-service
+   * rule is held to this service in memory at once and on disk alongside the
+   * action, pruned to this service's entries. Resolves when the write lands.
+   */
+  private markFired(rule: Rule, now: number): Promise<void> {
+    this.lastFiredAt.set(rule.id, now);
+    const key = rule.oncePerService ? this.serviceKey() : null;
+    if (!key) return Promise.resolve();
+    this.firedForService.set(rule.id, key);
+    return onceStore
+      .update((pairs) => [...pairs.filter(([id, k]) => id !== rule.id && k === key), [rule.id, key]])
+      .then(
+        () => undefined,
+        (e: unknown) => {
+          // Logged, not returned: the action has gone ahead and memory still holds
+          // the rule to this service, so only a restart before the service ends
+          // could repeat it, and nothing the caller could do changes that.
+          console.warn(
+            `[automation] could not save that rule "${scrub(rule.name)}" ran this service; a restart before it ends could run it again: ${scrubCause(errorMessage(e))}`,
+          );
+        },
+      );
+  }
+
+  /** Drop what once-per-service rules ran for, once the service it was for is no longer the current one. */
+  private pruneFired(): void {
+    const key = this.serviceKey();
+    if (!key || [...this.firedForService.values()].every((k) => k === key)) return;
+    for (const [id, k] of this.firedForService) if (k !== key) this.firedForService.delete(id);
+    onceStore.update((pairs) => pairs.filter(([, k]) => k === key)).catch((e: unknown) => {
+      // Logged, not returned: an entry for a finished service never matches the
+      // current one, so leaving it on disk changes nothing; the next prune retries.
+      console.warn(`[automation] could not prune once-per-service records: ${scrubCause(errorMessage(e))}`);
+    });
   }
 
   /** Say once per rule, until the rules next change, that a rule was skipped. Never
