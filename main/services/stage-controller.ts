@@ -4586,7 +4586,7 @@ export class StageController {
     const columnWidthIn = fitColumnWidth(sent);
     if (columnWidthIn === null || !boardId || !this.boards.has(boardId) || this.boards.get(boardId)?.columnWidthIn === columnWidthIn) return;
     if (sent !== columnWidthIn) {
-      console.log(`[boards] "${scrub(this.boards.get(boardId)!.name)}" (${scrub(boardId)}): a column width of ${scrub(sent)}in was held to ${MAX_COLUMN_WIDTH_IN}in, the widest a board may be`);
+      console.log(`[boards] "${scrub(this.boards.get(boardId)!.name)}" (${scrub(boardId)}): a column width of ${scrub(sent)}in was held to ${scrub(MAX_COLUMN_WIDTH_IN)}in, the widest a board may be`);
     }
     await this.updateBoard(boardId, { columnWidthIn });
   }
