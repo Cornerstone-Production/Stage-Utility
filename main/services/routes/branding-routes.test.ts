@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import sharp from "sharp";
 import { iconInput, pngDataUrl } from "../app-icon-fixture.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
@@ -24,5 +25,25 @@ test("bad branding image uploads get a 400 with a sentence", async () => {
     const res = await post(body);
     assert.equal(res.status, 400, field);
     assert.deepEqual(res.json, { error: `body.${field} ${problem}` });
+  }
+});
+
+test("branding uploads over 8000 pixels on either edge are refused before decoding", async () => {
+  for (const [width, height] of [[8001, 1], [1, 8001], [8000, 1]]) {
+    const bytes = await sharp({ create: { width, height, channels: 3, background: "white" } }).png().toBuffer();
+    const dataUrl = (b: Buffer) => `data:image/png;base64,${b.toString("base64")}`;
+    if (Math.max(width, height) === 8000) {
+      assert.equal((await post({ logo: dataUrl(bytes) })).status, 200);
+      continue;
+    }
+    // Include a header that has dimensions but whose pixel data cannot decode.
+    // It must get the same size refusal as the complete image.
+    const header = bytes.subarray(0, bytes.indexOf("IDAT") + 4);
+    assert.equal((await sharp(header).metadata()).width, width);
+    for (const source of [bytes, header]) {
+      const res = await post({ logo: dataUrl(source) });
+      assert.equal(res.status, 400, `${width} x ${height}`);
+      assert.deepEqual(res.json, { error: "body.logo must be at most 8000 pixels wide and 8000 pixels tall." });
+    }
   }
 });

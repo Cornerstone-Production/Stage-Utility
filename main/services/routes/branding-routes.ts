@@ -15,12 +15,23 @@ import { NO_TAB_BACKGROUND } from "../install-metadata.js";
 import { isDataUrl, readImageDataUrl } from "../image-files.js";
 import { loadSharp } from "../sharp-load.js";
 
+const MAX_BRANDING_EDGE = 8000;
+const MAX_BRANDING_PIXELS = MAX_BRANDING_EDGE ** 2;
+
 async function uploadProblem(value: string): Promise<string | null> {
   const image = readImageDataUrl(value, { checkContent: true });
   if ("problem" in image) return "must be a supported image in a base64 data URL.";
   const sharp = await loadSharp();
+  const options = { failOn: "warning", animated: true } as const;
   try {
-    await sharp(image.bytes, { failOn: "warning" }).stats();
+    // Metadata reads the dimensions without decoding pixels. With animation
+    // enabled, height is stacked across frames and pageHeight is one frame.
+    const { width, height, pageHeight } = await sharp(image.bytes, { ...options, limitInputPixels: false }).metadata();
+    if (width > MAX_BRANDING_EDGE || (pageHeight ?? height) > MAX_BRANDING_EDGE) {
+      return `must be at most ${MAX_BRANDING_EDGE} pixels wide and ${MAX_BRANDING_EDGE} pixels tall.`;
+    }
+    if (width * height > MAX_BRANDING_PIXELS) return `must contain at most ${MAX_BRANDING_PIXELS / 1_000_000} million pixels across all frames.`;
+    await sharp(image.bytes, { ...options, limitInputPixels: MAX_BRANDING_PIXELS }).stats();
   } catch {
     return "could not be decoded as an image.";
   }
