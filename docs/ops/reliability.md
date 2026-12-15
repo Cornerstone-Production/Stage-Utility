@@ -318,6 +318,12 @@ Fix the cause, then restart the server. A read after the fix logs
 `[data-store] … is readable again; restart the server to save to it`, and some
 pages show the real data from then on, but saves stay refused until the restart.
 
+A file that reads but will not parse, or holds valid JSON of a kind the store
+does not keep (`null`, a number, a list where it keeps an object), is different:
+it is moved aside whole as `<file>.corrupt-<time>`, named on a `[data-store]`
+line, and the store starts from its defaults and takes saves at once. Recover
+what it held from that copy.
+
 ### When a recorded file cannot be read
 
 Recordings follow a different rule from the stores above, because nothing may

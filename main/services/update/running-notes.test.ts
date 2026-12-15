@@ -420,15 +420,16 @@ describe("notes that could not be kept", () => {
   });
 });
 
-// Last in the file: a file of the wrong kind refuses saves to the store until
-// the process restarts (see DataStore.load), and every test above saves.
 describe("a file that is not an object at all", () => {
-  test("reads as the defaults, and saves to it are refused rather than replacing it", async () => {
+  test("reads as the defaults, is moved aside whole, and the next save lands", async () => {
     await fs.rm(FILE, { recursive: true, force: true });
     await fs.writeFile(FILE, JSON.stringify(["not", "a", "store"]));
     await updateNoticesStore.reload();
     assert.deepEqual(await updateNoticesStore.load(), { announcedTag: null, justUpdated: null, releaseNotes: null });
-    assert.ok(updateNoticesStore.refusingSaves(), "saves are not refused");
-    assert.equal(await fs.readFile(FILE, "utf8"), JSON.stringify(["not", "a", "store"]));
+    assert.equal(updateNoticesStore.refusingSaves(), null, "saves are refused");
+    const aside = (await fs.readdir(path.dirname(FILE))).filter((f) => f.startsWith(`${path.basename(FILE)}.corrupt-`));
+    assert.equal(aside.length, 1);
+    await updateNoticesStore.save({ announcedTag: "v1.0.0", justUpdated: null, releaseNotes: null });
+    assert.equal(JSON.parse(await fs.readFile(FILE, "utf8")).announcedTag, "v1.0.0");
   });
 });

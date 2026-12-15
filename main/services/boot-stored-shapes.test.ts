@@ -3,8 +3,9 @@
 // expect, and the real server.ts is started on it: it must listen and serve
 // /api/state, and make at most one copy of the file aside, never another on the
 // next start. A file of a kind the store does not keep (null, a number, a list
-// where it keeps an object or the reverse) is served as the defaults and left
-// byte for byte as it was. A file of the right kind holding junk may be
+// where it keeps an object or the reverse) is moved aside whole, as a file that
+// will not parse is (`<file>.corrupt-*`, its bytes as they were), and the store
+// starts from its defaults and takes saves. A file of the right kind holding junk may be
 // rewritten by a start-up migration, as any file of that kind is; what that
 // migration keeps is its own store's business, not this table's.
 //
@@ -97,6 +98,8 @@ interface Outcome {
   wrongKind: boolean;
   /** The seeded file's bytes changed, or it is gone. */
   changed: boolean;
+  /** A `.corrupt-*` copy beside it holds the seeded bytes. */
+  keptAside: boolean;
   /** Copies of the file the boot set beside it (`<file>.<anything>`). */
   added: string[];
   /** Copies a SECOND boot set beside it on top of the first's. */
@@ -129,7 +132,8 @@ async function run(c: Case, into?: string): Promise<Outcome> {
     addedAgain = copiesOf(dir, c.file).filter((f) => !added.includes(f));
   }
   const wrongKind = booted.output.includes(`[data-store] ${c.file} holds `);
-  return { booted, wrongKind, changed: bytesOf(target) !== before, added, addedAgain };
+  const keptAside = added.some((f) => f.includes(".corrupt-") && bytesOf(path.join(path.dirname(target), f)) === before);
+  return { booted, wrongKind, changed: bytesOf(target) !== before, keptAside, added, addedAgain };
 }
 
 /** Run `fn` over `items`, `width` at a time. */
@@ -194,7 +198,7 @@ describe("every store file, holding a shape no reader expects, at boot", { timeo
 
   // Its own limit: the runner's per-test default (two minutes) is shorter than
   // this table takes under a full suite's load.
-  it("starts, serves /api/state, leaves a wrong-kind file as it was, and sets at most one copy aside, once", { timeout: 900_000 }, async () => {
+  it("starts, serves /api/state, moves a wrong-kind file aside whole, and sets at most one copy aside, once", { timeout: 900_000 }, async () => {
     const cases: Case[] = FILES.flatMap((file) => VALUES.map(([what, json]) => ({ file, what, json })));
     const outcomes = await pool(cases, 2, (c) => run(c));
     const failures: string[] = [];
@@ -209,7 +213,7 @@ describe("every store file, holding a shape no reader expects, at boot", { timeo
         return;
       }
       if (o.booted.stateStatus !== 200) failures.push(`${name}: /api/state answered ${o.booted.stateStatus}`);
-      if (o.changed && o.wrongKind) failures.push(`${name}: read as the wrong kind, and still rewritten or removed`);
+      if (o.wrongKind && !o.keptAside) failures.push(`${name}: read as the wrong kind, and its bytes not kept in a .corrupt- copy: ${o.added.join(", ")}`);
       if (o.changed && !o.wrongKind) rewritten.push(name);
       if (o.added.length > 1) failures.push(`${name}: set aside ${o.added.length} copies: ${o.added.join(", ")}`);
       if (o.addedAgain.length > 0) failures.push(`${name}: the next start set aside another: ${o.addedAgain.join(", ")}`);

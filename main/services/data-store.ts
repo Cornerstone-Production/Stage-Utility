@@ -113,9 +113,6 @@ export class DataStore<T> {
   // Set when a load found the file unparseable, whether or not the quarantine
   // rename then worked; kept for the life of the process. See loadedFromCorrupt.
   private corruptLoad = false;
-  // Set while the file holds valid JSON of a kind this store does not keep
-  // (see load()); readFailure holds the failure then.
-  private wrongKind = false;
   private filePath: string | null = null;
   // What options.keep took out of the last file read, written back on each save.
   private kept: unknown = undefined;
@@ -268,8 +265,7 @@ export class DataStore<T> {
       this.readFailed(readError);
       return this.defaultValue;
     }
-    // A file of the wrong kind is judged once it is parsed, below.
-    if (this.readFailure && !this.wrongKind) {
+    if (this.readFailure) {
       console.log(`[data-store] ${this.filename} is readable again; restart the server to save to it`);
       this.readFailure = null;
     }
@@ -277,14 +273,31 @@ export class DataStore<T> {
       this.cache = this.defaultValue;
       return this.cache;
     }
-    let parsed: T;
+    let parsed!: T;
+    // Why the file cannot be used, or null: it will not parse, or it is valid
+    // JSON of a kind no reader expects (`null`, a number, a list where the store
+    // keeps an object, or the reverse; a `null` settings.json made every boot
+    // exit, and a normalizer is only ever handed the kind it was written for).
+    let corrupt: string | null = null;
     try {
       parsed = parseJson(raw, this.filename) as T;
+      const kinds = this.options.kinds ?? [jsonKind(this.defaultValue)];
+      const got = jsonKind(parsed);
+      if (!kinds.includes("other") && !kinds.includes(got)) {
+        const held = got === "other" ? (parsed === null ? "null" : `a ${typeof parsed}`) : KIND_WORDS[got];
+        corrupt = `holds ${held}, not ${kinds.map((k) => KIND_WORDS[k]).join(" or ")}`;
+      }
     } catch (err) {
-      // The file EXISTS but won't parse — corruption (e.g. a truncated write from a
-      // crash). Do NOT silently fall back to defaults and then overwrite it, which
-      // would destroy the data permanently. Preserve the bytes for recovery and log
-      // loudly before continuing from defaults. (Atomic writes above make this rare.)
+      // Where it broke, never the parse message: that quotes the file, and
+      // settings.json can hold credentials (see parse-json.ts).
+      const at = err instanceof JsonParseError && err.line !== null ? `, at line ${err.line}, column ${err.column}` : "";
+      corrupt = `could not be parsed (corrupt${at})`;
+    }
+    if (corrupt !== null) {
+      // Do NOT fall back to defaults and then overwrite the file, which would
+      // destroy the data permanently: its bytes are moved aside for recovery,
+      // the store starts from its defaults, and saves go on. Atomic writes make
+      // a truncated file rare; a hand edit or an older build's restore does not.
       //
       // Defaults are installed BEFORE the rename's await, so a save that lands
       // during the rename replaces them, rather than being overwritten after it.
@@ -293,19 +306,17 @@ export class DataStore<T> {
       // A write already under way counts as one begun since: its file may land
       // during the rename too.
       const writesBefore = this.writesBegun - this.writing;
+      const aside = `${filePath}.corrupt-${Date.now()}`;
       let movedAside = true;
       try {
-        await fs.rename(filePath, `${filePath}.corrupt-${Date.now()}`);
+        await fs.rename(filePath, aside);
       } catch {
         movedAside = false; // best-effort backup; the log below says it failed
       }
-      // Where it broke, never the parse message: that quotes the file, and
-      // settings.json can hold credentials (see parse-json.ts).
-      const at = err instanceof JsonParseError && err.line !== null ? `, at line ${err.line}, column ${err.column}` : "";
       console.error(
         movedAside
-          ? `[data-store] ${this.filename} could not be parsed (corrupt${at}). Backed up to ${this.filename}.corrupt-* and starting fresh — recover history from that copy.`
-          : `[data-store] ${this.filename} could not be parsed (corrupt${at}) and could not be moved aside; starting fresh — copy ${this.filename} somewhere safe before the next save replaces it.`,
+          ? `[data-store] ${scrub(this.filename)} ${scrub(corrupt)}. Moved aside to ${scrub(path.basename(aside))} and starting fresh; recover what it held from that copy.`
+          : `[data-store] ${scrub(this.filename)} ${scrub(corrupt)} and could not be moved aside; starting fresh. Copy ${scrub(this.filename)} somewhere safe before the next save replaces it.`,
       );
       // A save that landed before the rename ran had its file moved aside, not
       // the corrupt one: rewrite what is served once that write is done. Counted
@@ -326,34 +337,6 @@ export class DataStore<T> {
       // reload() empties the cache, and can do it while this waited on the
       // rename. What this load found is still the defaults, not nothing.
       return this.cache ?? this.defaultValue;
-    }
-    // Outside the try on purpose: a normalizer that threw would otherwise be
-    // read as a corrupt file and the operator's data quarantined for a bug of ours.
-    // Valid JSON of a kind no reader expects (`null`, a number, a list where the
-    // store keeps an object, or the reverse): a `null` settings.json made every
-    // boot exit, and a normalizer is only ever handed the kind it was written
-    // for. Read as an unreadable file is: the defaults served, not cached, and
-    // saves refused until a restart, so nothing built on the defaults replaces
-    // the operator's file.
-    const kinds = this.options.kinds ?? [jsonKind(this.defaultValue)];
-    const got = jsonKind(parsed);
-    if (!kinds.includes("other") && !kinds.includes(got)) {
-      const held = got === "other" ? (parsed === null ? "null" : `a ${typeof parsed}`) : KIND_WORDS[got];
-      const failure = new StoreReadError(this.filename, new Error(held), `holds ${held}, not ${kinds.map((k) => KIND_WORDS[k]).join(" or ")}`);
-      if (!this.wrongKind) {
-        this.wrongKind = true;
-        console.error(
-          `[data-store] ${scrub(failure.message, 1000)}. Running on its defaults without saving them, and refusing saves to it until the server restarts. Fix or remove the file, then restart.`,
-        );
-      }
-      this.readFailure = failure;
-      this.servedDefaults ??= failure;
-      return this.defaultValue;
-    }
-    if (this.wrongKind) {
-      console.log(`[data-store] ${this.filename} is readable again; restart the server to save to it`);
-      this.wrongKind = false;
-      this.readFailure = null;
     }
     // Outside the try on purpose: a normalizer that threw would otherwise be
     // read as a corrupt file and the operator's data quarantined for a bug of ours.

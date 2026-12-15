@@ -844,10 +844,12 @@ describe("update() skips the write when the mutator changed nothing", () => {
 
 describe("a file holding valid JSON of a kind the store does not keep", () => {
   // A `null` settings.json made every boot exit: readers took the parsed null
-  // as the settings. Read as an unreadable file is: defaults served, saves
-  // refused until a restart, the file left as it is.
+  // as the settings. It goes the way a file that will not parse goes: moved
+  // aside whole to `<file>.corrupt-*`, the defaults served, and saves taken.
+  // Refusing saves instead locked the store until someone edited the file:
+  // a null messages.json answered 503 to every message, restart or not.
   for (const [what, json] of [["null", "null"], ["a number", "5"], ["a list", "[1, null]"]] as const) {
-    test(`${what} in an object store: defaults, saves refused, file untouched`, async () => {
+    test(`${what} in an object store: moved aside whole, defaults, and saves taken`, async () => {
       const { store, file } = freshStore();
       await fs.mkdir(DATA_DIR, { recursive: true });
       await fs.writeFile(file, json);
@@ -860,10 +862,15 @@ describe("a file holding valid JSON of a kind the store does not keep", () => {
       } finally {
         console.error = real;
       }
-      assert.equal(errors.filter((l) => l.includes(`${path.basename(file)} holds`)).length, 1, errors.join("\n"));
-      assert.ok(store.refusingSaves(), "saves are not refused");
-      await assert.rejects(() => store.save({ count: 1, items: [] }));
-      assert.equal(await fs.readFile(file, "utf8"), json);
+      const said = errors.filter((l) => l.startsWith(`[data-store] ${path.basename(file)} holds`));
+      assert.equal(said.length, 1, errors.join("\n"));
+      const aside = (await fs.readdir(DATA_DIR)).filter((f) => f.startsWith(`${path.basename(file)}.corrupt-`));
+      assert.equal(aside.length, 1, `copies: ${aside.join(", ")}`);
+      assert.ok(said[0]!.includes(aside[0]!), `the line does not name the copy: ${said[0]}`);
+      assert.equal(await fs.readFile(path.join(DATA_DIR, aside[0]!), "utf8"), json, "the copy lost the bytes");
+      assert.equal(store.refusingSaves(), null, "saves are refused");
+      await store.save({ count: 1, items: [] });
+      assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")), { count: 1, items: [] });
     });
   }
 
