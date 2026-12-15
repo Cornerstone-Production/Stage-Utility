@@ -131,7 +131,8 @@ const BAD: Record<string, { value: unknown; says: string }> = {
   },
   "automation-settings.json": { value: { simulate: "no" }, says: "simulate" },
   "baptism-triggers.json": { value: { "plan-1": "item-1" }, says: "plan-1" },
-  "bar-config.json": { value: { items: ["clock", 5] }, says: "items" },
+  // Only a file that is not an object: an item that is not text is dropped (config-restore-clean.test.ts).
+  "bar-config.json": { value: ["clock"], says: "must be an object" },
   "history-milestones.json": { value: [{ id: "m1", date: "soon", label: "Launch" }], says: "date" },
   "host-names.json": { value: { accepted: [{ name: "192.0.2.1", source: "added" }], dismissed: [] }, says: "192.0.2.1" },
   "kiosk-devices.json": { value: [{ id: "", token: "", outputId: "1", macs: [] }], says: "device id" },

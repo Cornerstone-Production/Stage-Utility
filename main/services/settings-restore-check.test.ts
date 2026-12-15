@@ -22,7 +22,7 @@ const SCREEN = { id: "1", name: "Main", viewId: null };
 
 const CASES: Record<string, Case> = {
   accentColor: { bad: "red", says: "#rrggbb" },
-  allowedServiceTypeIds: { in: ["1501", 123], out: ["1501"] },
+  allowedServiceTypeIds: { in: ["1501", 123, "9".repeat(65), "a\nb"], out: ["1501"] },
   appIcon: { bad: "javascript:alert(1)", says: "PNG data URL" },
   appIcon192: { bad: "https://example.org/x.png", says: "PNG data URL" },
   appIcon512: { bad: 5, says: "PNG data URL" },
@@ -49,7 +49,7 @@ const CASES: Record<string, Case> = {
   captionChannelColors: { in: { Pastor: " ffcc00 ", Band: "#00ff00" }, out: { Pastor: "#ffcc00", Band: "#00ff00" } },
   cardHairlineRaised: { bad: "yes", says: "true or false" },
   checklistNoteCategories: { bad: "Band", says: "list" },
-  checklistNoteTeams: { bad: [1], says: "list of text" },
+  checklistNoteTeams: { in: [1, "Band"], out: ["Band"] },
   defaultAvatar: { bad: "http://example.org/a.png", says: "image" },
   defaultAvatarCrop: { in: "x", out: null },
   defaultAvatarOriginal: { bad: 1, says: "image" },

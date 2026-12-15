@@ -1,7 +1,8 @@
-// A stored list of allowed service types holding something other than text:
+// A stored list of allowed service types holding something a restore drops (an
+// entry that is not text, an id past the route's 64 characters):
 // the boot check names it on [settings] and leaves the file as it is
 // (config-snapshot checkOnDisk), and the controller reads the list without it,
-// as a restore would keep it (settings-restore-check's `texts`). Before, a
+// as a restore would keep it (restore-check's boundedNames). Before, a
 // hand-edited 7 was held in state and broadcast to every page.
 //
 // The file is written before the controller is imported, so its first read is
@@ -15,7 +16,7 @@ import { captureConsole } from "./fixtures/capture-console.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-allowed-ids-boot-", { home: true });
-const STORED = ["1501", 7, { id: "x" }, "1502"];
+const STORED = ["1501", 7, { id: "x" }, "9".repeat(65), "1502"];
 await fs.writeFile(path.join(TMP, "settings.json"), JSON.stringify({ outputs: [], allowedServiceTypeIds: STORED }));
 await fs.writeFile(path.join(TMP, "views.json"), "[]");
 
@@ -32,12 +33,13 @@ after(() => {
 
 const storedIds = async (): Promise<unknown> => JSON.parse(await fs.readFile(path.join(TMP, "settings.json"), "utf8")).allowedServiceTypeIds;
 
-test("boot names the entries that are not text, holds only the text ones, and leaves the file as it is", async (t) => {
+test("boot names the entries a restore would drop, holds only the rest, and leaves the file as it is", async (t) => {
   const lines = captureConsole(t, "warn");
   await configSnapshot.checkOnDisk();
   const said = lines.filter((l) => l.startsWith("[settings] stored allowedServiceTypeIds"));
-  assert.equal(said.length, 1, lines.join("\n"));
-  assert.match(said[0]!, /2 entry or entries that are not text dropped/);
+  assert.equal(said.length, 2, lines.join("\n"));
+  assert.match(said[0]!, /2 not text/);
+  assert.match(said[1]!, /1 not one line of at most 64 characters/);
 
   await stageController.init();
   assert.deepEqual(stageController.getState().allowedServiceTypeIds, ["1501", "1502"], "an entry that is not text was held in state");

@@ -545,11 +545,14 @@ are the exception: one bad field in them never refuses the restore.
   its default. A name that is not one line of at most 80 characters is cut to
   one, as a screen's is (a screen with no name at all is restored under its id).
   An entry that is not a view at all is kept for the reader to skip.
-- **Settings lists of text.** In the service-type allowlist and the sound-level
-  metrics, an entry that is not text is dropped, and a value that is not a list is
-  left out, so it runs at its default. A service-type allowlist already on disk
-  with such an entry is named at start-up on `[settings]` and read without it; the
-  file loses it the next time the allowlist is saved.
+- **Settings lists of text.** The service-type allowlist, the sound-level
+  metrics and the plan-note categories and teams are held to their save bounds
+  (the allowlist to 500 ids of up to 64 characters): an entry that is not text, or
+  not one line within the length, is dropped, and so is the tail past the count,
+  a line for each. An allowlist or metrics value that is not a list is left out,
+  so it runs at its default. A service-type allowlist already on disk with such an
+  entry is named at start-up on `[settings]` and read without it; the file loses
+  it the next time the allowlist is saved.
 - **Notes.** A note's text that is not text, or checklist rows that are not
   `{id, text, done}`, is dropped and the rest of that note kept; an entry whose
   key is not an object id is left out.
@@ -558,7 +561,8 @@ are the exception: one bad field in them never refuses the restore.
   group whose object is not an object, or either with no text id, is left out; a
   name that is not text is restored as the id.
 - **Context bar.** An item set that is not a list is kept as stored and read as no
-  items.
+  items; in one that is, an item that is not text, or past the bar's bounds, is
+  dropped.
 - **ServiceCue.** A field that fails its check is dropped (a malformed layout
   address or `autoNamed`, a service type id or a role member that is not text, a
   role with no id or name), restored as empty (service type ids or members that are

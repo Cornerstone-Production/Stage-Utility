@@ -46,6 +46,8 @@ import {
   CAPTION_COLOR,
   ICON_COLOR,
   ICON_GLYPH,
+  MAX_SERVICE_TYPE_ID,
+  MAX_SERVICE_TYPE_IDS,
   MAX_TESTIMONY_KEYWORD,
   PCO_REFRESH_MIN,
   RECONNECT_RANGES,
@@ -757,13 +759,15 @@ export class StageController {
     // the ids came from, they match nothing — so a fresh install could not pick
     // a service type at all, with an empty picker and nothing to explain it.
     //
-    // Only the text entries, as a restore keeps them (settings-restore-check's
-    // `texts`). The boot check names an entry that is not text on a [settings]
-    // line and leaves the file as it is, so this read is what keeps a number or
-    // an object a hand edit put there out of every comparison and broadcast.
-    // The file loses it the next time the allowlist itself is saved.
+    // Only what a restore keeps (boundedNames): ids that are text of one line
+    // within the route's bounds. The boot check names the rest on a [settings]
+    // line and leaves the file as it is, so this read is what keeps a number, an
+    // object or a 2 MB id a hand edit put there out of every comparison and
+    // broadcast. The file loses it the next time the allowlist itself is saved.
     const allowedServiceTypeIds: string[] = Array.isArray(settings.allowedServiceTypeIds)
-      ? (settings.allowedServiceTypeIds as unknown[]).filter((id): id is string => typeof id === "string")
+      ? (settings.allowedServiceTypeIds as unknown[])
+          .filter((id): id is string => typeof id === "string" && isOneLine(id, MAX_SERVICE_TYPE_ID))
+          .slice(0, MAX_SERVICE_TYPE_IDS)
       : [];
 
     this.state = {

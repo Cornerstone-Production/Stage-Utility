@@ -67,13 +67,23 @@ describe("a restored view or screen name a rename would refuse", () => {
 });
 
 describe("a restored settings list of text", () => {
-  it("drops an entry that is not text, on one line, and the backup restores", async (t) => {
+  it("drops an entry that is not text, and an id past the route's 64 characters, a line each, and the backup restores", async (t) => {
     const lines = captureConsole(t, "warn");
-    await configSnapshot.apply(bundle({ "settings.json": { allowedServiceTypeIds: ["1501", 7, null], splVisibleMetrics: "laeq" } }));
+    const huge = "9".repeat(2 * 1024 * 1024);
+    await configSnapshot.apply(bundle({ "settings.json": { allowedServiceTypeIds: ["1501", 7, null, huge], splVisibleMetrics: "laeq" } }));
     const settings = await onDisk("settings.json");
     assert.deepEqual(settings.allowedServiceTypeIds, ["1501"]);
     assert.equal(settings.splVisibleMetrics, undefined);
-    assert.equal(said(lines).length, 2, said(lines).join("\n"));
+    assert.equal(said(lines).length, 3, said(lines).join("\n"));
+    assert.ok(said(lines).every((l) => l.length < 1000), "a line carried the 2 MB id");
+  });
+
+  it("keeps the first 500 ids of the allowlist, on one line", async (t) => {
+    const lines = captureConsole(t, "warn");
+    const ids = Array.from({ length: 501 }, (_, i) => String(i));
+    await configSnapshot.apply(bundle({ "settings.json": { allowedServiceTypeIds: ids } }));
+    assert.deepEqual((await onDisk("settings.json")).allowedServiceTypeIds, ids.slice(0, 500));
+    assert.equal(said(lines).length, 1, said(lines).join("\n"));
   });
 });
 
@@ -113,6 +123,15 @@ describe("restored saved layouts and groups", () => {
     assert.deepEqual((await onDisk("layout-templates.json")).map((e: { id: string }) => e.id), ["t-1"]);
     assert.deepEqual((await onDisk("layout-groups.json")).map((e: { id: string; name: string }) => [e.id, e.name]), [["g-1", "g-1"]]);
     assert.equal(said(lines).length, 3, said(lines).join("\n"));
+  });
+});
+
+describe("a restored bar-config.json", () => {
+  it("drops an item that is not text, on one line, and the backup restores", async (t) => {
+    const lines = captureConsole(t, "warn");
+    await configSnapshot.apply(bundle({ "bar-config.json": { items: ["clock", 5], mobileItems: [], schema: 1 } }));
+    assert.deepEqual((await onDisk("bar-config.json")).items, ["clock"]);
+    assert.equal(said(lines).length, 1, said(lines).join("\n"));
   });
 });
 

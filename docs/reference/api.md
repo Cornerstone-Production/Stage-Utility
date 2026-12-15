@@ -100,7 +100,7 @@ stage-plot image, 25 MB for a stage-plot PDF), 64 MB for a bundle (`/api/config/
 | POST | `/api/live/next` | PCO Services Live: go to the next item (like PCO's timer). Answers `{ok: true}`; `400` with Planning Center not configured |
 | POST | `/api/live/previous` | PCO Services Live: go to the previous item; `400` with Planning Center not configured |
 | GET | `/api/pco/live` | Planning Center Live's current item and mode, fetched from Planning Center on each call — the payload the `pco:live` channel pushes. `null` with no credentials or no plan selected |
-| POST | `/api/allowed-service-types` | Set the allowlist: `{ids: string[]}`, at most 500 ids of up to 64 characters each (`400` otherwise, an id that is not text included). Answers the state. A restore drops an entry that is not text on one `[config-snapshot]` line |
+| POST | `/api/allowed-service-types` | Set the allowlist: `{ids: string[]}`, at most 500 ids of up to 64 characters each (`400` otherwise, an id that is not text included). Answers the state. A restore drops an entry that is not text or past those bounds, on a `[config-snapshot]` line |
 | POST | `/api/plan-switcher-mode` | How the Mic slots page's plan switcher steps (`{mode: "within-type" \| "upcoming"}`). Editor-only — it changes nothing the screens follow |
 | POST | `/api/slots` | Save the slots of the board a display shows (`{slots, displayId?}`; `400` when `slots` is not a [list of slots](#slot-boards), `404` for a `displayId` that names no display or a display showing no board, and the primary display when it is omitted). An alias onto the [board](#slot-boards) |
 | POST | `/api/show-qr` | Toggle the connect QR on the display |

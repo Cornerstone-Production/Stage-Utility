@@ -21,6 +21,7 @@ import { NOTES_CONTENT_ERROR, readNotes } from "../../types/notes.js";
 import { errorMessage } from "../errors.js";
 import { replyMessage, replyStatus } from "../reply-error.js";
 import { scrub } from "../scrub.js";
+import { MAX_SERVICE_TYPE_ID, MAX_SERVICE_TYPE_IDS } from "../settings-rules.js";
 import { isNameList, isStringList } from "../../types/is-record.js";
 import { type RouteCtx, json, error, BodyTooLargeError, isDisplayKind, MAX_CONFIG_BODY_BYTES, readJsonObject, replyFailure, typedFields } from "./context.js";
 import { isLayoutBody, isLayoutObjectBody, isSlotsLayoutBody, LAYOUT_BODY_ERROR, nameProblem, type ViewSurface } from "../../types/views.js";
@@ -33,10 +34,6 @@ import { attachmentDisposition, datedExportFilename } from "../export-filename.j
 import { answerScreenWriteFailure, readCreateScreenBody, refuseMode } from "./screen-write.js";
 
 const IDS_ERROR = "body.ids must be a list of ids, each one text";
-/** Most service types the allowlist holds, and the longest id in it: a Planning
- *  Center id is a number of a few digits. */
-const MAX_SERVICE_TYPE_IDS = 500;
-const MAX_SERVICE_TYPE_ID = 64;
 
 /** `stage-utility-view-left-mic-display-2026-08-17.json`. */
 export function exportFilename(name: string, now: Date): string {

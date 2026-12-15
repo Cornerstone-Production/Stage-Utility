@@ -128,16 +128,21 @@ export function textList(v: unknown, what: string): string[] {
 
 /**
  * A list of names held to the bounds a save applies (isNameList), restored around
- * rather than refused: names past them are dropped, and so is the tail past
- * `maxItems`, said once on [config-snapshot].
+ * rather than refused: an entry that is not text is dropped, so is a name that is
+ * not one line of at most `maxLen` characters, and so is the tail past
+ * `maxItems`, each kind of drop on its own line. Only a value that is not a list
+ * is refused.
  */
 export function boundedNames(v: unknown, what: string, maxItems: number, maxLen: number, area: string): string[] {
-  const list = textList(v, what);
-  const kept = list.filter((s) => isOneLine(s, maxLen)).slice(0, maxItems);
-  if (kept.length < list.length) {
-    restoredAround(area, what, `${list.length} names`, `${list.length - kept.length} past ${maxItems} names of ${maxLen} characters on one line dropped, the rest kept`);
+  const list = asArray(v, what);
+  const texts = list.filter((s): s is string => typeof s === "string");
+  if (texts.length < list.length) restoredAround(area, what, list.filter((s) => typeof s !== "string"), `${list.length - texts.length} not text; dropped, the rest kept`);
+  const fit = texts.filter((s) => isOneLine(s, maxLen));
+  if (fit.length < texts.length) {
+    restoredAround(area, what, `${texts.length - fit.length} names`, `${texts.length - fit.length} not one line of at most ${maxLen} characters; dropped, the rest kept`);
   }
-  return kept;
+  if (fit.length > maxItems) restoredAround(area, what, `${fit.length} names`, `the ${fit.length - maxItems} past the first ${maxItems} dropped`);
+  return fit.slice(0, maxItems);
 }
 
 /** Refuse an object keyed by a name that reaches the prototype chain. */
