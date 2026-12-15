@@ -212,7 +212,7 @@ things during a service, not turned on before one.
 Pairs are matched **within a page**: "Conf TVs ON" on two auditoriums' pages are
 different televisions, and crossing them is the kind of mistake found out during
 setup. When the same label does appear on two pages, both commands are named after
-their page so neither is lost.
+their page. If a name still clashes, Stage Utility adds a number before it.
 
 The dialog opens on **Pick by page**: choose a page and it is drawn as Companion draws
 it, and a click on a key ticks it. Clicking half of an ON/OFF pair ticks both keys,

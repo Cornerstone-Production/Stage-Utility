@@ -32,6 +32,7 @@ import {
   learnableConnections,
 } from "./companion-state-source.js";
 import { collapse, slugForCue } from "./cue-slug.js";
+import { firstFree } from "./first-free.js";
 import { isRecord } from "../types/is-record.js";
 
 /** One pressable Companion button, at the coordinates the press API takes. */
@@ -917,22 +918,14 @@ export function isSuggestedPair(pair: CompanionPair): boolean {
  * `projectors` from being page-qualified by a single button labelled
  * "Projectors", which collides with neither half.
  *
- * Only the CLASHING offers grow a prefix. Naming every cue after its page would
- * make `main_tvs_pjs_projectors_on` the normal case, which is a thing nobody will
- * say out loud.
+ * If qualifying by page still leaves a collision, a number goes before the
+ * qualified name. This also keeps a button's trailing direction word available
+ * for togglePairSlug to strip when the button is imported as a toggle.
  */
 export interface CueSlugs {
-  /** A pair's base name, keyed `<page>:<base slug>`. The halves add `_on`/`_off`. */
-  pairs: Map<string, string>;
-  /**
-   * A single button's whole cue name, keyed `<page>:<row>:<col>`.
-   *
-   * Keyed by COORDINATES rather than by slug, because two buttons on the same
-   * page can perfectly well carry the same label — and unlike a pair, there is
-   * nothing else to tell them apart. Both get the same name, and the second is
-   * skipped on import and reported, which is the honest answer: nothing here
-   * can name them differently.
-   */
+  /** A pair's base name, keyed by the pair itself. The halves add `_on`/`_off`. */
+  pairs: Map<CompanionPair, string>;
+  /** A single button's whole cue name, keyed `<page>:<row>:<col>`. */
   buttons: Map<string, string>;
 }
 
@@ -942,11 +935,9 @@ export function cueSlugs(
 ): CueSlugs {
   /** One offer, reduced to the names it would claim and how to qualify them. */
   interface Offer {
-    key: string;
-    kind: "pair" | "button";
+    key: CompanionPair | string;
     base: string;
-    /** The cue names this offer would create. Empty when it would create none. */
-    names: string[];
+    suffixes: string[];
     pageName: string;
   }
 
@@ -954,10 +945,9 @@ export function cueSlugs(
   for (const p of pairs) {
     const base = slugForCue(p.base);
     offers.push({
-      key: `${p.page}:${base}`,
-      kind: "pair",
+      key: p,
       base,
-      names: base ? [`${base}_on`, `${base}_off`] : [],
+      suffixes: base ? ["_on", "_off"] : [],
       pageName: p.pageName,
     });
   }
@@ -965,24 +955,38 @@ export function cueSlugs(
     const base = slugForCue(b.label);
     offers.push({
       key: `${b.page}:${b.row}:${b.col}`,
-      kind: "button",
       base,
-      names: base ? [base] : [],
+      suffixes: base ? [""] : [],
       pageName: b.pageName,
     });
   }
 
   const counts = new Map<string, number>();
   for (const offer of offers) {
-    for (const name of offer.names) counts.set(name, (counts.get(name) ?? 0) + 1);
+    for (const suffix of offer.suffixes) {
+      const name = offer.base + suffix;
+      counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
   }
 
-  const out: CueSlugs = { pairs: new Map(), buttons: new Map() };
-  for (const offer of offers) {
-    const clashes = offer.names.some((n) => (counts.get(n) ?? 0) > 1);
+  const proposed = offers.map((offer) => {
+    const clashes = offer.suffixes.some((suffix) => (counts.get(offer.base + suffix) ?? 0) > 1);
     const page = slugForCue(offer.pageName);
-    const unique = clashes && page ? `${page}_${offer.base}` : offer.base;
-    (offer.kind === "pair" ? out.pairs : out.buttons).set(offer.key, offer.base ? unique : "");
+    return { ...offer, preferred: clashes && page ? `${page}_${offer.base}` : offer.base, clashes };
+  });
+  // Keep plain names first, then resolve page-qualified ties in offer order.
+  proposed.sort((a, b) => Number(a.clashes) - Number(b.clashes));
+  const reserved = new Set(proposed.flatMap(({ preferred, suffixes }) => suffixes.map((s) => preferred + s)));
+  const used = new Set<string>();
+  const out: CueSlugs = { pairs: new Map(), buttons: new Map() };
+  for (const { key, preferred, suffixes } of proposed) {
+    const unique = firstFree(preferred, (candidate) => suffixes.some((suffix) => {
+      const name = candidate + suffix;
+      return used.has(name) || (candidate !== preferred && reserved.has(name));
+    }), (base, n) => `${n}_${base}`);
+    for (const suffix of suffixes) used.add(unique + suffix);
+    if (typeof key === "string") out.buttons.set(key, unique);
+    else out.pairs.set(key, unique);
   }
   return out;
 }
@@ -1036,7 +1040,7 @@ export function importedCues(buttons: readonly CompanionButton[]): Map<string, I
   const singles = singleButtons(buttons, pairs);
   const slugs = cueSlugs(pairs, singles);
   for (const p of pairs) {
-    const base = slugs.pairs.get(`${p.page}:${slugForCue(p.base)}`) ?? "";
+    const base = slugs.pairs.get(p) ?? "";
     for (const [half, button] of [["on", p.on], ["off", p.off]] as const) {
       out.set(key(button), {
         slug: base ? `${base}_${half}` : "",

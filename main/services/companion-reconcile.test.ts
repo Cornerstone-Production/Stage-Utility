@@ -726,10 +726,7 @@ describe("a button somebody renamed", () => {
     assert.match(r.changes[0]!.renameLog ?? "", /lobby_tvs is taken/);
   });
 
-  test("two buttons relabelled to the SAME words rename only the first", () => {
-    // Both land on one name. The second rename would be refused by the engine
-    // anyway; deciding it here means it is refused with a sentence instead of an
-    // exception.
+  test("two buttons relabelled to the same words get distinct import names", () => {
     const before = parse(doc());
     const d = doc();
     relabel(d, "1", [2, 3], "Record Cam");
@@ -744,8 +741,7 @@ describe("a button somebody renamed", () => {
     ]);
 
     const names = r.changes.map((c) => String(c.triggerPatch?.name ?? ""));
-    assert.deepEqual(names, ["room_a_screens_record_cam", ""]);
-    assert.match(r.changes[1]!.renameLog ?? "", /room_a_screens_record_cam is taken; name kept/);
+    assert.deepEqual(names, ["2_room_a_screens_record_cam", "room_a_screens_record_cam"]);
   });
 
   test("a MISSING button never renames anything", () => {
