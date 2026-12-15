@@ -742,9 +742,9 @@ starts, before it has been given the feed.
 |--------|------|---------|
 | GET | `/api/branding/source?target=app\|empty\|avatar\|icon` | Original (un-cropped) upload and saved crop for the logo, empty-slot image, default avatar or tab and home-screen icon: `{original, crop}`, plus `art` (the square the sizes are drawn from) for the icon. Images come back as `/branding-images/…` references |
 | POST | `/api/branding` | Update branding; any of `{name, monochrome, accentColor, logo, logoOriginal, emptyLogo, emptyLogoOriginal, avatar, avatarOriginal, logoCrop, emptyLogoCrop, avatarCrop, icon, iconBackground, iconTabBackground}`. `accentColor` is `#rrggbb` or `null`; each image is a PNG, JPEG, GIF, WebP or SVG data URL (under about 1.5 MB) or `null` to clear, and an `…Original` may instead be the `/branding-images/…` reference `/api/branding/source` returned, if that file is stored; each crop is `{scale, x, y}` with a positive finite scale and finite coordinates, or `null` to clear the crop. A malformed crop returns `400` and leaves the saved crop intact. `icon` is `null` to remove the custom tab and home-screen icon, or a complete set `{art, original, crop, background, tabBackground, apple, any192, any512, maskable}`: `background` (the home screen's) is `#rrggbb`, never `none`; `tabBackground` is `#rrggbb` or `none` (the logo alone; also what an omitted field means); `original` (a data URL or a stored reference) and `crop` may be `null`, and the same crop rules apply to `icon.crop`. Every other image is a PNG data URL, `apple` exactly 180 x 180, `any192` 192 x 192, `any512` and `maskable` 512 x 512, `art` any square size. An incomplete set or a wrong size is refused whole. A new PNG, JPEG, GIF or WebP upload with an unreadable dimension header, more than 8000 pixels on either edge, or more than 64 million canvas pixels returns `400` with a sentence naming the field. The server reads the header without decoding the image. SVG uploads are subject to the byte limit. `iconTabBackground` (`#rrggbb` or `none`) changes only the tab icon's background, which the browser draws from the stored art, so none of the images change. `iconBackground` (`#rrggbb` only) changes only the home-screen colour: the four images keep the colour they were drawn in (state's `appIconDrawnBackground`) until Branding next opens, sees the two differ and saves a whole `icon` drawn in the new one. Each is `400` with no custom icon set and when sent beside `icon`, and each is small enough to go out as a keepalive request when the page closes. Anything else is `400` naming the field. Up to 24 MB of body. Answers the state |
-| GET | `/api/events` | Multiplexed Server-Sent Events stream — see [Channels](#channels) |
+| GET | `/api/events` | Multiplexed Server-Sent Events stream — see [Channels](#channels). With 256 streams already open the server answers `503`, `too many event streams are open on this server`, until one closes |
 | POST | `/api/events/subscribe` | Set the channels a connection wants (`{cid, channels: string[]}`). Answers `{ok}`, false when either is missing, in which case nothing changes. `400` for a `cid` that is empty or over 128 characters, more than 128 channels, or a channel name over 64 characters. A report waits for the stream or poll client with its `cid`. One still unclaimed after a minute is dropped by the next report to arrive, and at most 256 wait at once; a client whose report was dropped is sent every channel |
-| GET | `/api/events/poll?cid=&since=` | The same channels, collected by polling — see [Polling](#polling) |
+| GET | `/api/events/poll?cid=&since=` | The same channels, collected by polling — see [Polling](#polling). With 64 poll clients held, a new `cid` is `503`, `too many poll clients on this server`; a `cid` already held is still answered |
 
 ### Stage plots
 
@@ -831,7 +831,12 @@ rather than buffered.
 Both transports are counted on [`/log`](../ops/updates-and-logs.md), at most one
 line every 10 seconds and always the count they settled on:
 `[events] 3 streams, 1 poll client (was 2 streams, 1 poll client)`. A poll client
-is counted until 30 seconds pass with no poll from it. Reports nothing
+is counted until 30 seconds pass with no poll from it. A client refused past
+either cap is `[events] event streams: refused one, 256 are open, the most this
+server holds` (or `poll clients: refused one, 64 are polling, …`): the first at
+once, then a reminder with the count every five minutes while refusals go on, and
+`[events] event streams: recovered …` once clients have been taken again for two
+minutes. Reports nothing
 claimed are counted on `[events] dropped N channel reports …` when the report
 that drops them arrives: the first such line at once, then at most one a minute.
 

@@ -246,6 +246,11 @@ export class EventPollHub {
     return this.clients.size;
   }
 
+  /** Whether `cid` is a live poll client: one past the cap is still answered. */
+  holds(cid: string): boolean {
+    return this.clients.has(cid);
+  }
+
   /** For tests: is the expiry sweep armed? */
   sweepRunning(): boolean {
     return this.sweepTimer !== null;

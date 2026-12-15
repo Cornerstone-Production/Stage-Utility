@@ -58,6 +58,7 @@ import { serviceCueListsState } from "./servicecue-lists-changed.js";
 import { calendarBroadcaster, CALENDAR_CHANNEL } from "./calendar-broadcaster.js";
 import { SSE_HEARTBEAT_FRAME, SSE_HEARTBEAT_MS } from "../types/sse.js";
 import { plural } from "./plural.js";
+import { RepeatLog } from "./repeat-log.js";
 import { armTimeout, cleared, clearedInterval } from "./timers.js";
 
 /**
@@ -101,6 +102,46 @@ setKnownOutputIds(() => new Set((stageController.getState().outputs ?? []).map((
 
 // SSE client set — each entry is the ServerResponse for an open /api/events stream.
 const sseClients = new Set<http.ServerResponse>();
+
+/**
+ * The most event streams this process holds; the next is refused 503.
+ *
+ * A large install is around a hundred clients: dozens of screens, a stream per
+ * operator browser (its tabs share one), Companion modules and Home Assistant.
+ * A screen whose network blips holds a second stream until the heartbeat reaps
+ * the first, so twice that, and some, is the headroom. The other bound is memory:
+ * a stream that stops reading holds up to SSE_MAX_BUFFER_BYTES (2 MB) before it
+ * is dropped, so 256 is at most 512 MB held on a Pi, where nothing bounded it.
+ */
+export const MAX_EVENT_STREAMS = 256;
+/**
+ * The most poll clients this process holds; a new cid past it is refused 503,
+ * one already held keeps polling. The poll transport is for the few panels whose
+ * browser cannot hold a stream, and a page load mints a new cid that is held for
+ * 30 s, so 64 is a dozen panels each reloading several times inside that.
+ */
+export const MAX_POLL_CLIENTS = 64;
+
+// A refusal is always news, once: the first of a run at once, then a reminder
+// with the count every five minutes while refusals go on, and a line when
+// clients have been taken again for two minutes. A kiosk refused in a loop all
+// night is a few hundred lines, not one per attempt.
+const REFUSAL_REMIND_MS = 5 * 60_000;
+const streamRefusals = new RepeatLog("[events] event streams:", undefined, REFUSAL_REMIND_MS);
+const pollRefusals = new RepeatLog("[events] poll clients:", undefined, REFUSAL_REMIND_MS);
+
+/** Refuse a client past a cap: 503 with the reason, and the line, if this one is news. */
+function refuse(res: http.ServerResponse, refusals: RepeatLog, what: string, reason: string): void {
+  const { line } = refusals.fail(what, Date.now());
+  if (line) console.warn(scrub(line));
+  error(res, reason, 503);
+}
+
+/** A client was taken: ends a run of refusals once it has held. */
+function taken(refusals: RepeatLog): void {
+  const { line } = refusals.ok(Date.now());
+  if (line) console.log(scrub(line));
+}
 /** The Host each stream was opened by, so turning host-name refusal on can close
  *  one a page opened by a name that is now refused. */
 const sseHost = new WeakMap<http.ServerResponse, string | undefined>();
@@ -469,6 +510,11 @@ export function stopEventStream(): void {
 
 /** `GET /api/events`: open a stream, send it the hello burst and hold it. */
 export function openEventStream(req: http.IncomingMessage, res: http.ServerResponse, url: URL): void {
+  if (sseClients.size >= MAX_EVENT_STREAMS) {
+    refuse(res, streamRefusals, `refused one, ${sseClients.size} are open, the most this server holds`, "too many event streams are open on this server");
+    return;
+  }
+  taken(streamRefusals);
   res.writeHead(200, {
     "Content-Type": "text/event-stream",
     "Cache-Control": "no-cache",
@@ -524,6 +570,11 @@ export function pollEvents(res: http.ServerResponse, url: URL): void {
     error(res, `cid is required, at most ${MAX_CID_LENGTH} characters`, 400);
     return;
   }
+  if (!eventPoll.holds(cid) && eventPoll.clientCount() >= MAX_POLL_CLIENTS) {
+    refuse(res, pollRefusals, `refused one, ${eventPoll.clientCount()} are polling, the most this server holds`, "too many poll clients on this server");
+    return;
+  }
+  taken(pollRefusals);
   const since = queryNumber(url, "since");
   // Held while this client keeps polling; the hub's expiry releases it.
   channelReports.claim(cid, POLL_CLAIM);
