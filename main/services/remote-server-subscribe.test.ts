@@ -17,7 +17,8 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-subscribe-", { home: true });
 
-const { RemoteServer, channelReports } = await import("./remote-server.js");
+const { RemoteServer } = await import("./remote-server.js");
+const { channelReports } = await import("./event-stream.js");
 const { channelNamedByClient } = await import("./broadcaster.js");
 const { MAX_CHANNELS, MAX_CID_LENGTH, MAX_SUBSCRIBE_BODY_BYTES, MAX_UNCLAIMED, UNCLAIMED_TTL_MS } = await import("./channel-reports.js");
 

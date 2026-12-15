@@ -13,7 +13,7 @@ Orientation for working in the codebase.
 ├── vite.config.ts             # Multi-page build + dev proxy + React Compiler
 ├── vite.servicecue.config.ts  # The public ServiceCue page's own build, into publish/servicecue/public/
 ├── main/                      # Backend
-│   ├── services/              # stage-controller, remote-server, pco-http,
+│   ├── services/              # stage-controller, remote-server, event-stream, static-files, pco-http,
 │   │   │                      #   pco-services-api, pco-live, live-poller, one <id>-service.ts per integration,
 │   │   │                      #   integration-manager, the automation engine,
 │   │   │                      #   the recorders, the stores, encryption, broadcaster
