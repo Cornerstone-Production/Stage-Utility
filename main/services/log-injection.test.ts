@@ -43,7 +43,10 @@ import { readdirSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 
+import ts from "typescript";
+
 import { consoleCalls, describeOffender, formatStringOffenders, logOffenders } from "./console-scan.js";
+import { REPO, scanSource } from "./fixtures/ast-scan.js";
 import { scrub, scrubError } from "./scrub.js";
 import { fileURLToPath } from "node:url";
 
@@ -950,5 +953,92 @@ describe("an error never reaches console unscrubbed anywhere under main/", () =>
 
   it("keeps the list sorted", () => {
     assert.deepEqual(UNSCRUBBED_ERRORS_LEFT, [...UNSCRUBBED_ERRORS_LEFT].sort());
+  });
+});
+
+/**
+ * Every JSON.parse and Response.json() under main/ (and server.ts) that neither
+ * goes through parse-json.ts nor sits directly in a try whose catch takes no
+ * binding, as `<file>:<function>`, one per line, sorted. Empty: a new one goes
+ * through parseJson instead, or on this list with the reason it holds nothing
+ * that may not be logged.
+ *
+ * V8's parse message quotes the text around the fault, and the texts parsed here
+ * include settings.json, config snapshots and token answers: credentials. A raw
+ * parse whose error escapes reaches the log however it travels (logged, as a
+ * cause, rejected to a caller that logs, in a reply), which no scan of console
+ * calls can follow. So the rule is on the parse: its error either never gets a
+ * name or is a JsonParseError, which says where and never what.
+ */
+const RAW_PARSES_LEFT: string[] = [];
+
+describe("a JSON parse error never carries the text it failed on", () => {
+  const isFunctionLike = (n: ts.Node): boolean =>
+    ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isArrowFunction(n) || ts.isMethodDeclaration(n) ||
+    ts.isConstructorDeclaration(n) || ts.isGetAccessorDeclaration(n) || ts.isSetAccessorDeclaration(n);
+
+  /** `JSON.parse` (the reference, so `.then(JSON.parse)` counts) or a no-argument `.json()` call. */
+  const isRawParse = (n: ts.Node): boolean =>
+    (ts.isPropertyAccessExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "JSON" && n.name.text === "parse") ||
+    (ts.isCallExpression(n) && n.arguments.length === 0 && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "json");
+
+  /** Is the error this parse can throw dropped unnamed: `.json().catch(() => …)`, or the
+   *  nearest try in the same function has a catch with no binding? */
+  const errorDropped = (raw: ts.Node): boolean => {
+    const call = ts.isCallExpression(raw) ? raw : ts.isCallExpression(raw.parent) && raw.parent.expression === raw ? raw.parent : null;
+    if (!call) return false;
+    const via = call.parent;
+    if (ts.isPropertyAccessExpression(via) && via.name.text === "catch" && ts.isCallExpression(via.parent)) {
+      const handler = via.parent.arguments[0];
+      if (handler && (ts.isArrowFunction(handler) || ts.isFunctionExpression(handler)) && handler.parameters.length === 0) return true;
+    }
+    for (let n: ts.Node = call; n.parent; n = n.parent) {
+      if (isFunctionLike(n.parent)) return false;
+      if (ts.isTryStatement(n.parent) && n.parent.tryBlock === n) {
+        return n.parent.catchClause !== undefined && n.parent.catchClause.variableDeclaration === undefined;
+      }
+    }
+    return false;
+  };
+
+  function tsFiles(dir: string): string[] {
+    return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) return tsFiles(full);
+      return /\.tsx?$/.test(e.name) && !/\.test\.tsx?$/.test(e.name) && !e.name.endsWith(".d.ts") ? [full] : [];
+    });
+  }
+
+  const rawParses = (files: string[]): string[] =>
+    files
+      .map((f) => path.relative(REPO, f).split(path.sep).join("/"))
+      // parse-json.ts is the rule; fixtures and harnesses are test support, never shipped.
+      .filter((rel) => rel !== "main/services/parse-json.ts" && !rel.includes("/fixtures/") && !rel.endsWith("-harness.ts"))
+      .flatMap((rel) => scanSource(rel, isRawParse).filter(({ node }) => !errorDropped(node)).map(({ at }) => at))
+      .sort();
+
+  it("holds exactly the raw parses listed above", () => {
+    const found = rawParses([...tsFiles(path.join(REPO, "main")), path.join(REPO, "server.ts")]);
+    assert.deepEqual(
+      found,
+      RAW_PARSES_LEFT,
+      "a JSON.parse or Response.json() whose error can carry the text it failed on: use parseJson / parseJsonResponse " +
+        "(parse-json.ts), or drop the error unnamed (`catch {`):\n  " + found.join("\n  "),
+    );
+  });
+
+  it("sees a raw parse in each shape it guards, and passes the two that drop the error", () => {
+    const probe = (text: string) => scanSource("probe.ts", isRawParse, text).filter(({ node }) => !errorDropped(node)).map(({ at }) => at);
+    assert.deepEqual(probe("function a(t: string) { try { return JSON.parse(t); } catch (err) { console.error(err); } }"), ["probe.ts:a"]);
+    assert.deepEqual(probe("async function b(r: Response) { return await r.json(); }"), ["probe.ts:b"]);
+    assert.deepEqual(probe("const c = (p: Promise<string>) => p.then(JSON.parse);"), ["probe.ts:c"]);
+    // A callback inside the try throws later, past the catch.
+    assert.deepEqual(probe("function d(t: string) { try { return [1].map(() => JSON.parse(t)); } catch { return null; } }"), ["probe.ts:d"]);
+    assert.deepEqual(probe("function e(t: string) { try { return JSON.parse(t); } catch { return null; } }"), []);
+    assert.deepEqual(probe("async function f(r: Response) { return r.json().catch(() => ({})); }"), []);
+  });
+
+  it("keeps the list sorted", () => {
+    assert.deepEqual(RAW_PARSES_LEFT, [...RAW_PARSES_LEFT].sort());
   });
 });
