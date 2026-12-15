@@ -449,6 +449,7 @@ describe("config restore checks", () => {
       ["views.json", [{ ...view, id: "constructor" }], /id is not allowed/],
       ["kiosk-devices.json", [{ id: "prototype", token: "", outputId: "1", macs: [] }], /device id is not allowed/],
       ["kiosk-devices.json", [{ id: "dev-1", token: "", outputId: "", macs: [] }], /names no screen/],
+      ["kiosk-devices.json", [{ id: "d".repeat(129), token: "", outputId: "1", macs: [] }], /longer than 128/],
     ];
     for (const [name, value, says] of cases) {
       await assert.rejects(() => configSnapshot.apply(bundleOf({ [name]: value })), says);
@@ -462,6 +463,23 @@ describe("config restore checks", () => {
       { replacesOriginal: true },
     );
     assert.deepEqual(await readOnDisk("kiosk-devices.json"), [{ id: "dev-1", outputId: "1", macs: [], token: "" }]);
+  });
+
+  test("a bound device's label that is not one line is dropped, and the binding kept", async () => {
+    await configSnapshot.apply(
+      bundleOf({
+        "settings.json": { serverId: "5e0c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b" },
+        "kiosk-devices.json": [
+          { id: "dev-1", token: "", outputId: "1", label: "line1\nline2", macs: [] },
+          { id: "dev-2", token: "", outputId: "2", label: "Left wall", macs: [] },
+        ],
+      }),
+      { replacesOriginal: true },
+    );
+    assert.deepEqual(await readOnDisk("kiosk-devices.json"), [
+      { id: "dev-1", outputId: "1", macs: [], token: "" },
+      { id: "dev-2", outputId: "2", label: "Left wall", macs: [], token: "" },
+    ]);
   });
 
   describe("images", () => {

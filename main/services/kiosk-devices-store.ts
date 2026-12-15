@@ -22,10 +22,16 @@ import { isSafeKey } from "./safe-key.js";
 import { secretsMatch } from "./secret-compare.js";
 import { asArray, asObject, checked, refuse } from "./restore-check.js";
 import { toError } from "./errors.js";
+import { isOneLine } from "./unsafe-text.js";
+
+/** The longest device id /enroll and a claim take, as the probe datagram bounds it. */
+export const MAX_DEVICE_ID = 128;
+/** The longest label a claim takes: as long as the hostname it defaults to. */
+export const MAX_LABEL = 128;
 
 /**
- * A restored binding, held to what the claim route takes: a device id that is
- * not empty, the output it shows, a label that is text. The token is the
+ * A restored binding, held to what the claim route takes: a device id of 1 to
+ * MAX_DEVICE_ID characters, the output it shows, a label that is one line. The token is the
  * server's to issue (pinSecret) and no route accepts one, so a restore cannot
  * set it either: it lands empty, which is what an export writes anyway and what
  * authorise() treats as unpinned.
@@ -34,6 +40,7 @@ const restoreCheck = checked((raw) =>
   asArray(raw, "the bound devices").map((entry, i) => {
     const d = asObject(entry, `bound device ${i + 1}`);
     if (typeof d.id !== "string" || d.id === "") refuse(`bound device ${i + 1} has no device id`);
+    if (d.id.length > MAX_DEVICE_ID) refuse(`bound device ${i + 1}'s device id is longer than ${MAX_DEVICE_ID} characters`);
     if (!isSafeKey(d.id)) refuse(`bound device ${i + 1}'s device id is not allowed`);
     // The claim route refuses a claim that names no screen.
     if (typeof d.outputId !== "string" || d.outputId === "") refuse(`bound device ${i + 1} names no screen`);
@@ -42,8 +49,9 @@ const restoreCheck = checked((raw) =>
       ...rest,
       // Only false is ever stored; anything else restores as the default, on.
       ...(enabled === false ? { enabled: false as const } : {}),
-      // The claim route keeps a label only when it is text.
-      ...(typeof label === "string" ? { label } : {}),
+      // A label the claim route would refuse is dropped, not the whole restore: a
+      // label defaulted from a hostname was never checked by the route.
+      ...(isOneLine(label, MAX_LABEL) ? { label } : {}),
       // matchByMac and touch() read this list on every probe; a binding without
       // one is a binding whose hardware hints are unknown, which is an empty list.
       macs: Array.isArray(d.macs) ? d.macs.filter((m) => typeof m === "string") : [],

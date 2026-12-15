@@ -119,3 +119,27 @@ describe("releasing", () => {
     assert.equal(refresh.mock.callCount(), 1);
   });
 });
+
+// The id is held to what /enroll takes, so a binding it accepts can enrol; the
+// label is shown on the screen's card, so it is one line.
+describe("what a claim's id and label may be", () => {
+  for (const [what, body] of [
+    ["a device id longer than /enroll takes", { deviceId: "d".repeat(129), outputId: "display-1" }],
+    ["a reserved device id", { deviceId: "__proto__", outputId: "display-1" }],
+    ["a label longer than 128 characters", { deviceId: "pi-l", outputId: "display-1", label: "x".repeat(129) }],
+    ["a label of two lines", { deviceId: "pi-l", outputId: "display-1", label: "line1\nline2" }],
+    ["a label that is not text", { deviceId: "pi-l", outputId: "display-1", label: 5 }],
+  ] as const) {
+    it(`refuses ${what}, and stores nothing`, async () => {
+      const r = await claim(body);
+      assert.equal(r.status, 400, r.body);
+      assert.deepEqual(await kioskDevicesStore.load(), []);
+    });
+  }
+
+  it("keeps a one-line label", async () => {
+    const r = await claim({ deviceId: "pi-l", outputId: "display-1", label: "Left wall" });
+    assert.equal(r.status, 200, r.body);
+    assert.equal((await kioskDevicesStore.load())[0]?.label, "Left wall");
+  });
+});

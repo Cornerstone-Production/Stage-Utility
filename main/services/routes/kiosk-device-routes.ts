@@ -5,7 +5,7 @@
 // SD card holds no display number and the server decides what a screen shows.
 
 import { type RouteCtx, json, error, readBody, readJsonObject, readObjectBody, replyFailure } from "./context.js";
-import { BindingsRestoring, bindingWritesHeld, kioskDevicesStore, authorise, claim, release, findById, findByOutput, matchByMac, withoutTokens, pinSecret, setEnabled, updateDevices } from "../kiosk-devices-store.js";
+import { BindingsRestoring, MAX_DEVICE_ID, MAX_LABEL, bindingWritesHeld, kioskDevicesStore, authorise, claim, release, findById, findByOutput, matchByMac, withoutTokens, pinSecret, setEnabled, updateDevices } from "../kiosk-devices-store.js";
 import { seenDevices, startScan, stopScan, scanning, forgetSeen, rememberSecret, secretFor, rememberScreen, recordHealth, noteSwitchAnswer, takeChange, forgetChange, healthList, forgetHealth, firstSecretMismatch, forgetSecretMismatch, forgetSecret, announceDevices } from "../kiosk-presence.js";
 import { MachineUpdates, minutes, parseCheck, REPORT_TTL_MS } from "../machine-updates.js";
 import { serviceActivity } from "../service-activity.js";
@@ -30,6 +30,8 @@ import { OutputHelperDownloads, parseHelperPath } from "../output-helper-downloa
 import { pkgVersion } from "../updater.js";
 import { readSigningKey } from "../release-signing-key.js";
 import { scrub, scrubCause } from "../scrub.js";
+import { isSafeKey } from "../safe-key.js";
+import { isOneLine } from "../unsafe-text.js";
 import { isStamped, originFromHost, stampOrigin } from "../kiosk-installer-origin.js";
 
 /** Exactly what may be served from scripts/kiosk. An allowlist rather than a
@@ -104,7 +106,7 @@ const helperDownloads = new OutputHelperDownloads({ dataDir: getUserDataPath, ve
 
 /** A device id from a query string is untrusted. Bound like the datagram is. */
 const clean = (v: string | null): string | undefined =>
-  v && v.length > 0 && v.length <= 128 ? v : undefined;
+  v && v.length > 0 && v.length <= MAX_DEVICE_ID ? v : undefined;
 
 /** True once an unreadable screen list has been logged, until it reads again: one
  *  line per failure run, not one per kiosk reload. */
@@ -464,12 +466,18 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
       return `This device was set up as "${screen?.name ?? on}" meanwhile, so it is not made a new screen. Release it from that screen first.`;
     };
     const body = await readJsonObject(req);
-    const id = typeof body.deviceId === "string" ? body.deviceId : "";
+    // Held to what /enroll takes, and what a restore of the bindings takes.
+    const id = typeof body.deviceId === "string" ? clean(body.deviceId) : undefined;
     let outputId = typeof body.outputId === "string" ? body.outputId : "";
-    if (!id) {
-      error(res, "body.deviceId is required");
+    if (!id || !isSafeKey(id)) {
+      error(res, `body.deviceId is required: 1 to ${MAX_DEVICE_ID} characters, not a reserved name`);
       return;
     }
+    if (body.label !== undefined && !isOneLine(body.label, MAX_LABEL)) {
+      error(res, `body.label must be one line of at most ${MAX_LABEL} characters`);
+      return;
+    }
+    const label = body.label;
     // Refused before a screen is made for it: a restore is landing, and the binding
     // could not be written. The dispatcher answers it 503, try again in a moment.
     if (bindingWritesHeld()) throw new BindingsRestoring();
@@ -539,7 +547,7 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
           macs: seen?.macs, hostname: seen?.hostname, os: seen?.os, ip: seen?.ip,
           screen: seen?.screen,
           output: seen?.output,
-          label: typeof body.label === "string" ? body.label : undefined,
+          label,
           now: Date.now(),
         });
         displacedId = displaced?.id ?? null;
