@@ -462,32 +462,25 @@ export async function inspectArchive(zip: Uint8Array): Promise<ImportPlan> {
  */
 export async function importArchive(
   zip: Uint8Array,
-  opts: { mode?: ServiceDisposition; replace?: string[]; merge?: string[] } = {},
+  opts: { mode?: ServiceDisposition } = {},
 ): Promise<ImportResult> {
   const bundle = open(zip);
   const { files, manifest, spl, attendance, timeline } = bundle;
   const local = await localServices();
 
-  // `mode` is the choice for the whole import; the key lists are a per-service
-  // override. The UI sends only the mode — one choice covers everything, and a list
-  // of every key would grow past the HTTP header limit on a big archive.
+  // `mode` is the choice for the whole import, one header rather than a list of
+  // keys, which would outgrow the header limit on a big archive.
   //
   // Mode applies only to services whose content actually DIFFERS. A service already
   // here and identical has nothing to merge or replace, so it stays skipped — which
   // is also what keeps the result matching the readout the operator agreed to
   // ("50 differ" must not come back as "merged 56").
   const mode = opts.mode ?? "skip";
-  const explicitReplace = new Set(opts.replace ?? []);
-  const explicitMerge = new Set(opts.merge ?? []);
   const mineByKey = await localRecordsByKey();
   const theirsByKey = archiveRecordsByKey(bundle);
   const contentDiffers = (key: string) =>
     canonicalJson(mineByKey.get(key) ?? {}) !== canonicalJson(theirsByKey.get(key) ?? {});
-  const dispositionOf = (key: string): ServiceDisposition => {
-    if (explicitReplace.has(key)) return "replace"; // replace wins over merge
-    if (explicitMerge.has(key)) return "merge";
-    return contentDiffers(key) ? mode : "skip";
-  };
+  const dispositionOf = (key: string): ServiceDisposition => (contentDiffers(key) ? mode : "skip");
   const replace = { has: (k: string) => dispositionOf(k) === "replace" };
   const merge = { has: (k: string) => dispositionOf(k) === "merge" };
 
