@@ -66,7 +66,7 @@ export function normaliseAudioLevel(v: number | null | undefined): number | null
 
 function deviceStatusToSlotDevice(ds: DeviceStatus): SlotDevice {
   if (!ds.online) {
-    return { status: "error", rf: null, battery: null, freq: ds.frequencyLabel, audioLevel: null, charge: null, iemCharge: null, label: null, iemLabel: null };
+    return { status: "error", name: ds.name, rf: null, battery: null, freq: ds.frequencyLabel, audioLevel: null, charge: null, iemCharge: null, label: null, iemLabel: null };
   }
   let status: SlotDevice["status"] = "ok";
   if (ds.rfBars !== null && ds.rfBars <= 1) status = "warn";
@@ -74,6 +74,7 @@ function deviceStatusToSlotDevice(ds: DeviceStatus): SlotDevice {
   if (ds.battery !== null && ds.battery <= 5) status = "error";
   return {
     status,
+    name: ds.name,
     rf: ds.rfBars,
     battery: ds.battery,
     freq: ds.frequencyLabel,

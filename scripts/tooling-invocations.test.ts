@@ -126,6 +126,7 @@ describe("how the scripts are started", () => {
       "package.json servicecue:bundle: node --import tsx scripts/servicecue-bundle.ts",
       "package.json servicecue:deploy-try: node --import tsx scripts/servicecue-deploy-try.ts",
       "package.json test: node scripts/run-tests.ts",
+      "package.json test:affected: node scripts/affected-tests.ts",
       "publish/servicecue/package.json deploy: node scripts/deploy.ts",
       "scripts/build-artifacts.sh: node --import tsx scripts/servicecue-bundle.ts",
       "scripts/build-artifacts.sh: node scripts/bundle-server.ts",

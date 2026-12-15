@@ -20,11 +20,13 @@
 import assert from "node:assert/strict";
 import { describe, it, beforeEach } from "node:test";
 import { CALENDAR_API_VERSION, pcoCalendarService } from "./pco-calendar-service.js";
-import { PCO_API_VERSION, pcoService } from "./pco-service.js";
+import { PCO_API_VERSION } from "./pco-http.js";
+import { pcoServicesApi } from "./pco-services-api.js";
+import { pcoHttp } from "./pco-http.js";
 import { CALENDAR_REFRESH_MS } from "../types/calendar.js";
 import { jsonApi, restorePcoRequest, setPcoAccount, stubPcoRequest } from "./fixtures/pco-request.js";
 
-setPcoAccount(pcoService, "app", "secret");
+setPcoAccount(pcoHttp, "app", "secret");
 
 const FROM = "2026-03-01T06:00:00Z";
 const TO = "2026-04-01T05:59:59Z";
@@ -57,7 +59,7 @@ let urls: string[] = [];
 
 /** Stub PCO with a fixed payload; records every url it was asked for. */
 function stub(data: unknown[], included: unknown[] = [TAG_TEAL, TAG_AMBER]) {
-  urls = stubPcoRequest(pcoCalendarService, () => jsonApi(data, included)).urls;
+  urls = stubPcoRequest(pcoHttp, () => jsonApi(data, included)).urls;
 }
 
 /** The url the client actually asked for, with its percent-encoding undone —
@@ -269,7 +271,7 @@ describe("the pickers", () => {
 //
 // These drive the real reader with a stub KEYED ON THE OFFSET in the url it is
 // asked for, so the loop actually walks. The loop itself is readPcoPages in
-// pco-service.ts, shared with the two /services/v2 readers that used to carry
+// pco-http.ts, shared with the two /services/v2 readers that used to carry
 // verbatim copies of it; there is one loop to guard, and this is it.
 describe("pagination", () => {
   /** The `offset` the client asked for, or 0 when it asked for the first page. */
@@ -285,7 +287,7 @@ describe("pagination", () => {
    * PCO's own.
    */
   function stubPaged(pages: unknown[][], nextOf: (page: number) => string | undefined): void {
-    urls = stubPcoRequest(pcoCalendarService, (url) => {
+    urls = stubPcoRequest(pcoHttp, (url) => {
       const page = offsetOf(url) / 100;
       const data = pages[page] ?? [];
       const next = nextOf(page);
@@ -403,17 +405,17 @@ describe("the cache", () => {
     // Two orgs must not share an entry: a window is not unique across installs,
     // and a shared cache would serve one church another's calendar.
     stub([instance("e1", {})]);
-    setPcoAccount(pcoService, "appA", "secret");
+    setPcoAccount(pcoHttp, "appA", "secret");
     await pcoCalendarService.listEventInstances(WINDOW);
     stub([instance("e2", {})]);
-    setPcoAccount(pcoService, "appB", "secret");
+    setPcoAccount(pcoHttp, "appB", "secret");
     const second = await pcoCalendarService.listEventInstances(WINDOW);
     assert.deepEqual(second.map((e) => e.id), ["e2"], "the second org was served the first org's calendar");
   });
 
   it("keys by filter, so narrowing the tags is a different request", async () => {
     stub([instance("e1", {})]);
-    setPcoAccount(pcoService, "app", "secret");
+    setPcoAccount(pcoHttp, "app", "secret");
     await pcoCalendarService.listEventInstances(WINDOW);
     stub([instance("e2", {})]);
     const filtered = await pcoCalendarService.listEventInstances({ ...WINDOW, tagIds: ["tag-1"] });
@@ -490,7 +492,7 @@ describe("the API version pin", () => {
   /** Run `body` with fetch stubbed; returns the headers each request carried. */
   async function captureHeaders(body: () => Promise<unknown>): Promise<Headers[]> {
     const realFetch = globalThis.fetch;
-    restorePcoRequest(pcoCalendarService); // the real transport, not the stub above
+    restorePcoRequest(pcoHttp); // the real transport, not the stub above
     const seen: Headers[] = [];
     globalThis.fetch = (async (_url: string, init: RequestInit) => {
       seen.push(new Headers(init.headers));
@@ -503,14 +505,14 @@ describe("the API version pin", () => {
       await body();
     } finally {
       globalThis.fetch = realFetch;
-      restorePcoRequest(pcoCalendarService);
+      restorePcoRequest(pcoHttp);
     }
     return seen;
   }
 
   beforeEach(() => {
     pcoCalendarService.clearCache();
-    pcoService.clearCache();
+    pcoServicesApi.clearCache();
   });
 
   it("sends X-PCO-API-Version on a calendar request", async () => {
@@ -552,7 +554,7 @@ describe("the API version pin", () => {
       PCO_API_VERSION,
       "the two products publish independent version lists; a shared date is how the Calendar pin went stale",
     );
-    const seen = await captureHeaders(() => pcoService.listServiceTypes());
+    const seen = await captureHeaders(() => pcoServicesApi.listServiceTypes());
     assert.equal(seen.length, 1);
     assert.equal(seen[0].get("X-PCO-API-Version"), PCO_API_VERSION, "a /services/v2 request lost the pin");
     assert.ok(seen[0].get("Authorization")?.startsWith("Basic "), "the auth header is still built the same way");
@@ -613,5 +615,5 @@ describe("the event-instance cache against the server's own refresh", () => {
 // this is belt-and-braces rather than load-bearing — but the stub is a module
 // singleton, and leaving one installed is not a thing to rely on a runner for.
 process.on("exit", () => {
-  restorePcoRequest(pcoCalendarService);
+  restorePcoRequest(pcoHttp);
 });

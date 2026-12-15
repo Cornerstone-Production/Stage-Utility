@@ -53,6 +53,24 @@ coming back on the same airing. An item put live after those ten minutes is the
 next service's (see
 [Back-to-back services on one plan](features/attendance-and-history.md#back-to-back-services-on-one-plan)).
 
+Only a real run uses up a once-per-service rule's run. A run in
+[Simulate](#safety) sends nothing, so it does not count and the real run
+still happens later in the service; `/log` says
+`[automation] rule "<name>" ran simulated: not counted against once per service`
+for each one. A run that failed does count.
+
+Which service a once-per-service rule has run in is saved as it fires, so a
+restart or an update partway through the service does not let it run again. The
+record is one per rule, replaced when the rule next fires, and dropped with the
+rule. If it cannot be
+saved, the rule still runs, the record is held in memory until the next restart,
+and the Activity log and `/log` say
+`[automation] rule "<name>" failed: ran, but could not save that it ran this service …`.
+An entry in the record that is not a rule and a service (a hand edit) is skipped at
+start, and `/log` says
+`[automation] once-per-service record: N unreadable entries skipped`; those rules
+may run again in the service under way.
+
 ![The Automation page: Simulate and Disarm above the tabs, and the Commands tab listing each command with its badges, the screens it is used on and a Run button](images/automation-rules.png)
 
 A rule is made with **New command** (Commands tab) or **New rule** (Rules tab),
@@ -89,6 +107,14 @@ the Enabled switch still reads on**, it turns back on. A rule you switched off
 yourself, or one that was never turned on in the first place, stays off — fixing
 the field only clears the badge, and the switch in front of you is always the
 last word on whether the rule runs.
+
+A stored rule whose trigger, condition or action is missing, or names one this
+build does not have (a hand-edited rules file, or a step a later release
+removed), is kept and never runs. The list counts that step as a field needing
+setup (*Choose a trigger*, or *"x" is not a trigger this version has*), and the
+server logs `[automation] rule "<name>" has no usable trigger` at every start.
+A save that asks for such a rule to be on is refused with that step as the
+reason, whatever else it changes, unless the same save sets the step.
 
 The rules list marks a rule with a problem **Needs setup: N fields**, naming
 them, and its switch will not turn it on — turning ON a rule that still has a
@@ -146,8 +172,8 @@ stage message's groups are required, so a blank one needs setup.
 | A display connects / disconnects | a display arrives or goes, or any when left blank. Pick it from the list of screens — the field stores the display's id, not the name on its card |
 | Every display has disconnected | the last display drops off — fires once, not repeatedly while none are connected |
 | SPL rises above / falls below | a Smaart meter crosses a level. Name the meter `device::channel`; leave the metric blank for the usual one |
-| A pack's battery falls below | a wireless pack crosses a percentage, for one mic or any |
-| A pack's RF falls below | the same for RF bars (0-5) |
+| A pack's battery falls below | a wireless pack crosses a percentage, for one mic or any. Name the mic as its receiver channel names it; it is read from the device a Mic slot is bound to, so a pack on no slot is never watched |
+| A pack's RF falls below | the same for RF bars (0-5), named the same way |
 | The service runs over plan by | cumulative overrun across finished items passes your margin — checked as each item ends |
 | An update becomes available | a new release appears, not repeatedly while one waits |
 | Before a rehearsal or service | a set number of minutes before any rehearsal or service time on the plan |
@@ -483,16 +509,25 @@ as they do to a trigger — a command is a rule, not a second path through the e
 Every call, allowed or refused, is in the Activity log with the calling token's
 label.
 
+A call that reaches the action answers `200 {ok, detail, outcome}`: `outcome`
+is `fired`, `simulated` or `failed`, the same words as [Run by hand](#run-by-hand),
+and Home Assistant reads it. A refused call answers `409 {error, reason}` (see
+[API](reference/api.md)).
+
 **A bound command only presses when it needs to.** When a command is half of a pair with
 a [State variable](integrations/companion.md#real-state), the variable is read
 before the press. If it already says what the call is asking for, nothing is
 pressed and the answer is `200 {ok: true, detail: "already on", state: "on",
 skipped: true}` — mirrored for off. This is checked before the command's cooldown,
 so a repeated call is answered "already on" rather than refused `cooldown`.
-Within eight seconds of a press the last press is what a repeat is compared
-against rather than the variable, which lags it by however long Companion takes
-to poll the device — the same state answers `already on (just pressed)`, the
-opposite presses. See [The settle
+From the moment a press is sent until eight seconds after it, the last press is
+what a repeat is compared against rather than the variable, which lags it by
+however long Companion takes to poll the device — the same state answers
+`already on (just pressed)` (a repeat that arrives while the press is still
+being sent waits for it, and answers `ok: false` with its failure if it fails),
+the opposite presses. Every guard (disarm, the
+command's switch, its conditions) is asked again after the variable is read, so
+disarming while a call waits on the read stops it. See [The settle
 window](integrations/companion.md#the-settle-window). The Activity log records it as its own
 outcome, `skipped`, not as a suppression: nothing refused the call.
 
@@ -859,8 +894,14 @@ logged, but nothing reaches a device. Leave it on while you build.
 **Run** button. See [Run by hand](#run-by-hand).
 
 **Disarm all** — stops every rule at once regardless of its own switch, and persists
-across a restart, and refuses a manual run too. Simulate is for building; disarm
-is for stopping.
+across a restart, and refuses a manual run too. It takes effect the moment it is
+asked for, including on a rule partway through a pass or a command waiting on its
+state read. If the setting cannot be saved, automation stays disarmed, the
+request fails with the reason, and `/log` says
+`[automation] settings not saved`; the next settings save that lands writes the
+disarm with it, and until one does, a restart forgets it. Arming waits for its
+save, so a failed one leaves it disarmed. Turning **Simulate** on behaves the same way. Simulate is for
+building; disarm is for stopping.
 
 ### Run by hand
 
@@ -901,6 +942,13 @@ a narrow screen. Each runs its own rule exactly as above: it asks first when tha
 half is set to **Ask twice** (the other half is not armed by it), is
 disabled while disarmed, and reports under the row on its own line, prefixed
 *On:* or *Off:*.
+
+On a pair bound to a state, a Run is the same press a call makes. A Run while a
+call's press of the same state is still being sent waits for that press and
+reports how it ended (*done*, or the failure), rather than pressing a toggle
+twice, and a call in the eight seconds after a Run's press is compared against
+that press, not against a reading that has not caught up. A Run reads no state
+itself: it presses whatever the device is doing.
 
 **Cooldown** — a value oscillating across a threshold produces real crossings each
 time. The cooldown stops one flapping sensor firing repeatedly.

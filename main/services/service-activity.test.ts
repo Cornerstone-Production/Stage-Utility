@@ -22,9 +22,9 @@ tempDataDir("stage-service-activity-", { home: true });
 const { restartLock, serviceActivity, serviceActivityOf } = await import("./service-activity.js");
 const { STATE_UNKNOWN, UNKNOWN_HOLD_MS } = await import("./stage-controller.js");
 const { stageController } = await import("./stage-controller.js");
-const { pcoService } = await import("./pco-service.js");
+const { pcoHttp } = await import("./pco-http.js");
 // As integrationManager.init() does at boot: Planning Center's credentials are loaded (none here).
-pcoService.configure(null, null);
+pcoHttp.configure(null, null);
 const { splRecorder } = await import("./spl-recorder.js");
 const { attendanceRecorder } = await import("./attendance-recorder.js");
 const { serviceTimelineRecorder } = await import("./service-timeline-recorder.js");
@@ -65,7 +65,7 @@ let saved: { lastLive: unknown; liveStale: boolean; state: Record<string, unknow
 beforeEach(() => {
   saved = { lastLive: ctl.lastLive, liveStale: ctl.liveStale, state: ctl.state, account: [null, null], current: recorders.map((r) => r.current) };
   // No Planning Center credentials: the service times count as known, so only "under way" can hold anything.
-  saved.account = setPcoAccount(pcoService, null, null);
+  saved.account = setPcoAccount(pcoHttp, null, null);
   ctl.state = {
     ...ctl.state,
     autoUpdate: { mode: "auto-full", dayOfWeek: null, hour: zonedParts(NOW.getTime()).hour },
@@ -79,7 +79,7 @@ afterEach(() => {
   ctl.lastLive = saved.lastLive;
   ctl.liveStale = saved.liveStale;
   ctl.state = saved.state;
-  setPcoAccount(pcoService, ...saved.account);
+  setPcoAccount(pcoHttp, ...saved.account);
   recorders.forEach((r, i) => (r.current = saved.current[i]));
   serviceWindow.setWindows([]);
 });
@@ -177,7 +177,7 @@ describe("whether a service is under way, as every restart and deploy asks it", 
   describe("through a Planning Center outage that began mid-service", () => {
     /** Planning Center set up and a plan followed, its last reading kept while reads fail. */
     const outage = (live: unknown) => {
-      setPcoAccount(pcoService, "app", "secret");
+      setPcoAccount(pcoHttp, "app", "secret");
       ctl.state = { ...ctl.state, serviceTypeId: "1", planId: "p1" };
       ctl.lastLive = live;
       ctl.liveStale = true;
@@ -228,7 +228,7 @@ describe("an unknown service state holds every update for 30 minutes, then none"
   const LAPSE = /^\[updater\] service state unknown for 30 min .*; updates and restarts go ahead$/;
   /** Planning Center set up and not read: the state is unknown. The clock is this many minutes into the hold. */
   const unknownAt = (t: TestContext, minutes: number): number => {
-    setPcoAccount(pcoService, "app", "secret");
+    setPcoAccount(pcoHttp, "app", "secret");
     ctl.lastLive = null;
     serviceWindow.markUnknown();
     const now = stageController.unknownHoldEndsAt() - UNKNOWN_HOLD_MS + minutes * MIN;

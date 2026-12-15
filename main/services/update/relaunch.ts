@@ -16,6 +16,7 @@
 
 import { spawn, type SpawnOptions } from "node:child_process";
 import * as fs from "node:fs";
+import * as path from "node:path";
 
 import { APP_ROOT } from "../app-root.js";
 import { detectInstallKind, type InstallKind } from "./install-kind.js";
@@ -23,6 +24,36 @@ import { FORMULA, kickstartLabel, serviceLabel } from "./homebrew-strategy.js";
 import { launchctlProbe, resolveDaemonLabel, type LabelProbe } from "./launchd-label.js";
 import type { SpawnPlan } from "./strategy.js";
 import { armTimeout } from "../timers.js";
+import { getUserDataPath } from "../app-paths.js";
+import { errorMessage } from "../errors.js";
+import { scrub } from "../scrub.js";
+
+/**
+ * The seconds a kick waits before it fires, by how many crashes in a row came
+ * soon after a start. The first is the ordinary pause; a server that crashes at
+ * every boot doubles it up to a minute rather than restarting every 2 s
+ * forever. A table of literals so the number that reaches the `bash -c` string
+ * is written here, not derived from a file.
+ */
+export const KICK_DELAYS_SEC = [2, 4, 8, 16, 32, 60] as const;
+
+/** A crash this soon after the process started counts toward a crash loop. A
+ *  crash after longer than this is one crash: it is restarted at the ordinary
+ *  pause, whatever came before, so a service under way is never held dark by
+ *  an old streak. */
+export const CRASH_LOOP_UPTIME_SEC = 60;
+
+/** A streak whose last crash is older than this has ended, whatever happened
+ *  between (a clean restart, a stop by hand): the longest kick plus a slow boot
+ *  stays well inside it. */
+export const CRASH_STREAK_GAP_MS = 5 * 60 * 1000;
+
+/** The streak, as kept between runs. */
+export interface CrashStreak {
+  count: number;
+  /** When its last crash happened, epoch ms. */
+  at: number;
+}
 
 /** What exitForRestart set up, and — when it could not — why not. */
 export interface RelaunchPrep {
@@ -52,8 +83,8 @@ function nothingToKick(): RelaunchPrep {
  * time this fires; -p leaves that healthy successor alone, where -k would
  * kill it mid-boot and start a third.
  */
-function kickPrep(job: string): RelaunchPrep {
-  const script = `sleep 2; ${kickstartLabel(job, { kill: false })}`;
+function kickPrep(job: string, step = 0): RelaunchPrep {
+  const script = `sleep ${KICK_DELAYS_SEC[Math.min(Math.max(0, step), KICK_DELAYS_SEC.length - 1)]}; ${kickstartLabel(job, { kill: false })}`;
   return { plan: { command: "bash", args: ["-c", script], env: {} }, job, failure: null };
 }
 
@@ -74,6 +105,8 @@ export function prepareRelaunch(
   platform: NodeJS.Platform,
   env: NodeJS.ProcessEnv,
   probe: LabelProbe = launchctlProbe,
+  /** Index into KICK_DELAYS_SEC: 0 for an ordinary restart. */
+  kickStep = 0,
 ): RelaunchPrep {
   if (platform !== "darwin") return nothingToKick();
 
@@ -95,12 +128,12 @@ export function prepareRelaunch(
     case "tarball": {
       const found = resolveDaemonLabel(env, probe);
       if (!found.ok) return { plan: null, job: null, failure: found.reason };
-      return kickPrep(found.label);
+      return kickPrep(found.label, kickStep);
     }
     case "beta":
-      return kickPrep(serviceLabel(FORMULA.beta));
+      return kickPrep(serviceLabel(FORMULA.beta), kickStep);
     case "main":
-      return kickPrep(serviceLabel(FORMULA.main));
+      return kickPrep(serviceLabel(FORMULA.main), kickStep);
     default:
       return nothingToKick();
   }
@@ -141,21 +174,38 @@ function launchdKind(kind: InstallKind, appRoot: string): "tarball" | "beta" | "
  * still exit — so a failure to find the launchd job to kick is reported here and
  * on the log, never thrown.
  */
-export function exitForRestart(delayMs: number, code = 0): RelaunchPrep {
-  const prep = scheduleRelaunch();
+export function exitForRestart(delayMs: number, code = 0, deps: Partial<ExitDeps> = {}): RelaunchPrep {
+  // Only launchd's kick waits longer: everywhere else the supervisor keeps its
+  // own restart pace (systemd RestartSec, the Windows service's delay).
+  const platform = deps.platform ?? process.platform;
+  const kickStep =
+    code !== 0 && platform === "darwin"
+      ? crashKickStep(deps.streakFile ?? crashStreakFile, deps.uptimeSec ?? process.uptime(), deps.now ?? Date.now(), deps.warn ?? console)
+      : 0;
+  const prep = scheduleRelaunch({ ...deps, platform, kickStep });
   // Say so when nothing is coming. A config restore on a hand-run checkout
   // exited cleanly here and the log simply STOPPED mid-sentence — no error, no
   // stack, no last word — so the only available reading was "it crashed". It
   // had not crashed; it had done exactly what it was told, and nothing was
   // watching. One line is the difference between a mystery and a fact.
-  if (!selfRecovers()) {
+  if (!selfRecovers(deps.kind, deps.env)) {
     console.warn(
       "[relaunch] exiting, and NOTHING will start this server again: no service " +
         "manager is known for this install kind. Start it again by hand.",
     );
   }
-  armTimeout(() => process.exit(code), delayMs);
+  armTimeout(() => (deps.exit ? deps.exit(code) : process.exit(code)), delayMs);
   return prep;
+}
+
+/** Everything exitForRestart touches beyond scheduleRelaunch's, so the crash
+ *  path runs under test on any platform without exiting the test runner. */
+export interface ExitDeps extends Omit<RelaunchDeps, "kickStep"> {
+  streakFile: () => string;
+  uptimeSec: number;
+  now: number;
+  warn: Pick<Console, "warn">;
+  exit: (code: number) => void;
 }
 
 /**
@@ -200,6 +250,57 @@ function supervisorInEnv(env: NodeJS.ProcessEnv): boolean {
   return false;
 }
 
+/** Where the crash streak is kept between runs. */
+function crashStreakFile(): string {
+  return path.join(getUserDataPath(), "crash-streak.json");
+}
+
+/**
+ * The next streak, from the last one and how long this process ran. A crash
+ * soon after starting extends it; a crash after real uptime starts it again.
+ */
+export function nextCrashStreak(prev: CrashStreak | null, uptimeSec: number, now: number): CrashStreak {
+  const continues = prev !== null && uptimeSec <= CRASH_LOOP_UPTIME_SEC && now - prev.at >= 0 && now - prev.at <= CRASH_STREAK_GAP_MS;
+  return { count: continues ? prev.count + 1 : 1, at: now };
+}
+
+/**
+ * The kick step for a crash, keeping the streak in the file `where` names.
+ *
+ * On the uncaught-exception path, so nothing here may throw, the path lookup
+ * included (a data dir that cannot be resolved must not cost the kickstart): an
+ * unreadable streak is a first crash, and a streak that cannot be written is
+ * said on the log and costs only the backoff.
+ */
+export function crashKickStep(where: () => string, uptimeSec: number, now = Date.now(), log: Pick<Console, "warn"> = console): number {
+  let file: string | null = null;
+  let prev: CrashStreak | null = null;
+  try {
+    file = where();
+    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as { count?: unknown; at?: unknown };
+    if (Number.isInteger(raw?.count) && (raw.count as number) > 0 && Number.isFinite(raw?.at)) {
+      prev = { count: raw.count as number, at: raw.at as number };
+    }
+  } catch {
+    // No streak yet, or not one this build can read: a first crash.
+  }
+  const next = nextCrashStreak(prev, uptimeSec, now);
+  try {
+    if (file === null) throw new Error("the data dir could not be resolved");
+    fs.writeFileSync(file, JSON.stringify(next));
+  } catch (err) {
+    log.warn(`[relaunch] could not keep the crash count (${scrub(errorMessage(err))}); a crash at every start will restart every ${KICK_DELAYS_SEC[0]} s`);
+  }
+  const step = Math.min(next.count - 1, KICK_DELAYS_SEC.length - 1);
+  if (step > 0) {
+    log.warn(
+      `[relaunch] crashed ${next.count} times in a row within ${CRASH_LOOP_UPTIME_SEC} s of starting; ` +
+        `kickstarting again in ${KICK_DELAYS_SEC[step]} s instead of ${KICK_DELAYS_SEC[0]} s`,
+    );
+  }
+  return step;
+}
+
 /** Everything scheduleRelaunch touches, so the real exit path runs under test. */
 export interface RelaunchDeps {
   env: NodeJS.ProcessEnv;
@@ -209,6 +310,8 @@ export interface RelaunchDeps {
   probe: LabelProbe;
   spawn: (command: string, args: string[], options: SpawnOptions) => { unref(): void };
   log: Pick<Console, "log" | "error">;
+  /** Index into KICK_DELAYS_SEC; 0 (the ordinary pause) unless a crash loop. */
+  kickStep: number;
 }
 
 /** Spawn the detached kickstart helper (survives our exit); a no-op off macOS
@@ -221,7 +324,7 @@ export function scheduleRelaunch(deps: Partial<RelaunchDeps> = {}): RelaunchPrep
   const spawnChild = deps.spawn ?? spawn;
   const kind = deps.kind ?? detectInstallKind(env, appRoot, fs.existsSync);
 
-  const prep = prepareRelaunch(kind, appRoot, platform, env, deps.probe);
+  const prep = prepareRelaunch(kind, appRoot, platform, env, deps.probe, deps.kickStep ?? 0);
   if (prep.failure) {
     // Loud on purpose: the exit that follows is the one launchd may park, so a
     // box that cannot name its own job is a box that may stay dark.

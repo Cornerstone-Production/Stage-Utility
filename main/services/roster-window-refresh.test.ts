@@ -10,7 +10,7 @@
 // on a roster request a minute forever, including the ~95% of the week that is
 // not a service.
 //
-// These drive the REAL controller and the REAL timer wiring, with pcoService's
+// These drive the REAL controller and the REAL timer wiring, with pcoServicesApi's
 // roster read stubbed to count calls. Asserting on the source text would be
 // satisfied by a comment.
 
@@ -23,7 +23,8 @@ import { setPcoAccount } from "./fixtures/pco-request.js";
 tempDataDir("roster-window-", { home: true });
 
 const { stageController, ROSTER_WINDOW_INTERVAL_MS } = await import("./stage-controller.js");
-const { pcoService } = await import("./pco-service.js");
+const { pcoHttp } = await import("./pco-http.js");
+const { pcoServicesApi } = await import("./pco-services-api.js");
 const { serviceWindow, DEFAULT_RECONNECT_SCHEDULE } = await import("./service-window.js");
 
 const MIN = 60_000;
@@ -43,7 +44,7 @@ let calls = 0;
 /** What the stubbed PCO roster read returns next. */
 let roster: { id: string; name: string }[] = [];
 
-const realList = pcoService.listTeamMembers.bind(pcoService);
+const realList = pcoServicesApi.listTeamMembers.bind(pcoServicesApi);
 const realBroadcast = ctl.broadcast;
 let broadcasts = 0;
 
@@ -66,11 +67,11 @@ describe("roster refresh inside a service window", () => {
 
     // No service-type or plan id from any real organisation: made-up strings.
     ctl.state = { ...ctl.state, pcoConfigured: true, serviceTypeId: "1001", planId: "2001" };
-    setPcoAccount(pcoService, "app-id", "secret");
+    setPcoAccount(pcoHttp, "app-id", "secret");
     ctl.teamMembers = [];
     ctl.teamMembersKey = null;
 
-    pcoService.listTeamMembers = (async () => {
+    pcoServicesApi.listTeamMembers = (async () => {
       calls++;
       return roster.map((m) => ({
         ...m,
@@ -81,7 +82,7 @@ describe("roster refresh inside a service window", () => {
         status: "C",
         notes: null,
       }));
-    }) as typeof pcoService.listTeamMembers;
+    }) as typeof pcoServicesApi.listTeamMembers;
 
     ctl.broadcast = () => {
       broadcasts++;
@@ -89,7 +90,7 @@ describe("roster refresh inside a service window", () => {
   });
 
   afterEach(() => {
-    pcoService.listTeamMembers = realList;
+    pcoServicesApi.listTeamMembers = realList;
     ctl.broadcast = realBroadcast;
     stageController.stopAutoRefresh();
     serviceWindow.setWindows([]);
@@ -191,8 +192,8 @@ describe("roster refresh inside a service window", () => {
     // whatever the MEDIUM TTL happens to be that release — two ticks inside 45s
     // would collapse to one read, and a bump to that TTL would quietly stop the
     // roster moving.
-    pcoService.listTeamMembers = realList;
-    pcoService.clearCache();
+    pcoServicesApi.listTeamMembers = realList;
+    pcoServicesApi.clearCache();
     const realFetch = globalThis.fetch;
     let requests = 0;
     globalThis.fetch = (async () => {
@@ -214,7 +215,7 @@ describe("roster refresh inside a service window", () => {
       assert.equal(requests, 2, "the second tick was served a cached roster");
     } finally {
       globalThis.fetch = realFetch;
-      pcoService.clearCache();
+      pcoServicesApi.clearCache();
     }
   });
 
@@ -233,7 +234,7 @@ describe("roster refresh inside a service window", () => {
     const held = new Promise<void>((r) => {
       release = r;
     });
-    pcoService.listTeamMembers = (async () => {
+    pcoServicesApi.listTeamMembers = (async () => {
       calls++;
       await held; // still in flight while the plan changes underneath us
       return [
@@ -248,7 +249,7 @@ describe("roster refresh inside a service window", () => {
           notes: null,
         },
       ];
-    }) as typeof pcoService.listTeamMembers;
+    }) as typeof pcoServicesApi.listTeamMembers;
 
     const tick = ctl.rosterRefreshTick();
     // The plan rolls over while the request is out.
@@ -270,11 +271,11 @@ describe("roster refresh inside a service window", () => {
     const held = new Promise<void>((r) => {
       release = r;
     });
-    pcoService.listTeamMembers = (async () => {
+    pcoServicesApi.listTeamMembers = (async () => {
       calls++;
       await held;
       return [];
-    }) as typeof pcoService.listTeamMembers;
+    }) as typeof pcoServicesApi.listTeamMembers;
 
     const first = ctl.rosterRefreshTick();
     // listTeamMembers paginates and backs off on a 429, so a slow window can

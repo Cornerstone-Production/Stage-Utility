@@ -57,7 +57,7 @@ export interface PhaseContext {
    *
    * This was `heldServiceTimeId`, compared for INEQUALITY against the live
    * occurrence. That blocked the false taper, but it also blocked every true one
-   * for the last service of a day: pick-service-time deliberately keeps
+   * for the last service of a day: pickServiceTime (pco-live.ts) deliberately keeps
    * reporting the service that just happened, so the ids matched and the taper
    * never fired. On a single-service Sunday the configured window recorded
    * nothing at all — the attendance trend flatlined at the benediction and the

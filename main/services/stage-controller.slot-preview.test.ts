@@ -14,7 +14,7 @@
 //     reads as "nobody is scheduled".
 //
 // Driven through the real controller against a real temp data dir. Only
-// `pcoService.listTeamMembers` is stubbed: it is the network, and the point of
+// `pcoServicesApi.listTeamMembers` is stubbed: it is the network, and the point of
 // the test is which arguments reach it and what is done with the answer.
 
 import assert from "node:assert/strict";
@@ -27,7 +27,8 @@ import type { DeviceStatus } from "../types/devices.js";
 tempDataDir("stage-slot-preview-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
-const { pcoService } = await import("./pco-service.js");
+const { pcoHttp } = await import("./pco-http.js");
+const { pcoServicesApi } = await import("./pco-services-api.js");
 
 const TYPE = "st-preview";
 const OTHER_TYPE = "st-preview-youth";
@@ -76,7 +77,7 @@ let asked: string[] = [];
 /** What the stub does — hand back a roster, or throw like a 401 would. */
 let answer: (serviceTypeId: string, planId: string) => TeamMemberDTO[] = () => [];
 
-const realList = pcoService.listTeamMembers.bind(pcoService);
+const realList = pcoServicesApi.listTeamMembers.bind(pcoServicesApi);
 const warnings: string[] = [];
 let realWarn: typeof console.warn;
 
@@ -86,7 +87,7 @@ before(() => {
   console.warn = (...args: unknown[]) => {
     warnings.push(args.map(String).join(" "));
   };
-  (pcoService as unknown as { listTeamMembers: unknown }).listTeamMembers = async (serviceTypeId: string, planId: string) => {
+  (pcoServicesApi as unknown as { listTeamMembers: unknown }).listTeamMembers = async (serviceTypeId: string, planId: string) => {
     asked.push(`${serviceTypeId}:${planId}`);
     return answer(serviceTypeId, planId);
   };
@@ -94,7 +95,7 @@ before(() => {
 
 after(async () => {
   console.warn = realWarn;
-  (pcoService as unknown as { listTeamMembers: unknown }).listTeamMembers = realList;
+  (pcoServicesApi as unknown as { listTeamMembers: unknown }).listTeamMembers = realList;
 });
 
 beforeEach(() => {
@@ -106,7 +107,7 @@ beforeEach(() => {
   };
   ctl.teamMembers = [member("Live Person", "Vocals")];
   ctl.teamMembersKey = `${TYPE}:${LIVE_PLAN}`;
-  setPcoAccount(pcoService, "app", "secret");
+  setPcoAccount(pcoHttp, "app", "secret");
   asked = [];
   warnings.length = 0;
   answer = () => [];
@@ -186,7 +187,7 @@ describe("resolveSlotsPreview", () => {
   });
 
   it("reports PCO not being configured the same way", async () => {
-    setPcoAccount(pcoService, null, null);
+    setPcoAccount(pcoHttp, null, null);
     const r = await stageController.resolveSlotsPreview(BOARD, { serviceTypeId: TYPE, planId: NEXT_PLAN });
     assert.equal(r.roster, "unavailable");
     assert.match(String(r.reason), /not configured/);

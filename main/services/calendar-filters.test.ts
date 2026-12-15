@@ -26,7 +26,7 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 tempDataDir("stage-calendar-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
-const { pcoService } = await import("./pco-service.js");
+const { pcoHttp } = await import("./pco-http.js");
 const { pcoCalendarService } = await import("./pco-calendar-service.js");
 const { gridWindow } = await import("./calendar-grid.js");
 
@@ -47,7 +47,7 @@ before(() => {
     asked.push(opts);
     return [];
   };
-  pcoService.configure("test-app-id", "test-secret");
+  pcoHttp.configure("test-app-id", "test-secret");
 });
 
 beforeEach(() => {

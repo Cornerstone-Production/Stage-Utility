@@ -315,7 +315,9 @@ export async function settle(options: { turns?: number; ms?: number } = {}): Pro
   const { turns = 1, ms = 0 } = options;
   for (let turn = 0; turn < turns; turn++) {
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, ms));
+      // The real timer: a test that mocks setTimeout (the clock hooks tick on a timeout chain)
+      // must not be able to stop a settle from returning.
+      await new Promise((resolve) => realSetTimeout(resolve, ms));
     });
   }
 }

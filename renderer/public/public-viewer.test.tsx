@@ -21,6 +21,7 @@ import { after, afterEach, beforeEach, describe, mock, test } from "node:test";
 import { eventually, installRenderDom, settle, unmountAndTeardown, mountInAct, resetClientCaches } from "../test-dom.js";
 import { alerts, ok, reply } from "../test-fixtures/fetch-log.js";
 import { FakeSocket } from "../test-fixtures/fake-socket.js";
+import { TICK_MARGIN_MS } from "../lib/use-now.js";
 
 // The shell follows the system's light or dark through matchMedia, which jsdom lacks.
 const teardown = installRenderDom({ matchMedia: true });
@@ -204,7 +205,7 @@ const beat = (at: number = EDGE) => say({ channel: "publish:heartbeat", data: { 
 /** Time passes on the page's own clock, and its ticker looks at it. */
 const pass = async (ms: number) => {
   perfNow += ms;
-  await act(async () => mock.timers.tick(5_000));
+  await act(async () => mock.timers.tick(5_000 + TICK_MARGIN_MS));
 };
 
 const linkNamed = (name: string) => screen.queryByRole("link", { name });
@@ -402,7 +403,7 @@ describe("a doc that changes", () => {
   const NEW_ITEM = { id: "s3", title: "Still the Same", itemType: "song", lengthSec: 255, sequence: 3, notesByCategory: {}, description: null, songKey: "E" };
 
   test("is read when the Worker names it, and only then: five minutes with the socket open ask for nothing", async () => {
-    mock.timers.enable({ apis: ["setInterval"] });
+    mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
     await load("/servicecue/weekend/audio");
     await eventually(() => assert.ok(screen.getByText("Hold Fast")));
     await settle();
@@ -470,7 +471,7 @@ describe("a doc that changes", () => {
 
 describe('the "Not updating" notice', () => {
   test("is not there while the church is being heard", async () => {
-    mock.timers.enable({ apis: ["setInterval"] });
+    mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
     await load("/servicecue/weekend/audio");
     await beat();
     await pass(30_000);
@@ -481,7 +482,7 @@ describe('the "Not updating" notice', () => {
   });
 
   test("says when the church was last heard, in the app's time zone and hour cycle, once it has been silent for two minutes", async () => {
-    mock.timers.enable({ apis: ["setInterval"] });
+    mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
     await load("/servicecue/weekend/audio");
     await eventually(() => assert.ok(screen.getByText("Hold Fast")));
     const at = EDGE - 3 * MINUTE;
@@ -498,7 +499,7 @@ describe('the "Not updating" notice', () => {
     // Laid over the page, the bar sat on the back arrow, the plan switcher and the text
     // controls and took the taps meant for them: seen in the browser. jsdom cannot see
     // where a box is, but it can see that nothing here lifts the bar out of the flow.
-    mock.timers.enable({ apis: ["setInterval"] });
+    mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
     await load("/servicecue/weekend/audio");
     await beat();
     await pass(5 * MINUTE);
@@ -515,7 +516,7 @@ describe('the "Not updating" notice', () => {
   });
 
   test("goes away by itself when the church is heard again", async () => {
-    mock.timers.enable({ apis: ["setInterval"] });
+    mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
     await load("/servicecue/weekend/audio");
     await beat();
     await pass(5 * MINUTE);
@@ -525,7 +526,7 @@ describe('the "Not updating" notice', () => {
   });
 
   test("a page the church has never sent anything to says so in plain words, two minutes after it began watching", async () => {
-    mock.timers.enable({ apis: ["setInterval"] });
+    mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
     heartbeatAnswer = () => ok({ at: null, now: EDGE });
     await load("/servicecue/weekend/audio");
     await say({ channel: "publish:heartbeat", data: { at: null, now: EDGE }, replay: true });
@@ -536,19 +537,21 @@ describe('the "Not updating" notice', () => {
   });
 
   test("a page whose socket never opens learns from the Worker over HTTP that the church has gone quiet, and says when", async () => {
-    mock.timers.enable({ apis: ["setInterval"] });
+    mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
     heartbeatAnswer = () => ok({ at: EDGE - 7 * MINUTE, now: EDGE });
     await load("/servicecue/weekend/audio", { socket: false });
     await eventually(() => assert.ok(screen.getByText("Hold Fast")));
     assert.equal(FakeSocket.last.readyState, 0, "the socket was supposed never to open");
-    // The page reads the edge a few seconds after loading, when no socket has opened.
-    await eventually(() => assert.ok(countOf(HEARTBEAT_PATH) >= 1, "the page never asked the Worker"), live.FIRST_READ_AFTER_MS + 3000);
+    // The page reads the edge a few seconds after loading, when no socket has opened. That wait is
+    // a timeout, which this test now owns, so it is spent on the mock clock rather than waited out.
+    await pass(live.FIRST_READ_AFTER_MS);
+    await eventually(() => assert.ok(countOf(HEARTBEAT_PATH) >= 1, "the page never asked the Worker"));
     const expected = formatClock(EDGE - 7 * MINUTE, { timeZone: "America/Chicago" }).replace(/\s+/g, " ");
     await eventually(() => assert.equal(noticeText(), `Not updating. The last update from the church was at ${expected}. The live item may have moved on.`));
   });
 
   test("a page that can reach the Worker by neither road still says, after two minutes, that it has heard nothing", async () => {
-    mock.timers.enable({ apis: ["setInterval"] });
+    mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
     heartbeatAnswer = () => reply(503, { error: "down" });
     await load("/servicecue/weekend/audio", { socket: false });
     await pass(PUBLIC_STALE_AFTER_MS - 5_000);
@@ -559,7 +562,7 @@ describe('the "Not updating" notice', () => {
 
   for (const [name, skew] of [["fast", 3 * 60 * MINUTE], ["slow", -3 * 60 * MINUTE]] as const) {
     test(`is decided by when things arrived, whatever the church's own clock says: a server three hours ${name}`, async () => {
-      mock.timers.enable({ apis: ["setInterval"] });
+      mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
       // The page's own clock has only the church's word for the time: the Worker cannot be read.
       heartbeatAnswer = () => reply(503, { error: "down" });
       await load("/servicecue/weekend/audio");
@@ -589,7 +592,7 @@ describe('the "Not updating" notice', () => {
 
   test("takes its threshold as a parameter, and is two minutes by default", async () => {
     // Directly, so a case does not have to wait out two minutes.
-    mock.timers.enable({ apis: ["setInterval"] });
+    mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
     await load("/servicecue/weekend/audio");
     await beat();
     await mountInAct(render, React.createElement(StaleNotice, { staleAfterMs: 10_000 }));

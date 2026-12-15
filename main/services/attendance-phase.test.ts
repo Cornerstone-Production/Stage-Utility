@@ -128,7 +128,7 @@ describe("a service that starts late", () => {
 
   it("tapers the LAST service of the day, whose occurrence PCO still reports", () => {
     // The regression that made the whole taper unreachable on a normal Sunday.
-    // Once everything is over, pick-service-time deliberately keeps reporting the
+    // Once everything is over, pickServiceTime (pco-live.ts) deliberately keeps reporting the
     // service that just happened — "the last one is the service that just
     // happened, which the taper and the history record still belong to" — so the
     // held record's occurrence and the live one are the SAME. The old guard

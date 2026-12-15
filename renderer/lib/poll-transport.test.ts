@@ -85,6 +85,8 @@ const requests: string[] = [];
 let answer: () => Promise<unknown> = async () => ({ seq: 0, resync: false, frames: [] });
 /** Non-null when the next poll should be answered with a non-2xx rather than a body. */
 let refusal: number | null = null;
+/** True when the next poll should never be answered, as a connection a panel's network dropped mid-request. */
+let hangNext = false;
 
 // ── a driveable monotonic clock ─────────────────────────────────────────────
 // The client measures its round trip with `performance.now()` and hands half of
@@ -101,9 +103,16 @@ let parseMs = 0;
 
 /** The channels of each subscribe report, in order. */
 const reported: string[][] = [];
-(globalThis as { fetch?: unknown }).fetch = async (url: unknown, init?: { body?: string }) => {
+(globalThis as { fetch?: unknown }).fetch = async (url: unknown, init?: { body?: string; signal?: AbortSignal }) => {
   const href = String(url);
   requests.push(href);
+  if (hangNext && href.startsWith("/api/events/poll")) {
+    hangNext = false;
+    // Settles only if the caller handed over a signal and aborted it, as a real fetch does.
+    return new Promise((_, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(new DOMException("The operation was aborted.", "AbortError")));
+    });
+  }
   if (href.startsWith("/api/events/subscribe") && init?.body) reported.push((JSON.parse(init.body) as { channels: string[] }).channels);
   if (!href.startsWith("/api/events/poll")) return { ok: true, text: async () => "{}", json: async () => ({ ok: true }) };
   if (refusal !== null) {
@@ -429,5 +438,33 @@ describe("?transport=poll", () => {
     serves({ seq: 401, resync: false, frames: [] });
     firePoll();
     await flush();
+  });
+
+  test("a poll that never answers is aborted after the bound and the next one is scheduled", async () => {
+    // Without a deadline the awaited fetch never settles: pollInFlight stays set, the finally
+    // never schedules again, and the panel is frozen on its last frame until someone reloads it.
+    // This is the transport for browsers that drop connections, so it is not a theory.
+    const before = polls().length;
+    hangNext = true;
+    firePoll();
+    await flush();
+    assert.equal(polls().length, before + 1, "premise: the poll went out");
+    const i = pending.findIndex((p) => p.ms === 15_000);
+    assert.ok(i >= 0, `no 15 s deadline armed on the poll; pending: ${pending.map((p) => p.ms).join(", ")}`);
+    const [deadline] = pending.splice(i, 1);
+    deadline.fn();
+    await flush();
+    assert.ok(
+      pending.some((p) => p.ms !== 200 && p.ms !== 15_000),
+      "the aborted poll did not schedule the next one",
+    );
+    assert.ok(!pending.some((p) => p.ms === 15_000), "the deadline timer was left armed after the poll finished");
+    // A timeout is a failure like any other: it backs off rather than asking at once.
+    assert.equal(pending.find((p) => p.ms !== 200)?.ms, 4000);
+
+    serves({ seq: 500, resync: false, frames: [] });
+    firePoll();
+    await flush();
+    assert.equal(pending.find((p) => p.ms !== 200)?.ms, 2000, "the loop did not recover after a timed-out poll");
   });
 });

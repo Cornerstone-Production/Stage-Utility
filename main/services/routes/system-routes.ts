@@ -80,6 +80,20 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       json(res, restartLock());
       return;
     }
+    // Asked by an update script just before it restarts the server, however long
+    // after it started: a script that resumes hours late must not restart into a
+    // live service. Held, the script leaves the new build installed with a
+    // restart pending, as auto-install does.
+    if (method === "GET" && pathname === "/api/update/may-restart") {
+      const lock = restartLock();
+      if (lock.active) {
+        console.warn(
+          `[updater] an update script asked to restart the server while a service is under way (${scrub(lock.reasons.join(", "))}); held: the new build is installed and waits for a restart`,
+        );
+      }
+      json(res, { mayRestart: !lock.active, reasons: lock.reasons });
+      return;
+    }
     if (method === "POST" && pathname === "/api/update/apply") {
       const body = await readBodyOrEmpty(req);
       if (!lockAllows(c, body, "Update now")) return;
