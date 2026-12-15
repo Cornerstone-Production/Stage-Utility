@@ -13,6 +13,7 @@ import { errorMessage } from "../errors.js";
 import { logShortened, replyMessage, replyStatus, replyText } from "../reply-error.js";
 import { isRecord } from "../../types/is-record.js";
 import { PcoNotConfigured, PcoUrlRefused } from "../pco-path.js";
+import { typeName } from "../restore-check.js";
 import { isCrossOrigin } from "../http-origin.js";
 import { scrub, scrubCause } from "../scrub.js";
 
@@ -148,7 +149,6 @@ export function replyFailure(res: http.ServerResponse, err: unknown, fallback = 
 
 type FieldKind = "boolean" | "number" | "string" | "number|null";
 type FieldValue<K extends FieldKind> = K extends "boolean" ? boolean : K extends "number" ? number : K extends "string" ? string : number | null;
-const FIELD_KIND_TEXT: Record<FieldKind, string> = { boolean: "true or false", number: "a number", string: "text", "number|null": "a number or null" };
 
 /**
  * The fields `spec` names that `body` carries, each of its kind: a partial update's
@@ -168,7 +168,7 @@ export function typedFields<const S extends Record<string, FieldKind>>(
       ? (typeof v === "number" && Number.isFinite(v)) || (kind === "number|null" && v === null)
       : typeof v === kind;
     if (!ok) {
-      error(res, `body.${key} must be ${FIELD_KIND_TEXT[kind]}`);
+      error(res, `body.${key} must be ${kind === "number|null" ? `${typeName("number")} or null` : typeName(kind)}`);
       return null;
     }
     out.set(key, v);

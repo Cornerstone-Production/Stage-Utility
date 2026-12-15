@@ -96,7 +96,6 @@ import { presetsStore } from "./presets-store.js";
 import { PrepTagBook } from "./pco-prep-tags.js";
 import { resolveSlots, stripResolvedFields, unrosteredPersonIds, type AvatarFit } from "./slot-resolver.js";
 import type { ServiceActivity } from "./service-activity.js";
-
 import { PersonDirectory } from "./person-directory.js";
 import { iconBackgrounds, iconToSettings, type AppIconInput } from "./app-icon.js";
 import { DEFAULT_ICON_BACKGROUND, NO_TAB_BACKGROUND } from "./install-metadata.js";

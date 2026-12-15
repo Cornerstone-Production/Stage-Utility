@@ -95,6 +95,25 @@ describe("a partial-update field of the wrong type is a 400, and saves nothing",
   }
 });
 
+describe("a wrong-typed field's 400 names the type it must be, in the words a restore uses", () => {
+  const CASES: [string, Record<string, unknown>, string][] = [
+    ["/api/taper-window", { preMin: "30" }, "body.preMin must be a number"],
+    ["/api/update/auto", { dayOfWeek: "Sunday" }, "body.dayOfWeek must be a number or null"],
+    ["/api/backup/schedule", { enabled: "yes" }, "body.enabled must be true or false"],
+  ];
+  for (const [p, body, said] of CASES) {
+    it(`${p} ${JSON.stringify(body)}`, async () => {
+      const r = await post(p, body);
+      assert.equal(r.status, 400, r.body);
+      assert.equal((r.json as { error: string }).error, said);
+    });
+  }
+  it("a text field", async () => {
+    const r = await callRoute(brandingRoutes, "/api/branding", { method: "POST", body: { name: 5 } });
+    assert.equal((r.json as { error: string }).error, "body.name must be text");
+  });
+});
+
 describe("saved config snapshots", () => {
   it("a name past 100 characters, or on two lines, is refused and saves nothing", async () => {
     for (const name of ["n".repeat(101), "Sunday\nAM", 7]) {

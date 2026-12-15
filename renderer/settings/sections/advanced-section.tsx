@@ -93,6 +93,38 @@ export function offersServerLog(query: string): boolean {
  */
 
 /** An install with no usable updater draws only the status line. Gated on a check having confirmed it. */
+/**
+ * What the operator is asked before an action overrides a service under way:
+ * `consequence` opens the sentence the reasons finish, `verb` ends the button.
+ */
+function confirmServiceOverride(consequence: string, reasons: string[], verb: string): Promise<boolean> {
+  return confirm({
+    title: "Service in progress",
+    message: `${consequence} ${reasons.join(", ")}. It's safest to wait until the service is over.`,
+    confirmLabel: `Override & ${verb}`,
+    destructive: true,
+  });
+}
+
+/**
+ * Send an action the server refuses (409 `locked`) while a service is under way. A
+ * refusal is asked about once, with confirmServiceOverride, and sent again with
+ * `override` only if confirmed. Undefined when the operator kept the service; any
+ * other failure is thrown.
+ */
+async function sendUnderLock<T>(send: (override: boolean) => Promise<T>, consequence: string, verb: string): Promise<T | undefined> {
+  try {
+    return await send(false);
+  } catch (e) {
+    const reasons = lockedReasons(e);
+    if (!reasons) throw e;
+    return (await confirmServiceOverride(consequence, reasons, verb)) ? send(true) : undefined;
+  }
+}
+
+const SWITCH_INTERRUPTS = "Switching tracks reinstalls, rebuilds, and restarts the server, interrupting:";
+const RESTORE_INTERRUPTS = "Restoring restarts the server and would interrupt:";
+
 function hasNoUpdater(s: SectionProps["updateStatus"]): boolean {
   return !!s && s.canUpdate === false && !!s.lastCheckedAt;
 }
@@ -326,13 +358,7 @@ export function UpdatesPanel({
   const restartGuard = guard ?? (lockUnread ? ["the service state could not be checked"] : null);
 
   async function onUpdateNow() {
-    const confirmOverride = (reasons: string[]) =>
-      confirm({
-        title: "Service in progress",
-        message: `Updating restarts the server and would interrupt: ${reasons.join(", ")}. It's safest to wait until the service is over.`,
-        confirmLabel: "Override & update anyway",
-        destructive: true,
-      });
+    const confirmOverride = (reasons: string[]) => confirmServiceOverride("Updating restarts the server and would interrupt:", reasons, "update anyway");
     if (lock?.active) {
       if (await confirmOverride(lock.reasons)) await handlers.handleApplyUpdate(true);
       return;
@@ -345,14 +371,7 @@ export function UpdatesPanel({
   }
 
   async function onRestart() {
-    /** What the operator is asked before a restart overrides a service under way. */
-    const confirmOverride = (reasons: string[]) =>
-      confirm({
-        title: "Service in progress",
-        message: `Restarting the server would interrupt: ${reasons.join(", ")}. It's safest to wait until the service is over.`,
-        confirmLabel: "Override & restart anyway",
-        destructive: true,
-      });
+    const confirmOverride = (reasons: string[]) => confirmServiceOverride("Restarting the server would interrupt:", reasons, "restart anyway");
     // `override` is sent only after a confirm said so. A lock that started after it was read is refused by the
     // server with its reasons, and asked about then; asked once, never in a loop.
     const doRestart = (override = false): void =>
@@ -396,40 +415,19 @@ export function UpdatesPanel({
     const branch = trackSel ?? s?.branch ?? null;
     if (!branch || branch === s?.branch) return;
     const locked = lock?.active ?? false;
-    const ok = await confirm(
-      locked
-        ? {
-            title: "Service in progress",
-            message: `Switching tracks reinstalls, rebuilds, and restarts the server, interrupting: ${lock!.reasons.join(", ")}. It's safest to wait until the service is over.`,
-            confirmLabel: "Override & switch",
-            destructive: true,
-          }
-        : {
-            title: `Switch to "${branch}"?`,
-            message: `The server will reinstall + rebuild and restart (displays go blank for a few seconds), then follow the ${branch} branch.`,
-            confirmLabel: "Switch track",
-          },
-    );
+    const ok = locked
+      ? await confirmServiceOverride(SWITCH_INTERRUPTS, lock!.reasons, "switch")
+      : await confirm({
+          title: `Switch to "${branch}"?`,
+          message: `The server will reinstall + rebuild and restart (displays go blank for a few seconds), then follow the ${branch} branch.`,
+          confirmLabel: "Switch track",
+        });
     if (!ok) return;
-    try {
-      await invoke("update:setTrack", { branch, override: locked });
-    } catch (e) {
-      // A lock the page had not read: the server names it, and the override is asked once.
-      const reasons = locked ? null : lockedReasons(e);
-      if (!reasons) {
-        window.alert(`Track switch failed: ${errorMessage(e)}`);
-        return;
-      }
-      const override = await confirm({
-        title: "Service in progress",
-        message: `Switching tracks reinstalls, rebuilds, and restarts the server, interrupting: ${reasons.join(", ")}. It's safest to wait until the service is over.`,
-        confirmLabel: "Override & switch",
-        destructive: true,
-      });
-      if (override) {
-        await invoke("update:setTrack", { branch, override: true }).catch((err: unknown) => window.alert(`Track switch failed: ${errorMessage(err)}`));
-      }
-    }
+    // Overridden already when the page read the lock; one it had not read is asked about once.
+    const send = (override: boolean) => invoke("update:setTrack", { branch, override: locked || override });
+    await (locked ? send(true) : sendUnderLock(send, SWITCH_INTERRUPTS, "switch")).catch((e: unknown) =>
+      window.alert(`Track switch failed: ${errorMessage(e)}`),
+    );
   }
 
   // No usable updater → say so. Gated on canUpdate, NOT on isGitRepo: a Homebrew
@@ -921,27 +919,6 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["config:listSnapshots"] });
 
-  /**
-   * Send a restore. One the server refuses because a service is under way is asked
-   * about once, as Restart's override is, and sent again with `override` only if confirmed.
-   * Undefined when the operator kept the service.
-   */
-  async function underLock(send: (override: boolean) => Promise<RestartAnswer>): Promise<RestartAnswer | undefined> {
-    try {
-      return await send(false);
-    } catch (e) {
-      const reasons = lockedReasons(e);
-      if (!reasons) throw e;
-      const ok = await confirm({
-        title: "Service in progress",
-        message: `Restoring restarts the server and would interrupt: ${reasons.join(", ")}. It's safest to wait until the service is over.`,
-        confirmLabel: "Override & restore anyway",
-        destructive: true,
-      });
-      return ok ? send(true) : undefined;
-    }
-  }
-
   /** Say a restore was accepted: as an error when the server could not arrange its own relaunch. */
   function toastRestored(answer: RestartAnswer | undefined) {
     const message = restartOutcome(selfRecovers, "Restored.", answer?.relaunchFailure);
@@ -988,7 +965,7 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
     });
     if (!answer.ok) return;
     try {
-      const restored = await underLock((override) => invoke<RestartAnswer>("config:recallSnapshot", { id, replacesOriginal: answer.checked, override }));
+      const restored = await sendUnderLock((override) => invoke<RestartAnswer>("config:recallSnapshot", { id, replacesOriginal: answer.checked, override }), RESTORE_INTERRUPTS, "restore anyway");
       if (restored) toastRestored(restored);
     } catch (e) {
       toast.error(`Recall failed: ${errorMessage(e)}`);
@@ -1026,7 +1003,7 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
         ...restoreQuestion(facts, "Restore as replacement"),
       });
       if (answer.ok) {
-        const restored = await underLock((override) => invoke<RestartAnswer>("config:import", { bundle, replacesOriginal: answer.checked, override }));
+        const restored = await sendUnderLock((override) => invoke<RestartAnswer>("config:import", { bundle, replacesOriginal: answer.checked, override }), RESTORE_INTERRUPTS, "restore anyway");
         if (restored) toastRestored(restored);
       }
     } catch (err) {

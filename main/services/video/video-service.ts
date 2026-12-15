@@ -31,7 +31,6 @@ import { embedSrc } from "./embed.js";
 import { FEED_ID_PATTERN, feedIdFor, feedSecretSlot, isReservedFeedId, feedOwnerOf } from "./feed-id.js";
 import { feedState, type BFramesMark } from "./feed-state.js";
 import { MAX_FEEDS, OFFERED_KINDS, externalProtocol, feedUrlOf, parseFeedInput, pullCredentialTarget } from "./feed-input.js";
-
 import { credentialTargetMoved, describeTarget, type CredentialTarget } from "../credential-target.js";
 import {
   assertVideoBundle,
@@ -2085,12 +2084,12 @@ class VideoService {
     // nothing changed.
     if (parsed.source.kind === "pull" || parsed.source.kind === "push") await secretsStore.assertWritable();
 
-    // The id is chosen INSIDE the store's queued update, against the list as
-    // it stands at that moment. Chosen from a read taken before it, two adds
-    // of one name in flight together both saw the same list and both took the
-    // same id.
+    // The id is chosen, and the feeds counted against MAX_FEEDS, INSIDE the
+    // store's queued update, against the list as it stands at that moment.
+    // Chosen from a read taken before it, two adds of one name in flight
+    // together both saw the same list and both took the same id, and two adds
+    // at 199 feeds both passed the cap.
     let feed: VideoFeed | undefined;
-    // Counted here too, on the list as it stands, so adds in flight together cannot pass the cap.
     let full = false;
     await videoFeedsStore.update((current) => {
       const feeds = feedsOf(current);
