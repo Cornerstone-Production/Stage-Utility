@@ -111,6 +111,18 @@ const RULES = [
     cooldownSec: 0,
     oncePerService: false,
   },
+  // A condition that is not a condition: it becomes one with no id, which no
+  // condition has, so it never holds and the rule never runs.
+  {
+    id: "rule-null-condition",
+    name: "condition that is null",
+    enabled: true,
+    trigger: { id: "pco.service-started", params: {} },
+    conditions: [null],
+    action: { id: "log.message", params: { message: "must not run" } },
+    cooldownSec: 0,
+    oncePerService: false,
+  },
   // LAST, so everything above it on pco:live gets its chance to stop it.
   {
     id: "rule-good",
@@ -187,6 +199,7 @@ describe("a restored rules file naming prototype members", () => {
       "rule-good",
       "rule-no-action",
       "rule-no-trigger",
+      "rule-null-condition",
       "rule-throws",
     ]);
   });
@@ -231,6 +244,8 @@ describe("a restored rules file naming prototype members", () => {
     assert.ok(action, "the action rule left no trace at all");
     assert.equal(action.outcome, "failed");
     assert.match(action.detail, /unknown action "__proto__"/);
+
+    assert.equal(byRule.get("rule-null-condition")?.outcome, "condition-not-met");
 
     // A trigger nothing recognises has no channel, so it is never reached — it
     // leaves no entry, and that is correct rather than a gap: a rule whose
