@@ -769,8 +769,14 @@ export class StageController {
     // silently re-restricted the install to those four. On any org but the one
     // the ids came from, they match nothing — so a fresh install could not pick
     // a service type at all, with an empty picker and nothing to explain it.
+    //
+    // Only the text entries, as a restore keeps them (settings-restore-check's
+    // `texts`). The boot check names an entry that is not text on a [settings]
+    // line and leaves the file as it is, so this read is what keeps a number or
+    // an object a hand edit put there out of every comparison and broadcast.
+    // The file loses it the next time the allowlist itself is saved.
     const allowedServiceTypeIds: string[] = Array.isArray(settings.allowedServiceTypeIds)
-      ? settings.allowedServiceTypeIds
+      ? (settings.allowedServiceTypeIds as unknown[]).filter((id): id is string => typeof id === "string")
       : [];
 
     this.state = {

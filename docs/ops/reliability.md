@@ -547,7 +547,9 @@ are the exception: one bad field in them never refuses the restore.
   An entry that is not a view at all is kept for the reader to skip.
 - **Settings lists of text.** In the service-type allowlist and the sound-level
   metrics, an entry that is not text is dropped, and a value that is not a list is
-  left out, so it runs at its default.
+  left out, so it runs at its default. A service-type allowlist already on disk
+  with such an entry is named at start-up on `[settings]` and read without it; the
+  file loses it the next time the allowlist is saved.
 - **Notes.** A note's text that is not text, or checklist rows that are not
   `{id, text, done}`, is dropped and the rest of that note kept; an entry whose
   key is not an object id is left out.
