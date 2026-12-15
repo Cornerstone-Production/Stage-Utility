@@ -777,3 +777,40 @@ describe("ProVideoPlayer triggers", () => {
     }
   });
 });
+
+// ── Start triggers across a drop ────────────────────────────────────────────
+
+describe("start triggers do not fire across a reconnect", () => {
+  // Every integration that publishes OFFLINE (output flags false) on a drop. The
+  // first poll back reads false -> true with nothing having started, and a rule
+  // bound to a start trigger would fire mid-service.
+  const SOURCES: { id: string; flag: string }[] = [
+    { id: "obs.streaming-started", flag: "streaming" },
+    { id: "obs.virtualcam-started", flag: "virtualCam" },
+    { id: "recording.started", flag: "recording" },
+    { id: "reaper.recording-started", flag: "recording" },
+    { id: "resi.went-live", flag: "live" },
+    { id: "youtube.went-live", flag: "live" },
+  ];
+  const ids = SOURCES.map((s) => `${s.id}:${s.flag}`).sort();
+
+  test("the start triggers covered are exactly this list", () => {
+    assert.deepEqual(ids, [
+      "obs.streaming-started:streaming",
+      "obs.virtualcam-started:virtualCam",
+      "recording.started:recording",
+      "reaper.recording-started:recording",
+      "resi.went-live:live",
+      "youtube.went-live:live",
+    ].sort());
+  });
+
+  for (const { id, flag } of SOURCES) {
+    test(`${id}: OFFLINE then running does not fire; a real start still does`, () => {
+      const t = AUTOMATION_TRIGGERS[id];
+      const snap = (connected: boolean, on: boolean) => ({ connected, [flag]: on });
+      assert.equal(t.didFire(snap(false, false), snap(true, true), {}, NOW), false, "reconnecting already running");
+      assert.equal(t.didFire(snap(true, false), snap(true, true), {}, NOW), true, "a real start");
+    });
+  }
+});

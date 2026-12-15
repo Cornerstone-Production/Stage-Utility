@@ -130,7 +130,7 @@ stage message's groups are required, so a blank one needs setup.
 | People count rises above | attendance or occupancy crosses a threshold upward |
 | People count falls below | crosses it downward |
 | OBS starts recording | OBS begins recording |
-| OBS stops recording | it stops. A recorder going offline does not count — that is unknown, not stopped |
+| OBS stops recording | it stops. A recorder going offline does not count — that is unknown, not stopped. The start triggers hold the same line from the other side: a recorder, stream or virtual camera that comes back already running is not a start |
 | REAPER starts / stops recording | REAPER's own transport, read from its web interface. Same rule about offline |
 | *X* connects / disconnects | any integration's link comes up or drops. One pair per integration, named for it — "OBS connects", "Smaart disconnects" |
 | Resi goes live / stops streaming | a watched Resi encoder starts or stops. Unreachable does not count |
