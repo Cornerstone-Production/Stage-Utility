@@ -7,14 +7,15 @@
 
 import type { LayoutObject } from "../types/views.js";
 
-/** An entry a walker hands to its callback: an object with a `config` object.
- *  Anything else (a hand-edited or restored file: `null`, or `config: null`)
- *  is no layout object any reader can draw, and a callback reading
- *  `o.config.type` on it made every boot exit. */
-function isWalkable(o: unknown): o is LayoutObject {
-  if (typeof o !== "object" || o === null) return false;
-  const config = (o as { config?: unknown }).config;
-  return typeof config === "object" && config !== null;
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** An entry a walker hands to its callback, and the one shape a route takes
+ *  (isLayoutBody): a record with a `config` record. Anything else (a
+ *  hand-edited or restored file: `null`, `config: null`, `config: []`) is no
+ *  layout object any reader can draw, and a callback reading `o.config.type`
+ *  on it made every boot exit. */
+export function isWalkable(o: unknown): o is LayoutObject {
+  return isRecord(o) && isRecord(o.config);
 }
 
 /** Visit every object, parent before children. An entry that is not a layout

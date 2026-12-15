@@ -10,6 +10,7 @@
 
 import type { CalendarSelection } from "./calendar.js";
 import { externKeyed } from "./extern-keyed.js";
+import { isWalkable } from "../services/layout-walk.js";
 import type { Rotation } from "./output-format.js";
 
 export type ViewKind =
@@ -1553,16 +1554,9 @@ export function isLayoutShape(v: unknown): v is LayoutDTO {
   );
 }
 
-/** Every object in a layout tree a record whose `config` is a record, at
- *  every depth. */
+/** Every object in a layout tree one the walkers visit, at every depth. */
 function objectsReadable(objects: unknown): boolean {
-  if (!Array.isArray(objects)) return false;
-  return objects.every((o) => {
-    if (!o || typeof o !== "object" || Array.isArray(o)) return false;
-    const { config, children } = o as { config?: unknown; children?: unknown };
-    if (!config || typeof config !== "object" || Array.isArray(config)) return false;
-    return children === undefined || objectsReadable(children);
-  });
+  return Array.isArray(objects) && objects.every((o) => isWalkable(o) && (o.children === undefined || objectsReadable(o.children)));
 }
 
 /**

@@ -88,11 +88,11 @@ export interface SlotsFile {
   pendingMerges?: Map<string, string>;
   /** Entries of either half that are not a board's map at all (a hand edit),
    *  kept exactly as stored so a write never drops them. No reader sees them. */
-  unreadable?: KeptAside;
+  unreadable?: SlotsKeptAside;
 }
 
 /** Board ids whose stored value in a half is not a map, with that value. */
-export interface KeptAside {
+export interface SlotsKeptAside {
   defaults: Map<string, unknown>;
   overrides: Map<string, unknown>;
 }
@@ -211,12 +211,12 @@ function checkRestoredSlots(raw: unknown): unknown {
   return { ...(raw as Record<string, unknown>), boards: { ...rawBoards, ...fitted } };
 }
 
-function emptyKept(): KeptAside {
+function emptyKept(): SlotsKeptAside {
   return { defaults: new Map(), overrides: new Map() };
 }
 
 /** `{ unreadable }` when anything was kept aside, else nothing. */
-function withKept(kept: KeptAside): Pick<SlotsFile, "unreadable"> {
+function withKept(kept: SlotsKeptAside): Pick<SlotsFile, "unreadable"> {
   return kept.defaults.size || kept.overrides.size ? { unreadable: kept } : {};
 }
 

@@ -114,3 +114,25 @@ describe("an entry that is not a layout object (a hand-edited or restored file)"
     assert.equal(copy.children![2]!.id, "new");
   });
 });
+
+describe("what a route takes is what a walker visits", () => {
+  // Two predicates once judged this: the route's took `config: []` as no
+  // config and the walkers' took it as one. Every shape is checked both ways.
+  const layout = (objects: unknown[]) => ({ version: 1, canvas: { width: 1920, height: 1080 }, objects });
+  const SHAPES: [string, unknown][] = [
+    ["a config record", { id: "a", config: { type: "text" } }],
+    ["config: []", { id: "a", config: [] }],
+    ["config: null", { id: "a", config: null }],
+    ["no config", { id: "a" }],
+    ["a list", [{ config: {} }]],
+    ["null", null],
+  ];
+  for (const [what, o] of SHAPES) {
+    test(what, async () => {
+      const { isLayoutBody } = await import("../types/views.js");
+      const visited: unknown[] = [];
+      walkLayoutObjects([o] as never, (x) => void visited.push(x));
+      assert.equal(isLayoutBody(layout([o])), visited.length === 1);
+    });
+  }
+});

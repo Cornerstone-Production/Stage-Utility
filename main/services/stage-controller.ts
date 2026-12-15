@@ -15,7 +15,7 @@ import {
   repointBoards,
 } from "./slot-boards.js";
 import { MAX_BOARD_NAME, MAX_COLUMN_WIDTH_IN, readableSlots } from "./slot-shape.js";
-import { UNSAFE_TEXT } from "./unsafe-text.js";
+import { isOneLine } from "./unsafe-text.js";
 import { checkBoards, noCapsuleSlots } from "./board-check.js";
 import { keepUnreadableObjects, mapLayoutObjects, walkLayoutObjects } from "./layout-walk.js";
 import type { OwnedBy } from "../types/automation.js";
@@ -3194,10 +3194,7 @@ export class StageController {
   private boardName(name: unknown): string {
     const trimmed = typeof name === "string" ? name.trim() : "";
     if (!trimmed) throw new SlotsNotFoundError("A board needs a name.", 400);
-    if (UNSAFE_TEXT.test(trimmed)) throw new SlotsNotFoundError("A board name must be one line of text.", 400);
-    if (trimmed.length > MAX_BOARD_NAME) {
-      throw new SlotsNotFoundError(`A board name can be at most ${MAX_BOARD_NAME} characters.`, 400);
-    }
+    if (!isOneLine(trimmed, MAX_BOARD_NAME)) throw new SlotsNotFoundError(`A board name must be one line of at most ${MAX_BOARD_NAME} characters.`, 400);
     return trimmed;
   }
 
