@@ -13,6 +13,8 @@
 import assert from "node:assert/strict";
 import { describe, it, before, beforeEach } from "node:test";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
+import type { PcoReadCache } from "../pco-read-cache.js";
+import type { UpcomingList } from "../upcoming-plans.js";
 
 tempDataDir("stage-plans-upcoming-", { home: true });
 
@@ -27,12 +29,10 @@ const NOW = Date.now();
 type Mutable = {
   state: Record<string, unknown>;
   broadcast: () => void;
-  // Typed rather than `unknown`, so a change to the cache's shape — the allowlist
-  // joined its key — fails tsc here instead of throwing at runtime inside a case
-  // about something else entirely.
-  upcomingCache: { at: number; days: number; allowed: string[]; plans: UpcomingPlan[]; incomplete: string[] } | null;
-  /** The unavailable answer held for thirty seconds: each case starts without one. */
-  upcomingOutage: { at: number; days: number; allowed: string[]; reason: string } | null;
+  // Typed rather than `unknown`, so a change to the cache's shape fails tsc here instead
+  // of throwing at runtime inside a case about something else entirely. Each case starts
+  // with no list and no held unavailable answer.
+  reads: PcoReadCache;
   listServiceTypes: () => Promise<ServiceTypeDTO[]>;
   readPlans: (serviceTypeId: string) => Promise<{ plans: PlanDTO[]; recentFailed: boolean }>;
 };
@@ -79,8 +79,7 @@ beforeEach(() => {
     views: [],
     outputs: [],
   };
-  ctl.upcomingCache = null;
-  ctl.upcomingOutage = null;
+  ctl.reads.clear();
   byType = {
     "st-sun": [plan("sun-now", 5, "Sunday morning"), plan("sun-next", 12, "Sunday morning")],
     "st-youth": [plan("youth-next", 2, "Youth night")],
@@ -262,10 +261,10 @@ describe("when Planning Center cannot answer", () => {
 
   it("serves the last good list, aged, when there is one", async () => {
     await callRoute(stateRoutes, "/api/plans/upcoming");
-    ctl.upcomingCache = {
+    // The list read ten minutes ago, kept as the last good one and no longer served.
+    ctl.reads.clear();
+    const list: UpcomingList = {
       at: NOW - 10 * 60 * 1000,
-      days: 60,
-      allowed: [],
       incomplete: [],
       plans: [
         {
@@ -279,6 +278,7 @@ describe("when Planning Center cannot answer", () => {
         },
       ],
     };
+    await ctl.reads.read("upcoming-list", async () => list, { keepLastGood: "upcoming-list" });
     ctl.listServiceTypes = async () => {
       throw new Error("connect ECONNREFUSED");
     };

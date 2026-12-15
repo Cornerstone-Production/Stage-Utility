@@ -20,7 +20,8 @@ const { pcoCalendarService } = await import("./pco-calendar-service.js");
 const { stageController } = await import("./stage-controller.js");
 const { serviceWindow, DEFAULT_RECONNECT_SCHEDULE } = await import("./service-window.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
-const { UPCOMING_CACHE_MS, UPCOMING_OUTAGE_CACHE_MS } = await import("./upcoming-plans.js");
+const { UPCOMING_CACHE_MS } = await import("./upcoming-plans.js");
+const { PCO_FAILURE_HOLD_MS: UPCOMING_OUTAGE_CACHE_MS } = await import("./pco-read-cache.js");
 
 const SEC = 1000;
 const MIN = 60 * SEC;
@@ -299,7 +300,7 @@ describe("the controller's plan reads", () => {
     assert.equal(said.filter((l) => l.includes("can be read again")).length, 1, JSON.stringify(said));
   });
 
-  it("serves the switcher's list for under five minutes: at exactly five it asks again", async (t) => {
+  it("serves the switcher's list for exactly five minutes, and asks again a millisecond later", async (t) => {
     captureConsole(t, "log", "warn");
     ctl.state = { ...ctl.state, allowedServiceTypeIds: [], planId: null };
     svc.listServiceTypes = async () => {
@@ -310,15 +311,15 @@ describe("the controller's plan reads", () => {
     svc.listRecentPlans = async () => [];
     // A window no other case asks for: the list is one slot, whatever window filled it.
     await stageController.getUpcomingPlanList(61);
-    now = T0 + UPCOMING_CACHE_MS - 1;
-    await stageController.getUpcomingPlanList(61);
-    assert.equal(asked.length, 1, "the list expired before its five minutes");
     now = T0 + UPCOMING_CACHE_MS;
     await stageController.getUpcomingPlanList(61);
-    assert.equal(asked.length, 2, "the list was served at exactly its five minutes");
+    assert.equal(asked.length, 1, "the list expired before its five minutes");
+    now = T0 + UPCOMING_CACHE_MS + 1;
+    await stageController.getUpcomingPlanList(61);
+    assert.equal(asked.length, 2, "the list outlived its five minutes");
   });
 
-  it("holds an unavailable list for under thirty seconds, answering with the last list read for any window", async (t) => {
+  it("holds an unavailable list for exactly thirty seconds, answering with the last list read for any window", async (t) => {
     captureConsole(t, "log", "warn");
     ctl.state = { ...ctl.state, allowedServiceTypeIds: [], planId: null };
     let typesFail = false;
@@ -337,11 +338,11 @@ describe("the controller's plan reads", () => {
     assert.deepEqual(down.plans.map((p) => p.planId), ["9"], "the unavailable answer dropped the list last read for another window");
     assert.equal(down.cacheAgeMs, MIN);
     const asks = asked.length;
-    now = T0 + MIN + UPCOMING_OUTAGE_CACHE_MS - 1;
+    now = T0 + MIN + UPCOMING_OUTAGE_CACHE_MS;
     assert.equal((await stageController.getUpcomingPlanList(63)).unavailable, "Planning Center returned 429");
     assert.equal(asked.length, asks, "the unavailable answer was not held");
-    now = T0 + MIN + UPCOMING_OUTAGE_CACHE_MS;
+    now = T0 + MIN + UPCOMING_OUTAGE_CACHE_MS + 1;
     await stageController.getUpcomingPlanList(63);
-    assert.equal(asked.length, asks + 1, "the unavailable answer was held at exactly its thirty seconds");
+    assert.equal(asked.length, asks + 1, "the unavailable answer outlived its thirty seconds");
   });
 });

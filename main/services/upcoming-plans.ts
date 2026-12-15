@@ -25,11 +25,14 @@ export const UPCOMING_CACHE_MS = 5 * 60 * 1000;
  *  being absent from the switcher for the whole of UPCOMING_CACHE_MS. */
 export const UPCOMING_PARTIAL_CACHE_MS = 30 * 1000;
 
-/** How long an unavailable answer is held before Planning Center is asked
- *  again. Every open page asks for the list, so while Planning Center is down
- *  an answer held for no time at all became a read per page per minute, the
- *  traffic that keeps a 429 episode going. */
-export const UPCOMING_OUTAGE_CACHE_MS = 30 * 1000;
+/** One upcoming list as read: when its read started, its rows, and the service types
+ *  whose plans could not be read in full (the type itself, or its recent plans), which
+ *  make it reused for a shorter time and are named to the caller. */
+export interface UpcomingList {
+  at: number;
+  plans: UpcomingPlan[];
+  incomplete: string[];
+}
 
 /** Default and maximum lookahead, in days. */
 export const UPCOMING_DEFAULT_DAYS = 60;
@@ -126,15 +129,6 @@ export function toUpcoming(
       dates: p.dates,
       isCurrent: p.id === currentPlanId,
     }));
-}
-
-/**
- * Same ids, same order? The upcoming list's cache key includes the allowlist,
- * and a cache entry built under a different one answers for service types the
- * operator has since turned on or off.
- */
-export function sameIds(a: readonly string[], b: readonly string[]): boolean {
-  return a.length === b.length && a.every((id, i) => id === b[i]);
 }
 
 /** The service types the switcher covers. An empty allowlist means all of them,

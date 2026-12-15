@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { restorePcoRequest, setPcoAccount, stubPcoRequest } from "./fixtures/pco-request.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import type { PlanDTO } from "../types/stage.js";
+import type { PcoReadCache } from "./pco-read-cache.js";
 
 tempDataDir("stage-pco-failed-reads-", { home: true });
 
@@ -34,8 +35,7 @@ setPcoAccount(pcoService, "app", "secret");
 
 type Mutable = {
   state: Record<string, unknown>;
-  plansOutage: InstanceType<typeof OutageLog>;
-  rundownLastGood: Map<string, unknown>;
+  reads: PcoReadCache;
 };
 const ctl = stageController as unknown as Mutable;
 const svc = pcoService as unknown as Record<string, unknown>;
@@ -59,8 +59,8 @@ beforeEach(() => {
   pcoService.clearCache();
   setPcoAccount(pcoService, "app", "secret");
   ctl.state = { ...keptState, serviceTypeId: TYPE, planId: PLAN, allowedServiceTypeIds: [] };
-  ctl.plansOutage = new OutageLog();
-  ctl.rundownLastGood.clear();
+  ctl.reads.outages = new OutageLog();
+  ctl.reads.clear();
   svc.listUpcomingPlans = async () => [plan];
   svc.listRecentPlans = async () => [];
   svc.listPlanItems = async () => [];
