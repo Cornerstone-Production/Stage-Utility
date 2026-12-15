@@ -246,6 +246,10 @@ describe("what is in the bundle", () => {
       "main/services/clamp.ts",
       "main/services/duration-format.ts",
       "main/services/errors.ts",
+      // The layout tree walkers: use-stage-state.ts leaves out a stored layout
+      // entry that is not a layout object. Pure functions over the state the page
+      // already holds; no data, strings or imports of their own beyond types.
+      "main/services/layout-walk.ts",
       // Is a service running: pco-timer.ts and servicecue-body.tsx ask the gate the
       // recorders ask. Pure. It also imports is-record.ts, for asPcoLive, which no
       // public file calls, so the build drops it and it is not listed.

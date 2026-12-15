@@ -78,7 +78,7 @@ const keep: KeepAside<View[]> = {
   split(parsed) {
     const kept = parsed.filter((v) => !isViewEntry(v));
     if (kept.length === 0) return { value: parsed, kept: undefined };
-    console.warn(`[stage-controller] views.json holds ${scrub(kept.length)} entr${kept.length === 1 ? "y" : "ies"} that ${kept.length === 1 ? "is not a view" : "are not views"}; left out of every screen and kept in the file as ${kept.length === 1 ? "it is" : "they are"}`);
+    console.warn(`[stage-controller] views.json holds ${scrub(kept.length)} entry or entries that are not views; left out of every screen and kept in the file as they are`);
     return { value: parsed.filter(isViewEntry), kept };
   },
   join: (views, kept) => [...views, ...(kept as unknown[])],

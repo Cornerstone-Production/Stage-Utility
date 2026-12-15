@@ -33,7 +33,7 @@ describe("views.json entries that are not views", () => {
   test("are left out of what a load serves, and written back by a save", async (t) => {
     const lines = captureConsole(t, "warn");
     assert.deepEqual(await viewsStore.load(), [VIEW]);
-    assert.equal(lines.filter((l) => l.startsWith("[stage-controller] views.json holds 3 entries")).length, 1, lines.join("\n"));
+    assert.equal(lines.filter((l) => l.startsWith("[stage-controller] views.json holds 3 entry or entries")).length, 1, lines.join("\n"));
     await viewsStore.save([{ ...VIEW, name: "Renamed" }] as never);
     assert.deepEqual(onDisk("views.json"), [{ ...VIEW, name: "Renamed" }, null, 5, { name: "no id" }]);
   });

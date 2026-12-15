@@ -303,6 +303,9 @@ const REQUEST_FACING = [
   // file's own "is live"/"went offline"/B-frames log lines on a transition.
   "video/video-service.ts",
   "view-import.ts",
+  // Counts the entries of a views.json, restorable from an uploaded backup,
+  // that are not views.
+  "views-store.ts",
   // A connection's name and an update's patch keys arrive in the body of
   // POST/PATCH /api/wireless/connections. It also logs what the drivers report,
   // which is why it was filed under DEVICE until a body reached its lines.
