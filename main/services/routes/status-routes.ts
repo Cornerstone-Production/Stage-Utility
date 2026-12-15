@@ -84,7 +84,8 @@ export async function statusRoutes(c: RouteCtx): Promise<void> {
         error(res, "body.favourites (array) required");
         return;
       }
-      const checked = checkFavourites(body.favourites);
+      await scoresStore.init();
+      const checked = checkFavourites(body.favourites, scoresStore.get().favourites);
       if ("problem" in checked) {
         error(res, checked.problem);
         return;
@@ -213,14 +214,7 @@ export async function statusRoutes(c: RouteCtx): Promise<void> {
         const key = decodeURIComponent(histMatch[1]);
         if (method === "GET") {
           // The recorder's own record when it is this service — see getRecord.
-          // 404 when neither it nor the store has one, as /series answers, so a
-          // caller can tell "no such record" from a record that is null.
-          const record = await splRecorder.getRecord(key);
-          if (!record) {
-            error(res, "no SPL record for this service", 404);
-            return;
-          }
-          json(res, record);
+          json(res, await splRecorder.getRecord(key));
           return;
         }
         if (method === "DELETE") {

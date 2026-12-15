@@ -120,6 +120,32 @@ describe("POST /api/scores/favourites", () => {
     assert.equal((await save(many.slice(0, 100))).status, 200);
   });
 
+  test("a stored entry the checks would refuse still saves back, and a team can be added beside it", async () => {
+    // An old list can hold an entry the shape check refuses (an empty logo). The
+    // panel saves the whole list, so refusing it would lock every later add.
+    const old = { ...good, league: "mlb" as const, logo: "" };
+    await scoresStore.setFavourites([old]);
+    const added = { ...good, teamId: "17", displayName: "Chicago White Sox", abbreviation: "CWS" };
+    const r = await save([old, added]);
+    assert.equal(r.status, 200, r.body);
+    assert.deepEqual((r.json as { favourites: unknown[] }).favourites, [old, added]);
+  });
+
+  test("an entry that is not unchanged is checked, even beside a stored one", async () => {
+    const old = { ...good, league: "mlb" as const, logo: "" };
+    await scoresStore.setFavourites([old]);
+    assert.equal((await save([{ ...old, logo: "javascript:alert(1)" }])).status, 400);
+    assert.equal((await save([old, { ...good, teamId: "17", logo: "" }])).status, 400, "a NEW entry with an empty logo");
+  });
+
+  test("a stored list over 100 teams saves back and can shrink, but cannot grow", async () => {
+    const stored = Array.from({ length: 105 }, (_, i) => ({ ...good, league: "mlb" as const, teamId: String(i) }));
+    await scoresStore.setFavourites(stored);
+    assert.equal((await save(stored)).status, 200, "the same list saved back");
+    assert.equal((await save(stored.slice(0, 104))).status, 200, "one removed");
+    assert.equal((await save([...stored.slice(0, 104), { ...good, teamId: "new1" }, { ...good, teamId: "new2" }])).status, 400, "grown past what was stored");
+  });
+
   test("a stored list is still loaded as it is, bad entries and all", () => {
     // Never drop an operator's data on read: only a save is held to the rules.
     const stored = [{ ...good, logo: "javascript:alert(1)", extra: 1 }, { ...good, teamId: "" }];

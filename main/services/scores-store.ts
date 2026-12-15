@@ -17,9 +17,9 @@ import { leagueById, type ScoreFavourite, type ScoresConfig } from "../types/sco
 
 const DEFAULT: ScoresConfig = { favourites: [] };
 
-/** keepKnownFavourites drops what it cannot use rather than refusing it, on a
- *  save and here alike, so a backup from a build with a league this one lacks
- *  still restores. */
+/** A restore keeps what this build can use and drops the rest rather than
+ *  refusing the backup, so one from a build with a league this one lacks still
+ *  restores. A save is held to more: see checkFavourites. */
 const restoreCheck = checked((raw) => {
   const file = asObject(raw, "the followed teams");
   return { ...file, favourites: keepKnownFavourites(asArray(file.favourites, "the followed teams' favourites")) };
@@ -28,7 +28,7 @@ const restoreCheck = checked((raw) => {
 /**
  * Only the entries naming a team id and a league this build knows. A favourite
  * for a league that no longer exists would make every poll ask for a path ESPN
- * does not serve. Used by POST /api/scores/favourites and a restore.
+ * does not serve. Used by a restore; a save goes through checkFavourites.
  */
 export function keepKnownFavourites(list: readonly unknown[]): ScoreFavourite[] {
   return list.filter(
@@ -58,17 +58,42 @@ function httpUrl(v: unknown): string | null {
   return u.protocol === "https:" || u.protocol === "http:" ? v : null;
 }
 
+/** `v` as a hex colour, else null. */
+function hexColour(v: unknown): string | null {
+  return isHex6(v) ? v : null;
+}
+
+/** An absent or null `v` is null, a `v` that passes `check` is what `check` made
+ *  of it, and anything else is undefined: the caller's cue to refuse it. */
+function nullOr<T>(v: unknown, check: (v: unknown) => T | null): T | null | undefined {
+  return v === null || v === undefined ? null : (check(v) ?? undefined);
+}
+
+/** True when `r` names the same team as `stored` with every field the same. */
+function isUnchanged(r: Record<string, unknown>, stored: ScoreFavourite): boolean {
+  return r.league === stored.league && r.teamId === stored.teamId && r.displayName === stored.displayName &&
+    r.abbreviation === stored.abbreviation && (r.logo ?? null) === (stored.logo ?? null) && (r.color ?? null) === (stored.color ?? null);
+}
+
 /**
  * What a save of the followed teams is held to, field by field: a known league,
  * a team id, one-line names, a logo that is an http(s) URL or null, a colour
  * that is `#rrggbb` or null. Fields outside the shape are not carried, and a
  * team named twice is kept once. Returns the cleaned list, or what is wrong.
  *
- * STRICTER than keepKnownFavourites, which loads: a stored list is never
- * refused or trimmed for this, only what an operator sends is.
+ * STRICTER than keepKnownFavourites, which loads, and only for what the save
+ * adds or changes: an entry identical to one in `stored` saves back as it is, so
+ * one old entry the check would refuse (an empty logo, say) cannot lock every
+ * later save of the list.
  */
-export function checkFavourites(list: readonly unknown[]): { favourites: ScoreFavourite[] } | { problem: string } {
-  if (list.length > FAVOURITES_LIMITS.count) return { problem: `no more than ${FAVOURITES_LIMITS.count} teams can be followed` };
+export function checkFavourites(
+  list: readonly unknown[],
+  stored: readonly ScoreFavourite[] = [],
+): { favourites: ScoreFavourite[] } | { problem: string } {
+  // A list already over the limit may shrink or be saved back, never grow.
+  if (list.length > Math.max(FAVOURITES_LIMITS.count, stored.length)) {
+    return { problem: `no more than ${FAVOURITES_LIMITS.count} teams can be followed` };
+  }
   const seen = new Set<string>();
   const favourites: ScoreFavourite[] = [];
   for (const [i, f] of list.entries()) {
@@ -77,6 +102,15 @@ export function checkFavourites(list: readonly unknown[]): { favourites: ScoreFa
     const r = f as Record<string, unknown>;
     const league = typeof r.league === "string" ? leagueById(r.league) : null;
     if (!league) return { problem: `${what} names a league this build does not know` };
+    const unchanged = stored.find((s) => isUnchanged(r, s));
+    if (unchanged) {
+      const key = `${league.id}:${unchanged.teamId}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        favourites.push(unchanged);
+      }
+      continue;
+    }
     if (typeof r.teamId !== "string" || r.teamId.length > FAVOURITES_LIMITS.teamId || !TEAM_ID.test(r.teamId)) {
       return { problem: `${what}'s teamId must be 1 to ${FAVOURITES_LIMITS.teamId} letters, digits, - or _` };
     }
@@ -84,9 +118,9 @@ export function checkFavourites(list: readonly unknown[]): { favourites: ScoreFa
     if (displayName === null) return { problem: `${what}'s displayName must be one line of at most ${FAVOURITES_LIMITS.name} characters` };
     const abbreviation = oneLine(r.abbreviation, FAVOURITES_LIMITS.abbreviation);
     if (abbreviation === null) return { problem: `${what}'s abbreviation must be one line of at most ${FAVOURITES_LIMITS.abbreviation} characters` };
-    const logo = r.logo === null || r.logo === undefined ? null : httpUrl(r.logo);
-    if (r.logo !== null && r.logo !== undefined && logo === null) return { problem: `${what}'s logo must be an http or https URL, or null` };
-    const color = r.color === null || r.color === undefined ? null : isHex6(r.color) ? r.color : undefined;
+    const logo = nullOr(r.logo, httpUrl);
+    if (logo === undefined) return { problem: `${what}'s logo must be an http or https URL, or null` };
+    const color = nullOr(r.color, hexColour);
     if (color === undefined) return { problem: `${what}'s color must be #rrggbb, or null` };
     const key = `${league.id}:${r.teamId}`;
     if (seen.has(key)) continue;
