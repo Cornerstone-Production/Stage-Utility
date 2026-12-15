@@ -1004,12 +1004,15 @@ class AutomationEngine {
     // evaluated. This is what stops a restart mid-service firing everything.
     if (!had) return;
 
-    if (this.settings.disarmed) return;
-
-    const ctx = this.conditionCtx();
-    for (const rule of this.rules) {
+    for (const { id } of this.rules) {
+      // Read live after every await, never from the pass's start: a rule disarmed,
+      // switched off or deleted while an earlier rule's action ran must not fire.
+      // Nothing awaits between here and the action.
+      if (this.settings.disarmed) return;
+      const rule = this.rules.find((r) => r.id === id);
+      if (!rule) continue;
       try {
-        await this.evaluate(rule, channel, prev, payload, ctx, now);
+        await this.evaluate(rule, channel, prev, payload, now);
       } catch (e) {
         // The per-rule guard, and the intended handling: one rule that throws (a
         // restored rule's step the trigger or condition cannot read) is skipped and
@@ -1025,7 +1028,6 @@ class AutomationEngine {
     channel: string,
     prev: unknown,
     payload: unknown,
-    ctx: ConditionCtx,
     now: number,
   ): Promise<void> {
     if (!rule.enabled) return;
@@ -1038,7 +1040,7 @@ class AutomationEngine {
     if (trigger.channel === CALL_CHANNEL) return;
     if (!trigger.didFire(prev, payload, rule.trigger.params, now)) return;
 
-    if (!allConditionsHold(rule.conditions, ctx, now)) {
+    if (!allConditionsHold(rule.conditions, this.conditionCtx(), now)) {
       this.log(rule, "condition-not-met", "a condition did not hold");
       return;
     }

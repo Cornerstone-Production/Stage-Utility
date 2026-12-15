@@ -177,6 +177,84 @@ describe("suppression", () => {
   });
 });
 
+describe("a pass reads the rules and the disarm switch live, not from its start", () => {
+  // Rule A's action is held open; whatever happens to rule B while it is held must
+  // be what B obeys when the pass reaches it. The pass used to walk the list and
+  // the disarm flag as they stood when it started, so B still sent.
+  let release: () => void = () => {};
+  let held: Promise<void> = Promise.resolve();
+  AUTOMATION_ACTIONS["test.held"] = {
+    id: "test.held",
+    label: "Held (test only)",
+    help: "test",
+    params: [],
+    run: async () => {
+      sent.push("A");
+      await held;
+      return { ok: true, detail: "sent" };
+    },
+  };
+
+  /** Rules A (held) and B (records), both on every pco:live snapshot, and a pass started over them. */
+  async function passHeldInA(): Promise<{ b: string; pass: Promise<void> }> {
+    for (const r of automationEngine.listRules()) await automationEngine.removeRule(r.id);
+    sent.length = 0;
+    const rule = (name: string, action: string) => ({
+      name,
+      enabled: true,
+      trigger: { id: "test.always", params: {} },
+      conditions: [],
+      action: { id: action, params: {} },
+      cooldownSec: 0,
+      oncePerService: false,
+    });
+    await automationEngine.addRule(rule("A", "test.held"));
+    const b = await automationEngine.addRule(rule("B", "test.record"));
+    held = new Promise((resolve) => (release = resolve));
+    await automationEngine.__handleBroadcast("pco:live", live("item"), NOW); // seeds
+    const pass = automationEngine.__handleBroadcast("pco:live", live("item"), NOW + 1000);
+    // Until A's action is running, so the change below lands inside the pass.
+    while (!sent.includes("A")) await new Promise((r) => setImmediate(r));
+    return { b: b.id, pass };
+  }
+
+  beforeEach(async () => {
+    await automationEngine.init();
+    await automationEngine.setSettings({ simulate: false, disarmed: false });
+  });
+
+  test("disarmed during the pass: B does not send", async () => {
+    const { pass } = await passHeldInA();
+    await automationEngine.setSettings({ disarmed: true });
+    release();
+    await pass;
+    assert.deepEqual(sent, ["A"]);
+  });
+
+  test("B switched off during the pass: B does not send", async () => {
+    const { b, pass } = await passHeldInA();
+    await automationEngine.updateRule(b, { enabled: false });
+    release();
+    await pass;
+    assert.deepEqual(sent, ["A"]);
+  });
+
+  test("B deleted during the pass: B does not send", async () => {
+    const { b, pass } = await passHeldInA();
+    await automationEngine.removeRule(b);
+    release();
+    await pass;
+    assert.deepEqual(sent, ["A"]);
+  });
+
+  test("and with nothing changed, B sends after A", async () => {
+    const { pass } = await passHeldInA();
+    release();
+    await pass;
+    assert.deepEqual(sent, ["A", "sent"]);
+  });
+});
+
 describe("the engine seeds independently of the triggers", () => {
   beforeEach(async () => {
     await automationEngine.init();
