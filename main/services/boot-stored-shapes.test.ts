@@ -214,7 +214,9 @@ describe("every store file, holding a shape no reader expects, at boot", { timeo
       }
       if (o.booted.stateStatus !== 200) failures.push(`${name}: /api/state answered ${o.booted.stateStatus}`);
       if (o.wrongKind && !o.keptAside) failures.push(`${name}: read as the wrong kind, and its bytes not kept in a .corrupt- copy: ${o.added.join(", ")}`);
-      if (o.changed && !o.wrongKind) rewritten.push(name);
+      // A store read after the server listens says so after this boot's output
+      // was taken: the copy of its bytes beside it is the evidence then.
+      if (o.changed && !o.wrongKind && !o.keptAside) rewritten.push(name);
       if (o.added.length > 1) failures.push(`${name}: set aside ${o.added.length} copies: ${o.added.join(", ")}`);
       if (o.addedAgain.length > 0) failures.push(`${name}: the next start set aside another: ${o.addedAgain.join(", ")}`);
     });
