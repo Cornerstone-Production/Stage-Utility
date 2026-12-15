@@ -1102,6 +1102,9 @@ describe("GET /api/cues/manifest", () => {
     // Open like the states route and the YAML: cue names and on/off, never a
     // token. The thing reading it is an integration that has not been handed
     // one yet — this is how it finds out what to ask for.
+    // Planning Center's Next item is offered once it is configured (beforeEach
+    // says it is); these cases count what an install with nothing else offers.
+    setPcoConfigured(false);
     await withACueOfEachKind();
     variables.projectors_state = "on";
     cueStates.invalidate();
@@ -1755,6 +1758,9 @@ describe("importing pairs", () => {
 
 describe("the Home Assistant config", () => {
   test("one rest_command per cue and one switch per pair", async () => {
+    // Planning Center's Next item is offered once it is configured (beforeEach
+    // says it is); these cases count what an install with nothing else offers.
+    setPcoConfigured(false);
     const r = await callRoute(cueRoutes, "/api/cues/home-assistant.yaml", { headers: browser });
     assert.equal(r.status, 200);
     assert.match(r.headers["Content-Type"] ?? "", /yaml/);
