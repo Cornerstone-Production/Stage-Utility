@@ -55,3 +55,44 @@ describe("claiming an output", () => {
     assert.deepEqual(healthList(), [], "a displaced output still showed its old health");
   });
 });
+
+// The redirect /enroll answers is built from the claim, so a claim names a screen
+// that exists and the redirect never leaves this server. A real http.ServerResponse
+// also throws on a line break in a header, so a stored id holding one answered 500
+// on every enrolment; the harness copies headers and cannot throw, so these assert
+// what is sent instead, and the 500 itself was driven against a running server.
+describe("where a claim can send a screen", () => {
+  const enroll = (id: string, token: string) =>
+    callRoute(kioskDeviceRoutes, `/enroll?device=${encodeURIComponent(id)}&token=${encodeURIComponent(token)}`);
+
+  for (const outputId of ["/evil.example", "//evil.example", "nowhere"]) {
+    it(`refuses outputId ${JSON.stringify(outputId)}, which names no screen, and stores nothing`, async () => {
+      const r = await claim({ deviceId: "pi-a", outputId });
+      assert.equal(r.status, 400, r.body);
+      assert.deepEqual(await kioskDevicesStore.load(), [], "a refused claim was stored");
+    });
+  }
+
+  it("sends a claimed screen to its display on this server", async () => {
+    await enroll("pi-a", "fake-token-a");
+    assert.equal((await claim({ deviceId: "pi-a", outputId: "display-1" })).status, 200);
+    const r = await enroll("pi-a", "fake-token-a");
+    assert.equal(r.status, 302);
+    assert.equal(r.headers.location, "/display-1?device=pi-a");
+  });
+
+  for (const [n, outputId] of ["/evil.example", "x\r\nSet-Cookie: a=b"].entries()) {
+    const id = `pi-old-${n}`;
+    it(`a binding already stored with outputId ${JSON.stringify(outputId)} gets the holding screen, is kept, and is logged once`, async (t) => {
+      await kioskDevicesStore.save([{ id, token: "fake-token-old", outputId, macs: [] }]);
+      const warn = t.mock.method(console, "warn", () => {});
+      for (let i = 0; i < 2; i++) {
+        const r = await enroll(id, "fake-token-old");
+        assert.equal(r.status, 200, `answered ${r.status} location ${JSON.stringify(r.headers.location)}`);
+        assert.equal(r.headers.location, undefined);
+      }
+      assert.equal(warn.mock.calls.filter((c) => String(c.arguments[0]).includes(id)).length, 1);
+      assert.equal((await kioskDevicesStore.load()).length, 1, "the binding was dropped");
+    });
+  }
+});

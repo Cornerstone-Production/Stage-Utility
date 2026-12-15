@@ -554,6 +554,10 @@ A binding is to an **output**, not to a name — so a replacement Pi claimed as
 *Left Mic Display* inherits that output's view, its slug and every QR code
 pointing at it.
 
+A claim names a screen that exists, and the device is sent only to that screen on
+this server. A binding whose screen has since been deleted shows the holding screen
+and logs `[kiosk] … does not exist` once; release it and set it up again.
+
 A device carries its own binding, which is what keeps two servers out of each
 other's way:
 

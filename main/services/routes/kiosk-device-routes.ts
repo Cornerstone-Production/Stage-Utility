@@ -110,6 +110,15 @@ const clean = (v: string | null): string | undefined =>
  *  line per failure run, not one per kiosk reload. */
 let enrollUnreadableLogged = false;
 
+/** Bound devices already logged as naming no screen, until they enrol to one. A
+ *  Set of ids from the bindings file, so it is no larger than that file. */
+const missingScreenLogged = new Set<string>();
+function noteMissingScreen(id: string, outputId: string): void {
+  if (missingScreenLogged.has(id)) return;
+  missingScreenLogged.add(id);
+  console.warn(`[kiosk] ${scrub(id)} is set up for screen "${scrub(outputId)}", which does not exist, so it gets the holding screen; release it in Screens and set it up again`);
+}
+
 export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
   const { req, res, pathname, url, method } = c;
 
@@ -148,7 +157,13 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
     // only channel a shell-script-and-a-browser agent has to tell us its secret.
     if (token) rememberSecret(id, token);
     const device = authorise(devices, id, token);
-    if (device) {
+    // The redirect is built from a screen that exists, never from the stored text:
+    // a binding naming none (its screen deleted, or written before claims were
+    // checked) gets the holding screen until it is released, not a broken page.
+    const screen = device && stageController.getOutputs().find((o) => o.id === device.outputId);
+    if (device && !screen) noteMissingScreen(device.id, device.outputId);
+    if (device && screen) {
+      missingScreenLogged.delete(device.id);
       forgetSecretMismatch(id);
       // Claimed before it had ever enrolled — pin what it just showed us. Not while a
       // restore holds the bindings: the screen still goes to its display, and its next
@@ -164,7 +179,7 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
       // reports its own size as the screen's, and the card then shows 390 x 844
       // until the real device next checks in.
       res.writeHead(302, {
-        location: `/${device.outputId}?device=${encodeURIComponent(device.id)}`,
+        location: `/${encodeURIComponent(screen.id)}?device=${encodeURIComponent(device.id)}`,
         "cache-control": "no-store",
       });
       res.end();
@@ -505,6 +520,10 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
       // Naming a screen to take over AND describing a new one: one of the two is a
       // mistake, and quietly ignoring the description would hide which.
       error(res, `body.outputId names an existing screen, so ${CREATE_SCREEN_FIELDS.join(", ")} (which describe a new one) must not be sent`);
+      return;
+    } else if (!stageController.getOutputs().some((o) => o.id === outputId)) {
+      // /enroll sends the device to this screen, so it must be one.
+      error(res, "body.outputId names no screen");
       return;
     }
     let displacedId: string | null = null;
