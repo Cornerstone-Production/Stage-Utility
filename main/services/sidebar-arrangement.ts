@@ -396,6 +396,11 @@ export function keepKnownConsoles(
   return { arrangement: { sections, hidden: arrangement.hidden }, dropped };
 }
 
+/** A section name with every character UNSAFE_TEXT refuses taken out, trimmed. */
+export function cleanSectionLabel(label: string): string {
+  return label.replace(new RegExp(UNSAFE_TEXT.source, "g"), "").trim();
+}
+
 /**
  * What can be drawn from a saved file that breaks the save rules: its sections
  * that have the right shape, and its hidden ids, for the resolver to place. The
@@ -403,11 +408,6 @@ export function keepKnownConsoles(
  * keeps a file edited by hand, or written by a build with other rules, in use
  * rather than replaced by the default.
  */
-/** A section name with every character UNSAFE_TEXT refuses taken out, trimmed. */
-export function cleanSectionLabel(label: string): string {
-  return label.replace(new RegExp(UNSAFE_TEXT.source, "g"), "").trim();
-}
-
 export function readSidebarLeniently(raw: unknown): SidebarArrangement {
   if (!isRecord(raw)) return { ...EMPTY_SIDEBAR };
   const text = (v: unknown): v is string => typeof v === "string";

@@ -8,8 +8,16 @@
 import { type RouteCtx, json, error, readJsonObject, typedFields } from "./context.js";
 import { readSlotsTarget, slotsBodyProblem, INVALID_TARGET, TARGET_ERROR } from "../slots-target-body.js";
 import type { Slot } from "../../types/stage.js";
+import { MAX_PRESET_NAME } from "../presets-store.js";
 import { readablePresets } from "../slot-shape.js";
 import { SlotsNotFoundError, stageController } from "../stage-controller.js";
+import { isOneLine } from "../../types/is-record.js";
+
+const PRESET_NAME_ERROR = `A preset name must be a non-empty single line of at most ${MAX_PRESET_NAME} characters.`;
+
+function presetNameProblem(name: unknown): string | null {
+  return !isOneLine(name, MAX_PRESET_NAME) || !name.trim() ? PRESET_NAME_ERROR : null;
+}
 
 export async function presetRoutes(c: RouteCtx): Promise<void> {
   const { req, res, pathname, method } = c;
@@ -22,16 +30,18 @@ export async function presetRoutes(c: RouteCtx): Promise<void> {
 
     if (method === "POST" && pathname === "/api/presets") {
       const body = await readJsonObject(req);
-      if (typeof body.name !== "string" || !(body.name as string).trim()) {
-        error(res, "body.name (non-empty string) required");
+      const nameProblem = presetNameProblem(body.name);
+      if (nameProblem) {
+        error(res, nameProblem);
         return;
       }
+      const name = (body.name as string).trim();
       // `boardId` saves the layout a board shows now, recalled into that board
       // by default. Otherwise the view's (or legacy display's) board — the
       // primary display's when neither is given.
       if (typeof body.boardId === "string" && body.boardId) {
         try {
-          json(res, readablePresets(await stageController.savePresetFromBoard(body.boardId, (body.name as string).trim())));
+          json(res, readablePresets(await stageController.savePresetFromBoard(body.boardId, name)));
         } catch (err) {
           if (!(err instanceof SlotsNotFoundError)) throw err;
           error(res, err.message, err.status);
@@ -44,7 +54,7 @@ export async function presetRoutes(c: RouteCtx): Promise<void> {
           : typeof body.displayId === "string"
             ? body.displayId
             : "";
-      const presets = await stageController.savePreset(displayIdForPreset, (body.name as string).trim());
+      const presets = await stageController.savePreset(displayIdForPreset, name);
       json(res, readablePresets(presets));
       return;
     }
@@ -52,8 +62,9 @@ export async function presetRoutes(c: RouteCtx): Promise<void> {
     // POST /api/presets/import — add a preset from imported data (name + slots).
     if (method === "POST" && pathname === "/api/presets/import") {
       const body = await readJsonObject(req);
-      if (typeof body.name !== "string" || !(body.name as string).trim()) {
-        error(res, "body.name (non-empty string) required");
+      const nameProblem = presetNameProblem(body.name);
+      if (nameProblem) {
+        error(res, nameProblem);
         return;
       }
       const slotsProblem = slotsBodyProblem(body.slots);
@@ -132,6 +143,13 @@ export async function presetRoutes(c: RouteCtx): Promise<void> {
       const body = await readJsonObject(req);
       const named = typedFields(res, body, { name: "string" });
       if (!named) return;
+      if (named.name !== undefined) {
+        const nameProblem = presetNameProblem(named.name);
+        if (nameProblem) {
+          error(res, nameProblem);
+          return;
+        }
+      }
       let presets = await stageController.listPresets();
       if (body.slots !== undefined) {
         const slotsProblem = slotsBodyProblem(body.slots);

@@ -528,8 +528,9 @@ and nothing on the machine changes: nothing is written, no stored credential is
 cleared, and nothing that runs in the background is paused.
 
 The ServiceCue layouts, landing page settings and category roles, the mic slots
-and saved layouts, the views and the context bar are the exception: one bad field
-in them never refuses the restore.
+and saved layouts, the views, the screens' names, the settings lists of text, the
+notes, the saved colors, the saved layout and group libraries and the context bar
+are the exception: one bad field in them never refuses the restore.
 
 - **Mic slots.** A slot, a slot list, a plan's slot exception or a board entry that
   no reader can use is kept as stored for the reader to skip. A slot board's blank
@@ -539,12 +540,34 @@ in them never refuses the restore.
 - **Saved layouts.** One with no id is left out, a blank name is restored as
   `Saved layout <n>`, and slots that are not a list are kept, with that layout's
   recall refused until it is saved over.
+- **Layout library.** A saved layout or group with no text id, or whose layout
+  or object no reader can use, is left out. A name that is not one line of at
+  most 80 characters is cut to one, and a name that is not text is restored as
+  the id.
 - **Views.** A view whose id is not allowed or listed twice, or whose kind this
   app does not have, is left out; any other field that fails its check (a flag
   that is not true or false, a surface, a layout, a board id) is dropped back to
-  its default. An entry that is not a view at all is kept for the reader to skip.
+  its default. A name that is not one line of at most 80 characters is cut to
+  one, as a screen's is (a screen with no name at all is restored under its id).
+  An entry that is not a view at all is kept for the reader to skip.
+- **Settings lists of text.** The service-type allowlist, the sound-level
+  metrics and the plan-note categories and teams are held to their save bounds
+  (the allowlist to 500 ids of up to 64 characters): an entry that is not text, or
+  not one line within the length, is dropped, and so is the tail past the count,
+  all said on one line per list. An allowlist or metrics value that is not a list
+  is left out, so it runs at its default. A service-type allowlist already on disk with such an
+  entry is named at start-up on `[settings]` and read without it; the file loses
+  it the next time the allowlist is saved.
+- **Notes.** A note's text that is not text, or checklist rows that are not
+  `{id, text, done}`, is dropped and the rest of that note kept; an entry whose
+  key is not an object id is left out.
+- **Saved colors.** An entry that is not a color the picker reads is dropped.
+- **Layout library.** A saved custom layout whose layout is not one, or a saved
+  group whose object is not an object, or either with no text id, is left out; a
+  name that is not text is restored as the id.
 - **Context bar.** An item set that is not a list is kept as stored and read as no
-  items.
+  items; in one that is, an item that is not text, or past the bar's bounds, is
+  dropped.
 - **ServiceCue.** A field that fails its check is dropped (a malformed layout
   address or `autoNamed`, a service type id or a role member that is not text, a
   role with no id or name), restored as empty (service type ids or members that are

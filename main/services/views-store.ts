@@ -12,7 +12,7 @@ import { isDisplayKind, isLayoutShape, isSlotsLayoutValue } from "../types/views
 import { DataStore, type KeepAside } from "./data-store.js";
 import { isRecord } from "../types/is-record.js";
 import { scrub } from "./scrub.js";
-import { asArray, checked, restoredAround } from "./restore-check.js";
+import { asArray, checked, restoredAround, restoredName } from "./restore-check.js";
 import { adoptLegacyViewFields } from "./servicecue-legacy-names.js";
 import { isSafeKey } from "./safe-key.js";
 
@@ -59,10 +59,7 @@ const restoreCheck = checked((raw) => {
       said(`${what}'s ${k}`, v[k], outcome);
       delete v[k];
     };
-    if (typeof v.name !== "string") {
-      said(`${what}'s name`, v.name, `restored as "${id}"`);
-      v.name = id;
-    }
+    v.name = restoredName("stage-controller", `${what}'s name`, v.name, id);
     if (v.layout !== undefined && v.layout !== null && !isLayoutShape(v.layout)) drop("layout", "not a layout; dropped, so the view starts empty");
     if (v.slotsLayout !== undefined && !isSlotsLayoutValue(v.slotsLayout)) drop("slotsLayout");
     for (const k of ["boardId", "serviceCueLayoutId", "ndiSource"]) {
