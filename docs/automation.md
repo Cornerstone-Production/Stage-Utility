@@ -171,8 +171,8 @@ stage message's groups are required, so a blank one needs setup.
 | A display connects / disconnects | a display arrives or goes, or any when left blank. Pick it from the list of screens — the field stores the display's id, not the name on its card |
 | Every display has disconnected | the last display drops off — fires once, not repeatedly while none are connected |
 | SPL rises above / falls below | a Smaart meter crosses a level. Name the meter `device::channel`; leave the metric blank for the usual one |
-| A pack's battery falls below | a wireless pack crosses a percentage, for one mic or any |
-| A pack's RF falls below | the same for RF bars (0-5) |
+| A pack's battery falls below | a wireless pack crosses a percentage, for one mic or any. Name the mic as its receiver channel names it; it is read from the device a Mic slot is bound to, so a pack on no slot is never watched |
+| A pack's RF falls below | the same for RF bars (0-5), named the same way |
 | The service runs over plan by | cumulative overrun across finished items passes your margin — checked as each item ends |
 | An update becomes available | a new release appears, not repeatedly while one waits |
 | Before a rehearsal or service | a set number of minutes before any rehearsal or service time on the plan |
