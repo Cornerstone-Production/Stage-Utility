@@ -14,6 +14,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 import { setPcoAccount } from "../fixtures/pco-request.js";
+import type { PcoReadCache } from "../pco-read-cache.js";
 import type { PlanDTO, PlanItemDTO, PlanItemsDTO, ServiceCueRundownDTO } from "../../types/stage.js";
 
 tempDataDir("stage-rundown-cats-", { home: true });
@@ -29,8 +30,7 @@ const { OutageLog } = await import("../repeat-log.js");
 
 type Mutable = {
   state: Record<string, unknown>;
-  plansOutage: InstanceType<typeof OutageLog>;
-  rundownLastGood: Map<string, unknown>;
+  reads: PcoReadCache;
 };
 const ctl = stageController as unknown as Mutable;
 const svc = pcoService as unknown as Record<string, unknown>;
@@ -55,8 +55,8 @@ beforeEach(() => {
   setPcoAccount(pcoService, "app", "secret");
   ctl.state = { ...keptState, serviceTypeId: TYPE, planId: PLAN };
   // Each test is its own outage, with no order read before it.
-  ctl.plansOutage = new OutageLog();
-  ctl.rundownLastGood.clear();
+  ctl.reads.outages = new OutageLog();
+  ctl.reads.clear();
   svc.listUpcomingPlans = async () => [plan];
   svc.listRecentPlans = async () => [];
   svc.listPlanItems = async () => ITEMS;
