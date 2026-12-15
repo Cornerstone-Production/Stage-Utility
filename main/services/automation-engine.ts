@@ -1300,7 +1300,8 @@ class AutomationEngine {
   private skipBroken(rule: Rule, why: string): void {
     if (this.saidBroken.has(rule.id)) return;
     this.saidBroken.add(rule.id);
-    this.log(rule, "failed", `skipped, the other rules still run: ${scrubCause(why)}`);
+    // By its id when it has no name: a hand-edited rule may have none.
+    this.log(rule.name ? rule : { ...rule, name: rule.id }, "failed", `skipped, the other rules still run: ${scrubCause(why)}`);
   }
 
   /** Why this rule may not fire right now, or null if it may. */
