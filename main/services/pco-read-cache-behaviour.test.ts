@@ -56,11 +56,9 @@ beforeEach(() => {
   pcoServicesApi.clearCache();
   pcoCalendarService.clearCache();
   stubPcoRequest(pcoHttp, respond);
-  stubPcoRequest(pcoHttp, respond);
 });
 afterEach(() => {
   Date.now = realNow;
-  restorePcoRequest(pcoHttp);
   restorePcoRequest(pcoHttp);
 });
 

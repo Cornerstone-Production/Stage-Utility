@@ -494,7 +494,7 @@ describe("a path that tries to be a host", () => {
   });
 });
 
-describe("get, the one PUBLIC way into a credentialed fetch", () => {
+describe("get, the one way into a credentialed fetch that takes a plain URL", () => {
   // Until a second PCO product needed the transport, "no outside string reaches
   // a credentialed fetch" held because `request` was private and every URL in
   // the Services client was built from PCO_BASE. `get` is public on an
@@ -644,8 +644,8 @@ describe("the pagination cursor", () => {
 });
 
 describe("no response-body URL is followed", () => {
-  const src = fs.readFileSync(path.join(HERE, "pco-http.ts"), "utf8");
-  const lines = src.split("\n");
+  // Every file a Planning Center read can live in since the split, as the code list above.
+  const lines = ["pco-http.ts", "pco-live.ts", "pco-services-api.ts"].flatMap((f) => fs.readFileSync(path.join(HERE, f), "utf8").split("\n"));
 
   it("and there is exactly the ONE site we know about", () => {
     // ONE pagination follow, in readPcoPages. It was two here and a third in

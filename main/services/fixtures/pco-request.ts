@@ -10,7 +10,7 @@
 
 import type { PcoAccount, pcoHttp } from "../pco-http.js";
 
-// The class is not exported; the singleton is what tests hold.
+// Tests hold the singleton, pcoHttp, never a new PcoHttp: the rate limit is shared.
 type PcoClient = typeof pcoHttp;
 /** Loose by design: tests answer with JSON:API fragments, not full responses. */
 type Slot = { request: (url: string, acct: PcoAccount) => Promise<unknown> };
