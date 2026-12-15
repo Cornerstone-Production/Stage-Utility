@@ -1447,6 +1447,42 @@ describe("token management", () => {
     )!;
     assert.ok(ha.lastUsedAt, "the token's last use was recorded");
   });
+
+  test("an 80-character label is accepted", async () => {
+    const label = "x".repeat(80);
+    const r = await callRoute(cueRoutes, "/api/cues/tokens", {
+      method: "POST",
+      headers: browser,
+      body: { label },
+    });
+    assert.equal(r.status, 201);
+    const body = r.json as { token: { id: string; label: string } };
+    assert.equal(body.token.label, label);
+    await callRoute(cueRoutes, `/api/cues/tokens/${body.token.id}`, {
+      method: "DELETE",
+      headers: browser,
+    });
+  });
+
+  for (const [kind, label] of [
+    ["an 81-character label", "x".repeat(81)],
+    ["a label with a newline", "Kitchen\ntablet"],
+    ["a non-string label", 123],
+    ["a blank label", "   "],
+  ] as const) {
+    test(`${kind} is refused with 400`, async () => {
+      const r = await callRoute(cueRoutes, "/api/cues/tokens", {
+        method: "POST",
+        headers: browser,
+        body: { label },
+      });
+      assert.equal(r.status, 400);
+      assert.equal(
+        (r.json as { error: string }).error,
+        "A token label must be a non-empty single line of at most 80 characters.",
+      );
+    });
+  }
 });
 
 // ── Companion pickers ─────────────────────────────────────────────────────────
