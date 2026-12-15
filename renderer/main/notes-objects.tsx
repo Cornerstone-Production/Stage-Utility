@@ -16,11 +16,7 @@ import { errorMessage } from "@main/services/errors";
 import { usePlanChecklist } from "./use-plan-checklist";
 import { reportFailure } from "../lib/report-failure";
 import { useTrailingCommit } from "../lib/use-trailing-commit";
-
-interface NotesContent {
-  text?: string;
-  items?: { id: string; text: string; done: boolean }[];
-}
+import { readNotes, type NotesContent } from "@main/types/notes";
 
 /** Debounce so a save is a sentence, not a keystroke. What is still waiting when
  *  the object goes away (a view switch, leaving the page in the app) is sent then,
@@ -69,7 +65,9 @@ function useSavedContent(objectId: string, all: Record<string, NotesContent> | u
     commit({ objectId, content: next });
   }
 
-  return [local ?? server ?? {}, save] as const;
+  // Read through readNotes: content stored before the server checked it (text
+  // that is not text) would otherwise throw while drawing and blank the screen.
+  return [local ?? readNotes(server).content, save] as const;
 }
 
 export function NotesObject({

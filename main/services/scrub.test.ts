@@ -96,6 +96,23 @@ test("a failure's cause keeps its reason after two long paths; a name is still c
   assert.equal(scrubCause("x".repeat(3000)).length, 2001);
 });
 
+test("a text-direction character is escaped, so a line reads as what it holds", () => {
+  // U+202E reverses what follows it on screen: "[stage] ok ‮deliated" would
+  // read as "[stage] ok detailed" backwards and hide what the line holds.
+  for (const c of ["‎", "‏", "‪", "‮", "⁦", "⁩"]) {
+    const out = scrub(`a${c}b`);
+    assert.equal(out, `a\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}b`);
+  }
+});
+
+test("the cut never leaves half a surrogate pair, and a half one in the input is escaped", () => {
+  const emoji = "\u{1F600}";
+  assert.equal(scrub(`${"x".repeat(199)}${emoji}`), `${"x".repeat(199)}…`, "the cut split the pair");
+  assert.equal(scrub(`a${emoji}b`), `a${emoji}b`, "a whole pair is text, left as it is");
+  assert.equal(scrub("a\ud83db"), "a\\ud83db");
+  assert.equal(scrub("a\ude00b"), "a\\ude00b");
+});
+
 test("hideAddresses takes out what a device error names, and leaves times, paths and versions", () => {
   const cases: [string, string][] = [
     ["connect ECONNREFUSED 10.0.0.5:8000", "connect ECONNREFUSED <address>"],
