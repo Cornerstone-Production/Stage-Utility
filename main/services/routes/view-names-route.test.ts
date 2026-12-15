@@ -68,6 +68,17 @@ describe("every route that saves a view-like name holds it to one line", () => {
   });
 });
 
+describe("a duplicate of a view named at the cap", () => {
+  it("is named within the cap, with \" copy\" kept", async () => {
+    assert.equal((await callRoute(viewRoutes, "/api/views/v1", { method: "PATCH", body: { name: "y".repeat(MAX_VIEW_NAME) } })).status, 200);
+    const before = new Set(stageController.getViews().map((v) => v.id));
+    const r = await callRoute(viewRoutes, "/api/views/v1/duplicate", { method: "POST", body: {} });
+    assert.ok(r.status === 200 || r.status === 201, `answered ${r.status}: ${JSON.stringify(r.json)}`);
+    const copy = stageController.getViews().find((v) => !before.has(v.id));
+    assert.equal(copy?.name, `${"y".repeat(MAX_VIEW_NAME - 5)} copy`);
+  });
+});
+
 describe("a rename to blank", () => {
   for (const path of ["/api/views/v1", "/api/outputs/wall"]) {
     it(`PATCH ${path} answers 400, not 500, and keeps the name`, async () => {

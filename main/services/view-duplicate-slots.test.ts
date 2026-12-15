@@ -80,6 +80,18 @@ describe("duplicating a view", () => {
     assert.equal((await slotsStore.listBoards()).size, before, "a plain duplicate made boards");
   });
 
+  it("names a copied board within the cap, \" copy\" kept, when its source is at it", async () => {
+    const full = await board("w".repeat(80), ["Pastor"]);
+    ctl.state = {
+      ...ctl.state,
+      serviceTypeId: "st-1",
+      views: [{ id: "full", name: "Full", kind: "slots", surface: "display", createdAt: NOW, boardId: full }] as unknown as View[],
+    };
+    await stageController.duplicateView("full", "Full 2");
+    const copied = ctl.state.views.find((v) => v.name === "Full 2")!.boardId!;
+    assert.equal((await slotsStore.listBoards()).get(copied)?.name, `${"w".repeat(75)} copy`);
+  });
+
   it("by default gives the copy duplicates of its boards, held in memory under their new ids", async () => {
     const mics = await board("Wall", ["Pastor"]);
     const drums = await board("Kit", ["Drums"]);

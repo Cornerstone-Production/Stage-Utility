@@ -46,6 +46,13 @@ export function fitOneLine(text: string, max: number): string {
   return cutText(text.replace(new RegExp(UNSAFE_TEXT.source, "g"), " ").replace(/\s+/g, " ").trim(), max).trim();
 }
 
+/** The name a duplicate gets, "<name> copy", fitted to `max` with the " copy"
+ *  kept: a source name already at the cap would otherwise make one a rename
+ *  refuses. */
+export function copyName(name: string, max: number): string {
+  return `${fitOneLine(name, max - " copy".length)} copy`;
+}
+
 /** Longest path a setting may name. */
 export const MAX_PATH_LENGTH = 1024;
 

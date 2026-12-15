@@ -15,7 +15,7 @@ import {
   repointBoards,
 } from "./slot-boards.js";
 import { fitColumnWidth, MAX_BOARD_NAME, MAX_COLUMN_WIDTH_IN, readableSlots } from "./slot-shape.js";
-import { isOneLine } from "../types/is-record.js";
+import { copyName, isOneLine } from "../types/is-record.js";
 import { checkBoards, noCapsuleSlots } from "./board-check.js";
 import { keepUnreadableObjects, mapLayoutObjects, walkLayoutObjects } from "./layout-walk.js";
 import type { OwnedBy } from "../types/automation.js";
@@ -40,7 +40,7 @@ import { sidebarConfigStore } from "./sidebar-config-store.js";
 import { keepKnownConsoles, resolveSidebar, sidebarConsolesOf, type SidebarArrangement } from "./sidebar-arrangement.js";
 import { savedColorsStore } from "./saved-colors-store.js";
 import { historyMilestonesStore } from "./history-milestones-store.js";
-import { isDisplayKind, screenIsControlSurface, screenName, screensShowing, viewIsConsole, viewSurface, viewShownInSidebar, viewCanBeControlSurface, type CreateScreenInput, type ViewSurface } from "../types/views.js";
+import { isDisplayKind, screenIsControlSurface, screenName, screensShowing, viewIsConsole, viewSurface, viewShownInSidebar, viewCanBeControlSurface, MAX_VIEW_NAME, type CreateScreenInput, type ViewSurface } from "../types/views.js";
 import { isSafeKey } from "./safe-key.js";
 import {
   CAPTION_COLOR,
@@ -3252,7 +3252,7 @@ export class StageController {
   /** `POST /api/boards/:id/duplicate`: the new board's id. */
   async duplicateBoard(boardId: string, rawName?: unknown): Promise<string> {
     const src = this.boards.get(this.boardFor("board", boardId)) as SlotBoardMeta;
-    const name = rawName === undefined ? `${src.name} copy` : this.boardName(rawName);
+    const name = rawName === undefined ? copyName(src.name, MAX_BOARD_NAME) : this.boardName(rawName);
     return this.duplicateBoardRecord(boardId, name);
   }
 
@@ -4843,7 +4843,7 @@ export class StageController {
       if (!boardId || !this.boards.has(boardId)) return boardId;
       let id = fresh.get(boardId);
       if (!id) {
-        id = await this.duplicateBoardRecord(boardId, `${this.boards.get(boardId)?.name ?? boardId} copy`);
+        id = await this.duplicateBoardRecord(boardId, copyName(this.boards.get(boardId)?.name ?? boardId, MAX_BOARD_NAME));
         fresh.set(boardId, id);
       }
       return id;
@@ -4872,7 +4872,7 @@ export class StageController {
   private async copyViewRecord(id: string, name: string | undefined, copyBoards: boolean): Promise<View> {
     const src = this.requireView(id, "views:duplicate");
     const newId = await this.allocateViewId();
-    const cloned = this.cloneViewRecord(src, newId, name?.trim() || `${src.name} copy`);
+    const cloned = this.cloneViewRecord(src, newId, name?.trim() || copyName(src.name, MAX_VIEW_NAME));
     const copy = copyBoards ? await this.giveCopyItsOwnBoards(cloned.copy) : cloned.copy;
     console.log(
       `[stage-controller] duplicateView ${scrub(id)} → ${scrub(newId)} "${scrub(copy.name)}"${scrub(copyBoards ? " with its own boards" : "")}`,
