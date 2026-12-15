@@ -162,6 +162,11 @@ const rec = (v: unknown): Record<string, unknown> =>
 
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 
+/** Layers the style draws, in export order. */
+function enabledLayers(style: Record<string, unknown>): Record<string, unknown>[] {
+  return arr(style.layers).map(rec).filter((layer) => rec(layer.enabled).value !== false);
+}
+
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 
 /** The Companion build string from an export, or null. */
@@ -181,8 +186,7 @@ function textPartsOf(control: Record<string, unknown>): TextPart[] {
   const style = rec(control.style);
   const parts: TextPart[] = [];
   if (typeof style.text === "string") parts.push({ text: style.text, expression: false });
-  for (const layer of arr(style.layers)) {
-    const l = rec(layer);
+  for (const l of enabledLayers(style)) {
     if (l.type !== "text") continue;
     const t = l.text;
     if (typeof t === "string") parts.push({ text: t, expression: false });
@@ -191,7 +195,7 @@ function textPartsOf(control: Record<string, unknown>): TextPart[] {
   return parts;
 }
 
-/** Every text a button draws, joined — 5.x text layers first, 3.x flat style too. */
+/** The drawn text joined and collapsed into the button's label. */
 function labelOf(control: Record<string, unknown>): string {
   return collapse(textPartsOf(control).map((p) => p.text).join(" "));
 }
@@ -263,9 +267,8 @@ const PT_TO_PERCENT = 100 / 60;
  */
 function textLayoutOf(control: Record<string, unknown>): { size: number | null; halign: TextAlign | null; valign: TextVAlign | null } {
   const style = rec(control.style);
-  for (const layer of arr(style.layers)) {
-    const l = rec(layer);
-    if (l.type !== "text" || rec(l.enabled).value === false) continue;
+  for (const l of enabledLayers(style)) {
+    if (l.type !== "text") continue;
     const t = rec(l.text);
     if (typeof l.text !== "string" && !(typeof t.value === "string" && t.value.trim() !== "")) continue;
     const fs = rec(l.fontsize);
@@ -449,10 +452,8 @@ function hexOf(value: unknown): string | null {
  */
 function layerColor(control: Record<string, unknown>, layerType: "box" | "text"): string | null {
   const style = rec(control.style);
-  for (const layer of arr(style.layers)) {
-    const l = rec(layer);
+  for (const l of enabledLayers(style)) {
     if (l.type !== layerType) continue;
-    if (rec(l.enabled).value === false) continue;
     const c = rec(l.color);
     if (c.isExpression === true) return null;
     return hexOf(c.value);
@@ -468,8 +469,7 @@ function layerColor(control: Record<string, unknown>, layerType: "box" | "text")
  * name this server cannot draw. Only the first is returned.
  */
 function iconOf(control: Record<string, unknown>): string | null {
-  for (const layer of arr(rec(control.style).layers)) {
-    const l = rec(layer);
+  for (const l of enabledLayers(rec(control.style))) {
     if (l.type !== "image") continue;
     const v = rec(l.base64Image).value;
     if (typeof v === "string" && v.startsWith("data:image/")) return v;

@@ -11,7 +11,8 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { parseButtons, parsePages } from "./companion-export.js";
+import { findPairs, importedCues, parseButtons, parsePages } from "./companion-export.js";
+import { fingerprintParams, readFingerprint } from "./companion-fingerprint.js";
 import { FIXTURE_ICON, FIXTURE_PAGES, companionExportFixture } from "./fixtures/companion-export.js";
 
 const buttons = parseButtons(companionExportFixture());
@@ -55,6 +56,35 @@ describe("the page list", () => {
 });
 
 describe("one page as the picker draws it", () => {
+  test("disabled style layers stay out of the picker, cue names and fingerprints", () => {
+    const doc = companionExportFixture() as {
+      pages: { "1": { controls: { "0": { "1": { style: { layers: unknown[] } } } } } };
+    };
+    const disabled = { value: false };
+    const layers = doc.pages["1"].controls["0"]["1"].style.layers;
+    layers.unshift(
+      { type: "box", enabled: disabled, color: { value: 0x112233 } },
+      { type: "image", enabled: disabled, base64Image: { value: "data:image/png;base64,AAAA" } },
+      {
+        type: "text", enabled: disabled, text: { value: "old $(custom:old)" },
+        color: { value: 0x112233 }, fontsize: { value: 50 },
+      },
+    );
+
+    const parsed = parseButtons(doc);
+    const on = parsed.find((b) => b.page === 1 && b.row === 0 && b.col === 1)!;
+    const key = parsePages(doc).views[0]!.keys.find((k) => k.row === 0 && k.col === 1)!;
+    assert.deepEqual({
+      label: key.label, text: key.text, vars: key.vars, bg: key.bg, fg: key.fg, size: key.size, icon: key.icon,
+      cue: importedCues(parsed).get("1:0:1")?.slug,
+      pairs: findPairs(parsed).filter((p) => p.page === 1 && p.on === on).map((p) => p.base),
+      fingerprint: readFingerprint(fingerprintParams(on, "in-place", "")).label,
+    }, {
+      label: "Projectors ON", text: "Projectors ON", vars: [], bg: "#2e6691", fg: "#f4f0ec", size: 11.7,
+      icon: FIXTURE_ICON, cue: "room_a_screens_projectors_on", pairs: ["Projectors"], fingerprint: "Projectors ON",
+    });
+  });
+
   test("an icon is the image layer's data URI, and a built-in image name is not an icon", () => {
     assert.equal(keyAt(1, 0, 1).icon, FIXTURE_ICON);
     assert.equal(keyAt(1, 2, 3).label, "Take Screens");
