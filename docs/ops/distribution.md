@@ -190,16 +190,6 @@ error annotation, and every Mac helper and Windows kiosk refuses that release, s
 on the version it has, until a signed one. A partial or mismatched set is never
 attached.
 
-Every release also carries `release-commit-<commit>.txt`, holding the commit the
-release job tagged, which is also its name. A git checkout's updater reads the name and
-refuses a fetched tag at any other commit (see
-[In-app updates](updates-and-logs.md#how-updating-works)); since the release cannot be
-changed once published, a tag moved on GitHub afterwards is refused rather than
-installed. The commit comes from the step that pushed the tag, not from the tag, and
-the artifacts job adds an error annotation when the tag is somewhere else by the time
-it publishes. A release job that named no commit publishes without the asset, with an
-error annotation, and checkouts fall back to checking the tag against its own ref.
-
 ## The release signing key
 
 The private key exists only as the GitHub Actions secret `RELEASE_SIGNING_KEY`. The

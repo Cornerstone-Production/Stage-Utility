@@ -13,8 +13,7 @@
 #   STAGE_UPDATE_REPO        repo root (default: this script's parent dir)
 #   STAGE_UPDATE_BRANCH      branch to pull (default: current branch)
 #   STAGE_UPDATE_TAG         release tag to land on; empty = follow the branch tip
-#   STAGE_UPDATE_TAG_COMMIT  the commit the release pins for that tag (its tag ref when
-#                            it pins none); empty = unchecked
+#   STAGE_UPDATE_TAG_COMMIT  the commit GitHub names for that tag; empty = unchecked
 #   STAGE_UPDATE_NODE_DIR    dir holding node/npm, prepended to PATH
 #   STAGE_UPDATE_SERVER_PID  server pid to kill on success
 #   STAGE_UPDATE_RESULT      path to write the JSON result file
@@ -124,9 +123,8 @@ write_result() {
     write_result false; exit 1
   fi
   # `fetch --tags --force` takes whatever origin says the tag is, so the commit
-  # GitHub names for it (passed by the server when it could read it: the one the
-  # immutable release pins, else the tag's ref) has the final say. A mismatch is a
-  # tag moved or served from somewhere else.
+  # GitHub names for it (passed by the server when it could read it) has the
+  # final say. A mismatch is a tag moved or served from somewhere else.
   TAG_COMMIT="${STAGE_UPDATE_TAG_COMMIT:-}"
   if [ -n "$TAG" ] && [ -n "$TAG_COMMIT" ]; then
     HAVE="$(git rev-parse -q --verify "refs/tags/$TAG^{commit}")"

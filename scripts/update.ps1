@@ -120,9 +120,8 @@ try {
       throw "release tag $tag missing"
     }
     # `fetch --tags --force` takes whatever origin says the tag is, so the commit
-    # GitHub names for it (passed by the server when it could read it: the one the
-    # immutable release pins, else the tag's ref) has the final say. A mismatch is a
-    # tag moved or served from somewhere else.
+    # GitHub names for it (passed by the server when it could read it) has the
+    # final say. A mismatch is a tag moved or served from somewhere else.
     $tagCommit = $env:STAGE_UPDATE_TAG_COMMIT
     if ($tagCommit) {
       $have = (git rev-parse -q --verify "refs/tags/$tag^{commit}" 2>$null)

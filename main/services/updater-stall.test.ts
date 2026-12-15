@@ -16,8 +16,6 @@ import { until } from "./fixtures/within.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { captureConsole } from "./fixtures/capture-console.js";
 import { APP_ROOT } from "./app-root.js";
-import type { ReleaseInfo } from "./update/release-check.js";
-import { releaseCommitAsset } from "./update/release-commit-asset.js";
 
 const TMP = tempDataDir("stage-stall-", { home: true });
 
@@ -249,106 +247,39 @@ describe("the commit a checkout's update is checked against", () => {
     return "";
   }
 
-  type ReleaseByTag = (tag: string) => Promise<ReleaseInfo | null>;
-  /** The release as the workflow publishes it now, with its release-commit asset. */
-  const PINNED = "b".repeat(40);
-  const pinnedRelease: ReleaseByTag = async (tag) => ({ ...RELEASES[0], tag, assets: ["stage-utility-x.tar.gz", releaseCommitAsset(PINNED)] });
-  /** A release from before the asset existed. */
-  const unpinnedRelease: ReleaseByTag = async (tag) => ({ ...RELEASES[0], tag, assets: ["stage-utility-x.tar.gz"] });
-
-  function newUpdater(fetchTagCommit: (tag: string) => Promise<string>, fetchReleaseByTag: ReleaseByTag, capture: never) {
-    return new Updater({
-      git: checkoutGit,
-      fetchReleases: async () => RELEASES,
-      fetchTagCommit,
-      fetchReleaseByTag,
-      version: () => "1.10.0-beta.30",
-      spawn: capture,
-      stallMs: 40,
-      pinned: { git: async () => Buffer.alloc(0), readFile: async () => Buffer.alloc(0) },
-    });
-  }
-
-  async function applyWith(
-    fetchTagCommit: (tag: string) => Promise<string>,
-    fetchReleaseByTag: ReleaseByTag = unpinnedRelease,
-  ): Promise<Record<string, string>> {
+  async function applyWith(fetchTagCommit: (tag: string) => Promise<string>): Promise<Record<string, string>> {
     let env: Record<string, string> = {};
     const capture = ((_cmd: string, _args: string[], opts: { env: Record<string, string> }) => {
       env = opts.env;
       return { unref() {}, on() {}, once() {} };
     }) as never;
-    const u = newUpdater(fetchTagCommit, fetchReleaseByTag, capture);
+    const u = new Updater({
+      git: checkoutGit,
+      fetchReleases: async () => RELEASES,
+      fetchTagCommit,
+      version: () => "1.10.0-beta.30",
+      spawn: capture,
+      stallMs: 40,
+      pinned: { git: async () => Buffer.alloc(0), readFile: async () => Buffer.alloc(0) },
+    });
     await u.checkForUpdate();
     await u.applyUpdate();
     await until(() => u.getStatus().phase === "idle", "the stand-in apply to end", 15_000);
     return env;
   }
 
-  it("hands the script the commit the release pins, and does not ask the tag's ref", async (t: TestContext) => {
-    const lines = captureConsole(t, "log", "warn");
-    const refAsked: string[] = [];
-    const env = await applyWith(async (tag) => {
-      refAsked.push(tag);
-      return "a".repeat(40);
-    }, pinnedRelease);
-    assert.equal(env.STAGE_UPDATE_TAG, "v1.10.0-beta.31");
-    // The ref moves with a tag moved on GitHub; the immutable release does not.
-    assert.equal(env.STAGE_UPDATE_TAG_COMMIT, PINNED);
-    assert.deepEqual(refAsked, []);
-    assert.ok(!lines.some((l) => /could not pin/.test(l)), JSON.stringify(lines));
-  });
-
-  it("a release with no release-commit asset falls back to the commit GitHub names for the tag, and says it could not pin it", async (t: TestContext) => {
-    const lines = captureConsole(t, "log", "warn");
+  it("hands the script the commit GitHub names for the pinned tag", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
     const asked: string[] = [];
     const env = await applyWith(async (tag) => {
       asked.push(tag);
       return "a".repeat(40);
-    }, unpinnedRelease);
+    });
     assert.deepEqual(asked, ["v1.10.0-beta.31"]);
     assert.equal(env.STAGE_UPDATE_TAG, "v1.10.0-beta.31");
     assert.equal(env.STAGE_UPDATE_TAG_COMMIT, "a".repeat(40));
-    assert.equal(lines.filter((l) => /could not pin/.test(l)).length, 1, JSON.stringify(lines));
-    assert.ok(
-      lines.some((l) => /^\[updater\] could not pin the commit for v1\.10\.0-beta\.31: its release has no release-commit asset; checking the fetched tag against GitHub's tag ref instead/.test(l)),
-      JSON.stringify(lines),
-    );
     // Where the script asks, before it restarts, whether a service is under way.
     assert.match(env.STAGE_UPDATE_SERVER_URL ?? "", /^http:\/\/127\.0\.0\.1:\d+$/);
-  });
-
-  it("a release that cannot be read falls back to the tag's ref, and says why", async (t: TestContext) => {
-    const lines = captureConsole(t, "log", "warn");
-    const env = await applyWith(
-      async () => "a".repeat(40),
-      async () => {
-        throw new Error("GitHub answered https://api.github.com/x with a redirect, which is refused");
-      },
-    );
-    assert.equal(env.STAGE_UPDATE_TAG_COMMIT, "a".repeat(40));
-    assert.ok(
-      lines.some((l) => /^\[updater\] could not pin the commit for v1\.10\.0-beta\.31: its release could not be read — .*with a redirect, which is refused/.test(l)),
-      JSON.stringify(lines),
-    );
-  });
-
-  it("a release whose release-commit assets name no single commit refuses the update, and nothing is spawned", async (t: TestContext) => {
-    const lines = captureConsole(t, "log", "warn");
-    let spawned = false;
-    const capture = (() => {
-      spawned = true;
-      return { unref() {}, on() {}, once() {} };
-    }) as never;
-    const u = newUpdater(
-      async () => "a".repeat(40),
-      async (tag) => ({ ...RELEASES[0], tag, assets: [releaseCommitAsset(PINNED), releaseCommitAsset("c".repeat(40))] }),
-      capture,
-    );
-    await u.checkForUpdate();
-    await assert.rejects(u.applyUpdate(), /^Error: Cannot update to v1\.10\.0-beta\.31: the release has 2 release-commit-\* asset\(s\) that do not name one commit/);
-    assert.equal(spawned, false);
-    assert.ok(lines.some((l) => /^\[updater\] refusing v1\.10\.0-beta\.31: the release has 2 release-commit-\* asset/.test(l)), JSON.stringify(lines));
   });
 
   it("goes ahead unchecked when GitHub cannot say, and logs why", async (t: TestContext) => {

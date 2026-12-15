@@ -234,9 +234,6 @@ How that turns into a number, and how a running server gets the result, is in
 
 `package.json` is bumped and committed forward, then tagged. **Nothing is ever
 force-pushed** — deployments track `beta` and a rewrite breaks their in-app updater.
-Nor is a tag moved: the release pins the commit it tagged (a `release-commit-<commit>.txt`
-asset), and a checkout refuses a tag that is anywhere else, so a moved tag stops every
-git install updating to that release. Fix a bad release with a new one.
 The workflow runs lint, type-check, tests and build over the merged tree, on every
 push to `main` and on `beta`'s head at the top of the hour after a merge, releasable
 or not, and only then tags, so a red build cannot become a release. It is the one gate a push gets: the CI workflow runs on
