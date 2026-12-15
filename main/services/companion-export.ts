@@ -1068,9 +1068,10 @@ export function importedCues(buttons: readonly CompanionButton[]): Map<string, I
  * afterwards. Whether a slug needed its page name in front of it depended on the
  * whole export at the time, and a pair is named from its shared BASE with an
  * `_on`/`_off` suffix — so "Rig Startup" is `rig_on`, not `rig_startup`. Both
- * spellings, with and without the page, count as named after the button.
+ * spellings, with and without the page, count as named after the button. When
+ * both halves press one toggle button, either half uses the toggle's base.
  */
-export function importedCueNames(label: string, pageName: string): string[] {
+export function importedCueNames(label: string, pageName: string, toggleHalf?: PairHalf): string[] {
   const page = slugForCue(pageName);
   const out = new Set<string>();
   const add = (slug: string): void => {
@@ -1079,7 +1080,14 @@ export function importedCueNames(label: string, pageName: string): string[] {
     if (page) out.add(`${page}_${slug}`);
   };
 
-  add(slugForCue(label));
+  const slug = slugForCue(label);
+  if (toggleHalf) {
+    const base = togglePairSlug(slug, label);
+    if (base) add(`${base}_${toggleHalf}`);
+    return [...out];
+  }
+
+  add(slug);
   const split = splitSuffix(label);
   if (split) {
     const half: PairHalf = SUFFIX_PAIRS.some(([on]) => on === split.suffix) ? "on" : "off";

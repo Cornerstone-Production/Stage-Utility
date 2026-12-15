@@ -374,7 +374,7 @@ Four cases where the name is kept, each on a `[companion] cue <name>:` line:
 |---|---|
 | **you named the command yourself** | a name that is not the one the import would have produced from the button's old label is never touched. A Companion label is not authority over a name you typed into Home Assistant |
 | **the new name is taken** | by another command's name, by another command's former name, or by another command being renamed in the same check |
-| **one half of an ON/OFF pair** | a pair renames together or not at all. Renaming one half leaves a Home Assistant switch with no off |
+| **one half of an ON/OFF pair** | a pair renames together or not at all. Renaming one half leaves a Home Assistant switch with no off. Relabelling a toggle button updates both command names together |
 | **the button is missing** | its label is whatever it said the last time anybody could see it |
 
 The label on the rule's action is refreshed either way — that is what the button

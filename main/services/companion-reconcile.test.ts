@@ -670,6 +670,25 @@ describe("a button somebody renamed", () => {
     );
   });
 
+  test("both cue halves rename together when their shared toggle button is relabelled", () => {
+    const d = doc();
+    relabel(d, "1", [2, 3], "Record Deck ON");
+    const button = at(parse(d), 1, 2, 3);
+    relabel(d, "1", [2, 3], "Stream Deck Toggle");
+    const on = press(button, "rule-on", "room_a_screens_record_deck_on");
+    const off = press(button, "rule-off", "room_a_screens_record_deck_off");
+    const r = only([on, off], parse(d), [cue(on.ruleId, on.label), cue(off.ruleId, off.label)]);
+
+    assert.deepEqual(r.changes.map((c) => c.renameLog), [
+      "[companion] cue room_a_screens_record_deck_on renamed to stream_deck_on after its button's label changed; room_a_screens_record_deck_on still answers",
+      "[companion] cue room_a_screens_record_deck_off renamed to stream_deck_off after its button's label changed; room_a_screens_record_deck_off still answers",
+    ]);
+    assert.deepEqual(r.changes.map((c) => c.triggerPatch), [
+      { name: "stream_deck_on", aliases: on.label },
+      { name: "stream_deck_off", aliases: off.label },
+    ]);
+  });
+
   test("a pair whose halves stop being a pair renames neither", () => {
     // Relabelled to words with no ON/OFF between them: the two buttons are two
     // single cues now, and renaming them would dissolve the switch silently.
