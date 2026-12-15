@@ -138,7 +138,8 @@ const BAD: Record<string, { value: unknown; says: string }> = {
   "layout-groups.json": { value: [{ id: "g1", name: "Header", object: "text" }], says: "object" },
   "layout-templates.json": { value: [{ id: "t1", name: "Blank", layout: { objects: [] } }], says: "layout" },
   "messaging.json": { value: { version: 2, groups: [], quickMessages: [42], quickReplies: [] }, says: "quick message" },
-  "notes.json": { value: { "not an id!": { text: "x" } }, says: "object id" },
+  // Only a file that is not an object: a bad entry or field is cleaned (config-restore-clean.test.ts).
+  "notes.json": { value: [{ text: "x" }], says: "must be an object" },
   "osc-targets.json": { value: [{ id: "o1", name: "Board", enabled: "yes", config: {} }], says: "enabled" },
   "patch.json": { value: { sheets: [42] }, says: "sheet" },
   // Only a file that is not a list refuses: a bad entry or field is cleaned

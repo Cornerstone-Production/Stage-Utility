@@ -1200,3 +1200,19 @@ describe("a bundle's board name or width past what a save takes", () => {
     assert.equal(report.skipped.length, 2, report.skipped.join("\n"));
   });
 });
+
+describe("a bundle's notes", () => {
+  test("content the page could not draw is left out and named in skipped, and the rest lands", async () => {
+    const { notesStore } = await import("./notes-store.js");
+    const report = await applyViewBundle(bundle({
+      views: [{
+        id: "view-1", name: "Left Display", kind: "custom", createdAt: 0,
+        layout: { version: 1, canvas: { width: 1920, height: 1080 }, objects: [{ id: "n-1", x: 0, y: 0, w: 1, h: 1, z: 0, config: { type: "notes" } }] },
+      }],
+      sideData: { slots: {}, notes: { "n-1": { text: { a: 1 }, items: [{ id: "r1", text: "Mics", done: false }] } }, serviceCueLayouts: [] },
+    }));
+    const landed = Object.values(notesStore.all());
+    assert.deepEqual(landed, [{ items: [{ id: "r1", text: "Mics", done: false }] }]);
+    assert.ok(report.skipped.some((s) => /notes in object n-1: text/.test(s)), JSON.stringify(report.skipped));
+  });
+});

@@ -17,7 +17,7 @@ import {
   saveLayoutGroup,
   deleteLayoutGroup,
 } from "../layout-library.js";
-import type { NotesContent } from "../notes-store.js";
+import { NOTES_CONTENT_ERROR, readNotes } from "../../types/notes.js";
 import { errorMessage } from "../errors.js";
 import { replyMessage, replyStatus } from "../reply-error.js";
 import { scrub } from "../scrub.js";
@@ -97,12 +97,19 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     // response, so a failed write is a failed request rather than a silent loss.
     if (method === "POST" && pathname === "/api/notes") {
       const body = await readJsonObject(req);
-      if (typeof body.objectId !== "string" || typeof body.content !== "object" || body.content === null) {
-        error(res, "body.objectId (string) and body.content (object) required");
+      if (typeof body.objectId !== "string") {
+        error(res, "body.objectId (string) required");
+        return;
+      }
+      // Held to what the page can draw: text that was not text once made the
+      // notes object throw, and blanked the screen it was on.
+      const notes = readNotes(body.content);
+      if (notes.dropped.length > 0) {
+        error(res, NOTES_CONTENT_ERROR);
         return;
       }
       try {
-        json(res, await stageController.setNotes(body.objectId, body.content as NotesContent));
+        json(res, await stageController.setNotes(body.objectId, notes.content));
       } catch (err) {
         replyFailure(res, err);
       }

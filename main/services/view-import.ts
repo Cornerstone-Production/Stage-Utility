@@ -40,7 +40,7 @@ import { isLayoutShape } from "../types/views.js";
 import type { PatchFile, Slot } from "../types/stage.js";
 import type { ViewBundle, ImportReport } from "../types/view-bundle.js";
 import type { View } from "../types/views.js";
-import type { NotesContent } from "./notes-store.js";
+import { readNotes } from "../types/notes.js";
 
 /**
  * Everything checked BEFORE anything is written.
@@ -491,7 +491,10 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   await notesStore.init();
   for (const [oldId, content] of Object.entries(bundle.sideData?.notes ?? {})) {
     const newId = objectIdMap.get(oldId);
-    if (newId) await notesStore.set(newId, content as NotesContent);
+    if (!newId) continue;
+    const notes = readNotes(content);
+    if (notes.dropped.length > 0) skipped.push(`the notes in object ${oldId}: ${notes.dropped.join(" and ")} could not be read, and were left out`);
+    await notesStore.set(newId, notes.content);
   }
 
   const svIncoming = bundledServiceCueLayouts(bundle.sideData);

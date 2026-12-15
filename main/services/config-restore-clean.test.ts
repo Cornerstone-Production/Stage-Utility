@@ -77,6 +77,21 @@ describe("a restored settings list of text", () => {
   });
 });
 
+describe("a restored notes.json", () => {
+  it("drops content the page could not draw and an entry whose id is not an object id, on one line each", async (t) => {
+    const lines = captureConsole(t, "warn");
+    await configSnapshot.apply(bundle({
+      "notes.json": {
+        "note-1": { text: { a: 1 }, items: [{ id: "r1", text: "Mics", done: false }] },
+        "note-2": { text: "Kept" },
+        "a b": { text: "Not an id" },
+      },
+    }));
+    assert.deepEqual(await onDisk("notes.json"), { "note-1": { items: [{ id: "r1", text: "Mics", done: false }] }, "note-2": { text: "Kept" } });
+    assert.equal(said(lines).length, 2, said(lines).join("\n"));
+  });
+});
+
 describe("a restored slots.json", () => {
   it("says what a load leaves aside or drops: an entry that is not a board map, and a junk pending merge", async (t) => {
     const lines = captureConsole(t, "warn");
