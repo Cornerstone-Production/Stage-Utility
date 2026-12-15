@@ -83,7 +83,19 @@ const text: KeyCheck = (v, k) => {
   return v;
 };
 
-const texts: KeyCheck = (v, k) => textList(v, k);
+/** A list of text, cleaned rather than refused: an entry that is not text is
+ *  dropped, and a value that is not a list is left out, each on one line. A
+ *  route once stored a number in the service-type allowlist, and every backup
+ *  after it was refused. */
+const texts: KeyCheck = (v, k) => {
+  if (!Array.isArray(v)) {
+    restoredAround("settings", k, v, "not a list; left out, so it runs at its default");
+    return LEFT_OUT;
+  }
+  const kept = v.filter((s) => typeof s === "string");
+  if (kept.length < v.length) restoredAround("settings", k, v, `${v.length - kept.length} entry or entries that are not text dropped, the rest kept`);
+  return kept;
+};
 
 /** POST /api/checklist-sources' bounds, restored around: see boundedNames. */
 const checklistNames: KeyCheck = (v, k) => boundedNames(v, k, MAX_CHECKLIST_NAMES, MAX_CHECKLIST_NAME_LENGTH, "settings");

@@ -21,7 +21,7 @@ import type { NotesContent } from "../notes-store.js";
 import { errorMessage } from "../errors.js";
 import { replyMessage, replyStatus } from "../reply-error.js";
 import { scrub } from "../scrub.js";
-import { isStringList } from "../../types/is-record.js";
+import { isNameList, isStringList } from "../../types/is-record.js";
 import { type RouteCtx, json, error, BodyTooLargeError, isDisplayKind, MAX_CONFIG_BODY_BYTES, readJsonObject, replyFailure, typedFields } from "./context.js";
 import { isLayoutBody, isSlotsLayoutValue, LAYOUT_BODY_ERROR, nameProblem, type ViewSurface } from "../../types/views.js";
 import type { ViewKind, LayoutDTO, LayoutObject, Slot, ViewSlotsLayout, SlotsPreviewTarget, SlotsScope } from "../../types/stage.js";
@@ -31,6 +31,12 @@ import { isSelectionList } from "../../types/calendar.js";
 import { calendarBroadcaster } from "../calendar-broadcaster.js";
 import { attachmentDisposition, datedExportFilename } from "../export-filename.js";
 import { answerScreenWriteFailure, readCreateScreenBody, refuseMode } from "./screen-write.js";
+
+const IDS_ERROR = "body.ids must be a list of ids, each one text";
+/** Most service types the allowlist holds, and the longest id in it: a Planning
+ *  Center id is a number of a few digits. */
+const MAX_SERVICE_TYPE_IDS = 500;
+const MAX_SERVICE_TYPE_ID = 64;
 
 /** `stage-utility-view-left-mic-display-2026-08-17.json`. */
 export function exportFilename(name: string, now: Date): string {
@@ -117,11 +123,11 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     // POST /api/views/reorder — { ids: string[] }
     if (method === "POST" && pathname === "/api/views/reorder") {
       const body = await readJsonObject(req);
-      if (!Array.isArray(body.ids)) {
-        error(res, "body.ids (string[]) required");
+      if (!isStringList(body.ids)) {
+        error(res, IDS_ERROR);
         return;
       }
-      const state = await stageController.reorderViews(body.ids as string[]);
+      const state = await stageController.reorderViews(body.ids);
       json(res, state);
       return;
     }
@@ -698,11 +704,11 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     // POST /api/outputs/reorder — { ids: string[] }
     if (method === "POST" && pathname === "/api/outputs/reorder") {
       const body = await readJsonObject(req);
-      if (!Array.isArray(body.ids)) {
-        error(res, "body.ids (string[]) required");
+      if (!isStringList(body.ids)) {
+        error(res, IDS_ERROR);
         return;
       }
-      const state = await stageController.reorderOutputs(body.ids as string[]);
+      const state = await stageController.reorderOutputs(body.ids);
       json(res, state);
       return;
     }
@@ -820,11 +826,12 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
 
     if (method === "POST" && pathname === "/api/allowed-service-types") {
       const body = await readJsonObject(req);
-      if (!Array.isArray(body.ids)) {
-        error(res, "body.ids (string[]) required");
+      // Stored, so bounded: a number in the list made every later backup refuse to restore.
+      if (!isNameList(body.ids, MAX_SERVICE_TYPE_IDS, MAX_SERVICE_TYPE_ID, stageController.getState().allowedServiceTypeIds)) {
+        error(res, `body.ids must be a list of at most ${MAX_SERVICE_TYPE_IDS} service type ids, each text of at most ${MAX_SERVICE_TYPE_ID} characters`);
         return;
       }
-      const state = await stageController.setAllowedServiceTypes(body.ids as string[]);
+      const state = await stageController.setAllowedServiceTypes(body.ids);
       json(res, state);
       return;
     }

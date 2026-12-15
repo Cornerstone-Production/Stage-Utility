@@ -22,7 +22,7 @@ const SCREEN = { id: "1", name: "Main", viewId: null };
 
 const CASES: Record<string, Case> = {
   accentColor: { bad: "red", says: "#rrggbb" },
-  allowedServiceTypeIds: { bad: [123], says: "list of text" },
+  allowedServiceTypeIds: { in: ["1501", 123], out: ["1501"] },
   appIcon: { bad: "javascript:alert(1)", says: "PNG data URL" },
   appIcon192: { bad: "https://example.org/x.png", says: "PNG data URL" },
   appIcon512: { bad: 5, says: "PNG data URL" },
@@ -88,7 +88,7 @@ const CASES: Record<string, Case> = {
   serviceTypeId: { bad: 123, says: "text or null" },
   serviceTypeName: { bad: true, says: "text or null" },
   showQr: { bad: "y", says: "true or false" },
-  splVisibleMetrics: { bad: "laeq", says: "list" },
+  splVisibleMetrics: { in: "laeq", out: undefined },
   taperWindow: { in: { preMin: 30.4, postMin: 400, extra: 1 }, out: { preMin: 30, postMin: 240 } },
   timezone: { bad: "Mars/Olympus_Mons", says: "time zone" },
   // Clamped, not refused (TIMER_RESTORES below has the other shapes).

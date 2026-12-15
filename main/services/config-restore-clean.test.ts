@@ -66,6 +66,17 @@ describe("a restored view or screen name a rename would refuse", () => {
   });
 });
 
+describe("a restored settings list of text", () => {
+  it("drops an entry that is not text, on one line, and the backup restores", async (t) => {
+    const lines = captureConsole(t, "warn");
+    await configSnapshot.apply(bundle({ "settings.json": { allowedServiceTypeIds: ["1501", 7, null], splVisibleMetrics: "laeq" } }));
+    const settings = await onDisk("settings.json");
+    assert.deepEqual(settings.allowedServiceTypeIds, ["1501"]);
+    assert.equal(settings.splVisibleMetrics, undefined);
+    assert.equal(said(lines).length, 2, said(lines).join("\n"));
+  });
+});
+
 describe("a restored slots.json", () => {
   it("says what a load leaves aside or drops: an entry that is not a board map, and a junk pending merge", async (t) => {
     const lines = captureConsole(t, "warn");

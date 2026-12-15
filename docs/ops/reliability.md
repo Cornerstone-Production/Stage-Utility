@@ -527,8 +527,8 @@ and nothing on the machine changes: nothing is written, no stored credential is
 cleared, and nothing that runs in the background is paused.
 
 The ServiceCue layouts, landing page settings and category roles, the mic slots
-and saved layouts, the views and the context bar are the exception: one bad field
-in them never refuses the restore.
+and saved layouts, the views, the screens' names, the settings lists of text and
+the context bar are the exception: one bad field in them never refuses the restore.
 
 - **Mic slots.** A slot, a slot list, a plan's slot exception or a board entry that
   no reader can use is kept as stored for the reader to skip. A slot board's blank
@@ -541,7 +541,12 @@ in them never refuses the restore.
 - **Views.** A view whose id is not allowed or listed twice, or whose kind this
   app does not have, is left out; any other field that fails its check (a flag
   that is not true or false, a surface, a layout, a board id) is dropped back to
-  its default. An entry that is not a view at all is kept for the reader to skip.
+  its default. A name that is not one line of at most 80 characters is cut to
+  one, as a screen's is (a screen with no name at all is restored under its id).
+  An entry that is not a view at all is kept for the reader to skip.
+- **Settings lists of text.** In the service-type allowlist and the sound-level
+  metrics, an entry that is not text is dropped, and a value that is not a list is
+  left out, so it runs at its default.
 - **Context bar.** An item set that is not a list is kept as stored and read as no
   items.
 - **ServiceCue.** A field that fails its check is dropped (a malformed layout
