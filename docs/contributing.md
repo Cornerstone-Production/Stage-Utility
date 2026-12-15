@@ -430,6 +430,10 @@ deleted file, or a non-documentation file nothing imports. It follows imports on
 test that reads or spawns a file at run time is missed: the full `npm test` stays the
 gate before a pull request, and is what CI runs.
 
+Wrap the run in `~/.local/bin/su-heavy` when it is more than a handful of files, and
+always when it falls back to the full suite; a run of one file or a few you name goes
+straight to `node scripts/run-tests.ts <files>`. `--list` first tells you which it is.
+
 Green is not finished. Two more questions, answered in the PR body:
 
 - **Do the docs still describe this correctly?** A new integration, layout
