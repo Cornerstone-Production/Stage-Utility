@@ -103,11 +103,14 @@ describe("a restored views.json", () => {
     assert.equal((await check(screen(null))).ok, true);
   });
 
-  it("is refused with a board id that reaches the prototype, or is not text", async () => {
-    const r = await check(screen("__proto__"));
-    assert.equal(r.ok, false, "a board id that reaches the prototype was restored");
-    assert.match(String((r as { reason?: string }).reason), /slot board id is not allowed/);
-    assert.equal((await check(screen(5))).ok, false, "a board id that is a number was restored");
+  // One bad field never refuses the backup: the board id is dropped, and the
+  // screen shows no board (config-restore-clean.test.ts).
+  it("drops a board id that reaches the prototype, or is not text, and restores the view", async () => {
+    for (const bad of ["__proto__", 5]) {
+      const r = await check(screen(bad));
+      assert.equal(r.ok, true, (r as { reason?: string }).reason);
+      assert.equal(((r as { value: Record<string, unknown>[] }).value[0]!).boardId, undefined, `board id ${String(bad)} was restored`);
+    }
   });
 });
 
