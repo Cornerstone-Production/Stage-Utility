@@ -20,7 +20,7 @@
 // its rules lazily where a static import would be a cycle.
 
 import { errorMessage } from "./errors.js";
-import { isOneLine, isRecord } from "../types/is-record.js";
+import { cutText, isOneLine, isRecord } from "../types/is-record.js";
 import { isSafeKey } from "./safe-key.js";
 import { scrub } from "./scrub.js";
 
@@ -59,7 +59,7 @@ export function restoredAround(area: string, what: string, value: unknown, outco
   } catch {
     shown = String(value);
   }
-  const held = value === undefined ? "is missing" : `was ${shown.slice(0, 120)}`;
+  const held = value === undefined ? "is missing" : `was ${cutText(shown, 120)}`;
   console.warn(`[${scrub(tag)}] ${scrub(doing)} ${scrub(what)} ${scrub(held)}; ${scrub(outcome)}`);
 }
 
