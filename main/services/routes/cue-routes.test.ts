@@ -3579,6 +3579,42 @@ describe("a bound cue does not press when the device is already there", () => {
     }
   });
 
+  test("Run while a call's press of the same state is in flight joins it, and presses once", async () => {
+    // Run bypassed the pair entirely: it pressed the toggle a second time under
+    // a call's press still in flight, and the light went back off.
+    await withPair();
+    variables.projectors_state = "off";
+    const on = automationEngine.listRules().find((r) => r.name === "projectors_on")!;
+    const press = holdCompanion(/\/press/);
+    try {
+      const first = call("projectors_on");
+      await press.arrived;
+      const manual = automationEngine.runNow(on.id, { caller: "console" });
+      // Until Run has decided: it joins the held press, or presses too.
+      await new Promise((r) => setTimeout(r, 50));
+      press.release();
+      await first;
+      const ran = await manual;
+      assert.equal(presses.length, 1, `Run pressed a second time under a call's press in flight: ${JSON.stringify(ran)}`);
+      assert.deepEqual(ran, { status: 200, body: { outcome: "fired", detail: "already on (just pressed)" } });
+    } finally {
+      press.release();
+      press.restore();
+    }
+  });
+
+  test("a call right after Run, with the reading still off, presses nothing", async () => {
+    // Run's press was never noted as the pair's command, so the call compared
+    // against the stale "off" and pressed the toggle again.
+    await withPair();
+    variables.projectors_state = "off";
+    const on = automationEngine.listRules().find((r) => r.name === "projectors_on")!;
+    await automationEngine.runNow(on.id, { caller: "console" });
+    const body = (await call("projectors_on")).json as Record<string, unknown>;
+    assert.equal(presses.length, 1, `a call inside the settle window after Run pressed again: ${JSON.stringify(body)}`);
+    assert.equal(String(body.detail), "already on (just pressed)");
+  });
+
   // ── The settle window ───────────────────────────────────────────────────────
   //
   // Companion polls the device on its own interval, so for a second or two

@@ -683,8 +683,22 @@ class AutomationEngine {
     if (rule.confirmRequired && opts.confirmed !== true) {
       return refuse(428, `"${rule.name}" is marked confirm before running; send confirmed: true`, "confirm-required");
     }
+    // A bound pair's press is one press, whoever asks: a Run while a call's
+    // press of the same state is in flight joins it rather than pressing the
+    // toggle a second time, and a Run's own press is what a call after it is
+    // compared against (see pairPress).
+    const desired = this.desiredStateOf(rule);
+    const sending = desired ? this.pressing.get(desired.base) : undefined;
+    if (desired && sending?.want === desired.want) {
+      const joined = await this.joinPress(rule, desired, sending, opts.caller);
+      if (joined.ok) this.log(rule, "skipped", `${joined.detail}, not pressed (manual)`, opts.caller);
+      console.log(
+        `[automation] "${scrub(rule.name)}" run by hand from ${scrub(opts.caller)}: joined a press in flight (${scrub(joined.detail)})`,
+      );
+      return { status: 200, body: { outcome: joined.ok ? "fired" : "failed", detail: joined.detail } };
+    }
     this.lastFiredAt.set(rule.id, Date.now());
-    const result = await this.runAction(rule, "manual", opts.caller);
+    const result = await this.pairPress(desired, () => this.runAction(rule, "manual", opts.caller));
     console.log(
       `[automation] "${scrub(rule.name)}" run by hand from ${scrub(opts.caller)}: ${scrub(result.outcome)} (${scrub(result.detail)})`,
     );
@@ -892,11 +906,10 @@ class AutomationEngine {
         return sending?.want === desired.want ? sending : null;
       };
       const join = async (sending: Pressing): Promise<CueCallResult> => {
-        const first = await sending.done;
-        if (first.ok) return skip(`already ${desired.want} (just pressed)`);
-        this.log(rule, "failed", `joined a press that failed: ${first.detail}`, opts.caller);
+        const joined = await this.joinPress(rule, desired, sending, opts.caller);
+        if (joined.ok) return skip(joined.detail);
         console.warn(`[cues] ${scrub(said)} by ${scrub(opts.caller)}: joined a press that failed`);
-        return { status: 200, body: { ok: false, detail: first.detail, outcome: "failed" } };
+        return { status: 200, body: { ok: false, detail: joined.detail, outcome: "failed" } };
       };
       const sendingFirst = sameInFlight();
       if (sendingFirst) return join(sendingFirst);
@@ -976,31 +989,7 @@ class AutomationEngine {
     }
 
     const marked = this.markFired(rule, now);
-    // The press is this pair's command from the moment it is sent, not from when
-    // it returns: a repeat arriving while it is in flight is "just pressed", not
-    // a second press of a toggle. Only a real press; see noteCommand below.
-    let inFlight: Pressing | null = null;
-    if (desired && !this.settings.simulate) {
-      let settle: Pressing["settle"] = () => {};
-      const done = new Promise<{ ok: boolean; detail: string }>((resolve) => (settle = resolve));
-      inFlight = { want: desired.want, done, settle };
-      this.pressing.set(desired.base, inFlight);
-    }
-    let result: Awaited<ReturnType<typeof this.runAction>> | undefined;
-    try {
-      result = await this.runAction(rule, `call by ${opts.caller}`, opts.caller);
-    } finally {
-      if (desired && inFlight) {
-        // THE PRESS IS REMEMBERED: what the variable holds is from before it,
-        // so the press is what a repeat is compared against for SETTLE_MS, and
-        // cue-states re-reads until the device catches up. Only a press that
-        // reached a device (this entry exists only outside simulate). In the same
-        // turn as it stops being the press in flight, so no repeat finds neither.
-        if (result?.ok) cueStates.noteCommand(desired);
-        inFlight.settle(result ?? { ok: false, detail: "the press did not finish" });
-        if (this.pressing.get(desired.base) === inFlight) this.pressing.delete(desired.base);
-      }
-    }
+    const result = await this.pairPress(desired, () => this.runAction(rule, `call by ${opts.caller}`, opts.caller));
     await marked;
     // "dispatched (simulated)" and not a bare "dispatched": in simulate mode the
     // line read identically to a real press while nothing reached a device, so
@@ -1033,6 +1022,55 @@ class AutomationEngine {
     return this.settings.simulate
       ? { status: 200, body: { ...body, simulated: true } }
       : { status: 200, body };
+  }
+
+  /**
+   * Send a bound pair's press, as a call or a Run does.
+   *
+   * The press is this pair's command from the moment it is sent, not from when
+   * it returns: a repeat arriving while it is in flight joins it, not a second
+   * press of a toggle. Registered before the first await, so nothing can start
+   * between the caller's in-flight check and this. Only a real press: outside
+   * simulate, and `desired` set.
+   */
+  private async pairPress<T extends { ok: boolean; detail: string }>(
+    desired: CueCommand | null,
+    press: () => Promise<T>,
+  ): Promise<T> {
+    if (!desired || this.settings.simulate) return press();
+    let settle: Pressing["settle"] = () => {};
+    const done = new Promise<{ ok: boolean; detail: string }>((resolve) => (settle = resolve));
+    const inFlight: Pressing = { want: desired.want, done, settle };
+    this.pressing.set(desired.base, inFlight);
+    let result: T | undefined;
+    try {
+      result = await press();
+      return result;
+    } finally {
+      // THE PRESS IS REMEMBERED: what the variable holds is from before it,
+      // so the press is what a repeat is compared against for SETTLE_MS, and
+      // cue-states re-reads until the device catches up. Only a press that
+      // reached a device. In the same turn as it stops being the press in
+      // flight, so no repeat finds neither.
+      if (result?.ok) cueStates.noteCommand(desired);
+      inFlight.settle(result ?? { ok: false, detail: "the press did not finish" });
+      if (this.pressing.get(desired.base) === inFlight) this.pressing.delete(desired.base);
+    }
+  }
+
+  /** Wait for a press of the same state already in flight, and answer with how it
+   *  ended: "just pressed", or its failure, which goes in the Activity log as this
+   *  ask's own. A success is logged by the caller, as the skip it answers with. */
+  private async joinPress(
+    rule: Rule,
+    desired: CueCommand,
+    sending: Pressing,
+    caller: string,
+  ): Promise<{ ok: boolean; detail: string }> {
+    const first = await sending.done;
+    if (first.ok) return { ok: true, detail: `already ${desired.want} (just pressed)` };
+    this.log(rule, "failed", `joined a press that failed: ${first.detail}`, caller);
+    return { ok: false, detail: first.detail };
   }
 
   /** What a bound pair was last told, by a press still in flight or one still settling (cue-states' SETTLE_MS), or null. */

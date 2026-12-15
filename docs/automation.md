@@ -923,6 +923,13 @@ half is set to **Ask twice** (the other half is not armed by it), is
 disabled while disarmed, and reports under the row on its own line, prefixed
 *On:* or *Off:*.
 
+On a pair bound to a state, a Run is the same press a call makes. A Run while a
+call's press of the same state is still being sent waits for that press and
+reports how it ended (*done*, or the failure), rather than pressing a toggle
+twice, and a call in the eight seconds after a Run's press is compared against
+that press, not against a reading that has not caught up. A Run reads no state
+itself: it presses whatever the device is doing.
+
 **Cooldown** — a value oscillating across a threshold produces real crossings each
 time. The cooldown stops one flapping sensor firing repeatedly.
 
