@@ -10,23 +10,22 @@
 import assert from "node:assert/strict";
 import { after, beforeEach, describe, test } from "node:test";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
+import { setPcoAccount } from "../fixtures/pco-request.js";
 
 tempDataDir("pco-id-routes-");
 
 const { stateRoutes } = await import("./state-routes.js");
 const { serviceCueRoutes } = await import("./servicecue-routes.js");
 const { callRoute } = await import("./route-harness.js");
-const { stageController } = await import("../stage-controller.js");
+await import("../stage-controller.js");
+const { pcoService } = await import("../pco-service.js");
 const { captureConsole } = await import("../fixtures/capture-console.js");
-
-const ctl = stageController as unknown as { pcoAppId: string | null; pcoSecret: string | null };
 
 const realFetch = globalThis.fetch;
 let sent: string[] = [];
 
 beforeEach(() => {
-  ctl.pcoAppId = "app";
-  ctl.pcoSecret = "secret";
+  setPcoAccount(pcoService, "app", "secret");
   sent = [];
   globalThis.fetch = (async (url: string) => {
     sent.push(String(url));

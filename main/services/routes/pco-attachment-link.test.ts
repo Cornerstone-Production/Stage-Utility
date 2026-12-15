@@ -9,6 +9,7 @@
 // the request the route actually makes of the controller is what is asserted.
 
 import assert from "node:assert/strict";
+import { setPcoAccount } from "../fixtures/pco-request.js";
 import fsp from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { describe, mock, test } from "node:test";
@@ -21,6 +22,8 @@ const { callRoute } = await import("./route-harness.js");
 const { stageController } = await import("../stage-controller.js");
 const { pcoService } = await import("../pco-service.js");
 const { attachmentEtag, attachmentVersion } = await import("../pco-attachment-cache.js");
+
+setPcoAccount(pcoService, "app", "secret");
 
 const realFetch = globalThis.fetch;
 
@@ -68,7 +71,7 @@ describe("/api/pco/attachment for the plan's stage plot", () => {
       stagePlot,
     ]);
     mock.method(stageController, "openPlanAttachment", (id: string, opts?: { fresh?: boolean }) =>
-      pcoService.openAttachment("app", "secret", "11", "21", id, opts),
+      pcoService.openAttachment("11", "21", id, opts),
     );
     pcoService.clearCache();
     const payload = Buffer.from("%PDF-1.4 stage plot bytes");
@@ -106,7 +109,7 @@ describe("/api/pco/attachment and a file that changes", () => {
     const att = { id, filename: "Revisit Stage Plot.pdf", contentType: "application/pdf", sourceLabel: "Plan file", fileSizeBytes: 20, updatedAt: "2026-10-08T14:00:00Z" };
     mock.method(stageController, "listPlanAttachments", async () => [att]);
     mock.method(stageController, "openPlanAttachment", (id: string, opts?: { fresh?: boolean; version?: string }) =>
-      pcoService.openAttachment("app", "secret", "11", "21", id, opts),
+      pcoService.openAttachment("11", "21", id, opts),
     );
     pcoService.clearCache();
     const seen = { opens: 0, downloads: 0, bytes: Buffer.from("first upload") };

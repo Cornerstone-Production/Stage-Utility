@@ -11,19 +11,21 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, type TestContext } from "node:test";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
+import { setPcoAccount } from "../fixtures/pco-request.js";
 
 tempDataDir("stage-update-lock-route-", { home: true });
 
 const { systemRoutes } = await import("./system-routes.js");
 const { callRoute } = await import("./route-harness.js");
 const { stageController } = await import("../stage-controller.js");
+const { pcoService } = await import("../pco-service.js");
 // As integrationManager.init() does at boot: Planning Center's credentials are loaded (none here).
-stageController.setPcoCredentials(null, null);
+pcoService.configure(null, null);
 const { updater } = await import("../updater.js");
 const { captureConsole } = await import("../fixtures/capture-console.js");
 const { configSnapshot } = await import("../config-snapshot.js");
 
-const ctl = stageController as unknown as { lastLive: unknown; pcoAppId: string | null; pcoSecret: string | null };
+const ctl = stageController as unknown as { lastLive: unknown };
 const u = updater as unknown as Record<string, unknown>;
 const real = { restart: u.restart, applyUpdate: u.applyUpdate, switchTrack: u.switchTrack };
 const snap = configSnapshot as unknown as Record<string, unknown>;
@@ -31,14 +33,14 @@ const realSnap = { apply: snap.apply, recall: snap.recall };
 /** A restore that got past the lock stops here, before anything is written and before
  *  the route schedules its exit: a test that reached the real one would end the test run. */
 class Reached extends Error {}
-let was: { lastLive: unknown; pcoAppId: string | null; pcoSecret: string | null };
+let was: { lastLive: unknown };
+let account: [string | null, string | null];
 /** What reached the updater, in order. */
 let called: string[];
 
 beforeEach(() => {
-  was = { lastLive: ctl.lastLive, pcoAppId: ctl.pcoAppId, pcoSecret: ctl.pcoSecret };
-  ctl.pcoAppId = null;
-  ctl.pcoSecret = null;
+  was = { lastLive: ctl.lastLive };
+  account = setPcoAccount(pcoService, null, null);
   ctl.lastLive = null;
   called = [];
   u.restart = () => { called.push("restart"); return { phase: "idle" }; };
@@ -49,6 +51,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   Object.assign(ctl, was);
+  setPcoAccount(pcoService, ...account);
   Object.assign(u, real);
   Object.assign(snap, realSnap);
 });
@@ -112,8 +115,7 @@ describe("while the service state is not known", () => {
     const { serviceWindow } = await import("../service-window.js");
     const { STATE_UNKNOWN } = await import("../stage-controller.js");
     // Planning Center set up, and not yet read: just after a start, or while its reads fail.
-    ctl.pcoAppId = "app";
-    ctl.pcoSecret = "secret";
+    setPcoAccount(pcoService, "app", "secret");
     serviceWindow.markUnknown();
     t.after(() => serviceWindow.setWindows([]));
     for (const [route, , body] of ROUTES) {
@@ -130,8 +132,7 @@ describe("with Planning Center not set up", () => {
   it("nothing is unknown: the lock is open and a restart goes ahead, even before any window is read", async (t: TestContext) => {
     captureConsole(t, "log", "warn");
     const { serviceWindow } = await import("../service-window.js");
-    ctl.pcoAppId = null;
-    ctl.pcoSecret = null;
+    setPcoAccount(pcoService, null, null);
     serviceWindow.markUnknown();
     t.after(() => serviceWindow.setWindows([]));
     assert.deepEqual((await callRoute(systemRoutes, "/api/update/lock")).json, { active: false, reasons: [] });
@@ -144,8 +145,7 @@ describe("an unknown service state past the 30-minute hold", () => {
     const lines = captureConsole(t, "log", "warn");
     const { serviceWindow } = await import("../service-window.js");
     const { UNKNOWN_HOLD_MS } = await import("../stage-controller.js");
-    ctl.pcoAppId = "app";
-    ctl.pcoSecret = "secret";
+    setPcoAccount(pcoService, "app", "secret");
     serviceWindow.markUnknown();
     t.after(() => serviceWindow.setWindows([]));
     t.mock.timers.enable({ apis: ["Date"], now: stageController.unknownHoldEndsAt() + 60_000 });

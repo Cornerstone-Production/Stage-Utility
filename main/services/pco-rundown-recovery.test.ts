@@ -4,11 +4,13 @@
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { restorePcoRequest, stubPcoRequest } from "./fixtures/pco-request.js";
+import { restorePcoRequest, setPcoAccount, stubPcoRequest } from "./fixtures/pco-request.js";
 
 const { pcoService } = await import("./pco-service.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
 const { DEFAULT_SETTLE_MS } = await import("./repeat-log.js");
+
+setPcoAccount(pcoService, "app", "secret");
 
 const svc = pcoService as unknown as Record<string, unknown>;
 const real = { ...svc };
@@ -34,9 +36,9 @@ describe("the live reading's rundown outage", () => {
       if (reads++ === 0) throw new Error("Planning Center returned 503");
       return [];
     };
-    await pcoService.getLive("app", "secret", "11", "21");
+    await pcoService.getLive("11", "21");
     t.mock.timers.tick(DEFAULT_SETTLE_MS + 1000);
-    await pcoService.getLive("app", "secret", "11", "21");
+    await pcoService.getLive("11", "21");
     assert.equal(lines.filter((l) => l.includes("[pco] plan rundown unavailable:") && !l.includes("recovered")).length, 1, JSON.stringify(lines));
     assert.equal(lines.filter((l) => l.includes("[pco] plan rundown unavailable: recovered")).length, 1, JSON.stringify(lines));
   });

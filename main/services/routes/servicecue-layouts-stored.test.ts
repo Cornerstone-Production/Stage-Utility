@@ -12,6 +12,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, mock } from "node:test";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
+import { setPcoAccount } from "../fixtures/pco-request.js";
 
 const dir = tempDataDir("stage-servicecue-layouts-stored-", { home: true });
 const file = join(dir, "servicecue-layouts.json");
@@ -26,6 +27,7 @@ const { serviceCueRoutes } = await import("./servicecue-routes.js");
 const { appSource, servicecuePublisher } = await import("../servicecue-publisher-instance.js");
 const { callRoute } = await import("./route-harness.js");
 const { stageController } = await import("../stage-controller.js");
+const { pcoService } = await import("../pco-service.js");
 const { applyViewBundle } = await import("../view-import.js");
 const { acceptedDoc, harness, installPublisherHooks, publishAll } = await import("../fixtures/publisher-harness.js");
 installPublisherHooks();
@@ -114,12 +116,9 @@ describe("a role seeded from a long category name", () => {
     const category = "C".repeat(300);
     mock.method(stageController, "listServiceCueNoteCategories", async () => [category]);
     // Seeding makes nothing without Planning Center credentials; nothing here asks Planning Center.
-    const creds = stageController as unknown as { pcoAppId: string | null; pcoSecret: string | null };
-    creds.pcoAppId = "app";
-    creds.pcoSecret = "secret";
+    setPcoAccount(pcoService, "app", "secret");
     const seeded = await callRoute(serviceCueRoutes, "/api/servicecue/roles/seed", { method: "POST", body: { serviceTypeId: "100" } });
-    creds.pcoAppId = null;
-    creds.pcoSecret = null;
+    setPcoAccount(pcoService, null, null);
     mock.restoreAll();
     assert.equal(seeded.status, 200, seeded.body);
     const role = (seeded.json as { id: string; name: string; members: string[] }[]).find((r) => r.name === category)!;

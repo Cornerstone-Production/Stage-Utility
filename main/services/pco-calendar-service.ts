@@ -17,7 +17,7 @@ import type {
 } from "../types/calendar.js";
 import { CALENDAR_REFRESH_MS } from "../types/calendar.js";
 import type { PcoNode, PcoResponse } from "./pco-service.js";
-import { pcoService, pcoUrlFrom, readPcoPages } from "./pco-service.js";
+import { pcoService, pcoUrlFrom, readPcoPages, type PcoAccount } from "./pco-service.js";
 import { PcoUrlRefused, type PcoUrl } from "./pco-path.js";
 import { scrub } from "./scrub.js";
 
@@ -200,12 +200,8 @@ class PcoCalendarService {
    * This is also the seam a test swaps to stand in for PCO — the same one
    * pco-plan-notes.test.ts uses on the other client.
    */
-  private request<T extends PcoNode = PcoNode>(
-    url: PcoUrl,
-    appId: string,
-    secret: string,
-  ): Promise<PcoResponse<T>> {
-    return pcoService.requestProduct<T>(url, appId, secret, CALENDAR_API_VERSION);
+  private request<T extends PcoNode = PcoNode>(url: PcoUrl, acct: PcoAccount): Promise<PcoResponse<T>> {
+    return pcoService.requestProduct<T>(url, acct, CALENDAR_API_VERSION);
   }
 
   /**
@@ -218,11 +214,7 @@ class PcoCalendarService {
    * verbatim copies of it. What is local here is only the dedupe and the
    * `included` accumulation.
    */
-  private async readAll(
-    firstUrl: string,
-    appId: string,
-    secret: string,
-  ): Promise<{ data: PcoNode[]; included: PcoNode[] }> {
+  private async readAll(firstUrl: string, acct: PcoAccount): Promise<{ data: PcoNode[]; included: PcoNode[] }> {
     const data: PcoNode[] = [];
     const included: PcoNode[] = [];
     const seenIds = new Set<string>();
@@ -236,7 +228,7 @@ class PcoCalendarService {
       first,
       MAX_PAGES,
       "pco-calendar",
-      (url) => this.request(url, appId, secret),
+      (url) => this.request(url, acct),
       (json) => {
         for (const node of Array.isArray(json.data) ? json.data : [json.data]) {
           if (seenIds.has(node.id)) continue;
@@ -268,14 +260,15 @@ class PcoCalendarService {
    * `kind` is deliberately not sent. It reads "standard" for events, vans, rooms
    * and childcare alike, so it separates nothing.
    */
-  async listEventInstances(appId: string, secret: string, opts: CalendarWindow): Promise<CalendarEventDTO[]> {
+  async listEventInstances(opts: CalendarWindow): Promise<CalendarEventDTO[]> {
+    const acct = pcoService.account();
     assertInstant(opts.fromIso, "fromIso");
     assertInstant(opts.toIso, "toIso");
 
     const calendarIds = [...opts.calendarIds].filter((id) => id !== "");
     const tagIds = [...opts.tagIds].filter((id) => id !== "");
 
-    const cacheKey = `events:${appId}:${opts.fromIso}:${opts.toIso}:${calendarIds.join(",")}:${tagIds.join(",")}`;
+    const cacheKey = `events:${acct.appId}:${opts.fromIso}:${opts.toIso}:${calendarIds.join(",")}:${tagIds.join(",")}`;
     const cached = this.cacheGet<CalendarEventDTO[]>(cacheKey);
     if (cached) return cached;
 
@@ -300,8 +293,7 @@ class PcoCalendarService {
 
     const { data, included } = await this.readAll(
       `${CALENDAR_BASE}/event_instances?${query.join("&")}`,
-      appId,
-      secret,
+      acct,
     );
 
     const tags = tagsById(included);
@@ -321,12 +313,13 @@ class PcoCalendarService {
   }
 
   /** Every calendar the org has, for the picker. */
-  async listCalendars(appId: string, secret: string): Promise<CalendarSourceDTO[]> {
-    const cacheKey = `calendars:${appId}`;
+  async listCalendars(): Promise<CalendarSourceDTO[]> {
+    const acct = pcoService.account();
+    const cacheKey = `calendars:${acct.appId}`;
     const cached = this.cacheGet<CalendarSourceDTO[]>(cacheKey);
     if (cached) return cached;
 
-    const { data } = await this.readAll(`${CALENDAR_BASE}/calendars?per_page=${PER_PAGE}`, appId, secret);
+    const { data } = await this.readAll(`${CALENDAR_BASE}/calendars?per_page=${PER_PAGE}`, acct);
 
     const result: CalendarSourceDTO[] = [];
     for (const node of data) {
@@ -347,15 +340,15 @@ class PcoCalendarService {
    * UI — rather than alphabetical, so the picker reads the way their calendar
    * does.
    */
-  async listCalendarTags(appId: string, secret: string): Promise<CalendarTagDTO[]> {
-    const cacheKey = `tags:${appId}`;
+  async listCalendarTags(): Promise<CalendarTagDTO[]> {
+    const acct = pcoService.account();
+    const cacheKey = `tags:${acct.appId}`;
     const cached = this.cacheGet<CalendarTagDTO[]>(cacheKey);
     if (cached) return cached;
 
     const { data, included } = await this.readAll(
       `${CALENDAR_BASE}/tags?include=tag_group&order=position&per_page=${PER_PAGE}`,
-      appId,
-      secret,
+      acct,
     );
 
     const groupNames = new Map<string, string>();

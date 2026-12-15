@@ -9,6 +9,7 @@
 // real publisher with the app's source.
 
 import assert from "node:assert/strict";
+import { setPcoAccount } from "./fixtures/pco-request.js";
 import { after, before, beforeEach, describe, it } from "node:test";
 
 import { captureConsole } from "./fixtures/capture-console.js";
@@ -24,7 +25,9 @@ const { ServiceCuePublisher } = await import("./servicecue-publisher.js");
 const { appSource } = await import("./servicecue-publisher-instance.js");
 const { RATE_COUNT_HEADER, RATE_LIMIT_HEADER, RATE_PERIOD_HEADER } = await import("./pco-rate-limit.js");
 
-type Mutable = { state: Record<string, unknown>; pcoAppId: string | null; pcoSecret: string | null };
+setPcoAccount(pcoService, "app", "secret");
+
+type Mutable = { state: Record<string, unknown> };
 const ctl = stageController as unknown as Mutable;
 
 const DAY = 86_400_000;
@@ -89,8 +92,7 @@ beforeEach(async () => {
   asked = [];
   page.requests.length = 0;
   stubPco();
-  ctl.pcoAppId = "app";
-  ctl.pcoSecret = "secret";
+  setPcoAccount(pcoService, "app", "secret");
   ctl.state = { ...ctl.state, pcoConfigured: true, serviceTypeId: "100", planId: "1001" };
   await serviceCueConfigStore.save({ serviceTypeIds: ["100"] });
   pub = new ServiceCuePublisher({
@@ -150,7 +152,7 @@ describe("the publisher and the Planning Center gate", () => {
     const lines = captureConsole(t, "log", "warn", "error");
     // One answer that says 90 of 100 used is what tightens the gate: the live poller's own read does it.
     used = 90;
-    await pcoService.listServiceTypes("app", "secret");
+    await pcoService.listServiceTypes();
     assert.equal(pcoService.rateLimitTight(), true, "the stub did not tighten the gate");
     assert.equal(appSource.pcoTight(), true, "the publisher's source is not reading the gate the live poller uses");
     pcoService.clearCache();
@@ -166,7 +168,7 @@ describe("the publisher and the Planning Center gate", () => {
 
     // Headroom back: a response that says so is what clears it.
     used = 10;
-    await pcoService.listServiceTypes("app", "secret"); // cache cleared above, so this asks, and the answer says 10 of 100
+    await pcoService.listServiceTypes(); // cache cleared above, so this asks, and the answer says 10 of 100
     assert.equal(pcoService.rateLimitTight(), false);
     asked = [];
     await pub.runCycle();

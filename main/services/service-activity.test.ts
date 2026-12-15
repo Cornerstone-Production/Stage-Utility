@@ -15,14 +15,16 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, type TestContext } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import { setPcoAccount } from "./fixtures/pco-request.js";
 
 tempDataDir("stage-service-activity-", { home: true });
 
 const { restartLock, serviceActivity, serviceActivityOf } = await import("./service-activity.js");
 const { STATE_UNKNOWN, UNKNOWN_HOLD_MS } = await import("./stage-controller.js");
 const { stageController } = await import("./stage-controller.js");
+const { pcoService } = await import("./pco-service.js");
 // As integrationManager.init() does at boot: Planning Center's credentials are loaded (none here).
-stageController.setPcoCredentials(null, null);
+pcoService.configure(null, null);
 const { splRecorder } = await import("./spl-recorder.js");
 const { attendanceRecorder } = await import("./attendance-recorder.js");
 const { serviceTimelineRecorder } = await import("./service-timeline-recorder.js");
@@ -35,7 +37,7 @@ const { callRoute } = await import("./routes/route-harness.js");
 const { pkgVersion } = await import("./updater.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
 
-type Ctl = { lastLive: unknown; liveStale: boolean; state: Record<string, unknown>; pcoAppId: string | null; pcoSecret: string | null };
+type Ctl = { lastLive: unknown; liveStale: boolean; state: Record<string, unknown> };
 const ctl = stageController as unknown as Ctl;
 const recorders = [splRecorder, attendanceRecorder, serviceTimelineRecorder] as unknown as { current: unknown }[];
 
@@ -58,13 +60,12 @@ const IN_AN_ITEM = {
 const OPEN_RECORD = { endedAt: null };
 const CLOSED_RECORD = { endedAt: at(-60_000) };
 
-let saved: { lastLive: unknown; liveStale: boolean; state: Record<string, unknown>; pcoAppId: string | null; pcoSecret: string | null; current: unknown[] };
+let saved: { lastLive: unknown; liveStale: boolean; state: Record<string, unknown>; account: [string | null, string | null]; current: unknown[] };
 
 beforeEach(() => {
-  saved = { lastLive: ctl.lastLive, liveStale: ctl.liveStale, state: ctl.state, pcoAppId: ctl.pcoAppId, pcoSecret: ctl.pcoSecret, current: recorders.map((r) => r.current) };
+  saved = { lastLive: ctl.lastLive, liveStale: ctl.liveStale, state: ctl.state, account: [null, null], current: recorders.map((r) => r.current) };
   // No Planning Center credentials: the service times count as known, so only "under way" can hold anything.
-  ctl.pcoAppId = null;
-  ctl.pcoSecret = null;
+  saved.account = setPcoAccount(pcoService, null, null);
   ctl.state = {
     ...ctl.state,
     autoUpdate: { mode: "auto-full", dayOfWeek: null, hour: zonedParts(NOW.getTime()).hour },
@@ -78,8 +79,7 @@ afterEach(() => {
   ctl.lastLive = saved.lastLive;
   ctl.liveStale = saved.liveStale;
   ctl.state = saved.state;
-  ctl.pcoAppId = saved.pcoAppId;
-  ctl.pcoSecret = saved.pcoSecret;
+  setPcoAccount(pcoService, ...saved.account);
   recorders.forEach((r, i) => (r.current = saved.current[i]));
   serviceWindow.setWindows([]);
 });
@@ -177,8 +177,7 @@ describe("whether a service is under way, as every restart and deploy asks it", 
   describe("through a Planning Center outage that began mid-service", () => {
     /** Planning Center set up and a plan followed, its last reading kept while reads fail. */
     const outage = (live: unknown) => {
-      ctl.pcoAppId = "app";
-      ctl.pcoSecret = "secret";
+      setPcoAccount(pcoService, "app", "secret");
       ctl.state = { ...ctl.state, serviceTypeId: "1", planId: "p1" };
       ctl.lastLive = live;
       ctl.liveStale = true;
@@ -229,8 +228,7 @@ describe("an unknown service state holds every update for 30 minutes, then none"
   const LAPSE = /^\[updater\] service state unknown for 30 min .*; updates and restarts go ahead$/;
   /** Planning Center set up and not read: the state is unknown. The clock is this many minutes into the hold. */
   const unknownAt = (t: TestContext, minutes: number): number => {
-    ctl.pcoAppId = "app";
-    ctl.pcoSecret = "secret";
+    setPcoAccount(pcoService, "app", "secret");
     ctl.lastLive = null;
     serviceWindow.markUnknown();
     const now = stageController.unknownHoldEndsAt() - UNKNOWN_HOLD_MS + minutes * MIN;

@@ -17,8 +17,9 @@ tempDataDir("stage-host-check-", { home: true });
 const { RemoteServer } = await import("./remote-server.js");
 const { configSnapshot } = await import("./config-snapshot.js");
 const { stageController } = await import("./stage-controller.js");
+const { pcoService } = await import("./pco-service.js");
 // As integrationManager.init() does at boot: Planning Center's credentials are loaded (none here).
-stageController.setPcoCredentials(null, null);
+pcoService.configure(null, null);
 const { hostNames, hostNamesConfigStore, hostNamesSeenStore } = await import("./host-names.js");
 
 const REBIND = "rebind-7f3a.attacker.example";

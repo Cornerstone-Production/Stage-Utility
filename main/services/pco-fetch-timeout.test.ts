@@ -9,9 +9,12 @@
 // limits are shrunk on the instance so nothing here waits fifteen seconds.
 
 import assert from "node:assert/strict";
+import { setPcoAccount } from "./fixtures/pco-request.js";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 
 import { pcoService } from "./pco-service.js";
+
+setPcoAccount(pcoService, "app", "secret");
 
 type Internals = {
   sleep: (ms: number) => Promise<void>;
@@ -37,7 +40,7 @@ function stubFetch(answer: () => { delayMs: number; body: string } | "never"): v
 
 const read = () => {
   pcoService.clearCache();
-  return pcoService.listServiceTypes("app", "secret");
+  return pcoService.listServiceTypes();
 };
 
 describe("a Planning Center request that stalls or answers with something that is not JSON", () => {
@@ -112,7 +115,7 @@ describe("a Planning Center request that stalls or answers with something that i
     stubFetch(() => ({ delayMs: 120, body: OK }));
     await assert.rejects(read(), { message: "Planning Center did not answer within 0.04 s" });
     pcoService.clearCache();
-    const items = await pcoService.listPlanItems("app", "secret", "1", "2");
+    const items = await pcoService.listPlanItems("1", "2");
     assert.deepEqual(items, []);
   });
 
@@ -148,7 +151,7 @@ describe("a Planning Center request that stalls or answers with something that i
         posts.push(String(url));
         init.signal!.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
       })) as typeof fetch;
-    await assert.rejects(pcoService.controlLive("app", "secret", "1", "2", "next"), {
+    await assert.rejects(pcoService.controlLive("1", "2", "next"), {
       message: "Planning Center did not answer within 0.04 s; the Live change may already have gone through, so check Planning Center before trying again",
     });
     assert.equal(posts.length, 1, "a Live step is never sent twice");
@@ -159,7 +162,7 @@ describe("a Planning Center request that stalls or answers with something that i
 
   it("gives an attachment open that timed out the plain message and one line", { timeout: 5_000 }, async () => {
     stubFetch(() => "never");
-    await assert.rejects(pcoService.openAttachment("app", "secret", "1", "2", "3", { fresh: true }), {
+    await assert.rejects(pcoService.openAttachment("1", "2", "3", { fresh: true }), {
       message: "Planning Center did not answer within 0.04 s",
     });
     assert.deepEqual(lines.filter((l) => l.includes("timed out")), [
@@ -169,7 +172,7 @@ describe("a Planning Center request that stalls or answers with something that i
 
   it("says so on an operator's POST too, every time, with the same plain error", { timeout: 5_000 }, async () => {
     stubFetch(() => ({ delayMs: 0, body: "<html>sign in</html>" }));
-    const open = () => pcoService.openAttachment("app", "secret", "1", "2", "3", { fresh: true });
+    const open = () => pcoService.openAttachment("1", "2", "3", { fresh: true });
     await assert.rejects(open(), { message: "Planning Center answered with something that is not JSON" });
     await assert.rejects(open(), { message: "Planning Center answered with something that is not JSON" });
     assert.equal(lines.filter((l) => l.includes("is not JSON: <html>sign in</html>")).length, 2);

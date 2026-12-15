@@ -9,15 +9,16 @@
 import assert from "node:assert/strict";
 import { describe, it, beforeEach, after, type TestContext } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import { setPcoAccount } from "./fixtures/pco-request.js";
 
 tempDataDir("stage-service-times-", { home: true });
 
 const { stageController, UNKNOWN_HOLD_MS } = await import("./stage-controller.js");
+const { pcoService } = await import("./pco-service.js");
 // As integrationManager.init() does at boot: Planning Center's credentials are loaded (none here).
-stageController.setPcoCredentials(null, null);
+pcoService.configure(null, null);
 // Wires the controller's auto-update to the update lock's check, as server.ts does.
 const { restartLock } = await import("./service-activity.js");
-const { pcoService } = await import("./pco-service.js");
 const { serviceWindow } = await import("./service-window.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
 const { setAppTimeZone, zonedParts } = await import("./app-timezone.js");
@@ -25,8 +26,6 @@ const { updater } = await import("./updater.js");
 
 type Mutable = {
   state: Record<string, unknown>;
-  pcoAppId: string | null;
-  pcoSecret: string | null;
   lastLive: unknown;
   liveStale: boolean;
 };
@@ -54,8 +53,7 @@ function answering(opts: { plans?: "fail"; times?: "fail" } = {}) {
 
 describe("serviceTimesKnown", () => {
   beforeEach(() => {
-    ctl.pcoAppId = "app";
-    ctl.pcoSecret = "secret";
+    setPcoAccount(pcoService, "app", "secret");
     ctl.state = { ...ctl.state, serviceTypeId: null, planId: null };
     ctl.lastLive = null;
     ctl.liveStale = false;
@@ -66,8 +64,7 @@ describe("serviceTimesKnown", () => {
   });
 
   it("is known without Planning Center at all", () => {
-    ctl.pcoAppId = null;
-    ctl.pcoSecret = null;
+    setPcoAccount(pcoService, null, null);
     assert.equal(stageController.serviceTimesKnown(), true);
   });
 
@@ -139,8 +136,7 @@ describe("serviceTimesKnown", () => {
 describe("shouldAutoApply and the cached service windows", () => {
   const now = new Date();
   beforeEach(() => {
-    ctl.pcoAppId = "app";
-    ctl.pcoSecret = "secret";
+    setPcoAccount(pcoService, "app", "secret");
     ctl.state = {
       ...ctl.state,
       serviceTypeId: "1",
@@ -198,8 +194,7 @@ describe("shouldAutoApply and the cached service windows", () => {
   });
 
   it("THE GUARD: with Planning Center not set up, nothing is unknown and nothing is held, boot included", () => {
-    ctl.pcoAppId = null;
-    ctl.pcoSecret = null;
+    setPcoAccount(pcoService, null, null);
     ctl.lastLive = null;
     serviceWindow.markUnknown();
     assert.equal(stageController.shouldAutoApply(1, now).apply, true, "a box with no Planning Center was held as if a service might be live");
@@ -232,8 +227,7 @@ describe("an update a service window held at its scheduled time", () => {
   function setup(t: TestContext): void {
     setAppTimeZone("America/Chicago");
     // No Planning Center credentials: the live reading counts as current, so only the window and "under way" hold it.
-    ctl.pcoAppId = null;
-    ctl.pcoSecret = null;
+    setPcoAccount(pcoService, null, null);
     ctl.lastLive = null;
     ctl.liveStale = false;
     ctl.state = { ...ctl.state, autoUpdate: { mode: "auto-full", dayOfWeek: 0, hour: 3 } };
@@ -338,8 +332,7 @@ describe("a refresh whose plan reads fail keeps the windows it last read", () =>
   const hourNow = () => zonedParts(Date.now()).hour;
   function setup(t: TestContext): void {
     captureConsole(t, "log", "warn", "error");
-    ctl.pcoAppId = "app";
-    ctl.pcoSecret = "secret";
+    setPcoAccount(pcoService, "app", "secret");
     ctl.lastLive = { mode: "none" };
     ctl.liveStale = false;
     ctl.state = { ...ctl.state, serviceTypeId: "1", planId: "p1", autoUpdate: { mode: "auto-full", dayOfWeek: null, hour: hourNow() } };
@@ -400,8 +393,7 @@ describe("the unknown-state hold lasts 30 minutes", () => {
     return new Date(start + minutes * MIN);
   };
   beforeEach(() => {
-    ctl.pcoAppId = "app";
-    ctl.pcoSecret = "secret";
+    setPcoAccount(pcoService, "app", "secret");
     ctl.state = { ...ctl.state, serviceTypeId: "1", planId: "p1", autoUpdate: { mode: "auto-full", dayOfWeek: null, hour: 3 } };
     ctl.lastLive = null;
     ctl.liveStale = false;
@@ -518,8 +510,7 @@ describe("the unknown-state hold lasts 30 minutes", () => {
   });
 
   it("with Planning Center not set up, nothing is ever held", (t) => {
-    ctl.pcoAppId = null;
-    ctl.pcoSecret = null;
+    setPcoAccount(pcoService, null, null);
     const now = at(t, 1);
     assert.equal(scheduled(now).apply, true);
     assert.deepEqual(restartLock(), { active: false, reasons: [] });

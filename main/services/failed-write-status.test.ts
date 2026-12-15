@@ -24,8 +24,9 @@ const { RemoteServer } = await import("./remote-server.js");
 const { settingsStore } = await import("./settings-store.js");
 const { automationEngine } = await import("./automation-engine.js");
 const { stageController } = await import("./stage-controller.js");
+const { pcoService } = await import("./pco-service.js");
 // As integrationManager.init() does at boot: Planning Center's credentials are loaded (none here).
-stageController.setPcoCredentials(null, null);
+pcoService.configure(null, null);
 const { checklistTicksStore } = await import("./checklist-ticks-store.js");
 
 let server: SocketServer;

@@ -5,9 +5,11 @@
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { restorePcoRequest, stubPcoRequest } from "./fixtures/pco-request.js";
+import { restorePcoRequest, setPcoAccount, stubPcoRequest } from "./fixtures/pco-request.js";
 
 const { pcoService } = await import("./pco-service.js");
+
+setPcoAccount(pcoService, "app", "secret");
 
 const svc = pcoService as unknown as Record<string, unknown>;
 const real = { ...svc };
@@ -35,7 +37,7 @@ describe("the live reading's serverNow", () => {
       t.mock.timers.tick(2000);
       return [];
     };
-    const live = await pcoService.getLive("app", "secret", "11", "21");
+    const live = await pcoService.getLive("11", "21");
     assert.equal(Date.parse(live.serverNow), START + 6000, `serverNow was ${live.serverNow}: stamped before the reads`);
   });
 });
