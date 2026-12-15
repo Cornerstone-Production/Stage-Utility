@@ -14,7 +14,7 @@ import {
   viewBoardId,
   repointBoards,
 } from "./slot-boards.js";
-import { MAX_BOARD_NAME, MAX_COLUMN_WIDTH_IN, readableSlots } from "./slot-shape.js";
+import { fitColumnWidth, MAX_BOARD_NAME, MAX_COLUMN_WIDTH_IN, readableSlots } from "./slot-shape.js";
 import { isOneLine } from "../types/is-record.js";
 import { checkBoards, noCapsuleSlots } from "./board-check.js";
 import { keepUnreadableObjects, mapLayoutObjects, walkLayoutObjects } from "./layout-walk.js";
@@ -235,14 +235,9 @@ function slotsRev(rows: Slot[] | null): string {
 }
 
 /** A column width a screen's or widget's old `slotsLayout` may still set on its
- *  board, or null for none to set: a positive number up to the ceiling
- *  updateBoard holds a PATCH to. Anything else is skipped, as a non-positive one
- *  always was, rather than failing a layout save half-way through its grids. */
-function boardColumnWidth(v: unknown): number | null {
-  const w = positiveOrNull(v);
-  return w !== null && w <= MAX_COLUMN_WIDTH_IN ? w : null;
-}
-
+ *  board: a positive number, held to the ceiling a PATCH is (fitColumnWidth, as
+ *  a restore and an import hold it), or null for none to set. */
+const boardColumnWidth = (v: unknown): number | null => fitColumnWidth(positiveOrNull(v));
 export class SlotsNotFoundError extends Error {
   readonly code = "slots-target";
   constructor(

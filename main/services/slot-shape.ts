@@ -140,35 +140,22 @@ function slotShapeProblem(v: unknown, tier: Tier): string | null {
   return null;
 }
 
-/** What is wrong with a slot sent to be stored, or null. Unknown keys are kept,
- *  and the fields the resolver fills in (device, displayName, photoUrl, prep)
- *  are not checked: every write strips them. */
-export function slotProblem(v: unknown): string | null {
-  return slotShapeProblem(v, "write");
-}
-
 /** What would stop a reader using a stored slot, or null. */
 export function slotReadProblem(v: unknown): string | null {
   return slotShapeProblem(v, "read");
 }
 
-/** What is wrong with a list of slots sent to be stored, or null. */
+/** What is wrong with a list of slots sent to be stored, or null. Unknown keys
+ *  are kept, and the fields the resolver fills in (device, displayName,
+ *  photoUrl, prep) are not checked: every write strips them. */
 export function slotListProblem(v: unknown): string | null {
   if (!Array.isArray(v)) return "must be a list of slots";
   if (v.length > MAX_SLOTS) return `holds more than ${MAX_SLOTS} slots`;
   for (const [i, s] of v.entries()) {
-    const problem = slotProblem(s);
+    const problem = slotShapeProblem(s, "write");
     if (problem) return `slot ${i + 1} ${problem.startsWith("is ") ? problem : `has a bad field: ${problem}`}`;
   }
   return null;
-}
-
-/** A list of slots sent to be stored, or a SlotShapeError (400) naming the
- *  first bad slot. `what` names the list in the message. */
-export function assertSlotList(v: unknown, what: string): Slot[] {
-  const problem = slotListProblem(v);
-  if (problem) throw new SlotShapeError(`${what} ${problem}`);
-  return v as Slot[];
 }
 
 /**
