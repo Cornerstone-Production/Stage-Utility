@@ -180,7 +180,7 @@ describe("suppression", () => {
     const onDisk = JSON.parse(await fs.readFile(path.join(DATA, "automation-once-per-service.json"), "utf8")) as [string, string][];
     assert.ok(onDisk.some(([ruleId]) => ruleId === id), "the once-per-service record was not written");
 
-    // The next service prunes it and runs it again.
+    // The next service runs it again, and its record replaces this one.
     await automationEngine.__handleBroadcast("pco:live", { ...live("preservice"), serviceTimeId: "st2" }, NOW + 4000);
     await automationEngine.__handleBroadcast("pco:live", { ...live("item"), serviceTimeId: "st2" }, NOW + 5000);
     assert.deepEqual(sent, ["sent", "sent"]);
@@ -225,6 +225,20 @@ describe("suppression", () => {
     await automationEngine.__handleBroadcast("pco:live", { ...live("preservice"), serviceTimeId: "st2" }, NOW + 2000);
     await automationEngine.__handleBroadcast("pco:live", { ...live("item"), serviceTimeId: "st2" }, NOW + 3000);
     assert.equal(fires(), 2);
+  });
+
+  test("oncePerService does not run again in a service reopened after another was seen", async () => {
+    // A service can be reopened inside ten minutes of its end (docs/automation.md).
+    // Pruning the record on the first reading of the next service let the rule
+    // run a second time in the one that came back.
+    await ruleFiringOnServiceStart({ oncePerService: true, cooldownSec: 0 });
+    const at = (mode: string, serviceTimeId: string) => ({ ...live(mode), serviceTimeId });
+    await automationEngine.__handleBroadcast("pco:live", at("preservice", "st1"), NOW);
+    await automationEngine.__handleBroadcast("pco:live", at("item", "st1"), NOW + 1000);
+    await automationEngine.__handleBroadcast("pco:live", at("preservice", "st2"), NOW + 2000);
+    await automationEngine.__handleBroadcast("pco:live", at("preservice", "st1"), NOW + 3000);
+    await automationEngine.__handleBroadcast("pco:live", at("item", "st1"), NOW + 4000);
+    assert.equal(fires(), 1, "the rule ran twice in a service that reopened");
   });
 
   test("a failed condition is logged rather than silently dropped", async () => {
