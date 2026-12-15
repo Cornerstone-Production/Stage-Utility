@@ -5,7 +5,7 @@
 // and answered "none": no teams for the checklist picker, no plan times, no zone. Nothing
 // said so, and the reconnect windows' own gap check could never fire, because a failed
 // plan-times read looked like a plan with no times. They now throw (held for
-// TTL_FAILED_MS, as a failure), and each caller decides: the picker's route answers 502,
+// PCO_FAILURE_HOLD_MS, as a failure), and each caller decides: the picker's route answers 502,
 // the reconnect windows count the gap, the rundown and the live reading answer without
 // them and say so once on [pco].
 //
