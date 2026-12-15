@@ -6,9 +6,7 @@ import {
   CustomizePopover,
   HistoryChart,
   addDefaultOnce,
-  hasStoredChoice,
   peakInstant,
-  seedStoredKeys,
   serviceWindowOf,
   useStoredKeys,
   type ChartPoint,
@@ -18,7 +16,6 @@ import {
 import { peakLabel, plottedMetric, type PlotPrefs, type Plotted, writePlotChoice } from "./sound-plot";
 import { useLatestRef } from "../../lib/use-latest-ref";
 import { toastStoreFailure } from "../../lib/store-failure-toast";
-import { reportFailure } from "../../lib/report-failure";
 
 /** Per-metric stat for an item, with legacy single-metric fallback. */
 function metricStat(item: SplItemHistory, key: string, record: ServiceSplHistory): SplMetricStat | null {
@@ -164,13 +161,8 @@ addDefaultOnce(SERIES_STORAGE_KEY, PEAK_MARKS_KEY);
  * indistinguishable from "never chosen", so unticking the last metric sprang
  * both defaults back.
  *
- * The server setting is NOT deleted: it is read once to seed this entry
- * (`seedStoredKeys`), so an operator's existing selection survives the move.
- * Nothing writes it any more. It stays in settings rather than being removed —
- * it is the operator's own choice, and deleting an operator's data to tidy
- * something up is not a thing this repo does. Re-exposing it as an
- * organisation-wide default belongs with a control in the Integrations panel,
- * which is new UI and not this change.
+ * The old server value is not read. It stays in settings, unread, so an old
+ * backup restores and nothing an operator saved is deleted.
  */
 const SPL_METRICS_STORAGE_KEY = "spl:visibleMetrics";
 
@@ -302,7 +294,7 @@ export function SplDetail({
    * metric keeps an EMPTY list, which is a real choice and not a request for the
    * defaults back. `readStoredKeys` draws exactly that line.
    */
-  const [storedMetrics, storeMetric, reloadMetrics] = useStoredKeys(
+  const [storedMetrics, storeMetric] = useStoredKeys(
     SPL_METRICS_STORAGE_KEY,
     null,
     defaultVisible(allKeys),
@@ -311,38 +303,6 @@ export function SplDetail({
     () => storedMetrics.filter((k) => allKeys.includes(k)),
     [storedMetrics, allKeys],
   );
-
-  // Take the server's list over, once, for a browser that has never chosen.
-  // Before the first render, so the hook below reads the seeded value rather
-  // than the defaults for one frame.
-  const [seeded, setSeeded] = useState(() => hasStoredChoice(SPL_METRICS_STORAGE_KEY));
-  useEffect(() => {
-    if (seeded) return;
-    let cancelled = false;
-    invoke<{ metrics: string[] }>("spl:getVisibleMetrics")
-      .then((r) => {
-        if (cancelled) return;
-        // An EMPTY server list means nobody ever chose there either — leave this
-        // browser with no stored choice so it takes the per-record defaults,
-        // rather than freezing "show nothing" into it.
-        if (r.metrics?.length) {
-          seedStoredKeys(SPL_METRICS_STORAGE_KEY, r.metrics);
-          // The hook read the store before this landed, so it is holding the
-          // defaults. Without this re-read the seeded selection does not appear
-          // until the page is opened again.
-          reloadMetrics();
-        }
-        setSeeded(true);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setSeeded(true);
-        reportFailure("history", "read the saved Smaart metrics", err);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [seeded, reloadMetrics]);
 
   function toggleMetric(key: string) {
     const err = storeMetric(key);
