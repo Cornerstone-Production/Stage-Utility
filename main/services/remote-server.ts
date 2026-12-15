@@ -437,7 +437,16 @@ export class RemoteServer {
    * calls handleRequest, after every one of them.
    */
   readonly handle = async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {
-    const url = new URL(req.url ?? "/", `http://localhost:${PORT}`);
+    // `//`, `//x:99999/` and `http://[/` are request targets HTTP carries and
+    // URL refuses. Thrown here, outside the try below, each was an unhandled
+    // rejection and a request that never got an answer.
+    let url: URL;
+    try {
+      url = new URL(req.url ?? "/", `http://localhost:${PORT}`);
+    } catch {
+      error(res, "bad request path", 400);
+      return;
+    }
     const pathname = url.pathname;
 
     if (DEBUG_HTTP) console.log(`[remote-server] ${req.method} ${pathname}`);
