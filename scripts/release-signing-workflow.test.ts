@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 
 import { testSigningKey } from "../main/services/fixtures/test-signing-key.js";
+import { releaseCommitAsset, releaseCommitFrom } from "../main/services/update/release-commit-asset.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..");
@@ -38,6 +39,7 @@ interface Step {
 interface Job {
   needs?: string | string[];
   if?: string;
+  outputs?: Record<string, string>;
   steps?: Step[];
 }
 const doc = parse(fs.readFileSync(WORKFLOW, "utf8")) as { jobs: Record<string, Job> };
@@ -281,7 +283,10 @@ describe("release.yml", () => {
   });
 
   /** The create step's shell with `gh` stood in for; the files it attached and what it said. */
-  function runCreate(populate: () => void): { status: number | null; err: string; attached: string[] } {
+  function runCreate(
+    populate: () => void,
+    commit: (head: string) => string = (head) => head,
+  ): { status: number | null; err: string; attached: string[]; pins: { name: string; content: string }[]; head: string } {
     const bin = fs.mkdtempSync(path.join(os.tmpdir(), "su-sign-bin-"));
     try {
       const log = path.join(tree, "gh.log");
@@ -292,14 +297,16 @@ describe("release.yml", () => {
       fs.writeFileSync(path.join(tree, "scripts", "kiosk", "kiosk-windows.ps1"), "Write-Output 'changed after the tag'\r\n");
       payload("dist/stage-utility-1.2.3-linux-x64.tar.gz", "x");
       populate();
+      const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: tree, encoding: "utf8" }).stdout.trim();
       const script = create!.run!.replaceAll("/tmp/notes.md", path.join(tree, "notes.md"));
       const r = spawnSync("bash", ["-c", script], {
         cwd: tree,
         encoding: "utf8",
-        env: { PATH: `${bin}:${process.env.PATH ?? ""}`, GH_LOG: log, GH_TOKEN: "x", V: "1.2.3", LAST: "v1.2.2", STABLE: "v1.2.0", PRE: "true", RUNNER_TEMP: tmp },
+        env: { PATH: `${bin}:${process.env.PATH ?? ""}`, GH_LOG: log, GH_TOKEN: "x", V: "1.2.3", LAST: "v1.2.2", STABLE: "v1.2.0", PRE: "true", RUNNER_TEMP: tmp, COMMIT: commit(head) },
       });
       const args = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
-      return { status: r.status, err: r.stderr + r.stdout, attached: args.filter((a) => /^(dist|helper-dist|sig-dist)\//.test(a)).sort() };
+      const pins = args.filter((a) => path.basename(a).startsWith("release-commit-")).map((a) => ({ name: path.basename(a), content: fs.readFileSync(a, "utf8") }));
+      return { status: r.status, err: r.stderr + r.stdout, attached: args.filter((a) => /^(dist|helper-dist|sig-dist)\//.test(a)).sort(), pins, head };
     } finally {
       fs.rmSync(bin, { recursive: true, force: true });
     }
@@ -316,6 +323,36 @@ describe("release.yml", () => {
     assert.equal(r.status, 0, r.err);
     assert.doesNotMatch(r.err, /WITHOUT signatures/);
     assert.deepEqual(r.attached, ["dist/stage-utility-1.2.3-linux-x64.tar.gz", "helper-dist/StageUtilityOutput-arm64.zip", "sig-dist/StageUtilityOutput-arm64.zip.sig", "sig-dist/kiosk-windows.ps1.sig"]);
+  });
+
+  // The asset a checkout's updater pins the tag's commit from (main/services/update/release-commit-asset.ts).
+  it("attaches the commit the release job tagged as the release-commit asset, to the same create call", () => {
+    const r = runCreate(() => sigOf("kiosk-windows.ps1", LAUNCHER));
+    assert.equal(r.status, 0, r.err);
+    assert.doesNotMatch(r.err, /title=Release commit/);
+    assert.deepEqual(r.pins, [{ name: releaseCommitAsset(r.head), content: `${r.head}\n` }]);
+    assert.equal(releaseCommitFrom(r.pins.map((p) => p.name)), r.head);
+  });
+
+  it("pins the commit the release job tagged, not where the tag is now, and says the tag moved", () => {
+    const tagged = "f".repeat(40);
+    const r = runCreate(() => sigOf("kiosk-windows.ps1", LAUNCHER), () => tagged);
+    assert.equal(r.status, 0, r.err);
+    assert.deepEqual(r.pins.map((p) => p.name), [releaseCommitAsset(tagged)]);
+    assert.match(r.err, new RegExp(`::error title=Release commit::v1\\.2\\.3 is at ${r.head} here, but the release job tagged ${tagged}`));
+  });
+
+  it("publishes without the asset, and says so, when the release job named no commit", () => {
+    const r = runCreate(() => sigOf("kiosk-windows.ps1", LAUNCHER), () => "");
+    assert.equal(r.status, 0, r.err);
+    assert.deepEqual(r.pins, []);
+    assert.ok(r.attached.includes("dist/stage-utility-1.2.3-linux-x64.tar.gz"), "the archives are published");
+    assert.match(r.err, /::error title=Release commit::the release job named no commit for v1\.2\.3/);
+  });
+
+  it("takes the commit from the tagging step's output, handed through the release job", () => {
+    assert.equal(jobs["release"]?.outputs?.["commit"], "${{ steps.push.outputs.bump }}");
+    assert.equal(create?.env?.["COMMIT"], "${{ needs.release.outputs.commit }}");
   });
 
   for (const [label, populate, why] of [

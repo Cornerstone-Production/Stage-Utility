@@ -14,15 +14,17 @@
 //   HELPER     "true" when the tagged tree builds the Mac output helper
 //   ARCHES     the helper's architectures, space-separated
 //   PRESENT    the asset names the release has, one per line
+//   COMMIT     the commit the release job tagged, which the release-commit asset names
 //   V          the version, for the log line
 
 import * as fs from "node:fs";
 import { isMain } from "./is-main.ts";
+import { releaseCommitAsset } from "../main/services/update/release-commit-asset.ts";
 
 /** Every asset a release of this tree carries. */
-export function expectedAssets({ archives, helper, arches }: { archives: string[]; helper: boolean; arches: string[] }): string[] {
+export function expectedAssets({ archives, helper, arches, commit }: { archives: string[]; helper: boolean; arches: string[]; commit: string }): string[] {
   const zips = helper ? arches.map((a) => `StageUtilityOutput-${a}.zip`) : [];
-  return [...archives, "kiosk-windows.ps1.sig", ...zips.flatMap((z) => [z, `${z}.sig`])].sort();
+  return [...archives, "kiosk-windows.ps1.sig", releaseCommitAsset(commit || "<commit>"), ...zips.flatMap((z) => [z, `${z}.sig`])].sort();
 }
 
 /** The expected assets the release does not have. */
@@ -40,7 +42,7 @@ export function missingLine(version: string, missing: string[]): string | null {
 function main() {
   const env = process.env;
   const lines = (s: string | undefined) => (s ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
-  const expected = expectedAssets({ archives: lines(env.ARCHIVES), helper: env.HELPER === "true", arches: (env.ARCHES ?? "").split(/\s+/).filter(Boolean) });
+  const expected = expectedAssets({ archives: lines(env.ARCHIVES), helper: env.HELPER === "true", arches: (env.ARCHES ?? "").split(/\s+/).filter(Boolean), commit: env.COMMIT ?? "" });
   const missing = missingAssets(expected, lines(env.PRESENT));
   const line = missingLine(env.V ?? "", missing);
   if (line) {

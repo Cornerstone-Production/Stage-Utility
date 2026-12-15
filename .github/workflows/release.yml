@@ -213,6 +213,8 @@ jobs:
       # actually reached the remote, so a run that stood down builds nothing.
       version: ${{ steps.version.outputs.version }}
       published: ${{ steps.push.outputs.pushed }}
+      # The commit the tag was pushed at, for the release-commit asset.
+      commit: ${{ steps.push.outputs.bump }}
       last: ${{ steps.version.outputs.last }}
       stable: ${{ steps.version.outputs.stable }}
       prerelease: ${{ steps.version.outputs.prerelease }}
@@ -955,6 +957,7 @@ jobs:
           LAST: ${{ needs.release.outputs.last }}
           STABLE: ${{ needs.release.outputs.stable }}
           PRE: ${{ needs.release.outputs.prerelease }}
+          COMMIT: ${{ needs.release.outputs.commit }}
         run: |
           set -euo pipefail
           # Scope the notes the way the version is scoped: a stable release spans
@@ -1006,6 +1009,23 @@ jobs:
           else
             echo "::error title=Release signing::v$V is published WITHOUT signatures: $why. Every Mac helper and Windows kiosk refuses an unsigned update, so they stay on the version they have until a signed release."
           fi
+          # The commit the release job tagged, as an asset whose NAME is the commit
+          # (main/services/update/release-commit-asset.ts). A checkout's updater
+          # checks the tag it fetches against it, and the release is immutable once
+          # published, so a tag moved on GitHub afterwards is refused rather than
+          # installed. From the tagging step, not the tag, so a tag moved before this
+          # job ran is caught as well.
+          if [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+            pin="$RUNNER_TEMP/release-commit-$COMMIT.txt"
+            printf '%s\n' "$COMMIT" > "$pin"
+            assets+=("$pin")
+            tagged=$(git rev-parse -q --verify "v$V^{commit}" || true)
+            if [ "$tagged" != "$COMMIT" ]; then
+              echo "::error title=Release commit::v$V is at ${tagged:-no commit} here, but the release job tagged $COMMIT. The release pins $COMMIT, so checkouts refuse the tag until it is back there."
+            fi
+          else
+            echo "::error title=Release commit::the release job named no commit for v$V, so it is published without its release-commit asset and checkouts check the tag against its own ref instead."
+          fi
           if [ "$PRE" = true ]; then kind=--prerelease; else kind=--latest; fi
           gh release create "v$V" \
             --title "v$V" \
@@ -1022,6 +1042,7 @@ jobs:
           V: ${{ needs.release.outputs.version }}
           HELPER: ${{ needs.helper-gate.outputs.present }}
           ARCHES: arm64 x86_64
+          COMMIT: ${{ needs.release.outputs.commit }}
         run: |
           set -euo pipefail
           ARCHIVES=$(find dist -maxdepth 1 -name '*.tar.gz' -exec basename {} \;)
