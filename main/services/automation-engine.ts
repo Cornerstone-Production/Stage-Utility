@@ -636,6 +636,9 @@ class AutomationEngine {
     const saving = this.saved.withdraw(id, "remove");
     this.rulesChanged();
     await saving;
+    // After the save, not before: a removal that did not save comes back at the
+    // next restart, and must come back with the service it already ran in.
+    await this.forgetOnce(gone);
     // A cue's name is a URL somebody else holds, and Buttons name it: say which went and how many are left pressing nothing.
     const cue = calledCueName(gone.trigger);
     const pressing = cue ? (cueUsage(stageController.getState().views)[cueKey(cue)] ?? []).length : 0;
@@ -1241,8 +1244,9 @@ class AutomationEngine {
    * rule is held to this service in memory at once and on disk alongside the
    * action. Resolves when the write lands.
    *
-   * One entry per rule, replaced when it next fires, and entries for rules that
-   * are gone are dropped here. Not pruned when a service ends: a service can be
+   * One entry per rule, replaced when it next fires, and dropped when the rule
+   * is removed (forgetOnce); one that drop missed is dropped here. Not pruned
+   * when a service ends: a service can be
    * reopened inside ten minutes of its end (see docs/automation.md), and an
    * entry for a finished service never matches the next one anyway.
    */
@@ -1269,6 +1273,20 @@ class AutomationEngine {
           );
         },
       );
+  }
+
+  /** Drop a removed rule's once-per-service entry, in memory and on disk. */
+  private async forgetOnce(rule: Rule): Promise<void> {
+    if (!this.firedForService.delete(rule.id)) return;
+    try {
+      await onceStore.update((stored) => oncePairs(stored).pairs.filter(([id]) => id !== rule.id));
+    } catch (e) {
+      // Not returned: the rule is gone and saved gone, and its entry can match
+      // no rule; the next once-per-service rule to fire drops it again.
+      console.warn(
+        `[automation] could not drop the once-per-service record of removed rule "${scrub(rule.name)}", the next fire drops it: ${scrubCause(errorMessage(e))}`,
+      );
+    }
   }
 
   /** A stored rule or a built-in with this id: what a once-per-service entry may still be for. */

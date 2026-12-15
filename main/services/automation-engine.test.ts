@@ -241,6 +241,18 @@ describe("suppression", () => {
     assert.equal(fires(), 1, "the rule ran twice in a service that reopened");
   });
 
+  test("removing a once-per-service rule drops its record", async () => {
+    const id = await ruleFiringOnServiceStart({ oncePerService: true, cooldownSec: 0 });
+    await automationEngine.__handleBroadcast("pco:live", live("preservice"), NOW);
+    await automationEngine.__handleBroadcast("pco:live", live("item"), NOW + 1000);
+    const file = path.join(DATA, "automation-once-per-service.json");
+    const before = JSON.parse(await fs.readFile(file, "utf8")) as [string, string][];
+    assert.deepEqual(before.map(([ruleId]) => ruleId), [id]);
+    await automationEngine.removeRule(id);
+    const after = JSON.parse(await fs.readFile(file, "utf8")) as [string, string][];
+    assert.deepEqual(after, [], "the removed rule's once-per-service record was kept");
+  });
+
   test("a once-per-service record that will not save is in the Activity log and on /log", async (t) => {
     // The action has gone ahead, so the failure goes to the operator, not back
     // to a caller. It used to be a console line only.
