@@ -342,6 +342,10 @@ A command you save while a check runs keeps what you saved. The check decided
 from the rules as they were when it started, so it writes nothing to that command
 or the other half of its pair, says `[companion] cue <name>: edited while
 reconciling; left for the next pass`, and the next check decides it again.
+If Companion is read again while a check runs (a new host saved, or
+**Refresh**), the check stops writing, since it decided about the export it read
+before, and says `[companion] Companion was read again while reconciling; this
+pass wrote nothing more`.
 
 Commands imported from Companion and buttons chosen with the picker are fingerprinted
 as they are created. A rule that predates this has no fingerprint, shows no pill,

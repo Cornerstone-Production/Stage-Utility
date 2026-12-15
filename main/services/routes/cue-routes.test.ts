@@ -2302,6 +2302,20 @@ describe("reconciling a cue's Companion button", () => {
     assert.deepEqual([after.status, after.row, after.col], ["in-place", 4, 6], "the pass wrote over a re-pick still saving");
   });
 
+  test("a pass whose export was read before the host changed writes nothing more", async (t) => {
+    await importPageOne();
+    const d = exportDoc as unknown as Doc;
+    delete d.pages["1"]!.controls["0"]!["1"];
+    delete d.pages["1"]!.controls["0"]!["2"];
+    let answer: { reconcile?: { superseded?: boolean } } = {};
+    const warns = await refreshRacing(t, () => companionApi.invalidate(), (json) => (answer = json as typeof answer));
+    for (const name of ["room_a_screens_projectors_on", "room_a_screens_projectors_off"]) {
+      assert.equal(readFingerprint(paramsOf(name)).status, "in-place", `${name} was decided about another Companion and written`);
+    }
+    assert.ok(warns.some((w) => /read again while reconciling; this pass wrote nothing more/.test(w)), warns.join("\n"));
+    assert.equal(answer.reconcile?.superseded, true, "Refresh answered as if the pass had finished");
+  });
+
   test("a status that could not be SAVED comes back in the answer, not as ok:true", async () => {
     // The catch used to log and carry on, and the route answered ok:true — so a
     // read-only rules file read as a successful refresh, with the pills on the

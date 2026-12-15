@@ -629,6 +629,8 @@ export interface ReconcileRun {
    * was nothing on screen to notice.
    */
   failed: ReconcileFailure[];
+  /** True when Companion was read again mid-pass and the pass stopped writing: its counts describe the export before. */
+  superseded: boolean;
 }
 
 /** Trigger params the pass reads: names, spoken words, and the pair's binding and candidates. */
@@ -660,6 +662,8 @@ function decidedFrom(r: Rule): unknown {
  * Returns null when the export could not be read, having changed nothing.
  */
 export async function runCompanionReconcile(): Promise<ReconcileRun | null> {
+  // Before the read: an invalidate during it must count, even one the read's own retry absorbed.
+  const generation = companionApi.generation;
   const result = await companionApi.fetchExport();
   if (!result.ok) return null;
 
@@ -704,6 +708,7 @@ export async function runCompanionReconcile(): Promise<ReconcileRun | null> {
   }
 
   let applied = 0;
+  let superseded = false;
   const failed: ReconcileFailure[] = [];
   const decided = new Map(rules.map((r) => [r.id, r]));
   for (const change of changes) {
@@ -726,7 +731,7 @@ export async function runCompanionReconcile(): Promise<ReconcileRun | null> {
         return r && decidedFrom(r);
       });
     const before = basis((id) => decided.get(id));
-    const turn: { skipped?: "edited" | "applied"; rule?: Rule } = {};
+    const turn: { skipped?: "edited" | "applied" | "dropped"; rule?: Rule } = {};
     // Deleted while the pass was running. Not an error, but not silent either:
     // the log is where a status that never appeared is explained.
     const deleted = (now: readonly Rule[]) => {
@@ -747,13 +752,22 @@ export async function runCompanionReconcile(): Promise<ReconcileRun | null> {
             : {}),
         };
         turn.rule = { ...rule, ...patch };
-        turn.skipped = sameJson(decidedFrom(turn.rule), decidedFrom(rule))
+        turn.skipped = companionApi.generation !== generation
+          ? "dropped"
+          : sameJson(decidedFrom(turn.rule), decidedFrom(rule))
           ? "applied"
           : sameJson(basis((id) => list.find((r) => r.id === id)), before)
             ? undefined
             : "edited";
         return turn.skipped ? null : patch;
       });
+      if (turn.skipped === "dropped") {
+        // A new host was saved, or Refresh read Companion again, after this pass read
+        // the export: everything left was decided about a Companion it no longer has.
+        console.warn("[companion] Companion was read again while reconciling; this pass wrote nothing more");
+        superseded = true;
+        break;
+      }
       if (deleted(now)) continue;
       if (turn.skipped === "edited") {
         console.warn(`[companion] cue ${scrub(change.label, LOG_MAX)}: edited while reconciling; left for the next pass`);
@@ -816,7 +830,7 @@ export async function runCompanionReconcile(): Promise<ReconcileRun | null> {
   // changed nothing is 24 lines a day burying the ones that matter. Every
   // actual decision already has its own line above; this one exists to give
   // those a total.
-  if (applied > 0 || failed.length > 0) {
+  if (!superseded && (applied > 0 || failed.length > 0)) {
     console.log(
       `[companion] reconciled ${scrub(checked)} cues: ${scrub(counts["in-place"])} in place, ` +
         `${scrub(counts.moved)} moved, ${scrub(counts.missing)} missing`,
@@ -829,7 +843,7 @@ export async function runCompanionReconcile(): Promise<ReconcileRun | null> {
   // ever asks a Companion that just answered. See companion-connections.ts for
   // why a connection's health is what explains a switch reading unknown.
   await reportConnectionHealth();
-  return { checked, applied, counts, failed };
+  return { checked, applied, counts, failed, superseded };
 }
 
 /**

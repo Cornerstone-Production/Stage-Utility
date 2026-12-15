@@ -218,6 +218,11 @@ class CompanionApi {
   private pageSlotWaiters: Array<() => void> = [];
   /** Bumped by invalidate(), so a read of the old host cannot write the cache of the new one. */
   private pageGeneration = 0;
+
+  /** Moves whenever the caches are dropped (a new host saved, or Refresh): a pass that read the export before it decided about another Companion. A forced read (Test) does not move it. */
+  get generation(): number {
+    return this.pageGeneration;
+  }
   /** One run per variable, so a variable that is gone is one line, not one per page view. */
   private variableOutages = new OutageLog();
 
