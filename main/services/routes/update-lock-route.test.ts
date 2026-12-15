@@ -138,3 +138,21 @@ describe("with Planning Center not set up", () => {
     assert.equal((await post("/api/update/restart", {})).status, 200);
   });
 });
+
+describe("an unknown service state past the 30-minute hold", () => {
+  it("lets a restart through, and says why on [updater]", async (t: TestContext) => {
+    const lines = captureConsole(t, "log", "warn");
+    const { serviceWindow } = await import("../service-window.js");
+    const { UNKNOWN_HOLD_MS } = await import("../stage-controller.js");
+    ctl.pcoAppId = "app";
+    ctl.pcoSecret = "secret";
+    serviceWindow.markUnknown();
+    t.after(() => serviceWindow.setWindows([]));
+    t.mock.timers.enable({ apis: ["Date"], now: stageController.unknownHoldEndsAt() + 60_000 });
+    assert.ok(UNKNOWN_HOLD_MS > 0);
+    assert.equal((await post("/api/update/restart", {})).status, 200);
+    assert.deepEqual(called, ["restart"]);
+    assert.equal(lines.filter((l) => /^\[updater\] Restart: service state unknown for 30 min .*; going ahead$/.test(l)).length, 1, lines.join("\n"));
+  });
+});
+

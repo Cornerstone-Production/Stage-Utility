@@ -12,11 +12,11 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-service-times-", { home: true });
 
-const { stageController } = await import("./stage-controller.js");
+const { stageController, UNKNOWN_HOLD_MS } = await import("./stage-controller.js");
 // As integrationManager.init() does at boot: Planning Center's credentials are loaded (none here).
 stageController.setPcoCredentials(null, null);
 // Wires the controller's auto-update to the update lock's check, as server.ts does.
-await import("./service-activity.js");
+const { restartLock } = await import("./service-activity.js");
 const { pcoService } = await import("./pco-service.js");
 const { serviceWindow } = await import("./service-window.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
@@ -386,3 +386,89 @@ describe("a refresh whose plan reads fail keeps the windows it last read", () =>
     assert.equal(applied, 0, "the owed update applied inside the window its failed read had erased");
   });
 });
+
+// Henry's rule: an unknown service state holds a restart or update for
+// UNKNOWN_HOLD_MS after boot or the last good Planning Center read, whichever is
+// later; past it, unknown is not live and the update applies with one [updater]
+// line saying why. Known live, or a recorder still open, holds whatever the time.
+describe("the unknown-state hold lasts 30 minutes", () => {
+  const MIN = 60_000;
+  /** A clock this many minutes past whichever of boot and the last good read is later. */
+  const at = (t: TestContext, minutes: number) => {
+    const start = stageController.unknownHoldEndsAt() - UNKNOWN_HOLD_MS;
+    t.mock.timers.enable({ apis: ["Date"], now: start + minutes * MIN });
+    return new Date(start + minutes * MIN);
+  };
+  beforeEach(() => {
+    ctl.pcoAppId = "app";
+    ctl.pcoSecret = "secret";
+    ctl.state = { ...ctl.state, serviceTypeId: "1", planId: "p1", autoUpdate: { mode: "auto-full", dayOfWeek: null, hour: 3 } };
+    ctl.lastLive = null;
+    ctl.liveStale = false;
+    serviceWindow.markUnknown();
+  });
+  after(() => serviceWindow.setWindows([]));
+  /** The scheduled hour, in the app's zone, on the faked day. */
+  const scheduled = (now: Date) => {
+    ctl.state = { ...ctl.state, autoUpdate: { mode: "auto-full", dayOfWeek: null, hour: zonedParts(now.getTime()).hour } };
+    return stageController.shouldAutoApply(1, now);
+  };
+
+  it("held at 29 minutes; at 31 it applies, and the update says why on [updater]", async (t) => {
+    const lines = captureConsole(t, "log", "warn", "error");
+    let now = at(t, 29);
+    assert.deepEqual(scheduled(now), { apply: false, why: "live" });
+    assert.equal(restartLock().active, true);
+    t.mock.timers.setTime(now.getTime() + 2 * MIN);
+    now = new Date(now.getTime() + 2 * MIN);
+    assert.equal(scheduled(now).apply, true);
+    assert.deepEqual(restartLock(), { active: false, reasons: [], unknownLapsed: true });
+    const u = updater as unknown as Record<string, unknown>;
+    const realCheck = u.checkForUpdate;
+    const realApply = u.applyUpdate;
+    u.checkForUpdate = async () => ({ behind: 1 });
+    u.applyUpdate = async () => ({});
+    t.after(() => { u.checkForUpdate = realCheck; u.applyUpdate = realApply; });
+    await (stageController as unknown as { updateCheckTick(n: Date): Promise<void> }).updateCheckTick(now);
+    assert.equal(lines.filter((l) => /^\[updater\] service state unknown for 30 min .*; updating anyway$/.test(l)).length, 1, lines.join("\n"));
+  });
+
+  it("a good read restarts the 30 minutes", async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    const now = at(t, 31);
+    pco.getLive = async () => ({ mode: "none" });
+    await stageController.fetchLive();
+    // The read is good, then the next one fails: unknown again, counted from the good read.
+    pco.getLive = async () => { throw new Error("429"); };
+    await assert.rejects(() => stageController.fetchLive());
+    t.mock.timers.setTime(now.getTime() + 29 * MIN);
+    assert.equal(scheduled(new Date(now.getTime() + 29 * MIN)).apply, false, "the good read did not restart the hold");
+    t.mock.timers.setTime(now.getTime() + 31 * MIN);
+    assert.equal(scheduled(new Date(now.getTime() + 31 * MIN)).apply, true);
+  });
+
+  it("a service known live holds past 30 minutes, and so does one read live before the reads failed", (t) => {
+    serviceWindow.setWindows([]);
+    const started = new Date(Date.now()).toISOString();
+    ctl.lastLive = { mode: "item", currentItemId: "item-1", serviceTimeStartsAt: started, liveStartAt: started };
+    let now = at(t, 90);
+    assert.deepEqual(scheduled(now), { apply: false, why: "live" });
+    assert.deepEqual(restartLock().reasons, ["A PCO service is live"]);
+    // Planning Center stops answering mid-service: unknown, and past the 30 minutes,
+    // but the reading it last gave is of a service near now, which still holds.
+    ctl.liveStale = true;
+    now = new Date(now.getTime() + 5 * MIN);
+    t.mock.timers.setTime(now.getTime());
+    assert.deepEqual(scheduled(now), { apply: false, why: "live" });
+    assert.deepEqual(restartLock(), { active: true, reasons: ["A PCO service is live"], unknownLapsed: true });
+  });
+
+  it("with Planning Center not set up, nothing is ever held", (t) => {
+    ctl.pcoAppId = null;
+    ctl.pcoSecret = null;
+    const now = at(t, 1);
+    assert.equal(scheduled(now).apply, true);
+    assert.deepEqual(restartLock(), { active: false, reasons: [] });
+  });
+});
+

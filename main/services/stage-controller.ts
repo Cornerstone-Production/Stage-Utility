@@ -125,6 +125,10 @@ import { armInterval, cleared } from "./timers.js";
 /** The update lock's reason while the service state is not known. Worded to read in
  *  "Restarting would interrupt: …" and "Locked — …" alike. Here rather than in
  *  service-activity.ts, which imports this module. */
+/** How long an unknown service state holds a restart or update: from boot, or from the
+ *  last good Planning Center read, whichever is later. Past it, unknown is not live. */
+export const UNKNOWN_HOLD_MS = 30 * 60_000;
+
 export const STATE_UNKNOWN = "A PCO service, if one is live (Planning Center has not answered since the server started, or its last read failed)";
 
 const PRIMARY_DISPLAY_ID = "display-1";
@@ -639,6 +643,10 @@ export class StageController {
    *  stageController.init() arms the first update check before integrationManager.init()
    *  loads the credentials. */
   private pcoCredentialsLoaded = false;
+  /** When this process started, and when Planning Center last answered a read in full:
+   *  the later of the two starts the unknown-state hold (UNKNOWN_HOLD_MS). */
+  private readonly bootAt = Date.now();
+  private lastGoodPcoReadAt = 0;
   // Hourly self-update availability check (+ scheduled auto-apply).
   private updateCheckTimer: ReturnType<typeof setInterval> | null = null;
   /** The first check, three seconds after start, held so a pause cancels it too. */
@@ -1688,6 +1696,7 @@ export class StageController {
       this.rolloverRetry = null;
     }
     this.liveStale = false;
+    this.lastGoodPcoReadAt = Date.now();
     // Remembered for the auto-update guard (don't update mid-service).
     this.lastLive = live;
     return live;
@@ -1715,6 +1724,12 @@ export class StageController {
     if (!this.pcoCredentialsLoaded) return false;
     if (!this.pcoAppId || !this.pcoSecret) return true;
     return serviceWindow.isKnown() && this.liveKnown();
+  }
+
+  /** When an unknown service state stops holding a restart: UNKNOWN_HOLD_MS after boot
+   *  or the last good Planning Center read, whichever is later. */
+  unknownHoldEndsAt(): number {
+    return Math.max(this.bootAt, this.lastGoodPcoReadAt) + UNKNOWN_HOLD_MS;
   }
 
   /** Latest PCO live snapshot (null if none fetched yet) — for the update-lock guard. */
@@ -3869,6 +3884,7 @@ export class StageController {
         serviceWindow.markUnknown();
         console.warn(`[stage-controller] reconnect windows recomputed with ${scrub(gaps)} plan read(s) failing, so the schedule counts as unknown until the next refresh; ${scrub(kept)} window(s) kept from the last good read`);
       } else {
+        this.lastGoodPcoReadAt = Date.now();
         console.log(`[stage-controller] reconnect windows recomputed: ${scrub(windows.length)}`);
       }
     } catch (err) {
@@ -3948,12 +3964,15 @@ export class StageController {
           // An unknown state holds it as a service would (service-activity.ts restartLock).
           const held = this.serviceTimesKnown()
             ? `a service is under way (${this.serviceActivity().reasons.join(", ")})`
-            : "the service state is not known yet (Planning Center has not answered since the server started, or its last read failed)";
+            : `the service state is not known yet (Planning Center has not answered since the server started, or its last read failed); it holds at most ${UNKNOWN_HOLD_MS / 60_000} min from the start or the last good read`;
           console.log(`[stage-controller] auto-update waits: ${scrub(held, 400)}; it applies at the first check after it is not, outside a service window`);
         }
       }
       if (decision.apply) {
         this.updateOwed = null;
+        if (this.serviceActivity().unknownLapsed) {
+          console.log(`[updater] service state unknown for ${scrub(UNKNOWN_HOLD_MS / 60_000)} min (Planning Center unreachable, or not read since the server started); updating anyway`);
+        }
         if (decision.late) console.log("[stage-controller] auto-update applying late: what held it at its scheduled time is over");
         else console.log("[stage-controller] auto-update window — applying update");
         // auto-install applies the build but leaves the restart to the operator,

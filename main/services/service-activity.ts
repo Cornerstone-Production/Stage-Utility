@@ -43,6 +43,8 @@ export interface ServiceActivity {
   active: boolean;
   /** What would be interrupted, one phrase each, in a fixed order: "A PCO service is live". Empty when not active. */
   reasons: string[];
+  /** restartLock only: the service state is unknown, but has been past UNKNOWN_HOLD_MS, so it no longer holds. */
+  unknownLapsed?: true;
 }
 
 /** A recorder's current record, as far as this needs it: open until it has an end. */
@@ -84,17 +86,19 @@ export function serviceActivity(): ServiceActivity {
   });
 }
 
-
 /**
  * May the server restart now? serviceActivity, and while the service state is not
  * known (stage-controller serviceTimesKnown) that counts as a service that may be
- * under way: a restart in the scheduled hour runs its first check before Planning
- * Center has been read, and must not take that as "nothing is live". The update
- * lock and the scheduled auto-update both read it.
+ * under way, for UNKNOWN_HOLD_MS after boot or the last good Planning Center read:
+ * a restart in the scheduled hour runs its first check before Planning Center has
+ * been read. Past that, unknown is not live (`unknownLapsed`), so an outage cannot
+ * hold every update; a service known live, or a recorder still open, holds whatever
+ * the time. The update lock and the scheduled auto-update both read it.
  */
 export function restartLock(): ServiceActivity {
   const activity = serviceActivity();
   if (stageController.serviceTimesKnown()) return activity;
+  if (Date.now() >= stageController.unknownHoldEndsAt()) return { ...activity, unknownLapsed: true };
   return { active: true, reasons: [...activity.reasons, STATE_UNKNOWN] };
 }
 

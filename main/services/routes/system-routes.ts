@@ -3,7 +3,7 @@
 import { scrub } from "../scrub.js";
 import { isLine, isNameList, MAX_PATH_LENGTH, storedOr } from "../../types/is-record.js";
 import { type RouteCtx, json, error, readBodyOrEmpty, readJsonObject, readObjectBody, MAX_CONFIG_BODY_BYTES, replyFailure, typedFields } from "./context.js";
-import { stageController } from "../stage-controller.js";
+import { stageController, UNKNOWN_HOLD_MS } from "../stage-controller.js";
 import { updater } from "../updater.js";
 import { updateNoticesStore } from "../update-notices-store.js";
 import { dismissJustUpdated, runningReleaseNotes } from "../update/running-notes.js";
@@ -20,7 +20,12 @@ import { MAX_CHECKLIST_NAME_LENGTH, MAX_CHECKLIST_NAMES } from "../settings-rule
  *  known) unless `override: true`; an override is logged. True when it may go ahead. */
 function lockAllows(c: RouteCtx, body: Record<string, unknown>, action: string): boolean {
   const lock = restartLock();
-  if (!lock.active) return true;
+  if (!lock.active) {
+    if (lock.unknownLapsed) {
+      console.warn(`[updater] ${scrub(action)}: service state unknown for ${scrub(UNKNOWN_HOLD_MS / 60_000)} min (Planning Center unreachable, or not read since the server started); going ahead`);
+    }
+    return true;
+  }
   if (body.override !== true) {
     json(c.res, { error: "locked", locked: true, reasons: lock.reasons }, 409);
     return false;
