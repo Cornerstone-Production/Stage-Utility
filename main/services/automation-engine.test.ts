@@ -183,8 +183,10 @@ describe("suppression", () => {
     await automationEngine.__handleBroadcast("pco:live", { ...live("preservice"), serviceTimeId: "st2" }, NOW + 4000);
     await automationEngine.__handleBroadcast("pco:live", { ...live("item"), serviceTimeId: "st2" }, NOW + 5000);
     assert.deepEqual(sent, ["sent", "sent"]);
+    // One entry per rule that still exists: this rule's, now the next service's.
     const after = JSON.parse(await fs.readFile(path.join(DATA, "automation-once-per-service.json"), "utf8")) as [string, string][];
-    assert.deepEqual(after.filter(([, key]) => !key.includes("st2")), [], "a finished service's records were kept");
+    assert.deepEqual(after.map(([ruleId]) => ruleId), [id], "records of deleted rules, or a second one for this rule, were kept");
+    assert.match(after[0]![1], /st2/);
   });
 
   test("oncePerService fires again for a different service", async () => {
@@ -336,8 +338,6 @@ describe("disarm when its save fails", () => {
     await assert.rejects(automationEngine.setSettings({ disarmed: false }), /ENOSPC/);
     assert.equal(automationEngine.getSettings().disarmed, true, "a failed save re-armed automation");
   });
-});
-
 
   test("and the next save that works writes the disarm rather than undoing it", async (t) => {
     const save = t.mock.method(automationStore, "saveSettings", async () => {
@@ -349,6 +349,8 @@ describe("disarm when its save fails", () => {
     assert.equal(automationEngine.getSettings().disarmed, true, "an unrelated save re-armed automation");
     assert.equal((await automationStore.loadSettings()).disarmed, true, "the disarm never reached the disk");
   });
+});
+
 describe("the engine seeds independently of the triggers", () => {
   beforeEach(async () => {
     await automationEngine.init();

@@ -1091,7 +1091,6 @@ class AutomationEngine {
     // oncePerService keys on it and must not depend on evaluation order.
     if (channel === "pco:live" && payload && typeof payload === "object") {
       this.liveFromBus = payload as PcoLiveDTO;
-      this.pruneFired();
     }
 
     const triggers = triggersForChannel(channel);
@@ -1159,7 +1158,12 @@ class AutomationEngine {
   /**
    * Note that a rule is firing now: its cooldown starts, and a once-per-service
    * rule is held to this service in memory at once and on disk alongside the
-   * action, pruned to this service's entries. Resolves when the write lands.
+   * action. Resolves when the write lands.
+   *
+   * One entry per rule, replaced when it next fires, and entries for rules that
+   * are gone are dropped here. Not pruned when a service ends: a service can be
+   * reopened inside ten minutes of its end (see docs/automation.md), and an
+   * entry for a finished service never matches the next one anyway.
    */
   private markFired(rule: Rule, now: number): Promise<void> {
     this.lastFiredAt.set(rule.id, now);
@@ -1167,7 +1171,7 @@ class AutomationEngine {
     if (!key) return Promise.resolve();
     this.firedForService.set(rule.id, key);
     return onceStore
-      .update((pairs) => [...pairs.filter(([id, k]) => id !== rule.id && k === key), [rule.id, key]])
+      .update((pairs) => [...pairs.filter(([id]) => id !== rule.id && this.hasRule(id)), [rule.id, key]])
       .then(
         () => undefined,
         (e: unknown) => {
@@ -1181,16 +1185,9 @@ class AutomationEngine {
       );
   }
 
-  /** Drop what once-per-service rules ran for, once the service it was for is no longer the current one. */
-  private pruneFired(): void {
-    const key = this.serviceKey();
-    if (!key || [...this.firedForService.values()].every((k) => k === key)) return;
-    for (const [id, k] of this.firedForService) if (k !== key) this.firedForService.delete(id);
-    onceStore.update((pairs) => pairs.filter(([, k]) => k === key)).catch((e: unknown) => {
-      // Logged, not returned: an entry for a finished service never matches the
-      // current one, so leaving it on disk changes nothing; the next prune retries.
-      console.warn(`[automation] could not prune once-per-service records: ${scrubCause(errorMessage(e))}`);
-    });
+  /** A stored rule or a built-in with this id: what a once-per-service entry may still be for. */
+  private hasRule(id: string): boolean {
+    return id.startsWith(BUILTIN_ID_PREFIX) || this.rules.some((r) => r.id === id);
   }
 
   /** Say once per rule, until the rules next change, that a rule was skipped. Never

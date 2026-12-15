@@ -55,7 +55,8 @@ next service's (see
 
 Which service a once-per-service rule has run in is saved as it fires, so a
 restart or an update partway through the service does not let it run again. The
-record is dropped once that service is no longer the current one. If it cannot be
+record is one per rule, replaced when the rule next fires, and dropped with the
+rule. If it cannot be
 saved, the rule still runs, the record is held until the next restart, and `/log`
 says `[automation] could not save that rule … ran this service`.
 
