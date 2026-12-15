@@ -325,6 +325,10 @@ warning is yours to fix. Two cheap checks run on every pull request and are wort
 running first: `node scripts/check-public-hygiene.ts` (see
 [Public hygiene](#public-hygiene)) and `node scripts/check-commit-subjects.ts`.
 
+`npm test` runs three test files at once (`--test-concurrency=3` in
+`scripts/run-tests.ts`), so two runs side by side still leave cores free; a later
+`--test-concurrency` passed after `--` wins.
+
 CI runs them side by side rather than one after another: lint, type-check, build
 and the audit in one job, the test suite split across four more with
 `npm test -- --test-shard=N/4`, and the public ServiceCue Worker package
@@ -706,7 +710,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/retry-after.ts` | A `Retry-After` header | `retryAfterMs` |
 | `main/services/routes/context.ts` | Reading a request body; a partial update's typed fields; a numeric query parameter | `readJsonObject` for an object, `readBody` for any JSON value, `typedFields`, `queryNumber`; `readBodyOrEmpty`, `readBodyTolerant` and `readObjectBody` for the cases their comments name |
 | `main/services/saved-list.ts` | Editing a list a manager holds in memory and saves whole: one edit at a time, applied once saved | `SavedList` |
-| `main/services/scrub.ts` | Outside text in a log line | `scrub`, `scrubCause`, `scrubError` |
+| `main/services/scrub.ts` | Outside text in a log line; a network address in text that is kept | `scrub`, `scrubCause`, `scrubError`, `hideAddresses` |
 | `main/services/secret-compare.ts` | Comparing a presented secret | `secretsMatch` |
 | `main/services/service-activity.ts` | May the server restart, update or deploy now? | `serviceActivity`; `unknownHolds`, whether not knowing the service state holds an update now (30 minutes at most; every update asks it: the server's, a Mac helper's, the page deploy); `restartLock` for the server's own restart |
 | `main/services/service-key.ts` | Which service occurrence is this? | `currentServiceKey` |

@@ -112,7 +112,7 @@ describe("oncePerService keys on the occurrence the recorders use", () => {
     held.stoppedAt = 0;
     held.lastItemId = null;
     await automationEngine.init();
-    await automationEngine.setSettings({ simulate: true, disarmed: false });
+    await automationEngine.setSettings({ simulate: false, disarmed: false });
   });
 
   afterEach(() => {

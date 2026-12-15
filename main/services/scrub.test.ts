@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 
-import { scrub, scrubCause } from "./scrub.js";
+import { hideAddresses, scrub, scrubCause } from "./scrub.js";
 
 // Control characters are written as escapes throughout. A test file containing
 // literal ones is treated as binary by git and cannot be reviewed.
@@ -111,4 +111,22 @@ test("the cut never leaves half a surrogate pair, and a half one in the input is
   assert.equal(scrub(`a${emoji}b`), `a${emoji}b`, "a whole pair is text, left as it is");
   assert.equal(scrub("a\ud83db"), "a\\ud83db");
   assert.equal(scrub("a\ude00b"), "a\\ude00b");
+});
+
+test("hideAddresses takes out what a device error names, and leaves times, paths and versions", () => {
+  const cases: [string, string][] = [
+    ["connect ECONNREFUSED 10.0.0.5:8000", "connect ECONNREFUSED <address>"],
+    ["connect ECONNREFUSED ::1:8000", "connect ECONNREFUSED <address>"],
+    ["[fe80::1]:9000 timed out", "<address> timed out"],
+    ["getaddrinfo ENOTFOUND companion.local", "getaddrinfo ENOTFOUND <address>"],
+    ["booth-mac.lan:51000 refused", "<address> refused"],
+    ["at 10:00:00 the cue ran", "at 10:00:00 the cue ran"],
+    ["/run/start sent", "/run/start sent"],
+    ["v1.2.3", "v1.2.3"],
+    ["Projectors ON → projectors_on", "Projectors ON → projectors_on"],
+  ];
+  assert.deepEqual(
+    cases.map(([text]) => [text, hideAddresses(text)]),
+    cases,
+  );
 });
