@@ -118,8 +118,10 @@ before(async () => {
 
 after(async () => {
   process.off("unhandledRejection", onUnhandled);
-  await automationLog.whenIdle();
-  await fs.rm(TMP, { recursive: true, force: true });
+  // Retries because the engine stays subscribed to the bus for the life of the
+  // process and the automation log writes after the last case returns: a plain
+  // rm races it and fails the FILE with ENOTEMPTY while every case passed.
+  await fs.rm(TMP, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
 });
 
 // Item mode always carries the live item's id (pco-service.ts getLive).

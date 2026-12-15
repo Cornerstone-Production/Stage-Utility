@@ -82,25 +82,28 @@ command needs a target, an SPL trigger needs a meter key. The editor checks
 every param against the current build's registry the moment you press **Save**,
 marking each bad field and putting the count in the footer.
 
-Missing setup normally saves the rule turned off, with a note that it runs once
-the field is fixed. Fix the field and save again and, **if
+Saving with a problem still saves — turned off, with a note that it runs once the
+field is fixed. It is never refused outright, so a rule half set up is never lost
+because the dialog would not let go of it. Fix the field and save again and, **if
 the Enabled switch still reads on**, it turns back on. A rule you switched off
 yourself, or one that was never turned on in the first place, stays off — fixing
 the field only clears the badge, and the switch in front of you is always the
 last word on whether the rule runs.
 
 The rules list marks a rule with a problem **Needs setup: N fields**, naming
-them, and its switch will not turn it on. A pair's row
+them, and its switch will not turn it on — turning ON a rule that still has a
+problem is the one thing this refuses, both in the editor and from the list,
+because that is the one action asking the rule to actually run. A pair's row
 carries one badge over both halves, the same as its **any time** badge below —
 either half needing setup is the pair needing setup.
 
 **A rule already enabled with a problem — from before this build, or a restored
-config — stays enabled.** Loading it, restoring it, or a
+config — keeps running exactly as it did.** Loading it, restoring it, or a
 background pass (the Companion reconcile, learning a state source) touching an
 unrelated field never turns it off. The list still shows the badge; the switch
 still refuses to re-enable it if you turn it off yourself. It is enforced the
-next time *you* save or enable it. Invalid stored time and day conditions
-block the rule when evaluated, as described below.
+next time *you* save or enable it, not the moment this build starts. Invalid stored
+time and day conditions block the rule when evaluated, as described below.
 
 The layout editor's **Button**, when set to **App action**, follows the same check, live as you
 edit — there is no Save step there. A required field left blank is marked in the
