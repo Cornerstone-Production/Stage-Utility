@@ -33,22 +33,32 @@ class CacheMaintenance {
     this.intervalTimer = clearedInterval(this.intervalTimer);
   }
 
-  private async runOnce(): Promise<void> {
-    try {
-      await prunePhotoCache();
-      await pruneAttachmentCache();
-      await pruneLayoutImages();
+  /** Runs every prune, each on its own so one failing cannot skip the rest.
+   *  Returns the names of the ones that threw; each is on the log. */
+  async runOnce(): Promise<string[]> {
+    const prunes: [string, () => Promise<unknown>][] = [
+      ["photos", prunePhotoCache],
+      ["attachments", pruneAttachmentCache],
+      ["layout images", pruneLayoutImages],
       // Stage-plot files a background stopped naming: a deleted upload, an old
       // clean-up result, a PDF whose page never arrived. Deletes and clean-up
       // tidy as they go, but skip anything under an hour old. Logs for itself.
-      await tidyStagePlotFiles(stageplotsStore);
+      ["stage plot files", () => tidyStagePlotFiles(stageplotsStore)],
       // The Mac output helper's zips, about 290 MB a version: an update leaves the
       // old version's behind, and a server that is never asked for it again would
       // keep them for good.
-      await pruneOutputHelperCache(getUserDataPath(), pkgVersion());
-    } catch (err) {
-      console.error("[cache-maintenance] prune failed:", scrubError(err));
+      ["output helper", () => pruneOutputHelperCache(getUserDataPath(), pkgVersion())],
+    ];
+    const failed: string[] = [];
+    for (const [name, prune] of prunes) {
+      try {
+        await prune();
+      } catch (err) {
+        failed.push(name);
+        console.error(`[cache-maintenance] the ${name} prune failed, the others still ran:`, scrubError(err));
+      }
     }
+    return failed;
   }
 }
 
