@@ -698,6 +698,8 @@ code: the module exists and exports every name in its Call column.
 | `main/services/integration-base.ts` | An integration's connect, reconnect and outage log | `ConnectionLifecycle`, `StatusIntegration` |
 | `main/services/live-service-gate.ts` | Is a service running, or is Live on an item? Did one start or stop? Is a start near? Should a recorder record? | `serviceRunning`, `inLiveItem`, `serviceStarted`, `serviceStopped`, `nearStart` with `countdownStartMs`, `shouldRecordLive`; `asPcoLive` for a pco:live channel payload |
 | `main/services/parse-json.ts` | Parsing JSON from a file or an answer: the failure says where, never what | `parseJson`, `parseJsonResponse` (in place of `res.json()`) |
+| `main/services/pco-http.ts` | A request to Planning Center: its auth header, version pin, concurrency gate, rate limit and retry. The one transport for Services, Live, People and Calendar | `pcoHttp` |
+| `main/services/pco-live.ts` | Which of a plan's service times is the relevant one? | `pickServiceTime` |
 | `main/services/pco-read-cache.ts` | Caching a Planning Center read: its TTL, a held failure, a shared read in flight, the last good answer, its outage lines | `PcoReadCache`, `PCO_FAILURE_HOLD_MS` |
 | `main/services/publish-target.ts` | Where a publisher sends, and hiding its token in what it says | `resolvePublishTarget`, `hideSecrets` |
 | `main/services/repeat-log.ts` | Logging a failure once per outage, not once per retry | `OutageLog`, `RepeatLog` |
