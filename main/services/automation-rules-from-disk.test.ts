@@ -294,6 +294,8 @@ describe("a restored rules file naming prototype members", () => {
   test("a rule that throws is named once, however many broadcasts it throws on", async () => {
     // From the restart in the case above, which starts the count over.
     const start = warned.length;
+    // Entries an earlier case wrote are not this case's: count only the ones it adds.
+    const before = new Set(automationLog.list());
     for (const mode of ["preservice", "item", "preservice", "item"]) {
       await automationEngine.__handleBroadcast("pco:live", live(mode), Date.now());
     }
@@ -304,7 +306,7 @@ describe("a restored rules file naming prototype members", () => {
     assert.deepEqual(
       automationLog
         .list()
-        .filter((e) => e.ruleId === "rule-throws")
+        .filter((e) => e.ruleId === "rule-throws" && !before.has(e))
         .map((e) => [e.outcome, e.detail.replace(/: .*/, "")]),
       [["failed", "skipped, the other rules still run"]],
       "the Activity log does not say the rule was skipped",
