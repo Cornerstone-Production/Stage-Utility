@@ -118,7 +118,7 @@ const missingScreenLogged = new Set<string>();
 function noteMissingScreen(id: string, outputId: string): void {
   if (missingScreenLogged.has(id)) return;
   missingScreenLogged.add(id);
-  console.warn(`[kiosk] ${scrub(id)} is set up for screen "${scrub(outputId)}", which does not exist, so it gets the holding screen; release it in Screens and set it up again`);
+  console.warn(`[kiosk] ${scrub(id)} is set up for screen "${scrub(outputId)}", which does not exist, so it gets the holding screen; Screens has no card to release it from, so release it with POST /api/devices/release and set it up again`);
 }
 
 export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
@@ -159,13 +159,7 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
     // only channel a shell-script-and-a-browser agent has to tell us its secret.
     if (token) rememberSecret(id, token);
     const device = authorise(devices, id, token);
-    // The redirect is built from a screen that exists, never from the stored text:
-    // a binding naming none (its screen deleted, or written before claims were
-    // checked) gets the holding screen until it is released, not a broken page.
-    const screen = device && stageController.getOutputs().find((o) => o.id === device.outputId);
-    if (device && !screen) noteMissingScreen(device.id, device.outputId);
-    if (device && screen) {
-      missingScreenLogged.delete(device.id);
+    if (device) {
       forgetSecretMismatch(id);
       // Claimed before it had ever enrolled — pin what it just showed us. Not while a
       // restore holds the bindings: the screen still goes to its display, and its next
@@ -173,30 +167,39 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
       if (device.token === "" && token && !bindingWritesHeld()) {
         await updateDevices((current) => pinSecret(current, id, token));
       }
-      // Bound and proven. Straight to its display — this is the path taken on
-      // every boot forever after the one time somebody claimed it.
+      // The redirect is built from a screen that exists, never from the stored text:
+      // a binding naming none (its screen deleted, or written before claims were
+      // checked) gets the holding screen until it is released, not a broken page.
+      const screen = stageController.getOutputs().find((o) => o.id === device.outputId);
+      if (screen) {
+        missingScreenLogged.delete(id);
+        // Bound and proven. Straight to its display — this is the path taken on
+        // every boot forever after the one time somebody claimed it.
+        //
+        // The device id rides along so its heartbeats are attributable. Without it
+        // ANY browser opening this screen's URL — a phone checking the wall panel —
+        // reports its own size as the screen's, and the card then shows 390 x 844
+        // until the real device next checks in.
+        res.writeHead(302, {
+          location: `/${encodeURIComponent(screen.id)}?device=${encodeURIComponent(id)}`,
+          "cache-control": "no-store",
+        });
+        res.end();
+        return;
+      }
+      noteMissingScreen(id, device.outputId);
+    } else {
+      // Unbound, or a token that does not match. Both are the same thing from
+      // here: this device is not (yet) allowed to show a display.
       //
-      // The device id rides along so its heartbeats are attributable. Without it
-      // ANY browser opening this screen's URL — a phone checking the wall panel —
-      // reports its own size as the screen's, and the card then shows 390 x 844
-      // until the real device next checks in.
-      res.writeHead(302, {
-        location: `/${encodeURIComponent(screen.id)}?device=${encodeURIComponent(device.id)}`,
-        "cache-control": "no-store",
-      });
-      res.end();
-      return;
-    }
-    // Unbound, or a token that does not match. Both are the same thing from
-    // here: this device is not (yet) allowed to show a display.
-    //
-    // A helper output whose token was replaced on its Mac is the second, and its
-    // screen only says "waiting to be assigned", so the log says why, once.
-    const pinned = findById(devices, id);
-    if (token && pinned?.output && firstSecretMismatch(id)) {
-      console.log(
-        `[output-helper] ${scrub(id)} showed a token other than the one pinned for screen ${scrub(pinned.outputId)}, so it gets the holding screen; if its token was replaced on its Mac, release it from that screen and set it up again`,
-      );
+      // A helper output whose token was replaced on its Mac is the second, and its
+      // screen only says "waiting to be assigned", so the log says why, once.
+      const pinned = findById(devices, id);
+      if (token && pinned?.output && firstSecretMismatch(id)) {
+        console.log(
+          `[output-helper] ${scrub(id)} showed a token other than the one pinned for screen ${scrub(pinned.outputId)}, so it gets the holding screen; if its token was replaced on its Mac, release it from that screen and set it up again`,
+        );
+      }
     }
     // The holding screen puts its own size on the reload URL. It is the only
     // way a Mac or a PC reports one before it is claimed — the physical mode in

@@ -85,14 +85,17 @@ describe("where a claim can send a screen", () => {
   for (const [n, outputId] of ["/evil.example", "x\r\nSet-Cookie: a=b"].entries()) {
     const id = `pi-old-${n}`;
     it(`a binding already stored with outputId ${JSON.stringify(outputId)} gets the holding screen, is kept, and is logged once`, async (t) => {
-      await kioskDevicesStore.save([{ id, token: "fake-token-old", outputId, macs: [] }]);
+      // A helper output, so the token-mismatch line has the chance to be wrong.
+      await kioskDevicesStore.save([{ id, token: "fake-token-old", outputId, macs: [], output }]);
       const warn = t.mock.method(console, "warn", () => {});
+      const log = t.mock.method(console, "log", () => {});
       for (let i = 0; i < 2; i++) {
         const r = await enroll(id, "fake-token-old");
         assert.equal(r.status, 200, `answered ${r.status} location ${JSON.stringify(r.headers.location)}`);
         assert.equal(r.headers.location, undefined);
       }
       assert.equal(warn.mock.calls.filter((c) => String(c.arguments[0]).includes(id)).length, 1);
+      assert.deepEqual(log.mock.calls.map((c) => String(c.arguments[0])).filter((l) => l.includes("[output-helper]")), [], "the right token was logged as the wrong one");
       assert.equal((await kioskDevicesStore.load()).length, 1, "the binding was dropped");
     });
   }
