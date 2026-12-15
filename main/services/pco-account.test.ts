@@ -70,6 +70,8 @@ function bodyFor(account: string, url: string): unknown {
       ],
     };
   }
+  // Service type 2's plan, read only by the rundown below: no other case lists type 2's plans as app-a.
+  if (url.includes("/service_types/2/plans?filter=future")) return { data: [{ id: "22", type: "Plan", attributes: { title: "Sunday", sort_date: SERVICE_AT } }] };
   if (url.includes("/live?")) return { data: { id: "21", type: "Live", attributes: {}, relationships: {} }, included: [] };
   if (url.includes("/calendar/v2/calendars")) {
     return { data: [{ id: "1", type: "Calendar", attributes: { name: `${account} calendar` } }] };
@@ -108,7 +110,7 @@ after(() => {
 });
 
 /** Apply `appId` as the app does: stored, then reconciled. */
-async function useAccount(appId: string): Promise<void> {
+async function applyAccount(appId: string): Promise<void> {
   await settingsStore.patchIntegrationConfig("planning-center", { appId });
   await secretsStore.setSecrets("planning-center", { secret: `${appId}-secret` });
   await im.reconcilePco();
@@ -116,7 +118,7 @@ async function useAccount(appId: string): Promise<void> {
 }
 
 /** Switch Planning Center off, as the tile's switch does. */
-async function useNoAccount(): Promise<void> {
+async function switchOff(): Promise<void> {
   await settingsStore.patchIntegrationEnabled("planning-center", false);
   await im.reconcilePco();
   await settingsStore.patchIntegrationEnabled("planning-center", true);
@@ -134,7 +136,7 @@ async function answerOf(read: () => Promise<unknown> | unknown): Promise<unknown
 
 describe("with no Planning Center account", () => {
   it("each read and write answers as it always has, and nothing is asked", async (t) => {
-    await useNoAccount();
+    await switchOff();
     // The switch-off's own background work settles before the reads are counted.
     await new Promise((resolve) => setTimeout(resolve, 20));
     asked = [];
@@ -193,13 +195,13 @@ describe("with no Planning Center account", () => {
 
 describe("switching Planning Center accounts", () => {
   it("every read answers for the account now in use, never the last one's", async () => {
-    await useAccount("app-a");
+    await applyAccount("app-a");
     assert.deepEqual((await stageController.listServiceTypes()).map((t) => t.name), ["app-a type"]);
     assert.deepEqual((await stageController.listPlanAttachments()).map((a) => a.filename), ["app-a.pdf"]);
     assert.equal((await stageController.openPlanAttachment("31")).url, "https://files.invalid/app-a");
     assert.deepEqual((await stageController.listCalendarSources()).calendars.map((c) => c.name), ["app-a calendar"]);
 
-    await useAccount("app-b");
+    await applyAccount("app-b");
     assert.deepEqual(
       (await stageController.listServiceTypes()).map((t) => t.name),
       ["app-b first", "app-b second"],
@@ -223,7 +225,7 @@ describe("switching Planning Center accounts", () => {
   });
 
   it("a read the last account started, landing after the switch, is not the new account's answer", async () => {
-    await useAccount("app-a");
+    await applyAccount("app-a");
     let entered!: () => void;
     const started = new Promise<void>((resolve) => (entered = resolve));
     let release!: () => void;
@@ -231,7 +233,7 @@ describe("switching Planning Center accounts", () => {
     const late = stageController.listPlanAttachments();
     await started;
 
-    await useAccount("app-b");
+    await applyAccount("app-b");
     release();
     assert.deepEqual((await late).map((a) => a.filename), ["app-a.pdf"], "the read started under the last account");
     assert.deepEqual(
@@ -244,7 +246,7 @@ describe("switching Planning Center accounts", () => {
 
 describe("the credential check", () => {
   it("checks the stored credentials without changing the account in use", async () => {
-    await useAccount("app-a");
+    await applyAccount("app-a");
     assert.deepEqual((await stageController.listServiceTypes()).map((t) => t.name), ["app-a type"]);
 
     // Stored but not applied: the tile's Test reads what is saved.
@@ -265,7 +267,7 @@ describe("the credential check", () => {
   });
 
   it("checking the account in use shares its cached read", async () => {
-    await useAccount("app-a");
+    await applyAccount("app-a");
     await stageController.listServiceTypes();
     asked = [];
     const result = await integrationManager.test("planning-center");
@@ -290,8 +292,8 @@ describe("the live reading", () => {
   const planReads = () => asked.filter((a) => a.url.includes("/plans/21/"));
 
   it("makes every request of one reading with the account it started under", async () => {
-    await useAccount("app-a");
-    await liveAcross(() => useAccount("app-b"));
+    await applyAccount("app-a");
+    await liveAcross(() => applyAccount("app-b"));
     assert.ok(planReads().length >= 3, JSON.stringify(planReads()));
     assert.deepEqual(
       [...new Set(planReads().map((a) => a.account))],
@@ -301,23 +303,58 @@ describe("the live reading", () => {
   });
 
   it("finishes a reading started before Planning Center was switched off, and says nothing about it", async (t) => {
-    await useAccount("app-a");
+    await applyAccount("app-a");
     const lines = captureConsole(t, "warn");
-    await liveAcross(() => useNoAccount());
+    await liveAcross(() => switchOff());
     assert.deepEqual([...new Set(planReads().map((a) => a.account))], ["app-a"]);
     assert.deepEqual(lines.filter((l) => l.startsWith("[pco]")), [], "a switch-off mid-reading was logged as a failed read");
   });
 
   it("counts down to the plan's start, or to the service time when that is saved", async () => {
     await settingsStore.patchIntegrationConfig("planning-center", { countdownTarget: "plan-start" });
-    await useAccount("app-a");
+    await applyAccount("app-a");
     const toPlanStart = (await stageController.fetchLive()) as { targetAt: string };
     assert.equal(toPlanStart.targetAt, new Date(Date.parse(SERVICE_AT) - 600_000).toISOString());
 
     await settingsStore.patchIntegrationConfig("planning-center", { countdownTarget: "service-time" });
-    await useAccount("app-a");
+    await applyAccount("app-a");
     const toService = (await stageController.fetchLive()) as { targetAt: string };
     assert.equal(toService.targetAt, SERVICE_AT);
     await settingsStore.patchIntegrationConfig("planning-center", { countdownTarget: "plan-start" });
+  });
+});
+
+describe("a read started before Planning Center was switched off", () => {
+  /** Start `read` with its first request held, switch Planning Center off, then let it finish. */
+  async function across(match: string, read: () => Promise<unknown>, t: { mock: unknown }): Promise<{ out: unknown; warned: string[] }> {
+    await applyAccount("app-a");
+    // The switch-on's background reads settle first, and nothing they cached answers below.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    pcoService.clearCache();
+    asked = [];
+    const warned = captureConsole(t as never, "warn");
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => (entered = resolve));
+    let release!: () => void;
+    hold = { match, released: new Promise<void>((resolve) => (release = resolve)), entered };
+    const out = read().catch((err: unknown) => ({ threw: (err as Error).message }));
+    await started;
+    await switchOff();
+    release();
+    return { out: await out, warned: warned.filter((l) => l.startsWith("[pco]")) };
+  }
+
+  it("finishes a ServiceCue rundown with the account it started under, and says nothing", async (t) => {
+    const { out, warned } = await across("/service_types/2/plans?filter=future", () => stageController.getServiceCueRundown("2"), t);
+    assert.equal((out as { planId?: string }).planId, "22", JSON.stringify(out));
+    assert.deepEqual([...new Set(asked.map((a) => a.account))], ["app-a"], "the rundown asked with no account, or another one");
+    assert.deepEqual(warned, [], "a rundown started before the switch-off logged its parts as failed reads");
+  });
+
+  it("finishes every service type's team positions with the account it started under", async (t) => {
+    const { out, warned } = await across("/service_types?", () => stageController.listAllTeamPositions(), t);
+    assert.deepEqual((out as { failed?: string[] }).failed, [], JSON.stringify(out));
+    assert.deepEqual([...new Set(asked.map((a) => a.account))], ["app-a"], "the positions asked with no account, or another one");
+    assert.deepEqual(warned, [], "positions started before the switch-off logged a failed read");
   });
 });
