@@ -2892,7 +2892,10 @@ describe("a bound cue does not press when the device is already there", () => {
    * Hold every Companion request whose URL matches `held` until `release()`,
    * and say when the first one arrives. The stub underneath still answers it.
    */
-  function holdCompanion(held: RegExp): { arrived: Promise<void>; release: () => void; restore: () => void } {
+  function holdCompanion(
+    held: RegExp,
+    opts: { fail?: boolean } = {},
+  ): { arrived: Promise<void>; release: () => void; restore: () => void } {
     const real = companionDeps.fetch;
     let release: () => void = () => {};
     const gate = new Promise<void>((resolve) => (release = resolve));
@@ -2902,6 +2905,7 @@ describe("a bound cue does not press when the device is already there", () => {
       if (held.test(String(input))) {
         arrive();
         await gate;
+        if (opts.fail) return new Response("Companion is restarting", { status: 503 });
       }
       return real(input, init);
     };
@@ -2959,20 +2963,36 @@ describe("a bound cue does not press when the device is already there", () => {
     try {
       const first = call("projectors_on");
       await press.arrived;
-      // A repeat that presses waits on the held press; that is the bug, so it is
-      // an answer here rather than a hang.
-      const repeat = await Promise.race([
-        call("projectors_on"),
-        new Promise<null>((r) => setTimeout(() => r(null), 2000)),
-      ]);
-      assert.ok(repeat, "the repeat went on to press the toggle while the first press was in flight");
-      assert.equal(repeat.status, 200);
+      const pending = call("projectors_on");
+      // Until the repeat has decided: it joins the held press, or presses too.
+      await new Promise((r) => setTimeout(r, 50));
+      press.release();
+      assert.equal((await first).status, 200);
+      const repeat = await pending;
+      assert.equal(presses.length, 1, "a toggle was pressed twice for one state");
       const body = repeat.json as Record<string, unknown>;
       assert.equal(String(body.detail), "already on (just pressed)");
       assert.equal(body.skipped, true);
+    } finally {
       press.release();
-      assert.equal((await first).status, 200);
-      assert.equal(presses.length, 1, "a toggle was pressed twice for one state");
+      press.restore();
+    }
+  });
+
+  test("a repeat that joins a press which then fails says it failed, not already on", async () => {
+    await withPair();
+    variables.projectors_state = "off";
+    const press = holdCompanion(/\/press/, { fail: true });
+    try {
+      const first = call("projectors_on");
+      await press.arrived;
+      const pending = call("projectors_on");
+      await new Promise((r) => setTimeout(r, 50));
+      press.release();
+      await first;
+      const body = (await pending).json as Record<string, unknown>;
+      assert.equal(body.ok, false, `the repeat answered ${JSON.stringify(body)}`);
+      assert.equal(body.skipped, undefined);
     } finally {
       press.release();
       press.restore();

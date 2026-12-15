@@ -144,6 +144,14 @@ export type RunNowResult =
  *  short enough that walking away cancels it. */
 const CONFIRM_WINDOW_MS = 30_000;
 
+/** A bound pair's press a call has sent and not yet heard back from. */
+interface Pressing {
+  want: "on" | "off";
+  /** How the press ended, for a repeat that joins it. */
+  done: Promise<{ ok: boolean; detail: string }>;
+  settle: (ended: { ok: boolean; detail: string }) => void;
+}
+
 class AutomationEngine {
   private rules: Rule[] = [];
   /**
@@ -180,7 +188,7 @@ class AutomationEngine {
    *  nobody watching turning into a cue that fires on a call made yesterday. */
   private pendingConfirm = new Map<string, { token: string; expiresAt: number }>();
   /** Pair base -> the press a call has sent and not yet heard back from. See callByName. */
-  private pressing = new Map<string, { want: "on" | "off" }>();
+  private pressing = new Map<string, Pressing>();
   /** Rules skipBroken has already named, so a broken rule is one line, not one per broadcast. */
   private saidBroken = new Set<string>();
   private subscribed = false;
@@ -836,6 +844,18 @@ class AutomationEngine {
       // variable is not consulted for the decision at all. See SETTLE_MS: the
       // reading lags the press it is supposed to reflect, so a repeat compared
       // against it is answered from before the press it is repeating.
+      // A repeat of a press still being sent joins it: it waits, and answers with
+      // how that press ended rather than "just pressed" for a press that failed.
+      const joined = async (): Promise<CueCallResult | null> => {
+        const sending = this.pressing.get(desired.base);
+        if (sending?.want !== desired.want) return null;
+        const first = await sending.done;
+        if (first.ok) return skip(`already ${desired.want} (just pressed)`);
+        console.warn(`[cues] ${scrub(said)} by ${scrub(opts.caller)}: joined a press that failed`);
+        return { status: 200, body: { ok: false, detail: first.detail, outcome: "failed" } };
+      };
+      const joinedFirst = await joined();
+      if (joinedFirst) return joinedFirst;
       let command = this.commanded(desired.base, now);
       if (command === desired.want) {
         // No read: nothing the variable could say would change this, and a
@@ -853,6 +873,8 @@ class AutomationEngine {
       rule = current;
       const refusedNow = refusal(rule);
       if (refusedNow) return refusedNow;
+      const joinedLater = await joined();
+      if (joinedLater) return joinedLater;
       command = this.commanded(desired.base, now);
       if (command === desired.want) return skip(`already ${desired.want} (just pressed)`);
       state = read.state;
@@ -909,13 +931,21 @@ class AutomationEngine {
     // The press is this pair's command from the moment it is sent, not from when
     // it returns: a repeat arriving while it is in flight is "just pressed", not
     // a second press of a toggle. Only a real press; see noteCommand below.
-    const inFlight = desired && !this.settings.simulate ? { want: desired.want } : null;
-    if (desired && inFlight) this.pressing.set(desired.base, inFlight);
-    let result: Awaited<ReturnType<typeof this.runAction>>;
+    let inFlight: Pressing | null = null;
+    if (desired && !this.settings.simulate) {
+      let settle: Pressing["settle"] = () => {};
+      const done = new Promise<{ ok: boolean; detail: string }>((resolve) => (settle = resolve));
+      inFlight = { want: desired.want, done, settle };
+      this.pressing.set(desired.base, inFlight);
+    }
+    let result: Awaited<ReturnType<typeof this.runAction>> | undefined;
     try {
       result = await this.runAction(rule, `call by ${opts.caller}`, opts.caller);
     } finally {
-      if (desired && this.pressing.get(desired.base) === inFlight) this.pressing.delete(desired.base);
+      if (desired && inFlight) {
+        inFlight.settle(result ?? { ok: false, detail: "the press did not finish" });
+        if (this.pressing.get(desired.base) === inFlight) this.pressing.delete(desired.base);
+      }
     }
     await marked;
     // "dispatched (simulated)" and not a bare "dispatched": in simulate mode the
