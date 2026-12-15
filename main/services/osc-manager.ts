@@ -59,7 +59,7 @@ class OscManager {
       this.targets = list;
     },
     save: (next) => oscStore.save(next.map((t) => ({ ...configOf(t), offMeansOff: true }))),
-    switchOff: (t) => ({ ...t, enabled: false }),
+    switching: { off: (t) => ({ ...t, enabled: false }), back: (t, was) => ({ ...t, enabled: was.enabled }) },
   });
   private sendSocket: dgram.Socket | null = null;
   private recvSocket: dgram.Socket | null = null;

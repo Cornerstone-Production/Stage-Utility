@@ -28,7 +28,7 @@ function harness(failSave = false) {
       if (failing) throw new Error("disk full");
       file.push([...next]);
     },
-    switchOff: (e) => ({ ...e, enabled: false }),
+    switching: { off: (e) => ({ ...e, enabled: false }), back: (e, was) => ({ ...e, enabled: was.enabled }) },
   });
   return { list, memory: () => memory, file, heal: () => (failing = false) };
 }
@@ -47,7 +47,20 @@ describe("a switch-off whose edit is refused", () => {
     assert.equal(applied, 2, "the caller was not told the entry is back");
     await h.list.edit((l) => l.map((e) => (e.id === "r2" ? { ...e, name: "Sound desk" } : e)));
     assert.deepEqual(h.file.at(-1)?.map((e) => [e.id, e.enabled]), [["r1", true], ["r2", true]], "the next write saved the refused switch-off");
-    assert.ok(lines.some((l) => l.includes('rule "Lights" stays as it was')), lines.join("\n"));
+    assert.ok(lines.some((l) => l.includes('rule "Lights" keeps its switch as it was')), lines.join("\n"));
+  });
+});
+
+describe("a refused switch-off behind a rename queued ahead of it", () => {
+  it("puts back only the switch, on the renamed entry, in memory and on disk", async (t) => {
+    captureConsole(t, "warn");
+    const h = harness();
+    const renaming = h.list.edit((l) => l.map((e) => (e.id === "r1" ? { ...e, name: "Lights v2" } : e)));
+    await assert.rejects(() => h.list.update("r1", true, switchOffRefused, () => {}), /command name is taken/);
+    await renaming;
+    await h.list.run(async () => {});
+    assert.deepEqual(h.memory().find((e) => e.id === "r1"), { id: "r1", name: "Lights v2", enabled: true }, "memory");
+    assert.deepEqual(h.file.at(-1)?.find((e) => e.id === "r1"), { id: "r1", name: "Lights v2", enabled: true }, "disk");
   });
 });
 

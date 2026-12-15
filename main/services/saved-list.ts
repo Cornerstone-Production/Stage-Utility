@@ -51,8 +51,10 @@ export interface SavedListOptions<T> {
   write: (list: T[]) => void;
   /** Save a list whole. `current` is the list in memory it replaces. */
   save: (next: readonly T[], current: readonly T[]) => Promise<void>;
-  /** The entry, switched off. Only a list that withdraws by switching off needs it. */
-  switchOff?: (entry: T) => T;
+  /** How an entry is switched off, and how a refused switch-off is put back: `back`
+   *  gives `entry` as it is now the switch state of `was`, and nothing else of it.
+   *  Only a list that withdraws by switching off needs it. */
+  switching?: { off: (entry: T) => T; back: (entry: T, was: T) => T };
 }
 
 export class SavedList<T extends { id: string; name: string }> {
@@ -157,7 +159,7 @@ export class SavedList<T extends { id: string; name: string }> {
    * list in memory has changed by then.
    */
   withdraw(id: string, how: Withdrawal, build?: (list: readonly T[]) => readonly T[] | Promise<readonly T[]>): Promise<void> {
-    if (how === "disable" && !this.opts.switchOff) throw new Error(`${this.opts.noun}: this list cannot switch an entry off`);
+    if (how === "disable" && !this.opts.switching) throw new Error(`${this.opts.noun}: this list cannot switch an entry off`);
     const before = this.opts.read().find((e) => e.id === id);
     const name = before?.name ?? id;
     const seq = ++this.seq;
@@ -174,13 +176,19 @@ export class SavedList<T extends { id: string; name: string }> {
         throw err;
       }
     }).catch((err: unknown) => {
-      // `build` refused the edit (a patch the list will not take): nothing was
-      // asked of the disk, so the withdrawal is undone rather than owed, and the
-      // entry is back as it was. Kept, it stayed off and the next write saved it.
+      // `build` refused the edit (a patch the list will not take), so the
+      // withdrawal is undone rather than owed. Only the switch goes back, onto the
+      // entry as it is now: an edit queued ahead of this one (a rename) has landed
+      // since `before` was taken, and saved the switch-off with it, which is why
+      // the list is saved again. Kept, it stayed off and the next write saved it.
       if (refused && this.withdrawn.get(id)?.seq === seq) {
         this.withdrawn.delete(id);
-        this.opts.write(this.applyWithdrawals(this.opts.read().map((e) => (e.id === id && before ? before : e))));
-        console.warn(`[${scrub(this.opts.tag)}] ${scrub(this.opts.noun)} "${scrub(name)}" stays as it was: the edit switching it off was refused: ${scrubCause(errorMessage(err))}`);
+        const back = this.opts.switching!.back;
+        this.opts.write(this.applyWithdrawals(this.opts.read().map((e) => (e.id === id && before ? back(e, before) : e))));
+        console.warn(`[${scrub(this.opts.tag)}] ${scrub(this.opts.noun)} "${scrub(name)}" keeps its switch as it was: the edit switching it off was refused: ${scrubCause(errorMessage(err))}`);
+        this.edit((list) => [...list]).catch((saveErr: unknown) => {
+          console.warn(`[${scrub(this.opts.tag)}] ${scrub(this.opts.noun)} "${scrub(name)}" has its switch back as it was, but that was not saved: ${scrubCause(errorMessage(saveErr))}`);
+        });
       } else if (this.withdrawn.get(id)?.seq === seq) {
         const done = how === "remove" ? "removed" : "switched off";
         console.warn(
@@ -219,7 +227,7 @@ export class SavedList<T extends { id: string; name: string }> {
     for (const entry of list) {
       const w = this.withdrawn.get(entry.id);
       if (!w) out.push(entry);
-      else if (w.how === "disable") out.push(this.opts.switchOff!(entry));
+      else if (w.how === "disable") out.push(this.opts.switching!.off(entry));
     }
     return out;
   }
