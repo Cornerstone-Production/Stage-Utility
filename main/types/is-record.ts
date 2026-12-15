@@ -15,16 +15,22 @@ export function isStringList(v: unknown): v is string[] {
   return Array.isArray(v) && v.every((x) => typeof x === "string");
 }
 
-/** A line break, a control character, or a Unicode line or paragraph separator. */
+/**
+ * What a one-line name may not hold: a line break or other control character, a
+ * Unicode line or paragraph separator, or a bidirectional mark, override or
+ * isolate, which can make a name read as something other than what it holds. A
+ * name an operator types is checked against this on the way in; one already
+ * stored is never refused for it (see storedOr).
+ */
 // eslint-disable-next-line no-control-regex
-const NOT_ONE_LINE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+export const UNSAFE_TEXT = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
 
 /** Longest path a setting may name. */
 export const MAX_PATH_LENGTH = 1024;
 
-/** Text of at most `maxLen` characters on one line: nothing that could break a log line or a list row. */
-export function isLine(v: unknown, maxLen: number): v is string {
-  return typeof v === "string" && v.length <= maxLen && !NOT_ONE_LINE.test(v);
+/** One line of at most `max` characters, holding nothing UNSAFE_TEXT refuses. */
+export function isOneLine(v: unknown, max: number): v is string {
+  return typeof v === "string" && v.length <= max && !UNSAFE_TEXT.test(v);
 }
 
 /**
@@ -43,5 +49,5 @@ export function storedOr<T>(v: T, stored: T | readonly T[] | undefined, ok: (v: 
  */
 export function isNameList(v: unknown, maxItems: number, maxLen: number, kept: readonly string[] = []): v is string[] {
   if (!Array.isArray(v) || (v.length > maxItems && v.length > kept.length)) return false;
-  return v.every((x) => typeof x === "string" && storedOr(x, kept, (s) => isLine(s, maxLen)));
+  return v.every((x) => typeof x === "string" && storedOr(x, kept, (s) => isOneLine(s, maxLen)));
 }

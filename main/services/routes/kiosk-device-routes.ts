@@ -31,7 +31,7 @@ import { pkgVersion } from "../updater.js";
 import { readSigningKey } from "../release-signing-key.js";
 import { scrub, scrubCause } from "../scrub.js";
 import { isSafeKey } from "../safe-key.js";
-import { isOneLine } from "../unsafe-text.js";
+import { isOneLine } from "../../types/is-record.js";
 import { isStamped, originFromHost, stampOrigin } from "../kiosk-installer-origin.js";
 
 /** Exactly what may be served from scripts/kiosk. An allowlist rather than a

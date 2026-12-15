@@ -1,7 +1,7 @@
 // system-routes.ts — in-app updates and config backup/restore.
 
 import { scrub } from "../scrub.js";
-import { isLine, isNameList, MAX_PATH_LENGTH, storedOr } from "../../types/is-record.js";
+import { isNameList, isOneLine, MAX_PATH_LENGTH, storedOr } from "../../types/is-record.js";
 import { type RouteCtx, json, error, readBodyOrEmpty, readJsonObject, readObjectBody, MAX_CONFIG_BODY_BYTES, replyFailure, typedFields } from "./context.js";
 import { stageController, UNKNOWN_HOLD_MS } from "../stage-controller.js";
 import { updater } from "../updater.js";
@@ -232,7 +232,7 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       if (!fields) return;
       // A path: it reaches the file system and the [backup] log line.
       // Only a changed one: a destination saved before the rule still saves back.
-      if (fields.destination !== undefined && !storedOr(fields.destination, (await backupScheduler.getSchedule()).destination, (d) => isLine(d, MAX_PATH_LENGTH))) {
+      if (fields.destination !== undefined && !storedOr(fields.destination, (await backupScheduler.getSchedule()).destination, (d) => isOneLine(d, MAX_PATH_LENGTH))) {
         error(res, `body.destination must be a path of at most ${MAX_PATH_LENGTH} characters, with no control characters`);
         return;
       }
@@ -250,7 +250,7 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
     }
     if (method === "POST" && pathname === "/api/config/snapshots") {
       const body = await readJsonObject(req);
-      if (body.name !== undefined && !isLine(body.name, MAX_SNAPSHOT_NAME_LENGTH)) {
+      if (body.name !== undefined && !isOneLine(body.name, MAX_SNAPSHOT_NAME_LENGTH)) {
         error(res, `body.name must be one line of at most ${MAX_SNAPSHOT_NAME_LENGTH} characters`);
         return;
       }

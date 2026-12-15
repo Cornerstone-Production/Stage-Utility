@@ -17,7 +17,7 @@
 
 import { isRotation, isVideoMode } from "../types/output-format.js";
 import { isUpdateMode } from "../types/state.js";
-import { isLine, MAX_PATH_LENGTH } from "../types/is-record.js";
+import { isOneLine, MAX_PATH_LENGTH } from "../types/is-record.js";
 import { isStorableTextSize } from "../types/text-size.js";
 import { isDisplayKind } from "../types/views.js";
 import { ICON_IMAGE_KEYS, iconPngProblem, isTabBackground, parseCrop, type IconImageField } from "./app-icon.js";
@@ -338,7 +338,7 @@ const backupSchedule: KeyCheck = (v, k) => {
   optional(o.destination, "string", `${k}.destination`);
   // A path the save would refuse (a control character, or too long) is dropped, not
   // refused: backups go to the data directory, as with no destination at all.
-  if (o.destination !== undefined && !isLine(o.destination, MAX_PATH_LENGTH)) {
+  if (o.destination !== undefined && !isOneLine(o.destination, MAX_PATH_LENGTH)) {
     restoredAround(`${k}.destination`, o.destination, "not a usable path; dropped, so backups go to the data directory");
     o.destination = "";
   }

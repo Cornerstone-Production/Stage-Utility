@@ -20,7 +20,7 @@
 // its rules lazily where a static import would be a cycle.
 
 import { errorMessage } from "./errors.js";
-import { isLine, isRecord } from "../types/is-record.js";
+import { isOneLine, isRecord } from "../types/is-record.js";
 import { isSafeKey } from "./safe-key.js";
 import { scrub } from "./scrub.js";
 
@@ -113,7 +113,7 @@ export function textList(v: unknown, what: string): string[] {
  */
 export function boundedNames(v: unknown, what: string, maxItems: number, maxLen: number): string[] {
   const list = textList(v, what);
-  const kept = list.filter((s) => isLine(s, maxLen)).slice(0, maxItems);
+  const kept = list.filter((s) => isOneLine(s, maxLen)).slice(0, maxItems);
   if (kept.length < list.length) {
     restoredAround(what, `${list.length} names`, `${list.length - kept.length} past ${maxItems} names of ${maxLen} characters on one line dropped, the rest kept`);
   }

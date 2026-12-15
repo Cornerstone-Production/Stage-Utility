@@ -25,7 +25,7 @@
 // view's own `showInSidebar` switch (Screens has it too), and a second copy here
 // would disagree with it. `hidden` holds pages only.
 
-import { UNSAFE_TEXT } from "./unsafe-text.js";
+import { UNSAFE_TEXT } from "../types/is-record.js";
 import { screensListViews } from "./home-view.js";
 import { refuse } from "./restore-check.js";
 import { viewShownInSidebar, viewSurface, type View } from "../types/views.js";
