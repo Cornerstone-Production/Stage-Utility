@@ -977,22 +977,70 @@ describe("a JSON parse error never carries the text it failed on", () => {
     ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isArrowFunction(n) || ts.isMethodDeclaration(n) ||
     ts.isConstructorDeclaration(n) || ts.isGetAccessorDeclaration(n) || ts.isSetAccessorDeclaration(n);
 
-  /** `JSON.parse` (the reference, so `.then(JSON.parse)` counts) or a no-argument `.json()` call. */
-  const isRawParse = (n: ts.Node): boolean =>
-    (ts.isPropertyAccessExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "JSON" && n.name.text === "parse") ||
-    (ts.isCallExpression(n) && n.arguments.length === 0 && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "json");
+  /** `JSON`, `globalThis.JSON`, `global.JSON` or `window.JSON`. */
+  const isJson = (n: ts.Node): boolean => {
+    const e = ts.skipPartiallyEmittedExpressions(n);
+    if (ts.isParenthesizedExpression(e)) return isJson(e.expression);
+    if (ts.isIdentifier(e)) return e.text === "JSON";
+    return ts.isPropertyAccessExpression(e) && e.name.text === "JSON" && ts.isIdentifier(e.expression) && ["globalThis", "global", "window"].includes(e.expression.text);
+  };
+  /** The member a property or element access names, when it is spelled out. */
+  const memberName = (n: ts.Node): string | null =>
+    ts.isPropertyAccessExpression(n) ? n.name.text : ts.isElementAccessExpression(n) && ts.isStringLiteralLike(n.argumentExpression) ? n.argumentExpression.text : null;
 
-  /** Is the error this parse can throw dropped unnamed: `.json().catch(() => …)`, or the
-   *  nearest try in the same function has a catch with no binding? */
+  /**
+   * Every way to reach a parse that can throw V8's message: JSON's `parse` however it is
+   * reached (`JSON.parse`, `JSON["parse"]`, `globalThis.JSON.parse`, destructured out of
+   * JSON), and any `.json` member, called or not (`r.json()`, `r.json.bind(r)`,
+   * `Response.prototype.json.call(r)`), except one called with arguments, which is not
+   * Response's. Only a no-argument `.json()` call can be excused, by errorDropped.
+   */
+  const isRawParse = (n: ts.Node): boolean => {
+    if ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && memberName(n) === "parse" && isJson(n.expression)) return true;
+    if ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && memberName(n) === "json") {
+      // Response.json() takes no argument: `this.json(url, init)` is a service's own
+      // fetch helper (resi, youtube), which parses through parse-json.ts.
+      return !(ts.isCallExpression(n.parent) && n.parent.expression === n && n.parent.arguments.length > 0);
+    }
+    if (ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent) && ts.isVariableDeclaration(n.parent.parent)) {
+      const init = n.parent.parent.initializer;
+      const key = n.propertyName ?? n.name;
+      const named = ts.isIdentifier(key) || ts.isStringLiteralLike(key) ? key.text : null;
+      return named === "parse" && init !== undefined && isJson(init);
+    }
+    return false;
+  };
+
+  /** `node` through any parentheses or type assertions around it. */
+  const outer = (node: ts.Node): ts.Node => {
+    let n = node;
+    while (ts.isParenthesizedExpression(n.parent) || ts.isAsExpression(n.parent) || ts.isNonNullExpression(n.parent) || ts.isTypeAssertionExpression(n.parent) || ts.isSatisfiesExpression(n.parent)) n = n.parent;
+    return n;
+  };
+
+  /**
+   * Is the error this parse can throw dropped unnamed? A `.json()` call: when it is
+   * `.json().catch(() => …)`, or AWAITED inside a try (same function) whose catch has no
+   * binding; a returned, un-awaited `.json()` rejects after the try is gone. A
+   * `JSON.parse(…)` call: when inside such a try. A reference that is not called
+   * (`.then(JSON.parse)`, `r.json.bind(r)`, a destructured `parse`) never is.
+   */
   const errorDropped = (raw: ts.Node): boolean => {
-    const call = ts.isCallExpression(raw) ? raw : ts.isCallExpression(raw.parent) && raw.parent.expression === raw ? raw.parent : null;
+    if (ts.isBindingElement(raw)) return false;
+    const call = ts.isCallExpression(raw.parent) && raw.parent.expression === raw ? raw.parent : null;
     if (!call) return false;
-    const via = call.parent;
-    if (ts.isPropertyAccessExpression(via) && via.name.text === "catch" && ts.isCallExpression(via.parent)) {
+    const isJsonCall = memberName(raw) === "json";
+    const via = outer(call).parent;
+    if (isJsonCall && (ts.isPropertyAccessExpression(via) && via.name.text === "catch" && ts.isCallExpression(via.parent))) {
       const handler = via.parent.arguments[0];
       if (handler && (ts.isArrowFunction(handler) || ts.isFunctionExpression(handler)) && handler.parameters.length === 0) return true;
     }
-    for (let n: ts.Node = call; n.parent; n = n.parent) {
+    let from: ts.Node = call;
+    if (isJsonCall) {
+      if (!ts.isAwaitExpression(via)) return false;
+      from = via;
+    }
+    for (let n: ts.Node = from; n.parent; n = n.parent) {
       if (isFunctionLike(n.parent)) return false;
       if (ts.isTryStatement(n.parent) && n.parent.tryBlock === n) {
         return n.parent.catchClause !== undefined && n.parent.catchClause.variableDeclaration === undefined;
@@ -1027,7 +1075,7 @@ describe("a JSON parse error never carries the text it failed on", () => {
     );
   });
 
-  it("sees a raw parse in each shape it guards, and passes the two that drop the error", () => {
+  it("sees a raw parse in each shape it guards, and passes the three that drop the error", () => {
     const probe = (text: string) => scanSource("probe.ts", isRawParse, text).filter(({ node }) => !errorDropped(node)).map(({ at }) => at);
     assert.deepEqual(probe("function a(t: string) { try { return JSON.parse(t); } catch (err) { console.error(err); } }"), ["probe.ts:a"]);
     assert.deepEqual(probe("async function b(r: Response) { return await r.json(); }"), ["probe.ts:b"]);
@@ -1036,6 +1084,16 @@ describe("a JSON parse error never carries the text it failed on", () => {
     assert.deepEqual(probe("function d(t: string) { try { return [1].map(() => JSON.parse(t)); } catch { return null; } }"), ["probe.ts:d"]);
     assert.deepEqual(probe("function e(t: string) { try { return JSON.parse(t); } catch { return null; } }"), []);
     assert.deepEqual(probe("async function f(r: Response) { return r.json().catch(() => ({})); }"), []);
+    assert.deepEqual(probe("async function g(r: Response) { try { return await r.json(); } catch { return null; } }"), []);
+    // Six more shapes, each one a parse that can throw V8's message where it is seen.
+    assert.deepEqual(probe("function h(t: string) { const { parse } = JSON; return parse(t); }"), ["probe.ts:h"]);
+    assert.deepEqual(probe("function i(t: string) { return JSON[\"parse\"](t); }"), ["probe.ts:i"]);
+    assert.deepEqual(probe("function j(t: string) { return globalThis.JSON.parse(t); }"), ["probe.ts:j"]);
+    assert.deepEqual(probe("async function k(r: Response) { const j = r.json.bind(r); return j(); }"), ["probe.ts:k"]);
+    assert.deepEqual(probe("async function l(r: Response) { return Response.prototype.json.call(r); }"), ["probe.ts:l"]);
+    // Returned, not awaited: the rejection lands after the try has finished.
+    assert.deepEqual(probe("async function m(r: Response) { try { return r.json(); } catch { return null; } }"), ["probe.ts:m"]);
+    assert.deepEqual(probe("class N { json(u: string) { return u; } n() { return this.json(\"/x\"); } }"), [], "a helper taking a URL is not Response.json");
   });
 
   it("keeps the list sorted", () => {
