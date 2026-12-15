@@ -14,7 +14,7 @@ import { tempDataDir } from "../fixtures/temp-data-dir.js";
 tempDataDir("stage-video-proxy-listen-");
 
 const { videoService, videoPollDeps } = await import("../video/video-service.js");
-const { videoProxyRoutes, proxyOutage } = await import("./video-proxy-routes.js");
+const { videoProxyRoutes } = await import("./video-proxy-routes.js");
 const { captureConsole } = await import("../fixtures/capture-console.js");
 const { fakeRelay } = await import("../fixtures/fake-relay.js");
 const { DEFAULT_VIDEO_PORTS } = await import("../../types/video.js");
@@ -223,14 +223,14 @@ describe("with ffmpeg available", () => {
   });
 
   test("a failure reaching a -listen path is logged under its feed, never under the -listen id", async (t) => {
-    proxyOutage.forget();
+    videoService.proxyOutage.forget();
     const warns = captureConsole(t, "warn");
     breakListen = true;
     try {
       assert.equal((await post("/video/aac-listen/whep")).status, 502);
     } finally {
       breakListen = false;
-      proxyOutage.forget();
+      videoService.proxyOutage.forget();
     }
     assert.equal(warns.length, 1, JSON.stringify(warns));
     assert.match(warns[0]!, /proxy to relay failed for aac:/);

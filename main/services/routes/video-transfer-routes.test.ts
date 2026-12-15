@@ -452,15 +452,11 @@ test("round trip: export with passwords and ports, import into an empty store, s
   assert.deepEqual((await state()).ports, OTHER_PORTS);
 });
 
-test("both import routes read a body past the ordinary JSON cap, like /api/views/import", async () => {
-  // A file edited by hand, or exported beside other data, can outgrow the 8 MB
-  // default; the import routes share the config ceiling.
-  const { MAX_JSON_BODY_BYTES, MAX_CONFIG_BODY_BYTES } = await import("./context.js");
-  const padding = "x".repeat(MAX_JSON_BODY_BYTES + 1024);
-  assert.ok(MAX_JSON_BODY_BYTES + 1024 < MAX_CONFIG_BODY_BYTES);
-  const bundle = bundleOf([], { padding });
-  assert.equal((await preview(bundle)).status, 200);
-  assert.equal((await apply({ bundle })).status, 200);
+test("both import routes take the ordinary JSON cap: a file of MAX_FEEDS feeds is far below it", async () => {
+  const { BodyTooLargeError, MAX_JSON_BODY_BYTES } = await import("./context.js");
+  const bundle = bundleOf([], { padding: "x".repeat(MAX_JSON_BODY_BYTES + 1024) });
+  await assert.rejects(preview(bundle), BodyTooLargeError);
+  await assert.rejects(apply({ bundle }), BodyTooLargeError);
 });
 
 // ── The review is what gets applied ─────────────────────────────────────
@@ -693,4 +689,80 @@ test("the ffmpeg path never travels: not exported, not imported", async () => {
   } finally {
     await ffmpegPathStore.save({ path: "" });
   }
+});
+
+// ── The feed cap ──────────────────────────────────────────────────────────────
+// 50,000 feeds in one 4.7 MB import once made /api/video/state 13.6 MB.
+
+const { MAX_FEEDS, MAX_URL_LENGTH } = await import("../video/feed-input.js");
+const external = (i: number) => ({ id: `cam-${i}`, name: `Cam ${i}`, source: { kind: "external", url: `https://example.org/${i}.m3u8` } });
+/** Fill the feed file directly: going through the route would take minutes. */
+const fill = (n: number) => videoFeedsStore.update((cur) => ({ ...cur, feeds: Array.from({ length: n }, (_, i) => ({ id: `cam-${i}`, name: `Cam ${i}`, source: { kind: "external" as const, url: `https://example.org/${i}.m3u8` } })) }));
+
+test("a file listing more than MAX_FEEDS feeds is refused by the preview and the import", async () => {
+  const file = bundleOf(Array.from({ length: MAX_FEEDS + 1 }, (_, i) => external(i)));
+  for (const r of [await preview(file), await apply({ bundle: file })]) {
+    assert.equal(r.status, 400, r.body);
+    assert.match((r.json as Json).error, new RegExp(`at most ${MAX_FEEDS}`));
+  }
+  assert.equal((await state()).feeds.length, 0);
+});
+
+test("an import that would take the server past MAX_FEEDS is refused; replacing what is here is not", async () => {
+  await fill(MAX_FEEDS);
+  const r = await apply({ bundle: bundleOf([external(MAX_FEEDS)]) });
+  assert.equal(r.status, 400, r.body);
+  assert.match((r.json as Json).error, new RegExp(`at most ${MAX_FEEDS} feeds`));
+  assert.equal((await state()).feeds.length, MAX_FEEDS);
+  const replace = await apply({ bundle: bundleOf([{ ...external(0), name: "Renamed" }]) });
+  assert.equal(replace.status, 200, replace.body);
+  assert.equal((await state()).feeds.find((f: Json) => f.id === "cam-0")?.name, "Renamed");
+});
+
+test("adding a feed past MAX_FEEDS is refused", async () => {
+  await fill(MAX_FEEDS);
+  const r = await callRoute(videoRoutes, "/api/video/feeds", { method: "POST", body: EMBED });
+  assert.equal(r.status, 400, r.body);
+  assert.equal((await state()).feeds.length, MAX_FEEDS);
+});
+
+test("an address past MAX_URL_LENGTH is refused, on an add and in a file", async () => {
+  const long = `https://example.org/${"a".repeat(MAX_URL_LENGTH)}`;
+  const r = await callRoute(videoRoutes, "/api/video/feeds", { method: "POST", body: { name: "Long", source: { kind: "external", url: long } } });
+  assert.equal(r.status, 400, r.body);
+  const p = await preview(bundleOf([{ id: "long", name: "Long", source: { kind: "external", url: long } }]));
+  assert.equal(p.status, 200, p.body);
+  assert.equal((p.json as Json).feeds[0].status, "invalid");
+});
+
+test("imports and adds in flight together cannot pass MAX_FEEDS between them", async () => {
+  await fill(MAX_FEEDS - 3);
+  const file = (from: number) => bundleOf([0, 1].map((i) => external(1000 + from + i)));
+  const adds = [0, 1].map((i) => ({ name: `Late ${i}`, source: { kind: "external", url: `https://example.org/late-${i}.m3u8` } }));
+  await Promise.all([
+    apply({ bundle: file(0) }),
+    apply({ bundle: file(10) }),
+    ...adds.map((body) => callRoute(videoRoutes, "/api/video/feeds", { method: "POST", body })),
+  ]);
+  assert.ok((await state()).feeds.length <= MAX_FEEDS, `${(await state()).feeds.length} feeds`);
+});
+
+test("a feed whose address was saved before the cap still renames, and still imports unchanged", async () => {
+  const long = `https://example.org/${"a".repeat(MAX_URL_LENGTH + 52)}.m3u8`;
+  await videoFeedsStore.update((cur) => ({ ...cur, feeds: [{ id: "old", name: "Old", source: { kind: "external" as const, url: long } }] }));
+  const r = await callRoute(videoRoutes, "/api/video/feeds/old", { method: "PATCH", body: { name: "Renamed" } });
+  assert.equal(r.status, 200, r.body);
+  const p = await preview(bundleOf([{ id: "old", name: "Renamed again", source: { kind: "external", url: long } }]));
+  assert.equal((p.json as Json).feeds[0].status, "differs", p.body);
+  // A new address past the cap is still refused.
+  const moved = await callRoute(videoRoutes, "/api/video/feeds/old", { method: "PATCH", body: { source: { kind: "external", url: `${long}x` } } });
+  assert.equal(moved.status, 400, moved.body);
+});
+
+test("two adds in flight at MAX_FEEDS - 1: one lands, the other is refused", async () => {
+  await fill(MAX_FEEDS - 1);
+  const add = (i: number) => callRoute(videoRoutes, "/api/video/feeds", { method: "POST", body: { name: `Late ${i}`, source: { kind: "external", url: `https://example.org/late-${i}.m3u8` } } });
+  const answers = (await Promise.all([add(0), add(1)])).map((r) => r.status).sort();
+  assert.deepEqual(answers, [201, 400]);
+  assert.equal((await state()).feeds.length, MAX_FEEDS);
 });

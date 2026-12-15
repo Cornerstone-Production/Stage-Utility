@@ -22,7 +22,7 @@ import { isSafeKey } from "./safe-key.js";
 import { secretsMatch } from "./secret-compare.js";
 import { asArray, asObject, checked, refuse } from "./restore-check.js";
 import { toError } from "./errors.js";
-import { isOneLine } from "./unsafe-text.js";
+import { isOneLine } from "../types/is-record.js";
 
 /** The longest device id /enroll and a claim take, as the probe datagram bounds it. */
 export const MAX_DEVICE_ID = 128;

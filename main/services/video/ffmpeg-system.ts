@@ -40,6 +40,7 @@ import { errorMessage } from "../errors.js";
 import { WriteQueue } from "../write-queue.js";
 import { scrub, scrubCause } from "../scrub.js";
 import { ffmpegPathStore, loadFfmpegPath } from "./ffmpeg-path-store.js";
+import { isOneLine, MAX_PATH_LENGTH } from "../../types/is-record.js";
 
 /** Long enough for a cold start of a 80 MB binary on a slow disk; short enough
  *  that a hung one cannot hold up whatever asked. */
@@ -68,8 +69,7 @@ function isAbsoluteFor(p: string, platform: NodeJS.Platform): boolean {
 /** Why `p` cannot be the configured path, or null when it can. Existence is not
  *  looked at here. */
 export function configuredPathProblem(p: string, platform: NodeJS.Platform = process.platform): string | null {
-  // eslint-disable-next-line no-control-regex
-  if (p.length > 1024 || /[\u0000-\u001f\u007f]/.test(p)) return "That path is not valid.";
+  if (!isOneLine(p, MAX_PATH_LENGTH)) return "That path is not valid.";
   if (platform === "win32" && /^[\\/]{2}/.test(p)) return "Use a path on a local drive, like C:\\tools\\ffmpeg.exe, not a network share or device path.";
   if (!namesFfmpeg(p, platform)) return "The path must name an ffmpeg executable.";
   if (!isAbsoluteFor(p, platform)) {

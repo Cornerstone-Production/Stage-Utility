@@ -12,7 +12,7 @@ import { broadcast } from "./broadcaster.js";
 import { DataStore } from "./data-store.js";
 import { asArray, asObject, checked } from "./restore-check.js";
 import { isHex6 } from "./settings-rules.js";
-import { UNSAFE_TEXT } from "./unsafe-text.js";
+import { isOneLine } from "../types/is-record.js";
 import { leagueById, type ScoreFavourite, type ScoresConfig } from "../types/scores.js";
 
 const DEFAULT: ScoresConfig = { favourites: [] };
@@ -47,7 +47,7 @@ const TEAM_ID = /^[A-Za-z0-9_-]+$/;
  *  Empty is allowed: listTeams passes through whatever ESPN sent, and one empty
  *  name must not make every later save of the list a 400. */
 function oneLine(v: unknown, max: number): string | null {
-  return typeof v === "string" && v.length <= max && !UNSAFE_TEXT.test(v) ? v : null;
+  return isOneLine(v, max) ? v : null;
 }
 
 /** `v` when it is an http or https URL as URL writes it, else null. Never a

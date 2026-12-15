@@ -93,6 +93,10 @@ test("usage names the layouts that place the feed, inside containers too", async
   await callRoute(videoRoutes, "/api/video/feeds", { method: "POST", body: { name: "Cam", source: { kind: "external", url: "http://h/cam/whep" } } });
   const r = await callRoute(videoRoutes, "/api/video/feeds/cam/usage");
   assert.deepEqual(r.json, { layouts: [{ viewId: "v1", name: "Stage confidence" }] });
+  // An unknown feed is a 404, as the push, PATCH and DELETE routes beside it answer.
+  for (const id of ["nope", "__proto__"]) {
+    assert.equal((await callRoute(videoRoutes, `/api/video/feeds/${id}/usage`)).status, 404, id);
+  }
 });
 
 test("a PATCH's password reaches the feed's secrets slot", async () => {
