@@ -91,7 +91,8 @@ export async function tryServeStatic(pathname: string, res: http.ServerResponse,
   const candidate = path.join(RENDERER_BUILD_DIR, urlPath.replace(/^\//, ""));
 
   try {
-    await fs.access(candidate);
+    // One read, no access() first: a check then a read is a race (the file can
+    // change between them), and readFile fails into the same catch on its own.
     const ext = path.extname(candidate).toLowerCase();
     const mime =
       ext === ".html" ? "text/html; charset=utf-8" :
@@ -148,32 +149,26 @@ export async function tryServeStatic(pathname: string, res: http.ServerResponse,
   return false;
 }
 
-async function resolveControlHtml(): Promise<string | null> {
-  for (const candidate of CONTROL_HTML_CANDIDATES) {
-    try {
-      await fs.access(candidate);
-      return candidate;
-    } catch {
-      // try next
-    }
-  }
-  return null;
-}
-
-/** Serve the phone control page (legacy fallback), or say it is missing. */
+/** Serve the phone control page (legacy fallback), or say it is missing. Each
+ *  candidate is read outright, never checked first: a check then a read is a
+ *  race. A candidate that is not there is skipped; one that is there but cannot
+ *  be read is a 500, as before. */
 export async function serveControlPage(res: http.ServerResponse): Promise<void> {
-  const resolved = await resolveControlHtml();
-  if (!resolved) {
-    res.writeHead(404);
-    res.end("Control page not found");
-    return;
-  }
-  try {
-    const html = await fs.readFile(resolved, "utf-8");
+  for (const candidate of CONTROL_HTML_CANDIDATES) {
+    let html: string;
+    try {
+      html = await fs.readFile(candidate, "utf-8");
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") continue;
+      res.writeHead(500);
+      res.end("Error reading control page");
+      return;
+    }
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
     res.end(html);
-  } catch {
-    res.writeHead(500);
-    res.end("Error reading control page");
+    return;
   }
+  res.writeHead(404);
+  res.end("Control page not found");
 }
