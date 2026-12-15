@@ -24,6 +24,7 @@ const { pcoService } = await import("./pco-service.js");
 const { pcoCalendarService } = await import("./pco-calendar-service.js");
 const { livePoller } = await import("./live-poller.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
+const { serviceWindow } = await import("./service-window.js");
 
 const SERVICE_AT = new Date(Math.ceil(Date.now() / 60_000) * 60_000 + 2 * 60 * 60_000).toISOString();
 const NOT_CONFIGURED = "Planning Center is not configured: add its App ID and secret in Integrations.";
@@ -46,7 +47,15 @@ function accountOf(init?: RequestInit): string {
   return Buffer.from(auth.replace(/^Basic /, ""), "base64").toString().split(":")[0];
 }
 
+/** Whether service type 1 lists a plan: off unless a case turns it on, so the background
+ *  reads the other cases start find nothing to read. Its id says which account listed it. */
+let type1Plans: "past" | "future" | null = null;
 function bodyFor(account: string, url: string): unknown {
+  if (type1Plans && url.includes("/service_types/1/plans?filter=future")) {
+    const ago = type1Plans === "past" ? -3 * 3_600_000 : 3_600_000;
+    return { data: [{ id: account === "app-b" ? "12" : "11", type: "Plan", attributes: { title: "Sunday", sort_date: new Date(Date.now() + ago).toISOString() } }] };
+  }
+  if (url.includes("/service_types/2/plans?filter=past")) return { data: [{ id: "24", type: "Plan", attributes: { title: "Last week", sort_date: new Date(Date.now() - 7 * 86_400_000).toISOString() } }] };
   if (url.includes("/service_types?")) {
     // The second account has two types, so a count tells the accounts apart too.
     const names = account === "app-b" ? ["app-b first", "app-b second"] : [`${account} type`];
@@ -87,6 +96,7 @@ before(async () => {
 beforeEach(() => {
   asked = [];
   hold = null;
+  type1Plans = null;
   pcoService.clearCache();
   pcoCalendarService.clearCache();
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -341,7 +351,7 @@ describe("a read started before Planning Center was switched off", () => {
     await started;
     await switchOff();
     release();
-    return { out: await out, warned: warned.filter((l) => l.startsWith("[pco]")) };
+    return { out: await out, warned: warned.filter((l) => l.startsWith("[pco]") || l.startsWith("[plans]")) };
   }
 
   it("finishes a ServiceCue rundown with the account it started under, and says nothing", async (t) => {
@@ -351,10 +361,64 @@ describe("a read started before Planning Center was switched off", () => {
     assert.deepEqual(warned, [], "a rundown started before the switch-off logged its parts as failed reads");
   });
 
+  it("finishes a ServiceCue rundown of an earlier plan with the account it started under", async (t) => {
+    // A plan asked for that is not upcoming is looked up in the last 30 days, a read of its own.
+    const { out, warned } = await across("/service_types/2/plans?filter=future", () => stageController.getServiceCueRundown("2", "24"), t);
+    assert.equal((out as { planId?: string }).planId, "24", JSON.stringify(out));
+    assert.deepEqual([...new Set(asked.map((a) => a.account))], ["app-a"], "the rundown asked with no account, or another one");
+    assert.deepEqual(warned, []);
+  });
+
+  it("finishes the auto plan scan with the account it started under, and says nothing", async (t) => {
+    type1Plans = "past";
+    const { warned } = await across("/service_types/1/plans?filter=future", () => stageController.selectGlobalNextPlan(), t);
+    assert.deepEqual([...new Set(asked.map((a) => a.account))], ["app-a"], "the scan asked with no account, or another one");
+    assert.deepEqual(warned, [], "the scan started before the switch-off logged a failed read");
+  });
+
   it("finishes every service type's team positions with the account it started under", async (t) => {
     const { out, warned } = await across("/service_types?", () => stageController.listAllTeamPositions(), t);
     assert.deepEqual((out as { failed?: string[] }).failed, [], JSON.stringify(out));
     assert.deepEqual([...new Set(asked.map((a) => a.account))], ["app-a"], "the positions asked with no account, or another one");
     assert.deepEqual(warned, [], "positions started before the switch-off logged a failed read");
+  });
+});
+
+describe("reconnect windows read under an account no longer in use", () => {
+  const windows = () => (serviceWindow as unknown as { windows: unknown[] }).windows;
+
+  /** Start the windows read a switch to app-a makes, held at its first request, run
+   *  `meanwhile`, then let it finish. */
+  async function heldWindowsRead(t: { mock: unknown }, meanwhile: () => Promise<void>): Promise<string[]> {
+    type1Plans = "future";
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => (entered = resolve));
+    let release!: () => void;
+    hold = { match: "/service_types?", released: new Promise<void>((resolve) => (release = resolve)), entered };
+    await applyAccount("app-a");
+    await started;
+    await meanwhile();
+    const said = captureConsole(t as never, "log", "warn");
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    return said.filter((l) => l.startsWith("[stage-controller] reconnect windows"));
+  }
+
+  it("are not applied over Planning Center being switched off", async (t) => {
+    const said = await heldWindowsRead(t, () => switchOff());
+    assert.deepEqual(windows(), [], "a read started before the switch-off put its windows back");
+    assert.equal(serviceWindow.isKnown(), true);
+    assert.ok(!said.some((l) => l.includes("recomputed")), said.join(" / "));
+  });
+
+  it("are not applied over another account's, and never ask it about the last one's plans", async (t) => {
+    await heldWindowsRead(t, () => applyAccount("app-b"));
+    assert.deepEqual(
+      asked.filter((a) => a.account === "app-b" && a.url.includes("/plans/11/")),
+      [],
+      "the last account's read asked the new account about its plans",
+    );
+    // app-b lists two service types with a plan each, app-a one: two windows are app-b's.
+    assert.equal(windows().length, 2, "the new account's windows were replaced by the last one's");
   });
 });
