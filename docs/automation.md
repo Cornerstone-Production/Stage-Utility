@@ -845,7 +845,9 @@ arithmetic, so an item's time is one of two things:
 
 - **Exact** — a **plan time** whose name matches the item's title. Add one in PCO
   (Plan → Times) called `Doors` and the item called `Doors` is pinned to a real
-  clock that holds even when the service runs long.
+  clock that holds even when the service runs long. When several services share a
+  plan time name, the item takes the one nearest its own service start: the latest
+  at or before it, else the earliest after.
 - **Estimated** — otherwise, the service time plus the running total of item
   lengths, anchored on the `SERVICE START` header (a header whose title contains "service start", unless
   PRE, POST, BEFORE or COUNTDOWN TO comes directly before it). This matches the plan editor,
