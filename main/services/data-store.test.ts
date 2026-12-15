@@ -841,3 +841,52 @@ describe("update() skips the write when the mutator changed nothing", () => {
     assert.deepEqual(written.items, ["a"], "and must carry the rest of the record with it");
   });
 });
+
+describe("a file holding valid JSON of a kind the store does not keep", () => {
+  // A `null` settings.json made every boot exit: readers took the parsed null
+  // as the settings. It goes the way a file that will not parse goes: moved
+  // aside whole to `<file>.corrupt-*`, the defaults served, and saves taken.
+  // Refusing saves instead locked the store until someone edited the file:
+  // a null messages.json answered 503 to every message, restart or not.
+  for (const [what, json] of [["null", "null"], ["a number", "5"], ["a list", "[1, null]"]] as const) {
+    test(`${what} in an object store: moved aside whole, defaults, and saves taken`, async () => {
+      const { store, file } = freshStore();
+      await fs.mkdir(DATA_DIR, { recursive: true });
+      await fs.writeFile(file, json);
+      const errors: string[] = [];
+      const real = console.error;
+      console.error = (...a: unknown[]) => void errors.push(a.map(String).join(" "));
+      try {
+        assert.deepEqual(await store.load(), DEFAULTS);
+        assert.deepEqual(await store.load(), DEFAULTS);
+      } finally {
+        console.error = real;
+      }
+      const said = errors.filter((l) => l.startsWith(`[data-store] ${path.basename(file)} holds`));
+      assert.equal(said.length, 1, errors.join("\n"));
+      const aside = (await fs.readdir(DATA_DIR)).filter((f) => f.startsWith(`${path.basename(file)}.corrupt-`));
+      assert.equal(aside.length, 1, `copies: ${aside.join(", ")}`);
+      assert.ok(said[0]!.includes(aside[0]!), `the line does not name the copy: ${said[0]}`);
+      assert.equal(await fs.readFile(path.join(DATA_DIR, aside[0]!), "utf8"), json, "the copy lost the bytes");
+      assert.equal(store.refusingSaves(), null, "saves are refused");
+      await store.save({ count: 1, items: [] });
+      assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")), { count: 1, items: [] });
+    });
+  }
+
+  test("an object in a list store is the wrong kind too; a store may name the kinds it reads", async () => {
+    const name = `store-${n++}.json`;
+    await fs.mkdir(DATA_DIR, { recursive: true });
+    await fs.writeFile(path.join(DATA_DIR, name), "{}");
+    const real = console.error;
+    console.error = () => {};
+    try {
+      assert.deepEqual(await new DataStore<string[]>(name, [], "runtime").load(), []);
+    } finally {
+      console.error = real;
+    }
+    const both = `store-${n++}.json`;
+    await fs.writeFile(path.join(DATA_DIR, both), "[1]");
+    assert.deepEqual(await new DataStore<unknown>(both, {}, "runtime", { kinds: ["object", "list"] }).load(), [1]);
+  });
+});

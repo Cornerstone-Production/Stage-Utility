@@ -40,6 +40,7 @@
 
 import { readAppState } from "./app-state-reads.js";
 import { isAppStateRef } from "./app-state-sources.js";
+import { CachedRead } from "./cached-read.js";
 import { boundCuePairs, stateFor, type StateBinding } from "./cue-pairs.js";
 import { errorMessage } from "./errors.js";
 import { companionApi, type VariableResult } from "./companion-api.js";
@@ -249,9 +250,12 @@ export function addSettleListener(fn: (variable: string) => void): void {
 }
 
 class CueStates {
-  private cached: { at: number; answer: CueStatesAnswer } | null = null;
-  /** In-flight read, so two pollers arriving together read Companion once. */
-  private inFlight: Promise<CueStatesAnswer> | null = null;
+  /** One read shared, so two pollers arriving together read Companion once. */
+  private answer = new CachedRead<CueStatesAnswer>({
+    ttlMs: CUE_STATES_TTL_MS,
+    read: () => this.readOnce(),
+    now: () => cueStatesDeps.now(),
+  });
   /**
    * The last reason logged for each pair, so an unreachable Companion is one
    * line rather than one every ten seconds for the rest of the day.
@@ -290,22 +294,12 @@ class CueStates {
    * several pairs for one unplugged Companion.
    */
   async read(): Promise<CueStatesAnswer> {
-    return this.withSettling(await this.readCached());
+    return this.withSettling((await this.answer.get()).value);
   }
 
-  private async readCached(): Promise<CueStatesAnswer> {
-    const cached = this.cached;
-    if (cached && cueStatesDeps.now() - cached.at < CUE_STATES_TTL_MS) return cached.answer;
-    if (this.inFlight) return this.inFlight;
-    this.inFlight = this.readOnce().finally(() => {
-      this.inFlight = null;
-    });
-    return this.inFlight;
-  }
-
-  /** Forget the cached answer, so the next call reads Companion. */
+  /** Forget the cached answer, so the next call reads Companion and no read already out is kept. */
   invalidate(): void {
-    this.cached = null;
+    this.answer.invalidate();
   }
 
   /**
@@ -319,7 +313,7 @@ class CueStates {
   noteCommand(command: CueCommand): void {
     // Before the invalidate: what the variable last read is what the settle
     // re-read compares against to notice the device moving.
-    const last = this.cached?.answer.states.get(command.base)?.value ?? null;
+    const last = this.answer.peek()?.states.get(command.base)?.value ?? null;
     this.commands.set(command.base, { want: command.want, at: cueStatesDeps.now() });
     this.invalidate();
     this.startSettling(command, last);
@@ -505,13 +499,11 @@ class CueStates {
       states.set(pair.base, row);
     }
 
-    const answer: CueStatesAnswer = {
+    return {
       ok: [...states.values()].every((s) => s.state !== "unknown"),
       checkedAt: new Date(cueStatesDeps.now()).toISOString(),
       states,
     };
-    this.cached = { at: cueStatesDeps.now(), answer };
-    return answer;
   }
 
   /**

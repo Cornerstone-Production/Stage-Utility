@@ -86,7 +86,7 @@ const text: KeyCheck = (v, k) => {
 const texts: KeyCheck = (v, k) => textList(v, k);
 
 /** POST /api/checklist-sources' bounds, restored around: see boundedNames. */
-const checklistNames: KeyCheck = (v, k) => boundedNames(v, k, MAX_CHECKLIST_NAMES, MAX_CHECKLIST_NAME_LENGTH);
+const checklistNames: KeyCheck = (v, k) => boundedNames(v, k, MAX_CHECKLIST_NAMES, MAX_CHECKLIST_NAME_LENGTH, "settings");
 
 const oneOf =
   (...allowed: string[]): KeyCheck =>
@@ -339,7 +339,7 @@ const backupSchedule: KeyCheck = (v, k) => {
   // A path the save would refuse (a control character, or too long) is dropped, not
   // refused: backups go to the data directory, as with no destination at all.
   if (o.destination !== undefined && !isOneLine(o.destination, MAX_PATH_LENGTH)) {
-    restoredAround(`${k}.destination`, o.destination, "not a usable path; dropped, so backups go to the data directory");
+    restoredAround("settings", `${k}.destination`, o.destination, "not a usable path; dropped, so backups go to the data directory");
     o.destination = "";
   }
   // What runNow writes after a run: an ISO time, and the failure's message.

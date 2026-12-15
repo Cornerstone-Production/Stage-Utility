@@ -123,6 +123,18 @@ test("an unparseable legacy file is left in place rather than lost", async () =>
   await fs.stat(path.join(dataDir, "t8.json")); // still there for recovery
 });
 
+test("a legacy file of valid JSON that is not an object is left in place, and a null record is skipped", async () => {
+  // `parsed.services` on a null legacy file threw out of every read of the history.
+  for (const [i, json] of ["null", "5", "[1, null]"].entries()) {
+    await fs.writeFile(path.join(dataDir, `t8n${i}.json`), json);
+    assert.deepEqual(await make(`t8n${i}`, `t8n${i}.json`).list(), []);
+    assert.equal(await fs.readFile(path.join(dataDir, `t8n${i}.json`), "utf8"), json);
+  }
+  await fs.mkdir(path.join(dataDir, "t8r"), { recursive: true });
+  await fs.writeFile(path.join(dataDir, "t8r", "a.json"), "null");
+  assert.deepEqual(await make("t8r", "t8r.json").list(), []);
+});
+
 test("one unreadable record does not take the rest of the history with it", async () => {
   const s = make("t9", "t9.json");
   await s.upsert(rec("good", "2026-01-01T00:00:00.000Z"));

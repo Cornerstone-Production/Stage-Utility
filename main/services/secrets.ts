@@ -310,8 +310,11 @@ class SecretsStore {
    * the cache only moves once the bytes are down. A failure leaves the cache
    * byte-for-byte what a fresh load from disk would give, and is RETHROWN so the
    * caller can tell a save that landed from one that did not.
+   *
+   * `mutate` returns null to write nothing: a read-modify-write that finds
+   * nothing to change (see updateSecret).
    */
-  private async commit(mutate: (blob: SecretsBlob) => string[]): Promise<void> {
+  private async commit(mutate: (blob: SecretsBlob) => string[] | null): Promise<void> {
     // Outside the queue: the decrypt has nothing to serialise against, and
     // loadOnce already shares one in-flight read between concurrent callers.
     await this.load();
@@ -323,6 +326,7 @@ class SecretsStore {
       const base = this.cache ?? (await this.load());
       const next = externKeyed(structuredClone(base));
       const dropped = mutate(next);
+      if (dropped === null) return;
       try {
         await this.writeBlob(next);
       } catch (err) {
@@ -398,7 +402,17 @@ class SecretsStore {
   /** Set one field. Throws if the save did not reach disk, having changed
    *  nothing in memory — see commit(). */
   async setSecret(integrationId: string, key: string, value: string): Promise<void> {
-    await this.commit((blob) => putSlot(blob, integrationId, { ...textOf(blob[integrationId]), [key]: value }));
+    await this.updateSecret(integrationId, key, () => value);
+  }
+
+  /** Set one field to what `change` makes of its value as the write queue holds it, so no
+   *  save made since the caller last read is lost. null (or a throw) saves nothing. */
+  async updateSecret(integrationId: string, key: string, change: (current: string | undefined) => string | null): Promise<void> {
+    await this.commit((blob) => {
+      const slot = textOf(blob[integrationId]);
+      const value = change(slot[key]);
+      return value === null ? null : putSlot(blob, integrationId, { ...slot, [key]: value });
+    });
   }
 
   /** Replace a slot's text (see putSlot; none clears it). Same contract as setSecret. */

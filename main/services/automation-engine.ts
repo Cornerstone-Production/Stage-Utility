@@ -572,13 +572,19 @@ class AutomationEngine {
    * Switching a rule off takes it out of service, so it stops firing at once and
    * stays off if its save fails (see saved-list.ts). Every other change, switching
    * one on included, waits for its save.
+   *
+   * `patch` may be a function of the rule and the list as they stand when the
+   * save's turn comes, returning null to save nothing. A write decided from rules
+   * read before an await uses it to check that what it decided from is still
+   * there: built outside the turn, it overwrote an edit saved in between.
    */
-  async updateRule(id: string, patch: RulePatch): Promise<Rule[]> {
+  async updateRule(id: string, patch: RulePatch | ((rule: Rule, rules: readonly Rule[]) => RulePatch | null)): Promise<Rule[]> {
     this.assertRulesRead();
+    const build = typeof patch === "function" ? patch : () => patch;
     // The merged rule is what must be valid, and what is then applied: `ownedBy`
     // is merged once, by withOwner, for the check and for the write alike.
-    const merge = (list: readonly Rule[], r: Rule): Rule => {
-      const { ownedBy, ...rest } = patch;
+    const merge = (list: readonly Rule[], r: Rule, built: RulePatch): Rule => {
+      const { ownedBy, ...rest } = built;
       const merged = withOwner({ ...r, ...rest }, ownedBy);
       this.assertCueValid(merged, id, list);
       return merged;
@@ -586,17 +592,20 @@ class AutomationEngine {
     const asked = this.rules.find((x) => x.id === id);
     if (!asked) throw new Error(`Automation: unknown rule ${id}`);
     // Checked against the rules now, so a patch refused outright switches nothing off.
-    merge(this.rules, asked);
+    const first = build(asked, this.rules);
+    if (!first) return this.listRules();
+    merge(this.rules, asked, first);
     // What its turn saved: the rule before and after, or nothing if a newer removal took it.
     const turn: { saved?: { before: Rule; after: Rule } } = {};
     const change = (list: readonly Rule[]): readonly Rule[] => {
       const r = list.find((x) => x.id === id);
-      if (!r) return list;
-      const after = merge(list, r);
+      const built = r && build(r, list);
+      if (!r || !built) return list;
+      const after = merge(list, r, built);
       turn.saved = { before: r, after };
       return list.map((x) => (x.id === id ? after : x));
     };
-    await this.saved.update(id, patch.enabled === false, change, () => this.rulesChanged());
+    await this.saved.update(id, first.enabled === false, change, () => this.rulesChanged());
     if (!turn.saved) return this.listRules();
     const { before, after: r } = turn.saved;
     console.log(`[automation] rule updated "${scrub(r.name)}" (${scrub(id)})${scrub(ownerNote(before.ownedBy, r.ownedBy))}`);

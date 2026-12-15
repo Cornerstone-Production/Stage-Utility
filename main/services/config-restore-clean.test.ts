@@ -1,0 +1,73 @@
+// A restore cleans what a save would refuse rather than refusing the backup:
+// one bad field is dropped back to its default, and an entry nothing can use
+// is left out, each on one [config-snapshot] line. Only a file that is not
+// that store's file at all refuses. Every id and name is invented.
+
+import assert from "node:assert/strict";
+import * as fs from "node:fs/promises";
+import * as path from "node:path";
+import { describe, it } from "node:test";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
+
+const TMP = tempDataDir("stage-restore-clean-", { home: true });
+
+const { configSnapshot } = await import("./config-snapshot.js");
+const { captureConsole } = await import("./fixtures/capture-console.js");
+
+const bundle = (files: Record<string, unknown>) => ({ kind: "stage-utility-config", version: 1, createdAt: "2026-12-15T00:00:00.000Z", files });
+const onDisk = async (f: string) => JSON.parse(await fs.readFile(path.join(TMP, f), "utf8"));
+const said = (lines: string[]) => lines.filter((l) => l.startsWith("[config-snapshot] restore:"));
+
+describe("a restored presets.json", () => {
+  it("restores a blank name, keeps slots that are not a list, and leaves out an entry with no id", async (t) => {
+    const lines = captureConsole(t, "warn");
+    await configSnapshot.apply(bundle({
+      "presets.json": [
+        { id: "p-1", name: "  ", slots: [] },
+        { id: "p-2", name: "Band", slots: 5 },
+        { name: "No id", slots: [] },
+      ],
+    }));
+    assert.deepEqual(await onDisk("presets.json"), [
+      { id: "p-1", name: "Saved layout 1", slots: [] },
+      { id: "p-2", name: "Band", slots: 5 },
+    ]);
+    assert.equal(said(lines).length, 3, said(lines).join("\n"));
+  });
+});
+
+describe("a restored views.json", () => {
+  it("drops a bad field back to its default, and leaves out a view of a kind this app does not have", async (t) => {
+    const lines = captureConsole(t, "warn");
+    const main = { id: "v-1", name: "Main", kind: "custom", createdAt: "" };
+    await configSnapshot.apply(bundle({
+      "views.json": [
+        { ...main, hideChrome: 5, surface: "wall", boardId: 7 },
+        { id: "v-2", name: "Odd", kind: "nope", createdAt: "" },
+        { ...main, name: "Twice" },
+        { id: "constructor", name: "Proto", kind: "custom", createdAt: "" },
+      ],
+    }));
+    assert.deepEqual(await onDisk("views.json"), [main]);
+    assert.equal(said(lines).length, 6, said(lines).join("\n"));
+  });
+});
+
+describe("a restored slots.json", () => {
+  it("says what a load leaves aside or drops: an entry that is not a board map, and a junk pending merge", async (t) => {
+    const lines = captureConsole(t, "warn");
+    await configSnapshot.apply(bundle({
+      "slots.json": { version: 4, boards: {}, defaults: { junk: 7 }, overrides: {}, pendingMerges: { "b-2": 5 } },
+    }));
+    assert.equal((await onDisk("slots.json")).defaults.junk, 7);
+    const s = said(lines);
+    assert.ok(s.some((l) => l.includes("junk")), s.join("\n"));
+    assert.ok(s.some((l) => l.includes("pending board merge")), s.join("\n"));
+  });
+
+  it("refuses a root that is not a slots file at all (null is a file listed with no contents, left as it is)", async () => {
+    for (const root of [5, "slots"]) {
+      await assert.rejects(() => configSnapshot.apply(bundle({ "slots.json": root })), /the slots must be an object/);
+    }
+  });
+});

@@ -10,6 +10,7 @@
 
 import type { CalendarSelection } from "./calendar.js";
 import { externKeyed } from "./extern-keyed.js";
+import { isWalkable } from "./layout-object.js";
 import type { Rotation } from "./output-format.js";
 
 export type ViewKind =
@@ -1552,6 +1553,25 @@ export function isLayoutShape(v: unknown): v is LayoutDTO {
     typeof c.height === "number" && Number.isFinite(c.height)
   );
 }
+
+/** Every object in a layout tree one the walkers visit, at every depth. */
+function objectsReadable(objects: unknown): boolean {
+  return Array.isArray(objects) && objects.every((o) => isWalkable(o) && (o.children === undefined || objectsReadable(o.children)));
+}
+
+/**
+ * A layout as a ROUTE takes it: isLayoutShape, and every object (children
+ * included) an object with a `config` object. A null object or one with no
+ * config used to reach the controller and answer 500. Stored layouts and old
+ * bundles are held only to isLayoutShape, and the walkers skip what is not an
+ * object.
+ */
+export function isLayoutBody(v: unknown): v is LayoutDTO {
+  return isLayoutShape(v) && objectsReadable(v.objects);
+}
+
+export const LAYOUT_BODY_ERROR =
+  "body.layout must be an object with an objects array, every object having a config object, and a canvas of numeric width and height";
 
 /** A view's `slotsLayout` as PATCH /api/views/:id and a restore take it: an
  *  object, or null for the default. An array is neither. */

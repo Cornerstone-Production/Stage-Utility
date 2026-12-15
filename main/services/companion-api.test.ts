@@ -262,6 +262,52 @@ describe("fetchExport", () => {
     assert.ok(!r.ok && r.reason === "could not reach http://10.0.0.5:8000");
   });
 
+  test("a read of the old host that lands after a host change is never served", async () => {
+    // Host saved wrong, a picker reading it, then the right host saved. The old
+    // read landing later cached another Companion's buttons for five minutes.
+    target({ host: "10.0.0.9", port: 8000 });
+    let release = () => {};
+    const held = new Promise<void>((r) => (release = r));
+    stub(async () => {
+      await held;
+      return Response.json(companionExportFixture());
+    });
+    const out = companionApi.fetchExport();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    companionApi.invalidate();
+    target({ host: "10.0.0.5", port: 8000 });
+    const fresh = companionExportFixture() as { pages: Record<string, unknown> };
+    for (const id of Object.keys(fresh.pages).slice(1)) delete fresh.pages[id];
+    const calls = stub(() => Response.json(fresh));
+    const forced = companionApi.fetchExport({ force: true });
+    release();
+    const [late, now] = await Promise.all([out, forced]);
+    const cached = await companionApi.fetchExport();
+
+    assert.deepEqual(calls.map((c) => c.url), ["http://10.0.0.5:8000/int/export/full?format=json"], "the new host was never read");
+    assert.ok(now.ok && late.ok && cached.ok);
+    assert.equal(late.buttons.length, now.buttons.length, "the caller got the old host's export");
+    assert.equal(cached.buttons.length, now.buttons.length, "the old host's export was cached");
+  });
+
+  test("a forced read (Test) does not join a read already out", async () => {
+    target({ host: "10.0.0.9", port: 8000 });
+    let release = () => {};
+    const held = new Promise<void>((r) => (release = r));
+    const calls = stub(async () => {
+      await held;
+      return Response.json(companionExportFixture());
+    });
+    const first = companionApi.fetchExport();
+    await new Promise((resolve) => setImmediate(resolve));
+    const forced = companionApi.fetchExport({ force: true });
+    await new Promise((resolve) => setImmediate(resolve));
+    release();
+    await Promise.all([first, forced]);
+    assert.equal(calls.length, 2, "Test reused the request already out");
+  });
+
   test("a password-protected Companion says so, rather than just 401", async () => {
     target({ host: "10.0.0.5", port: 8000 });
     stub(() => new Response("", { status: 401 }));
@@ -384,6 +430,30 @@ describe("readConnections", () => {
       { total: 4, enabled: 3, ok: 1, unknown: 1, error: 1 },
     );
     assert.equal(r.health.worst, "error");
+  });
+
+  test("a list read from the old host that lands after a host change is not cached", async () => {
+    // It would sit on the row as "12 of 52 in error" about a box this app no
+    // longer talks to, after the host change cleared it.
+    target({ host: "10.0.0.9", port: 8000 });
+    let release = () => {};
+    const held = new Promise<void>((r) => (release = r));
+    stub(async () => {
+      await held;
+      return Response.json(connectionsBody());
+    });
+    const out = companionApi.readConnections();
+    await new Promise((resolve) => setImmediate(resolve));
+    companionApi.invalidate();
+    target({ host: "10.0.0.5", port: 8000 });
+    const calls = stub(() => Response.json((connectionsBody() as unknown[]).slice(0, 1)));
+    release();
+    const late = await out;
+    const cached = await companionApi.readConnections();
+    assert.ok(late.ok && cached.ok);
+    assert.equal(late.health.total, 1, "the caller got the old host's list");
+    assert.equal(cached.health.total, 1, "the old host's list was cached");
+    assert.equal(calls.length, 1);
   });
 
   // A Companion that accepts the connection and never answers holds the hourly

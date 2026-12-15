@@ -58,7 +58,13 @@ export function takeSwitchedOnByRead(): OscTargetConfig[] {
 export const oscStore = new DataStore<OscTargetConfig[]>("osc-targets.json", [], "config", {
   restoreCheck: checked((raw) => targetEntries(raw, "the OSC targets")),
   normalize: (raw) => {
-    const { list, switchedOn } = readAsSwitchedOn(raw);
+    // An entry that is not a target (a hand edit) is left out, and said once:
+    // reading `host` off a null one made every boot exit.
+    const targets = raw.filter(isRecord);
+    if (targets.length !== raw.length) {
+      console.warn(`[osc] osc-targets.json holds ${scrub(raw.length - targets.length)} entry(s) that are not targets; they are left out, and the next save of the targets drops them`);
+    }
+    const { list, switchedOn } = readAsSwitchedOn(targets);
     switchedOnByRead = switchedOn;
     return list;
   },

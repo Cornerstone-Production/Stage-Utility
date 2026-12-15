@@ -60,12 +60,12 @@ export const serviceCueConfigStore = new DataStore<ServiceCueConfig>(
     restoreCheck: checked((raw) => {
       const file = asObject(raw, "the ServiceCue config");
       if (!Array.isArray(file.serviceTypeIds)) {
-        restoredAround("servicecue-config.json serviceTypeIds", file.serviceTypeIds, "restored as no service types");
+        restoredAround("servicecue", "servicecue-config.json serviceTypeIds", file.serviceTypeIds, "restored as no service types");
         return { serviceTypeIds: [] };
       }
       const ids = file.serviceTypeIds.filter((id): id is string => typeof id === "string");
       if (ids.length !== file.serviceTypeIds.length) {
-        restoredAround("servicecue-config.json serviceTypeIds", file.serviceTypeIds.filter((id) => typeof id !== "string"), "dropped, as they are not text");
+        restoredAround("servicecue", "servicecue-config.json serviceTypeIds", file.serviceTypeIds.filter((id) => typeof id !== "string"), "dropped, as they are not text");
       }
       return { serviceTypeIds: ids };
     }),

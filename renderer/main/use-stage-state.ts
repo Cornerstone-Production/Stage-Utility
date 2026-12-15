@@ -7,6 +7,7 @@ import { applyFavicon } from "../lib/apply-favicon";
 import { setDisplayHourCycle, setDisplayTimeZone } from "../lib/clock-format";
 import { currentSlug, isPreviewSlug } from "./preview-url";
 import { errorMessage } from "@main/services/errors";
+import { readableObjects } from "@main/services/layout-walk";
 import { logReadFailure } from "../lib/client-log";
 import { DOCS_CHANNEL, type DocsFrameData } from "@main/types/servicecue-publish";
 
@@ -148,7 +149,28 @@ function adoptState(next: StageState): void {
     next.appLogoMonochrome,
     next.appIconArt ? { art: next.appIconArt, background: next.appIconTabBackground } : null,
   );
-  publish({ state: next, isLoading: false, error: null });
+  publish({ state: readableViews(next), isLoading: false, error: null });
+}
+
+/**
+ * The state with every view's layout objects as a renderer can draw them: an
+ * entry the server holds that is not a layout object (a hand-edited or restored
+ * views.json: `null`, or an object with no config) is left out here, once, so
+ * no surface, embed or editor meets it. The server keeps it in the file. The
+ * same object back when there was nothing to leave out.
+ */
+export function readableViews(state: StageState): StageState {
+  if (!Array.isArray(state.views)) return state;
+  let changed = false;
+  const views = state.views.map((v) => {
+    const objects: unknown = v?.layout?.objects;
+    if (!Array.isArray(objects)) return v;
+    const readable = readableObjects(objects);
+    if (readable === objects) return v;
+    changed = true;
+    return { ...v, layout: { ...v.layout!, objects: readable } };
+  });
+  return changed ? { ...state, views } : state;
 }
 
 /**

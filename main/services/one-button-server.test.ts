@@ -947,6 +947,33 @@ describe("POST /api/automation/owned-press", () => {
     assert.equal(rules[0]!.id, first.rule.id);
   });
 
+  test("a rewrite lands on the trigger as it is when its save's turn comes, not as the plan read it", async () => {
+    // A reconcile rename or a learned state still saving when the pick is written: a
+    // trigger copied from the plan's snapshot put the old params back over it.
+    const first = (await write({ viewId: "v-booth", objectId: "fresh-race" })).json as { cue: string; rule: Rule };
+    const real = automationEngine.updateRule.bind(automationEngine);
+    let raced = false;
+    automationEngine.updateRule = (id, patch) => {
+      if (!raced && id === first.rule.id) {
+        raced = true;
+        const rule = automationEngine.listRules().find((x) => x.id === id)!;
+        void real(id, { trigger: { ...rule.trigger, params: { ...rule.trigger.params, stateCandidates: "Lighting:status" } } });
+      }
+      return real(id, patch);
+    };
+    try {
+      const again = await write({ viewId: "v-booth", objectId: "fresh-race" }, { cue: first.cue, target: { name: "Repicked", action: logMessage("changed") } });
+      assert.equal(again.status, 200);
+    } finally {
+      automationEngine.updateRule = real;
+    }
+    assert.ok(raced, "the rewrite never saved, so nothing raced it");
+    const [rule] = await ownedBy("fresh-race");
+    assert.equal(rule!.action.params.message, "changed");
+    assert.equal(rule!.trigger.params.says, "Repicked");
+    assert.equal(rule!.trigger.params.stateCandidates, "Lighting:status", "the rewrite put back the trigger params from before a save still landing");
+  });
+
   test("a command another Button also presses is not rewritten: this Button gets a new one and the other keeps the old", async () => {
     const first = (await write({ viewId: "v-booth", objectId: "fresh-3" })).json as { cue: string; rule: Rule };
     const again = await write({ viewId: "v-booth", objectId: "fresh-3" }, {
@@ -968,7 +995,7 @@ describe("POST /api/automation/owned-press", () => {
     const first = (await write({ viewId: "v-booth", objectId: "fresh-7" })).json as { cue: string; rule: Rule };
     const real = automationEngine.updateRule.bind(automationEngine);
     automationEngine.updateRule = async (id, patch) => {
-      if (patch.ownedBy) throw new Error("disk full");
+      if (typeof patch !== "function" && patch.ownedBy) throw new Error("disk full");
       return real(id, patch);
     };
     const lines = captureConsole(t, "warn");
