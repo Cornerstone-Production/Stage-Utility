@@ -828,6 +828,7 @@ export const AUTOMATION_TRIGGERS: Record<string, TriggerDef> = externKeyed({
         key: "argument",
         label: "Argument",
         type: "number",
+        integer: true,
         min: 0,
         max: 7,
         optional: true,
@@ -944,6 +945,7 @@ export const AUTOMATION_TRIGGERS: Record<string, TriggerDef> = externKeyed({
         key: "minutes",
         label: "Minutes before",
         type: "number",
+        integer: true,
         min: 1,
         max: 1440,
         help: "Keep this inside the reconnect lead time (Advanced) or the gear may still be off.",
@@ -1100,7 +1102,7 @@ export const AUTOMATION_TRIGGERS: Record<string, TriggerDef> = externKeyed({
     label: "A pack's battery falls below",
     channel: "slots:devices",
     params: [
-      { key: "threshold", label: "Battery (%)", type: "number", min: 0, max: 100 },
+      { key: "threshold", label: "Battery (%)", type: "number", integer: true, min: 0, max: 100 },
       { key: "slot", label: "Mic", type: "string", optional: true, help: "The device's name, as its receiver channel names it. Leave blank for any." },
     ],
     help: "A pack going offline does not fire this — a missing reading is unknown, not low.",
@@ -1114,7 +1116,7 @@ export const AUTOMATION_TRIGGERS: Record<string, TriggerDef> = externKeyed({
     label: "A pack's RF falls below",
     channel: "slots:devices",
     params: [
-      { key: "threshold", label: "RF bars", type: "number", min: 0, max: 5 },
+      { key: "threshold", label: "RF bars", type: "number", integer: true, min: 0, max: 5 },
       { key: "slot", label: "Mic", type: "string", optional: true, help: "The device's name, as its receiver channel names it. Leave blank for any." },
     ],
     help: "A pack going offline does not fire this — a missing reading is unknown, not low.",
@@ -1127,7 +1129,7 @@ export const AUTOMATION_TRIGGERS: Record<string, TriggerDef> = externKeyed({
     id: "service.running-over",
     label: "The service runs over plan by",
     channel: "service-timeline:history",
-    params: [{ key: "minutes", label: "Minutes over", type: "number", min: 1, max: 120 }],
+    params: [{ key: "minutes", label: "Minutes over", type: "number", integer: true, min: 1, max: 120 }],
     help: "Measured across finished items, so it is checked as each item ends. Only ever measured within one service.",
     didFire: (prev, next, params) => {
       // Both readings must be the SAME occurrence. This channel carries any
@@ -1226,6 +1228,7 @@ export const AUTOMATION_TRIGGERS: Record<string, TriggerDef> = externKeyed({
         key: "offsetMinutes",
         label: "Offset (minutes)",
         type: "number",
+        integer: true,
         min: -720,
         max: 720,
         help: "Negative fires before, positive after.",

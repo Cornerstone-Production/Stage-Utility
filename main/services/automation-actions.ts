@@ -213,9 +213,9 @@ export const AUTOMATION_ACTIONS: Record<string, ActionDef> = externKeyed({
       "For a sequence, make a Companion button that runs the sequence and press that: one action is one press, " +
       "so a rule can never half-run a chain.",
     params: [
-      { key: "page", label: "Page", type: "number", min: 1, max: 999 },
-      { key: "row", label: "Row", type: "number", min: 0, max: 99 },
-      { key: "col", label: "Column", type: "number", min: 0, max: 99 },
+      { key: "page", label: "Page", type: "number", integer: true, min: 1, max: 999 },
+      { key: "row", label: "Row", type: "number", integer: true, min: 0, max: 99 },
+      { key: "col", label: "Column", type: "number", integer: true, min: 0, max: 99 },
       {
         key: "label",
         label: "Button label",
@@ -230,9 +230,13 @@ export const AUTOMATION_ACTIONS: Record<string, ActionDef> = externKeyed({
       // companion-fingerprint.ts.
     ],
     run: async (params, ctx) => {
-      const page = Number(params.page);
-      const row = Number(params.row);
-      const col = Number(params.col);
+      // Number("") is 0, so a blank row would press a button nobody named: a
+      // coordinate is a number, or the text of one, never blank.
+      const coordinate = (v: unknown) =>
+        typeof v === "number" || (typeof v === "string" && v.trim() !== "") ? Number(v) : NaN;
+      const page = coordinate(params.page);
+      const row = coordinate(params.row);
+      const col = coordinate(params.col);
       if (![page, row, col].every(Number.isFinite)) {
         return fail("no Companion button chosen");
       }

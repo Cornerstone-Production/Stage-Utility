@@ -49,6 +49,45 @@ describe("validateParams — string", () => {
   });
 });
 
+describe("validateParams — a string is one bounded line", () => {
+  const spec: ParamDef = { key: "message", label: "Message", type: "string" };
+  const optional: ParamDef = { ...spec, optional: true };
+
+  test("a line break is refused, required or optional", () => {
+    for (const s of [spec, optional]) {
+      assert.deepEqual(validateParams([s], { message: "one\ntwo" }), [
+        { key: "message", message: "Must be one line of at most 500 characters" },
+      ]);
+    }
+  });
+
+  test("past 500 characters is refused, exactly 500 is not", () => {
+    assert.equal(validateParams([spec], { message: "a".repeat(501) }).length, 1);
+    assert.deepEqual(validateParams([spec], { message: "a".repeat(500) }), []);
+  });
+});
+
+describe("validateParams — an integer param is a whole number", () => {
+  const spec: ParamDef = { key: "row", label: "Row", type: "number", integer: true, min: 0, max: 99 };
+
+  test("a fraction is refused, a whole number and its text are not", () => {
+    assert.deepEqual(validateParams([spec], { row: 1.5 }), [{ key: "row", message: "Must be a whole number" }]);
+    assert.deepEqual(validateParams([spec], { row: "2.5" }), [{ key: "row", message: "Must be a whole number" }]);
+    assert.deepEqual(validateParams([spec], { row: 2 }), []);
+    assert.deepEqual(validateParams([spec], { row: "2" }), []);
+  });
+
+  test("a param that does not say integer still takes a fraction", () => {
+    assert.deepEqual(validateParams([{ ...spec, integer: undefined }], { row: 1.5 }), []);
+  });
+
+  test("a blank of spaces is missing, not zero; true and a list are not numbers", () => {
+    assert.deepEqual(validateParams([spec], { row: "  " }), [{ key: "row", message: "Required" }]);
+    assert.deepEqual(validateParams([spec], { row: true }), [{ key: "row", message: "Must be a number" }]);
+    assert.deepEqual(validateParams([spec], { row: [] }), [{ key: "row", message: "Must be a number" }]);
+  });
+});
+
 describe("validateParams — number", () => {
   const spec: ParamDef = { key: "threshold", label: "Threshold (dB)", type: "number", min: 0, max: 140 };
 

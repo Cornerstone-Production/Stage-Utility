@@ -13,6 +13,9 @@ export interface ParamDef {
   type: "number" | "string" | "enum" | "multi-enum" | "key-value";
   min?: number;
   max?: number;
+  /** A "number" that is a count, an index or a coordinate: 1.5 is not one. Checked
+   *  wherever params are, so a rule save and a console press refuse it alike. */
+  integer?: boolean;
   options?: { value: string; label: string }[];
   /** Options that can only be known at runtime (targets, service types, commands). */
   optionsFrom?:

@@ -28,7 +28,11 @@
 
 import type { ParamDef } from "../types/automation.js";
 import { plural } from "./plural.js";
-import { isRecord } from "../types/is-record.js";
+import { isOneLine, isRecord } from "../types/is-record.js";
+
+/** The longest a text param may be. Every one is typed into a one-line box: a
+ *  value past this, or with a line break in it, came from a hand-built request. */
+export const MAX_PARAM_TEXT = 500;
 
 export interface ParamIssue {
   key: string;
@@ -131,22 +135,30 @@ export function validateParams(specs: ParamDef[], params: Record<string, unknown
     const value = params[spec.key];
     switch (spec.type) {
       case "string": {
-        if (spec.optional) break;
-        if (String(value ?? "").trim() !== "") break;
-        issues.push({ key: spec.key, message: requiredMessage(spec) });
+        const text = String(value ?? "");
+        if (text !== "" && !isOneLine(text, MAX_PARAM_TEXT)) {
+          issues.push({ key: spec.key, message: `Must be one line of at most ${MAX_PARAM_TEXT} characters` });
+        } else if (!spec.optional && text.trim() === "") {
+          issues.push({ key: spec.key, message: requiredMessage(spec) });
+        }
         break;
       }
 
       case "number": {
-        const present = value !== undefined && value !== null && value !== "";
+        const present = value !== undefined && value !== null && !(typeof value === "string" && value.trim() === "");
         if (!present) {
           if (spec.optional) break; // resolves to numberParamDefault(spec), always in range
           issues.push({ key: spec.key, message: requiredMessage(spec) });
           break;
         }
-        const n = Number(value);
+        // Number(true) is 1 and Number([]) is 0: only a number or its text is one.
+        const n = typeof value === "number" || typeof value === "string" ? Number(value) : NaN;
         if (!Number.isFinite(n)) {
           issues.push({ key: spec.key, message: "Must be a number" });
+          break;
+        }
+        if (spec.integer && !Number.isInteger(n)) {
+          issues.push({ key: spec.key, message: "Must be a whole number" });
           break;
         }
         if ((spec.min !== undefined && n < spec.min) || (spec.max !== undefined && n > spec.max)) {
@@ -293,6 +305,15 @@ export function ruleIssues(
   out.push(...simpleStepIssues("action", lookup, rule.action.id, rule.action.params, unknownSteps));
 
   return out;
+}
+
+/** One sentence for every bad field of one step ("Row: Must be a whole number;
+ *  ..."), or null when it is good: what a caller that refuses outright, rather
+ *  than saving a rule turned off, tells its caller. */
+export function paramProblem(specs: ParamDef[], params: Record<string, unknown>): string | null {
+  const issues = validateParams(specs, params);
+  if (issues.length === 0) return null;
+  return issues.map((i) => `${fieldLabel(specs, i.key)}: ${i.message}`).join("; ");
 }
 
 /** A step no registry entry answers for: never chosen, or one this version does not have. */

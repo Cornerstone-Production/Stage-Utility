@@ -108,6 +108,11 @@ yourself, or one that was never turned on in the first place, stays off — fixi
 the field only clears the badge, and the switch in front of you is always the
 last word on whether the rule runs.
 
+A text param is one line of at most 500 characters, and a number the field calls
+a count or coordinate (a Companion page, row or column, a number of minutes) is a
+whole number. `POST /api/action/invoke` applies the same checks to its `params`
+but refuses instead of saving: a `400` whose `error` names each field.
+
 A stored rule whose trigger, condition or action is missing, or names one this
 build does not have (a hand-edited rules file, or a step a later release
 removed), is kept and never runs. The list counts that step as a field needing
