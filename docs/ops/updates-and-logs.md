@@ -40,7 +40,10 @@ when no published release is among the checkout's tags, since nothing older woul
 left to update to. The
 `[updater]` log says `v1.28.0 is tagged but its release is not published yet; waiting
 for it` once per tag, and `could not read the published releases; choosing among all
-tags` once per outage.
+tags` once per outage. Every GitHub API read refuses a redirect and stops reading an
+answer over 4 MB; either fails that read with why (`GitHub answered <url> with a
+redirect, which is refused`, `GitHub's answer for <url> is over 4 MB; not read`) on the
+`[updater]` line of whatever asked.
 
 The server stays alive through pull/install/build, polling two files the script
 writes (`update-progress.json`, `update-result.json`) and broadcasting sub-phase

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { fetchReleaseByTag, fetchReleases, fetchTagCommit, packagedUpdateStatus, parseReleases, clearReleaseCache } from "./release-check.js";
+import { GITHUB_ANSWER_MAX_BYTES, fetchReleaseByTag, fetchReleases, fetchTagCommit, packagedUpdateStatus, parseReleases, clearReleaseCache } from "./release-check.js";
 
 // Shaped like the GitHub releases API: newest first, one object per release.
 // `prerelease` is here because GitHub sends it, not because it is read — the
@@ -435,4 +435,48 @@ describe("fetchTagCommit, for the update script's tag check", () => {
     await assert.rejects(fetchTagCommit("v1.9.4", async () => answer({ object: { type: "commit", sha: "not-a-sha" } })), /names no commit/);
     await assert.rejects(fetchTagCommit("v1.9.4", async () => answer({ object: { type: "tree", sha: C } })), /names no commit/);
   });
+});
+
+// Every GitHub API read the updater makes refuses redirects and stops reading
+// past 4 MB: the releases list, the newest stable, a release by tag and a tag's
+// ref. They share one request path; this checks each of the four reaches it.
+describe("the GitHub API reads refuse redirects and cap the answer", () => {
+  const C = "c".repeat(40);
+  type Init = { redirect?: string };
+  const reads: [string, (f: Parameters<typeof fetchReleases>[0]) => Promise<unknown>, unknown][] = [
+    ["the releases list and the newest stable", (f) => fetchReleases(f), [gh("v1.9.4")]],
+    ["a release by tag", (f) => fetchReleaseByTag("v1.9.4", f), gh("v1.9.4")],
+    ["a tag's ref", (f) => fetchTagCommit("v1.9.4", f), { object: { type: "commit", sha: C } }],
+  ];
+
+  for (const [name, read, answer] of reads) {
+    it(`${name}: every request asks fetch to refuse redirects`, async () => {
+      clearReleaseCache();
+      const inits: Init[] = [];
+      await read(async (url, init) => {
+        inits.push(init);
+        return { ok: true, status: 200, text: async () => JSON.stringify(url.endsWith("/latest") ? gh("v1.9.4") : answer) };
+      });
+      assert.ok(inits.length > 0);
+      assert.deepEqual(inits.map((i) => i.redirect), inits.map(() => "error"));
+    });
+
+    it(`${name}: a refused redirect says so`, async () => {
+      clearReleaseCache();
+      await assert.rejects(
+        read(async () => {
+          throw new TypeError("fetch failed", { cause: new Error("unexpected redirect") });
+        }),
+        /with a redirect, which is refused/,
+      );
+    });
+
+    it(`${name}: an answer over the cap is not read`, async () => {
+      clearReleaseCache();
+      const huge = " ".repeat(GITHUB_ANSWER_MAX_BYTES + 1);
+      await assert.rejects(read(async () => new Response(huge, { status: 200 })), /is over 4 MB; not read/);
+      clearReleaseCache();
+      await assert.rejects(read(async () => ({ ok: true, status: 200, text: async () => huge })), /is over 4 MB; not read/);
+    });
+  }
 });
