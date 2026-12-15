@@ -3615,6 +3615,35 @@ describe("a bound cue does not press when the device is already there", () => {
     assert.equal(String(body.detail), "already on (just pressed)");
   });
 
+  test("a repeat whose read overlapped a press that then failed says it failed, not already on", async () => {
+    // The repeat's read is in flight when the first call's press starts. After
+    // the read it must join that press, not answer "just pressed" off the
+    // press being in flight and miss that it failed.
+    await withPair();
+    variables.projectors_state = "off";
+    const read = holdCompanion(/custom-variable/);
+    const press = holdCompanion(/\/press/, { fail: true });
+    try {
+      const first = call("projectors_on");
+      const second = call("projectors_on");
+      await read.arrived;
+      await new Promise((r) => setTimeout(r, 30));
+      read.release();
+      await press.arrived;
+      await new Promise((r) => setTimeout(r, 30));
+      press.release();
+      await first;
+      const body = (await second).json as Record<string, unknown>;
+      assert.equal(body.ok, false, `the repeat answered ${JSON.stringify(body)} for a press that failed`);
+      assert.equal(presses.length, 0, "the repeat pressed after the press it overlapped failed");
+    } finally {
+      read.release();
+      press.release();
+      press.restore();
+      read.restore();
+    }
+  });
+
   // ── The settle window ───────────────────────────────────────────────────────
   //
   // Companion polls the device on its own interval, so for a second or two
