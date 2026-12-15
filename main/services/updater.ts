@@ -848,7 +848,9 @@ export class Updater {
       try {
         pinned = releaseCommitFrom(release.assets);
       } catch (err) {
-        throw new Error(`Cannot update to ${tag}: ${errorMessage(err)}, so the commit it was released from is not known.`, { cause: err });
+        const refusal = `Cannot update to ${tag}: ${errorMessage(err)}, so the commit it was released from is not known.`;
+        this.logEvent(`refusing ${tag}: ${errorMessage(err)}`);
+        throw new Error(refusal, { cause: err });
       }
       if (pinned) return pinned;
     }

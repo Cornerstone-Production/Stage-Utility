@@ -334,7 +334,7 @@ describe("the commit a checkout's update is checked against", () => {
   });
 
   it("a release whose release-commit assets name no single commit refuses the update, and nothing is spawned", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+    const lines = captureConsole(t, "log", "warn");
     let spawned = false;
     const capture = (() => {
       spawned = true;
@@ -348,6 +348,7 @@ describe("the commit a checkout's update is checked against", () => {
     await u.checkForUpdate();
     await assert.rejects(u.applyUpdate(), /^Error: Cannot update to v1\.10\.0-beta\.31: the release has 2 release-commit-\* asset\(s\) that do not name one commit/);
     assert.equal(spawned, false);
+    assert.ok(lines.some((l) => /^\[updater\] refusing v1\.10\.0-beta\.31: the release has 2 release-commit-\* asset/.test(l)), JSON.stringify(lines));
   });
 
   it("goes ahead unchecked when GitHub cannot say, and logs why", async (t: TestContext) => {
