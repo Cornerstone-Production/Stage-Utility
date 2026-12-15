@@ -535,22 +535,24 @@ function splCrossed(
   return crossed(splLevel(prev, meter, metric), splLevel(next, meter, metric), Number(params.threshold), dir);
 }
 
-/** slots:devices broadcasts Record<slotId, DeviceStatus>; the label a rule names
- *  is the device's own `name`, and a reading is null when the pack is offline. */
-type Dev = { name?: string | null; battery?: unknown; rfBars?: unknown };
-const asDevices = (v: unknown): Dev[] =>
-  v && typeof v === "object" && !Array.isArray(v) ? Object.values(v as Record<string, Dev>) : [];
+/** slots:devices broadcasts Record<slotId, SlotDevice> (stage-controller's
+ *  broadcastDevices). `name` is the bound device's own name, `battery` is a
+ *  percentage and `rf` is 0-5 bars; each is null when the pack is offline. */
+type Dev = { name?: string | null; battery?: unknown; rf?: unknown };
+const asDevices = (v: unknown): [string, Dev][] =>
+  v && typeof v === "object" && !Array.isArray(v) ? Object.entries(v as Record<string, Dev>) : [];
 
-/** Readings by device name for the watched slot (all slots when `slot` is blank).
+/** Readings by slot id for the watched device (every device when `name` is blank).
+ *  Paired by slot id so two slots sharing a device are each their own baseline.
  *  A pack with no reading is omitted entirely: unknown is not a low value. */
-function deviceReadings(v: unknown, slot: string, field: "battery" | "rfBars"): Map<string, number> {
+function deviceReadings(v: unknown, name: string, field: "battery" | "rf"): Map<string, number> {
   const out = new Map<string, number>();
-  for (const d of asDevices(v)) {
-    const name = (d?.name ?? "").trim();
-    if (!name) continue;
-    if (slot && name !== slot) continue;
+  for (const [slotId, d] of asDevices(v)) {
+    const deviceName = (typeof d?.name === "string" ? d.name : "").trim();
+    if (!deviceName) continue;
+    if (name && deviceName !== name) continue;
     const n = d[field];
-    if (typeof n === "number" && Number.isFinite(n)) out.set(name, n);
+    if (typeof n === "number" && Number.isFinite(n)) out.set(slotId, n);
   }
   return out;
 }
@@ -559,14 +561,14 @@ function deviceReadings(v: unknown, slot: string, field: "battery" | "rfBars"): 
 function deviceCrossedBelow(
   prev: unknown,
   next: unknown,
-  slot: string,
-  field: "battery" | "rfBars",
+  name: string,
+  field: "battery" | "rf",
   th: number,
 ): boolean {
   if (!Number.isFinite(th)) return false;
-  const before = deviceReadings(prev, slot, field);
-  for (const [name, b] of deviceReadings(next, slot, field)) {
-    const a = before.get(name);
+  const before = deviceReadings(prev, name, field);
+  for (const [slotId, b] of deviceReadings(next, name, field)) {
+    const a = before.get(slotId);
     if (a === undefined) continue; // no baseline for this pack
     if (a >= th && b < th) return true;
   }
@@ -1101,7 +1103,7 @@ export const AUTOMATION_TRIGGERS: Record<string, TriggerDef> = externKeyed({
     channel: "slots:devices",
     params: [
       { key: "threshold", label: "Battery (%)", type: "number", min: 0, max: 100 },
-      { key: "slot", label: "Mic", type: "string", optional: true, help: "The mic's name. Leave blank for any." },
+      { key: "slot", label: "Mic", type: "string", optional: true, help: "The device's name, as its receiver channel names it. Leave blank for any." },
     ],
     help: "A pack going offline does not fire this — a missing reading is unknown, not low.",
     didFire: (prev, next, params) => {
@@ -1115,11 +1117,11 @@ export const AUTOMATION_TRIGGERS: Record<string, TriggerDef> = externKeyed({
     channel: "slots:devices",
     params: [
       { key: "threshold", label: "RF bars", type: "number", min: 0, max: 5 },
-      { key: "slot", label: "Mic", type: "string", optional: true, help: "The mic's name. Leave blank for any." },
+      { key: "slot", label: "Mic", type: "string", optional: true, help: "The device's name, as its receiver channel names it. Leave blank for any." },
     ],
     help: "A pack going offline does not fire this — a missing reading is unknown, not low.",
     didFire: (prev, next, params) => {
-      return deviceCrossedBelow(prev, next, String(params.slot ?? "").trim(), "rfBars", Number(params.threshold));
+      return deviceCrossedBelow(prev, next, String(params.slot ?? "").trim(), "rf", Number(params.threshold));
     },
   }),
 

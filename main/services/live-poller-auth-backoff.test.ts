@@ -29,7 +29,7 @@ tempDataDir("stage-poller-", { home: true });
 
 const { livePoller } = await import("./live-poller.js");
 const { stageController } = await import("./stage-controller.js");
-const { PcoAuthError } = await import("./pco-service.js");
+const { PcoAuthError } = await import("./pco-http.js");
 const { serviceWindow } = await import("./service-window.js");
 
 const realFetchLive = stageController.fetchLive.bind(stageController);

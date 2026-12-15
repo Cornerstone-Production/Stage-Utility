@@ -14,9 +14,11 @@ import { setPcoAccount } from "./fixtures/pco-request.js";
 tempDataDir("stage-service-times-", { home: true });
 
 const { stageController, UNKNOWN_HOLD_MS } = await import("./stage-controller.js");
-const { pcoService } = await import("./pco-service.js");
+const { pcoHttp } = await import("./pco-http.js");
+const { pcoLive } = await import("./pco-live.js");
+const { pcoServicesApi } = await import("./pco-services-api.js");
 // As integrationManager.init() does at boot: Planning Center's credentials are loaded (none here).
-pcoService.configure(null, null);
+pcoHttp.configure(null, null);
 // Wires the controller's auto-update to the update lock's check, as server.ts does.
 const { restartLock } = await import("./service-activity.js");
 const { serviceWindow } = await import("./service-window.js");
@@ -30,12 +32,13 @@ type Mutable = {
   liveStale: boolean;
 };
 const ctl = stageController as unknown as Mutable;
-const pco = pcoService as unknown as Record<string, unknown>;
+const pco = pcoServicesApi as unknown as Record<string, unknown>;
+const liveSvc = pcoLive as unknown as Record<string, unknown>;
 const real = {
   listServiceTypes: pco.listServiceTypes,
   listUpcomingPlans: pco.listUpcomingPlans,
-  listPlanTimes: pco.listPlanTimes,
-  getLive: pco.getLive,
+  listPlanTimes: liveSvc.listPlanTimes,
+  getLive: liveSvc.getLive,
 };
 
 const soon = Date.now() + 3_600_000;
@@ -45,7 +48,7 @@ function answering(opts: { plans?: "fail"; times?: "fail" } = {}) {
     if (opts.plans === "fail") throw new Error("429");
     return [{ id: "p1" }];
   };
-  pco.listPlanTimes = async () => {
+  liveSvc.listPlanTimes = async () => {
     if (opts.times === "fail") throw new Error("timeout");
     return [{ startsAt: new Date(soon).toISOString(), endsAt: new Date(soon + 3_600_000).toISOString(), timeType: "service" }];
   };
@@ -53,7 +56,7 @@ function answering(opts: { plans?: "fail"; times?: "fail" } = {}) {
 
 describe("serviceTimesKnown", () => {
   beforeEach(() => {
-    setPcoAccount(pcoService, "app", "secret");
+    setPcoAccount(pcoHttp, "app", "secret");
     ctl.state = { ...ctl.state, serviceTypeId: null, planId: null };
     ctl.lastLive = null;
     ctl.liveStale = false;
@@ -64,7 +67,7 @@ describe("serviceTimesKnown", () => {
   });
 
   it("is known without Planning Center at all", () => {
-    setPcoAccount(pcoService, null, null);
+    setPcoAccount(pcoHttp, null, null);
     assert.equal(stageController.serviceTimesKnown(), true);
   });
 
@@ -107,7 +110,7 @@ describe("serviceTimesKnown", () => {
     await stageController.refreshServiceWindows();
     ctl.state = { ...ctl.state, serviceTypeId: "1", planId: "p1" };
     let answer: "none" | "fail" = "none";
-    pco.getLive = async () => {
+    liveSvc.getLive = async () => {
       if (answer === "fail") throw new Error("429 Too Many Requests");
       return { mode: "none" };
     };
@@ -136,7 +139,7 @@ describe("serviceTimesKnown", () => {
 describe("shouldAutoApply and the cached service windows", () => {
   const now = new Date();
   beforeEach(() => {
-    setPcoAccount(pcoService, "app", "secret");
+    setPcoAccount(pcoHttp, "app", "secret");
     ctl.state = {
       ...ctl.state,
       serviceTypeId: "1",
@@ -153,7 +156,7 @@ describe("shouldAutoApply and the cached service windows", () => {
 
   async function liveReadFails(t: TestContext): Promise<void> {
     captureConsole(t, "warn", "log");
-    pco.getLive = async () => { throw new Error("429 Too Many Requests"); };
+    liveSvc.getLive = async () => { throw new Error("429 Too Many Requests"); };
     await assert.rejects(() => stageController.fetchLive(), /429/);
   }
 
@@ -188,13 +191,13 @@ describe("shouldAutoApply and the cached service windows", () => {
     assert.deepEqual(stageController.shouldAutoApply(1, now), { apply: false, why: "live" }, "applied before Planning Center was read");
     serviceWindow.setWindows([]);
     assert.equal(stageController.shouldAutoApply(1, now).apply, false, "applied with the windows read but the live state not");
-    pco.getLive = async () => ({ mode: "none" });
+    liveSvc.getLive = async () => ({ mode: "none" });
     await stageController.fetchLive();
     assert.equal(stageController.shouldAutoApply(1, now).apply, true);
   });
 
   it("THE GUARD: with Planning Center not set up, nothing is unknown and nothing is held, boot included", () => {
-    setPcoAccount(pcoService, null, null);
+    setPcoAccount(pcoHttp, null, null);
     ctl.lastLive = null;
     serviceWindow.markUnknown();
     assert.equal(stageController.shouldAutoApply(1, now).apply, true, "a box with no Planning Center was held as if a service might be live");
@@ -204,7 +207,7 @@ describe("shouldAutoApply and the cached service windows", () => {
     serviceWindow.setWindows([{ open: now.getTime() + 86_400_000, close: now.getTime() + 90_000_000 }]);
     await liveReadFails(t);
     assert.deepEqual(stageController.shouldAutoApply(1, now), { apply: false, why: "live" });
-    pco.getLive = async () => ({ mode: "none" });
+    liveSvc.getLive = async () => ({ mode: "none" });
     await stageController.fetchLive();
     assert.equal(stageController.shouldAutoApply(1, now).apply, true);
   });
@@ -227,7 +230,7 @@ describe("an update a service window held at its scheduled time", () => {
   function setup(t: TestContext): void {
     setAppTimeZone("America/Chicago");
     // No Planning Center credentials: the live reading counts as current, so only the window and "under way" hold it.
-    setPcoAccount(pcoService, null, null);
+    setPcoAccount(pcoHttp, null, null);
     ctl.lastLive = null;
     ctl.liveStale = false;
     ctl.state = { ...ctl.state, autoUpdate: { mode: "auto-full", dayOfWeek: 0, hour: 3 } };
@@ -332,7 +335,7 @@ describe("a refresh whose plan reads fail keeps the windows it last read", () =>
   const hourNow = () => zonedParts(Date.now()).hour;
   function setup(t: TestContext): void {
     captureConsole(t, "log", "warn", "error");
-    setPcoAccount(pcoService, "app", "secret");
+    setPcoAccount(pcoHttp, "app", "secret");
     ctl.lastLive = { mode: "none" };
     ctl.liveStale = false;
     ctl.state = { ...ctl.state, serviceTypeId: "1", planId: "p1", autoUpdate: { mode: "auto-full", dayOfWeek: null, hour: hourNow() } };
@@ -393,7 +396,7 @@ describe("the unknown-state hold lasts 30 minutes", () => {
     return new Date(start + minutes * MIN);
   };
   beforeEach(() => {
-    setPcoAccount(pcoService, "app", "secret");
+    setPcoAccount(pcoHttp, "app", "secret");
     ctl.state = { ...ctl.state, serviceTypeId: "1", planId: "p1", autoUpdate: { mode: "auto-full", dayOfWeek: null, hour: 3 } };
     ctl.lastLive = null;
     ctl.liveStale = false;
@@ -430,11 +433,11 @@ describe("the unknown-state hold lasts 30 minutes", () => {
     const now = at(t, 31);
     // The schedule read, with no service near: only the hold can stop the update.
     serviceWindow.setWindows([]);
-    pco.getLive = async () => ({ mode: "none" });
+    liveSvc.getLive = async () => ({ mode: "none" });
     await stageController.fetchLive();
     assert.equal(stageController.serviceTimesKnown(), true);
     // The next live read fails: unknown again, counted from the read that left it known.
-    pco.getLive = async () => { throw new Error("429"); };
+    liveSvc.getLive = async () => { throw new Error("429"); };
     await assert.rejects(() => stageController.fetchLive());
     t.mock.timers.setTime(now.getTime() + 29 * MIN);
     assert.equal(scheduled(new Date(now.getTime() + 29 * MIN)).apply, false, "the good read did not restart the hold");
@@ -452,7 +455,7 @@ describe("the unknown-state hold lasts 30 minutes", () => {
     const start = at(t, 0).getTime() + 60 * MIN;
     t.mock.timers.setTime(start);
     answering();
-    pco.getLive = async () => ({ mode: "none" });
+    liveSvc.getLive = async () => ({ mode: "none" });
     await stageController.refreshServiceWindows();
     await stageController.fetchLive();
     assert.equal(stageController.serviceTimesKnown(), true);
@@ -474,7 +477,7 @@ describe("the unknown-state hold lasts 30 minutes", () => {
 
   it("the live poll failing while the hourly refresh succeeds: held 30 minutes, then released for good", async (t) => {
     const lines = captureConsole(t, "log", "warn", "error");
-    await heldThenReleased(t, lines, () => { pco.getLive = async () => { throw new Error("429"); }; });
+    await heldThenReleased(t, lines, () => { liveSvc.getLive = async () => { throw new Error("429"); }; });
   });
 
   it("the whole refresh failing while the live poll succeeds: held 30 minutes, then released for good", async (t) => {
@@ -510,7 +513,7 @@ describe("the unknown-state hold lasts 30 minutes", () => {
   });
 
   it("with Planning Center not set up, nothing is ever held", (t) => {
-    setPcoAccount(pcoService, null, null);
+    setPcoAccount(pcoHttp, null, null);
     const now = at(t, 1);
     assert.equal(scheduled(now).apply, true);
     assert.deepEqual(restartLock(), { active: false, reasons: [] });

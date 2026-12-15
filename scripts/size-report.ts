@@ -84,7 +84,7 @@ export const AREA_NAMES = [
  * rest of main/ is the server's, a loose renderer file is the shell's.
  */
 export const AREA_RULES: [number, RegExp][] = [
-  [1, /^main\/services\/(stage-controller|pco-|upcoming-plans|plan-export|plan-note-checklist|roster-|owned-press-plan|automation-pco-items|automation-plan-times|automation-roster-match|pick-service-time)/],
+  [1, /^main\/services\/(stage-controller|pco-|upcoming-plans|plan-export|plan-note-checklist|roster-|owned-press-plan|automation-pco-items|automation-plan-times|automation-roster-match)/],
   [1, /^main\/types\/(pco|stage|live)\.ts$/],
   [1, /^renderer\/(main\/(pco-|use-plan-)|settings\/sections\/(export-plan|pco-|plan-)|app\/mic-slots\/plan-check)/],
   [2, /^main\/services\/(service-recorder|service-timeline-|[a-z-]+-recorder|history-|attendance-|spl-|trends-prefs|calendar-)/],
