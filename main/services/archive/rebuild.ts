@@ -242,12 +242,12 @@ export function rebuildTimelineRecord(prior: ServiceTimeline, rows: EventRow[]):
   const runsByTitle = new Map<string, ServiceTimelineItem[]>();
   /** Say a thing once, however many rows cause it. Keyed on the message, which
    *  carries its title, so two titles stay apart and so do two different things
-   *  said about a blank one. `what` is fixed prose except for the title, which
-   *  the caller scrubs. */
+   *  said about a blank one. `what` is scrubbed here, so no call site can forget
+   *  to scrub the title in it. */
   const warnOnce = (what: string) => {
     if (warned.has(what)) return;
     warned.add(what);
-    console.warn(`[service-timeline] rebuild: ${what}`);
+    console.warn(`[service-timeline] rebuild: ${scrub(what)}`);
   };
 
   let skipped = 0;
@@ -308,10 +308,10 @@ export function rebuildTimelineRecord(prior: ServiceTimeline, rows: EventRow[]):
         itemId = openRun.itemId; // same run — whatever that run was given
       } else if (sameTitle.length > 1) {
         itemId = sameTitle[runs.length]?.itemId ?? titleSlug(title, runs.length);
-        warnOnce(`"${scrub(title)}" is not unique in this record, matched by position`);
+        warnOnce(`"${title}" is not unique in this record, matched by position`);
       } else {
         itemId = sameTitle[0]?.itemId ?? titleSlug(title);
-        warnOnce(`no item id for "${scrub(title)}", matched by title`);
+        warnOnce(`no item id for "${title}", matched by title`);
       }
     }
 
