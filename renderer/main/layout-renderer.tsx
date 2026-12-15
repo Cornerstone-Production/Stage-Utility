@@ -71,6 +71,7 @@ import { externKeyed } from "@main/types/extern-keyed";
 import { VideoObject } from "./video/video-object";
 import { LyricsObject } from "./lyrics-object";
 import { boxFits, useBoxFit } from "./fit-to-box";
+import { maxOf, minOf } from "../lib/extent";
 
 // Render context shared by every object renderer.
 export interface LayoutRenderCtx {
@@ -1929,8 +1930,8 @@ function PeopleGraph({
   // no cap, so a packed 2,500-seat room scales up on its own. Three DISTINCT round
   // gridline labels with headroom above the peak (the old fixed rounding could print
   // duplicates like "2, 2, 1" on a 0–1 range).
-  const dataMin = Math.min(...vals);
-  const dataMax = Math.max(...vals);
+  const dataMin = minOf(vals);
+  const dataMax = maxOf(vals);
   let step = niceStepInt((dataMax - dataMin) / 2);
   let lo = Math.max(0, Math.floor(dataMin / step) * step);
   let hi = lo + 2 * step;

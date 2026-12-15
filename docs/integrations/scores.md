@@ -160,6 +160,15 @@ The `POST` replaces the list outright — it does not merge — so a client send
 write at a time. Two in flight are unordered, and whichever arrives last is the
 list that is kept.
 
+The `POST` answers `400`, and saves nothing, when the list holds more than 100
+teams, an entry that is not an object, a league the build does not know, a team
+id that is not 1 to 32 letters, digits, `-` or `_`, a name or abbreviation that
+is not one line (at most 100 and 20 characters), a logo that is not an `http` or
+`https` URL of at most 500 characters, or a colour that is not `#rrggbb`. A team
+named twice is kept once. An entry identical to one already stored is saved back
+as it is and is not checked again, so a stored list that predates these rules
+can still have a team added to it.
+
 State is pushed on the `scores:status` SSE channel, and replayed to a client that
 connects after the last change — a display opened mid-game shows the score it is
 already at rather than sitting blank until somebody scores again.

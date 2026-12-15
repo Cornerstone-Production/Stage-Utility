@@ -24,3 +24,15 @@ test("figures come from the service proper, falling back to every sample", () =>
   assert.equal(attendanceStats([ramp, svc]).minOccupancy, 250, "the ramp dragged the floor");
   assert.equal(attendanceStats([ramp]).minOccupancy, 5, "a ramp-only record has no figures at all");
 });
+
+test("a record of 200,000 samples still has its figures", () => {
+  // Math.min(...occ) throws a RangeError past about 125,000 arguments.
+  const samples = Array.from({ length: 200_000 }, (_, i) => ({
+    t: new Date(Date.parse("2026-10-04T15:00:00.000Z") + i * 1000).toISOString(),
+    attendance: i % 50,
+    occupancy: 100 + (i % 7),
+  }));
+  const stats = attendanceStats(samples);
+  assert.equal(stats.minOccupancy, 100);
+  assert.equal(stats.peakOccupancy, 106);
+});

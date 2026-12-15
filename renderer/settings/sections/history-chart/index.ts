@@ -26,9 +26,7 @@ export { CustomizePopover, type CustomizeGroup, type CustomizeOption } from "./c
 export { StatStrip, type StatFigure, type StripHover, type StripValue } from "./stat-strip";
 export {
   addDefaultOnce,
-  hasStoredChoice,
   readStoredKeys,
-  seedStoredKeys,
   subscribeStoredKeys,
   useStoredKeys,
 } from "./prefs";

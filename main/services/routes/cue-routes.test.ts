@@ -19,6 +19,7 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { after, before, beforeEach, describe, test, type TestContext } from "node:test";
+import { inspect } from "node:util";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("cue-routes-", { home: true });
@@ -428,9 +429,12 @@ describe("the secrets file will not take the write", () => {
 });
 
 describe("the token list will not parse", () => {
-  test("a call is 500 naming the parse failure, NOT 401 'your token is wrong'", async () => {
+  const LIST_MARKER = "PLAINTEXT-MARKER-123";
+  test("a call is 500 saying the list will not parse, NOT 401 'your token is wrong', and quotes none of it", async () => {
     await withCue();
-    await secretsStore.setSecret("companion", "cueTokens", "{not json at all");
+    // Unquoted where the parse fails, so JSON.parse's own message quotes it:
+    // that message once rode the thrown error, and its cause, to the log.
+    await secretsStore.setSecret("companion", "cueTokens", `[{"hash":${LIST_MARKER}}]`);
     try {
       // callRoute stops at the route — the mapping from an unlabelled throw to a
       // status lives in remote-server's dispatcher — so the status is asserted
@@ -446,7 +450,10 @@ describe("the token list will not parse", () => {
         },
       );
       assert.equal(handlerErrorStatus(thrown), 500);
-      assert.match(errorMessage(thrown), /Unexpected token|JSON|not valid JSON/i);
+      assert.match(errorMessage(thrown), /not valid JSON/);
+      const shown = inspect(thrown, { depth: null });
+      const pieces = Array.from({ length: LIST_MARKER.length - 5 }, (_, i) => LIST_MARKER.slice(i, i + 6));
+      assert.deepEqual(pieces.filter((p) => shown.includes(p)), [], `the stored list reached the error:\n${shown}`);
       assert.equal(presses.length, 0, "nothing may be pressed when the caller cannot be identified");
     } finally {
       await secretsStore.setSecret("companion", "cueTokens", "[]");

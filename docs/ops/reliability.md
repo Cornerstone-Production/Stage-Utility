@@ -187,7 +187,9 @@ instead, move `secrets.bin` aside and restart. `/log` says which on one
 A `secrets.bin` that cannot be opened at all (`EACCES` after a restore changed its
 owner, `EIO` on a failing card) is handled the same way: secrets read as unset, one
 `[encryption]` line says to fix its permissions or its mount and restart, and a
-credential save answers 503 without touching the file.
+credential save answers 503 without touching the file. A config restore is refused
+the same way (`The restore was refused: secrets.bin cannot be read … Fix
+secrets.bin's permissions or the mount it is on and restart`).
 
 A file that decrypts but holds something other than text where a credential
 belongs (a hand edit, a damaged write) reads that one credential as not set, and
@@ -198,8 +200,9 @@ logs it, once the write lands, naming the key (`[secrets] dropped
 planning-center.secret (number) from secrets.bin: the save replaced its slot`);
 saving a different integration's credential keeps it.
 
-A file that decrypts with the right key to something that is not a JSON object at
-all is damaged, and is logged as that. The next credential save sets it aside by
+A file that decrypts with the right key to something that is not JSON, or not a
+JSON object, is damaged, never a wrong key, and `/log` says so in a fixed sentence
+under `[secrets]` that quotes nothing from the file. The next credential save sets it aside by
 renaming it to `secrets.bin.unreadable-<time>`, names where it went on
 `[encryption]`, and then writes the new file. If the rename fails, the save is
 refused (503) and the file is not written over: move it aside by hand and save

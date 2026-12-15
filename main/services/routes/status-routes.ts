@@ -17,7 +17,7 @@ import { youtubeService } from "../youtube-service.js";
 import { pvpService } from "../pvp-service.js";
 import { reaperService } from "../reaper-service.js";
 import { scoresService } from "../scores-service.js";
-import { keepKnownFavourites, scoresStore } from "../scores-store.js";
+import { checkFavourites, scoresStore } from "../scores-store.js";
 import { leagueById } from "../../types/scores.js";
 import { oscManager } from "../osc-manager.js";
 import { sensourceService } from "../sensource-service.js";
@@ -84,7 +84,13 @@ export async function statusRoutes(c: RouteCtx): Promise<void> {
         error(res, "body.favourites (array) required");
         return;
       }
-      const favourites = keepKnownFavourites(body.favourites);
+      await scoresStore.init();
+      const checked = checkFavourites(body.favourites, scoresStore.get().favourites);
+      if ("problem" in checked) {
+        error(res, checked.problem);
+        return;
+      }
+      const { favourites } = checked;
       // No explicit re-apply here. setFavourites announces on
       // "scores:favourites-changed", and integration-manager answers that
       // channel by re-applying and re-sending the states frame — see
@@ -165,16 +171,6 @@ export async function statusRoutes(c: RouteCtx): Promise<void> {
     // whoever adds the next one.
     if (method === "GET" && pathname === "/api/spl/summary") {
       json(res, await splHistoryStore.summary());
-      return;
-    }
-    if (method === "GET" && pathname === "/api/spl/visible-metrics") {
-      json(res, { metrics: await splHistoryStore.getVisibleMetrics() });
-      return;
-    }
-    if (method === "POST" && pathname === "/api/spl/visible-metrics") {
-      const body = await readJsonObject(req);
-      const metrics = Array.isArray(body.metrics) ? (body.metrics as unknown[]) : [];
-      json(res, { metrics: await splHistoryStore.setVisibleMetrics(metrics as string[]) });
       return;
     }
     {
@@ -277,8 +273,17 @@ async function splSeriesFor(
       ? record.metricKey
       : metrics[0];
 
-  const stamps = rows.map((r) => Date.parse(r.at ?? "")).filter((t) => Number.isFinite(t));
-  const span = stamps.length ? Math.max(...stamps) - Math.min(...stamps) : 0;
+  // A loop, not Math.max(...stamps): the spread passes one argument per row and
+  // throws a RangeError past about 125,000, which answered 500 for good.
+  let first = Infinity;
+  let last = -Infinity;
+  for (const r of rows) {
+    const t = Date.parse(r.at ?? "");
+    if (!Number.isFinite(t)) continue;
+    if (t < first) first = t;
+    if (t > last) last = t;
+  }
+  const span = last >= first ? last - first : 0;
   const width = bucketSecFor(span, clampBucketSec(bucketSec));
   return {
     serviceKey,
