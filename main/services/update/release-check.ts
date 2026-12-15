@@ -357,3 +357,36 @@ export async function fetchReleaseByTag(tag: string, doFetch: FetchLike = fetch)
   if (release?.tag !== tag) throw new Error(`Release read failed: GitHub's answer is not the release ${tag}`);
   return release;
 }
+
+const SHA = /^[0-9a-f]{40}$/;
+
+/**
+ * The commit GitHub names for a release tag, for the update script to check the
+ * tag it fetched against.
+ *
+ * The releases API does not carry it: `target_commitish` is the branch the
+ * release was cut from ("main"), not a commit. The tag's ref does. A lightweight
+ * tag points straight at its commit; an annotated one points at a tag object,
+ * read once more to reach the commit. Two requests at most, each under the same
+ * timeout and conditional cache as the list.
+ *
+ * Throws when GitHub has no such tag, answers anything else, or names something
+ * that is not a commit.
+ */
+export async function fetchTagCommit(tag: string, doFetch: FetchLike = fetch): Promise<string> {
+  let url = `${GITHUB_API_REPO}/git/ref/tags/${encodeURIComponent(tag)}`;
+  for (let hop = 0; hop < 2; hop++) {
+    const res = await getJson(url, doFetch);
+    if (!res.ok && res.status !== 304) {
+      const quota = res.status === 403 ? rateLimitMessage(res) : null;
+      throw new Error(quota ? `Tag read failed: ${quota}` : `Tag read failed: GitHub answered ${res.status} for ${tag}`);
+    }
+    const object = ((await bodyOf(url, res)) as { object?: { sha?: unknown; type?: unknown } } | null)?.object;
+    const sha = typeof object?.sha === "string" && SHA.test(object.sha) ? object.sha : null;
+    if (!sha) throw new Error(`Tag read failed: GitHub's answer for ${tag} names no commit`);
+    if (object?.type === "commit") return sha;
+    if (object?.type !== "tag") break;
+    url = `${GITHUB_API_REPO}/git/tags/${sha}`;
+  }
+  throw new Error(`Tag read failed: GitHub's answer for ${tag} names no commit`);
+}

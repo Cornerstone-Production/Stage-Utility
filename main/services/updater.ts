@@ -33,7 +33,7 @@ import type { UpdateStatus } from "../types/stage.js";
 import { getUserDataPath } from "./app-paths.js";
 import { detectInstallKind } from "./update/install-kind.js";
 import { detectTrack } from "./update/detect-track.js";
-import { CHANGELOG_CAP, NOTES_CAP, fetchReleases, packagedUpdateStatus, type ReleaseInfo } from "./update/release-check.js";
+import { CHANGELOG_CAP, NOTES_CAP, fetchReleases, fetchTagCommit, packagedUpdateStatus, type ReleaseInfo } from "./update/release-check.js";
 import { mergeReleaseSections, parseReleaseIntro, parseReleaseSections, type ReleaseSection } from "./update/release-notes.js";
 import { fetchTapVersion, homebrewInstallable, tarballInstallable } from "./update/package-availability.js";
 import { FORMULA } from "./update/homebrew-strategy.js";
@@ -88,6 +88,8 @@ export function pkgVersion(): string {
 interface UpdaterDeps {
   git?: (args: string[], timeoutMs?: number) => Promise<string>;
   fetchReleases?: typeof fetchReleases;
+  /** The commit GitHub names for a tag. Tests only. */
+  fetchTagCommit?: (tag: string) => Promise<string>;
   version?: () => string;
   /** Replaced in tests so the real polling path can run without launching an
    *  installer. Production always uses node's spawn. */
@@ -728,8 +730,10 @@ export class Updater {
           "Pick a track in Settings → Advanced, or re-run the installer with STAGE_TRACK set.",
       );
     }
-    await this.captureJustUpdated(this.status.targetTag ?? null);
-    return this.launch(branch, false, opts.deferRestart === true, this.status.targetTag ?? null);
+    const tag = this.status.targetTag ?? null;
+    const tagCommit = await this.tagCommitFor(tag);
+    await this.captureJustUpdated(tag);
+    return this.launch(branch, false, opts.deferRestart === true, tag, tagCommit);
   }
 
   /**
@@ -753,6 +757,24 @@ export class Updater {
         `could not resolve the newest release on ${branch}; applying unpinned — ${errorMessage(err)}`,
       );
       return null;
+    }
+  }
+
+  /**
+   * The commit GitHub names for the tag a checkout is about to land on, which
+   * the update script checks the fetched tag against (`fetch --tags --force`
+   * takes whatever the fetch says the tag is). Empty when there is nothing to
+   * check: no tag (the track follows its tip), a packaged install (it installs
+   * from release assets, not a fetched tag), or GitHub could not be read, which
+   * goes ahead unchecked and says so, as the published-release hold does.
+   */
+  private async tagCommitFor(tag: string | null): Promise<string> {
+    if (!tag || !(await this.isCheckout())) return "";
+    try {
+      return await (this.deps.fetchTagCommit ?? fetchTagCommit)(tag);
+    } catch (err) {
+      this.logEvent(`could not read the commit GitHub names for ${tag}; the fetched tag is not checked against it this time — ${scrubError(err)}`);
+      return "";
     }
   }
 
@@ -804,7 +826,8 @@ export class Updater {
       if (dirty) throw new Error("Working tree has uncommitted changes; resolve them before switching tracks.");
     }
 
-    return this.launch(branch, true, false, await this.targetTagFor(branch));
+    const tag = await this.targetTagFor(branch);
+    return this.launch(branch, true, false, tag, await this.tagCommitFor(tag));
   }
 
   /**
@@ -838,7 +861,7 @@ export class Updater {
   }
 
   /** Spawn the detached update/switch script and enter the "updating" phase. */
-  private launch(branch: string, checkout: boolean, deferRestart: boolean, tag: string | null): UpdateStatus {
+  private launch(branch: string, checkout: boolean, deferRestart: boolean, tag: string | null, tagCommit = ""): UpdateStatus {
     // Again here, after the awaits in applyUpdate and switchTrack: the one place
     // that spawns is the one place that must not spawn twice.
     this.refuseWhileApplying();
@@ -893,6 +916,9 @@ export class Updater {
       // The verified release to land on. Empty means the track has no tags, and
       // the script follows the branch tip instead.
       STAGE_UPDATE_TAG: tag ?? "",
+      // The commit GitHub names for that tag; the script refuses a fetched tag
+      // anywhere else. Empty means unchecked (see tagCommitFor).
+      STAGE_UPDATE_TAG_COMMIT: tagCommit,
       // When set, the script checks out the branch (force-points it at origin)
       // before building — used for switching tracks, not a same-branch update.
       STAGE_UPDATE_CHECKOUT: checkout ? "1" : "",

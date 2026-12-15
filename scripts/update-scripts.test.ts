@@ -54,7 +54,7 @@ interface Case {
   /** The checkout's change helpers exit non-zero without answering (3 and 4, so the log can tell them apart), as an unrunnable one does. */
   brokenHelpers?: boolean;
   /** The release tag the server pinned, and whether origin has it on the update's commit. */
-  tag?: { name: string; pushed: boolean };
+  tag?: { name: string; pushed: boolean; commit?: "the-tagged-one" | "another" };
   /** The run is expected to fail: exit non-zero with ok:false. */
   fails?: boolean;
 }
@@ -112,6 +112,8 @@ function runUpdate(script: "update.sh" | "update.ps1", c: Case): { calls: string
     STAGE_UPDATE_LIVE_LOG: path.join(dir, "live.log"),
     STAGE_UPDATE_DEFER_RESTART: "1",
     STAGE_UPDATE_TAG: c.tag?.name ?? "",
+    // What the server read from GitHub for the tag: the commit origin tagged, or another one.
+    STAGE_UPDATE_TAG_COMMIT: c.tag?.commit === "the-tagged-one" ? second : c.tag?.commit === "another" ? before : "",
   };
   const run =
     script === "update.sh"
@@ -187,6 +189,18 @@ for (const [script, available] of SCRIPT_LIST) {
       const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tag: { name: "v1.0.1", pushed: true } });
       assert.equal(r.head, r.second);
       assert.match(r.log, /\[update\] now on release v1\.0\.1/);
+    });
+
+    test("a pinned release tag at the commit GitHub names is where the checkout lands", () => {
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tag: { name: "v1.0.1", pushed: true, commit: "the-tagged-one" } });
+      assert.equal(r.head, r.second);
+    });
+
+    test("a fetched tag at a commit other than the one GitHub names fails the run, and nothing moves", () => {
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tag: { name: "v1.0.1", pushed: true, commit: "another" }, fails: true });
+      assert.equal(r.head, r.before, "the checkout must not move to a tag GitHub does not name");
+      assert.deepEqual(r.calls, [], "nothing is installed or built");
+      assert.match(r.log, /\[update\] release tag v1\.0\.1 is at [0-9a-f]{12} after the fetch, but GitHub names [0-9a-f]{12} for it - refusing/);
     });
 
     test("a pinned release tag missing from origin fails the run, and the branch tip is not installed", () => {

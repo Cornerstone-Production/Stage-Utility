@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { fetchReleaseByTag, fetchReleases, packagedUpdateStatus, parseReleases, clearReleaseCache } from "./release-check.js";
+import { fetchReleaseByTag, fetchReleases, fetchTagCommit, packagedUpdateStatus, parseReleases, clearReleaseCache } from "./release-check.js";
 
 // Shaped like the GitHub releases API: newest first, one object per release.
 // `prerelease` is here because GitHub sends it, not because it is read — the
@@ -379,5 +379,60 @@ describe("fetchReleaseByTag, for What's new", () => {
     const again = await fetchReleaseByTag("v1.9.4", doFetch);
     assert.equal(sent[1], 'W/"t1"');
     assert.equal(again?.tag, "v1.9.4");
+  });
+});
+
+// The releases API names no commit (`target_commitish` is "main" on every
+// release), so the commit an update checks its fetched tag against comes from
+// the tag's ref. Lightweight tags point at the commit; annotated ones need one
+// more read.
+describe("fetchTagCommit, for the update script's tag check", () => {
+  const C = "c".repeat(40);
+  const T = "7".repeat(40);
+  const API = "https://api.github.com/repos/Cornerstone-Production/Stage-Utility";
+  const answer = (body: unknown, status = 200) => ({ ok: status < 300, status, text: async () => JSON.stringify(body) });
+
+  it("reads a lightweight tag's commit in one request", async () => {
+    clearReleaseCache();
+    const urls: string[] = [];
+    const sha = await fetchTagCommit("v1.9.4", async (url) => {
+      urls.push(url);
+      return answer({ ref: "refs/tags/v1.9.4", object: { type: "commit", sha: C } });
+    });
+    assert.equal(sha, C);
+    assert.deepEqual(urls, [`${API}/git/ref/tags/v1.9.4`]);
+  });
+
+  it("follows an annotated tag to its commit, and no further", async () => {
+    clearReleaseCache();
+    const urls: string[] = [];
+    const sha = await fetchTagCommit("v1.9.4", async (url) => {
+      urls.push(url);
+      return url.endsWith(`/git/tags/${T}`)
+        ? answer({ sha: T, object: { type: "commit", sha: C } })
+        : answer({ object: { type: "tag", sha: T } });
+    });
+    assert.equal(sha, C);
+    assert.deepEqual(urls, [`${API}/git/ref/tags/v1.9.4`, `${API}/git/tags/${T}`]);
+  });
+
+  it("a tag object that points at another tag object is refused, after two requests", async () => {
+    clearReleaseCache();
+    let n = 0;
+    await assert.rejects(
+      fetchTagCommit("v1.9.4", async () => {
+        n++;
+        return answer({ object: { type: "tag", sha: T } });
+      }),
+      /names no commit/,
+    );
+    assert.equal(n, 2);
+  });
+
+  it("a missing tag, a refusal, or an answer naming no commit throws", async () => {
+    clearReleaseCache();
+    await assert.rejects(fetchTagCommit("v1.9.4", async () => answer({}, 404)), /GitHub answered 404 for v1\.9\.4/);
+    await assert.rejects(fetchTagCommit("v1.9.4", async () => answer({ object: { type: "commit", sha: "not-a-sha" } })), /names no commit/);
+    await assert.rejects(fetchTagCommit("v1.9.4", async () => answer({ object: { type: "tree", sha: C } })), /names no commit/);
   });
 });

@@ -75,6 +75,18 @@ try {
       "[update] release tag $tag is not on origin after the fetch - refusing to update to the branch tip instead; nothing was changed" | Out-File -Append $log
       throw "release tag $tag missing"
     }
+    # `fetch --tags --force` takes whatever origin says the tag is, so the commit
+    # GitHub names for it (passed by the server when it could read it) has the
+    # final say. A mismatch is a tag moved or served from somewhere else.
+    $tagCommit = $env:STAGE_UPDATE_TAG_COMMIT
+    if ($tagCommit) {
+      $have = (git rev-parse -q --verify "refs/tags/$tag^{commit}" 2>$null)
+      if ($have -ne $tagCommit) {
+        $haveShort = if ($have) { $have.Substring(0, 12) } else { "" }
+        "[update] release tag $tag is at $haveShort after the fetch, but GitHub names $($tagCommit.Substring(0, [Math]::Min(12, $tagCommit.Length))) for it - refusing; nothing was changed" | Out-File -Append $log
+        throw "release tag $tag moved"
+      }
+    }
   }
   $target = if ($tag) { $tag } else { "origin/$branch" }
 

@@ -8,12 +8,14 @@
 // script's working directory was deleted underneath it.
 
 import assert from "node:assert/strict";
-import { describe, it, before, after } from "node:test";
+import { describe, it, before, after, type TestContext } from "node:test";
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { until } from "./fixtures/within.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import { captureConsole } from "./fixtures/capture-console.js";
+import { APP_ROOT } from "./app-root.js";
 
 const TMP = tempDataDir("stage-stall-", { home: true });
 
@@ -155,5 +157,81 @@ describe("a stalled apply's script", () => {
     await until(() => !alive(parent) && !alive(child), "the script and its child to be killed", 15_000);
     const recorded = JSON.parse(fs.readFileSync(resultFile(), "utf8")) as { log: string };
     assert.match(recorded.log, /was stopped/);
+  });
+});
+
+// `fetch --tags --force` takes whatever origin says a tag is. The server reads
+// the commit GitHub names for the tag it pinned and hands it to the update
+// script, which refuses a fetched tag anywhere else (scripts/update-scripts.test.ts
+// runs that half). This half: the commit reaches the script's environment, and
+// an unreadable answer goes ahead unchecked, saying so.
+describe("the commit a checkout's update is checked against", () => {
+  let savedKind: string | undefined;
+  before(() => {
+    savedKind = process.env.STAGE_UTILITY_INSTALL_KIND;
+    process.env.STAGE_UTILITY_INSTALL_KIND = "git";
+  });
+  after(() => {
+    if (savedKind === undefined) delete process.env.STAGE_UTILITY_INSTALL_KIND;
+    else process.env.STAGE_UTILITY_INSTALL_KIND = savedKind;
+  });
+
+  /** git as a clean checkout on beta, one release behind. */
+  async function checkoutGit(args: string[]): Promise<string> {
+    const a = args.join(" ");
+    if (a === "rev-parse --show-toplevel") return APP_ROOT;
+    if (a === "rev-parse --abbrev-ref HEAD") return "beta";
+    if (a.startsWith("tag --list")) return "v1.10.0-beta.31\nv1.10.0-beta.30";
+    if (a.startsWith("describe")) return "v1.10.0-beta.30";
+    if (a.startsWith("rev-parse --short")) return "abc1234";
+    if (a.startsWith("show -s")) return "2026-08-13T00:00:00Z";
+    if (a.startsWith("rev-list --count")) return "1";
+    return "";
+  }
+
+  async function applyWith(fetchTagCommit: (tag: string) => Promise<string>): Promise<Record<string, string>> {
+    let env: Record<string, string> = {};
+    const capture = ((_cmd: string, _args: string[], opts: { env: Record<string, string> }) => {
+      env = opts.env;
+      return { unref() {}, on() {}, once() {} };
+    }) as never;
+    const u = new Updater({
+      git: checkoutGit,
+      fetchReleases: async () => RELEASES,
+      fetchTagCommit,
+      version: () => "1.10.0-beta.30",
+      spawn: capture,
+      stallMs: 40,
+      pinned: { git: async () => Buffer.alloc(0), readFile: async () => Buffer.alloc(0) },
+    });
+    await u.checkForUpdate();
+    await u.applyUpdate();
+    await until(() => u.getStatus().phase === "idle", "the stand-in apply to end", 15_000);
+    return env;
+  }
+
+  it("hands the script the commit GitHub names for the pinned tag", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    const asked: string[] = [];
+    const env = await applyWith(async (tag) => {
+      asked.push(tag);
+      return "a".repeat(40);
+    });
+    assert.deepEqual(asked, ["v1.10.0-beta.31"]);
+    assert.equal(env.STAGE_UPDATE_TAG, "v1.10.0-beta.31");
+    assert.equal(env.STAGE_UPDATE_TAG_COMMIT, "a".repeat(40));
+  });
+
+  it("goes ahead unchecked when GitHub cannot say, and logs why", async (t: TestContext) => {
+    const lines = captureConsole(t, "log", "warn");
+    const env = await applyWith(async () => {
+      throw new Error("Tag read failed: GitHub answered 403");
+    });
+    assert.equal(env.STAGE_UPDATE_TAG, "v1.10.0-beta.31");
+    assert.equal(env.STAGE_UPDATE_TAG_COMMIT, "");
+    assert.ok(
+      lines.some((l) => /^\[updater\] could not read the commit GitHub names for v1\.10\.0-beta\.31; .*GitHub answered 403/.test(l)),
+      JSON.stringify(lines),
+    );
   });
 });
