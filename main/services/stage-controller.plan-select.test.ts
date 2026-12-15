@@ -11,6 +11,7 @@
 import assert from "node:assert/strict";
 import { after, beforeEach, describe, it } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import type { PcoReadCache } from "./pco-read-cache.js";
 import { setPcoAccount } from "./fixtures/pco-request.js";
 
 tempDataDir("stage-plan-select-", { home: true });
@@ -26,7 +27,7 @@ const ctl = stageController as unknown as {
   broadcast: () => void;
   currentPlanSortDate: string | null;
   loadAllViewRawSlots: (typeId: string | null, planId: string | null) => Promise<void>;
-  plansOutage: InstanceType<typeof OutageLog>;
+  reads: PcoReadCache;
 };
 const pco = pcoService as unknown as Record<string, unknown>;
 const real = {
@@ -190,7 +191,7 @@ describe("the last 30 days failing to read", () => {
   it("still lists the upcoming plans, and says so once per outage and once when it reads again", async (t) => {
     const lines = captureConsole(t, "log", "warn", "error");
     // Settles at once, so the recovery is said on the first good read.
-    ctl.plansOutage = new OutageLog(0);
+    ctl.reads.outages = new OutageLog(0);
     pco.listRecentPlans = async () => {
       throw new Error("Planning Center returned 503");
     };
