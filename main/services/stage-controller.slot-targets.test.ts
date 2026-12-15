@@ -293,7 +293,6 @@ describe("the editor's two boards", () => {
   it("names the service type of a DEFAULT target it is not currently on", async () => {
     // The last good upcoming list, as a read keeps it.
     await ctl.reads.read("upcoming-list", async () => ({
-      at: Date.now(),
       incomplete: [],
       plans: [
         { serviceTypeId: OTHER_TYPE, serviceTypeName: "Youth", planId: "y1", title: "Youth", sortDate: null, dates: null, isCurrent: false },

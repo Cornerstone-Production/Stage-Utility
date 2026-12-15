@@ -128,6 +128,25 @@ describe("Planning Center's read cache: failures", () => {
     assert.equal(asked.length, 2, "a held failure outlived its thirty seconds");
   });
 
+  it("keeps a good answer when a read that started beside it fails later", async () => {
+    // Two cold callers: the first answers, the second fails after it. Beta held the failure
+    // under its own key and read the good answer first, so a third caller got the list.
+    let n = 0;
+    stubPcoRequest(pcoService, async () => {
+      n++;
+      if (n === 1) return { data: [{ id: "1", type: "ServiceType", attributes: { name: "Sunday" } }] };
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      throw new Error("Planning Center returned 503");
+    });
+    const first = pcoService.listServiceTypes();
+    const second = pcoService.listServiceTypes().catch((err: unknown) => err);
+    await first;
+    await second;
+    const types = await pcoService.listServiceTypes().then((t) => t.length, (err: unknown) => `threw ${String(err)}`);
+    assert.equal(types, 1, "a failure that landed after a good answer replaced it");
+    assert.equal(n, 2, "the third caller asked again");
+  });
+
   it("drops a held failure with its plan's cache", async () => {
     failing = ["/plan_times"];
     await assert.rejects(pcoService.listPlanServiceTimes("1", "2"), /503/);
@@ -368,6 +387,63 @@ describe("the controller's plan reads", () => {
     now = T0 + UPCOMING_CACHE_MS + 1;
     await stageController.getUpcomingPlanList(61);
     assert.equal(asked.length, 2, "the list outlived its five minutes");
+  });
+
+  it("serves the switcher's list at exactly its five minutes, as every cached read is", async (t) => {
+    // The shared cache's rule; beta ended this list a millisecond sooner.
+    captureConsole(t, "log", "warn");
+    ctl.state = { ...ctl.state, allowedServiceTypeIds: [], planId: null };
+    svc.listServiceTypes = async () => {
+      asked.push("types");
+      return [{ id: "1", name: "Sunday", itemTypeColors: [] }];
+    };
+    svc.listUpcomingPlans = async () => [];
+    svc.listRecentPlans = async () => [];
+    await stageController.getUpcomingPlanList(66);
+    now = T0 + UPCOMING_CACHE_MS;
+    const list = await stageController.getUpcomingPlanList(66);
+    assert.equal(asked.length, 1, "the list expired at exactly its five minutes");
+    assert.equal(list.cacheAgeMs, UPCOMING_CACHE_MS, "its age is not counted on the clock its expiry runs on");
+  });
+
+  it("lets a bug in the list's own code through, rather than answering it as unavailable", async (t) => {
+    captureConsole(t, "log", "warn");
+    ctl.state = { ...ctl.state, allowedServiceTypeIds: [], planId: null };
+    // Not a list of types: building the switcher from it throws.
+    svc.listServiceTypes = async () => null;
+    await assert.rejects(stageController.getUpcomingPlanList(69), TypeError, "a bug was answered as Planning Center being unavailable");
+  });
+
+  it("keeps the last good list however many rundown parts are kept after it", async (t) => {
+    captureConsole(t, "log", "warn");
+    ctl.state = { ...ctl.state, allowedServiceTypeIds: [], planId: null };
+    let down = false;
+    svc.listServiceTypes = async () => {
+      if (down) throw new Error("Planning Center returned 429");
+      return [{ id: "1", name: "Sunday", itemTypeColors: [] }];
+    };
+    svc.listUpcomingPlans = async () => [{ id: "9", title: "Sunday", seriesTitle: null, sortDate: new Date(T0 + 86_400_000).toISOString(), dates: null }];
+    svc.listRecentPlans = async () => [];
+    svc.listItemNoteCategories = async (id: string) => [`cat-${id}`];
+    await stageController.getUpcomingPlanList(67);
+    for (let i = 0; i < 501; i++) await ctl.noteCategoryOrder(String(7000 + i));
+    down = true;
+    const answer = await stageController.getUpcomingPlanList(68);
+    assert.deepEqual(answer.plans.map((p) => p.planId), ["9"], "the bound let the last good list go");
+  });
+
+  it("says the outage note however long the cause", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    svc.listItemNoteCategories = async () => {
+      throw new Error(`Planning Center returned 503: ${"x".repeat(3000)}`);
+    };
+    for (let i = 0; i < 2; i++) {
+      // Past the fifteen minutes after which a run that is still failing is said again.
+      now = T0 + i * 16 * MIN;
+      await ctl.noteCategoryOrder("88");
+    }
+    const said = lines.filter((l) => l.includes("[pco] note categories for service type 88"));
+    assert.ok(said.some((l) => l.includes("still failing after 2 attempts")), "a long cause cut the outage note off");
   });
 
   it("holds one unavailable answer: a window that fails after another replaces its hold", async (t) => {

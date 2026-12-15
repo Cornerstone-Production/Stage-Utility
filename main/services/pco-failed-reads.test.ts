@@ -204,7 +204,7 @@ describe("a part that fails after a good read", () => {
   });
 });
 
-describe("what heldRead holds", () => {
+describe("what a held read holds", () => {
   it("an organization with no time zone set is asked once, not on every rundown", async () => {
     answer = async (url: string) => {
       asked.push(String(url));

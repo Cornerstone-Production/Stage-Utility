@@ -136,6 +136,9 @@ const NO_PLAN = { planId: null, planTitle: null, planSeriesTitle: null, planDate
 /** The upcoming list's keys in the controller's read cache: each window and allowlist's
  *  entry, and the last good list, whatever window it was read for. */
 const UPCOMING_LIST = "upcoming-list";
+/** The upcoming list could not be read from Planning Center: an answer, held and said,
+ *  where any other throw is a bug. */
+class UpcomingUnavailable extends Error {}
 
 /**
  * The embedded-view font size that shipped as the palette default, and the one
@@ -1425,21 +1428,25 @@ export class StageController {
     // another allowlist answers for service types the operator has since turned on or
     // off. setAllowedServiceTypes drops the entries outright; this is the second half.
     const allowed = [...this.state.allowedServiceTypeIds];
-    const now = Date.now();
+    const key = `${UPCOMING_LIST}:${days}|${allowed.join(",")}`;
     try {
       const read = (): Promise<UpcomingList> =>
         this.readUpcomingPlanList(days, allowed).catch((err: unknown) => {
           // One held unavailable answer: a failure replaces any other window's hold.
-          this.reads.clear((key) => key.startsWith(`${UPCOMING_LIST}:`) && this.reads.get(key) === undefined);
+          if (err instanceof UpcomingUnavailable) {
+            this.reads.clear((k) => k.startsWith(`${UPCOMING_LIST}:`) && this.reads.get(k) === undefined);
+          }
           throw err;
         });
-      const list = await this.reads.read(`${UPCOMING_LIST}:${days}|${allowed.join(",")}`, read, {
+      const list = await this.reads.read(key, read, {
         // A list missing a type is reused only briefly, so the type is asked for again soon.
         ttl: (l) => (l.incomplete.length > 0 ? UPCOMING_PARTIAL_CACHE_MS : UPCOMING_CACHE_MS),
         // Held briefly: while Planning Center is down every open page asks.
         holdFailureMs: PCO_FAILURE_HOLD_MS,
+        isOutage: (err) => err instanceof UpcomingUnavailable,
         coalesce: true,
         keepLastGood: UPCOMING_LIST,
+        pinLastGood: true,
         outage: {
           key: "upcoming",
           back: (note) => `[plans] upcoming list available again${note}`,
@@ -1447,19 +1454,28 @@ export class StageController {
             `[plans] upcoming list unavailable: ${cause}; the answer is held ${scrub(PCO_FAILURE_HOLD_MS / 1000)} s before Planning Center is asked again${note}`,
         },
       });
-      return { plans: list.plans, cacheAgeMs: Math.max(0, now - list.at), ...incompleteOf(list.incomplete) };
+      // Its age by the clock its TTL runs on: when the entry was written.
+      const now = Date.now();
+      return { plans: list.plans, cacheAgeMs: now - (this.reads.writtenAt(key) ?? now), ...incompleteOf(list.incomplete) };
     } catch (err) {
+      // Planning Center's failure is an answer; anything else is a bug and propagates.
+      if (!(err instanceof UpcomingUnavailable)) throw err;
       // The last good list, from any window, with `unavailable` set, or an empty one.
       const last = this.reads.lastGood<UpcomingList>(UPCOMING_LIST);
-      return { plans: last?.plans ?? [], cacheAgeMs: last ? now - last.at : 0, unavailable: errorMessage(err) };
+      return { plans: last?.value.plans ?? [], cacheAgeMs: last ? Date.now() - last.at : 0, unavailable: err.message };
     }
   }
 
-  /** The list, read whole. Throws when no type can be read. */
+  /** The list, read whole. Throws UpcomingUnavailable when no type can be read. */
   private async readUpcomingPlanList(days: number, allowed: string[]): Promise<UpcomingList> {
-    const now = Date.now();
-    const types = switcherTypes(await this.listServiceTypes(), allowed);
-    const w = planWindow(now, days);
+    let all: ServiceTypeDTO[];
+    try {
+      all = await this.listServiceTypes();
+    } catch (err) {
+      throw new UpcomingUnavailable(errorMessage(err));
+    }
+    const types = switcherTypes(all, allowed);
+    const w = planWindow(Date.now(), days);
     const currentPlanId = this.state.planId;
     const failures: string[] = [];
     const incomplete: string[] = [];
@@ -1490,7 +1506,7 @@ export class StageController {
       }),
     );
 
-    if (types.length > 0 && failures.length === types.length) throw new Error(failures[0]);
+    if (types.length > 0 && failures.length === types.length) throw new UpcomingUnavailable(failures[0]!);
     // One list: a good read ends a held outage and replaces the list, whatever window
     // and allowlist either was for.
     this.reads.clear((key) => key.startsWith(UPCOMING_LIST));
@@ -1503,14 +1519,14 @@ export class StageController {
       this.lastRefreshLine = shape;
       console.log(`[plans] upcoming list refreshed: ${scrub(plans.length)} plans across ${scrub(types.length)} types`);
     }
-    return { at: now, plans, incomplete };
+    return { plans, incomplete };
   }
 
   /** One switcher row from the cached list, for labelling a target that is not
    *  the machine's own plan. Never reaches for the network. */
   private cachedUpcoming(planId: string | null): UpcomingPlan | null {
     if (!planId) return null;
-    return this.reads.lastGood<UpcomingList>(UPCOMING_LIST)?.plans.find((p) => p.planId === planId) ?? null;
+    return this.reads.lastGood<UpcomingList>(UPCOMING_LIST)?.value.plans.find((p) => p.planId === planId) ?? null;
   }
 
   /**
@@ -1525,7 +1541,7 @@ export class StageController {
   private cachedTypeName(serviceTypeId: string | null): string | null {
     if (!serviceTypeId) return null;
     if (serviceTypeId === this.state.serviceTypeId) return this.state.serviceTypeName;
-    return this.reads.lastGood<UpcomingList>(UPCOMING_LIST)?.plans.find((p) => p.serviceTypeId === serviceTypeId)?.serviceTypeName ?? null;
+    return this.reads.lastGood<UpcomingList>(UPCOMING_LIST)?.value.plans.find((p) => p.serviceTypeId === serviceTypeId)?.serviceTypeName ?? null;
   }
 
   /** How the editor's plan switcher steps. Operator setting; changes nothing the
@@ -1743,7 +1759,7 @@ export class StageController {
     const { what, serviceTypeId, read, none } = part;
     const keepKey = `${what}:${part.keep}`;
     const forWhom = serviceTypeId === null ? "" : ` for service type ${serviceTypeId}`;
-    const kept = (): boolean => this.reads.hasLastGood(keepKey);
+    const kept = () => this.reads.lastGood<T>(keepKey);
     try {
       return await this.reads.read(keepKey, read, {
         keepLastGood: keepKey,
@@ -1755,7 +1771,8 @@ export class StageController {
         },
       });
     } catch {
-      return kept() ? (this.reads.lastGood(keepKey) as T) : none.value;
+      const last = kept();
+      return last ? last.value : none.value;
     }
   }
 

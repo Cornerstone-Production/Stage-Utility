@@ -26,13 +26,19 @@ export type Ttl<T> = number | ((value: T) => number);
 export interface ReadOptions<T> {
   /** Serve a good answer for this long. None: every read asks. */
   ttl?: Ttl<T>;
-  /** Throw a failure again for this long without asking. None: a failure is not held. */
+  /** Throw a failure again for this long without asking. None: a failure is not held. A
+   *  failure never replaces a good answer still being served (one that landed first). */
   holdFailureMs?: number;
+  /** Which failures are Planning Center's, to hold and say: anything else (a bug) is
+   *  rethrown untouched. None: every failure. */
+  isOutage?: (err: unknown) => boolean;
   /** Callers asking for the key while a read runs share that read. */
   coalesce?: boolean;
   /** Keep each good answer under this key, for lastGood(): what a caller answers with
    *  when a later read fails. The most recently kept 500 are held. */
   keepLastGood?: string;
+  /** Never let the kept answer go to that bound. */
+  pinLastGood?: boolean;
   /** Say a failure once per outage of `key`, and once when it is back. Each line gets its
    *  parts scrubbed: `cause` the failure, `note` the outage's tail. */
   outage?: { key: string; back: (note: string) => string; down: (cause: string, note: string) => string };
@@ -40,12 +46,15 @@ export interface ReadOptions<T> {
 
 type Entry = { at: number; ttl: Ttl<never>; value: unknown } | { at: number; ttl: number; error: unknown };
 
+/** A last good answer, when it was read, and whether the bound may let it go. */
+type Kept = { value: unknown; at: number; pinned: boolean };
+
 const KEPT_MAX = 500;
 
 export class PcoReadCache {
   private readonly entries = new Map<string, Entry>();
   private readonly inFlight = new Map<string, Promise<unknown>>();
-  private readonly kept = new Map<string, unknown>();
+  private readonly kept = new Map<string, Kept>();
   /** The outage runs `outage` reports to. Replaceable, so a test can settle at once. */
   outages = new OutageLog();
 
@@ -72,12 +81,17 @@ export class PcoReadCache {
     try {
       value = await produce();
     } catch (err) {
-      if (opts.holdFailureMs !== undefined) this.write(key, { at: Date.now(), ttl: opts.holdFailureMs, error: err });
+      if (opts.isOutage && !opts.isOutage(err)) throw err;
+      const current = this.live(key);
+      if (opts.holdFailureMs !== undefined && (!current || "error" in current)) {
+        this.write(key, { at: Date.now(), ttl: opts.holdFailureMs, error: err });
+      }
       if (outage) {
         const decision = this.outages.fail(outage.key, errorMessage(err), Date.now());
-        // The whole line scrubbed too: the caller's text around the parts is a template
-        // this file cannot see into.
-        if (decision.log) console.warn(scrubCause(outage.down(scrubCause(errorMessage(err)), scrub(decision.note))));
+        // Each part is scrubbed: the cause and note here, the names by the caller's line.
+        // The outer pass only escapes, with no length cut so a long cause cannot cut the
+        // note off; it is the barrier the log scan reads, which cannot see the template.
+        if (decision.log) console.warn(scrub(outage.down(scrubCause(errorMessage(err)), scrub(decision.note)), Infinity));
       }
       throw err;
     }
@@ -85,12 +99,15 @@ export class PcoReadCache {
     if (opts.keepLastGood !== undefined) {
       // Re-set, so the most recently kept stay when the map is bounded.
       this.kept.delete(opts.keepLastGood);
-      this.kept.set(opts.keepLastGood, value);
-      if (this.kept.size > KEPT_MAX) this.kept.delete(this.kept.keys().next().value!);
+      this.kept.set(opts.keepLastGood, { value, at: Date.now(), pinned: opts.pinLastGood === true });
+      if (this.kept.size > KEPT_MAX) {
+        const oldest = [...this.kept].find(([, k]) => !k.pinned);
+        if (oldest) this.kept.delete(oldest[0]);
+      }
     }
     if (outage) {
       const back = this.outages.ok(outage.key, Date.now());
-      if (back.log) console.log(scrubCause(outage.back(scrub(back.note))));
+      if (back.log) console.log(scrub(outage.back(scrub(back.note)), Infinity));
     }
     return value;
   }
@@ -126,13 +143,15 @@ export class PcoReadCache {
     this.entries.set(key, entry);
   }
 
-  /** The last good answer kept under `key`, held or not. */
-  lastGood<T>(key: string): T | undefined {
-    return this.kept.get(key) as T | undefined;
+  /** When the live entry for `key` was written. */
+  writtenAt(key: string): number | undefined {
+    return this.live(key)?.at;
   }
 
-  hasLastGood(key: string): boolean {
-    return this.kept.has(key);
+  /** The last good answer kept under `key`, held or not, and when it was read. */
+  lastGood<T>(key: string): { value: T; at: number } | undefined {
+    const kept = this.kept.get(key);
+    return kept && { value: kept.value as T, at: kept.at };
   }
 
   delete(key: string): void {

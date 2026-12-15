@@ -264,7 +264,6 @@ describe("when Planning Center cannot answer", () => {
     // The list read ten minutes ago, kept as the last good one and no longer served.
     ctl.reads.clear();
     const list: UpcomingList = {
-      at: NOW - 10 * 60 * 1000,
       incomplete: [],
       plans: [
         {
@@ -278,7 +277,14 @@ describe("when Planning Center cannot answer", () => {
         },
       ],
     };
-    await ctl.reads.read("upcoming-list", async () => list, { keepLastGood: "upcoming-list" });
+    // Kept with the clock ten minutes back, so it is kept as read then.
+    const realNow = Date.now;
+    Date.now = () => NOW - 10 * 60 * 1000;
+    try {
+      await ctl.reads.read("upcoming-list", async () => list, { keepLastGood: "upcoming-list" });
+    } finally {
+      Date.now = realNow;
+    }
     ctl.listServiceTypes = async () => {
       throw new Error("connect ECONNREFUSED");
     };

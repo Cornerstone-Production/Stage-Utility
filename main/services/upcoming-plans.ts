@@ -25,11 +25,10 @@ export const UPCOMING_CACHE_MS = 5 * 60 * 1000;
  *  being absent from the switcher for the whole of UPCOMING_CACHE_MS. */
 export const UPCOMING_PARTIAL_CACHE_MS = 30 * 1000;
 
-/** One upcoming list as read: when its read started, its rows, and the service types
- *  whose plans could not be read in full (the type itself, or its recent plans), which
- *  make it reused for a shorter time and are named to the caller. */
+/** One upcoming list as read: its rows, and the service types whose plans could not be
+ *  read in full (the type itself, or its recent plans), which make it reused for a shorter
+ *  time and are named to the caller. */
 export interface UpcomingList {
-  at: number;
   plans: UpcomingPlan[];
   incomplete: string[];
 }
