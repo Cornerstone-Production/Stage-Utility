@@ -54,6 +54,7 @@ const { CALL_TRIGGER_ID } = await import("./cue-aliases.js");
 type Rule = import("../types/automation.js").Rule;
 
 let ENABLED = new Set<string>();
+let CONFIGURED = new Set<string>();
 let CONNECTED = new Set<string>();
 let LAYERS: string[] = [];
 let CHANGED = 0;
@@ -61,11 +62,13 @@ let LOG: string[] = [];
 
 beforeEach((t) => {
   ENABLED = new Set(["obs", "reaper", "pvp"]);
+  CONFIGURED = new Set(["planning-center"]);
   CONNECTED = new Set(["planning-center"]);
   LAYERS = [];
   CHANGED = 0;
   LOG = captureConsole(t, "log");
   builtinCuesDeps.enabled = () => ENABLED;
+  builtinCuesDeps.configured = () => CONFIGURED;
   builtinCuesDeps.connected = () => CONNECTED;
   builtinCuesDeps.pvpLayers = () => LAYERS;
   builtinCuesDeps.changed = () => {
@@ -272,15 +275,18 @@ describe("slugs", () => {
 describe("gating", () => {
   test("a disabled integration offers nothing", () => {
     ENABLED = new Set();
+    CONFIGURED = new Set();
     CONNECTED = new Set();
     LAYERS = ["Lyrics"];
     assert.deepEqual(cueNames(builtinCueRules([])), ["display_refresh"]);
   });
 
-  test("Planning Center gates on connected, not enabled", () => {
-    ENABLED = new Set(["planning-center"]);
+  test("Planning Center is offered when configured, connected or not", () => {
+    CONFIGURED = new Set();
     CONNECTED = new Set();
     assert.equal(cueNames(builtinCueRules([])).includes("pco_advance"), false);
+    CONFIGURED = new Set(["planning-center"]);
+    assert.equal(cueNames(builtinCueRules([])).includes("pco_advance"), true);
     CONNECTED = new Set(["planning-center"]);
     assert.equal(cueNames(builtinCueRules([])).includes("pco_advance"), true);
   });
@@ -343,6 +349,7 @@ describe("the count line", () => {
     builtinCueRules([]);
     assert.deepEqual(LOG, [], "an unchanged set said something");
     ENABLED = new Set(["reaper"]);
+    CONFIGURED = new Set();
     CONNECTED = new Set();
     builtinCueRules([]);
     assert.deepEqual(offeredLines(), ["[cues] 2 built-in cues offered (reaper 1, app 1)"]);

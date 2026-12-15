@@ -43,6 +43,8 @@ type Rule = import("../types/automation.js").Rule;
 type CuesEvent = import("./cue-live.js").CuesEvent;
 
 let ENABLED = new Set<string>();
+let CONFIGURED = new Set<string>();
+let CONNECTED = new Set<string>();
 let LAYERS: string[] = [];
 /** What the state seam answers per variable. See cueStatesDeps.read. */
 let VALUES: Record<string, string> = {};
@@ -70,7 +72,10 @@ beforeEach(async () => {
   events = [];
   __resetBuiltinCues();
   builtinCuesDeps.enabled = () => ENABLED;
-  builtinCuesDeps.connected = () => new Set();
+  CONFIGURED = new Set();
+  CONNECTED = new Set();
+  builtinCuesDeps.configured = () => CONFIGURED;
+  builtinCuesDeps.connected = () => CONNECTED;
   builtinCuesDeps.pvpLayers = () => LAYERS;
   // The same seam `GET /api/cues/states` reads through, so nothing below it —
   // the cache, the settle window, the manifest's state — knows this is a stub.

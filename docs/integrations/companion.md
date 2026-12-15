@@ -144,6 +144,7 @@ snapshot, no schedule reaches it.
 | `service-live` | a service is running (a plan item is live, above the plan's SERVICE END header), or starts within the hour. Carries `plan` when the plan has a title |
 | `planning-center-unknown` | Planning Center is configured and cannot be read, so we will not guess. Also on a `[cues]` line in the server log |
 | `button-missing` | the Companion button this command presses is not in the export any more. Nothing is pressed — see [When a button moves](#when-a-button-moves) |
+| `integration-offline` | a built-in command whose integration is not connected right now: `pco_advance` while Planning Center is down. Nothing is sent. The command is listed with `available: false` meanwhile |
 | `condition-not-met` | one of the rule's other conditions did not hold |
 | `cooldown` | the command ran within its cooldown |
 | `once-per-service` | the command is set to run once per service and already has, this occurrence |
