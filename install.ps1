@@ -98,6 +98,28 @@ $script:LogTargets = @()
 if ($env:STAGE_UPDATE_LIVE_LOG) { $script:LogTargets += $env:STAGE_UPDATE_LIVE_LOG }
 if ($env:STAGE_UPDATE_LOG)      { $script:LogTargets += $env:STAGE_UPDATE_LOG }
 
+# Ask the running server whether it may restart now: its update lock holds a
+# restart while a service is live, a recorder is open, or the service state is
+# not yet known. An update script can finish long after it started, so only an
+# answer at the restart counts. No answer (the server is down) means there is
+# nothing to interrupt, so the restart goes ahead. The same function is in
+# scripts/update.ps1 and install.ps1. Returns @(restart?, what it decided).
+function Ask-MayRestart {
+  if (-not $env:STAGE_UPDATE_SERVER_URL) { return @($true, "") }
+  try {
+    $r = Invoke-WebRequest -Uri "$($env:STAGE_UPDATE_SERVER_URL)/api/update/may-restart" -TimeoutSec 10 -MaximumRedirection 0 -UseBasicParsing -ErrorAction Stop
+    if ($r.Content -match '"mayRestart"\s*:\s*true') { return @($true, "") }
+    $answer = [string]$r.Content
+  } catch {
+    if (-not $_.Exception.Response) {
+      return @($true, "could not ask the server whether it may restart ($($_.Exception.Message)); restarting, since nothing answers to interrupt")
+    }
+    $answer = "HTTP $([int]$_.Exception.Response.StatusCode)"
+  }
+  if ($answer.Length -gt 300) { $answer = $answer.Substring(0, 300) }
+  return @($false, "restart held: the server says a service is under way ($answer); the new build is installed and waits for a restart from Settings")
+}
+
 function Log ($m) {
   $line = "[install {0}] {1}" -f (Get-Date).ToUniversalTime().ToString("HH:mm:ssZ"), $m
   Write-Host $line
@@ -232,8 +254,15 @@ try {
     # displays go dark. Leave the restart-pending marker (same contract as
     # scripts/update.ps1) and stop - the running server keeps serving the OLD
     # build until restarted.
-    if ($env:STAGE_UPDATE_DEFER_RESTART) {
-      Say "Swap complete. Restart deferred (auto-install mode)."
+    # A restart the server holds (a service under way) ends the same way.
+    $restartHeld = $false
+    if (-not $env:STAGE_UPDATE_DEFER_RESTART) {
+      $gate = Ask-MayRestart
+      $restartHeld = -not $gate[0]
+      if ($gate[1]) { Log $gate[1] }
+    }
+    if ($env:STAGE_UPDATE_DEFER_RESTART -or $restartHeld) {
+      Say "Swap complete. Restart deferred."
       if ($env:STAGE_UPDATE_RESTART_PENDING) {
         try { (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ") | Set-Content $env:STAGE_UPDATE_RESTART_PENDING } catch {}
       }

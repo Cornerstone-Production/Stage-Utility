@@ -59,6 +59,31 @@ persist_run() {
   } >>"$ULOG" 2>/dev/null || true
 }
 
+# Ask the running server whether it may restart now: its update lock holds a
+# restart while a service is live, a recorder is open, or the service state is
+# not yet known. An update script can finish long after it started (a stalled
+# one may resume hours later), so only an answer at the restart counts. No
+# answer (the server is down, or there is no curl) means there is nothing to
+# interrupt, so the restart goes ahead. The same function is in scripts/update.sh
+# and install.sh; scripts/update-scripts.test.ts runs both.
+# Prints what it decided; returns 0 to restart, 1 to hold.
+may_restart() {
+  [ -n "${STAGE_UPDATE_SERVER_URL:-}" ] || return 0
+  if ! command -v curl >/dev/null 2>&1; then
+    echo "could not ask the server whether it may restart (no curl); restarting, since nothing answers to interrupt"
+    return 0
+  fi
+  local answer rc
+  if answer="$(curl -sS --max-time 10 --max-redirs 0 "$STAGE_UPDATE_SERVER_URL/api/update/may-restart" 2>&1)"; then rc=0; else rc=$?; fi
+  if [ "$rc" -ne 0 ]; then
+    echo "could not ask the server whether it may restart (curl exit $rc); restarting, since nothing answers to interrupt"
+    return 0
+  fi
+  case "$answer" in *'"mayRestart":true'*) return 0 ;; esac
+  echo "restart held: the server says a service is under way (${answer:0:300}); the new build is installed and waits for a restart from Settings"
+  return 1
+}
+
 write_result() {
   node -e 'const fs=require("fs");let log="";try{log=fs.readFileSync(process.argv[3],"utf8").slice(-4000)}catch{}fs.writeFileSync(process.argv[2],JSON.stringify({ok:process.argv[1]==="true",finishedAt:new Date().toISOString(),log}))' \
     "$1" "$RESULT" "$LOG" 2>/dev/null || true
@@ -186,12 +211,18 @@ write_result() {
 # auto-install mode: the build is applied but the operator chooses when the
 # displays go dark. Leave a marker the app reports as "restart pending" and stop
 # here — the running process keeps serving the OLD build until someone restarts.
-if [ -n "${STAGE_UPDATE_DEFER_RESTART:-}" ]; then
+# A restart the server holds (a service under way) ends the same way.
+RESTART_HELD=""
+if [ -z "${STAGE_UPDATE_DEFER_RESTART:-}" ]; then
+  GATE="$(may_restart)" || RESTART_HELD=1
+  [ -n "$GATE" ] && echo "[update] $GATE" >>"$LOG" 2>&1
+fi
+if [ -n "${STAGE_UPDATE_DEFER_RESTART:-}" ] || [ -n "$RESTART_HELD" ]; then
   write_result true
   if [ -n "${STAGE_UPDATE_RESTART_PENDING:-}" ]; then
     date -u +%Y-%m-%dT%H:%M:%SZ > "$STAGE_UPDATE_RESTART_PENDING" 2>/dev/null || true
   fi
-  echo "[update] build applied; restart deferred (auto-install mode)" >>"$LOG" 2>&1
+  [ -n "$RESTART_HELD" ] || echo "[update] build applied; restart deferred (auto-install mode)" >>"$LOG" 2>&1
   exit 0
 fi
 

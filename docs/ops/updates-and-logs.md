@@ -52,6 +52,19 @@ result file, sleeps briefly, then **kills the server** — the service manager
 relaunches it on the new build. On failure it writes the result and leaves the
 server running on the old build.
 
+Just before it restarts the server, the script asks it whether it may
+(`GET /api/update/may-restart`, on the machine's loopback address), however long the
+update took. While a service is under way, a recorder is open, or the service state
+is not yet known (the [update lock](#the-update-lock)), the restart is **held**: the
+new build stays installed and the restart is left pending, as **Install** mode does,
+for the operator to take from Settings once the service is over. The server logs
+`[updater] an update script asked to restart the server while a service is under
+way (…); held`, and the script `[update] restart held: …`. A server that cannot be
+asked (it is down) is restarted, since there is nothing to interrupt. The four
+scripts that restart a server this way all ask: `update.sh`, `update.ps1`, and the
+one-line installers `install.sh` and `install.ps1`. A Homebrew update cannot: `brew
+upgrade` stops the service itself before it finishes.
+
 An update that writes nothing at all (no step, no log line, no result) for 10 minutes
 is marked **stalled**: the page leaves "updating", the result says the update stopped
 responding, and `[updater]` says `update STALLED at step <step> … still watching it`.

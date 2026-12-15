@@ -246,6 +246,8 @@ describe("the commit a checkout's update is checked against", () => {
     assert.deepEqual(asked, ["v1.10.0-beta.31"]);
     assert.equal(env.STAGE_UPDATE_TAG, "v1.10.0-beta.31");
     assert.equal(env.STAGE_UPDATE_TAG_COMMIT, "a".repeat(40));
+    // Where the script asks, before it restarts, whether a service is under way.
+    assert.match(env.STAGE_UPDATE_SERVER_URL ?? "", /^http:\/\/127\.0\.0\.1:\d+$/);
   });
 
   it("goes ahead unchecked when GitHub cannot say, and logs why", async (t: TestContext) => {

@@ -32,6 +32,7 @@ import { promisify } from "node:util";
 
 import type { UpdateStatus } from "../types/stage.js";
 import { getUserDataPath } from "./app-paths.js";
+import { serverPort } from "./server-port.js";
 import { parseJson } from "./parse-json.js";
 import { detectInstallKind } from "./update/install-kind.js";
 import { detectTrack } from "./update/detect-track.js";
@@ -974,6 +975,10 @@ export class Updater {
       // So `npm`/`node` resolve under a service manager's minimal PATH.
       STAGE_UPDATE_NODE_DIR: path.dirname(process.execPath),
       STAGE_UPDATE_SERVER_PID: String(process.pid),
+      // Where the script asks, just before it restarts, whether a service is
+      // under way (GET /api/update/may-restart). Loopback: the server listens on
+      // every interface, and this never leaves the machine.
+      STAGE_UPDATE_SERVER_URL: `http://127.0.0.1:${serverPort()}`,
       STAGE_UPDATE_RESULT: this.resultFile(),
       STAGE_UPDATE_PROGRESS: this.progressFile(),
       STAGE_UPDATE_LOG: updateLogPath(),

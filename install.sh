@@ -100,6 +100,31 @@ fi
 # Timestamped so a slow step is visible as a gap rather than having to be guessed.
 log() { printf '[install %s] %s\n' "$(date -u +%H:%M:%SZ)" "$*"; }
 
+# Ask the running server whether it may restart now: its update lock holds a
+# restart while a service is live, a recorder is open, or the service state is
+# not yet known. An update script can finish long after it started (a stalled
+# one may resume hours later), so only an answer at the restart counts. No
+# answer (the server is down, or there is no curl) means there is nothing to
+# interrupt, so the restart goes ahead. The same function is in scripts/update.sh
+# and install.sh; scripts/update-scripts.test.ts runs both.
+# Prints what it decided; returns 0 to restart, 1 to hold.
+may_restart() {
+  [ -n "${STAGE_UPDATE_SERVER_URL:-}" ] || return 0
+  if ! command -v curl >/dev/null 2>&1; then
+    echo "could not ask the server whether it may restart (no curl); restarting, since nothing answers to interrupt"
+    return 0
+  fi
+  local answer rc
+  if answer="$(curl -sS --max-time 10 --max-redirs 0 "$STAGE_UPDATE_SERVER_URL/api/update/may-restart" 2>&1)"; then rc=0; else rc=$?; fi
+  if [ "$rc" -ne 0 ]; then
+    echo "could not ask the server whether it may restart (curl exit $rc); restarting, since nothing answers to interrupt"
+    return 0
+  fi
+  case "$answer" in *'"mayRestart":true'*) return 0 ;; esac
+  echo "restart held: the server says a service is under way (${answer:0:300}); the new build is installed and waits for a restart from Settings"
+  return 1
+}
+
 # ── Where things go ───────────────────────────────────────────────────────────
 case "$(uname -s)" in
   Linux)  OS=linux;  PREFIX="${STAGE_PREFIX:-/opt/stage-utility}";       DATA="${STAGE_DATA:-/var/lib/stage-utility}" ;;
@@ -373,8 +398,14 @@ if [ "${STAGE_UPDATE_MODE:-}" = "swap" ]; then
   # chooses when the displays go dark. Leave the restart-pending marker the app
   # reports (same contract as scripts/update.sh) and stop here — the running
   # server keeps serving the OLD build from its open inodes until restarted.
-  if [ -n "${STAGE_UPDATE_DEFER_RESTART:-}" ]; then
-    say "Swap complete. Restart deferred (auto-install mode)."
+  # A restart the server holds (a service under way) ends the same way.
+  RESTART_HELD=""
+  if [ -z "${STAGE_UPDATE_DEFER_RESTART:-}" ]; then
+    GATE="$(may_restart)" || RESTART_HELD=1
+    [ -n "$GATE" ] && log "$GATE"
+  fi
+  if [ -n "${STAGE_UPDATE_DEFER_RESTART:-}" ] || [ -n "$RESTART_HELD" ]; then
+    say "Swap complete. Restart deferred."
     if [ -n "${STAGE_UPDATE_RESTART_PENDING:-}" ]; then
       date -u +%Y-%m-%dT%H:%M:%SZ > "$STAGE_UPDATE_RESTART_PENDING" 2>/dev/null || true
     fi

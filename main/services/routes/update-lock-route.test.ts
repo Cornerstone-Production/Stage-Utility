@@ -156,3 +156,30 @@ describe("an unknown service state past the 30-minute hold", () => {
   });
 });
 
+
+// An update script asks this just before it restarts the server, however long
+// after it started. A stalled script that resumed hours later restarted the
+// server mid-service; held, it leaves the build installed with a restart pending.
+describe("GET /api/update/may-restart, asked by an update script before its restart", () => {
+  const ask = () => callRoute(systemRoutes, "/api/update/may-restart", { method: "GET", headers: { host: "127.0.0.1:8788" } });
+
+  it("holds the restart while a service is under way, and says so on [updater]", async (t: TestContext) => {
+    const lines = captureConsole(t, "log", "warn");
+    underWay();
+    const r = await ask();
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.json, { mayRestart: false, reasons: ["A PCO service is live"] });
+    assert.equal(
+      lines.filter((l) => /^\[updater\] an update script asked to restart the server while a service is under way \(A PCO service is live\); held/.test(l)).length,
+      1,
+      lines.join("\n"),
+    );
+  });
+
+  it("allows it with nothing under way, and logs nothing", async (t: TestContext) => {
+    const lines = captureConsole(t, "log", "warn");
+    const r = await ask();
+    assert.deepEqual(r.json, { mayRestart: true, reasons: [] });
+    assert.equal(lines.some((l) => /asked to restart/.test(l)), false);
+  });
+});
