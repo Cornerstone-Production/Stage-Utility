@@ -23,7 +23,7 @@ import { replyMessage, replyStatus } from "../reply-error.js";
 import { scrub } from "../scrub.js";
 import { isStringList } from "../../types/is-record.js";
 import { type RouteCtx, json, error, BodyTooLargeError, isDisplayKind, MAX_CONFIG_BODY_BYTES, readJsonObject, replyFailure, typedFields } from "./context.js";
-import { isLayoutBody, isSlotsLayoutValue, LAYOUT_BODY_ERROR, type ViewSurface } from "../../types/views.js";
+import { isLayoutBody, isSlotsLayoutValue, LAYOUT_BODY_ERROR, nameProblem, type ViewSurface } from "../../types/views.js";
 import type { ViewKind, LayoutDTO, LayoutObject, Slot, ViewSlotsLayout, SlotsPreviewTarget, SlotsScope } from "../../types/stage.js";
 import { readSlotsTarget, slotsBodyProblem, INVALID_TARGET, TARGET_ERROR } from "../slots-target-body.js";
 import { LayoutConflictError, SlotsNotFoundError, stageController, ViewScreensChangedError, ViewShownError } from "../stage-controller.js";
@@ -57,6 +57,15 @@ function slotsFailure(res: RouteCtx["res"], err: unknown): void {
 function reloadFailureNotice(err: unknown): string {
   console.warn(`[view-import] the running server could not re-read the views: ${scrub(replyMessage(err))}`);
   return `The running server did not pick the views up: ${replyMessage(err)} — restart it before editing them.`;
+}
+
+/** A create's optional `name`: undefined when absent, null having answered 400
+ *  when it is not a name a save takes (nameProblem; blank takes the default). */
+function optionalName(res: RouteCtx["res"], v: unknown): string | undefined | null {
+  if (v === undefined) return undefined;
+  const problem = nameProblem(v, "body.name", { blankOk: true });
+  if (problem) error(res, problem);
+  return problem ? null : (v as string);
 }
 
 export async function viewRoutes(c: RouteCtx): Promise<void> {
@@ -96,7 +105,8 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
 
     if (method === "POST" && pathname === "/api/views") {
       const body = await readJsonObject(req);
-      const name = typeof body.name === "string" ? body.name : undefined;
+      const name = optionalName(res, body.name);
+      if (name === null) return;
       const kind = isDisplayKind(body.kind) ? body.kind : "slots";
       const surface = body.surface === "console" ? "console" : "display";
       const state = await stageController.createView(name ?? "", kind, surface);
@@ -341,7 +351,8 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     const viewDuplicateMatch = pathname.match(/^\/api\/views\/([^/]+)\/duplicate$/);
     if (method === "POST" && viewDuplicateMatch) {
       const body = await readJsonObject(req);
-      const name = typeof body.name === "string" ? body.name : undefined;
+      const name = optionalName(res, body.name);
+      if (name === null) return;
       // By default the copy gets boards of its own; `copyBoards: false` shows
       // the same boards as the original.
       const { state, view } = await stageController.duplicateView(viewDuplicateMatch[1], name, { copyBoards: body.copyBoards !== false });
@@ -432,7 +443,12 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     if (method === "PATCH" && viewPatchMatch) {
       const id = viewPatchMatch[1];
       const body = await readJsonObject(req);
-      const hasName = typeof body.name === "string";
+      const hasName = body.name !== undefined;
+      const badName = hasName && nameProblem(body.name, "body.name", { stored: stageController.getViews().find((v) => v.id === id)?.name });
+      if (badName) {
+        error(res, badName);
+        return;
+      }
       const hasKind = isDisplayKind(body.kind);
       const hasNdiSource = "ndiSource" in body
         && (typeof body.ndiSource === "string" || body.ndiSource === null);
@@ -576,13 +592,14 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
 
     if (method === "POST" && pathname === "/api/layout-templates") {
       const body = await readJsonObject(req);
-      if (typeof body.name !== "string" || !isLayoutBody(body.layout)) {
-        error(res, `body.name (string) required, and ${LAYOUT_BODY_ERROR}`);
+      const badName = nameProblem(body.name, "body.name", { blankOk: true });
+      if (badName || !isLayoutBody(body.layout)) {
+        error(res, badName ?? LAYOUT_BODY_ERROR);
         return;
       }
       // A template is instantiated into a view later, so a malformed one crashes
       // a display just as surely — validated at the same door.
-      const list = await saveLayoutTemplate(body.name, body.layout);
+      const list = await saveLayoutTemplate(body.name as string, body.layout);
       json(res, list, 201);
       return;
     }
@@ -592,6 +609,12 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
       const body = await readJsonObject(req);
       const named = typedFields(res, body, { name: "string" });
       if (!named) return;
+      const stored = (await listLayoutTemplates()).find((t) => t.id === tplPatchMatch[1])?.name;
+      const badName = named.name !== undefined && nameProblem(named.name, "body.name", { stored, blankOk: true });
+      if (badName) {
+        error(res, badName);
+        return;
+      }
       const patch: { name?: string; layout?: LayoutDTO } = named;
       if ("layout" in body) {
         if (!isLayoutBody(body.layout)) {
@@ -624,11 +647,12 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
 
     if (method === "POST" && pathname === "/api/layout-groups") {
       const body = await readJsonObject(req);
-      if (typeof body.name !== "string" || body.object == null || typeof body.object !== "object") {
-        error(res, "body.name (string) and body.object (object) required");
+      const badName = nameProblem(body.name, "body.name", { blankOk: true });
+      if (badName || body.object == null || typeof body.object !== "object") {
+        error(res, badName ?? "body.object (object) required");
         return;
       }
-      const list = await saveLayoutGroup(body.name, body.object as LayoutObject);
+      const list = await saveLayoutGroup(body.name as string, body.object as LayoutObject);
       json(res, list, 201);
       return;
     }
@@ -696,7 +720,12 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     if (method === "PATCH" && outputPatchMatch) {
       const id = outputPatchMatch[1];
       const body = await readJsonObject(req);
-      const hasName = typeof body.name === "string";
+      const hasName = body.name !== undefined;
+      const badName = hasName && nameProblem(body.name, "body.name", { stored: stageController.getOutputs().find((o) => o.id === id)?.name });
+      if (badName) {
+        error(res, badName);
+        return;
+      }
       const hasViewId = "viewId" in body
         && (typeof body.viewId === "string" || body.viewId === null);
       const hasBlackout = typeof body.blackout === "boolean";

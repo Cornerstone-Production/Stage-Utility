@@ -17,9 +17,9 @@
 
 import { isRotation, isVideoMode } from "../types/output-format.js";
 import { isUpdateMode } from "../types/state.js";
-import { isOneLine, MAX_PATH_LENGTH } from "../types/is-record.js";
+import { fitOneLine, isOneLine, MAX_PATH_LENGTH } from "../types/is-record.js";
 import { isStorableTextSize } from "../types/text-size.js";
-import { isDisplayKind } from "../types/views.js";
+import { isDisplayKind, MAX_VIEW_NAME } from "../types/views.js";
 import { ICON_IMAGE_KEYS, iconPngProblem, isTabBackground, parseCrop, type IconImageField } from "./app-icon.js";
 import { isValidTimeZone } from "./app-timezone.js";
 import { brandingImageProblem, looksLikeStoredRef } from "./branding-image-store.js";
@@ -189,7 +189,9 @@ const outputs: KeyCheck = (v, k) => {
     const what = `screen "${typeof o.name === "string" ? o.name.slice(0, 40) : i + 1}"`;
     required(o.id, "string", `${what}'s id`);
     if (!OUTPUT_ID.test(o.id as string) || !isSafeKey(o.id as string)) refuse(`${what}'s id is not allowed`);
-    required(o.name, "string", `${what}'s name`);
+    // Fitted, never refused: a name a save would not take is restored as one it would.
+    const name = isOneLine(o.name, MAX_VIEW_NAME) ? o.name : (typeof o.name === "string" && fitOneLine(o.name, MAX_VIEW_NAME)) || (o.id as string);
+    if (name !== o.name) restoredAround("settings", `${what}'s name`, o.name, `not one line of text of at most ${MAX_VIEW_NAME} characters; restored as "${name}"`);
     optional(o.slug, "string", `${what}'s address`);
     const slug = typeof o.slug === "string" ? o.slug.trim().toLowerCase() : "";
     if (slug) {
@@ -213,7 +215,7 @@ const outputs: KeyCheck = (v, k) => {
     if (o.rotation !== undefined && !isRotation(o.rotation)) refuse(`${what}'s rotation is not one a screen takes`);
     if (o.videoMode !== undefined && !isVideoMode(o.videoMode)) refuse(`${what}'s video mode is not one a screen takes`);
     const { slug: _slug, ...rest } = o;
-    return slug ? { ...rest, slug } : rest;
+    return slug ? { ...rest, name, slug } : { ...rest, name };
   });
   uniqueIds(out, "the screens");
   return out;

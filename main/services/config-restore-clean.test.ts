@@ -53,6 +53,19 @@ describe("a restored views.json", () => {
   });
 });
 
+describe("a restored view or screen name a rename would refuse", () => {
+  it("is fitted to one line of 80 characters, on one line each, and the backup restores", async (t) => {
+    const lines = captureConsole(t, "warn");
+    await configSnapshot.apply(bundle({
+      "views.json": [{ id: "v-1", name: `Main\n${"m".repeat(300)}`, kind: "custom", createdAt: "" }],
+      "settings.json": { outputs: [{ id: "1", name: "w".repeat(2000), viewId: "v-1" }, { id: "2", name: 5, viewId: "v-1" }] },
+    }));
+    assert.equal((await onDisk("views.json"))[0].name, `Main ${"m".repeat(75)}`);
+    assert.deepEqual((await onDisk("settings.json")).outputs.map((o: { name: string }) => o.name), ["w".repeat(80), "2"]);
+    assert.equal(said(lines).filter((l) => l.includes("name")).length, 3, said(lines).join("\n"));
+  });
+});
+
 describe("a restored slots.json", () => {
   it("says what a load leaves aside or drops: an entry that is not a board map, and a junk pending merge", async (t) => {
     const lines = captureConsole(t, "warn");

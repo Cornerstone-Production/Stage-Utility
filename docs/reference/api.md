@@ -106,6 +106,14 @@ stage-plot image, 25 MB for a stage-plot PDF), 64 MB for a bundle (`/api/config/
 | POST | `/api/show-qr` | Toggle the connect QR on the display |
 
 **Views, displays & layouts**
+
+The name of a view, a screen, a saved layout or a saved group is one line of at
+most 80 characters, with no control or text-direction character, on every route
+here that takes one (and on `POST /api/devices/claim`); anything else is `400`
+naming the field. A blank name on a create takes the default; a rename to blank
+is `400`. A name stored before this limit saves back unchanged. A restore fits a
+view's or a screen's name to the same rule, on one `[config-snapshot]` line.
+
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/api/views` | List views |
