@@ -18,7 +18,7 @@ import { stageController } from "./stage-controller.js";
 import { settingsStore } from "./settings-store.js";
 import { slotsStore, type NewBoard } from "./slots-store.js";
 import { stripResolvedFields } from "./slot-resolver.js";
-import { fitBoardName, fitColumnWidth, MAX_BOARD_NAME, MAX_COLUMN_WIDTH_IN, slotListProblem } from "./slot-shape.js";
+import { fitColumnWidth, MAX_BOARD_NAME, MAX_COLUMN_WIDTH_IN, slotListProblem } from "./slot-shape.js";
 import { PatchLinksNotUpdated, patchStore } from "./patch-store.js";
 import { presetsStore } from "./presets-store.js";
 import { scrub, scrubCause } from "./scrub.js";
@@ -33,14 +33,14 @@ import { rosstalkManager } from "./rosstalk-manager.js";
 import { OSC_CONFIG_RULES, OSC_SUBSCRIBE_SEC, ROSSTALK_CONFIG_RULES, parseTargetPatch, type ConfigFieldRule } from "./target-list.js";
 import { saveLayoutImageBytes } from "./layout-image-store.js";
 import { isSafeKey } from "./safe-key.js";
-import { isRecord } from "../types/is-record.js";
+import { cutText, fitOneLine, isOneLine, isRecord } from "../types/is-record.js";
 import { hasLegacyGridFields, migrateBoards, withFreshIds } from "./slot-boards.js";
 import { walkLayoutObjects } from "./layout-walk.js";
-import { isLayoutShape } from "../types/views.js";
+import { isLayoutShape, MAX_VIEW_NAME } from "../types/views.js";
 import type { PatchFile, Slot } from "../types/stage.js";
 import type { ViewBundle, ImportReport } from "../types/view-bundle.js";
 import type { View } from "../types/views.js";
-import type { NotesContent } from "./notes-store.js";
+import { readNotes } from "../types/notes.js";
 
 /**
  * Everything checked BEFORE anything is written.
@@ -365,9 +365,14 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   const takenNames = new Set(existing.map((v) => v.name));
   const reportViews: ImportReport["views"] = [];
   const named = views.map((v) => {
-    const name = freeName(v.name, takenNames);
+    // Fitted to what a rename takes, as a board's name is: the file may come from
+    // a build that held names to nothing. A cut is reported as a rename.
+    // " (imported 2)" can push a name past the cap: room is made for it.
+    const fit = (): string => fitOneLine(v.name, MAX_VIEW_NAME - 16) || v.id;
+    let name = freeName(isOneLine(v.name, MAX_VIEW_NAME) ? v.name : fit(), takenNames);
+    if (name.length > MAX_VIEW_NAME) name = freeName(fit(), takenNames);
     takenNames.add(name);
-    reportViews.push(name === v.name ? { id: v.id, name } : { id: v.id, name, renamedFrom: v.name });
+    reportViews.push(name === v.name ? { id: v.id, name } : { id: v.id, name, renamedFrom: cutText(v.name, 200) });
     let next: View = { ...v, name };
     if (v.kind === "slots") {
       if (v.boardId !== undefined) next = { ...next, boardId: pointAt(v.boardId, `"${name}"`) };
@@ -425,10 +430,10 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
     // Fitted to what a save takes rather than refused: the bundle may come from
     // a build that held names and widths to nothing.
     const carriedName = meta?.name ?? "Imported board";
-    const fittedName = fitBoardName(carriedName) || "Imported board";
+    const fittedName = fitOneLine(carriedName, MAX_BOARD_NAME) || "Imported board";
     let name = freeName(fittedName, boardNames);
     // " (imported 2)" can push a name past the cap: make room for it.
-    if (name.length > MAX_BOARD_NAME) name = freeName(fitBoardName(fittedName, MAX_BOARD_NAME - 16), boardNames);
+    if (name.length > MAX_BOARD_NAME) name = freeName(fitOneLine(fittedName, MAX_BOARD_NAME - 16), boardNames);
     boardNames.add(name);
     if (fittedName !== carriedName) skipped.push(`a board's name was cut to "${fittedName}": a board name is one line of at most ${MAX_BOARD_NAME} characters`);
     const columnWidthIn = fitColumnWidth(meta?.columnWidthIn ?? null);
@@ -491,7 +496,10 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   await notesStore.init();
   for (const [oldId, content] of Object.entries(bundle.sideData?.notes ?? {})) {
     const newId = objectIdMap.get(oldId);
-    if (newId) await notesStore.set(newId, content as NotesContent);
+    if (!newId) continue;
+    const notes = readNotes(content);
+    if (notes.dropped.length > 0) skipped.push(`the notes in object ${oldId}: ${notes.dropped.join(" and ")} could not be read, and were left out`);
+    await notesStore.set(newId, notes.content);
   }
 
   const svIncoming = bundledServiceCueLayouts(bundle.sideData);

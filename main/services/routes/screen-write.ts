@@ -8,7 +8,7 @@
 import type * as http from "node:http";
 
 import { ScreenWriteError, ViewSurfaceChangedError } from "../stage-controller.js";
-import { isLayoutBody, LAYOUT_BODY_ERROR, type CreateScreenInput } from "../../types/views.js";
+import { isLayoutBody, LAYOUT_BODY_ERROR, nameProblem, type CreateScreenInput } from "../../types/views.js";
 import { error, isDisplayKind, json, replyShown, replyFailure } from "./context.js";
 
 /** The creation fields a body may carry. A claim that names an existing screen
@@ -33,7 +33,7 @@ export function refuseMode(res: http.ServerResponse, body: Record<string, unknow
 /**
  * Read a creation body. `name` and `viewId` are read as they always were, so a
  * body of only `{ name, viewId }` is the call it has always been (a value of the
- * wrong type is ignored, not refused). The fields added since are strict: one
+ * wrong type is ignored, not refused; a name too long for a rename is refused). The fields added since are strict: one
  * that is present and the wrong type is a 400, not a field quietly dropped.
  *
  * A `mode` is NOT checked here: each route refuses it once, itself (refuseMode),
@@ -43,6 +43,9 @@ export function refuseMode(res: http.ServerResponse, body: Record<string, unknow
  * taken — is createScreen's to refuse.
  */
 export function readCreateScreenBody(body: Record<string, unknown>): CreateScreenInput | { error: string } {
+  // A name of another type is still ignored; text is held to what a rename takes.
+  const badName = typeof body.name === "string" && nameProblem(body.name, "body.name", { blankOk: true });
+  if (badName) return { error: badName };
   const input: CreateScreenInput = {
     name: typeof body.name === "string" ? body.name : undefined,
     viewId: typeof body.viewId === "string" ? body.viewId : null,

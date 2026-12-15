@@ -40,6 +40,17 @@ export const MAX_TESTIMONY_KEYWORD = 80;
 export const MAX_CHECKLIST_NAMES = 200;
 export const MAX_CHECKLIST_NAME_LENGTH = 100;
 
+/** Most service types the allowlist holds, and the longest id in it: a Planning
+ *  Center id is a number of a few digits. POST /api/allowed-service-types and a
+ *  restore both hold the list to these. */
+export const MAX_SERVICE_TYPE_IDS = 500;
+export const MAX_SERVICE_TYPE_ID = 64;
+
+/** The sound-level metrics list a restore keeps. Nothing writes it since the
+ *  list moved to each browser, so this only keeps an old or hand-edited file small. */
+export const MAX_SPL_METRICS = 32;
+export const MAX_SPL_METRIC = 64;
+
 /**
  * The wireless metering interval's range. Under 100 ms is a busy loop that
  * floods the LAN with polls; over a minute, a pack going flat or out of range is

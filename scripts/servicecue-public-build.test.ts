@@ -261,6 +261,9 @@ describe("what is in the bundle", () => {
       "main/services/slug.ts",
       // A plot's height and which plot a plan shows: pure, and imports only types.
       "main/services/stageplots-doc.ts",
+      // The color grammar the picker reads (color-math.ts re-exports it): pure
+      // functions over the text they are given, no data, no imports.
+      "main/types/css-color.ts",
       // renderer/lib/api.ts gives Update the page now its timeout from here: two
       // numbers, and types the build erases.
       // isRecord, for layout-object.ts: the module's other guards and

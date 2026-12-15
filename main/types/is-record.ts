@@ -25,21 +25,40 @@ export function isStringList(v: unknown): v is string[] {
 // eslint-disable-next-line no-control-regex
 export const UNSAFE_TEXT = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
 
+/**
+ * The first `max` UTF-16 units of `text`, one fewer when the cut would split a
+ * surrogate pair: half an emoji is a lone surrogate, which JSON and a log line
+ * carry as garbage.
+ */
+export function cutText(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const last = text.charCodeAt(max - 1);
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max);
+}
+
+/**
+ * Text carried in from a file (a restore, an imported bundle) made to fit what a
+ * save of a one-line name takes: what UNSAFE_TEXT refuses becomes a space, runs
+ * of space close up, and it is cut to `max`. Never refused: the file was written
+ * by a build, or a hand, that did not hold it to these. "" when nothing is left.
+ */
+export function fitOneLine(text: string, max: number): string {
+  return cutText(text.replace(new RegExp(UNSAFE_TEXT.source, "g"), " ").replace(/\s+/g, " ").trim(), max).trim();
+}
+
+/** The name a duplicate gets, "<name> copy", fitted to `max` with the " copy"
+ *  kept: a source name already at the cap would otherwise make one a rename
+ *  refuses. */
+export function copyName(name: string, max: number): string {
+  return `${fitOneLine(name, max - " copy".length)} copy`;
+}
+
 /** Longest path a setting may name. */
 export const MAX_PATH_LENGTH = 1024;
 
 /** One line of at most `max` characters, holding nothing UNSAFE_TEXT refuses. */
 export function isOneLine(v: unknown, max: number): v is string {
   return typeof v === "string" && v.length <= max && !UNSAFE_TEXT.test(v);
-}
-
-/**
- * Fit `v` to a one-line string of at most `max` characters, replacing line
- * breaks, control and text-direction characters with spaces and collapsing
- * runs of whitespace. Returns "" when nothing printable is left.
- */
-export function fitOneLine(v: string, max: number): string {
-  return v.replace(new RegExp(UNSAFE_TEXT.source, "g"), " ").replace(/\s+/g, " ").trim().slice(0, max).trim();
 }
 
 /**

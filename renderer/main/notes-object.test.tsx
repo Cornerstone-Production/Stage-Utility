@@ -172,3 +172,11 @@ test("a page that stays (a bfcache restore) goes back to ordinary requests", asy
     net.restore();
   }
 });
+
+test("stored content the page cannot draw shows an empty note rather than blanking the screen", async () => {
+  // Text that was not text, stored before POST /api/notes checked it, made React
+  // throw "Objects are not valid as a React child" and took the screen down.
+  render(React.createElement(NotesObject, { objectId: "note-9", config: {}, editable: false, all: { "note-9": { text: { a: 1 } } } as never, ts: {} }));
+  await settle();
+  assert.equal(document.body.textContent?.includes("[object Object]"), false);
+});
