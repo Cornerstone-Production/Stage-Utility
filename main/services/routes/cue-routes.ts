@@ -65,6 +65,10 @@ import { viewsStore } from "../views-store.js";
 import { takenCueNames } from "../cue-aliases.js";
 import { stageController } from "../stage-controller.js";
 import type { Rule } from "../../types/automation.js";
+import { isOneLine } from "../../types/is-record.js";
+
+/** Longest label a minted cue token may carry. */
+const MAX_TOKEN_LABEL = 80;
 
 /** Answer plain text (the Home Assistant config is not JSON). */
 function text(
@@ -139,8 +143,8 @@ export async function cueRoutes(c: RouteCtx): Promise<void> {
     }
     if (!(await requireCaller(c, { allowSameOrigin: true }))) return;
     const body = await readJsonObject(req);
-    if (typeof body.label !== "string" || !body.label.trim()) {
-      error(res, "body.label (string) required — it is how you know which token to revoke");
+    if (!isOneLine(body.label, MAX_TOKEN_LABEL) || !body.label.trim()) {
+      error(res, `A token label must be a non-empty single line of at most ${MAX_TOKEN_LABEL} characters.`);
       return;
     }
     try {
