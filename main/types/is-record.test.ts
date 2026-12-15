@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { isNameList, isOneLine, UNSAFE_TEXT } from "./is-record.js";
+import { fitOneLine, isNameList, isOneLine, UNSAFE_TEXT } from "./is-record.js";
 
 const LINE_BREAKS = ["a\nb", "a\rb", "a\u0000b", "a\u007fb", "a\u0085b", "a b", "a b"];
 const DIRECTION = ["a‎b", "a‏b", "a‪b", "a‮b", "a⁦b", "a⁩b"];
@@ -35,5 +35,11 @@ describe("one line", () => {
     assert.equal(isNameList(["ok", "a‮b"], 10, 100), false);
     assert.equal(isNameList(["ok", "a b"], 10, 100), false);
     assert.equal(isNameList(["ok", "a‮b"], 10, 100, ["a‮b"]), true);
+  });
+
+  it("fits multi-line, control, text-direction and over-long strings to one line", () => {
+    assert.equal(fitOneLine("Main\nHall\u202e  2", 20), "Main Hall 2");
+    assert.equal(fitOneLine(`${"x".repeat(79)} y`, 80), "x".repeat(79));
+    assert.equal(fitOneLine("\n\t\u202e", 80), "");
   });
 });
