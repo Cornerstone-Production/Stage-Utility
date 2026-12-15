@@ -3072,8 +3072,13 @@ export class StageController {
     const boardId = this.boardFor(scope, key);
     const promoted = await slotsStore.promoteOverride(boardId, planId);
     if (!promoted) {
+      // Saved but not promoted: the store skips a slot list it cannot read.
+      const saved = (await slotsStore.getOverride(boardId, planId)) !== null;
       throw new SlotsNotFoundError(
-        `No slots are saved for that plan on ${scope} ${key}, so there is nothing to promote.`,
+        saved
+          ? `The slots saved for that plan on ${scope} ${key} are not a list the server can read, so they were not made the default. They stay saved as they are; the log names them.`
+          : `No slots are saved for that plan on ${scope} ${key}, so there is nothing to promote.`,
+        saved ? 409 : 404,
       );
     }
     console.log(

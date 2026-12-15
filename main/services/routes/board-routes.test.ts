@@ -487,6 +487,19 @@ describe("one plan's layout on a board", () => {
     assert.deepEqual(ids(await slotsStore.getDefault("b-right", TYPE)), ["week"]);
     assert.equal((await call(boardRoutes, `/api/boards/b-right/override/${PLAN}`, "DELETE")).status, 404, "a revert with nothing to revert succeeded");
   });
+
+  it("a promote of slots saved but not a list says they are saved, not that there are none", async () => {
+    const { promises: fs } = await import("node:fs");
+    const pathMod = await import("node:path");
+    const file = pathMod.join(process.env.STAGE_UTILITY_DATA!, "slots.json");
+    const doc = JSON.parse(await fs.readFile(file, "utf8"));
+    doc.overrides["b-right"] = { [PLAN]: { serviceTypeId: TYPE, sortDate: null, slots: "x" } };
+    await fs.writeFile(file, JSON.stringify(doc));
+    await slotsStore.reload();
+    const r = await call(boardRoutes, `/api/boards/b-right/promote`, "POST", { planId: PLAN });
+    assert.equal(r.status, 409);
+    assert.match(String((r.json as { error: string }).error), /slots saved for that plan .* not a list the server can read/);
+  });
 });
 
 describe("GET /api/boards/check", () => {
