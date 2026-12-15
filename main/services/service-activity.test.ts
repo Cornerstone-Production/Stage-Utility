@@ -20,6 +20,8 @@ tempDataDir("stage-service-activity-", { home: true });
 
 const { restartLock, serviceActivity, serviceActivityOf, STATE_UNKNOWN } = await import("./service-activity.js");
 const { stageController } = await import("./stage-controller.js");
+// As integrationManager.init() does at boot: Planning Center's credentials are loaded (none here).
+stageController.setPcoCredentials(null, null);
 const { splRecorder } = await import("./spl-recorder.js");
 const { attendanceRecorder } = await import("./attendance-recorder.js");
 const { serviceTimelineRecorder } = await import("./service-timeline-recorder.js");

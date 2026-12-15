@@ -13,6 +13,8 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 tempDataDir("stage-service-times-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
+// As integrationManager.init() does at boot: Planning Center's credentials are loaded (none here).
+stageController.setPcoCredentials(null, null);
 // Wires the controller's auto-update to the update lock's check, as server.ts does.
 await import("./service-activity.js");
 const { pcoService } = await import("./pco-service.js");

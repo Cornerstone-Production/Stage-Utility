@@ -635,6 +635,10 @@ export class StageController {
    *  kept for the displays, but no longer says whether a service is live now:
    *  serviceTimesKnown() answers false until a read succeeds. */
   private liveStale = false;
+  /** Set by the first setPcoCredentials, the null call for Planning Center off included:
+   *  stageController.init() arms the first update check before integrationManager.init()
+   *  loads the credentials. */
+  private pcoCredentialsLoaded = false;
   // Hourly self-update availability check (+ scheduled auto-apply).
   private updateCheckTimer: ReturnType<typeof setInterval> | null = null;
   /** The first check, three seconds after start, held so a pause cancels it too. */
@@ -1204,6 +1208,7 @@ export class StageController {
   }
 
   setPcoCredentials(appId: string | null, secret: string | null, countdownTarget?: "plan-start" | "service-time"): void {
+    this.pcoCredentialsLoaded = true;
     const changed = appId !== this.pcoAppId || !secretsMatch(secret ?? "", this.pcoSecret ?? "");
     this.pcoAppId = appId;
     this.pcoSecret = secret;
@@ -1705,6 +1710,9 @@ export class StageController {
    * reached, they are not.
    */
   serviceTimesKnown(): boolean {
+    // Until the integrations have loaded Planning Center's credentials (or said it is
+    // off), a box that has them reads as one that has none: not known.
+    if (!this.pcoCredentialsLoaded) return false;
     if (!this.pcoAppId || !this.pcoSecret) return true;
     return serviceWindow.isKnown() && this.liveKnown();
   }

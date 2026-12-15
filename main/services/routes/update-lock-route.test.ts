@@ -17,6 +17,8 @@ tempDataDir("stage-update-lock-route-", { home: true });
 const { systemRoutes } = await import("./system-routes.js");
 const { callRoute } = await import("./route-harness.js");
 const { stageController } = await import("../stage-controller.js");
+// As integrationManager.init() does at boot: Planning Center's credentials are loaded (none here).
+stageController.setPcoCredentials(null, null);
 const { updater } = await import("../updater.js");
 const { captureConsole } = await import("../fixtures/capture-console.js");
 const { configSnapshot } = await import("../config-snapshot.js");
