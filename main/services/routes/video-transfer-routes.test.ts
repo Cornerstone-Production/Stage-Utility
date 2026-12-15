@@ -758,3 +758,11 @@ test("a feed whose address was saved before the cap still renames, and still imp
   const moved = await callRoute(videoRoutes, "/api/video/feeds/old", { method: "PATCH", body: { source: { kind: "external", url: `${long}x` } } });
   assert.equal(moved.status, 400, moved.body);
 });
+
+test("two adds in flight at MAX_FEEDS - 1: one lands, the other is refused", async () => {
+  await fill(MAX_FEEDS - 1);
+  const add = (i: number) => callRoute(videoRoutes, "/api/video/feeds", { method: "POST", body: { name: `Late ${i}`, source: { kind: "external", url: `https://example.org/late-${i}.m3u8` } } });
+  const answers = (await Promise.all([add(0), add(1)])).map((r) => r.status).sort();
+  assert.deepEqual(answers, [201, 400]);
+  assert.equal((await state()).feeds.length, MAX_FEEDS);
+});
