@@ -304,4 +304,30 @@ describe("a restored rules file naming prototype members", () => {
     assert.ok(automationEngine.listRules().some((r) => r.id === "rule-throws"));
     await automationLog.whenIdle();
   });
+
+  test("the switch will not turn on a rule the list marks for a step nothing has", async () => {
+    // Saves judge a draft without the unknown-step flag, and so did the enable
+    // refusal: PATCH {enabled: true} turned on a rule with no trigger, 200, issues [].
+    await automationEngine.updateRule("rule-no-trigger", { enabled: false });
+    const res = await callRoute(automationRoutes, "/api/automation/rules/rule-no-trigger", {
+      method: "PATCH",
+      body: { enabled: true },
+    });
+    const body = res.json as { code?: string; issues?: { step: string; message: string }[] };
+    assert.equal(res.status, 409, `the switch turned it on: ${JSON.stringify(body)}`);
+    assert.equal(body.code, "invalid-params");
+    assert.deepEqual(body.issues?.map((i) => `${i.step} ${i.message}`), ["trigger Choose a trigger"]);
+    assert.equal(automationEngine.listRules().find((r) => r.id === "rule-no-trigger")?.enabled, false);
+    // A save that changes something else answers with what the list would mark.
+    const renamed = await callRoute(automationRoutes, "/api/automation/rules/rule-no-trigger", {
+      method: "PATCH",
+      body: { name: "no trigger at all, renamed" },
+    });
+    assert.equal(renamed.status, 200);
+    assert.deepEqual(
+      (renamed.json as { issues: { step: string; message: string }[] }).issues.map((i) => `${i.step} ${i.message}`),
+      ["trigger Choose a trigger"],
+      "the save's reply left out what the list marks",
+    );
+  });
 });

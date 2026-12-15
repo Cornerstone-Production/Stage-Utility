@@ -54,6 +54,16 @@ function issuesFor(rule: RuleStepsLike): RuleIssue[] {
   return ruleIssues(rule, specLookup);
 }
 
+/**
+ * What the rules list marks a STORED rule as needing: issuesFor, plus a step
+ * this build has no entry for (a hand-edited file, a removed integration),
+ * since such a rule can never run. Not on a save, where the editor judges a
+ * draft without it and would be left with a rule turned off and no field marked.
+ */
+function listedIssues(rule: RuleStepsLike): RuleIssue[] {
+  return ruleIssues(rule, specLookup, { unknownSteps: true });
+}
+
 /** One trigger, condition or action as the engine reads it: a string `id` and a
  *  params object. A missing `params` is `{}`; anything else wrong is the sentence. */
 function stepOf(field: string, v: unknown): { id: string; params: Record<string, unknown> } | string {
@@ -382,11 +392,7 @@ export async function automationRoutes(c: RouteCtx): Promise<void> {
     const views = owned && !viewsStore.unreadable() ? await viewsStore.load() : null;
     const rules = automationEngine.listRules().map((rule) => ({
       ...rule,
-      // The list also names a step this build has no entry for (a hand-edited
-      // file, a removed integration): such a rule can never run. Only here, not
-      // on a save, where the editor judges a draft the same way and would be
-      // left with a rule turned off and no field marked.
-      issues: ruleIssues(rule, specLookup, { unknownSteps: true }),
+      issues: listedIssues(rule),
       ...(views && !ownerHolds(rule, views) ? { ownerMissing: true as const } : {}),
     }));
     json(res, { rules, settings: automationEngine.getSettings() });
@@ -476,17 +482,20 @@ export async function automationRoutes(c: RouteCtx): Promise<void> {
     // considers invalid keeps firing exactly as it did before this feature,
     // right up until an operator next saves or enables it by hand. That is
     // "enforced when next saved or enabled", not a regression on upgrade.
+    // Judged as the list judges it, so a rule the list marks Needs setup for a
+    // step this build does not have is refused too, with that step as the reason.
     const onlyAsksToEnable = body.enabled === true && Object.keys(body).length === 1;
-    if (issues.length > 0 && onlyAsksToEnable) {
+    const listed = onlyAsksToEnable ? listedIssues(candidate) : [];
+    if (listed.length > 0) {
       console.warn(
-        `[automation] refused to enable "${scrub(existing.name)}": ${scrub(fieldsNeedAttention(issues.length))}`,
+        `[automation] refused to enable "${scrub(existing.name)}": ${scrub(fieldsNeedAttention(listed.length))}`,
       );
       json(
         res,
         {
-          error: `Can't turn on "${existing.name}": ${fieldsNeedAttention(issues.length)}. Open it to fix them.`,
+          error: `Can't turn on "${existing.name}": ${fieldsNeedAttention(listed.length)}. Open it to fix them.`,
           code: "invalid-params",
-          issues,
+          issues: listed,
         },
         409,
       );
@@ -497,7 +506,7 @@ export async function automationRoutes(c: RouteCtx): Promise<void> {
       await automationEngine.updateRule(idMatch[1], patch as never);
       const rule = automationEngine.listRules().find((r) => r.id === idMatch[1])!;
       logSavedOff(rule.name, issues);
-      json(res, { ...rule, issues: issuesFor(rule) });
+      json(res, { ...rule, issues: listedIssues(rule) });
     } catch (err) {
       replyFailure(res, err);
     }
