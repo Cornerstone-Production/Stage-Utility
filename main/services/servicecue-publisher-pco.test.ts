@@ -4,7 +4,7 @@
 // cannot show is that the app's own source is wired to the gate the live poller
 // shares: that a round which finds Planning Center's headroom tight really sends
 // Planning Center no request, and that the reads it does make are the ones the
-// in-building routes make. This runs pcoService's own cache and gate (fetch is the
+// in-building routes make. This runs pcoServicesApi's own cache and gate (fetch is the
 // only stub, answering in-process), the real stage controller's read paths, and the
 // real publisher with the app's source.
 
@@ -19,13 +19,14 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 tempDataDir("stage-publish-pco-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
-const { pcoService } = await import("./pco-service.js");
+const { pcoHttp } = await import("./pco-http.js");
+const { pcoServicesApi } = await import("./pco-services-api.js");
 const { serviceCueConfigStore } = await import("./servicecue-config-store.js");
 const { ServiceCuePublisher } = await import("./servicecue-publisher.js");
 const { appSource } = await import("./servicecue-publisher-instance.js");
 const { RATE_COUNT_HEADER, RATE_LIMIT_HEADER, RATE_PERIOD_HEADER } = await import("./pco-rate-limit.js");
 
-setPcoAccount(pcoService, "app", "secret");
+setPcoAccount(pcoHttp, "app", "secret");
 
 type Mutable = { state: Record<string, unknown> };
 const ctl = stageController as unknown as Mutable;
@@ -85,14 +86,14 @@ before(async () => {
 });
 
 beforeEach(async () => {
-  pcoService.clearCache();
-  pcoService.resetRateLimit();
+  pcoServicesApi.clearCache();
+  pcoHttp.resetRateLimit();
   used = 5;
   pcoStatus = 200;
   asked = [];
   page.requests.length = 0;
   stubPco();
-  setPcoAccount(pcoService, "app", "secret");
+  setPcoAccount(pcoHttp, "app", "secret");
   ctl.state = { ...ctl.state, pcoConfigured: true, serviceTypeId: "100", planId: "1001" };
   await serviceCueConfigStore.save({ serviceTypeIds: ["100"] });
   pub = new ServiceCuePublisher({
@@ -152,10 +153,10 @@ describe("the publisher and the Planning Center gate", () => {
     const lines = captureConsole(t, "log", "warn", "error");
     // One answer that says 90 of 100 used is what tightens the gate: the live poller's own read does it.
     used = 90;
-    await pcoService.listServiceTypes();
-    assert.equal(pcoService.rateLimitTight(), true, "the stub did not tighten the gate");
+    await pcoServicesApi.listServiceTypes();
+    assert.equal(pcoHttp.rateLimitTight(), true, "the stub did not tighten the gate");
     assert.equal(appSource.pcoTight(), true, "the publisher's source is not reading the gate the live poller uses");
-    pcoService.clearCache();
+    pcoServicesApi.clearCache();
     asked = [];
 
     await pub.start();
@@ -168,8 +169,8 @@ describe("the publisher and the Planning Center gate", () => {
 
     // Headroom back: a response that says so is what clears it.
     used = 10;
-    await pcoService.listServiceTypes(); // cache cleared above, so this asks, and the answer says 10 of 100
-    assert.equal(pcoService.rateLimitTight(), false);
+    await pcoServicesApi.listServiceTypes(); // cache cleared above, so this asks, and the answer says 10 of 100
+    assert.equal(pcoHttp.rateLimitTight(), false);
     asked = [];
     await pub.runCycle();
     assert.ok(asked.length > 0, "the refresh did not resume");
@@ -190,7 +191,7 @@ describe("the publisher and the Planning Center gate", () => {
     assert.ok(page.docs.has("servicecue-layouts"), "the layouts still go out");
 
     pcoStatus = 200;
-    pcoService.clearCache();
+    pcoServicesApi.clearCache();
     pub.nudge();
     await pub.runCycle();
     await pub.trickle();

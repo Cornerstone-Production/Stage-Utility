@@ -5,15 +5,19 @@
 
 import assert from "node:assert/strict";
 import { test, describe, beforeEach } from "node:test";
+import * as fs from "node:fs/promises";
+import * as path from "node:path";
 import { captureConsole, captureConsoleDuringAsync } from "./fixtures/capture-console.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-tempDataDir("stage-automation-", { home: true });
+const DATA = tempDataDir("stage-automation-", { home: true });
 
 const { automationEngine } = await import("./automation-engine.js");
 const { automationLog } = await import("./automation-log.js");
 const { AUTOMATION_TRIGGERS } = await import("./automation-triggers.js");
 const { AUTOMATION_ACTIONS } = await import("./automation-actions.js");
+const { automationStore } = await import("./automation-store.js");
+const { onceStore } = await import("./automation-once-store.js");
 
 // A trigger that fires on ANY snapshot, ignoring prev entirely. The real triggers
 // all carry their own `prev === null` guard, which means they mask whether the
@@ -52,7 +56,7 @@ AUTOMATION_ACTIONS["test.fail"] = {
 };
 
 const NOW = Date.parse("2026-07-26T10:00:00Z");
-// Item mode always carries the live item's id (pco-service.ts getLive).
+// Item mode always carries the live item's id (pco-live.ts getLive).
 const live = (mode: string) => ({ mode, currentItemId: mode === "item" ? "i1" : null, currentItemTitle: null, serviceTimeId: "st1" });
 
 async function ruleFiringOnServiceStart(over: Record<string, unknown> = {}) {
@@ -150,11 +154,102 @@ describe("suppression", () => {
 
   test("oncePerService fires once across repeated edges in one service", async () => {
     await ruleFiringOnServiceStart({ oncePerService: true, cooldownSec: 0 });
+    await automationEngine.setSettings({ simulate: false });
     for (const t of [0, 1000, 2000, 3000]) {
       await automationEngine.__handleBroadcast("pco:live", { ...live("preservice"), serviceTimeId: "st1" }, NOW + t);
       await automationEngine.__handleBroadcast("pco:live", { ...live("item"), serviceTimeId: "st1" }, NOW + t + 500);
     }
     assert.equal(fires(), 1);
+  });
+
+  test("oncePerService holds across a restart in the same service", async () => {
+    // A mid-service update restarts the server; the cue must not run again.
+    await automationEngine.setSettings({ simulate: false });
+    const id = await ruleFiringOnServiceStart({ oncePerService: true, cooldownSec: 0, action: { id: "test.record", params: {} } });
+    sent.length = 0;
+    const st1 = (mode: string) => ({ ...live(mode), serviceTimeId: "st1" });
+    await automationEngine.__handleBroadcast("pco:live", st1("preservice"), NOW);
+    await automationEngine.__handleBroadcast("pco:live", st1("item"), NOW + 1000);
+    assert.deepEqual(sent, ["sent"]);
+
+    await automationEngine.init(); // the restart
+    await automationEngine.__handleBroadcast("pco:live", st1("preservice"), NOW + 2000); // seeds
+    await automationEngine.__handleBroadcast("pco:live", st1("item"), NOW + 3000);
+    assert.deepEqual(sent, ["sent"], "the rule ran a second time in one service after a restart");
+    assert.match(automationLog.list()[0]!.detail, /already fired this service/);
+    // On disk, not only in the store's cache: what the next process reads.
+    const onDisk = JSON.parse(await fs.readFile(path.join(DATA, "automation-once-per-service.json"), "utf8")) as [string, string][];
+    assert.ok(onDisk.some(([ruleId]) => ruleId === id), "the once-per-service record was not written");
+
+    // The next service runs it again, and its record replaces this one.
+    await automationEngine.__handleBroadcast("pco:live", { ...live("preservice"), serviceTimeId: "st2" }, NOW + 4000);
+    await automationEngine.__handleBroadcast("pco:live", { ...live("item"), serviceTimeId: "st2" }, NOW + 5000);
+    assert.deepEqual(sent, ["sent", "sent"]);
+    // One entry per rule that still exists: this rule's, now the next service's.
+    const after = JSON.parse(await fs.readFile(path.join(DATA, "automation-once-per-service.json"), "utf8")) as [string, string][];
+    assert.deepEqual(after.map(([ruleId]) => ruleId), [id], "records of deleted rules, or a second one for this rule, were kept");
+    assert.match(after[0]![1], /st2/);
+  });
+
+  test("an unreadable once-per-service record is skipped and named, and boot and the next run go on", async (t) => {
+    const file = path.join(DATA, "automation-once-per-service.json");
+    const warns: string[] = [];
+    t.mock.method(console, "warn", (...a: unknown[]) => void warns.push(a.map(String).join(" ")));
+    // Valid JSON that is not a list (DataStore moves that file aside and logs it,
+    // so the engine has nothing to skip), then a list holding things that are not pairs.
+    const lines = (n: number) => [`[automation] once-per-service record: ${n} unreadable entries skipped; those rules may run again this service`];
+    for (const [raw, said] of [['{"rule": "st1"}', []], ['[null, 7, ["only-one"], ["kept", "st1"]]', lines(3)]] as const) {
+      warns.length = 0;
+      await fs.writeFile(file, raw);
+      await onceStore.reload();
+      await automationEngine.init();
+      await automationEngine.setSettings({ simulate: false });
+      assert.deepEqual(
+        warns.filter((w) => w.includes("once-per-service record")),
+        said,
+        `nothing named the bad record ${raw}`,
+      );
+      await ruleFiringOnServiceStart({ oncePerService: true, cooldownSec: 0, action: { id: "test.record", params: {} } });
+      sent.length = 0;
+      await automationEngine.__handleBroadcast("pco:live", live("preservice"), NOW);
+      await automationEngine.__handleBroadcast("pco:live", live("item"), NOW + 1000);
+      assert.deepEqual(sent, ["sent"], `the rule did not run over ${raw}`);
+      const onDisk = JSON.parse(await fs.readFile(file, "utf8")) as unknown[];
+      assert.ok(Array.isArray(onDisk) && onDisk.every((e) => Array.isArray(e) && e.length === 2), `left ${JSON.stringify(onDisk)}`);
+    }
+  });
+
+  test("a simulated run does not use up the once-per-service run", async (t) => {
+    const logs: string[] = [];
+    t.mock.method(console, "log", (...a: unknown[]) => void logs.push(a.map(String).join(" ")));
+    await ruleFiringOnServiceStart({ name: "once rule", oncePerService: true, cooldownSec: 0, action: { id: "test.record", params: {} } });
+    sent.length = 0;
+    await automationEngine.setSettings({ simulate: true });
+    await automationEngine.__handleBroadcast("pco:live", live("preservice"), NOW);
+    await automationEngine.__handleBroadcast("pco:live", live("item"), NOW + 1000);
+    assert.equal(sent.length, 0, "simulate must not send");
+    assert.equal(fires(), 1, "the simulated run is still logged");
+    assert.deepEqual(
+      logs.filter((l) => l.includes("ran simulated")),
+      ['[automation] rule "once rule" ran simulated: not counted against once per service'],
+    );
+    await automationEngine.setSettings({ simulate: false });
+    await automationEngine.__handleBroadcast("pco:live", live("preservice"), NOW + 2000);
+    await automationEngine.__handleBroadcast("pco:live", live("item"), NOW + 3000);
+    assert.equal(sent.length, 1, "the real run must still happen in the same service");
+    await automationEngine.__handleBroadcast("pco:live", live("preservice"), NOW + 4000);
+    await automationEngine.__handleBroadcast("pco:live", live("item"), NOW + 5000);
+    assert.equal(sent.length, 1, "and the real run uses it up");
+  });
+
+  test("a failed real run still uses up the once-per-service run", async () => {
+    await ruleFiringOnServiceStart({ oncePerService: true, cooldownSec: 0, action: { id: "test.fail", params: {} } });
+    await automationEngine.setSettings({ simulate: false });
+    for (const t of [0, 2000]) {
+      await automationEngine.__handleBroadcast("pco:live", live("preservice"), NOW + t);
+      await automationEngine.__handleBroadcast("pco:live", live("item"), NOW + t + 1000);
+    }
+    assert.equal(automationLog.list().filter((e) => e.outcome === "failed").length, 1, "a failed real run repeated");
   });
 
   test("oncePerService fires again for a different service", async () => {
@@ -166,6 +261,62 @@ describe("suppression", () => {
     assert.equal(fires(), 2);
   });
 
+  test("oncePerService does not run again in a service reopened after another was seen", async () => {
+    // A service can be reopened inside ten minutes of its end (docs/automation.md).
+    // Pruning the record on the first reading of the next service let the rule
+    // run a second time in the one that came back.
+    await ruleFiringOnServiceStart({ oncePerService: true, cooldownSec: 0 });
+    await automationEngine.setSettings({ simulate: false });
+    const at = (mode: string, serviceTimeId: string) => ({ ...live(mode), serviceTimeId });
+    await automationEngine.__handleBroadcast("pco:live", at("preservice", "st1"), NOW);
+    await automationEngine.__handleBroadcast("pco:live", at("item", "st1"), NOW + 1000);
+    await automationEngine.__handleBroadcast("pco:live", at("preservice", "st2"), NOW + 2000);
+    await automationEngine.__handleBroadcast("pco:live", at("preservice", "st1"), NOW + 3000);
+    await automationEngine.__handleBroadcast("pco:live", at("item", "st1"), NOW + 4000);
+    assert.equal(fires(), 1, "the rule ran twice in a service that reopened");
+  });
+
+  test("removing a once-per-service rule drops its record", async () => {
+    const id = await ruleFiringOnServiceStart({ oncePerService: true, cooldownSec: 0 });
+    await automationEngine.setSettings({ simulate: false });
+    await automationEngine.__handleBroadcast("pco:live", live("preservice"), NOW);
+    await automationEngine.__handleBroadcast("pco:live", live("item"), NOW + 1000);
+    const file = path.join(DATA, "automation-once-per-service.json");
+    const before = JSON.parse(await fs.readFile(file, "utf8")) as [string, string][];
+    assert.deepEqual(before.map(([ruleId]) => ruleId), [id]);
+    await automationEngine.removeRule(id);
+    const after = JSON.parse(await fs.readFile(file, "utf8")) as [string, string][];
+    assert.deepEqual(after, [], "the removed rule's once-per-service record was kept");
+  });
+
+  test("a once-per-service record that will not save is in the Activity log and on /log", async (t) => {
+    // The action has gone ahead, so the failure goes to the operator, not back
+    // to a caller. It used to be a console line only.
+    await ruleFiringOnServiceStart({ name: "once rule", oncePerService: true, cooldownSec: 0 });
+    await automationEngine.setSettings({ simulate: false });
+    t.mock.method(onceStore, "update", async () => {
+      throw new Error("ENOSPC: no space left on device");
+    });
+    const warns: string[] = [];
+    t.mock.method(console, "warn", (...a: unknown[]) => void warns.push(a.map(String).join(" ")));
+    await automationEngine.__handleBroadcast("pco:live", live("preservice"), NOW);
+    await automationEngine.__handleBroadcast("pco:live", live("item"), NOW + 1000);
+    const said = "ran, but could not save that it ran this service; a restart before it ends could run it again: ENOSPC: no space left on device";
+    assert.deepEqual(
+      automationLog
+        .list()
+        .filter((e) => e.outcome === "failed")
+        .map((e) => e.detail),
+      [said],
+      "the Activity log does not say the record was not saved",
+    );
+    assert.deepEqual(
+      warns.filter((w) => w.startsWith("[automation]")),
+      [`[automation] rule "once rule" failed: ${said}`],
+    );
+    assert.equal(fires(), 1, "the rule did not run");
+  });
+
   test("a failed condition is logged rather than silently dropped", async () => {
     await ruleFiringOnServiceStart({
       conditions: [{ id: "service.type-is", params: { serviceTypeId: "nope" } }],
@@ -174,6 +325,235 @@ describe("suppression", () => {
     await automationEngine.__handleBroadcast("pco:live", live("item"), NOW + 1000);
     assert.equal(fires(), 0);
     assert.ok(automationLog.list().some((e) => e.outcome === "condition-not-met"));
+  });
+});
+
+describe("a pass reads the rules and the disarm switch live, not from its start", () => {
+  // Rule A's action is held open; whatever happens to rule B while it is held must
+  // be what B obeys when the pass reaches it. The pass used to walk the list and
+  // the disarm flag as they stood when it started, so B still sent.
+  let release: () => void = () => {};
+  let held: Promise<void> = Promise.resolve();
+  AUTOMATION_ACTIONS["test.held"] = {
+    id: "test.held",
+    label: "Held (test only)",
+    help: "test",
+    params: [],
+    run: async () => {
+      sent.push("A");
+      await held;
+      return { ok: true, detail: "sent" };
+    },
+  };
+
+  /** Rules A (held) and B (records), both on every pco:live snapshot, and a pass started over them. */
+  async function passHeldInA(): Promise<{ b: string; pass: Promise<void> }> {
+    for (const r of automationEngine.listRules()) await automationEngine.removeRule(r.id);
+    sent.length = 0;
+    const rule = (name: string, action: string) => ({
+      name,
+      enabled: true,
+      trigger: { id: "test.always", params: {} },
+      conditions: [],
+      action: { id: action, params: {} },
+      cooldownSec: 0,
+      oncePerService: false,
+    });
+    await automationEngine.addRule(rule("A", "test.held"));
+    const b = await automationEngine.addRule(rule("B", "test.record"));
+    held = new Promise((resolve) => (release = resolve));
+    await automationEngine.__handleBroadcast("pco:live", live("item"), NOW); // seeds
+    const pass = automationEngine.__handleBroadcast("pco:live", live("item"), NOW + 1000);
+    // Until A's action is running, so the change below lands inside the pass.
+    while (!sent.includes("A")) await new Promise((r) => setImmediate(r));
+    return { b: b.id, pass };
+  }
+
+  beforeEach(async () => {
+    await automationEngine.init();
+    await automationEngine.setSettings({ simulate: false, disarmed: false });
+  });
+
+  test("disarmed during the pass: B does not send", async () => {
+    const { pass } = await passHeldInA();
+    await automationEngine.setSettings({ disarmed: true });
+    release();
+    await pass;
+    assert.deepEqual(sent, ["A"]);
+  });
+
+  test("B switched off during the pass: B does not send", async () => {
+    const { b, pass } = await passHeldInA();
+    await automationEngine.updateRule(b, { enabled: false });
+    release();
+    await pass;
+    assert.deepEqual(sent, ["A"]);
+  });
+
+  test("B deleted during the pass: B does not send", async () => {
+    const { b, pass } = await passHeldInA();
+    await automationEngine.removeRule(b);
+    release();
+    await pass;
+    assert.deepEqual(sent, ["A"]);
+  });
+
+  test("and with nothing changed, B sends after A", async () => {
+    const { pass } = await passHeldInA();
+    release();
+    await pass;
+    assert.deepEqual(sent, ["A", "sent"]);
+  });
+});
+
+describe("the activity log bounds and cleans what it keeps", () => {
+  AUTOMATION_ACTIONS["test.unreachable"] = {
+    id: "test.unreachable",
+    label: "Unreachable (test only)",
+    help: "test",
+    params: [],
+    run: async () => ({ ok: false, detail: `connect ECONNREFUSED 10.0.0.5:8000\n[forged] line ${"x".repeat(5000)}` }),
+  };
+
+  beforeEach(async () => {
+    await automationEngine.init();
+    await automationEngine.setSettings({ simulate: false, disarmed: false });
+  });
+
+  test("a rule name and a device's error are one capped line with no address", async () => {
+    await ruleFiringOnServiceStart({
+      name: `Projectors\n${"n".repeat(5000)}`,
+      action: { id: "test.unreachable", params: {} },
+    });
+    await automationEngine.__handleBroadcast("pco:live", live("preservice"), NOW);
+    await automationEngine.__handleBroadcast("pco:live", live("item"), NOW + 1000);
+    const entry = automationLog.list()[0]!;
+    assert.equal(entry.outcome, "failed");
+    assert.ok(!entry.detail.includes("10.0.0.5"), entry.detail.slice(0, 80));
+    assert.ok(!/[\n\r]/.test(entry.detail) && !/[\n\r]/.test(entry.ruleName), "a newline was stored");
+    assert.ok(entry.detail.length <= 501 && entry.ruleName.length <= 201, `detail ${entry.detail.length}, name ${entry.ruleName.length}`);
+    assert.match(entry.detail, /^connect ECONNREFUSED <address>/);
+  });
+});
+
+describe("disarm when its save fails", () => {
+  beforeEach(async () => {
+    await automationEngine.init();
+    await automationEngine.setSettings({ simulate: false, disarmed: false });
+  });
+
+  test("stays disarmed, refuses the next fire, and hands the failure back", async (t) => {
+    await ruleFiringOnServiceStart({ action: { id: "test.record", params: {} } });
+    sent.length = 0;
+    t.mock.method(automationStore, "saveSettings", async () => {
+      throw new Error("ENOSPC: no space left on device");
+    });
+    await assert.rejects(automationEngine.setSettings({ disarmed: true }), /ENOSPC/);
+    assert.equal(automationEngine.getSettings().disarmed, true, "a failed save left automation armed");
+    await automationEngine.__handleBroadcast("pco:live", live("preservice"), NOW);
+    await automationEngine.__handleBroadcast("pco:live", live("item"), NOW + 1000);
+    assert.deepEqual(sent, [], "a rule fired after disarm");
+    // Arming waits for its save, so a failed one leaves it disarmed.
+    await assert.rejects(automationEngine.setSettings({ disarmed: false }), /ENOSPC/);
+    assert.equal(automationEngine.getSettings().disarmed, true, "a failed save re-armed automation");
+  });
+
+  /** saveSettings held until `release()`, then the real one. */
+  function holdSaves(t: import("node:test").TestContext): { release: () => void; calls: () => number } {
+    const real = automationStore.saveSettings.bind(automationStore);
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    const m = t.mock.method(automationStore, "saveSettings", async (patch: Parameters<typeof real>[0]) => {
+      await gate;
+      return real(patch);
+    });
+    return { release, calls: () => m.mock.callCount() };
+  }
+
+  test("a disarm takes effect before a slow save lands", async (t) => {
+    await ruleFiringOnServiceStart({ action: { id: "test.record", params: {} } });
+    sent.length = 0;
+    const saves = holdSaves(t);
+    const disarming = automationEngine.setSettings({ disarmed: true });
+    assert.equal(automationEngine.getSettings().disarmed, true, "disarm waited for its save");
+    await automationEngine.__handleBroadcast("pco:live", live("preservice"), NOW);
+    await automationEngine.__handleBroadcast("pco:live", live("item"), NOW + 1000);
+    assert.deepEqual(sent, [], "a rule fired while the disarm was being saved");
+    saves.release();
+    await disarming;
+    assert.equal(automationEngine.getSettings().disarmed, true);
+  });
+
+  test("an arm whose save fails leaves an unsaved disarm owed, so the next save neither re-arms nor drops it", async (t) => {
+    // Likewise simulate-on. Without this, the failed arm cancelled the owed
+    // disarm when it was asked, and the next save that worked put memory back to
+    // what was on disk: armed, though nothing armed had ever been saved.
+    await automationEngine.setSettings({ simulate: true, disarmed: false });
+    const real = automationStore.saveSettings.bind(automationStore);
+    let failing = true;
+    t.mock.method(automationStore, "saveSettings", async (patch: Parameters<typeof real>[0]) => {
+      if (failing) throw new Error("disk full");
+      return real(patch);
+    });
+    await assert.rejects(automationEngine.setSettings({ disarmed: true }));
+    await assert.rejects(automationEngine.setSettings({ disarmed: false }));
+    assert.equal(automationEngine.getSettings().disarmed, true, "a failed arm armed");
+    failing = false;
+    await automationEngine.setSettings({ simulate: false });
+    assert.equal(automationEngine.getSettings().disarmed, true, "the next save re-armed after a failed arm");
+    assert.equal((await automationStore.loadSettings()).disarmed, true, "the next save did not write the owed disarm");
+    // And an arm that does save, does arm.
+    await automationEngine.setSettings({ disarmed: false });
+    assert.equal(automationEngine.getSettings().disarmed, false);
+    assert.equal((await automationStore.loadSettings()).disarmed, false);
+  });
+
+  test("a disarm asked again while an arm is being saved wins when the arm lands", async (t) => {
+    await automationEngine.setSettings({ simulate: true, disarmed: false });
+    // A disarm whose save failed, so it is owed when the arm starts.
+    const failOnce = t.mock.method(automationStore, "saveSettings", async () => {
+      throw new Error("disk full");
+    });
+    await assert.rejects(automationEngine.setSettings({ disarmed: true }));
+    failOnce.mock.restore();
+    const saves = holdSaves(t);
+    const arming = automationEngine.setSettings({ disarmed: false });
+    while (saves.calls() < 1) await new Promise((r) => setImmediate(r));
+    const disarming = automationEngine.setSettings({ disarmed: true });
+    saves.release();
+    await arming;
+    assert.equal(automationEngine.getSettings().disarmed, true, "the arm landing cancelled the disarm asked after it");
+    await disarming;
+    assert.equal(automationEngine.getSettings().disarmed, true);
+    assert.equal((await automationStore.loadSettings()).disarmed, true);
+  });
+
+  test("overlapping saves lose nothing, and memory never re-arms in between", async (t) => {
+    await automationEngine.setSettings({ simulate: true, disarmed: false });
+    const saves = holdSaves(t);
+    const leaveSimulate = automationEngine.setSettings({ simulate: false });
+    // After that save has started, so it does not carry the disarm.
+    while (saves.calls() < 1) await new Promise((r) => setImmediate(r));
+    const disarm = automationEngine.setSettings({ disarmed: true });
+    assert.equal(automationEngine.getSettings().disarmed, true);
+    saves.release();
+    await leaveSimulate;
+    assert.equal(automationEngine.getSettings().disarmed, true, "memory re-armed when the first save answered");
+    await disarm;
+    assert.deepEqual(automationEngine.getSettings(), { simulate: false, disarmed: true });
+    const disk = await automationStore.loadSettings();
+    assert.deepEqual({ simulate: disk.simulate, disarmed: disk.disarmed }, { simulate: false, disarmed: true });
+  });
+
+  test("and the next save that works writes the disarm rather than undoing it", async (t) => {
+    const save = t.mock.method(automationStore, "saveSettings", async () => {
+      throw new Error("ENOSPC: no space left on device");
+    });
+    await assert.rejects(automationEngine.setSettings({ disarmed: true }), /ENOSPC/);
+    save.mock.restore();
+    await automationEngine.setSettings({ simulate: false });
+    assert.equal(automationEngine.getSettings().disarmed, true, "an unrelated save re-armed automation");
+    assert.equal((await automationStore.loadSettings()).disarmed, true, "the disarm never reached the disk");
   });
 });
 

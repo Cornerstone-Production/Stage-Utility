@@ -8,7 +8,7 @@
 //   - a failed read waits the plain idle delay: the 4x is for steady polling,
 //     not for a retry, which already backs off through the window.
 //
-// Only stageController.fetchLive and maybeAutoAdvance, pcoService.rateLimitTight
+// Only stageController.fetchLive and maybeAutoAdvance, pcoHttp.rateLimitTight
 // and serviceWindow.pollDelayMs are replaced. Every case counts fetches across
 // fake time.
 
@@ -21,7 +21,7 @@ tempDataDir("stage-poller-cadence-", { home: true });
 
 const { livePoller } = await import("./live-poller.js");
 const { stageController } = await import("./stage-controller.js");
-const { pcoService } = await import("./pco-service.js");
+const { pcoHttp } = await import("./pco-http.js");
 const { serviceWindow } = await import("./service-window.js");
 
 const DORMANT_MS = 5 * 60_000;
@@ -36,7 +36,7 @@ function fetchAnswers(t: TestContext, reply: unknown): void {
   t.mock.method(stageController, "maybeAutoAdvance", () => Promise.resolve());
 }
 function rateTight(t: TestContext, tight: boolean): void {
-  t.mock.method(pcoService, "rateLimitTight", () => tight);
+  t.mock.method(pcoHttp, "rateLimitTight", () => tight);
 }
 /** Open: the idle delay is what was asked. Dormant: always the dormant ceiling. */
 function holdWindow(t: TestContext, state: "open" | "dormant"): void {

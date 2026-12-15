@@ -25,7 +25,9 @@ import { setPcoAccount } from "./fixtures/pco-request.js";
 tempDataDir("stage-plan-outage-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
-const { pcoService } = await import("./pco-service.js");
+const { pcoHttp } = await import("./pco-http.js");
+const { pcoLive } = await import("./pco-live.js");
+const { pcoServicesApi } = await import("./pco-services-api.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
 const { OutageLog } = await import("./repeat-log.js");
 
@@ -39,12 +41,13 @@ const ctl = stageController as unknown as {
   rolloverRetry: unknown;
   rolloverWaitSaidFor: string | null;
 };
-const pco = pcoService as unknown as Record<string, unknown>;
+const pco = pcoServicesApi as unknown as Record<string, unknown>;
+const liveSvc = pcoLive as unknown as Record<string, unknown>;
 const real = {
   listServiceTypes: pco.listServiceTypes,
   listUpcomingPlans: pco.listUpcomingPlans,
-  getServiceEnd: pco.getServiceEnd,
-  getLive: pco.getLive,
+  getServiceEnd: liveSvc.getServiceEnd,
+  getLive: liveSvc.getLive,
   listTeamMembers: pco.listTeamMembers,
   listPersonPrepTags: pco.listPersonPrepTags,
 };
@@ -63,7 +66,7 @@ const realBroadcast = ctl.broadcast;
 
 let broadcasts = 0;
 beforeEach(() => {
-  setPcoAccount(pcoService, "app", "secret");
+  setPcoAccount(pcoHttp, "app", "secret");
   ctl.state = { ...ctl.state, allowedServiceTypeIds: [], serviceTypeId: "1", planId: "p-held", planTitle: "Held plan", planDates: "Nov 16", planMode: "auto" };
   ctl.autoAdvancedFromPlanId = null;
   ctl.rolloverRetry = null;
@@ -81,8 +84,8 @@ beforeEach(() => {
     { id: "1", name: "Sunday" },
     { id: "2", name: "Wednesday" },
   ];
-  pco.getServiceEnd = async () => null;
-  pco.getLive = async (typeId: string, planId: string) => {
+  liveSvc.getServiceEnd = async () => null;
+  liveSvc.getLive = async (typeId: string, planId: string) => {
     liveProbes.push(`${typeId}:${planId}`);
     return liveReading("none");
   };
@@ -135,7 +138,7 @@ describe("selectGlobalNextPlan during an outage", () => {
       return [WED];
     };
     // The countdown every plan with a service time gets: not live.
-    pco.getLive = async (typeId: string, planId: string) => {
+    liveSvc.getLive = async (typeId: string, planId: string) => {
       liveProbes.push(`${typeId}:${planId}`);
       return liveReading("preservice");
     };
@@ -168,7 +171,7 @@ describe("selectGlobalNextPlan during an outage", () => {
       if (typeId === "1") throw new Error("Planning Center returned 503");
       return [WED];
     };
-    pco.getLive = async (typeId: string, planId: string) => {
+    liveSvc.getLive = async (typeId: string, planId: string) => {
       liveProbes.push(`${typeId}:${planId}`);
       return liveReading("item");
     };
@@ -183,7 +186,7 @@ describe("selectGlobalNextPlan during an outage", () => {
       if (typeId === "1") throw new Error("Planning Center returned 503");
       return [WED];
     };
-    pco.getLive = async () => ({ ...liveReading("item"), serviceEnded: true });
+    liveSvc.getLive = async () => ({ ...liveReading("item"), serviceEnded: true });
     await stageController.selectGlobalNextPlan();
     assert.equal(ctl.state.planId, "p-held", "a service already over on another type displaced the held plan");
   });
@@ -195,7 +198,7 @@ describe("selectGlobalNextPlan during an outage", () => {
       if (typeId === "1") throw new Error("Planning Center returned 503");
       return [WED];
     };
-    pco.getLive = async () => liveReading("item", new Date(Date.now() + 5 * 24 * 60 * 60_000).toISOString());
+    liveSvc.getLive = async () => liveReading("item", new Date(Date.now() + 5 * 24 * 60 * 60_000).toISOString());
     await stageController.selectGlobalNextPlan();
     assert.equal(ctl.state.planId, "p-held", "a plan stepped through days ahead displaced the held plan");
   });
@@ -206,7 +209,7 @@ describe("selectGlobalNextPlan during an outage", () => {
       if (typeId === "1") throw new Error("Planning Center returned 503");
       return [WED];
     };
-    pco.getLive = async () => {
+    liveSvc.getLive = async () => {
       throw new Error("Planning Center returned 429");
     };
     await stageController.selectGlobalNextPlan();
@@ -225,7 +228,7 @@ describe("selectGlobalNextPlan during an outage", () => {
       if (typeId === "1") throw new Error("Planning Center returned 503");
       return [WED];
     };
-    pco.getLive = async (typeId: string, planId: string) => {
+    liveSvc.getLive = async (typeId: string, planId: string) => {
       liveProbes.push(`${typeId}:${planId}`);
       return liveReading("item");
     };
@@ -295,7 +298,7 @@ describe("selectGlobalNextPlan during an outage", () => {
       if (typeId === "1") throw new Error("Planning Center returned 503");
       return [WED];
     };
-    pco.getLive = async () => liveReading("item");
+    liveSvc.getLive = async () => liveReading("item");
     await stageController.selectGlobalNextPlan();
     assert.equal(ctl.state.planId, "p-held", "a stale reading of a followed plan in a live item let another live plan displace it");
   });
@@ -308,7 +311,7 @@ describe("selectGlobalNextPlan during an outage", () => {
       if (typeId === "1") throw new Error("Planning Center returned 503");
       return [WED];
     };
-    pco.getLive = async () => liveReading("item");
+    liveSvc.getLive = async () => liveReading("item");
     await stageController.selectGlobalNextPlan();
     assert.equal(ctl.state.planId, "p-wed", "a two-day-old live reading kept the followed plan from a service live now");
   });
@@ -319,7 +322,7 @@ describe("a followed plan that is already over", () => {
 
   it("is not held while its type cannot be read", async (t) => {
     captureConsole(t, "log", "warn", "error");
-    pco.getServiceEnd = async (_t: string, planId: string) => (planId === "p-held" ? ENDED() : null);
+    liveSvc.getServiceEnd = async (_t: string, planId: string) => (planId === "p-held" ? ENDED() : null);
     pco.listUpcomingPlans = async (typeId: string) => {
       if (typeId === "1") throw new Error("Planning Center returned 503");
       return [WED];
@@ -335,7 +338,7 @@ describe("a followed plan that is already over", () => {
       { id: "2", name: "Wednesday" },
       { id: "3", name: "Youth" },
     ];
-    pco.getServiceEnd = async () => ENDED();
+    liveSvc.getServiceEnd = async () => ENDED();
     pco.listUpcomingPlans = async (typeId: string) => {
       if (typeId === "3") throw new Error("Planning Center returned 503");
       if (typeId === "1") return [{ id: "p-held", title: "Held plan", seriesTitle: null, sortDate: "2026-11-16T00:00:00Z", dates: "Nov 16" }];
@@ -347,7 +350,7 @@ describe("a followed plan that is already over", () => {
 
   it("rolls over to the next plan while its type cannot be read", async (t) => {
     captureConsole(t, "log", "warn", "error");
-    pco.getServiceEnd = async (_t: string, planId: string) => (planId === "p-held" ? ENDED() : null);
+    liveSvc.getServiceEnd = async (_t: string, planId: string) => (planId === "p-held" ? ENDED() : null);
     pco.listUpcomingPlans = async (typeId: string) => {
       if (typeId === "1") throw new Error("Planning Center returned 503");
       return [WED];
@@ -360,7 +363,7 @@ describe("a followed plan that is already over", () => {
     captureConsole(t, "log", "warn", "error");
     let now = Date.now();
     t.mock.method(Date, "now", () => now);
-    pco.getServiceEnd = async (_t: string, planId: string) => (planId === "p-held" ? new Date(now - 3 * 60 * 60_000).toISOString() : null);
+    liveSvc.getServiceEnd = async (_t: string, planId: string) => (planId === "p-held" ? new Date(now - 3 * 60 * 60_000).toISOString() : null);
     let typeReads = 0;
     let down = true;
     pco.listServiceTypes = async () => {
@@ -397,7 +400,7 @@ describe("a rollover that cannot move", () => {
   function failingRollover(t: { mock: { method: (o: object, n: string, f: () => number) => unknown } }) {
     const clock = { now: Date.now(), typeReads: 0, down: true };
     t.mock.method(Date, "now", () => clock.now);
-    pco.getServiceEnd = async (_t: string, planId: string) =>
+    liveSvc.getServiceEnd = async (_t: string, planId: string) =>
       planId === "p-held" ? new Date(clock.now - 3 * 60 * 60_000).toISOString() : null;
     pco.listServiceTypes = async () => {
       clock.typeReads++;
@@ -434,7 +437,7 @@ describe("a rollover that cannot move", () => {
     assert.equal(clock.typeReads, 4);
     // Planning Center answers the live poller again.
     ctl.liveStale = true;
-    pco.getLive = async () => liveReading("none");
+    liveSvc.getLive = async () => liveReading("none");
     await stageController.fetchLive();
     assert.ok(lines.some((l) => l.includes("[pco] live state known again")));
     clock.down = false;
@@ -459,7 +462,7 @@ describe("a service running past its planned end", () => {
     // Read fresh from the clock on every call, the end differed by a millisecond
     // between two ticks under load, which is a changed hold and a second broadcast.
     end = LONG_END();
-    pco.getServiceEnd = async (_t: string, planId: string) => (planId === "p-held" ? end : null);
+    liveSvc.getServiceEnd = async (_t: string, planId: string) => (planId === "p-held" ? end : null);
     pco.listUpcomingPlans = async (typeId: string) => (typeId === "1" ? [HELD] : [WED]);
   });
 
@@ -526,7 +529,7 @@ describe("a service running past its planned end", () => {
     await stageController.maybeAutoAdvance();
     assert.equal(ctl.state.rolloverHeld, null, "manual mode never rolls over, so there is no hold to say");
     ctl.state = { ...ctl.state, planMode: "auto" };
-    pco.getServiceEnd = async () => new Date(Date.now() - 10 * 60_000).toISOString();
+    liveSvc.getServiceEnd = async () => new Date(Date.now() - 10 * 60_000).toISOString();
     await stageController.maybeAutoAdvance();
     assert.equal(ctl.state.rolloverHeld, null, "said before the grace was up");
   });
@@ -537,7 +540,7 @@ describe("a service running past its planned end", () => {
     ctl.state = { ...ctl.state, rolloverHeld: null };
     await stageController.maybeAutoAdvance();
     assert.ok(ctl.state.rolloverHeld);
-    pco.getServiceEnd = async () => {
+    liveSvc.getServiceEnd = async () => {
       throw new Error("Planning Center returned 503");
     };
     await stageController.maybeAutoAdvance();
@@ -565,7 +568,7 @@ describe("a service running past its planned end", () => {
     async function switchMidRead(): Promise<void> {
       let answer!: (iso: string) => void;
       let first = true;
-      pco.getServiceEnd = async (_t: string, planId: string) => {
+      liveSvc.getServiceEnd = async (_t: string, planId: string) => {
         if (!first) return planId === "p-held" ? LONG_END() : null;
         first = false;
         return new Promise<string>((resolve) => (answer = resolve));
@@ -691,7 +694,7 @@ describe("the rollover grace boundary", () => {
   const GRACE = 60 * 60 * 1000;
 
   beforeEach(() => {
-    pco.getServiceEnd = async (_t: string, planId: string) => (planId === "p-held" ? new Date(END).toISOString() : null);
+    liveSvc.getServiceEnd = async (_t: string, planId: string) => (planId === "p-held" ? new Date(END).toISOString() : null);
     pco.listUpcomingPlans = async (typeId: string) => (typeId === "1" ? [HELD] : [WED]);
   });
 
@@ -720,8 +723,8 @@ describe("the rollover grace boundary", () => {
   it("says once, not every tick, that a plan's end cannot be read, and when it can again", async (t) => {
     const lines = captureConsole(t, "log", "warn", "error");
     t.mock.method(Date, "now", () => END + GRACE - 1);
-    const answers = pco.getServiceEnd as (...a: string[]) => Promise<string | null>;
-    pco.getServiceEnd = async () => {
+    const answers = liveSvc.getServiceEnd as (...a: string[]) => Promise<string | null>;
+    liveSvc.getServiceEnd = async () => {
       throw new Error("Planning Center returned 503");
     };
     await stageController.maybeAutoAdvance();
@@ -730,7 +733,7 @@ describe("the rollover grace boundary", () => {
     const said = lines.filter((l) => l.includes("[plans] could not read when a plan's service ends"));
     assert.equal(said.length, 1, `said ${said.length} times over two ticks: ${JSON.stringify(said)}`);
     assert.match(said[0]!, /Planning Center returned 503/);
-    pco.getServiceEnd = answers;
+    liveSvc.getServiceEnd = answers;
     await stageController.maybeAutoAdvance();
     assert.ok(lines.some((l) => l.includes("[plans] plan service ends can be read again")), "the recovery was never said");
   });

@@ -11,6 +11,9 @@ import { test, describe } from "node:test";
 
 import { AUTOMATION_TRIGGERS, triggersForChannel } from "./automation-triggers.js";
 import type { PvpLayerDTO } from "../types/pvp.js";
+import type { DeviceStatus } from "../types/devices.js";
+import type { Slot, SlotDevice } from "../types/pco.js";
+import { slotDevice } from "./slot-resolver.js";
 
 const NOW = Date.parse("2026-07-26T10:00:00Z");
 const live = (over: Record<string, unknown> = {}) => ({
@@ -503,18 +506,38 @@ describe("spl thresholds", () => {
 
 // ── Wireless battery and RF ────────────────────────────────────────────────
 //
-// slots:devices broadcasts Record<slotId, DeviceStatus>; the human label is the
-// device's own `name`, and levels are `battery` (%) and `rfBars` (0-5).
+// slots:devices broadcasts Record<slotId, SlotDevice>. The payloads below are
+// built by the producer's own mapping (slotDevice, which broadcastDevices reads
+// from every slot), not written by hand: a hand-written DeviceStatus-shaped
+// fixture is what kept these two triggers green for as long as they could never
+// fire. `name` is the bound device's own name; `battery` is % and `rf` is 0-5.
 
 describe("wireless thresholds", () => {
-  const dev = (name: string, battery: number | null, rfBars: number | null, online = true) => ({
-    "slot-1": {
-      channelId: "c1", name, deviceType: "receiver", online,
-      rfBars, rfLevelDbm: null, battery, charging: null,
-      frequencyLabel: null, audioLevel: null, cycles: null, health: null, tempC: null,
-      updatedAt: new Date(NOW).toISOString(),
-    },
+  const status = (name: string, battery: number | null, rfBars: number | null, online: boolean): DeviceStatus => ({
+    channelId: name, name, deviceType: "receiver", online,
+    rfBars, rfLevelDbm: null, battery, charging: null,
+    frequencyLabel: null, audioLevel: null, cycles: null, health: null, tempC: null, batteryMinutes: null,
+    updatedAt: new Date(NOW).toISOString(),
   });
+  const boundSlot = (id: string, channelId: string | null): Slot =>
+    ({
+      id, order: 0, link: { kind: "empty" }, displayName: null, photoUrl: null,
+      deviceBinding: channelId ? { providerId: "p", channelId } : null, iemBinding: null,
+      deviceLabel: null, iemLabel: null, chargeSource: "mic", chargeBayId: null, hideRf: false,
+    }) as unknown as Slot;
+  /** What broadcastDevices sends: every slot's resolved device, keyed by slot id. */
+  const payload = (
+    ...mics: { slot: string; name: string | null; battery?: number | null; rf?: number | null; online?: boolean }[]
+  ): Record<string, SlotDevice> => {
+    const out: Record<string, SlotDevice> = {};
+    for (const m of mics) {
+      const ds = m.name === null ? [] : [status(m.name, m.battery ?? null, m.rf ?? null, m.online ?? true)];
+      out[m.slot] = slotDevice(boundSlot(m.slot, m.name), new Map(ds.map((d) => [d.channelId, d])));
+    }
+    return out;
+  };
+  const dev = (name: string, battery: number | null, rfBars: number | null, online = true) =>
+    payload({ slot: "slot-1", name, battery, rf: rfBars, online });
 
   test("battery-below fires on the crossing for the named mic", () => {
     const t = AUTOMATION_TRIGGERS["wireless.battery-below"];
@@ -552,6 +575,21 @@ describe("wireless thresholds", () => {
       t.didFire(dev("Vox 1", 80, 4), dev("Vox 1", 80, 1), { slot: "Vox 1", threshold: 2 }, NOW),
       true,
     );
+  });
+
+  test("two slots are told apart by the device they are bound to", () => {
+    const t = AUTOMATION_TRIGGERS["wireless.battery-below"];
+    const before = payload({ slot: "a", name: "Vox 1", battery: 25 }, { slot: "b", name: "Vox 2", battery: 25 });
+    const after = payload({ slot: "a", name: "Vox 1", battery: 25 }, { slot: "b", name: "Vox 2", battery: 18 });
+    assert.equal(t.didFire(before, after, { slot: "Vox 2", threshold: 20 }, NOW), true);
+    assert.equal(t.didFire(before, after, { slot: "Vox 1", threshold: 20 }, NOW), false);
+    assert.equal(t.didFire(before, after, { threshold: 20 }, NOW), true);
+  });
+
+  test("a slot with no device bound never fires", () => {
+    const t = AUTOMATION_TRIGGERS["wireless.rf-below"];
+    const unbound = payload({ slot: "a", name: null });
+    assert.equal(t.didFire(unbound, unbound, { threshold: 5 }, NOW), false);
   });
 });
 

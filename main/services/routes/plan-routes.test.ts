@@ -19,16 +19,17 @@ const { viewsStore } = await import("../views-store.js");
 const { slotsStore } = await import("../slots-store.js");
 const { presetsStore } = await import("../presets-store.js");
 const { patchStore } = await import("../patch-store.js");
-const { pcoService: realPcoService } = await import("../pco-service.js");
-const pcoService = realPcoService as unknown as Record<string, unknown>;
+const { pcoServicesApi: realPcoServicesApi } = await import("../pco-services-api.js");
+const { pcoHttp } = await import("../pco-http.js");
+const pcoServicesApi = realPcoServicesApi as unknown as Record<string, unknown>;
 const { stageController } = await import("../stage-controller.js");
 const { planRoutes, planExportFilename } = await import("./plan-routes.js");
 const { viewRoutes } = await import("./view-routes.js");
 
 // The route reaches the controller, which reaches PCO. Replaced at the PCO
 // client so everything between it and the route is the production path.
-pcoService.listServiceTypes = async () => [{ id: "st-1", name: "Sunday AM" }, { id: "st-2", name: "Youth" }];
-setPcoAccount(realPcoService, "app", "secret");
+pcoServicesApi.listServiceTypes = async () => [{ id: "st-1", name: "Sunday AM" }, { id: "st-2", name: "Youth" }];
+setPcoAccount(pcoHttp, "app", "secret");
 
 const row = (id: string) => ({ id, link: { kind: "static" as const, label: id, color: "#334455" } });
 
@@ -104,16 +105,16 @@ describe("Planning Center not being set up", () => {
   // the app being broken on a machine that simply has no PCO credentials.
 
   test("is a 400 on the preview", async (t) => {
-    t.after(() => { setPcoAccount(realPcoService, "app", "secret"); });
-    setPcoAccount(realPcoService, "", "secret");
+    t.after(() => { setPcoAccount(pcoHttp, "app", "secret"); });
+    setPcoAccount(pcoHttp, "", "secret");
     const r = await callRoute(planRoutes, "/api/plans/export/preview?serviceTypeId=st-1");
     assert.equal(r.status, 400);
     assert.match(String((r.json as { error?: string })?.error), /not configured/);
   });
 
   test("is a 400 on the export too", async (t) => {
-    t.after(() => { setPcoAccount(realPcoService, "app", "secret"); });
-    setPcoAccount(realPcoService, "", "secret");
+    t.after(() => { setPcoAccount(pcoHttp, "app", "secret"); });
+    setPcoAccount(pcoHttp, "", "secret");
     const r = await callRoute(planRoutes, "/api/plans/export?serviceTypeId=st-1");
     assert.equal(r.status, 400);
     assert.match(String((r.json as { error?: string })?.error), /not configured/);

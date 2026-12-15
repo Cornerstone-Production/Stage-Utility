@@ -17,9 +17,11 @@ import { setPcoAccount } from "./fixtures/pco-request.js";
 import { test, describe, beforeEach, afterEach } from "node:test";
 
 import { CALENDAR_API_VERSION, CALENDAR_API_VERSIONS } from "./pco-calendar-service.js";
-import { PCO_API_VERSION, PEOPLE_API_VERSION, PEOPLE_API_VERSIONS, SERVICES_API_VERSIONS, pcoService, resolvePcoApiVersion } from "./pco-service.js";
+import { PCO_API_VERSION, pcoHttp, PEOPLE_API_VERSION, PEOPLE_API_VERSIONS, resolvePcoApiVersion, SERVICES_API_VERSIONS } from "./pco-http.js";
+import { pcoLive } from "./pco-live.js";
+import { pcoServicesApi } from "./pco-services-api.js";
 
-setPcoAccount(pcoService, "app-id", "secret");
+setPcoAccount(pcoHttp, "app-id", "secret");
 
 /** The pinned version, restated here so a bump has to be deliberate in two places. */
 const EXPECTED_VERSION = "2018-11-01";
@@ -52,17 +54,17 @@ function stubFetch(body: unknown): void {
 describe("X-PCO-API-Version", () => {
   beforeEach(() => {
     seen = [];
-    pcoService.clearCache();
+    pcoServicesApi.clearCache();
   });
 
   afterEach(() => {
     globalThis.fetch = realFetch;
-    pcoService.clearCache();
+    pcoServicesApi.clearCache();
   });
 
   test("a GET carries the pinned version", async () => {
     stubFetch({ data: [], included: [] });
-    await pcoService.listTeamMembers("11", "21");
+    await pcoServicesApi.listTeamMembers("11", "21");
 
     assert.equal(seen.length, 1, "expected exactly one request");
     assert.equal(seen[0].headers["X-PCO-API-Version"], EXPECTED_VERSION);
@@ -70,7 +72,7 @@ describe("X-PCO-API-Version", () => {
 
   test("the Live control POST carries the pinned version", async () => {
     stubFetch({ data: { id: "live-1", type: "Live", attributes: {}, links: {} } });
-    await pcoService.controlLive("11", "21", "next");
+    await pcoLive.controlLive("11", "21", "next");
 
     // A GET to resolve the Live session, then the POST that drives it.
     assert.equal(seen.length, 2, `expected a GET then a POST, got ${seen.length}`);
@@ -88,7 +90,7 @@ describe("X-PCO-API-Version", () => {
     stubFetch({
       data: { id: "a1", type: "Attachment", attributes: { attachment_url: "https://example.invalid/f.pdf" } },
     });
-    await pcoService.openAttachment("11", "21", "31");
+    await pcoServicesApi.openAttachment("11", "21", "31");
 
     assert.equal(seen.length, 1);
     assert.equal(seen[0].method, "POST");
@@ -103,15 +105,15 @@ describe("X-PCO-API-Version", () => {
     // Written because it nearly did not. Merging the multiview work onto this
     // branch replaced the one fetch site with the shared `pcoFetch`, which built
     // the headers from PCO_API_VERSION alone; `apiVersion` was still threaded
-    // from requestProduct down to requestInner and then quietly discarded. It
+    // from get down to requestInner and then quietly discarded. It
     // compiled, every other test here stayed green, and the Calendar client
     // would have been served whatever the app's console default happens to be.
     // Drop the `apiVersion` argument from the pcoFetch call in requestInner and
     // this test goes red -- verified in that session.
     stubFetch({ data: [] });
-    await pcoService.requestProduct(
+    await pcoHttp.get(
       "https://api.planningcenteronline.com/calendar/v2/calendars",
-      pcoService.account(),
+      pcoHttp.account(),
       "2021-06-01",
     );
 
@@ -121,7 +123,7 @@ describe("X-PCO-API-Version", () => {
 
   test("the pin is an exact date, never a floating 'latest'", async () => {
     stubFetch({ data: [], included: [] });
-    await pcoService.listServiceTypes();
+    await pcoServicesApi.listServiceTypes();
 
     const sent = seen[0].headers["X-PCO-API-Version"];
     assert.match(
@@ -135,7 +137,7 @@ describe("X-PCO-API-Version", () => {
 
   test("the Authorization header survived being folded into the shared builder", async () => {
     stubFetch({ data: [], included: [] });
-    await pcoService.listServiceTypes();
+    await pcoServicesApi.listServiceTypes();
 
     const expected = `Basic ${Buffer.from("app-id:secret").toString("base64")}`;
     assert.equal(seen[0].headers.Authorization, expected);
@@ -146,7 +148,7 @@ describe("X-PCO-API-Version", () => {
     stubFetch({
       data: { id: "a1", type: "Attachment", attributes: { attachment_url: "https://example.invalid/f.pdf" } },
     });
-    await pcoService.openAttachment("11", "21", "31");
+    await pcoServicesApi.openAttachment("11", "21", "31");
     assert.equal(seen[0].method, "POST", "pcoFetch spreads init before headers; a swap would drop the method");
   });
 });
@@ -234,10 +236,10 @@ describe("each product's pin is in that product's own version list", () => {
 // pco-link-safety.test.ts pins the same count for a different reason (every
 // network call must take a URL the origin guard checked). Both go red on a fourth
 // site, which is the point; neither is redundant with the other.
-describe("pco-service has exactly one fetch call site", () => {
+describe("pco-http has exactly one fetch call site", () => {
   test("a new endpoint cannot reach the network without the version header", async () => {
     const fs = await import("node:fs/promises");
-    const url = new URL("./pco-service.ts", import.meta.url);
+    const url = new URL("./pco-http.ts", import.meta.url);
     const src = await fs.readFile(url, "utf8");
 
     // Strip block comments, then line comments. Deliberately crude and
@@ -254,7 +256,7 @@ describe("pco-service has exactly one fetch call site", () => {
     assert.equal(
       sites.length,
       1,
-      `pco-service.ts must reach the network through pcoFetch alone, so that every ` +
+      `pco-http.ts must reach the network through pcoFetch alone, so that every ` +
         `request carries X-PCO-API-Version and the Authorization header by ` +
         `construction. Found ${sites.length} fetch( call sites in executable code. ` +
         `If you added an endpoint, route it through this.pcoFetch instead.`,

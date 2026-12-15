@@ -536,7 +536,7 @@ test("a failed plan-timeline fetch shows its own note, and still reaches the log
 // showing whatever duration was true the instant the hover started, while
 // the bar and the Timer card kept counting underneath the frozen number.
 test("hovering the running segment keeps moving, not frozen at whatever duration was true when the hover started", async (t) => {
-  mock.timers.enable({ apis: ["setInterval", "Date"] });
+  mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"] });
   const T0 = Date.parse("2026-09-27T15:00:00.000Z");
   // 30s into the segment already, not AT its own start — a zero-width domain
   // (now === segmentStartedAt) draws no segment at all to hover in the first
@@ -619,7 +619,7 @@ test("hovering the running segment keeps moving, not frozen at whatever duration
 // sessionSpans (session-lane.ts) drops it from the window entirely until the
 // next tick catches up.
 test("a press's own new span draws immediately, even before the next second's clock tick", async (t) => {
-  mock.timers.enable({ apis: ["setInterval", "Date"] });
+  mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"] });
   const T0 = Date.parse("2026-09-27T15:00:00.000Z");
   mock.timers.setTime(T0);
   t.after(() => mock.timers.reset());
