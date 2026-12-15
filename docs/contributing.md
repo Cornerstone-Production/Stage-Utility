@@ -405,7 +405,9 @@ true: it watches the files each test file's process reads or imports through Nod
 `fs` (not a directory listing, a `git` query or a process started without the
 test's flags) and fails,
 naming the test and the file, when a test reads documentation the script would skip
-it for, or a root test outside `WORKER_TESTS` reads the Worker. Anything else (tests
+it for, or a root test outside `WORKER_TESTS` reads the Worker. It also fails, naming the test, when a
+test dials `planningcenteronline.com`: answer the transport with `stubPcoRequest`
+(`main/services/fixtures/pco-request.ts`) instead. Anything else (tests
 and the Worker together, support code a test imports, a listing that cannot be read,
 comes back empty or may be cut off, a manual run) runs everything. The secret scan,
 commit-lint and public-hygiene workflows are separate and run on every PR, whatever
