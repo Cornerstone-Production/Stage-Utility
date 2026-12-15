@@ -61,15 +61,28 @@ describe("parseJson", () => {
     assert.deepEqual(leaked(shown(err)), [], shown(err));
   });
 
-  it("says no position when V8 quotes instead, and still nothing of the text", () => {
-    const err = thrown(`{"a": ${MARKER}}`);
-    assert.equal((err as Error).message, "x.json is not valid JSON");
-    assert.deepEqual(leaked(shown(err)), [], shown(err));
+  it("finds the line and column when V8 quotes instead, then drops what it quoted", () => {
+    // Cut on both sides, at the start, at the end: the three ways V8 trims its quote.
+    const cases: [string, string][] = [
+      [`{\n  "planning-center": {\n    "secret": ${MARKER}xx\n  }\n}`, "(line 3, column 15)"],
+      [`{"a": ${MARKER}, "padding-padding-padding": 1}`, "(line 1, column 7)"],
+      [`{"padding-padding-padding": 1, "a": ${MARKER}`, "(line 1, column 37)"],
+    ];
+    for (const [text, where] of cases) {
+      const err = thrown(text);
+      assert.equal((err as Error).message, `x.json is not valid JSON ${where}`, text);
+      assert.deepEqual(leaked(shown(err)), [], shown(err));
+    }
   });
 
-  it("cannot be handed a position by the text: only the end of V8's message is read", () => {
-    const err = thrown(`{"a": X in JSON at position 99 (line 9 column 9)}`);
+  it("says no position when V8 quotes the whole text, so the offset is not certain", () => {
+    const err = thrown(`{"o": o}`);
     assert.equal((err as Error).message, "x.json is not valid JSON");
+  });
+
+  it("cannot be handed a position by the text: only V8's own offset is used", () => {
+    const err = thrown(`{"a": X in JSON at position 99 (line 9 column 9)}`);
+    assert.equal((err as Error).message, "x.json is not valid JSON (line 1, column 7)");
   });
 });
 
@@ -79,7 +92,7 @@ describe("a settings.json that will not parse", () => {
     const { settingsStore } = await import("./settings-store.js");
     const seen = await observe(() => settingsStore.load());
     assertQuiet(seen, "settings.json");
-    assert.match(seen.log, /settings\.json could not be parsed \(corrupt\)/, seen.log);
+    assert.match(seen.log, /settings\.json could not be parsed \(corrupt, at line 2, column 56\)/, seen.log);
     const aside = (await fs.readdir(TMP)).filter((f) => f.startsWith("settings.json.corrupt-"));
     assert.equal(aside.length, 1, "not set aside by rename");
     assert.equal(await fs.readFile(path.join(TMP, aside[0]!), "utf8"), DAMAGED, "the kept file is not the one that was there");
@@ -94,7 +107,7 @@ describe("a config snapshot that will not parse", () => {
     const seen = await observe(() => configSnapshot.recall("damaged-1"));
     assertQuiet(seen, "snapshot");
     assert.match(seen.reply, /StoreReadError/, seen.reply);
-    assert.match(seen.log, /damaged-1\.json is not valid JSON/, seen.log);
+    assert.match(seen.log, /damaged-1\.json is not valid JSON \(line 2, column 56\)/, seen.log);
   });
 });
 
