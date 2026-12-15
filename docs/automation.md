@@ -97,6 +97,12 @@ yourself, or one that was never turned on in the first place, stays off — fixi
 the field only clears the badge, and the switch in front of you is always the
 last word on whether the rule runs.
 
+A stored rule whose trigger, condition or action is missing, or names one this
+build does not have (a hand-edited rules file, or a step a later release
+removed), is kept and never runs. The list counts that step as a field needing
+setup (*Choose a trigger*, or *"x" is not a trigger this version has*), and the
+server logs `[automation] rule "<name>" has no usable trigger` at every start.
+
 The rules list marks a rule with a problem **Needs setup: N fields**, naming
 them, and its switch will not turn it on — turning ON a rule that still has a
 problem is the one thing this refuses, both in the editor and from the list,

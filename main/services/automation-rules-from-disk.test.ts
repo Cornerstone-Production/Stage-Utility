@@ -144,6 +144,8 @@ const { broadcast } = await import("./broadcaster.js");
 const { errorMessage } = await import("./errors.js");
 const { AUTOMATION_TRIGGERS } = await import("./automation-triggers.js");
 const { runActionButtonMigration } = await import("./action-button-migration.js");
+const { automationRoutes } = await import("./routes/automation-routes.js");
+const { callRoute } = await import("./routes/route-harness.js");
 
 AUTOMATION_TRIGGERS["test.throws"] = {
   id: "test.throws",
@@ -262,11 +264,40 @@ describe("a restored rules file naming prototype members", () => {
     );
   });
 
+  test("the repaired rule is still named after it is saved and the server starts again", async () => {
+    // Any save writes the whole list, so the file then holds the repair,
+    // `trigger: {id: "", params: {}}`. That must still read as broken, or the
+    // rule goes quiet for good after the first save.
+    await automationEngine.updateRule("rule-good", { name: "an ordinary rule, renamed" });
+    const onDisk = JSON.parse(await fs.readFile(path.join(TMP, "automation-rules.json"), "utf8")) as { id: string; trigger: unknown }[];
+    assert.deepEqual(onDisk.find((r) => r.id === "rule-no-trigger")?.trigger, { id: "", params: {} });
+    const before = warned.length;
+    await automationEngine.init();
+    assert.equal(
+      warned.slice(before).filter((l) => l.includes('rule "no trigger at all" has no usable trigger')).length,
+      1,
+      "the restart said nothing about the rule with no trigger",
+    );
+  });
+
+  test("the rules page lists a step nothing has as needing setup", async () => {
+    const res = await callRoute(automationRoutes, "/api/automation/rules");
+    const rules = (res.json as { rules: { id: string; issues: { step: string; key: string; message: string; index?: number }[] }[] }).rules;
+    const issuesOf = (id: string) => rules.find((r) => r.id === id)?.issues.map((i) => `${i.step}${i.index ?? ""} ${i.message}`);
+    assert.deepEqual(issuesOf("rule-no-trigger"), ["trigger Choose a trigger"]);
+    assert.deepEqual(issuesOf("rule-no-action"), ["action Choose an action"]);
+    assert.deepEqual(issuesOf("rule-null-condition"), ["condition0 Choose a condition"]);
+    assert.deepEqual(issuesOf("rule-bad-trigger"), ['trigger "valueOf" is not a trigger this version has']);
+    assert.deepEqual(issuesOf("rule-good"), []);
+  });
+
   test("a rule that throws is named once, however many broadcasts it throws on", async () => {
+    // From the restart in the case above, which starts the count over.
+    const start = warned.length;
     for (const mode of ["preservice", "item", "preservice", "item"]) {
       await automationEngine.__handleBroadcast("pco:live", live(mode), Date.now());
     }
-    const said = warned.filter((l) => l.includes('rule "trigger that throws" skipped'));
+    const said = warned.slice(start).filter((l) => l.includes('rule "trigger that throws" skipped'));
     assert.equal(said.length, 1, `said:\n${warned.join("\n")}`);
     assert.match(said[0]!, /reading 'threshold'/);
     // Kept: a broken rule is reported, never deleted.

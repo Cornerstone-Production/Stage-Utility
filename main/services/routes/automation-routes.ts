@@ -51,7 +51,7 @@ const specLookup: StepSpecLookup = (kind, id) => {
  * with an empty or non-empty result. See docs/automation.md.
  */
 function issuesFor(rule: RuleStepsLike): RuleIssue[] {
-  return ruleIssues(rule, specLookup);
+  return ruleIssues(rule, specLookup, { unknownSteps: true });
 }
 
 /** One trigger, condition or action as the engine reads it: a string `id` and a
