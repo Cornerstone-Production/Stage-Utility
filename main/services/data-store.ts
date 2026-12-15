@@ -37,7 +37,11 @@ export class StoreReadError extends Error {
 interface StoreOptions<T> {
   renamedFrom?: RenamedFrom;
   normalize?: (parsed: T) => T;
+  /** The top-level JSON kinds the file may hold. Default: the default value's. */
+  kinds?: readonly JsonKind[];
 }
+
+type JsonKind = "list" | "object" | "other";
 
 /**
  * A config store's options. `restoreCheck` is required: a restore writes this
@@ -60,6 +64,14 @@ const anySavedListeners: (() => void)[] = [];
  */
 export function onAnyStoreSaved(listener: () => void): void {
   anySavedListeners.push(listener);
+}
+
+/** The top-level kind of a JSON value, as a store's shape check sees it. */
+const KIND_WORDS: Record<JsonKind, string> = { list: "a list", object: "an object", other: "a value" };
+
+function jsonKind(v: unknown): JsonKind {
+  if (Array.isArray(v)) return "list";
+  return typeof v === "object" && v !== null ? "object" : "other";
 }
 
 export class DataStore<T> {
@@ -88,6 +100,9 @@ export class DataStore<T> {
   // Set when a load found the file unparseable, whether or not the quarantine
   // rename then worked; kept for the life of the process. See loadedFromCorrupt.
   private corruptLoad = false;
+  // Set while the file holds valid JSON of a kind this store does not keep
+  // (see load()); readFailure holds the failure then.
+  private wrongKind = false;
   private filePath: string | null = null;
   // Serializes writes so concurrent saves/updates can't interleave (the file
   // write isn't atomic) or clobber each other's read-modify-write. Critical
@@ -237,7 +252,8 @@ export class DataStore<T> {
       this.readFailed(readError);
       return this.defaultValue;
     }
-    if (this.readFailure) {
+    // A file of the wrong kind is judged once it is parsed, below.
+    if (this.readFailure && !this.wrongKind) {
       console.log(`[data-store] ${this.filename} is readable again; restart the server to save to it`);
       this.readFailure = null;
     }
@@ -292,6 +308,34 @@ export class DataStore<T> {
       // reload() empties the cache, and can do it while this waited on the
       // rename. What this load found is still the defaults, not nothing.
       return this.cache ?? this.defaultValue;
+    }
+    // Outside the try on purpose: a normalizer that threw would otherwise be
+    // read as a corrupt file and the operator's data quarantined for a bug of ours.
+    // Valid JSON of a kind no reader expects (`null`, a number, a list where the
+    // store keeps an object, or the reverse): a `null` settings.json made every
+    // boot exit, and a normalizer is only ever handed the kind it was written
+    // for. Read as an unreadable file is: the defaults served, not cached, and
+    // saves refused until a restart, so nothing built on the defaults replaces
+    // the operator's file.
+    const kinds = this.options.kinds ?? [jsonKind(this.defaultValue)];
+    const got = jsonKind(parsed);
+    if (!kinds.includes("other") && !kinds.includes(got)) {
+      const held = got === "other" ? (parsed === null ? "null" : `a ${typeof parsed}`) : KIND_WORDS[got];
+      const failure = new StoreReadError(this.filename, new Error(held), `holds ${held}, not ${kinds.map((k) => KIND_WORDS[k]).join(" or ")}`);
+      if (!this.wrongKind) {
+        this.wrongKind = true;
+        console.error(
+          `[data-store] ${scrub(failure.message, 1000)}. Running on its defaults without saving them, and refusing saves to it until the server restarts. Fix or remove the file, then restart.`,
+        );
+      }
+      this.readFailure = failure;
+      this.servedDefaults ??= failure;
+      return this.defaultValue;
+    }
+    if (this.wrongKind) {
+      console.log(`[data-store] ${this.filename} is readable again; restart the server to save to it`);
+      this.wrongKind = false;
+      this.readFailure = null;
     }
     // Outside the try on purpose: a normalizer that threw would otherwise be
     // read as a corrupt file and the operator's data quarantined for a bug of ours.

@@ -97,9 +97,9 @@ A page added in a later release appears in its default section on an install
 that has already customized its sidebar, and a page or console that no longer
 exists is left out, said on a `[sidebar]` line in the [log](../ops/updates-and-logs.md).
 A refused save is logged there with its reason. A `sidebar-config.json` that
-breaks the rules at start-up is copied beside it as
-`sidebar-config.json.invalid-<time>`, the sidebar is drawn from what in it can be
-read, and the next save replaces the original. A page keeps its place when its
+breaks the rules at start-up is copied beside it once, as
+`sidebar-config.json.invalid` (never again while that copy is there), the sidebar
+is drawn from what in it can be read, and the next save replaces the original. A page keeps its place when its
 route is renamed: the arrangement names pages by a stable id, not by address.
 
 Each change's **Undo** puts back that change only: a newer change takes the

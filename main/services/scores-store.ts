@@ -42,7 +42,13 @@ let cache: ScoresConfig = DEFAULT;
 
 export const scoresStore = {
   async init(): Promise<void> {
-    cache = await store.load();
+    // Read as a save would store it: a file whose `favourites` is not a list (a
+    // hand edit) read as undefined, and the poller's `.length` on it made every
+    // boot exit. In memory only; the file is not written.
+    const stored = await store.load();
+    const favourites = Array.isArray(stored.favourites) ? keepKnownFavourites(stored.favourites) : [];
+    if (!Array.isArray(stored.favourites)) console.warn("[scores] scores-favourites.json has no list of followed teams; following none until the next save");
+    cache = { ...stored, favourites };
   },
   get(): ScoresConfig {
     return cache;

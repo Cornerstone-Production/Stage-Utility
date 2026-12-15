@@ -134,9 +134,8 @@ export function describeSlotsTarget(target: SlotsTarget): string {
 
 // The file has held four shapes over its life, so what comes back off disk is
 // `unknown` and normalise() is the only thing that decides which one it is.
-// `normalize` reads it as it is: normaliseSlotsFile is the one place that
-// decides which shape it is, a v0 list included, and reads anything else as empty.
-const store = new DataStore<unknown>("slots.json", {}, "config", { normalize: (raw) => raw, restoreCheck: checked(checkRestoredSlots) });
+// A list is the v0 shape, which normaliseSlotsFile still reads.
+const store = new DataStore<unknown>("slots.json", {}, "config", { kinds: ["object", "list"], restoreCheck: checked(checkRestoredSlots) });
 // Every write, from whichever path, tells an open Mic slots page which boards it
 // changed: see boards-changed.ts.
 store.onSaved(announceSlotsSaved);

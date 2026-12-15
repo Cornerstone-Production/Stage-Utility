@@ -14,7 +14,7 @@
 
 import { DataStore } from "./data-store.js";
 import { checked } from "./restore-check.js";
-import { toError } from "./errors.js";
+import { errnoCode, toError } from "./errors.js";
 import { scrub, scrubCause } from "./scrub.js";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -51,13 +51,21 @@ export const sidebarConfigStore = {
     } catch (err) {
       cache = readSidebarLeniently(raw);
       const reason = toError(err).message;
-      const aside = `${FILE}.invalid-${Date.now()}`;
+      // One copy, at a fixed name, made only when there is none: a box that
+      // restarts nightly over the same file used to gain a copy every start.
+      const aside = `${FILE}.invalid`;
       try {
-        await fs.copyFile(path.join(getUserDataPath(), FILE), path.join(getUserDataPath(), aside));
+        await fs.copyFile(path.join(getUserDataPath(), FILE), path.join(getUserDataPath(), aside), fs.constants.COPYFILE_EXCL);
         console.error(
           `[sidebar] sidebar-config.json breaks the save rules (${scrubCause(reason)}). A copy is kept as ${scrub(aside)}; the sidebar is drawn from what in it can be read, and the next save replaces sidebar-config.json.`,
         );
       } catch (copyErr) {
+        if (errnoCode(copyErr) === "EEXIST") {
+          console.error(
+            `[sidebar] sidebar-config.json breaks the save rules (${scrubCause(reason)}). A copy from an earlier start is already kept as ${scrub(aside)}; the sidebar is drawn from what in it can be read, and the next save replaces sidebar-config.json.`,
+          );
+          return;
+        }
         console.error(
           `[sidebar] sidebar-config.json breaks the save rules (${scrubCause(reason)}) and could not be copied aside (${scrubCause(toError(copyErr).message)}). The sidebar is drawn from what in it can be read; copy sidebar-config.json somewhere safe before the next save replaces it.`,
         );

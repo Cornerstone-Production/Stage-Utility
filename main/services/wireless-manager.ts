@@ -32,6 +32,7 @@ import {
 import { credentialTargetMoved, describeTarget } from "./credential-target.js";
 import { hasSecretValue, isTypedSecret } from "./mask.js";
 import { wirelessStore } from "./wireless-store.js";
+import { isRecord } from "../types/is-record.js";
 
 /**
  * Each connection's credential slot as `list` has it, and an empty one, which
@@ -100,7 +101,13 @@ class WirelessManager {
     }
     deviceManager.setMeterRate(this.meterRateMs);
 
-    const configs = await wirelessStore.load();
+    // An entry that is not a connection (a hand edit) is left out, and said once:
+    // destructuring a null one made every boot exit.
+    const stored = await wirelessStore.load();
+    const configs = stored.filter((c) => isRecord(c));
+    if (configs.length !== stored.length) {
+      console.warn(`[wireless] wireless-connections.json holds ${scrub(stored.length - configs.length)} entry(s) that are not connections; they are left out, and the next save of the connections drops them`);
+    }
 
     // Hydrate with default runtime fields, and fold each connection's credentials
     // back in from the encrypted store — the drivers need the real password, only

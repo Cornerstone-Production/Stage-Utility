@@ -370,6 +370,9 @@ const NOT_SCANNED = new Map<string, string>([
     "automation-log.ts",
     "logs its own save failures only (a filesystem error), never an entry's content; audited",
   ],
+  // Its one line is a count of entries in automation-rules.json that are not
+  // rules, said once at start-up; no rule's text reaches it.
+  ["automation-store.ts", "Audited: logs a count only"],
   ["backup-scheduler.ts", UNAUDITED],
   [
     "baptism-store.ts",
@@ -413,6 +416,8 @@ const NOT_SCANNED = new Map<string, string>([
   ["resi-service.ts", DEVICE],
   ["rosstalk-manager.ts", DEVICE],
   ["scores-service.ts", DEVICE],
+  // Its one line is a constant sentence: the followed-teams file has no list.
+  ["scores-store.ts", "Audited: logs a constant line only"],
   ["secrets.ts", UNAUDITED],
   ["sensource-service.ts", DEVICE],
   ["service-recorder.ts", UNAUDITED],

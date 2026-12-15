@@ -841,3 +841,45 @@ describe("update() skips the write when the mutator changed nothing", () => {
     assert.deepEqual(written.items, ["a"], "and must carry the rest of the record with it");
   });
 });
+
+describe("a file holding valid JSON of a kind the store does not keep", () => {
+  // A `null` settings.json made every boot exit: readers took the parsed null
+  // as the settings. Read as an unreadable file is: defaults served, saves
+  // refused until a restart, the file left as it is.
+  for (const [what, json] of [["null", "null"], ["a number", "5"], ["a list", "[1, null]"]] as const) {
+    test(`${what} in an object store: defaults, saves refused, file untouched`, async () => {
+      const { store, file } = freshStore();
+      await fs.mkdir(DATA_DIR, { recursive: true });
+      await fs.writeFile(file, json);
+      const errors: string[] = [];
+      const real = console.error;
+      console.error = (...a: unknown[]) => void errors.push(a.map(String).join(" "));
+      try {
+        assert.deepEqual(await store.load(), DEFAULTS);
+        assert.deepEqual(await store.load(), DEFAULTS);
+      } finally {
+        console.error = real;
+      }
+      assert.equal(errors.filter((l) => l.includes(`${path.basename(file)} holds`)).length, 1, errors.join("\n"));
+      assert.ok(store.refusingSaves(), "saves are not refused");
+      await assert.rejects(() => store.save({ count: 1, items: [] }));
+      assert.equal(await fs.readFile(file, "utf8"), json);
+    });
+  }
+
+  test("an object in a list store is the wrong kind too; a store may name the kinds it reads", async () => {
+    const name = `store-${n++}.json`;
+    await fs.mkdir(DATA_DIR, { recursive: true });
+    await fs.writeFile(path.join(DATA_DIR, name), "{}");
+    const real = console.error;
+    console.error = () => {};
+    try {
+      assert.deepEqual(await new DataStore<string[]>(name, [], "runtime").load(), []);
+    } finally {
+      console.error = real;
+    }
+    const both = `store-${n++}.json`;
+    await fs.writeFile(path.join(DATA_DIR, both), "[1]");
+    assert.deepEqual(await new DataStore<unknown>(both, {}, "runtime", { kinds: ["object", "list"] }).load(), [1]);
+  });
+});
