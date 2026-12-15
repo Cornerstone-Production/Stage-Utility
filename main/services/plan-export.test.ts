@@ -145,6 +145,16 @@ describe("presets", () => {
     const b = await buildPlanBundle(opts({ presets: false }), TYPES);
     assert.equal(b.sideData.presets, undefined);
   });
+
+  test("one with a slot no reader can use still imports on the other side", async () => {
+    // The import refuses a preset whose slot list holds a non-slot, and with it
+    // the whole file: the export ships each preset as a reader sees it.
+    await presetsStore.save([{ id: "p1", name: "Band of five", slots: [row("x"), null, 5], createdAt: "" }] as never);
+    const b = await buildPlanBundle(opts(), TYPES);
+    assert.deepEqual(b.sideData.presets?.[0]?.slots.map((x) => x.id), ["x"]);
+    const { applyViewBundle } = await import("./view-import.js");
+    await applyViewBundle(JSON.parse(JSON.stringify(b)));
+  });
 });
 
 describe("refusing rather than shipping an empty file", () => {
