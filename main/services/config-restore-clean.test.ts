@@ -53,6 +53,102 @@ describe("a restored views.json", () => {
   });
 });
 
+describe("a restored view or screen name a rename would refuse", () => {
+  it("is fitted to one line of 80 characters, on one line each, and the backup restores", async (t) => {
+    const lines = captureConsole(t, "warn");
+    await configSnapshot.apply(bundle({
+      "views.json": [{ id: "v-1", name: `Main\n${"m".repeat(300)}`, kind: "custom", createdAt: "" }],
+      "settings.json": { outputs: [{ id: "1", name: "w".repeat(2000), viewId: "v-1" }, { id: "2", name: 5, viewId: "v-1" }] },
+    }));
+    assert.equal((await onDisk("views.json"))[0].name, `Main ${"m".repeat(75)}`);
+    assert.deepEqual((await onDisk("settings.json")).outputs.map((o: { name: string }) => o.name), ["w".repeat(80), "2"]);
+    assert.equal(said(lines).filter((l) => l.includes("name")).length, 3, said(lines).join("\n"));
+  });
+});
+
+describe("a restored settings list of text", () => {
+  it("drops an entry that is not text, and an id past the route's 64 characters, on one line, and the backup restores", async (t) => {
+    const lines = captureConsole(t, "warn");
+    const huge = "9".repeat(2 * 1024 * 1024);
+    await configSnapshot.apply(bundle({ "settings.json": { allowedServiceTypeIds: ["1501", 7, null, huge], splVisibleMetrics: "laeq" } }));
+    const settings = await onDisk("settings.json");
+    assert.deepEqual(settings.allowedServiceTypeIds, ["1501"]);
+    assert.equal(settings.splVisibleMetrics, undefined);
+    assert.equal(said(lines).length, 2, said(lines).join("\n"));
+    assert.ok(said(lines).some((l) => l.includes("2 not text, 1 not one line of at most 64 characters dropped")), said(lines).join("\n"));
+    assert.ok(said(lines).every((l) => l.length < 1000), "a line carried the 2 MB id");
+  });
+
+  it("keeps the first 500 ids of the allowlist, on one line", async (t) => {
+    const lines = captureConsole(t, "warn");
+    const ids = Array.from({ length: 501 }, (_, i) => String(i));
+    await configSnapshot.apply(bundle({ "settings.json": { allowedServiceTypeIds: ids } }));
+    assert.deepEqual((await onDisk("settings.json")).allowedServiceTypeIds, ids.slice(0, 500));
+    assert.equal(said(lines).length, 1, said(lines).join("\n"));
+  });
+});
+
+describe("a restored notes.json", () => {
+  it("drops content the page could not draw and an entry whose id is not an object id, on one line each", async (t) => {
+    const lines = captureConsole(t, "warn");
+    await configSnapshot.apply(bundle({
+      "notes.json": {
+        "note-1": { text: { a: 1 }, items: [{ id: "r1", text: "Mics", done: false }] },
+        "note-2": { text: "Kept" },
+        "a b": { text: "Not an id" },
+      },
+    }));
+    assert.deepEqual(await onDisk("notes.json"), { "note-1": { items: [{ id: "r1", text: "Mics", done: false }] }, "note-2": { text: "Kept" } });
+    assert.equal(said(lines).length, 2, said(lines).join("\n"));
+  });
+});
+
+describe("a restored saved-colors.json", () => {
+  it("drops an entry that is not a color, on one line, and keeps the rest", async (t) => {
+    const lines = captureConsole(t, "warn");
+    await configSnapshot.apply(bundle({ "saved-colors.json": ["#2dd496", 42, "  ", "the blue from last year", "rgba(45,212,150,0.1)"] }));
+    assert.deepEqual(await onDisk("saved-colors.json"), ["#2dd496", "rgba(45,212,150,0.1)"]);
+    assert.equal(said(lines).length, 1, said(lines).join("\n"));
+  });
+});
+
+describe("restored saved layouts and groups", () => {
+  it("leave out an entry no reader can use and restore a name that is not text as the id, on one line each", async (t) => {
+    const lines = captureConsole(t, "warn");
+    const layout = { version: 1, canvas: { width: 1920, height: 1080 }, objects: [] };
+    const object = { id: "o", x: 0, y: 0, w: 1, h: 1, z: 0, config: { type: "text" } };
+    await configSnapshot.apply(bundle({
+      "layout-templates.json": [{ id: "t-1", name: "Blank", layout }, { id: "t-2", name: "Bad", layout: { objects: [] } }],
+      "layout-groups.json": [{ id: "g-1", name: 5, object }, { id: "g-2", name: "Text", object: "text" }],
+    }));
+    assert.deepEqual((await onDisk("layout-templates.json")).map((e: { id: string }) => e.id), ["t-1"]);
+    assert.deepEqual((await onDisk("layout-groups.json")).map((e: { id: string; name: string }) => [e.id, e.name]), [["g-1", "g-1"]]);
+    assert.equal(said(lines).length, 3, said(lines).join("\n"));
+  });
+
+  it("fit a name a rename would refuse to one line of 80 characters, on one line each", async (t) => {
+    const lines = captureConsole(t, "warn");
+    const layout = { version: 1, canvas: { width: 1920, height: 1080 }, objects: [] };
+    const object = { id: "o", x: 0, y: 0, w: 1, h: 1, z: 0, config: { type: "text" } };
+    await configSnapshot.apply(bundle({
+      "layout-templates.json": [{ id: "t-1", name: "l".repeat(2000), layout }],
+      "layout-groups.json": [{ id: "g-1", name: "Header\nrow", object }],
+    }));
+    assert.equal((await onDisk("layout-templates.json"))[0].name, "l".repeat(80));
+    assert.equal((await onDisk("layout-groups.json"))[0].name, "Header row");
+    assert.equal(said(lines).length, 2, said(lines).join("\n"));
+  });
+});
+
+describe("a restored bar-config.json", () => {
+  it("drops an item that is not text, on one line, and the backup restores", async (t) => {
+    const lines = captureConsole(t, "warn");
+    await configSnapshot.apply(bundle({ "bar-config.json": { items: ["clock", 5], mobileItems: [], schema: 1 } }));
+    assert.deepEqual((await onDisk("bar-config.json")).items, ["clock"]);
+    assert.equal(said(lines).length, 1, said(lines).join("\n"));
+  });
+});
+
 describe("a restored slots.json", () => {
   it("says what a load leaves aside or drops: an entry that is not a board map, and a junk pending merge", async (t) => {
     const lines = captureConsole(t, "warn");

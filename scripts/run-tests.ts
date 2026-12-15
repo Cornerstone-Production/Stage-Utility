@@ -15,6 +15,9 @@
 //
 // Every test file's process preloads test-reads.ts, and the run fails when a test reads
 // a file scripts/ci-scope.ts would let a pull request skip the tests for.
+//
+// tsx is loaded through tsx-cached.mjs, which keeps its compiled output in this
+// checkout's node_modules/.cache/tsx rather than the machine-wide temporary directory.
 
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
@@ -51,6 +54,12 @@ const TEST_TIMEOUT_MS = 120_000;
 const TEST_CONCURRENCY = 3;
 
 /**
+ * What loads tsx in each test file's process: tsx itself, with its transform cache moved
+ * into this checkout (see tsx-cached.mjs for why).
+ */
+export const TSX_PRELOAD = pathToFileURL(path.join(import.meta.dirname, "tsx-cached.mjs")).href;
+
+/**
  * The runner's command line for run-tests.ts's own arguments. A test file named among
  * them replaces the patterns; everything else is the runner's, in its order, so a flag's
  * value given after a space stays with it and the patterns stay.
@@ -60,7 +69,7 @@ export function runnerArgs(args: readonly string[], preload: string): string[] {
   const files = args.filter(isFile);
   // The runner passes its flags on to each test file's process. The preload comes after tsx:
   // a TypeScript module Node loads on its own ahead of tsx breaks the router tests.
-  return ["--import", "tsx", "--import", preload, "--test", `--test-timeout=${TEST_TIMEOUT_MS}`, `--test-concurrency=${TEST_CONCURRENCY}`, ...args.filter((a) => !isFile(a)), ...(files.length > 0 ? files : TEST_PATTERNS)];
+  return ["--import", TSX_PRELOAD, "--import", preload, "--test", `--test-timeout=${TEST_TIMEOUT_MS}`, `--test-concurrency=${TEST_CONCURRENCY}`, ...args.filter((a) => !isFile(a)), ...(files.length > 0 ? files : TEST_PATTERNS)];
 }
 
 function main(): void {

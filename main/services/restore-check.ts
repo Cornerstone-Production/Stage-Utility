@@ -20,7 +20,8 @@
 // its rules lazily where a static import would be a cycle.
 
 import { errorMessage } from "./errors.js";
-import { isOneLine, isRecord } from "../types/is-record.js";
+import { cutText, fitOneLine, isOneLine, isRecord } from "../types/is-record.js";
+import { MAX_VIEW_NAME } from "../types/views.js";
 import { isSafeKey } from "./safe-key.js";
 import { scrub } from "./scrub.js";
 
@@ -45,22 +46,24 @@ export async function checkingStoredFile<R>(fn: () => Promise<R>): Promise<R> {
  * Say that a restore went around one bad field rather than refusing the backup: which
  * field (`what`), the value it held, and what was done with it (`outcome`: "kept as it
  * is, for the reader to skip", "dropped"). The value is cut and scrubbed. On a
- * [config-snapshot] line during a restore; at boot, when the same check reads the
- * file already on disk and nothing is being restored, on the store's own `area`.
+ * [config-snapshot] line during a restore. At boot, when the same check reads the
+ * file already on disk and nothing is being restored, on the store's own `area`, and
+ * worded as what a restore would do: the check changes nothing on disk, and the
+ * store's reader decides how the value is used.
  */
 export function restoredAround(area: string, what: string, value: unknown, outcome: string): void {
-  // A store's own tag at boot, where nothing is being restored.
-  const boot = checkingOnDisk;
-  const tag = boot ? area : "config-snapshot";
-  const doing = boot ? "stored" : "restore:";
   let shown: string;
   try {
     shown = value === undefined ? "" : (JSON.stringify(value) ?? String(value));
   } catch {
     shown = String(value);
   }
-  const held = value === undefined ? "is missing" : `was ${shown.slice(0, 120)}`;
-  console.warn(`[${scrub(tag)}] ${scrub(doing)} ${scrub(what)} ${scrub(held)}; ${scrub(outcome)}`);
+  const held = value === undefined ? "is missing" : `was ${cutText(shown, 120)}`;
+  if (checkingOnDisk) {
+    console.warn(`[${scrub(area)}] stored ${scrub(what)} ${scrub(held)}; a restore would take it as: ${scrub(outcome)}. Left on disk as it is until that is next saved`);
+  } else {
+    console.warn(`[config-snapshot] restore: ${scrub(what)} ${scrub(held)}; ${scrub(outcome)}`);
+  }
 }
 
 export type RestoreResult = { ok: true; value: unknown } | { ok: false; reason: string };
@@ -128,16 +131,39 @@ export function textList(v: unknown, what: string): string[] {
 
 /**
  * A list of names held to the bounds a save applies (isNameList), restored around
- * rather than refused: names past them are dropped, and so is the tail past
- * `maxItems`, said once on [config-snapshot].
+ * rather than refused: an entry that is not text is dropped, so is a name that is
+ * not one line of at most `maxLen` characters, and so is the tail past
+ * `maxItems`. Every kind of drop is named, on one line for the list. Only a value
+ * that is not a list is refused.
  */
 export function boundedNames(v: unknown, what: string, maxItems: number, maxLen: number, area: string): string[] {
-  const list = textList(v, what);
-  const kept = list.filter((s) => isOneLine(s, maxLen)).slice(0, maxItems);
-  if (kept.length < list.length) {
-    restoredAround(area, what, `${list.length} names`, `${list.length - kept.length} past ${maxItems} names of ${maxLen} characters on one line dropped, the rest kept`);
+  const list = asArray(v, what);
+  const texts = list.filter((s): s is string => typeof s === "string");
+  const fit = texts.filter((s) => isOneLine(s, maxLen));
+  const drops = [
+    texts.length < list.length && `${list.length - texts.length} not text`,
+    fit.length < texts.length && `${texts.length - fit.length} not one line of at most ${maxLen} characters`,
+    fit.length > maxItems && `the ${fit.length - maxItems} past the first ${maxItems}`,
+  ].filter((d): d is string => typeof d === "string");
+  if (drops.length > 0) restoredAround(area, what, `${list.length} entries`, `${drops.join(", ")} dropped, the rest kept`);
+  return fit.slice(0, maxItems);
+}
+
+/**
+ * A view, screen, saved layout or group name as a rename would take it (one line
+ * of at most MAX_VIEW_NAME characters), fitted rather than refused: a name that
+ * is not text, or fits to nothing, is restored as `fallback` (the entry's id),
+ * and either change is said on one line.
+ */
+export function restoredName(area: string, what: string, name: unknown, fallback: string): string {
+  if (isOneLine(name, MAX_VIEW_NAME)) return name;
+  if (typeof name !== "string") {
+    restoredAround(area, what, name, `restored as "${fallback}"`);
+    return fallback;
   }
-  return kept;
+  const fit = fitOneLine(name, MAX_VIEW_NAME) || fallback;
+  restoredAround(area, what, name, `not one line of at most ${MAX_VIEW_NAME} characters; restored as "${fit}"`);
+  return fit;
 }
 
 /** Refuse an object keyed by a name that reaches the prototype chain. */
@@ -162,6 +188,23 @@ export function namedEntries(raw: unknown, what: string): Record<string, unknown
     required(e.id, "string", `${what} entry ${i + 1}'s id`);
     required(e.name, "string", `${what} entry ${i + 1}'s name`);
     return e;
+  });
+}
+
+/**
+ * A saved-layout or saved-group library, restored around rather than refused: an
+ * entry that is not an object with a text id, or whose `body` a reader cannot
+ * use, is left out, and a name a rename would refuse is fitted (restoredName),
+ * each on one [config-snapshot] line. Only a file that is not a list is refused.
+ */
+export function libraryEntries(raw: unknown, what: string, noun: string, body: (e: Record<string, unknown>) => boolean): unknown[] {
+  return asArray(raw, what).flatMap((e, i) => {
+    if (!isRecord(e) || typeof e.id !== "string" || !body(e)) {
+      restoredAround("layout-library", `${noun} ${i + 1}`, e, "not one a reader can use; left out");
+      return [];
+    }
+    const name = restoredName("layout-library", `${noun} ${e.id}'s name`, e.name, e.id);
+    return [name === e.name ? e : { ...e, name }];
   });
 }
 

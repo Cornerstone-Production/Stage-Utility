@@ -1200,3 +1200,41 @@ describe("a bundle's board name or width past what a save takes", () => {
     assert.equal(report.skipped.length, 2, report.skipped.join("\n"));
   });
 });
+
+describe("a bundle's notes", () => {
+  test("content the page could not draw is left out and named in skipped, and the rest lands", async () => {
+    const { notesStore } = await import("./notes-store.js");
+    const report = await applyViewBundle(bundle({
+      views: [{
+        id: "view-1", name: "Left Display", kind: "custom", createdAt: 0,
+        layout: { version: 1, canvas: { width: 1920, height: 1080 }, objects: [{ id: "n-1", x: 0, y: 0, w: 1, h: 1, z: 0, config: { type: "notes" } }] },
+      }],
+      sideData: { slots: {}, notes: { "n-1": { text: { a: 1 }, items: [{ id: "r1", text: "Mics", done: false }] } }, serviceCueLayouts: [] },
+    }));
+    const landed = Object.values(notesStore.all());
+    assert.deepEqual(landed, [{ items: [{ id: "r1", text: "Mics", done: false }] }]);
+    assert.ok(report.skipped.some((s) => /notes in object n-1: text/.test(s)), JSON.stringify(report.skipped));
+  });
+});
+
+describe("a bundle's view names", () => {
+  test("a name a rename would refuse lands fitted to one line of 80 characters, reported as a rename", async () => {
+    const long = `Left\n${"d".repeat(2000)}`;
+    const report = await applyViewBundle(bundle({
+      views: [{ id: "view-1", name: long, kind: "custom", createdAt: 0, layout: { version: 1, canvas: { width: 1920, height: 1080 }, objects: [] } }],
+    }));
+    const landed = report.views[0];
+    assert.equal(landed.name, `Left ${"d".repeat(59)}`);
+    assert.equal(landed.renamedFrom?.length, 200);
+    assert.equal(stageController.getViews().find((v) => v.name === landed.name)?.name.length, 64);
+  });
+
+  test("a short name over two lines lands on one, reported as a rename", async () => {
+    // Under 80 characters, so only the one-line rule catches it.
+    const report = await applyViewBundle(bundle({
+      views: [{ id: "view-1", name: "Left\nwall", kind: "custom", createdAt: 0, layout: { version: 1, canvas: { width: 1920, height: 1080 }, objects: [] } }],
+    }));
+    assert.deepEqual(report.views[0], { id: report.views[0]!.id, name: "Left wall", renamedFrom: "Left\nwall" });
+    assert.ok(stageController.getViews().some((v) => v.name === "Left wall"));
+  });
+});
