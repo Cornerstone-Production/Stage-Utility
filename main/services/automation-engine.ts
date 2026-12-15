@@ -1242,7 +1242,9 @@ class AutomationEngine {
   /**
    * Note that a rule is firing now: its cooldown starts, and a once-per-service
    * rule is held to this service in memory at once and on disk alongside the
-   * action. Resolves when the write lands.
+   * action. Resolves when the write lands. A simulated run is not held: nothing
+   * was sent, so the real run is still owed; a failed real run is, since it may
+   * have part-reached a device.
    *
    * One entry per rule, replaced when it next fires, and dropped when the rule
    * is removed (forgetOnce); one that drop missed is dropped here. Not pruned
@@ -1254,6 +1256,10 @@ class AutomationEngine {
     this.lastFiredAt.set(rule.id, now);
     const key = rule.oncePerService ? this.serviceKey() : null;
     if (!key) return Promise.resolve();
+    if (this.settings.simulate) {
+      console.log(`[automation] rule "${scrub(rule.name)}" ran simulated: not counted against once per service`);
+      return Promise.resolve();
+    }
     this.firedForService.set(rule.id, key);
     return onceStore
       .update((stored) => [
