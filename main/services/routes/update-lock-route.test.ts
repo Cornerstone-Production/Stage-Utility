@@ -110,7 +110,7 @@ describe("while the service state is not known", () => {
   it("a restart is refused 409 naming it, as a service under way would be, and the lock reports it", async (t: TestContext) => {
     captureConsole(t, "log", "warn");
     const { serviceWindow } = await import("../service-window.js");
-    const { STATE_UNKNOWN } = await import("../service-activity.js");
+    const { STATE_UNKNOWN } = await import("../stage-controller.js");
     // Planning Center set up, and not yet read: just after a start, or while its reads fail.
     ctl.pcoAppId = "app";
     ctl.pcoSecret = "secret";

@@ -84,7 +84,6 @@ export function serviceActivity(): ServiceActivity {
   });
 }
 
-export { STATE_UNKNOWN };
 
 /**
  * May the server restart now? serviceActivity, and while the service state is not

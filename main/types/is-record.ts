@@ -28,11 +28,20 @@ export function isLine(v: unknown, maxLen: number): v is string {
 }
 
 /**
+ * A value held to a bound added after it may have been saved: true when it is the
+ * value stored now (`stored`, or one of them), or passes `ok`. A stored value saves
+ * back with the rest of an edit; only what a save adds or changes is checked.
+ */
+export function storedOr<T>(v: T, stored: T | readonly T[] | undefined, ok: (v: T) => boolean): boolean {
+  return (Array.isArray(stored) ? stored.includes(v) : v === stored) || ok(v);
+}
+
+/**
  * A list of at most `maxItems` names, each a line of at most `maxLen` characters.
  * `kept` is the list stored now: what it already holds is not held to the bounds, so
  * a value saved before them still saves back, and only what a save adds is checked.
  */
 export function isNameList(v: unknown, maxItems: number, maxLen: number, kept: readonly string[] = []): v is string[] {
   if (!Array.isArray(v) || (v.length > maxItems && v.length > kept.length)) return false;
-  return v.every((x) => typeof x === "string" && (kept.includes(x) || isLine(x, maxLen)));
+  return v.every((x) => typeof x === "string" && storedOr(x, kept, (s) => isLine(s, maxLen)));
 }

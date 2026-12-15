@@ -2,7 +2,7 @@
 
 import { PUSH_PROTOCOLS, EMBED_PLAYERS, type VideoSourceKind, type VideoSource } from "../../types/video.js";
 import type { CredentialTarget } from "../credential-target.js";
-import { isRecord } from "../../types/is-record.js";
+import { isRecord, storedOr } from "../../types/is-record.js";
 import { parseAudioFields, type AudioFields } from "./audio-input.js";
 import { normalizeEmbedRef } from "./embed.js";
 import { hasUserinfo } from "../http-origin.js";
@@ -129,7 +129,7 @@ export function parseFeedInput(
   if (!audio.ok) return audio;
   const audioFields = kind === "pull" || kind === "push" ? audio.fields : {};
 
-  if ((kind === "pull" || kind === "external") && typeof source.url === "string" && source.url.length > MAX_URL_LENGTH && source.url !== storedUrl) {
+  if ((kind === "pull" || kind === "external") && typeof source.url === "string" && !storedOr(source.url, storedUrl, (u) => u.length <= MAX_URL_LENGTH)) {
     return { ok: false, error: `The address must be at most ${MAX_URL_LENGTH} characters.` };
   }
 

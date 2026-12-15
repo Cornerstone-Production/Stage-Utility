@@ -1676,7 +1676,7 @@ export class StageController {
       // The poller keeps showing the last reading, but a service may have gone
       // live since it: whatever waits for one to end treats this as unknown.
       if (!this.liveStale) {
-        console.warn("[pco] live state unknown until Planning Center answers again; machine and page updates wait:", scrubError(err));
+        console.warn("[pco] live state unknown until Planning Center answers again; server updates and restarts, machine updates and the page deploy wait:", scrubError(err));
       }
       this.liveStale = true;
       throw err;
@@ -3946,10 +3946,9 @@ export class StageController {
           console.log(`[stage-controller] auto-update waits: its scheduled time fell inside a planned service window, open until ${scrub(clockWithDayOf(until ?? now.getTime(), now.getTime()))}; it applies at the first check after the window closes, with no service under way`);
         } else {
           // An unknown state holds it as a service would (service-activity.ts restartLock).
-          const reasons = this.serviceActivity().reasons;
-          const held = reasons.length === 1 && reasons[0] === STATE_UNKNOWN
-            ? "the service state is not known yet (Planning Center has not answered since the server started, or its last read failed)"
-            : `a service is under way (${reasons.join(", ")})`;
+          const held = this.serviceTimesKnown()
+            ? `a service is under way (${this.serviceActivity().reasons.join(", ")})`
+            : "the service state is not known yet (Planning Center has not answered since the server started, or its last read failed)";
           console.log(`[stage-controller] auto-update waits: ${scrub(held, 400)}; it applies at the first check after it is not, outside a service window`);
         }
       }

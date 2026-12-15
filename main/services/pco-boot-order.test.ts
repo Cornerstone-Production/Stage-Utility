@@ -16,11 +16,11 @@ tempDataDir("stage-pco-boot-order-", { home: true });
 
 const { settingsStore } = await import("./settings-store.js");
 const { secretsStore } = await import("./secrets.js");
-const { stageController } = await import("./stage-controller.js");
+const { stageController, STATE_UNKNOWN } = await import("./stage-controller.js");
 const { integrationManager } = await import("./integration-manager.js");
 const { pcoService } = await import("./pco-service.js");
 const { livePoller } = await import("./live-poller.js");
-const { restartLock, STATE_UNKNOWN } = await import("./service-activity.js");
+const { restartLock } = await import("./service-activity.js");
 const { zonedParts } = await import("./app-timezone.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
 
