@@ -251,14 +251,15 @@ class RossTalkManager {
   }
 
   /**
-   * Validate, format, then either log (simulate) or write. Validation always runs
-   * BEFORE the socket is touched: the protocol never replies, so a malformed command
-   * would otherwise be a silent no-op on a live switcher.
+   * The refusals of a send, before any socket: the target, the command, its
+   * family, its parameters. Returns the line it would write, or throws. A
+   * simulated rule run calls this too, so Simulate fails where the live run
+   * would.
    */
-  async send(
+  prepare(
     targetId: string,
     req: { commandId?: string; params?: Record<string, string | number>; raw?: string },
-  ): Promise<{ ok: true; line: string; simulated: boolean }> {
+  ): { name: string; line: string } {
     const t = requireTarget(this.targets, targetId, "RossTalk");
 
     let line: string;
@@ -277,15 +278,28 @@ class RossTalkManager {
     } else {
       throw new Error("RossTalk: send needs commandId or raw");
     }
+    return { name: t.name, line };
+  }
+
+  /**
+   * Validate, format, then either log (simulate) or write. Validation always runs
+   * BEFORE the socket is touched: the protocol never replies, so a malformed command
+   * would otherwise be a silent no-op on a live switcher.
+   */
+  async send(
+    targetId: string,
+    req: { commandId?: string; params?: Record<string, string | number>; raw?: string },
+  ): Promise<{ ok: true; line: string; simulated: boolean }> {
+    const { name, line } = this.prepare(targetId, req);
 
     if (this.simulate) {
-      console.log(`[rosstalk] SIMULATE ${t.name}: ${line}`);
-      broadcast("rosstalk:simulated", { targetId, targetName: t.name, line, at: new Date().toISOString() });
+      console.log(`[rosstalk] SIMULATE ${name}: ${line}`);
+      broadcast("rosstalk:simulated", { targetId, targetName: name, line, at: new Date().toISOString() });
       return { ok: true, line, simulated: true };
     }
 
     const conn = this.conns.get(targetId);
-    if (!conn) throw new Error(`RossTalk: target "${t.name}" is not enabled`);
+    if (!conn) throw new Error(`RossTalk: target "${name}" is not enabled`);
     conn.write(line);
     return { ok: true, line, simulated: false };
   }
