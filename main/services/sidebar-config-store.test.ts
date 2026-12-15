@@ -64,8 +64,11 @@ describe("saving the sidebar", () => {
     await sidebarConfigStore.init();
     // Drawn from what can be read, not the default.
     assert.deepEqual(sidebarConfigStore.get().sections[0].members, ["home", "patch"]);
-    const copies = fs.readdirSync(DIR).filter((f) => f.startsWith("sidebar-config.json.invalid-"));
-    assert.equal(copies.length, 1, "no copy of the operator's file was kept");
+    // A second start over the same file makes no second copy: a box that
+    // restarts nightly gained one a night.
+    await sidebarConfigStore.init();
+    const copies = fs.readdirSync(DIR).filter((f) => f.startsWith("sidebar-config.json.invalid"));
+    assert.deepEqual(copies, ["sidebar-config.json.invalid"], "not exactly one copy of the operator's file was kept");
     assert.equal(fs.readFileSync(path.join(DIR, copies[0]), "utf8"), bad);
     // The next save replaces the live file; the copy stays.
     const res = await save(arrangement());

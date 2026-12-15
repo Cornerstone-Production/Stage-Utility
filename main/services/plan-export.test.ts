@@ -28,7 +28,7 @@ const custom = (id: string, objects: unknown[]) => ({
 });
 // A widget whose board kept its object id, as the boards migration names one.
 const grid = (id: string) => ({ id, x: 0, y: 0, w: 1, h: 1, z: 0, style: {}, config: { type: "slots-grid", boardId: id } });
-const row = (id: string) => ({ id, label: id, link: { kind: "static" as const } });
+const row = (id: string) => ({ id, link: { kind: "static" as const, label: id, color: "#334455" } });
 
 beforeEach(async () => {
   await viewsStore.save([
@@ -144,6 +144,16 @@ describe("presets", () => {
   test("do not when they are not", async () => {
     const b = await buildPlanBundle(opts({ presets: false }), TYPES);
     assert.equal(b.sideData.presets, undefined);
+  });
+
+  test("one with a slot no reader can use still imports on the other side", async () => {
+    // The import refuses a preset whose slot list holds a non-slot, and with it
+    // the whole file: the export ships each preset as a reader sees it.
+    await presetsStore.save([{ id: "p1", name: "Band of five", slots: [row("x"), null, 5], createdAt: "" }] as never);
+    const b = await buildPlanBundle(opts(), TYPES);
+    assert.deepEqual(b.sideData.presets?.[0]?.slots.map((x) => x.id), ["x"]);
+    const { applyViewBundle } = await import("./view-import.js");
+    await applyViewBundle(JSON.parse(JSON.stringify(b)));
   });
 });
 

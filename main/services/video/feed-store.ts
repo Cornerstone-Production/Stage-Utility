@@ -32,13 +32,13 @@ const restoreCheck = checked((raw) => {
     const url = feedUrlOf(stored.source);
     const parsed = parseFeedInput(stored, OFFERED_KINDS, undefined, url);
     if (!parsed.ok) refuse(`video feed "${id}": ${parsed.error}`);
-    if (url !== undefined && url.length > MAX_URL_LENGTH) restoredAround(`video feed "${id}"'s address`, urlWithoutCredentials(url), `over ${MAX_URL_LENGTH} characters; kept as it is`);
+    if (url !== undefined && url.length > MAX_URL_LENGTH) restoredAround("video", `video feed "${id}"'s address`, urlWithoutCredentials(url), `over ${MAX_URL_LENGTH} characters; kept as it is`);
     // The audio fields as parseFeedInput normalised them (trimmed, defaults and a
     // kind that takes none left out): the address becomes part of a command line.
     const { audioConversion: _conversion, audioSourceUrl: _audioUrl, ...rest } = stored;
     return { ...rest, name: parsed.name, source: parsed.source, ...audioFieldsOf(parsed) };
   });
-  if (feeds.length > MAX_FEEDS) restoredAround("the video feeds", `${feeds.length} feeds`, `more than ${MAX_FEEDS}; all kept, and no feed can be added until some are removed`);
+  if (feeds.length > MAX_FEEDS) restoredAround("video", "the video feeds", `${feeds.length} feeds`, `more than ${MAX_FEEDS}; all kept, and no feed can be added until some are removed`);
   if (file.ports === undefined) return { ...file, feeds };
   const ports = parsePorts({ ...DEFAULT_VIDEO_PORTS, ...asObject(file.ports, "the relay ports") });
   if (!ports.ok) refuse(`the relay ports: ${ports.error}`);

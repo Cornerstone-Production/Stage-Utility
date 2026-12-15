@@ -20,8 +20,8 @@ const { slotsStore } = await import("../slots-store.js");
 const { presetsStore } = await import("../presets-store.js");
 import type { Slot, SlotBoardMeta, StageState, View } from "../../types/stage.js";
 
-const TYPE = "st-i";
-const PLAN = "plan-i";
+const TYPE = "1301";
+const PLAN = "2301";
 
 type Mutable = {
   state: StageState;
@@ -144,7 +144,7 @@ describe("POST /api/boards holding a saved layout checks where it lands", () => 
   it("refuses a plan override naming a service type the plan is not in, writing no board", async () => {
     const before = await boardCount();
     const r = await call(boardRoutes, "/api/boards", "POST", {
-      name: "Wrong type", from: { presetId: "p-1" }, target: { kind: "plan", planId: PLAN, serviceTypeId: "st-other" },
+      name: "Wrong type", from: { presetId: "p-1" }, target: { kind: "plan", planId: PLAN, serviceTypeId: "1309" },
     });
     assert.equal(r.status, 400, JSON.stringify(r.json));
     assert.equal(await boardCount(), before, "a board was stored with an override no screen can show");

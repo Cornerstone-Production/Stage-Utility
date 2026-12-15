@@ -7,6 +7,7 @@ import { MANIFEST_PATH } from "./main/services/install-metadata";
 import { cleanUrlsMiddleware } from "./main/services/routes/dev-clean-urls";
 import { serverPort } from "./main/services/server-port";
 import { tsconfigAliases } from "./main/services/vite-aliases";
+import { refuseNodeBuiltins } from "./main/services/vite-browser-only";
 import { reactCompiler } from "./main/services/vite-react-compiler";
 
 // Dev-only: map clean URLs to their entry HTML so the dev server matches what
@@ -61,6 +62,7 @@ export default defineConfig({
         main: resolve(__dirname, "index.html"),
         app: resolve(__dirname, "app.html"),
       },
+      onLog: refuseNodeBuiltins,
     },
     outDir: "build/renderer",
     emptyOutDir: true,

@@ -20,6 +20,7 @@ import { viewsStore } from "./views-store.js";
 import { slotsStore } from "./slots-store.js";
 import { patchStore } from "./patch-store.js";
 import { presetsStore } from "./presets-store.js";
+import { readablePresets } from "./slot-shape.js";
 import { stageController } from "./stage-controller.js";
 import { scrub } from "./scrub.js";
 import type { ViewBundle } from "../types/view-bundle.js";
@@ -126,7 +127,8 @@ async function buildPlan(
     }
   }
 
-  const presets = opts.presets ? await presetsStore.load() : [];
+  // Each layout as a reader sees it: a slot the import would refuse is left out.
+  const presets = opts.presets ? readablePresets(await presetsStore.load()) : [];
 
   const bundle: ViewBundle = {
     ...(await bundleEnvelope()),

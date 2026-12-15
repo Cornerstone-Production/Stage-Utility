@@ -66,6 +66,9 @@ export interface RegisteredStore {
    * type-check without it); config-snapshot refuses a restore that fails any.
    */
   restoreCheck?: RestoreCheck;
+  /** The top-level JSON kinds a DataStore reads ("list", "object", "other");
+   *  a file of any other kind is moved aside on load (see DataStore.load). */
+  jsonKinds?: readonly string[];
 }
 
 const registry = new Map<string, RegisteredStore>();

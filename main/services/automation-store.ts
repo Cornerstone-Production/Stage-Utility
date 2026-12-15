@@ -8,6 +8,8 @@ import { DataStore } from "./data-store.js";
 import { isSafeKey } from "./safe-key.js";
 import { CALL_TRIGGER_ID } from "./cue-aliases.js";
 import { asArray, asObject, checked, optional, refuse, required, uniqueIds } from "./restore-check.js";
+import { isRecord } from "../types/is-record.js";
+import { scrub } from "./scrub.js";
 
 /**
  * A restored rules file: each rule shaped the way POST /api/automation/rules
@@ -70,6 +72,8 @@ const settingsRestoreCheck = checked((raw) => {
 });
 
 const rules = new DataStore<Rule[]>("automation-rules.json", [], "config", { restoreCheck: rulesRestoreCheck });
+/** Whether the boot has said that the rules file holds entries that are not rules. */
+let saidSkippedRules = false;
 const settings = new DataStore<AutomationSettings>(
   "automation-settings.json",
   {
@@ -93,10 +97,18 @@ export const automationStore = {
    * A rule with no `conditions` reads as having none. The restore check above and
    * docs/automation.md both let a rule omit them, and every reader (ruleIssues,
    * the engine's condition checks) assumes an array, so the gap is closed here,
-   * where each of those gets its rules.
+   * where each of those gets its rules. An entry that is not a rule at all (a
+   * hand edit: `null`, a number) is left out, and said once: reading
+   * `conditions` off it made every boot exit.
    */
   async loadRules(): Promise<Rule[]> {
-    return (await rules.load()).map((r) => (Array.isArray(r.conditions) ? r : { ...r, conditions: [] }));
+    const stored: unknown[] = await rules.load();
+    const read = stored.filter(isRecord) as unknown as Rule[];
+    if (read.length !== stored.length && !saidSkippedRules) {
+      saidSkippedRules = true;
+      console.warn(`[automation] automation-rules.json holds ${scrub(stored.length - read.length)} entry(s) that are not rules; they are left out, and the next save of the rules drops them`);
+    }
+    return read.map((r) => (Array.isArray(r.conditions) ? r : { ...r, conditions: [] }));
   },
   async saveRules(next: Rule[]): Promise<void> {
     return rules.save(next);

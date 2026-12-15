@@ -384,3 +384,20 @@ describe("withFreshIds", () => {
     assert.deepEqual(withFreshIds([{ id: "a" }, { id: "b" }], () => `fresh-${++n}`), [{ id: "fresh-1" }, { id: "fresh-2" }]);
   });
 });
+
+describe("an entry in slots.json that is not a board's layouts", () => {
+  // Kept aside on load (slots-store.ts) and written back by every save: the
+  // move onto boards and its staged half-way file carry it, or the first boot
+  // after an upgrade drops it.
+  const KEPT = { defaults: new Map<string, unknown>([["junk", 7]]), overrides: new Map<string, unknown>([["odd", "x"]]) };
+  test("is carried by the v3 to v4 move", () => {
+    const r = migrateBoards(henryViews(), { ...henryFile(), unreadable: KEPT } as SlotsFile, NOW);
+    assert.equal(r.file.unreadable, KEPT);
+  });
+
+  test("and by the staged file a merge writes first", () => {
+    const r = migrateBoards(henryViews(), { ...henryFile(), unreadable: KEPT } as SlotsFile, NOW);
+    assert.ok(r.staged, "no merge here: this case proves nothing");
+    assert.equal(r.staged.unreadable, KEPT);
+  });
+});

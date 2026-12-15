@@ -30,7 +30,7 @@ const { viewRoutes } = await import("./view-routes.js");
 pcoService.listServiceTypes = async () => [{ id: "st-1", name: "Sunday AM" }, { id: "st-2", name: "Youth" }];
 setPcoAccount(realPcoService, "app", "secret");
 
-const row = (id: string) => ({ id, label: id, link: { kind: "static" as const } });
+const row = (id: string) => ({ id, link: { kind: "static" as const, label: id, color: "#334455" } });
 
 beforeEach(async () => {
   await viewsStore.save([{ id: "view-1", name: "Mic Board", kind: "slots", createdAt: 0, layout: null }] as never);

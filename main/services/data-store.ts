@@ -38,7 +38,23 @@ export class StoreReadError extends Error {
 interface StoreOptions<T> {
   renamedFrom?: RenamedFrom;
   normalize?: (parsed: T) => T;
+  /** The top-level JSON kinds the file may hold. Default: the default value's. */
+  kinds?: readonly JsonKind[];
+  /**
+   * What in the file no reader can use, held aside and written back with every
+   * save, so a rewrite of the rest never drops it. `split` takes it out of what a
+   * load parses, before `normalize`, and answers `kept: undefined` when there is
+   * none; `join` puts it back into what a save writes. Saying so is `split`'s.
+   */
+  keep?: KeepAside<T>;
 }
+
+export interface KeepAside<T> {
+  split: (parsed: T) => { value: T; kept: unknown };
+  join: (value: T, kept: unknown) => unknown;
+}
+
+type JsonKind = "list" | "object" | "other";
 
 /**
  * A config store's options. `restoreCheck` is required: a restore writes this
@@ -61,6 +77,14 @@ const anySavedListeners: (() => void)[] = [];
  */
 export function onAnyStoreSaved(listener: () => void): void {
   anySavedListeners.push(listener);
+}
+
+/** The top-level kind of a JSON value, as a store's shape check sees it. */
+const KIND_WORDS: Record<JsonKind, string> = { list: "a list", object: "an object", other: "a value" };
+
+function jsonKind(v: unknown): JsonKind {
+  if (Array.isArray(v)) return "list";
+  return typeof v === "object" && v !== null ? "object" : "other";
 }
 
 export class DataStore<T> {
@@ -90,6 +114,8 @@ export class DataStore<T> {
   // rename then worked; kept for the life of the process. See loadedFromCorrupt.
   private corruptLoad = false;
   private filePath: string | null = null;
+  // What options.keep took out of the last file read, written back on each save.
+  private kept: unknown = undefined;
   // Serializes writes so concurrent saves/updates can't interleave (the file
   // write isn't atomic) or clobber each other's read-modify-write. Critical
   // because `settings.json` is patched both by user actions and by background
@@ -132,6 +158,7 @@ export class DataStore<T> {
       kind: "file",
       renamedFrom: options.renamedFrom,
       restoreCheck: options.restoreCheck,
+      jsonKinds: options.kinds ?? [jsonKind(defaultValue)],
     });
   }
 
@@ -168,7 +195,8 @@ export class DataStore<T> {
     this.writesBegun++;
     this.writing++;
     try {
-      await atomicWrite(await this.getFilePath(), JSON.stringify(data, null, 2));
+      const onDisk = this.options.keep && this.kept !== undefined ? this.options.keep.join(data, this.kept) : data;
+      await atomicWrite(await this.getFilePath(), JSON.stringify(onDisk, null, 2));
     } finally {
       this.writing--;
     }
@@ -246,14 +274,31 @@ export class DataStore<T> {
       this.cache = this.defaultValue;
       return this.cache;
     }
-    let parsed: T;
+    let parsed!: T;
+    // Why the file cannot be used, or null: it will not parse, or it is valid
+    // JSON of a kind no reader expects (`null`, a number, a list where the store
+    // keeps an object, or the reverse; a `null` settings.json made every boot
+    // exit, and a normalizer is only ever handed the kind it was written for).
+    let corrupt: string | null = null;
     try {
       parsed = parseJson(raw, this.filename) as T;
+      const kinds = this.options.kinds ?? [jsonKind(this.defaultValue)];
+      const got = jsonKind(parsed);
+      if (!kinds.includes("other") && !kinds.includes(got)) {
+        const held = got === "other" ? (parsed === null ? "null" : `a ${typeof parsed}`) : KIND_WORDS[got];
+        corrupt = `holds ${held}, not ${kinds.map((k) => KIND_WORDS[k]).join(" or ")}`;
+      }
     } catch (err) {
-      // The file EXISTS but won't parse — corruption (e.g. a truncated write from a
-      // crash). Do NOT silently fall back to defaults and then overwrite it, which
-      // would destroy the data permanently. Preserve the bytes for recovery and log
-      // loudly before continuing from defaults. (Atomic writes above make this rare.)
+      // Where it broke, never the parse message: that quotes the file, and
+      // settings.json can hold credentials (see parse-json.ts).
+      const at = err instanceof JsonParseError && err.line !== null ? `, at line ${err.line}, column ${err.column}` : "";
+      corrupt = `could not be parsed (corrupt${at})`;
+    }
+    if (corrupt !== null) {
+      // Do NOT fall back to defaults and then overwrite the file, which would
+      // destroy the data permanently: its bytes are moved aside for recovery,
+      // the store starts from its defaults, and saves go on. Atomic writes make
+      // a truncated file rare; a hand edit or an older build's restore does not.
       //
       // Defaults are installed BEFORE the rename's await, so a save that lands
       // during the rename replaces them, rather than being overwritten after it.
@@ -262,19 +307,17 @@ export class DataStore<T> {
       // A write already under way counts as one begun since: its file may land
       // during the rename too.
       const writesBefore = this.writesBegun - this.writing;
+      const aside = `${filePath}.corrupt-${Date.now()}`;
       let movedAside = true;
       try {
-        await fs.rename(filePath, `${filePath}.corrupt-${Date.now()}`);
+        await fs.rename(filePath, aside);
       } catch {
         movedAside = false; // best-effort backup; the log below says it failed
       }
-      // Where it broke, never the parse message: that quotes the file, and
-      // settings.json can hold credentials (see parse-json.ts).
-      const at = err instanceof JsonParseError && err.line !== null ? `, at line ${err.line}, column ${err.column}` : "";
       console.error(
         movedAside
-          ? `[data-store] ${this.filename} could not be parsed (corrupt${at}). Backed up to ${this.filename}.corrupt-* and starting fresh — recover history from that copy.`
-          : `[data-store] ${this.filename} could not be parsed (corrupt${at}) and could not be moved aside; starting fresh — copy ${this.filename} somewhere safe before the next save replaces it.`,
+          ? `[data-store] ${scrub(this.filename)} ${scrub(corrupt)}. Moved aside to ${scrub(path.basename(aside))} and starting fresh; recover what it held from that copy.`
+          : `[data-store] ${scrub(this.filename)} ${scrub(corrupt)} and could not be moved aside; starting fresh. Copy ${scrub(this.filename)} somewhere safe before the next save replaces it.`,
       );
       // A save that landed before the rename ran had its file moved aside, not
       // the corrupt one: rewrite what is served once that write is done. Counted
@@ -298,6 +341,11 @@ export class DataStore<T> {
     }
     // Outside the try on purpose: a normalizer that threw would otherwise be
     // read as a corrupt file and the operator's data quarantined for a bug of ours.
+    if (this.options.keep) {
+      const { value, kept } = this.options.keep.split(parsed);
+      parsed = value;
+      this.kept = kept;
+    }
     this.cache = this.options.normalize ? this.options.normalize(parsed) : parsed;
     return this.cache;
   }

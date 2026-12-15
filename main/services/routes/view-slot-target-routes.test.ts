@@ -22,8 +22,8 @@ const { slotsStore } = await import("../slots-store.js");
 
 const VIEW = "v-route";
 const OBJECT = "obj-route";
-const TYPE = "st-route";
-const PLAN = "plan-route";
+const TYPE = "1201";
+const PLAN = "2201";
 
 type Mutable = {
   state: Record<string, unknown>;
@@ -128,9 +128,9 @@ describe("POST /api/views/:id/slots — target", () => {
   it('with target {kind:"plan"} lands on that plan', async () => {
     await callRoute(viewRoutes, `/api/views/${VIEW}/slots`, {
       method: "POST",
-      body: { slots: [slot("s1")], target: { kind: "plan", planId: "plan-other", serviceTypeId: TYPE } },
+      body: { slots: [slot("s1")], target: { kind: "plan", planId: "2209", serviceTypeId: TYPE } },
     });
-    assert.equal((await slotsStore.getOverride(VIEW, "plan-other"))?.slots[0]?.id, "s1");
+    assert.equal((await slotsStore.getOverride(VIEW, "2209"))?.slots[0]?.id, "s1");
     assert.equal(await slotsStore.getOverride(VIEW, PLAN), null);
   });
 
@@ -261,15 +261,15 @@ describe("GET /api/views/:id/slot-targets", () => {
   it("answers for the plan named in the query, not the current one", async () => {
     await slotsStore.setDefault(VIEW, TYPE, [slot("standing")]);
     await slotsStore.setOverride(VIEW, PLAN, TYPE, [slot("this-week")], null);
-    await slotsStore.setOverride(VIEW, "plan-next", TYPE, [slot("next-week")], null);
+    await slotsStore.setOverride(VIEW, "2202", TYPE, [slot("next-week")], null);
 
     const r = await callRoute(
       viewRoutes,
-      `/api/views/${VIEW}/slot-targets?serviceTypeId=${TYPE}&planId=plan-next`,
+      `/api/views/${VIEW}/slot-targets?serviceTypeId=${TYPE}&planId=2202`,
     );
     assert.equal(r.status, 200);
     const dto = r.json as SlotTargetsDTO;
-    assert.equal(dto.planId, "plan-next");
+    assert.equal(dto.planId, "2202");
     assert.equal(
       dto.overrideSlots?.[0]?.id,
       "next-week",
@@ -278,12 +278,12 @@ describe("GET /api/views/:id/slot-targets", () => {
   });
 
   it("with a service type and no plan answers that type's default, with planId null", async () => {
-    await slotsStore.setDefault(VIEW, "st-youth", [slot("youth-standing")]);
+    await slotsStore.setDefault(VIEW, "1202", [slot("youth-standing")]);
     await slotsStore.setOverride(VIEW, PLAN, TYPE, [slot("this-week")], null);
 
-    const r = await callRoute(viewRoutes, `/api/views/${VIEW}/slot-targets?serviceTypeId=st-youth`);
+    const r = await callRoute(viewRoutes, `/api/views/${VIEW}/slot-targets?serviceTypeId=1202`);
     const dto = r.json as SlotTargetsDTO;
-    assert.equal(dto.serviceTypeId, "st-youth");
+    assert.equal(dto.serviceTypeId, "1202");
     assert.equal(dto.planId, null, "a Default target has no plan, and inventing one badges a board nobody chose");
     assert.equal(dto.defaultSlots[0]?.id, "youth-standing");
     assert.equal(dto.overrideSlots, null);
@@ -435,7 +435,7 @@ describe("a plan target naming another service type", () => {
   it("is a 400, not an invisible board", async () => {
     const r = await callRoute(viewRoutes, `/api/views/${VIEW}/slots`, {
       method: "POST",
-      body: { slots: [slot("s1")], target: { kind: "plan", planId: PLAN, serviceTypeId: "st-other" } },
+      body: { slots: [slot("s1")], target: { kind: "plan", planId: PLAN, serviceTypeId: "1209" } },
     });
     assert.equal(r.status, 400);
     assert.match(String((r.json as { error?: string }).error), /belongs to service type/);
@@ -534,7 +534,7 @@ describe("POST /api/views/resolve-slots — target", () => {
       [{ serviceTypeId: 7, planId: null }, "serviceTypeId"],
       [{ serviceTypeId: TYPE, planId: 7 }, "planId"],
       [{ serviceTypeId: TYPE, planId: "" }, "planId"],
-      ["st-sun", "target"],
+      ["1203", "target"],
       [[TYPE, PLAN], "target"],
     ] as [unknown, string][]) {
       const r = await callRoute(viewRoutes, "/api/views/resolve-slots", {

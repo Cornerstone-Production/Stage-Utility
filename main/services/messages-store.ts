@@ -78,6 +78,12 @@ function readFile(parsed: unknown): MessagesFile {
       `[messages] messages.json: left out ${scrub(rows.length - messages.length)} message(s) that could not be read`,
     );
   }
+  // Runtime, and cleared every night, so not kept: said, so a field a newer
+  // build or a hand edit put here is not gone without a word on the next write.
+  const unknown = Object.keys(raw).filter((k) => k !== "lastClearedDate" && k !== "messages");
+  if (unknown.length > 0) {
+    console.warn(`[messages] messages.json: left out ${scrub(unknown.length)} field(s) this build does not read; the next write drops them`);
+  }
   return {
     lastClearedDate: isText(raw.lastClearedDate) ? raw.lastClearedDate : null,
     messages,

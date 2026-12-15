@@ -131,7 +131,7 @@ const BAD: Record<string, { value: unknown; says: string }> = {
   },
   "automation-settings.json": { value: { simulate: "no" }, says: "simulate" },
   "baptism-triggers.json": { value: { "plan-1": "item-1" }, says: "plan-1" },
-  "bar-config.json": { value: { items: "clock" }, says: "items" },
+  "bar-config.json": { value: { items: ["clock", 5] }, says: "items" },
   "history-milestones.json": { value: [{ id: "m1", date: "soon", label: "Launch" }], says: "date" },
   "host-names.json": { value: { accepted: [{ name: "192.0.2.1", source: "added" }], dismissed: [] }, says: "192.0.2.1" },
   "kiosk-devices.json": { value: [{ id: "", token: "", outputId: "1", macs: [] }], says: "device id" },
@@ -141,7 +141,9 @@ const BAD: Record<string, { value: unknown; says: string }> = {
   "notes.json": { value: { "not an id!": { text: "x" } }, says: "object id" },
   "osc-targets.json": { value: [{ id: "o1", name: "Board", enabled: "yes", config: {} }], says: "enabled" },
   "patch.json": { value: { sheets: [42] }, says: "sheet" },
-  "presets.json": { value: [{ id: "p1", name: "   ", slots: [] }], says: "no name" },
+  // Only a file that is not a list refuses: a bad entry or field is cleaned
+  // (config-restore-clean.test.ts).
+  "presets.json": { value: { p1: { name: "Sunday" } }, says: "must be a list" },
   "rosstalk-settings.json": { value: { simulate: 1 }, says: "simulate" },
   "rosstalk-targets.json": { value: [{ id: "rt1", name: 5, enabled: false, config: {} }], says: "name" },
   "saved-colors.json": { value: ["#ff0000", 42], says: "list of text" },
@@ -156,7 +158,9 @@ const BAD: Record<string, { value: unknown; says: string }> = {
     value: { sections: [{ id: "consoles", label: "Consoles", kind: "consoles", members: ["patch"] }], hidden: [] },
     says: "consoles only",
   },
-  "slots.json": { value: { version: 3, defaults: { v1: { "123": "s1" } }, overrides: {} }, says: "slots" },
+  // Only a key that reaches the prototype chain refuses it: every other shape a
+  // reader skips is kept (slot-restore.test.ts).
+  "slots.json": { value: { version: 3, defaults: { constructor: { "123": [] } }, overrides: {} }, says: "not allowed" },
   "stageplot-drafts.json": {
     value: { drafts: [{ plotId: "p-1", baseVersion: 0, items: [{ id: "i-1", type: "box" }], savedAt: "2026-11-14T14:32:00.000Z" }] },
     says: "item",
@@ -170,7 +174,7 @@ const BAD: Record<string, { value: unknown; says: string }> = {
     value: { feeds: [{ id: "cam-1", name: "Camera 1", source: { kind: "pull", url: "file:/etc/passwd", username: "" } }] },
     says: "protocol",
   },
-  "views.json": { value: [{ id: "v1", name: "Main", kind: "nope", createdAt: "" }], says: "kind" },
+  "views.json": { value: { v1: { name: "Main" } }, says: "must be a list" },
   "wireless-connections.json": { value: [{ id: "w1", name: "Rack", providerId: "none", enabled: "yes", config: {} }], says: "enabled" },
 };
 
@@ -397,14 +401,12 @@ describe("config restore checks", () => {
     assert.equal((await readOnDisk("settings.json") as { publicUrl: unknown }).publicUrl, null);
   });
 
-  test("refuses duplicate rule ids and duplicate view ids", async () => {
+  test("refuses duplicate rule ids", async () => {
     const rule = (GOOD["automation-rules.json"] as object[])[0];
     await assert.rejects(
       () => configSnapshot.apply(bundleOf({ "automation-rules.json": [rule, { ...rule, trigger: { id: "call.by-name", params: { name: "other" } } }] })),
       /lists the id "r1" more than once/,
     );
-    const view = (GOOD["views.json"] as object[])[0];
-    await assert.rejects(() => configSnapshot.apply(bundleOf({ "views.json": [view, view] })), /lists the id "v1" more than once/);
   });
 
   test("refuses a called cue with no params, naming it, and keeps a non-cue rule without them", async () => {
@@ -443,10 +445,8 @@ describe("config restore checks", () => {
 
   test("refuses ids that would reach the prototype, and a binding to no screen", async () => {
     const rule = (GOOD["automation-rules.json"] as object[])[0];
-    const view = (GOOD["views.json"] as object[])[0];
     const cases: [string, unknown, RegExp][] = [
       ["automation-rules.json", [{ ...rule, id: "__proto__" }], /rule 1's id is not allowed/],
-      ["views.json", [{ ...view, id: "constructor" }], /id is not allowed/],
       ["kiosk-devices.json", [{ id: "prototype", token: "", outputId: "1", macs: [] }], /device id is not allowed/],
       ["kiosk-devices.json", [{ id: "dev-1", token: "", outputId: "", macs: [] }], /names no screen/],
     ];

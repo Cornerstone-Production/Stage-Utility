@@ -288,6 +288,8 @@ const REQUEST_FACING = [
   // Its one line names why a saved arrangement was refused, and the reason
   // quotes ids and headings a config restore put in the file.
   "sidebar-config-store.ts",
+  // Names a stored slot it skips; see requestFacingFiles().
+  "slot-shape.ts",
   "spl-recorder.ts",
   "stage-controller.ts",
   // The tidy runs after DELETE /api/stageplots/backgrounds/:id and a clean-up
@@ -307,6 +309,9 @@ const REQUEST_FACING = [
   // file's own "is live"/"went offline"/B-frames log lines on a transition.
   "video/video-service.ts",
   "view-import.ts",
+  // Counts the entries of a views.json, restorable from an uploaded backup,
+  // that are not views.
+  "views-store.ts",
   // A connection's name and an update's patch keys arrive in the body of
   // POST/PATCH /api/wireless/connections. It also logs what the drivers report,
   // which is why it was filed under DEVICE until a body reached its lines.
@@ -374,6 +379,9 @@ const NOT_SCANNED = new Map<string, string>([
     "automation-log.ts",
     "logs its own save failures only (a filesystem error), never an entry's content; audited",
   ],
+  // Its one line is a count of entries in automation-rules.json that are not
+  // rules, said once at start-up; no rule's text reaches it.
+  ["automation-store.ts", "Audited: logs a count only"],
   [
     "baptism-store.ts",
     "logs one line, when a live append evicts a session to stay at the cap, and " +
@@ -422,6 +430,8 @@ const NOT_SCANNED = new Map<string, string>([
   ["resi-service.ts", DEVICE],
   ["rosstalk-manager.ts", DEVICE],
   ["scores-service.ts", DEVICE],
+  // Its one line is a constant sentence: the followed-teams file has no list.
+  ["scores-store.ts", "Audited: logs a constant line only"],
   ["secrets.ts", UNAUDITED],
   ["sensource-service.ts", DEVICE],
   [
@@ -700,6 +710,9 @@ function requestFacingFiles(): string[] {
     // Its one line says why a saved arrangement was refused, quoting ids and
     // headings a config restore put in the file.
     path.join(HERE, "sidebar-config-store.ts"),
+    // Names a stored slot it skips: the board id, service type, plan id and a
+    // saved layout's name, each of which arrived in a request body.
+    path.join(HERE, "slot-shape.ts"),
     path.join(HERE, "spl-recorder.ts"),
     path.join(HERE, "stage-controller.ts"),
     // Run by the stage-plot delete and clean-up routes; logs file names and errors.
@@ -718,6 +731,9 @@ function requestFacingFiles(): string[] {
     // logged nothing at all before the plan import, which is when it acquired
     // the exposure.
     path.join(HERE, "view-import.ts"),
+    // Its one warning counts the entries of a views.json, restorable from an
+    // uploaded backup, that are not views.
+    path.join(HERE, "views-store.ts"),
     // A connection's name and an update's patch keys arrive in an HTTP body.
     path.join(HERE, "wireless-manager.ts"),
     // The channel title on a successful Connect is read back from Google over

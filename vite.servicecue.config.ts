@@ -7,6 +7,7 @@ import { readFileSync } from "fs";
 import { resolve } from "path";
 import { buildManifest } from "./main/services/install-metadata";
 import { tsconfigAliases } from "./main/services/vite-aliases";
+import { refuseNodeBuiltins } from "./main/services/vite-browser-only";
 import { reactCompiler } from "./main/services/vite-react-compiler";
 import { LANDING_HTML, PUBLIC_STATIC_FILES, STAGEPLOTS_HTML, VIEWER_HTML, viewerBuildTag } from "./main/types/servicecue-publish";
 import { STATIC_HEADERS_FILE, staticHeaders } from "./publish/servicecue/src/headers";
@@ -99,6 +100,7 @@ export default defineConfig({
     assetsInlineLimit: 0,
     rollupOptions: {
       input: { servicecue: resolve(__dirname, "servicecue.html"), stageplots: resolve(__dirname, "stageplots.html"), landing: resolve(__dirname, "landing.html") },
+      onLog: refuseNodeBuiltins,
     },
   },
 });
