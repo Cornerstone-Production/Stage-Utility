@@ -1408,7 +1408,13 @@ export class StageController {
     const allowed = [...this.state.allowedServiceTypeIds];
     const now = Date.now();
     try {
-      const list = await this.reads.read(`${UPCOMING_LIST}:${days}|${allowed.join(",")}`, () => this.readUpcomingPlanList(days, allowed), {
+      const read = (): Promise<UpcomingList> =>
+        this.readUpcomingPlanList(days, allowed).catch((err: unknown) => {
+          // One held unavailable answer: a failure replaces any other window's hold.
+          this.reads.clear((key) => key.startsWith(`${UPCOMING_LIST}:`) && this.reads.get(key) === undefined);
+          throw err;
+        });
+      const list = await this.reads.read(`${UPCOMING_LIST}:${days}|${allowed.join(",")}`, read, {
         // A list missing a type is reused only briefly, so the type is asked for again soon.
         ttl: (l) => (l.incomplete.length > 0 ? UPCOMING_PARTIAL_CACHE_MS : UPCOMING_CACHE_MS),
         // Held briefly: while Planning Center is down every open page asks.

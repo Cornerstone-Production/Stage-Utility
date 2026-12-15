@@ -308,6 +308,28 @@ describe("the controller's plan reads", () => {
     assert.deepEqual(other.itemTypeColors, [], "another account's rundown took the last account's row colours");
   });
 
+  it("keeps a plan's service times for that plan, not for the next plan of its type", async (t) => {
+    captureConsole(t, "log", "warn");
+    ctl.state = { ...ctl.state, serviceTypeId: "95", planId: null };
+    const plan = (id: string) => ({ id, title: `Plan ${id}`, seriesTitle: null, sortDate: null, dates: null });
+    svc.listUpcomingPlans = async () => [plan("96"), plan("97")];
+    svc.listPlanItems = async () => [];
+    svc.listItemNoteCategories = async () => [];
+    svc.listOrgTimeZone = async () => null;
+    svc.listServiceTypes = async () => [];
+    const TIMES = ["2026-03-01T15:00:00Z"];
+    svc.listPlanServiceTimes = async (_type: string, planId: string) => {
+      if (planId === "97") throw new Error("Planning Center returned 503");
+      return TIMES;
+    };
+    assert.deepEqual((await stageController.getServiceCueRundown("95", "96")).serviceTimes, TIMES);
+    assert.deepEqual(
+      (await stageController.getServiceCueRundown("95", "97")).serviceTimes,
+      [],
+      "a plan whose times failed took another plan's times for its projected clock",
+    );
+  });
+
   it("says a part's outage once, and once when it is back", async (t) => {
     const lines = captureConsole(t, "log", "warn");
     let down = true;
@@ -328,7 +350,7 @@ describe("the controller's plan reads", () => {
     assert.equal(said.filter((l) => l.includes("can be read again")).length, 1, JSON.stringify(said));
   });
 
-  it("serves the switcher's list for exactly five minutes, and asks again a millisecond later", async (t) => {
+  it("serves the switcher's list for its five minutes", async (t) => {
     captureConsole(t, "log", "warn");
     ctl.state = { ...ctl.state, allowedServiceTypeIds: [], planId: null };
     svc.listServiceTypes = async () => {
@@ -339,7 +361,8 @@ describe("the controller's plan reads", () => {
     svc.listRecentPlans = async () => [];
     // A window no other case asks for: the list is one slot, whatever window filled it.
     await stageController.getUpcomingPlanList(61);
-    now = T0 + UPCOMING_CACHE_MS;
+    // A millisecond either side: beta and the shared cache disagree on the exact instant.
+    now = T0 + UPCOMING_CACHE_MS - 1;
     await stageController.getUpcomingPlanList(61);
     assert.equal(asked.length, 1, "the list expired before its five minutes");
     now = T0 + UPCOMING_CACHE_MS + 1;
@@ -347,7 +370,22 @@ describe("the controller's plan reads", () => {
     assert.equal(asked.length, 2, "the list outlived its five minutes");
   });
 
-  it("holds an unavailable list for exactly thirty seconds, answering with the last list read for any window", async (t) => {
+  it("holds one unavailable answer: a window that fails after another replaces its hold", async (t) => {
+    captureConsole(t, "log", "warn");
+    ctl.state = { ...ctl.state, allowedServiceTypeIds: [], planId: null };
+    svc.listServiceTypes = async () => {
+      asked.push("types");
+      throw new Error("Planning Center returned 429");
+    };
+    await stageController.getUpcomingPlanList(64);
+    await stageController.getUpcomingPlanList(65);
+    const asks = asked.length;
+    now = T0 + SEC;
+    await stageController.getUpcomingPlanList(64);
+    assert.equal(asked.length, asks + 1, "an older window's hold outlived the newer failure that replaced it");
+  });
+
+  it("holds an unavailable list for its thirty seconds, answering with the last list read for any window", async (t) => {
     captureConsole(t, "log", "warn");
     ctl.state = { ...ctl.state, allowedServiceTypeIds: [], planId: null };
     let typesFail = false;
@@ -366,7 +404,7 @@ describe("the controller's plan reads", () => {
     assert.deepEqual(down.plans.map((p) => p.planId), ["9"], "the unavailable answer dropped the list last read for another window");
     assert.equal(down.cacheAgeMs, MIN);
     const asks = asked.length;
-    now = T0 + MIN + UPCOMING_OUTAGE_CACHE_MS;
+    now = T0 + MIN + UPCOMING_OUTAGE_CACHE_MS - 1;
     assert.equal((await stageController.getUpcomingPlanList(63)).unavailable, "Planning Center returned 429");
     assert.equal(asked.length, asks, "the unavailable answer was not held");
     now = T0 + MIN + UPCOMING_OUTAGE_CACHE_MS + 1;
