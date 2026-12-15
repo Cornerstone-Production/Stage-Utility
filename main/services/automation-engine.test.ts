@@ -256,6 +256,36 @@ describe("a pass reads the rules and the disarm switch live, not from its start"
   });
 });
 
+describe("the activity log bounds and cleans what it keeps", () => {
+  AUTOMATION_ACTIONS["test.unreachable"] = {
+    id: "test.unreachable",
+    label: "Unreachable (test only)",
+    help: "test",
+    params: [],
+    run: async () => ({ ok: false, detail: `connect ECONNREFUSED 10.0.0.5:8000\n[forged] line ${"x".repeat(5000)}` }),
+  };
+
+  beforeEach(async () => {
+    await automationEngine.init();
+    await automationEngine.setSettings({ simulate: false, disarmed: false });
+  });
+
+  test("a rule name and a device's error are one capped line with no address", async () => {
+    await ruleFiringOnServiceStart({
+      name: `Projectors\n${"n".repeat(5000)}`,
+      action: { id: "test.unreachable", params: {} },
+    });
+    await automationEngine.__handleBroadcast("pco:live", live("preservice"), NOW);
+    await automationEngine.__handleBroadcast("pco:live", live("item"), NOW + 1000);
+    const entry = automationLog.list()[0]!;
+    assert.equal(entry.outcome, "failed");
+    assert.ok(!entry.detail.includes("10.0.0.5"), entry.detail.slice(0, 80));
+    assert.ok(!/[\n\r]/.test(entry.detail) && !/[\n\r]/.test(entry.ruleName), "a newline was stored");
+    assert.ok(entry.detail.length <= 501 && entry.ruleName.length <= 201, `detail ${entry.detail.length}, name ${entry.ruleName.length}`);
+    assert.match(entry.detail, /^connect ECONNREFUSED <address>/);
+  });
+});
+
 describe("disarm when its save fails", () => {
   beforeEach(async () => {
     await automationEngine.init();

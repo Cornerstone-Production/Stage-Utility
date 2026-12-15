@@ -1172,7 +1172,7 @@ class AutomationEngine {
     detail: string,
     caller?: string,
   ): void {
-    automationLog.add({
+    const kept = automationLog.add({
       at: new Date().toISOString(),
       ruleId: rule.id,
       ruleName: rule.name,
@@ -1205,7 +1205,7 @@ class AutomationEngine {
         { serviceKey: rec.serviceKey, serviceDate: rec.serviceDate },
         "automation",
         outcome,
-        `${rule.name}: ${detail}`,
+        `${kept.ruleName}: ${kept.detail}`,
       );
     }
   }
