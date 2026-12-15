@@ -145,6 +145,10 @@ export type RunNowResult =
 const CONFIRM_WINDOW_MS = 30_000;
 
 /** A bound pair's press a call has sent and not yet heard back from. */
+/** The settings that stop devices being driven: on at once, before their save. */
+const SAFER_SETTINGS = ["disarmed", "simulate"] as const;
+type SaferSetting = (typeof SAFER_SETTINGS)[number];
+
 interface Pressing {
   want: "on" | "off";
   /** How the press ended, for a repeat that joins it. */
@@ -173,8 +177,10 @@ class AutomationEngine {
   /** Set at init when the rules file could not be read: see assertRulesRead(). */
   private rulesUnread: StoreReadError | null = null;
   private settings: AutomationSettings = { simulate: true, disarmed: false };
-  /** A disarm or simulate-on in effect in memory and not yet on disk. See setSettings. */
-  private owedSettings: Partial<AutomationSettings> = {};
+  /** Each disarm or simulate-on in effect in memory and not yet on disk, with
+   *  the number of the ask that set it. See setSettings. */
+  private owedSettings = new Map<SaferSetting, number>();
+  private owedAsks = 0;
   /** Last snapshot seen per channel. Absent = not yet seeded. */
   private prev = new Map<string, unknown>();
   private lastFiredAt = new Map<string, number>();
@@ -218,7 +224,7 @@ class AutomationEngine {
     this.rulesLoaded = true;
     this.rulesUnread = automationStore.rulesUnreadable();
     this.settings = await automationStore.loadSettings();
-    this.owedSettings = {};
+    this.owedSettings.clear();
     // The rules file is not always something this app wrote. A restored config
     // archive, a hand edit, a merge of two installs: all three land here
     // unchecked, and until now the ONLY validation a cue ever got was on the
@@ -370,33 +376,26 @@ class AutomationEngine {
    * nothing: the store applies the patches in call order.
    */
   async setSettings(patch: Partial<AutomationSettings>): Promise<AutomationSettings> {
-    const safer: Partial<AutomationSettings> = {
-      ...(patch.disarmed === true ? { disarmed: true } : {}),
-      ...(patch.simulate === true ? { simulate: true } : {}),
-    };
-    // A later patch to a key supersedes what was owed on it.
-    const owed = { ...this.owedSettings };
-    for (const key of Object.keys(patch) as (keyof AutomationSettings)[]) delete owed[key];
-    this.owedSettings = { ...owed, ...safer };
-    if (Object.keys(safer).length > 0) {
-      this.settings = { ...this.settings, ...safer };
+    const safer = SAFER_SETTINGS.filter((key) => patch[key] === true);
+    for (const key of safer) this.owedSettings.set(key, ++this.owedAsks);
+    if (safer.length > 0) {
+      this.settings = { ...this.settings, ...this.owed() };
       broadcast("automation:settings", this.getSettings());
     }
-    return this.saveSettingsTurn(patch);
-  }
-
-  private async saveSettingsTurn(patch: Partial<AutomationSettings>): Promise<AutomationSettings> {
-    const writing = { ...this.owedSettings };
+    // Each ask is its own token, so a save cancels only what was owed when it
+    // started, never a disarm asked again while it ran.
+    const asked = new Map(this.owedSettings);
     try {
-      const saved = await automationStore.saveSettings({ ...writing, ...patch });
-      for (const key of Object.keys(writing) as (keyof AutomationSettings)[]) {
-        if (this.owedSettings[key] === saved[key]) delete this.owedSettings[key];
-      }
+      // The patch wins over what is owed: an arm is written as an arm.
+      const saved = await automationStore.saveSettings({ ...this.owed(), ...patch });
+      // Each was written, or superseded by the patch that was. A save that
+      // FAILS cancels nothing, so a failed arm leaves the disarm owed.
+      for (const [key, ask] of asked) if (this.owedSettings.get(key) === ask) this.owedSettings.delete(key);
       // What was asked for while this save ran stays in effect over it.
-      this.settings = { ...saved, ...this.owedSettings };
+      this.settings = { ...saved, ...this.owed() };
     } catch (e) {
-      this.settings = { ...this.settings, ...this.owedSettings };
-      if (Object.keys(this.owedSettings).length > 0) {
+      // Memory already holds what is owed, and nothing else changes until a save lands.
+      if (this.owedSettings.size > 0) {
         console.warn(`[automation] settings not saved, applied until a restart: ${scrubCause(errorMessage(e))}`);
       } else {
         console.warn(`[automation] settings not saved, unchanged: ${scrubCause(errorMessage(e))}`);
@@ -406,6 +405,11 @@ class AutomationEngine {
       broadcast("automation:settings", this.getSettings());
     }
     return this.getSettings();
+  }
+
+  /** The disarm and simulate-on in effect in memory and not yet on disk. */
+  private owed(): Partial<AutomationSettings> {
+    return Object.fromEntries([...this.owedSettings.keys()].map((key) => [key, true]));
   }
 
   /**

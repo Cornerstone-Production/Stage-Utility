@@ -394,6 +394,50 @@ describe("disarm when its save fails", () => {
     assert.equal(automationEngine.getSettings().disarmed, true);
   });
 
+  test("an arm whose save fails leaves an unsaved disarm owed, so the next save neither re-arms nor drops it", async (t) => {
+    // Likewise simulate-on. Without this, the failed arm cancelled the owed
+    // disarm when it was asked, and the next save that worked put memory back to
+    // what was on disk: armed, though nothing armed had ever been saved.
+    await automationEngine.setSettings({ simulate: true, disarmed: false });
+    const real = automationStore.saveSettings.bind(automationStore);
+    let failing = true;
+    t.mock.method(automationStore, "saveSettings", async (patch: Parameters<typeof real>[0]) => {
+      if (failing) throw new Error("disk full");
+      return real(patch);
+    });
+    await assert.rejects(automationEngine.setSettings({ disarmed: true }));
+    await assert.rejects(automationEngine.setSettings({ disarmed: false }));
+    assert.equal(automationEngine.getSettings().disarmed, true, "a failed arm armed");
+    failing = false;
+    await automationEngine.setSettings({ simulate: false });
+    assert.equal(automationEngine.getSettings().disarmed, true, "the next save re-armed after a failed arm");
+    assert.equal((await automationStore.loadSettings()).disarmed, true, "the next save did not write the owed disarm");
+    // And an arm that does save, does arm.
+    await automationEngine.setSettings({ disarmed: false });
+    assert.equal(automationEngine.getSettings().disarmed, false);
+    assert.equal((await automationStore.loadSettings()).disarmed, false);
+  });
+
+  test("a disarm asked again while an arm is being saved wins when the arm lands", async (t) => {
+    await automationEngine.setSettings({ simulate: true, disarmed: false });
+    // A disarm whose save failed, so it is owed when the arm starts.
+    const failOnce = t.mock.method(automationStore, "saveSettings", async () => {
+      throw new Error("disk full");
+    });
+    await assert.rejects(automationEngine.setSettings({ disarmed: true }));
+    failOnce.mock.restore();
+    const saves = holdSaves(t);
+    const arming = automationEngine.setSettings({ disarmed: false });
+    while (saves.calls() < 1) await new Promise((r) => setImmediate(r));
+    const disarming = automationEngine.setSettings({ disarmed: true });
+    saves.release();
+    await arming;
+    assert.equal(automationEngine.getSettings().disarmed, true, "the arm landing cancelled the disarm asked after it");
+    await disarming;
+    assert.equal(automationEngine.getSettings().disarmed, true);
+    assert.equal((await automationStore.loadSettings()).disarmed, true);
+  });
+
   test("overlapping saves lose nothing, and memory never re-arms in between", async (t) => {
     await automationEngine.setSettings({ simulate: true, disarmed: false });
     const saves = holdSaves(t);
