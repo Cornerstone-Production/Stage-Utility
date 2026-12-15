@@ -310,6 +310,39 @@ describe("a pair hidden from Home Assistant", () => {
 // `cues` is what the Home Assistant integration has always read and must stay
 // exactly that. `cues:all` is the app's own cue buttons: every pair, hidden from
 // Home Assistant or not, each hidden one saying so.
+describe("a round read under the old rules", () => {
+  test("is not pushed when the rules change while it is out: its pairs may be gone", async () => {
+    const held: (() => void)[] = [];
+    cueLiveDeps.read = async () => {
+      reads++;
+      const snapshot = new Map(Object.entries(STATES));
+      await new Promise<void>((resolve) => held.push(resolve));
+      return { states: snapshot };
+    };
+    STATES = { projectors: { state: "on" } };
+    subscribed = true;
+    try {
+      cueLive.subscriptionsChanged();
+      await settle();
+      // The pair is deleted while the round is out.
+      STATES = {};
+      cueLive.rulesChanged();
+      held.shift()?.();
+      await settle();
+      held.shift()?.();
+      await settle();
+      assert.deepEqual(
+        events.filter((e) => e.type === "state"),
+        [],
+        "a state event went out for a pair the new manifest does not have",
+      );
+    } finally {
+      for (const release of held) release();
+      await stopEverything();
+    }
+  });
+});
+
 describe("the all-cues channel", () => {
   test("a hidden pair is pushed on cues:all and not on cues", async () => {
     STATES = {
@@ -570,6 +603,33 @@ describe("a pair settling from a press", () => {
     assert.equal(String(reads), "2", "the settled value waited for the next poll");
     assert.deepEqual(events[1], { type: "state", id: "projectors", state: "on" });
     await stopEverything();
+  });
+
+  test("a value that lands while a poll is reading is read again once it finishes, not dropped", async () => {
+    const held: (() => void)[] = [];
+    cueLiveDeps.read = async () => {
+      reads++;
+      const snapshot = new Map(Object.entries(STATES));
+      await new Promise<void>((resolve) => held.push(resolve));
+      return { states: snapshot };
+    };
+    STATES = { projectors: { state: "off", settling: true, commanded: "on" } };
+    subscribed = true;
+    try {
+      cueLive.subscriptionsChanged();
+      await settle();
+      STATES = { projectors: { state: "on" } };
+      cueLive.settled();
+      held.shift()?.();
+      await settle();
+      assert.equal(String(reads), "2", "the settled value waited for the next poll");
+      held.shift()?.();
+      await settle();
+      assert.deepEqual(events.at(-1), { type: "state", id: "projectors", state: "on" });
+    } finally {
+      for (const release of held) release();
+      await stopEverything();
+    }
   });
 
   test("with nobody subscribed a settled value reads nothing", async () => {
