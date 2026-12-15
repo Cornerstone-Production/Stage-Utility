@@ -2,7 +2,8 @@
 // what the server hands back for it.
 //
 // An icon is ONE thing made of five images. The operator uploads a square; the
-// browser draws every size from it and sends all of them together. The server's job is to
+// browser draws every size from it (there is no image library on the server, and
+// none is wanted for this) and sends all of them together. The server's job is to
 // refuse a set that would be served wrongly: a PNG that is not the size its name
 // and the manifest promise, a size left out, a colour that is not a colour.
 //
@@ -11,7 +12,7 @@
 
 import { LOGO_LIMIT_LABEL } from "../types/limits.js";
 import { MAX_BRANDING_DATA_URL_CHARS, looksLikeStoredRef } from "./branding-image-store.js";
-import { isDataUrl } from "./image-files.js";
+import { imageDimensions, imageKind, isDataUrl } from "./image-files.js";
 import { isHex6 } from "./settings-rules.js";
 import { DEFAULT_ICON_BACKGROUND, ICON_SIZES, NO_TAB_BACKGROUND, type IconField } from "./install-metadata.js";
 import { isRecord } from "../types/is-record.js";
@@ -82,14 +83,9 @@ const PNG_PREFIX = "data:image/png;base64,";
 /** The pixel size an icon PNG declares, read from its IHDR; null if it is not a PNG. */
 export function pngSize(dataUrl: string): { width: number; height: number } | null {
   if (!dataUrl.startsWith(PNG_PREFIX)) return null;
-  // The first 24 bytes hold the signature, the IHDR chunk header, width and height.
-  // 44 base64 characters decode to 33, so slicing there cannot cut a byte short.
+  // 44 base64 characters hold the 33 bytes of the signature and IHDR chunk.
   const head = Buffer.from(dataUrl.slice(PNG_PREFIX.length, PNG_PREFIX.length + 44), "base64");
-  if (head.length < 24) return null;
-  const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-  if (!signature.every((b, i) => head[i] === b)) return null;
-  if (head.toString("ascii", 12, 16) !== "IHDR") return null;
-  return { width: head.readUInt32BE(16), height: head.readUInt32BE(20) };
+  return imageDimensions(head, "image/png");
 }
 
 /** A tab background: a colour, or "none" for the logo alone. */
@@ -139,7 +135,12 @@ export function iconPngProblem(key: IconImageField, value: unknown, label = `bod
   if (typeof value !== "string" || !value.startsWith(PNG_PREFIX)) return `${label} must be a PNG data URL`;
   if (value.length > MAX_BRANDING_DATA_URL_CHARS) return `${label} too large (max ~${LOGO_LIMIT_LABEL})`;
   const dims = pngSize(value);
-  if (!dims) return `${label} is not a valid PNG`;
+  if (!dims) {
+    const signature = Buffer.from(value.slice(PNG_PREFIX.length, PNG_PREFIX.length + 12), "base64");
+    return imageKind(signature) === "image/png"
+      ? `${label} could not be decoded as an image.`
+      : `${label} is not a valid PNG`;
+  }
   const size = IMAGE_SIZES[key];
   if (size === null) return dims.width === dims.height ? null : `${label} must be square`;
   return dims.width === size && dims.height === size

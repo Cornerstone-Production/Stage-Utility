@@ -12,28 +12,24 @@ import { brandingImageProblem, isStoredBrandingImage, looksLikeStoredRef } from 
 import { isHex6 } from "../settings-rules.js";
 import { appNameProblem } from "../app-name.js";
 import { NO_TAB_BACKGROUND } from "../install-metadata.js";
-import { isDataUrl, readImageDataUrl } from "../image-files.js";
-import { loadSharp } from "../sharp-load.js";
+import { imageDimensions, isDataUrl, readImageDataUrl } from "../image-files.js";
 
 const MAX_BRANDING_EDGE = 8000;
 const MAX_BRANDING_PIXELS = MAX_BRANDING_EDGE ** 2;
 
-async function uploadProblem(value: string): Promise<string | null> {
+function uploadProblem(value: string): string | null {
   const image = readImageDataUrl(value, { checkContent: true });
   if ("problem" in image) return "must be a supported image in a base64 data URL.";
-  const sharp = await loadSharp();
-  const options = { failOn: "warning", animated: true } as const;
-  try {
-    // Metadata reads the dimensions without decoding pixels. With animation
-    // enabled, height is stacked across frames and pageHeight is one frame.
-    const { width, height, pageHeight } = await sharp(image.bytes, { ...options, limitInputPixels: false }).metadata();
-    if (width > MAX_BRANDING_EDGE || (pageHeight ?? height) > MAX_BRANDING_EDGE) {
-      return `must be at most ${MAX_BRANDING_EDGE} pixels wide and ${MAX_BRANDING_EDGE} pixels tall.`;
-    }
-    if (width * height > MAX_BRANDING_PIXELS) return `must contain at most ${MAX_BRANDING_PIXELS / 1_000_000} million pixels across all frames.`;
-    await sharp(image.bytes, { ...options, limitInputPixels: MAX_BRANDING_PIXELS }).stats();
-  } catch {
-    return "could not be decoded as an image.";
+  // SVG is vector art. Its raster dimensions depend on where it is drawn.
+  if (image.mime === "image/svg+xml") return null;
+  const dimensions = imageDimensions(image.bytes, image.mime);
+  if (!dimensions) return "could not be decoded as an image.";
+  const { width, height } = dimensions;
+  if (width > MAX_BRANDING_EDGE || height > MAX_BRANDING_EDGE) {
+    return `must be at most ${MAX_BRANDING_EDGE} pixels wide and ${MAX_BRANDING_EDGE} pixels tall.`;
+  }
+  if (width * height > MAX_BRANDING_PIXELS) {
+    return `must contain at most ${MAX_BRANDING_PIXELS / 1_000_000} million pixels.`;
   }
   return null;
 }
@@ -77,7 +73,7 @@ export async function brandingRoutes(c: RouteCtx): Promise<void> {
       // Adjust fail with a 400 (the pre-crop original is only ever stored as a file
       // once it has been saved once). It must be a file this store actually holds.
       const validateSource = async (value: unknown, field: string): Promise<boolean> => {
-        const problem = isDataUrl(value) ? await uploadProblem(value)
+        const problem = isDataUrl(value) ? uploadProblem(value)
           : looksLikeStoredRef(value) && !(await isStoredBrandingImage(value)) ? "names an image that is not stored." : null;
         if (problem) error(res, `${field} ${problem}`);
         return problem === null;

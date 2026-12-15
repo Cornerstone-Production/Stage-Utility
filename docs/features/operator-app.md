@@ -693,8 +693,9 @@ replace it. The dialog opens with the image already in its crop editor: drag to
 reposition, zoom with the slider, then **Save**. A new image, from **Upload** or
 **Replace** or dropped on the dialog, takes its place in the editor and is not
 saved until **Save**. With nothing set, the editor is a place to drop the first
-image. New branding uploads can be up to 8000 pixels wide and 8000 pixels tall,
-with up to 64 million pixels across all animation frames.
+image. New raster uploads can be up to 8000 pixels wide and 8000 pixels tall,
+with up to 64 million pixels on the image canvas. SVG uploads are subject to
+the file size limit.
 
 | | |
 |---|---|
