@@ -140,7 +140,11 @@ export class SavedList<T extends { id: string; name: string }> {
     if (!off) return this.edit(build);
     const saving = this.withdraw(id, "disable", build);
     applied();
-    return saving;
+    // Run again on a failure: a refused edit has put the entry back (withdraw).
+    return saving.catch((err: unknown) => {
+      applied();
+      throw err;
+    });
   }
 
   /**
@@ -154,14 +158,30 @@ export class SavedList<T extends { id: string; name: string }> {
    */
   withdraw(id: string, how: Withdrawal, build?: (list: readonly T[]) => readonly T[] | Promise<readonly T[]>): Promise<void> {
     if (how === "disable" && !this.opts.switchOff) throw new Error(`${this.opts.noun}: this list cannot switch an entry off`);
-    const name = this.opts.read().find((e) => e.id === id)?.name ?? id;
+    const before = this.opts.read().find((e) => e.id === id);
+    const name = before?.name ?? id;
     const seq = ++this.seq;
     this.withdrawn.set(id, { seq, how });
     this.opts.write(this.applyWithdrawals(this.opts.read()));
+    let refused = false;
     // No edit asked for before this one can clear it, so it is always still owed
     // when its turn comes: a fresh array, so the list in memory is saved.
-    return this.edit((list) => (build ? build(list) : [...list])).catch((err: unknown) => {
-      if (this.withdrawn.get(id)?.seq === seq) {
+    return this.edit(async (list) => {
+      try {
+        return build ? await build(list) : [...list];
+      } catch (err) {
+        refused = true;
+        throw err;
+      }
+    }).catch((err: unknown) => {
+      // `build` refused the edit (a patch the list will not take): nothing was
+      // asked of the disk, so the withdrawal is undone rather than owed, and the
+      // entry is back as it was. Kept, it stayed off and the next write saved it.
+      if (refused && this.withdrawn.get(id)?.seq === seq) {
+        this.withdrawn.delete(id);
+        this.opts.write(this.applyWithdrawals(this.opts.read().map((e) => (e.id === id && before ? before : e))));
+        console.warn(`[${scrub(this.opts.tag)}] ${scrub(this.opts.noun)} "${scrub(name)}" stays as it was: the edit switching it off was refused: ${scrubCause(errorMessage(err))}`);
+      } else if (this.withdrawn.get(id)?.seq === seq) {
         const done = how === "remove" ? "removed" : "switched off";
         console.warn(
           `[${scrub(this.opts.tag)}] ${scrub(this.opts.noun)} "${scrub(name)}" is ${scrub(done)} but that was not saved, ` +
