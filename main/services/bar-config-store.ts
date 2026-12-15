@@ -10,7 +10,7 @@
 
 import { DataStore, type KeepAside } from "./data-store.js";
 import { scrub } from "./scrub.js";
-import { asObject, checked, optional, restoredAround, textList } from "./restore-check.js";
+import { asObject, boundedNames, checked, optional, restoredAround } from "./restore-check.js";
 import { toError } from "./errors.js";
 
 export interface BarConfig {
@@ -66,14 +66,19 @@ const SCHEMA = 1;
  *  write: there is nothing older to rewrite. */
 const DEFAULT: BarConfig = { items: [], mobileItems: [], schema: SCHEMA };
 
-/** POST /api/bar-items: each list of item ids is a list of text. One that is
- *  not a list at all is restored as it is and read as no items (see keep), as a
- *  load of the same file reads it, rather than refusing the whole backup. */
+/** How many context bar items a set may hold, and how long an item id may be: both sets
+ *  ride every state broadcast. */
+export const MAX_BAR_ITEMS = 100;
+export const MAX_BAR_ITEM_LENGTH = 60;
+
+/** POST /api/bar-items' bounds, restored around (see boundedNames). A set that
+ *  is not a list at all is restored as it is and read as no items (see keep),
+ *  as a load of the same file reads it, rather than refusing the whole backup. */
 const restoreCheck = checked((raw) => {
-  const file = asObject(raw, "the bar");
+  const file = { ...asObject(raw, "the bar") };
   for (const k of ["items", "mobileItems"] as const) {
     if (file[k] === undefined) continue;
-    if (Array.isArray(file[k])) textList(file[k], `the bar's ${k}`);
+    if (Array.isArray(file[k])) file[k] = boundedNames(file[k], `the bar's ${k}`, MAX_BAR_ITEMS, MAX_BAR_ITEM_LENGTH, "bar-config");
     else restoredAround("bar-config", `the bar's ${k}`, file[k], "kept as it is and read as no items, until the bar is next saved");
   }
   optional(file.schema, "number", "the bar's schema");

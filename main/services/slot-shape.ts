@@ -17,7 +17,7 @@
 
 import type { Slot, SlotLink, SlotPreset } from "../types/stage.js";
 import { isRecord } from "../types/is-record.js";
-import { isOneLine, UNSAFE_TEXT } from "./unsafe-text.js";
+import { isOneLine, UNSAFE_TEXT } from "../types/is-record.js";
 import { scrub } from "./scrub.js";
 
 /** Most slots one list may hold. A wall of chargers is a few dozen. */

@@ -25,7 +25,7 @@
 // view's own `showInSidebar` switch (Screens has it too), and a second copy here
 // would disagree with it. `hidden` holds pages only.
 
-import { UNSAFE_TEXT } from "./unsafe-text.js";
+import { UNSAFE_TEXT } from "../types/is-record.js";
 import { screensListViews } from "./home-view.js";
 import { refuse } from "./restore-check.js";
 import { viewShownInSidebar, viewSurface, type View } from "../types/views.js";
@@ -403,12 +403,17 @@ export function keepKnownConsoles(
  * keeps a file edited by hand, or written by a build with other rules, in use
  * rather than replaced by the default.
  */
+/** A section name with every character UNSAFE_TEXT refuses taken out, trimmed. */
+export function cleanSectionLabel(label: string): string {
+  return label.replace(new RegExp(UNSAFE_TEXT.source, "g"), "").trim();
+}
+
 export function readSidebarLeniently(raw: unknown): SidebarArrangement {
   if (!isRecord(raw)) return { ...EMPTY_SIDEBAR };
   const text = (v: unknown): v is string => typeof v === "string";
   const sections = (Array.isArray(raw.sections) ? raw.sections : []).flatMap((s: unknown): SidebarSection[] => {
     if (!isRecord(s) || !text(s.id) || !text(s.kind) || !KINDS.has(s.kind) || !Array.isArray(s.members)) return [];
-    const label = text(s.label) ? s.label.replace(new RegExp(UNSAFE_TEXT.source, "g"), "").trim().slice(0, MAX_SECTION_LABEL) : "";
+    const label = text(s.label) ? cleanSectionLabel(s.label).slice(0, MAX_SECTION_LABEL) : "";
     return [{ id: s.id, label, kind: s.kind as SidebarSectionKind, members: s.members.filter(text) }];
   });
   const hidden = (Array.isArray(raw.hidden) ? raw.hidden : []).filter(text);

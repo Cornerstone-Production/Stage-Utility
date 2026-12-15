@@ -2,7 +2,7 @@
 
 import { PUSH_PROTOCOLS, EMBED_PLAYERS, type VideoSourceKind, type VideoSource } from "../../types/video.js";
 import type { CredentialTarget } from "../credential-target.js";
-import { isRecord } from "../../types/is-record.js";
+import { isRecord, storedOr } from "../../types/is-record.js";
 import { parseAudioFields, type AudioFields } from "./audio-input.js";
 import { normalizeEmbedRef } from "./embed.js";
 import { hasUserinfo } from "../http-origin.js";
@@ -13,6 +13,14 @@ export const OFFERED_KINDS: ReadonlySet<VideoSourceKind> = new Set<VideoSourceKi
 
 /** Longest name a feed may have, after trimming. */
 export const MAX_NAME_LENGTH = 60;
+
+/** Longest address a pull or external feed may have: a camera's is far shorter, and
+ *  each one rides every video:state push. */
+export const MAX_URL_LENGTH = 2048;
+
+/** Most feeds one server keeps. Every feed rides every video:state push and the
+ *  relay's config, so an add or an import that would pass it is refused. */
+export const MAX_FEEDS = 200;
 
 function isOneOf<T extends string>(list: readonly T[], v: unknown): v is T {
   return typeof v === "string" && (list as readonly string[]).includes(v);
@@ -39,6 +47,11 @@ const ENCRYPTED_PULL_SCHEMES = new Set(["https:", "rtsps:"]);
  * rule (passphraseProblem). Encrypted or not, so an edit cannot take the
  * password from rtsps or https down to a scheme that sends it in the clear.
  */
+/** A pull or external feed's address, the one string a feed holds that MAX_URL_LENGTH bounds. */
+export function feedUrlOf(source: unknown): string | undefined {
+  return isRecord(source) && (source.kind === "pull" || source.kind === "external") && typeof source.url === "string" ? source.url : undefined;
+}
+
 export function pullCredentialTarget(source: unknown): CredentialTarget | null {
   if (typeof source !== "object" || source === null) return null;
   const s = source as Record<string, unknown>;
@@ -76,6 +89,9 @@ export function parseFeedInput(
   body: unknown,
   allowKinds: ReadonlySet<VideoSourceKind>,
   keptPassword?: string,
+  /** The address this feed has now, which is exempt from MAX_URL_LENGTH: one saved
+   *  before the cap still saves back with the rest of an edit, and still restores. */
+  storedUrl?: string,
 ): ({ ok: true; name: string; source: VideoSource; password?: string } & AudioFields) | { ok: false; error: string } {
   if (!isRecord(body)) {
     return { ok: false, error: "Invalid input." };
@@ -112,6 +128,10 @@ export function parseFeedInput(
   const audio = parseAudioFields(obj);
   if (!audio.ok) return audio;
   const audioFields = kind === "pull" || kind === "push" ? audio.fields : {};
+
+  if ((kind === "pull" || kind === "external") && typeof source.url === "string" && !storedOr(source.url, storedUrl, (u) => u.length <= MAX_URL_LENGTH)) {
+    return { ok: false, error: `The address must be at most ${MAX_URL_LENGTH} characters.` };
+  }
 
   // Validate per kind
   if (kind === "external") {

@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import { exportFilename } from "./view-routes.js";
-import { configExportFilename } from "./system-routes.js";
 import { archiveExportFilename } from "./archive-routes.js";
 import { setAppTimeZone } from "../app-timezone.js";
+import { datedExportFilename } from "../export-filename.js";
 
 // The filename is the part of this route worth pinning in isolation: the body is
 // buildViewBundle's, already tested, and the wiring is proven against a real
@@ -55,13 +55,13 @@ describe("download dates follow the app time zone", () => {
     setAppTimeZone("America/Chicago");
     t.after(() => setAppTimeZone(null));
     assert.equal(exportFilename("Left", new Date(lateEvening)), "stage-utility-view-left-2026-09-04.json");
-    assert.equal(configExportFilename(lateEvening), "stage-utility-config-2026-09-04.json");
+    assert.equal(datedExportFilename("stage-utility-config", "", new Date(lateEvening)), "stage-utility-config-2026-09-04.json");
     assert.equal(archiveExportFilename(lateEvening), "stage-archive-2026-09-04.zip");
   });
 
   test("and still agree with the clock when the zone is UTC", (t) => {
     setAppTimeZone("UTC");
     t.after(() => setAppTimeZone(null));
-    assert.equal(configExportFilename(lateEvening), "stage-utility-config-2026-09-05.json");
+    assert.equal(datedExportFilename("stage-utility-config", "", new Date(lateEvening)), "stage-utility-config-2026-09-05.json");
   });
 });

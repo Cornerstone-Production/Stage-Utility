@@ -93,6 +93,9 @@ const REQUEST_FACING = [
   // from Planning Center ids, which arrive in an HTTP response body.
   "attendance-recorder.ts",
   "automation-engine.ts",
+  // Its success line names the backup destination, typed into
+  // POST /api/backup/schedule (and carried by a config restore).
+  "backup-scheduler.ts",
   // Its one line carries the error the boot-time record repair rethrew, which can
   // quote a stored record: a service key, a file name, the text that failed to parse.
   "boot-reconcile.ts",
@@ -379,7 +382,6 @@ const NOT_SCANNED = new Map<string, string>([
   // Its one line is a count of entries in automation-rules.json that are not
   // rules, said once at start-up; no rule's text reaches it.
   ["automation-store.ts", "Audited: logs a count only"],
-  ["backup-scheduler.ts", UNAUDITED],
   [
     "baptism-store.ts",
     "logs one line, when a live append evicts a session to stay at the cap, and " +
@@ -432,6 +434,11 @@ const NOT_SCANNED = new Map<string, string>([
   ["scores-store.ts", "Audited: logs a constant line only"],
   ["secrets.ts", UNAUDITED],
   ["sensource-service.ts", DEVICE],
+  [
+    "service-activity.ts",
+    "logs one fixed sentence when an unknown service state stops holding updates, interpolating only " +
+      "the hold's length, a constant. Audited, not just excused.",
+  ],
   ["service-recorder.ts", UNAUDITED],
   [
     "service-window.ts",
@@ -536,6 +543,8 @@ function requestFacingFiles(): string[] {
     // sense this scan means. It logged nothing at all until a failed rule started
     // being surfaced on /log, which is when it acquired the exposure.
     path.join(HERE, "automation-engine.ts"),
+    // Its success line names the backup destination, typed into POST /api/backup/schedule.
+    path.join(HERE, "backup-scheduler.ts"),
     // Its one warning — spans left out of a damaged baptism.csv — names the
     // serviceKey GET /api/baptism/lane took off its query string, verbatim.
     path.join(HERE, "archive/baptism-lane.ts"),

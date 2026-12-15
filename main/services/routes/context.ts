@@ -13,6 +13,7 @@ import { errorMessage } from "../errors.js";
 import { logShortened, replyMessage, replyStatus, replyText } from "../reply-error.js";
 import { isRecord } from "../../types/is-record.js";
 import { PcoNotConfigured, PcoUrlRefused } from "../pco-path.js";
+import { typeName } from "../restore-check.js";
 import { isCrossOrigin } from "../http-origin.js";
 import { scrub, scrubCause } from "../scrub.js";
 
@@ -144,6 +145,35 @@ export function error(res: http.ServerResponse, message: string, status = 400, c
  */
 export function replyFailure(res: http.ServerResponse, err: unknown, fallback = 400): void {
   error(res, replyMessage(err), replyStatus(err, fallback));
+}
+
+type FieldKind = "boolean" | "number" | "string" | "number|null";
+type FieldValue<K extends FieldKind> = K extends "boolean" ? boolean : K extends "number" ? number : K extends "string" ? string : number | null;
+
+/**
+ * The fields `spec` names that `body` carries, each of its kind: a partial update's
+ * body. Null, having answered 400 naming the field, when one is present with the wrong
+ * kind; dropping it and answering 200 told the caller a change was saved that was not.
+ */
+export function typedFields<const S extends Record<string, FieldKind>>(
+  res: http.ServerResponse,
+  body: Record<string, unknown>,
+  spec: S,
+): { [K in keyof S]?: FieldValue<S[K]> } | null {
+  const out = new Map<string, unknown>();
+  for (const [key, kind] of Object.entries(spec)) {
+    const v = body[key];
+    if (v === undefined || !Object.hasOwn(body, key)) continue;
+    const ok = kind === "number" || kind === "number|null"
+      ? (typeof v === "number" && Number.isFinite(v)) || (kind === "number|null" && v === null)
+      : typeof v === kind;
+    if (!ok) {
+      error(res, `body.${key} must be ${kind === "number|null" ? `${typeName("number")} or null` : typeName(kind)}`);
+      return null;
+    }
+    out.set(key, v);
+  }
+  return Object.fromEntries(out) as { [K in keyof S]?: FieldValue<S[K]> };
 }
 
 /**

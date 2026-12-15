@@ -172,9 +172,9 @@ export interface Gate {
   live: boolean;
   /** When the service window open now closes, or null when none is open. */
   windowCloses: number | null;
-  /** Whether the service times and live state are known: always, without
-   *  Planning Center; with it, once both have been read. */
-  serviceTimesKnown: boolean;
+  /** Not knowing the service state holds an update now (service-activity.ts unknownHolds):
+   *  never without Planning Center; with it, until both are read, for at most UNKNOWN_HOLD_MS. */
+  unknownHolds: boolean;
 }
 
 /**
@@ -183,7 +183,8 @@ export interface Gate {
  * A Mac restarts its helper to finish, which takes every output it drives off air
  * for about three seconds, so it never does while a service is live or within the
  * window around one (the app's one definition of "near a service", service-window
- * .ts), nor while Planning Center is set up and those times are not known yet.
+ * .ts), nor while Planning Center is set up and those times are not known yet, for
+ * as long as an unknown state holds (service-activity.ts unknownHolds).
  * Update now overrides the switch, the window and not knowing, because a person
  * asked; it does not override a live service, because a press on the wrong row
  * must not black out an SDI feed on air.
@@ -198,7 +199,7 @@ export function decide(input: Pick<CheckInput, "platform" | "have" | "state" | "
   if (input.platform === "windows") return { update: true };
   if (gate.live) return { update: false, why: "live" };
   if (gate.requested) return { update: true };
-  if (!gate.serviceTimesKnown) return { update: false, why: "unknown" };
+  if (gate.unknownHolds) return { update: false, why: "unknown" };
   if (gate.windowCloses !== null) return { update: false, why: "window", until: gate.windowCloses };
   return { update: true };
 }

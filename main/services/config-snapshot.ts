@@ -663,6 +663,10 @@ async function pauseBackgroundWriters(): Promise<() => void> {
   return resume;
 }
 
+/** Most saved config snapshots one server keeps: each is a whole config, every image
+ *  included, so a loop of saves would fill the disk. */
+export const MAX_SNAPSHOTS = 50;
+
 class ConfigSnapshotService {
   private snapshotsDir(): string {
     return path.join(getUserDataPath(), "snapshots");
@@ -1032,13 +1036,18 @@ class ConfigSnapshotService {
     };
   }
 
-  async list(): Promise<SnapshotMeta[]> {
-    let entries: string[];
+  /** The saved snapshots' file names; none before the first save. */
+  private async snapshotFiles(): Promise<string[]> {
     try {
-      entries = (await fs.readdir(this.snapshotsDir())).filter((f) => f.endsWith(".json"));
-    } catch {
-      return [];
+      return (await fs.readdir(this.snapshotsDir())).filter((f) => f.endsWith(".json"));
+    } catch (err) {
+      if (isNotFound(err)) return [];
+      throw err;
     }
+  }
+
+  async list(): Promise<SnapshotMeta[]> {
+    const entries = await this.snapshotFiles();
     const out: SnapshotMeta[] = [];
     for (const file of entries) {
       try {
@@ -1051,12 +1060,22 @@ class ConfigSnapshotService {
     return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
-  async save(name: string): Promise<SnapshotMeta> {
-    const id = randomUUID();
-    const bundle = await this.build(name.trim() || "Untitled");
-    await fs.mkdir(this.snapshotsDir(), { recursive: true });
-    await atomicWrite(path.join(this.snapshotsDir(), `${id}.json`), JSON.stringify(bundle, null, 2));
-    return this.metaOf(id, bundle);
+  /** Saves run one at a time, so the count each checks is the count it writes beside. */
+  private saving: Promise<unknown> = Promise.resolve();
+
+  /** Save the current config as a named snapshot; null, writing nothing, once MAX_SNAPSHOTS are saved. */
+  save(name: string): Promise<SnapshotMeta | null> {
+    const run = this.saving.then(async () => {
+      if ((await this.snapshotFiles()).length >= MAX_SNAPSHOTS) return null;
+      const id = randomUUID();
+      const bundle = await this.build(name.trim() || "Untitled");
+      await fs.mkdir(this.snapshotsDir(), { recursive: true });
+      await atomicWrite(path.join(this.snapshotsDir(), `${id}.json`), JSON.stringify(bundle, null, 2));
+      return this.metaOf(id, bundle);
+    });
+    // The next save waits for this one either way; this one's failure is its caller's.
+    this.saving = run.catch(() => undefined);
+    return run;
   }
 
   async get(id: string): Promise<ConfigSnapshot> {
@@ -1079,9 +1098,16 @@ class ConfigSnapshotService {
     }
   }
 
-  async delete(id: string): Promise<void> {
-    if (!/^[A-Za-z0-9-]+$/.test(id)) throw new Error("Invalid snapshot id.");
-    await fs.rm(path.join(this.snapshotsDir(), `${id}.json`), { force: true });
+  /** False when no snapshot has that id: a malformed one, or one never saved or already deleted. */
+  async delete(id: string): Promise<boolean> {
+    if (!/^[A-Za-z0-9-]+$/.test(id)) return false;
+    try {
+      await fs.rm(path.join(this.snapshotsDir(), `${id}.json`));
+      return true;
+    } catch (err) {
+      if (isNotFound(err)) return false;
+      throw err;
+    }
   }
 
   /** Apply a saved snapshot by id (caller restarts after). */

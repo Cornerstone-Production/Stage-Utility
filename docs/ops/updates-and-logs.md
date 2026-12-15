@@ -53,13 +53,21 @@ ran over. The log says when it becomes owed, again if what holds it changes, and
 when it applies late, and the Updates card says, under the schedule, when
 the first scheduled time in the coming seven days (civil days in the app time zone) falls inside a window and when that window closes. An owed
 update is dropped when updates go manual, when the day or hour changes (the new
-schedule decides), when nothing is behind any more, and by a restart, after which the next scheduled hour decides again. Planning Center not answering holds nothing
-by itself: outside every window the scheduled hour applies, so an outage holds an
-update only when the scheduled hour falls in a planned service. A plan, or a service
+schedule decides), when nothing is behind any more, and by a restart, after which the next scheduled hour decides again. With Planning Center set up, a service state
+that is not known holds the update as a service under way would: before the first
+read after the server starts (its credentials not yet loaded included), and while
+any of its reads fail (a plan's times, or the live state of the plan followed). That
+hold lasts 30 minutes from the start or from the last time the state was known,
+whichever is later; a read that succeeds while another still fails does not restart
+it; past it, an unknown state is taken as nothing live, and the
+update applies. The first update or restart to find the hold run out says so, once
+for each stretch of not knowing: `[updater] service state unknown for 30 min (…);
+updates and restarts go ahead`. The same 30 minutes hold the Mac helpers' updates
+and the public ServiceCue page's deploy. A service Planning Center last read as live, or a recorder still open,
+holds whatever the time. A plan, or a service
 type's plan list, that could not be read keeps the window its last good read gave,
 while that window is still to come: a failed read an hour before a service does not
-open the way to a restart. A plan never read adds no window. Just after the server starts, before any window
-is known, the scheduled hour applies as it would with nothing planned.
+open the way to a restart. A plan never read adds no window.
 
 ### The machines that show screens follow
 
@@ -87,22 +95,31 @@ left open, count only until 12 hours after that service's start: a failing read 
 not evidence the service stopped, nor that one is still going hours later. A record
 left open with no reading at all, because the plan was unfollowed or Planning
 Center's credentials were cleared mid-service, does not count: nothing would ever
-close it. The same check holds the [automatic update](#automatic-updates), the
+close it. With Planning Center set up, the lock is also `active` while the service
+state is not known (just after the server starts, and while its reads fail), with
+the reason "A PCO service, if one is live (Planning Center's service times or live state have not been read since the server started, or a read of them is failing)": a restart then cannot tell whether
+it would interrupt a service. That lasts at most 30 minutes from the start or the
+last time the state was known, whichever is later; past it, a restart or update goes ahead and
+says so on `[updater]`, as above. The same check holds the [automatic update](#automatic-updates), the
 [Mac helpers' updates](../kiosk-devices.md#keeping-the-helper-on-the-servers-version)
 and the [public ServiceCue page's](servicecue-on-the-web.md#keeping-it-up-to-date)
 update, whose **Update the page now** has the same override. Every
 control that would restart the server — **Update now**, **Restart**, the update
-**track switch**, and the **Restart now** on a deferred update — is guarded, and
-Advanced prints the reasons above them.
+**track switch**, the **Restart now** on a deferred update, and restoring a config
+backup (**Upload & restore** or a saved snapshot's **Recall**) — is guarded, and
+Advanced prints the reasons above the update controls.
 
 Guarded is not disabled. A live service can go wrong and the operator may need to
 restart in the middle of one, so each control still opens a confirm dialog whose
 only way forward is an explicit override. `POST /api/update/apply`,
-`/api/update/track` and `/api/update/restart` enforce that on the server too,
+`/api/update/track`, `/api/update/restart`, `/api/config/import` and
+`/api/config/snapshots/:id/recall` enforce that on the server too,
 refusing with `409 locked` and the reasons unless the body carries
 `override: true`, and an override that goes ahead is logged on `[updater]`. The
 dialog sends the override only once it has been confirmed; a lock that began after
-the page read it is refused by the server, and the dialog asks then.
+the page read it is refused by the server, and the dialog asks then. A restore asks
+only then: its own confirm comes first, and a service under way is a second
+question.
 
 A lock that could not be read counts as held for the two restart controls:
 Advanced says it couldn't read the lock, both take the guarded look, and pressing

@@ -159,6 +159,7 @@ describe("a restore of a config saved on another server", () => {
   it("recall passes the choice through, and a saved snapshot lists its server id", async () => {
     await fs.writeFile(SETTINGS, JSON.stringify({ appName: "Saved", serverId: OTHER }), "utf8");
     const meta = await configSnapshot.save("from the other box");
+    assert.ok(meta, "the snapshot was not saved");
     assert.equal(meta.serverId, OTHER);
     await fs.writeFile(SETTINGS, JSON.stringify({ appName: "Live", serverId: OWN }), "utf8");
     await configSnapshot.recall(meta.id, KEEP);

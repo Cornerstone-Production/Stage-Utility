@@ -5,7 +5,7 @@
 // Extracted verbatim from remote-server.ts's route chain; a bare `return` still
 // means "handled, stop" (see RouteCtx). Ordering within this module is preserved.
 
-import { type RouteCtx, json, error, readJsonObject } from "./context.js";
+import { type RouteCtx, json, error, readJsonObject, typedFields } from "./context.js";
 import { readSlotsTarget, slotsBodyProblem, INVALID_TARGET, TARGET_ERROR } from "../slots-target-body.js";
 import type { Slot } from "../../types/stage.js";
 import { readablePresets } from "../slot-shape.js";
@@ -130,6 +130,8 @@ export async function presetRoutes(c: RouteCtx): Promise<void> {
     if (method === "PATCH" && presetPatchMatch) {
       const id = presetPatchMatch[1];
       const body = await readJsonObject(req);
+      const named = typedFields(res, body, { name: "string" });
+      if (!named) return;
       let presets = await stageController.listPresets();
       if (body.slots !== undefined) {
         const slotsProblem = slotsBodyProblem(body.slots);
@@ -159,7 +161,7 @@ export async function presetRoutes(c: RouteCtx): Promise<void> {
         error(res, err.message, err.status);
         return;
       }
-      if (typeof body.name === "string") presets = await stageController.renamePreset(id, body.name);
+      if (named.name !== undefined) presets = await stageController.renamePreset(id, named.name);
       json(res, readablePresets(presets));
       return;
     }

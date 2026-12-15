@@ -13,16 +13,31 @@
 // file and the renderer share.
 
 import { DataStore } from "./data-store.js";
-import { checked } from "./restore-check.js";
+import { checked, restoredAround } from "./restore-check.js";
+import { isRecord, UNSAFE_TEXT } from "../types/is-record.js";
 import { errnoCode, toError } from "./errors.js";
 import { scrub, scrubCause } from "./scrub.js";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { getUserDataPath } from "./app-paths.js";
-import { EMPTY_SIDEBAR, readSidebarLeniently, validateSidebarArrangement, type SidebarArrangement } from "./sidebar-arrangement.js";
+import { cleanSectionLabel, EMPTY_SIDEBAR, readSidebarLeniently, validateSidebarArrangement, type SidebarArrangement } from "./sidebar-arrangement.js";
 
-/** A restore is checked by the same function a save is. */
-const restoreCheck = checked((raw) => validateSidebarArrangement(raw));
+/**
+ * A restore is checked by the same function a save is, after one thing a save
+ * refuses is cleaned rather than refusing the backup: a section name holding a
+ * character UNSAFE_TEXT refuses, as an older build let one be saved. The character
+ * goes, as readSidebarLeniently does, and a name left empty becomes "Section <n>".
+ */
+const restoreCheck = checked((raw) => {
+  if (!isRecord(raw) || !Array.isArray(raw.sections)) return validateSidebarArrangement(raw);
+  const sections = raw.sections.map((s: unknown, i: number) => {
+    if (!isRecord(s) || typeof s.label !== "string" || !UNSAFE_TEXT.test(s.label)) return s;
+    const label = cleanSectionLabel(s.label) || `Section ${i + 1}`;
+    restoredAround("sidebar", `sidebar section ${i + 1}'s name`, s.label, `held a line break, control or text-direction character; restored as "${label}"`);
+    return { ...s, label };
+  });
+  return validateSidebarArrangement({ ...raw, sections });
+});
 
 const FILE = "sidebar-config.json";
 const store = new DataStore<SidebarArrangement>(FILE, EMPTY_SIDEBAR, "config", { restoreCheck });

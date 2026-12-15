@@ -35,6 +35,11 @@ export function normalizeCaptionColor(color: string): string {
 /** The longest keyword that starts the baptism testimonies by itself. */
 export const MAX_TESTIMONY_KEYWORD = 80;
 
+/** How many plan-note categories or teams the checklist may name, and how long each name
+ *  may be: both lists ride every state broadcast and every backup. */
+export const MAX_CHECKLIST_NAMES = 200;
+export const MAX_CHECKLIST_NAME_LENGTH = 100;
+
 /**
  * The wireless metering interval's range. Under 100 ms is a busy loop that
  * floods the LAN with polls; over a minute, a pack going flat or out of range is
