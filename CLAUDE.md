@@ -70,7 +70,8 @@ finding here blocks the merge to `main` until it is fixed.
 ## Verify before you claim
 
 Run the checks in [Before you open a PR](docs/contributing.md#before-you-open-a-pr)
-and read the output in this session. A green CI badge on an older commit is not
+and read the output in this session. While working, `npm run test:affected` runs only
+the tests a change reaches; the full `npm test` is still the gate before a PR. Run it through `su-heavy` when it selects more than a handful of files or falls back to the full suite. A green CI badge on an older commit is not
 evidence about this one, and "the build succeeded" is not evidence that the
 feature works.
 
