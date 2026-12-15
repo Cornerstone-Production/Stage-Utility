@@ -192,6 +192,9 @@ const REQUEST_FACING = [
   // PRODCOM_DEBUG frame and the error text ProdCom sends back, all off its socket
   // or REST replies.
   "prodcom-service.ts",
+  // The request handler itself: its lines name a request's method and path, the
+  // path a handler threw on and the error it threw.
+  "remote-server.ts",
   // Its one line carries the error text a route's reply was shortened from, which
   // can be anything a request caused: scrubbed at the logger.
   "reply-error.ts",
@@ -437,7 +440,6 @@ const NOT_SCANNED = new Map<string, string>([
   ["reconcile-records.ts", UNAUDITED],
   // Its one line is a fixed sentence naming a test hook; no value reaches it.
   ["release-signing-key.ts", "one fixed sentence, with nothing interpolated"],
-  ["remote-server.ts", DEVICE],
   ["resi-service.ts", DEVICE],
   ["rosstalk-manager.ts", DEVICE],
   ["scores-service.ts", DEVICE],
@@ -695,6 +697,8 @@ function requestFacingFiles(): string[] {
     // title-fallback warning names a Planning Center plan item TITLE, read back
     // out of the raw archive, and POST /api/history/rebuild is what runs it.
     path.join(HERE, "archive/rebuild.ts"),
+    // The request handler: its lines name a request's method and path; see REQUEST_FACING.
+    path.join(HERE, "remote-server.ts"),
     // Its one line carries the error text a route's reply was shortened from, which
     // can be anything a request caused: scrubbed at the logger.
     path.join(HERE, "reply-error.ts"),
