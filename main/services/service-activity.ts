@@ -96,7 +96,8 @@ let lapseSaidFor: number | null = null;
  *
  * While the service state is not known (stage-controller serviceTimesKnown), that
  * counts as a service that may be under way, for UNKNOWN_HOLD_MS after boot or the
- * last good Planning Center read, whichever is later: an update in the scheduled
+ * last time the state was known, whichever is later (a read that succeeds while
+ * another still fails does not restart it): an update in the scheduled
  * hour runs its first check before Planning Center has been read. Past that,
  * unknown is not live, so an outage cannot hold every update for good; the first
  * caller to ask after it says so once on [updater]. A service known live, or a
@@ -109,7 +110,7 @@ export function unknownHolds(): boolean {
   if (Date.now() < endsAt) return true;
   if (lapseSaidFor !== endsAt) {
     lapseSaidFor = endsAt;
-    console.log(`[updater] service state unknown for ${scrub(UNKNOWN_HOLD_MS / 60_000)} min (Planning Center unreachable, or not read since the server started); updates and restarts go ahead`);
+    console.log(`[updater] service state unknown for ${scrub(UNKNOWN_HOLD_MS / 60_000)} min (Planning Center's service times or live state not read since the server started, or failing); updates and restarts go ahead`);
   }
   return false;
 }

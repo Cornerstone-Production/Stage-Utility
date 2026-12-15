@@ -122,14 +122,14 @@ import { clampTextSize, isStorableTextSize, MAX_TEXT_SIZE, MIN_TEXT_SIZE } from 
 import { DEFAULT_VIDEO_MODE, isRotation, isVideoMode, ROTATIONS, VIDEO_MODES } from "../types/output-format.js";
 import { armInterval, cleared } from "./timers.js";
 
+/** How long an unknown service state holds a restart or update: from boot, or from the
+ *  last time the state was known, whichever is later. Past it, unknown is not live. */
+export const UNKNOWN_HOLD_MS = 30 * 60_000;
+
 /** The update lock's reason while the service state is not known. Worded to read in
  *  "Restarting would interrupt: …" and "Locked — …" alike. Here rather than in
  *  service-activity.ts, which imports this module. */
-/** How long an unknown service state holds a restart or update: from boot, or from the
- *  last good Planning Center read, whichever is later. Past it, unknown is not live. */
-export const UNKNOWN_HOLD_MS = 30 * 60_000;
-
-export const STATE_UNKNOWN = "A PCO service, if one is live (Planning Center has not answered since the server started, or its last read failed)";
+export const STATE_UNKNOWN = "A PCO service, if one is live (Planning Center's service times or live state have not been read since the server started, or a read of them is failing)";
 
 const PRIMARY_DISPLAY_ID = "display-1";
 
@@ -643,10 +643,11 @@ export class StageController {
    *  stageController.init() arms the first update check before integrationManager.init()
    *  loads the credentials. */
   private pcoCredentialsLoaded = false;
-  /** When this process started, and when Planning Center last answered a read in full:
-   *  the later of the two starts the unknown-state hold (UNKNOWN_HOLD_MS). */
+  /** When this process started, and when a Planning Center read last left the service
+   *  state known: the later of the two starts the unknown-state hold (UNKNOWN_HOLD_MS).
+   *  A read that succeeds while another still fails leaves it where it was. */
   private readonly bootAt = Date.now();
-  private lastGoodPcoReadAt = 0;
+  private lastKnownAt = 0;
   // Hourly self-update availability check (+ scheduled auto-apply).
   private updateCheckTimer: ReturnType<typeof setInterval> | null = null;
   /** The first check, three seconds after start, held so a pause cancels it too. */
@@ -1696,9 +1697,9 @@ export class StageController {
       this.rolloverRetry = null;
     }
     this.liveStale = false;
-    this.lastGoodPcoReadAt = Date.now();
     // Remembered for the auto-update guard (don't update mid-service).
     this.lastLive = live;
+    this.noteIfKnown();
     return live;
   }
 
@@ -1727,9 +1728,14 @@ export class StageController {
   }
 
   /** When an unknown service state stops holding a restart: UNKNOWN_HOLD_MS after boot
-   *  or the last good Planning Center read, whichever is later. */
+   *  or the last time the state was known, whichever is later. */
   unknownHoldEndsAt(): number {
-    return Math.max(this.bootAt, this.lastGoodPcoReadAt) + UNKNOWN_HOLD_MS;
+    return Math.max(this.bootAt, this.lastKnownAt) + UNKNOWN_HOLD_MS;
+  }
+
+  /** After a good read: restarts the unknown-state hold's clock only if the state is now known. */
+  private noteIfKnown(): void {
+    if (this.serviceTimesKnown()) this.lastKnownAt = Date.now();
   }
 
   /** Latest PCO live snapshot (null if none fetched yet) — for the update-lock guard. */
@@ -3884,7 +3890,7 @@ export class StageController {
         serviceWindow.markUnknown();
         console.warn(`[stage-controller] reconnect windows recomputed with ${scrub(gaps)} plan read(s) failing, so the schedule counts as unknown until the next refresh; ${scrub(kept)} window(s) kept from the last good read`);
       } else {
-        this.lastGoodPcoReadAt = Date.now();
+        this.noteIfKnown();
         console.log(`[stage-controller] reconnect windows recomputed: ${scrub(windows.length)}`);
       }
     } catch (err) {
@@ -3961,11 +3967,10 @@ export class StageController {
           const until = serviceWindow.activeUntil(now.getTime());
           console.log(`[stage-controller] auto-update waits: its scheduled time fell inside a planned service window, open until ${scrub(clockWithDayOf(until ?? now.getTime(), now.getTime()))}; it applies at the first check after the window closes, with no service under way`);
         } else {
-          // An unknown state holds it as a service would (service-activity.ts restartLock).
-          const held = this.serviceTimesKnown()
-            ? `a service is under way (${this.serviceActivity().reasons.join(", ")})`
-            : `the service state is not known yet (Planning Center has not answered since the server started, or its last read failed); it holds at most ${UNKNOWN_HOLD_MS / 60_000} min from the start or the last good read`;
-          console.log(`[stage-controller] auto-update waits: ${scrub(held, 400)}; it applies at the first check after it is not, outside a service window`);
+          // An unknown state holds it as a service would (service-activity.ts restartLock), for a while.
+          const reasons = this.serviceActivity().reasons;
+          const forAWhile = reasons.includes(STATE_UNKNOWN) ? `; not knowing holds it at most ${UNKNOWN_HOLD_MS / 60_000} min from the start or the last time the state was known` : "";
+          console.log(`[stage-controller] auto-update waits: a service is under way (${scrub(reasons.join(", "), 400)})${scrub(forAWhile)}; it applies at the first check after it is not, outside a service window`);
         }
       }
       if (decision.apply) {

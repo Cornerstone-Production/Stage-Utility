@@ -56,8 +56,10 @@ update is dropped when updates go manual, when the day or hour changes (the new
 schedule decides), when nothing is behind any more, and by a restart, after which the next scheduled hour decides again. With Planning Center set up, a service state
 that is not known holds the update as a service under way would: before the first
 read after the server starts (its credentials not yet loaded included), and while
-reads fail. That hold lasts 30 minutes from the start or from the last good read,
-whichever is later; past it, an unknown state is taken as nothing live, and the
+any of its reads fail (a plan's times, or the live state of the plan followed). That
+hold lasts 30 minutes from the start or from the last time the state was known,
+whichever is later; a read that succeeds while another still fails does not restart
+it; past it, an unknown state is taken as nothing live, and the
 update applies. The first update or restart to find the hold run out says so, once
 for each stretch of not knowing: `[updater] service state unknown for 30 min (…);
 updates and restarts go ahead`. The same 30 minutes hold the Mac helpers' updates
@@ -95,10 +97,9 @@ left open with no reading at all, because the plan was unfollowed or Planning
 Center's credentials were cleared mid-service, does not count: nothing would ever
 close it. With Planning Center set up, the lock is also `active` while the service
 state is not known (just after the server starts, and while its reads fail), with
-the reason "A PCO service, if one is live (Planning Center has not answered since
-the server started, or its last read failed)": a restart then cannot tell whether
+the reason "A PCO service, if one is live (Planning Center's service times or live state have not been read since the server started, or a read of them is failing)": a restart then cannot tell whether
 it would interrupt a service. That lasts at most 30 minutes from the start or the
-last good read, whichever is later; past it, a restart or update goes ahead and
+last time the state was known, whichever is later; past it, a restart or update goes ahead and
 says so on `[updater]`, as above. The same check holds the [automatic update](#automatic-updates), the
 [Mac helpers' updates](../kiosk-devices.md#keeping-the-helper-on-the-servers-version)
 and the [public ServiceCue page's](servicecue-on-the-web.md#keeping-it-up-to-date)

@@ -23,7 +23,9 @@
 // Outside a window, with nothing under way, the scheduled hour applies. Not while
 // Planning Center is not answering: a restart inside the scheduled hour ran its
 // first check before Planning Center was read and applied mid-service. An outage,
-// or bad credentials, holds the update, owed, until a read succeeds.
+// or bad credentials, holds the update, owed, for at most 30 minutes from the start
+// or the last time the state was known (service-activity.ts unknownHolds); past
+// that, unknown is not live and the update applies.
 //
 // The operator's Update now is not this gate: it holds only while a service is
 // under way, and can be overridden.

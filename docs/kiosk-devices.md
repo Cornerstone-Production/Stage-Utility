@@ -197,7 +197,7 @@ folder, which the logged-in account owns. Each run:
    version that already failed on that Mac. With Planning Center set up, not until its
    service times and live state have been read: just after the server starts, and
    while Planning Center cannot be reached, a Mac waits, for at most 30 minutes from
-   the start or Planning Center's last good read (then it updates, as
+   the start or the last time the state was known (then it updates, as
    [the server's own update](ops/updates-and-logs.md#automatic-updates) does). **Update now** and **Try
    again** override the switch, the window, not knowing and a past failure, never a
    live service. With no Planning Center there is no window, and a Mac updates within

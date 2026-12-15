@@ -491,7 +491,7 @@ Two backups exist in the app, and they cover different things:
 
 A restore restarts the server, so it takes the [update lock](updates-and-logs.md#the-update-lock):
 while a service is under way, or its state is not known (for at most 30 minutes
-from the start or Planning Center's last good read; see
+from the start or the last time the service state was known; see
 [The update lock](updates-and-logs.md#the-update-lock)), Advanced asks before it
 goes ahead, and the API answers `409 locked` unless the request says
 `override: true`.

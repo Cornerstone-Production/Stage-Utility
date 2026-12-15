@@ -433,12 +433,15 @@ describe("the unknown-state hold lasts 30 minutes", () => {
     assert.equal(lines.filter((l) => /^\[updater\] service state unknown for 30 min .*; updates and restarts go ahead$/.test(l)).length, 1, lines.join("\n"));
   });
 
-  it("a good read restarts the 30 minutes", async (t) => {
+  it("a read that leaves the state known restarts the 30 minutes", async (t) => {
     captureConsole(t, "log", "warn", "error");
     const now = at(t, 31);
+    // The schedule read, with no service near: only the hold can stop the update.
+    serviceWindow.setWindows([]);
     pco.getLive = async () => ({ mode: "none" });
     await stageController.fetchLive();
-    // The read is good, then the next one fails: unknown again, counted from the good read.
+    assert.equal(stageController.serviceTimesKnown(), true);
+    // The next live read fails: unknown again, counted from the read that left it known.
     pco.getLive = async () => { throw new Error("429"); };
     await assert.rejects(() => stageController.fetchLive());
     t.mock.timers.setTime(now.getTime() + 29 * MIN);
@@ -447,7 +450,47 @@ describe("the unknown-state hold lasts 30 minutes", () => {
     assert.equal(scheduled(new Date(now.getTime() + 31 * MIN)).apply, true);
   });
 
-  it("a service known live holds past 30 minutes, and so does one read live before the reads failed", (t) => {
+  // Only a read that leaves the state known restarts the clock. A read that succeeds
+  // while another keeps failing leaves it unknown, and must not re-arm the hold:
+  // that held one partial outage for good, and re-armed another every hour.
+  const LAPSE = /^\[updater\] service state unknown for 30 min .*; updates and restarts go ahead$/;
+  /** Both pollers read at each minute given; the lock holds until 30, then never again, with one lapse line. */
+  async function heldThenReleased(t: TestContext, lines: string[], fail: () => void): Promise<void> {
+    // Known first, so this stretch of not knowing is its own: it starts now.
+    const start = at(t, 0).getTime() + 60 * MIN;
+    t.mock.timers.setTime(start);
+    answering();
+    pco.getLive = async () => ({ mode: "none" });
+    await stageController.refreshServiceWindows();
+    await stageController.fetchLive();
+    assert.equal(stageController.serviceTimesKnown(), true);
+    fail();
+    for (const [min, held] of [[1, true], [29, true], [32, false], [90, false], [150, false], [241, false]] as const) {
+      t.mock.timers.setTime(start + min * MIN);
+      await stageController.refreshServiceWindows();
+      await stageController.fetchLive().catch(() => undefined);
+      assert.equal(stageController.serviceTimesKnown(), false, `the state became known at +${min} min`);
+      assert.equal(restartLock().active, held, `the lock at +${min} min`);
+    }
+    assert.equal(lines.filter((l) => LAPSE.test(l)).length, 1, lines.join("\n"));
+  }
+
+  it("one plan's times failing while the live poll succeeds: held 30 minutes, then released for good", async (t) => {
+    const lines = captureConsole(t, "log", "warn", "error");
+    await heldThenReleased(t, lines, () => answering({ times: "fail" }));
+  });
+
+  it("the live poll failing while the hourly refresh succeeds: held 30 minutes, then released for good", async (t) => {
+    const lines = captureConsole(t, "log", "warn", "error");
+    await heldThenReleased(t, lines, () => { pco.getLive = async () => { throw new Error("429"); }; });
+  });
+
+  it("the whole refresh failing while the live poll succeeds: held 30 minutes, then released for good", async (t) => {
+    const lines = captureConsole(t, "log", "warn", "error");
+    await heldThenReleased(t, lines, () => { pco.listServiceTypes = async () => { throw new Error("503"); }; });
+  });
+
+  it("a service known live holds past 30 minutes, and so does one read live before the reads failed", async (t) => {
     serviceWindow.setWindows([]);
     const started = new Date(Date.now()).toISOString();
     ctl.lastLive = { mode: "item", currentItemId: "item-1", serviceTimeStartsAt: started, liveStartAt: started };
@@ -461,6 +504,17 @@ describe("the unknown-state hold lasts 30 minutes", () => {
     t.mock.timers.setTime(now.getTime());
     assert.deepEqual(scheduled(now), { apply: false, why: "live" });
     assert.deepEqual(restartLock(), { active: true, reasons: ["A PCO service is live"] });
+    // Its wait line names the service, and does not promise the 30 minutes are all it waits.
+    const lines = captureConsole(t, "log", "warn", "error");
+    ctl.state = { ...ctl.state, autoUpdate: { mode: "auto-full", dayOfWeek: null, hour: zonedParts(now.getTime()).hour } };
+    const u = updater as unknown as Record<string, unknown>;
+    const realCheck = u.checkForUpdate;
+    u.checkForUpdate = async () => ({ behind: 1 });
+    t.after(() => { u.checkForUpdate = realCheck; });
+    (stageController as unknown as { updateOwed: unknown }).updateOwed = null;
+    await (stageController as unknown as { updateCheckTick(n: Date): Promise<void> }).updateCheckTick(now);
+    const said = lines.filter((l) => l.startsWith("[stage-controller] auto-update waits:"));
+    assert.deepEqual(said, ["[stage-controller] auto-update waits: a service is under way (A PCO service is live); it applies at the first check after it is not, outside a service window"]);
   });
 
   it("with Planning Center not set up, nothing is ever held", (t) => {
