@@ -420,6 +420,16 @@ release PR from `beta` to `main` therefore shows no CI job of its own: its
 Chain them with `&&`, not `;`. With `;` a failure scrolls past and the commit
 lands anyway — that is how a type error once reached `beta`.
 
+While working, run `npm run test:affected` in place of the full suite. It runs only
+the test files that import a file your branch changed, directly or through any chain
+of imports (against `origin/beta`, plus uncommitted and untracked files; `--base <ref>` picks another base,
+`--list` prints the selection and runs nothing, and file paths after it stand in for
+the changes). It runs the whole suite, saying why on one line, when it cannot be sure:
+a changed `package.json`, lockfile or tsconfig, the test runner or what it loads, a
+deleted file, or a non-documentation file nothing imports. It follows imports only, so a
+test that reads or spawns a file at run time is missed: the full `npm test` stays the
+gate before a pull request, and is what CI runs.
+
 Green is not finished. Two more questions, answered in the PR body:
 
 - **Do the docs still describe this correctly?** A new integration, layout
