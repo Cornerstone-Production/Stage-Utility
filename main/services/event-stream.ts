@@ -224,9 +224,35 @@ export function hasNamedSubscriber(channel: string): boolean {
   }
   return false;
 }
-// At load, not in start(): nothing about it needs a listening socket, and a
-// test of the wiring can then drive handleRequest() without binding a port.
+// At load, not in startEventStream(): none of it needs a listening socket, a test
+// of the wiring can drive handleRequest() without binding a port, and a server
+// started again after a stop does not register a second broadcast listener, which
+// sent every frame twice.
 setNamedSubscriberCheck(hasNamedSubscriber);
+// Let producers idle when nothing is watching their channel: true if any client
+// is subscribed to it, or any client hasn't reported a filter yet (wants all).
+setSubscriberCheck((channel) => countSubscribers(channel) > 0);
+// The same walk, counted. A producer that names its subscriber count in the
+// log needs the number; everything else asks the boolean above.
+setSubscriberCount(countSubscribers);
+addBroadcastListener((channel, payload, serialized) => {
+  // Poll clients collect from a replay buffer rather than a held stream.
+  // A no-op when none are attached, so an appliance with only SSE clients
+  // pays nothing for this.
+  eventPoll.record(channel, payload, serialized);
+  let frame: string | null = null; // serialize at most once, only if a client wants it
+  for (const client of sseClients) {
+    const cid = resCid.get(client);
+    const chans = cid ? channelReports.get(cid) : undefined;
+    if (chans && !chans.has(channel)) continue; // client filtered this channel out
+    if (frame === null) frame = `event: ${channel}\ndata: ${serialized ?? JSON.stringify(payload)}\n\n`;
+    if (!sseWriteFrame(client, frame)) {
+      sseClients.delete(client);
+      if (cid) channelReports.release(cid, client);
+      client.destroy();
+    }
+  }
+});
 
 /**
  * Where a hello-burst frame goes.
@@ -382,38 +408,8 @@ function helloSnapshot(): PollFrame[] {
 
 let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
-/**
- * Register the transport with the broadcaster and start the heartbeat. Called by
- * RemoteServer.start(); a test of the wiring that only needs the burst or the
- * counts at load does not need it.
- */
+/** Start the heartbeat. Called by RemoteServer.start(). */
 export function startEventStream(): void {
-  // Let producers idle when nothing is watching their channel: true if any client
-  // is subscribed to it, or any client hasn't reported a filter yet (wants all).
-  setSubscriberCheck((channel) => countSubscribers(channel) > 0);
-  // The same walk, counted. A producer that names its subscriber count in the
-  // log needs the number; everything else asks the boolean above.
-  setSubscriberCount(countSubscribers);
-
-  addBroadcastListener((channel, payload, serialized) => {
-    // Poll clients collect from a replay buffer rather than a held stream.
-    // A no-op when none are attached, so an appliance with only SSE clients
-    // pays nothing for this.
-    eventPoll.record(channel, payload, serialized);
-    let frame: string | null = null; // serialize at most once, only if a client wants it
-    for (const client of sseClients) {
-      const cid = resCid.get(client);
-      const chans = cid ? channelReports.get(cid) : undefined;
-      if (chans && !chans.has(channel)) continue; // client filtered this channel out
-      if (frame === null) frame = `event: ${channel}\ndata: ${serialized ?? JSON.stringify(payload)}\n\n`;
-      if (!sseWriteFrame(client, frame)) {
-        sseClients.delete(client);
-        if (cid) channelReports.release(cid, client);
-        client.destroy();
-      }
-    }
-  });
-
   // Heartbeat: ping every open stream so idle intermediaries don't drop it and so
   // half-open/stalled clients get reaped (write fails or backs up → dropped).
   heartbeatTimer = setInterval(writeSseHeartbeats, SSE_HEARTBEAT_MS);
