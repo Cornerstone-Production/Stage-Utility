@@ -312,6 +312,9 @@ const REQUEST_FACING = [
   // Run by POST /api/stageplots/venues/:id/publish and the rest: its lines name a venue's
   // name, the page's host and whatever the page or the network said back. Never the secret.
   "stageplots-publish.ts",
+  // Its one line names a build file it could not read, a path under the build
+  // directory taken from a GET's URL.
+  "static-files.ts",
   "timers.ts",
   // Its change line names a metric typed into POST /api/history/trends-prefs;
   // scrubbed, and the value must also match a fixed shape.
@@ -744,6 +747,8 @@ function requestFacingFiles(): string[] {
     path.join(HERE, "stageplots-files.ts"),
     // Its lines name a venue typed into the editor and what the page said back; see REQUEST_FACING.
     path.join(HERE, "stageplots-publish.ts"),
+    // Names an unreadable build file from a GET's URL; see REQUEST_FACING.
+    path.join(HERE, "static-files.ts"),
     // A cadence it clamps can come from a setting an HTTP body saved.
     path.join(HERE, "timers.ts"),
     // Its change line names a metric typed into POST /api/history/trends-prefs.
