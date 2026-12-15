@@ -339,6 +339,49 @@ describe("disarm when its save fails", () => {
     assert.equal(automationEngine.getSettings().disarmed, true, "a failed save re-armed automation");
   });
 
+  /** saveSettings held until `release()`, then the real one. */
+  function holdSaves(t: import("node:test").TestContext): { release: () => void; calls: () => number } {
+    const real = automationStore.saveSettings.bind(automationStore);
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    const m = t.mock.method(automationStore, "saveSettings", async (patch: Parameters<typeof real>[0]) => {
+      await gate;
+      return real(patch);
+    });
+    return { release, calls: () => m.mock.callCount() };
+  }
+
+  test("a disarm takes effect before a slow save lands", async (t) => {
+    await ruleFiringOnServiceStart({ action: { id: "test.record", params: {} } });
+    sent.length = 0;
+    const saves = holdSaves(t);
+    const disarming = automationEngine.setSettings({ disarmed: true });
+    assert.equal(automationEngine.getSettings().disarmed, true, "disarm waited for its save");
+    await automationEngine.__handleBroadcast("pco:live", live("preservice"), NOW);
+    await automationEngine.__handleBroadcast("pco:live", live("item"), NOW + 1000);
+    assert.deepEqual(sent, [], "a rule fired while the disarm was being saved");
+    saves.release();
+    await disarming;
+    assert.equal(automationEngine.getSettings().disarmed, true);
+  });
+
+  test("overlapping saves lose nothing, and memory never re-arms in between", async (t) => {
+    await automationEngine.setSettings({ simulate: true, disarmed: false });
+    const saves = holdSaves(t);
+    const leaveSimulate = automationEngine.setSettings({ simulate: false });
+    // After that save has started, so it does not carry the disarm.
+    while (saves.calls() < 1) await new Promise((r) => setImmediate(r));
+    const disarm = automationEngine.setSettings({ disarmed: true });
+    assert.equal(automationEngine.getSettings().disarmed, true);
+    saves.release();
+    await leaveSimulate;
+    assert.equal(automationEngine.getSettings().disarmed, true, "memory re-armed when the first save answered");
+    await disarm;
+    assert.deepEqual(automationEngine.getSettings(), { simulate: false, disarmed: true });
+    const disk = await automationStore.loadSettings();
+    assert.deepEqual({ simulate: disk.simulate, disarmed: disk.disarmed }, { simulate: false, disarmed: true });
+  });
+
   test("and the next save that works writes the disarm rather than undoing it", async (t) => {
     const save = t.mock.method(automationStore, "saveSettings", async () => {
       throw new Error("ENOSPC: no space left on device");

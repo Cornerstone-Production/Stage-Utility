@@ -173,6 +173,8 @@ class AutomationEngine {
   /** Set at init when the rules file could not be read: see assertRulesRead(). */
   private rulesUnread: StoreReadError | null = null;
   private settings: AutomationSettings = { simulate: true, disarmed: false };
+  /** A disarm or simulate-on in effect in memory and not yet on disk. See setSettings. */
+  private owedSettings: Partial<AutomationSettings> = {};
   /** Last snapshot seen per channel. Absent = not yet seeded. */
   private prev = new Map<string, unknown>();
   private lastFiredAt = new Map<string, number>();
@@ -216,6 +218,7 @@ class AutomationEngine {
     this.rulesLoaded = true;
     this.rulesUnread = automationStore.rulesUnreadable();
     this.settings = await automationStore.loadSettings();
+    this.owedSettings = {};
     // The rules file is not always something this app wrote. A restored config
     // archive, a hand edit, a merge of two installs: all three land here
     // unchecked, and until now the ONLY validation a cue ever got was on the
@@ -358,23 +361,40 @@ class AutomationEngine {
 
   /**
    * Disarming and turning simulate on stop devices being driven, so they take
-   * effect at once and stay in effect if the save fails; the failure goes back to
-   * the caller. Arming and leaving simulate wait for the save.
+   * effect at once and stay in effect if their save fails, until a later save
+   * writes them or a later patch turns them off. Arming and leaving simulate
+   * wait for their save. Each save writes its own patch and any disarm or
+   * simulate-on still owed, never the whole of memory, so overlapping calls lose
+   * nothing: the store applies the patches in call order.
    */
   async setSettings(patch: Partial<AutomationSettings>): Promise<AutomationSettings> {
     const safer: Partial<AutomationSettings> = {
       ...(patch.disarmed === true ? { disarmed: true } : {}),
       ...(patch.simulate === true ? { simulate: true } : {}),
     };
-    this.settings = { ...this.settings, ...safer };
-    try {
-      // The whole of what memory holds, so a disarm whose own save failed is
-      // written by the next save rather than undone by it.
-      this.settings = await automationStore.saveSettings({ ...this.settings, ...patch });
-    } catch (e) {
-      // Again after the await: a save that resolved meanwhile may have set it back.
+    // A later patch to a key supersedes what was owed on it.
+    const owed = { ...this.owedSettings };
+    for (const key of Object.keys(patch) as (keyof AutomationSettings)[]) delete owed[key];
+    this.owedSettings = { ...owed, ...safer };
+    if (Object.keys(safer).length > 0) {
       this.settings = { ...this.settings, ...safer };
-      if (Object.keys(safer).length > 0) {
+      broadcast("automation:settings", this.getSettings());
+    }
+    return this.saveSettingsTurn(patch);
+  }
+
+  private async saveSettingsTurn(patch: Partial<AutomationSettings>): Promise<AutomationSettings> {
+    const writing = { ...this.owedSettings };
+    try {
+      const saved = await automationStore.saveSettings({ ...writing, ...patch });
+      for (const key of Object.keys(writing) as (keyof AutomationSettings)[]) {
+        if (this.owedSettings[key] === saved[key]) delete this.owedSettings[key];
+      }
+      // What was asked for while this save ran stays in effect over it.
+      this.settings = { ...saved, ...this.owedSettings };
+    } catch (e) {
+      this.settings = { ...this.settings, ...this.owedSettings };
+      if (Object.keys(this.owedSettings).length > 0) {
         console.warn(`[automation] settings not saved, applied until a restart: ${scrubCause(errorMessage(e))}`);
       } else {
         console.warn(`[automation] settings not saved, unchanged: ${scrubCause(errorMessage(e))}`);
