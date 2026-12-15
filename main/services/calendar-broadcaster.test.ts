@@ -377,7 +377,8 @@ describe("what the grid is built from changing", () => {
     pcoService.configure("app-1", "secret-1");
     await startedRead();
     reads = 0;
-    pcoService.configure("app-1", "secret-1", "service-time");
+    pcoService.setCountdownTarget("service-time");
+    pcoService.configure("app-1", "secret-1");
     assert.equal(await startedRead(), false);
     assert.equal(reads, 0);
   });

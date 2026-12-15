@@ -89,8 +89,7 @@ import type { PlanSwitcherMode, UpcomingPlan, UpcomingPlansDTO } from "../types/
 import type { AutoUpdateSettings, ChargerBayDTO, DisplayInfo, LayoutDTO, LayoutObject, Output, PcoAttachmentDTO, PcoLiveDTO, PlanDTO, PlanItemDTO, PlanItemsDTO, ReconnectSchedule, ResolvedOutput, ServiceCueConfig, ServiceCueLayout, ServiceCueRundownDTO, ServiceTypeDTO, Slot, SlotBoardDTO, SlotDevice, SlotBoardMeta, SlotBoardShownOn, BoardCheckDTO, SlotPreset, SlotsLayout, SlotsPreviewDTO, SlotsPreviewTarget, SlotsScope, SlotTargetsDTO, ViewSlotsLayout, StageState, RolloverHeld, BaptismAutoStart, TaperWindow, TeamMemberDTO, TeamPositionDTO, TypedTeamPositionDTO, AllTeamPositionsDTO, View, ViewKind } from "../types/stage.js";
 import { CHARGER_BAYS_CHANNEL, WIRELESS_STATUS_CHANNEL, type DeviceStatus } from "../types/devices.js";
 import { broadcast, channelHasSubscribers, channelInDemand } from "./broadcaster.js";
-import { pcoService } from "./pco-service.js";
-import { PcoNotConfigured } from "./pco-path.js";
+import { pcoService, type PcoAccount } from "./pco-service.js";
 import { presetsStore } from "./presets-store.js";
 import { PrepTagBook } from "./pco-prep-tags.js";
 import { resolveSlots, stripResolvedFields, unrosteredPersonIds, type AvatarFit } from "./slot-resolver.js";
@@ -1301,13 +1300,11 @@ export class StageController {
   // ── Service type ──────────────────────────────────────────────────────
 
   async listServiceTypes(): Promise<ServiceTypeDTO[]> {
-    this.assertPco();
-    return pcoService.listServiceTypes();
+    return pcoService.listServiceTypes(pcoService.account());
   }
 
   async setServiceType(id: string): Promise<StageState> {
-    this.assertPco();
-    const types = await pcoService.listServiceTypes();
+    const types = await pcoService.listServiceTypes(pcoService.account());
     const found = types.find((t) => t.id === id);
     if (!found) throw new Error(`Service type ${id} not found`);
 
@@ -1344,12 +1341,12 @@ export class StageController {
    * shorter list for the whole one reads `recentFailed`.
    */
   private async readPlans(serviceTypeId: string): Promise<{ plans: PlanDTO[]; recentFailed: boolean }> {
-    this.assertPco();
+    const acct = pcoService.account();
     let recentFailed = false;
     // Said once per outage of the type, not once per list: every open picker asks.
     const key = `recent:${serviceTypeId}`;
     const [past, future] = await Promise.all([
-      pcoService.listRecentPlans(serviceTypeId).then(
+      pcoService.listRecentPlans(serviceTypeId, undefined, acct).then(
         (plans) => {
           const back = this.plansOutage.ok(key, Date.now());
           if (back.log) console.log(`[plans] the last 30 days of plans for service type ${scrub(serviceTypeId)} can be read again${scrub(back.note)}`);
@@ -1366,7 +1363,7 @@ export class StageController {
           return [] as PlanDTO[];
         },
       ),
-      pcoService.listUpcomingPlans(serviceTypeId),
+      pcoService.listUpcomingPlans(serviceTypeId, acct),
     ]);
     // Oldest → newest, and de-duplicated: a plan happening today can come back
     // from both filters depending on where PCO draws the line.
@@ -1391,12 +1388,11 @@ export class StageController {
    *
    * @param upcoming the type's upcoming plans, when the caller already holds them.
    */
-  private async findPlan(serviceTypeId: string, id: string, upcoming?: PlanDTO[]): Promise<PlanDTO | null> {
-    this.assertPco();
-    const ahead = upcoming ?? (await pcoService.listUpcomingPlans(serviceTypeId));
+  private async findPlan(serviceTypeId: string, id: string, upcoming?: PlanDTO[], acct = pcoService.account()): Promise<PlanDTO | null> {
+    const ahead = upcoming ?? (await pcoService.listUpcomingPlans(serviceTypeId, acct));
     const found = ahead.find((p) => p.id === id);
     if (found) return found;
-    const recent = await pcoService.listRecentPlans(serviceTypeId);
+    const recent = await pcoService.listRecentPlans(serviceTypeId, undefined, acct);
     return recent.find((p) => p.id === id) ?? null;
   }
 
@@ -1588,10 +1584,10 @@ export class StageController {
    *  selected in the app (`state.serviceTypeId`) when none is. The slot editor
    *  asks for the type it is EDITING, which is not always the selected one. */
   async listTeamPositions(serviceTypeId?: string): Promise<TeamPositionDTO[]> {
-    this.assertPco();
+    const acct = pcoService.account();
     const id = serviceTypeId ?? this.state.serviceTypeId;
     if (!id) return [];
-    return pcoService.listTeamPositions(id);
+    return pcoService.listTeamPositions(id, acct);
   }
 
   /**
@@ -1603,14 +1599,14 @@ export class StageController {
    * one per call, not one per type, so an outage is one line.
    */
   async listAllTeamPositions(): Promise<AllTeamPositionsDTO> {
-    this.assertPco();
-    const types = await pcoService.listServiceTypes();
+    const acct = pcoService.account();
+    const types = await pcoService.listServiceTypes(acct);
     const positions: TypedTeamPositionDTO[] = [];
     const failed: string[] = [];
     const reasons: string[] = [];
     for (const t of types) {
       try {
-        const rows = await pcoService.listTeamPositions(t.id);
+        const rows = await pcoService.listTeamPositions(t.id, acct);
         for (const r of rows) positions.push({ ...r, serviceTypeId: t.id, serviceTypeName: t.name });
       } catch (err) {
         failed.push(t.name);
@@ -1698,13 +1694,9 @@ export class StageController {
    * rejects the action (e.g. the account isn't a live controller).
    */
   async controlLive(direction: "next" | "previous"): Promise<void> {
-    if (!pcoService.configured) throw new PcoNotConfigured();
+    const acct = pcoService.account();
     if (!this.state.serviceTypeId || !this.state.planId) throw new Error("No plan selected");
-    await pcoService.controlLive(
-      this.state.serviceTypeId,
-      this.state.planId,
-      direction,
-    );
+    await pcoService.controlLive(this.state.serviceTypeId, this.state.planId, direction, acct);
   }
 
   // ── Plan attachments (e.g. stage plot) ──────────────────────────────────
@@ -1746,12 +1738,12 @@ export class StageController {
    * or none (the items' own order). The note-categories route and Home's row read the
    * categories themselves, and still fail.
    */
-  private noteCategoryOrder(serviceTypeId: string): Promise<string[]> {
+  private noteCategoryOrder(serviceTypeId: string, acct = pcoService.account()): Promise<string[]> {
     return this.rundownPart({
       what: "note categories",
       serviceTypeId,
       keep: serviceTypeId,
-      read: () => pcoService.listItemNoteCategories(serviceTypeId),
+      read: () => pcoService.listItemNoteCategories(serviceTypeId, acct),
       none: { value: [], without: "their columns in the order the items use them" },
     });
   }
@@ -2149,8 +2141,10 @@ export class StageController {
       planDates: null, items: [], noteCategories: [], serviceTimes: [], timeZone: null, isActivePlan: false, isDefaultPlan: true,
     };
     if (!pcoService.configured || !serviceTypeId) return empty;
+    // One account for every read below, as the live reading takes one.
+    const acct = pcoService.account();
 
-    const plans = await pcoService.listUpcomingPlans(serviceTypeId);
+    const plans = await pcoService.listUpcomingPlans(serviceTypeId, acct);
     const isActiveType = serviceTypeId === this.state.serviceTypeId;
 
     /**
@@ -2163,7 +2157,7 @@ export class StageController {
      * plan was no longer the active one. Nobody would read that as "wrong plan";
      * it just looks like the service has not started.
      */
-    const resolve = (id: string): Promise<PlanDTO | null> => this.findPlan(serviceTypeId, id, plans);
+    const resolve = (id: string): Promise<PlanDTO | null> => this.findPlan(serviceTypeId, id, plans, acct);
 
     // The plan this page follows when nothing is asked for: the app's own plan on
     // the active type, if it still resolves. When it does not, the default falls
@@ -2199,32 +2193,29 @@ export class StageController {
 
     // serviceTypes is cached for 15 minutes, so pulling the item row colors here
     // costs nothing — the colors ride along on a request already being made.
-    // Taken with the reads below, in the same turn, so a part's last good answer is kept
-    // for the account that read it.
-    const account = String(pcoService.accountId);
     const [items, categories, serviceTimes, timeZone, serviceTypes] = await Promise.all([
-      pcoService.listPlanItems(serviceTypeId, plan.id),
-      this.noteCategoryOrder(serviceTypeId),
+      pcoService.listPlanItems(serviceTypeId, plan.id, acct),
+      this.noteCategoryOrder(serviceTypeId, acct),
       this.rundownPart({
         what: "service times",
         serviceTypeId,
         keep: plan.id,
-        read: () => pcoService.listPlanServiceTimes(serviceTypeId, plan.id),
+        read: () => pcoService.listPlanServiceTimes(serviceTypeId, plan.id, acct),
         none: { value: [] as string[], without: "with no service times to anchor the projected clock" },
       }),
       // Org-wide, so one outage however many types ask. Never read: the app's own zone.
       this.rundownPart<string | null>({
         what: "the time zone",
         serviceTypeId: null,
-        keep: account,
-        read: () => pcoService.listOrgTimeZone(),
+        keep: acct.appId,
+        read: () => pcoService.listOrgTimeZone(acct),
         none: { value: appTimeZone(), without: "in this server's time zone" },
       }),
       this.rundownPart({
         what: "service types",
         serviceTypeId: null,
-        keep: account,
-        read: () => pcoService.listServiceTypes(),
+        keep: acct.appId,
+        read: () => pcoService.listServiceTypes(acct),
         none: { value: [] as ServiceTypeDTO[], without: "with no item row colours" },
       }),
     ]);
@@ -2287,14 +2278,9 @@ export class StageController {
     attachmentId: string,
     opts?: { fresh?: boolean; version?: string },
   ): Promise<{ url: string; contentType: string | null }> {
-    if (!pcoService.configured) throw new PcoNotConfigured();
+    const acct = pcoService.account();
     if (!this.state.serviceTypeId || !this.state.planId) throw new Error("No plan selected");
-    return pcoService.openAttachment(
-      this.state.serviceTypeId,
-      this.state.planId,
-      attachmentId,
-      opts,
-    );
+    return pcoService.openAttachment(this.state.serviceTypeId, this.state.planId, attachmentId, opts, acct);
   }
 
   /** Plan id we've already auto-advanced away from, so rollover fires once. */
@@ -2434,10 +2420,10 @@ export class StageController {
   }
 
   async setPlan(id: string): Promise<StageState> {
-    this.assertPco();
+    const acct = pcoService.account();
     if (!this.state.serviceTypeId) throw new Error("No service type selected");
     // Any plan the manual picker offers, the last 30 days included.
-    const found = await this.findPlan(this.state.serviceTypeId, id);
+    const found = await this.findPlan(this.state.serviceTypeId, id, undefined, acct);
     if (!found) throw new Error(`Plan ${id} not found`);
 
     console.log(`[stage-controller] setPlan → ${scrub(id)} (${scrub(found.title)})`);
@@ -2446,12 +2432,10 @@ export class StageController {
   }
 
   async selectNextPlan(): Promise<StageState> {
-    this.assertPco();
+    const acct = pcoService.account();
     if (!this.state.serviceTypeId) throw new Error("No service type selected");
 
-    const plans = await pcoService.listUpcomingPlans(
-      this.state.serviceTypeId,
-    );
+    const plans = await pcoService.listUpcomingPlans(this.state.serviceTypeId, acct);
 
     if (plans.length === 0) {
       console.log("[stage-controller] selectNextPlan: no upcoming plans");
@@ -2485,7 +2469,7 @@ export class StageController {
    * meanwhile: with `from` it applies nothing once either has happened.
    */
   async selectGlobalNextPlan(opts: { surfaceHold?: boolean; from?: string } = {}): Promise<StageState> {
-    this.assertPco();
+    const acct = pcoService.account();
     // The plan the scan expects to find followed, until it changes it itself.
     let expected: string | null | undefined = opts.from;
     const overtaken = (): boolean => {
@@ -2495,7 +2479,7 @@ export class StageController {
     };
     console.log("[stage-controller] selectGlobalNextPlan — scanning allowed service types");
 
-    const allTypes = await pcoService.listServiceTypes();
+    const allTypes = await pcoService.listServiceTypes(acct);
     const allowed = this.state.allowedServiceTypeIds;
     const candidates =
       allowed.length === 0
@@ -2516,7 +2500,7 @@ export class StageController {
 
     for (const type of candidates) {
       try {
-        const plans = await pcoService.listUpcomingPlans(type.id);
+        const plans = await pcoService.listUpcomingPlans(type.id, acct);
         const recovered = this.plansOutage.ok(`hold:${type.id}`, Date.now());
         if (recovered.log) {
           console.log(`[plans] ${scrub(type.name)}'s plans can be read again; auto mode follows the nearest plan again${scrub(recovered.note)}`);
@@ -2586,7 +2570,7 @@ export class StageController {
     // plan holds, and moves only to one another type reports live now.
     const heldReason = this.state.planId && this.state.serviceTypeId ? failures.get(this.state.serviceTypeId) : undefined;
     if (best && heldReason !== undefined && !(await this.followedPlanOverSaid())) {
-      const live = await this.liveElsewhere(answered);
+      const live = await this.liveElsewhere(answered, acct);
       if (!live.candidate) return overtaken() ? this.state : this.holdFollowedPlan(candidates, heldReason, live.why, opts.surfaceHold === true);
       console.log(
         `[plans] following ${scrub(live.candidate.type.name)}'s plan ${scrub(live.candidate.plan.id)} (${scrub(live.candidate.plan.title)}), live in Planning Center, while the followed plan's service type cannot be read`,
@@ -2628,7 +2612,7 @@ export class StageController {
    * itself settles it without asking: switching away from a running service would
    * stop its recording. Asked only on that path, never on a normal poll.
    */
-  private async liveElsewhere(answered: Candidate[]): Promise<{ candidate: Candidate | null; why: string }> {
+  private async liveElsewhere(answered: Candidate[], acct: PcoAccount): Promise<{ candidate: Candidate | null; why: string }> {
     // A stale reading counts while its service is near now: the followed type
     // failing is exactly when its live read fails too.
     if (this.followedPlanLive()) {
@@ -2638,7 +2622,7 @@ export class StageController {
     const bySoonest = [...answered].sort((a, b) => (a.plan.sortDate ?? "\uffff").localeCompare(b.plan.sortDate ?? "\uffff"));
     for (const c of bySoonest) {
       try {
-        const live = await pcoService.getLive(c.type.id, c.plan.id);
+        const live = await pcoService.getLive(c.type.id, c.plan.id, acct);
         // What a recorder would start on: in an item, and near now. Stepping
         // through next week's plan in Planning Center Live is not a service.
         if (serviceRunning(live) && shouldRecordLive(live, false)) return { candidate: c, why: "" };
@@ -3763,10 +3747,11 @@ export class StageController {
       serviceWindow.setWindows([]);
       return;
     }
+    const acct = pcoService.account();
     const { leadMin, tailMin } = this.state.reconnectSchedule;
     const leadMs = leadMin * 60_000, tailMs = tailMin * 60_000;
     try {
-      const allTypes = await pcoService.listServiceTypes();
+      const allTypes = await pcoService.listServiceTypes(acct);
       const allowed = this.state.allowedServiceTypeIds;
       const types = allowed.length ? allTypes.filter((t) => allowed.includes(t.id)) : allTypes;
       const windows: { open: number; close: number }[] = [];
@@ -3790,7 +3775,7 @@ export class StageController {
       };
       for (const t of types) {
         let listed = true;
-        const plans = await pcoService.listUpcomingPlans(t.id).catch(() => {
+        const plans = await pcoService.listUpcomingPlans(t.id, acct).catch(() => {
           gaps++;
           listed = false;
           return [] as PlanDTO[];
@@ -3805,7 +3790,7 @@ export class StageController {
         for (const p of next) {
           const key = `${t.id}:${p.id}`;
           let read = true;
-          const times = await pcoService.listPlanTimes(t.id, p.id).catch(() => {
+          const times = await pcoService.listPlanTimes(t.id, p.id, acct).catch(() => {
             gaps++;
             read = false;
             return [];
@@ -6463,12 +6448,6 @@ export class StageController {
    */
   private allocateViewId(existing: readonly View[] = this.state.views): Promise<string> {
     return settingsStore.allocateIds("view", (next) => next(existing.map((v) => v.id)));
-  }
-
-  private assertPco(): void {
-    if (!pcoService.configured) {
-      throw new PcoNotConfigured();
-    }
   }
 
   /**

@@ -1876,8 +1876,7 @@ class IntegrationManager {
           return { ok: false, message: "App ID and Secret are required" };
         }
         // Test by listing service types — minimal request.
-        const types = await pcoService.withCredentials(appId, secret).listServiceTypes();
-        const msg = `Connected — found ${types.length} service type(s)`;
+        const msg = `Connected — found ${await pcoService.checkCredentials(appId, secret)} service type(s)`;
         this.setConnectionState("planning-center", "connected", msg);
         this.broadcastStates();
         return { ok: true, message: msg };
@@ -2578,7 +2577,8 @@ class IntegrationManager {
     const secret = await this.getPcoSecret();
     const settings = await settingsStore.load();
     const target = settings.integrationConfigs?.["planning-center"]?.countdownTarget === "service-time" ? "service-time" : "plan-start";
-    pcoService.configure(appId, secret, target);
+    pcoService.setCountdownTarget(target);
+    pcoService.configure(appId, secret);
 
     if (!appId || !secret) {
       this.setConnectionState("planning-center", "disconnected", null);
@@ -2664,7 +2664,7 @@ class IntegrationManager {
     }
     let answer: { ok: true; types: number } | { ok: false; message: string };
     try {
-      answer = { ok: true, types: (await pcoService.withCredentials(appId, secret).listServiceTypes()).length };
+      answer = { ok: true, types: await pcoService.checkCredentials(appId, secret) };
     } catch (err) {
       answer = { ok: false, message: errorMessage(err) };
     }
