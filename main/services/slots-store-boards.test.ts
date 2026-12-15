@@ -58,16 +58,21 @@ describe("a restored slots.json", () => {
     assert.equal((await check({ version: 3, defaults: { "display-1": { st: [] } }, overrides: {} })).ok, true);
   });
 
-  it("is refused with a board that has no name", async () => {
-    const r = await check(v4({ "b-1": { name: "  ", columnWidthIn: null } }));
-    assert.equal(r.ok, false);
-    assert.match(String((r as { reason?: string }).reason), /slot board b-1 has no name/);
+  // A file this server saved must restore: a blank name or a bad width is
+  // restored as a load reads it (the board id; no width), never refused.
+  const board = async (b: Record<string, unknown>) => {
+    const r = await check(v4({ "b-1": b }));
+    assert.equal(r.ok, true, (r as { reason?: string }).reason);
+    return ((r as { value: { boards: Record<string, { name: unknown; columnWidthIn: unknown }> } }).value.boards)["b-1"]!;
+  };
+
+  it("restores a board that has no name under its id", async () => {
+    assert.equal((await board({ name: "  ", columnWidthIn: null })).name, "b-1");
   });
 
-  it("is refused with a column width that is not a positive number", async () => {
+  it("restores a column width that is not a positive number as none", async () => {
     for (const w of [0, -1, "3.49", Number.POSITIVE_INFINITY]) {
-      const r = await check(v4({ "b-1": { name: "Left", columnWidthIn: w } }));
-      assert.equal(r.ok, false, `accepted a width of ${String(w)}`);
+      assert.equal((await board({ name: "Left", columnWidthIn: w })).columnWidthIn, null, `width ${String(w)}`);
     }
   });
 
