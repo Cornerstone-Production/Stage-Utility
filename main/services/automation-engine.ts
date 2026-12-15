@@ -870,16 +870,21 @@ class AutomationEngine {
       // against it is answered from before the press it is repeating.
       // A repeat of a press still being sent joins it: it waits, and answers with
       // how that press ended rather than "just pressed" for a press that failed.
-      const joined = async (): Promise<CueCallResult | null> => {
+      // Checked without awaiting, so a call that does not join keeps going in the
+      // same turn; only a call that joins waits, and it then answers and returns.
+      const sameInFlight = (): Pressing | null => {
         const sending = this.pressing.get(desired.base);
-        if (sending?.want !== desired.want) return null;
+        return sending?.want === desired.want ? sending : null;
+      };
+      const join = async (sending: Pressing): Promise<CueCallResult> => {
         const first = await sending.done;
         if (first.ok) return skip(`already ${desired.want} (just pressed)`);
+        this.log(rule, "failed", `joined a press that failed: ${first.detail}`, opts.caller);
         console.warn(`[cues] ${scrub(said)} by ${scrub(opts.caller)}: joined a press that failed`);
         return { status: 200, body: { ok: false, detail: first.detail, outcome: "failed" } };
       };
-      const joinedFirst = await joined();
-      if (joinedFirst) return joinedFirst;
+      const sendingFirst = sameInFlight();
+      if (sendingFirst) return join(sendingFirst);
       let command = this.commanded(desired.base, now);
       if (command === desired.want) {
         // No read: nothing the variable could say would change this, and a
@@ -892,13 +897,17 @@ class AutomationEngine {
       // After the await, everything is asked again of the rule as it stands now:
       // it may have been deleted, switched off or disarmed, and a press of this
       // pair may have started. Nothing awaits from here to the press.
+      //
+      // A command deleted meanwhile answers 404, as a call naming it after the
+      // delete would: it no longer exists, where a disarmed or switched-off one
+      // still does and is refused 409.
       const current = this.rulesWithBuiltins().find((r) => r.id === rule.id);
       if (!current) return unknown();
       rule = current;
       const refusedNow = refusal(rule);
       if (refusedNow) return refusedNow;
-      const joinedLater = await joined();
-      if (joinedLater) return joinedLater;
+      const sendingLater = sameInFlight();
+      if (sendingLater) return join(sendingLater);
       command = this.commanded(desired.base, now);
       if (command === desired.want) return skip(`already ${desired.want} (just pressed)`);
       state = read.state;

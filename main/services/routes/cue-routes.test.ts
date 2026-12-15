@@ -2954,6 +2954,25 @@ describe("a bound cue does not press when the device is already there", () => {
     }
   });
 
+  test("deleted while the state is being read: 404, as a call after the delete, nothing pressed", async () => {
+    await withPair();
+    variables.projectors_state = "off";
+    const on = automationEngine.listRules().find((r) => r.name === "projectors_on")!;
+    const read = holdCompanion(/custom-variable/);
+    try {
+      const pending = call("projectors_on");
+      await read.arrived;
+      await automationEngine.removeRule(on.id);
+      read.release();
+      const r = await pending;
+      assert.equal(r.status, 404);
+      assert.equal(String((r.json as Record<string, unknown>).reason), "unknown");
+      assert.equal(presses.length, 0, "a call pressed a command deleted during its read");
+    } finally {
+      read.restore();
+    }
+  });
+
   test("a repeat while the first press is still in flight presses once, at cooldown 0", async () => {
     // The press is recorded as commanded only once it returns, so a repeat that
     // arrived while it was in flight read the pre-press "off" and pressed the
@@ -2994,6 +3013,13 @@ describe("a bound cue does not press when the device is already there", () => {
       const body = (await pending).json as Record<string, unknown>;
       assert.equal(body.ok, false, `the repeat answered ${JSON.stringify(body)}`);
       assert.equal(body.skipped, undefined);
+      // Every call is in the Activity log, a joined one included.
+      const joined = automationLog.list().filter((e) => /joined a press that failed/.test(e.detail));
+      assert.deepEqual(
+        joined.map((e) => [e.outcome, e.caller]),
+        [["failed", "Home Assistant"]],
+        "the joined call left no Activity log entry",
+      );
     } finally {
       press.release();
       press.restore();
