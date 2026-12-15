@@ -16,7 +16,7 @@
 // import it.
 
 import type { Slot, SlotLink, SlotPreset } from "../types/stage.js";
-import { fitOneLine, isOneLine, isRecord } from "../types/is-record.js";
+import { isOneLine, isRecord } from "../types/is-record.js";
 import { scrub } from "./scrub.js";
 
 /** Most slots one list may hold. A wall of chargers is a few dozen. */
@@ -29,11 +29,6 @@ export const MAX_SLOT_TEXT = 200;
 export const MAX_COLUMN_WIDTH_IN = 48;
 /** Longest name a slot board may have, as long as the app's own name. */
 export const MAX_BOARD_NAME = 80;
-
-/** A board name carried in from a file, fitted as fitOneLine fits one. */
-export function fitBoardName(name: string, max = MAX_BOARD_NAME): string {
-  return fitOneLine(name, max);
-}
 
 /** A carried-in column width held to MAX_COLUMN_WIDTH_IN. Anything else as it is. */
 export function fitColumnWidth<T>(w: T): T | number {

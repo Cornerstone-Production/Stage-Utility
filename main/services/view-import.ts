@@ -18,7 +18,7 @@ import { stageController } from "./stage-controller.js";
 import { settingsStore } from "./settings-store.js";
 import { slotsStore, type NewBoard } from "./slots-store.js";
 import { stripResolvedFields } from "./slot-resolver.js";
-import { fitBoardName, fitColumnWidth, MAX_BOARD_NAME, MAX_COLUMN_WIDTH_IN, slotListProblem } from "./slot-shape.js";
+import { fitColumnWidth, MAX_BOARD_NAME, MAX_COLUMN_WIDTH_IN, slotListProblem } from "./slot-shape.js";
 import { PatchLinksNotUpdated, patchStore } from "./patch-store.js";
 import { presetsStore } from "./presets-store.js";
 import { scrub, scrubCause } from "./scrub.js";
@@ -430,10 +430,10 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
     // Fitted to what a save takes rather than refused: the bundle may come from
     // a build that held names and widths to nothing.
     const carriedName = meta?.name ?? "Imported board";
-    const fittedName = fitBoardName(carriedName) || "Imported board";
+    const fittedName = fitOneLine(carriedName, MAX_BOARD_NAME) || "Imported board";
     let name = freeName(fittedName, boardNames);
     // " (imported 2)" can push a name past the cap: make room for it.
-    if (name.length > MAX_BOARD_NAME) name = freeName(fitBoardName(fittedName, MAX_BOARD_NAME - 16), boardNames);
+    if (name.length > MAX_BOARD_NAME) name = freeName(fitOneLine(fittedName, MAX_BOARD_NAME - 16), boardNames);
     boardNames.add(name);
     if (fittedName !== carriedName) skipped.push(`a board's name was cut to "${fittedName}": a board name is one line of at most ${MAX_BOARD_NAME} characters`);
     const columnWidthIn = fitColumnWidth(meta?.columnWidthIn ?? null);
