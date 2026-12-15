@@ -60,6 +60,10 @@ rule. If it cannot be
 saved, the rule still runs, the record is held in memory until the next restart,
 and the Activity log and `/log` say
 `[automation] rule "<name>" failed: ran, but could not save that it ran this service …`.
+An entry in the record that is not a rule and a service (a hand edit) is skipped at
+start, and `/log` says
+`[automation] once-per-service record: N unreadable entries skipped`; those rules
+may run again in the service under way.
 
 ![The Automation page: Simulate and Disarm above the tabs, and the Commands tab listing each command with its badges, the screens it is used on and a Run button](images/automation-rules.png)
 
@@ -878,10 +882,11 @@ logged, but nothing reaches a device. Leave it on while you build.
 **Disarm all** — stops every rule at once regardless of its own switch, and persists
 across a restart, and refuses a manual run too. It takes effect the moment it is
 asked for, including on a rule partway through a pass or a command waiting on its
-state read. If the setting cannot be saved, automation stays disarmed until a
-restart, the request fails with the reason, and `/log` says
-`[automation] settings not saved`; arming waits for its save, so a failed one
-leaves it disarmed. Turning **Simulate** on behaves the same way. Simulate is for
+state read. If the setting cannot be saved, automation stays disarmed, the
+request fails with the reason, and `/log` says
+`[automation] settings not saved`; the next settings save that lands writes the
+disarm with it, and until one does, a restart forgets it. Arming waits for its
+save, so a failed one leaves it disarmed. Turning **Simulate** on behaves the same way. Simulate is for
 building; disarm is for stopping.
 
 ### Run by hand

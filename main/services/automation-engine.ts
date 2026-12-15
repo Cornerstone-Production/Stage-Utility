@@ -396,7 +396,7 @@ class AutomationEngine {
     } catch (e) {
       // Memory already holds what is owed, and nothing else changes until a save lands.
       if (this.owedSettings.size > 0) {
-        console.warn(`[automation] settings not saved, applied until a restart: ${scrubCause(errorMessage(e))}`);
+        console.warn(`[automation] settings not saved, applied now and written with the next settings save that lands: ${scrubCause(errorMessage(e))}`);
       } else {
         console.warn(`[automation] settings not saved, unchanged: ${scrubCause(errorMessage(e))}`);
       }
