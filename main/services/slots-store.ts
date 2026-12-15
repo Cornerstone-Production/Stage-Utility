@@ -55,7 +55,7 @@ import { announceSlotsSaved } from "./boards-changed.js";
 import { assertSafeKey, isSafeKey } from "./safe-key.js";
 import { isRecord } from "../types/is-record.js";
 import { asObject, checked, refuse, restoredAround } from "./restore-check.js";
-import { fitBoardName, fitColumnWidth, isUnreadableSlot, MAX_BOARD_NAME, MAX_COLUMN_WIDTH_IN, migrateSlotLink, readableSlots, slotReadProblem, SlotShapeError } from "./slot-shape.js";
+import { firstTime, fitBoardName, fitColumnWidth, isUnreadableSlot, MAX_BOARD_NAME, MAX_COLUMN_WIDTH_IN, migrateSlotLink, readableSlots, slotReadProblem, SlotShapeError } from "./slot-shape.js";
 
 /** SERIALISED defaults — the on-disk and API shape. Outer key = board id, inner
  *  key = serviceTypeId. */
@@ -314,7 +314,7 @@ function toNestedMap<V>(half: unknown, kept: Map<string, unknown>): Map<string, 
   if (!isRecord(half)) return out;
   for (const [key, inner] of Object.entries(half)) {
     if (!isRecord(inner)) {
-      console.warn(`[slots-store] ${scrub(key)}: not a board map (${scrub(typeof inner)}), so no screen reads it; it stays saved as it is`);
+      if (firstTime(`board-map|${key}`)) console.warn(`[slots] ${scrub(key)}: not a board map (${scrub(typeof inner)}), so no screen reads it; it stays saved as it is`);
       kept.set(key, inner);
       continue;
     }
@@ -847,16 +847,24 @@ export const slotsStore = {
     const existing = await this.getOverride(boardId, planId);
     if (!existing) return null;
     assertSafeKey(existing.serviceTypeId, "serviceTypeId");
+    let promoted = true;
     await mutate((file) => {
       const byPlan = file.overrides.get(boardId);
       const override = byPlan?.get(planId);
       if (!byPlan || !override) return null;
+      // A slot list that is not a list reads as no slots: promoting it would
+      // empty the default and drop what the file holds. Left as it is instead.
+      if (!Array.isArray(override.slots)) {
+        promoted = false;
+        console.warn(`[slots] ${scrub(wherePlan(boardId, planId))}: the slot list is not a list, so it is not promoted; it stays saved as it is`);
+        return null;
+      }
       writeInto(file, { boardId, target: { kind: "default", serviceTypeId: override.serviceTypeId }, slots: override.slots });
       byPlan.delete(planId);
       if (byPlan.size === 0) file.overrides.delete(boardId);
       return file;
     });
-    return existing;
+    return promoted ? existing : null;
   },
 
   /**

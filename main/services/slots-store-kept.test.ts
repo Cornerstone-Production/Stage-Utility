@@ -190,3 +190,31 @@ describe("the whole file, read and written back by the boot migration", () => {
     assert.equal(back.overrides.odd, "x");
   });
 });
+
+describe("an entry that is not a board map", () => {
+  it("is said once on [slots], however often the file is read", async (t) => {
+    resetSkippedSlotLog();
+    const lines = captureConsole(t, "warn");
+    for (let i = 0; i < 5; i++) normaliseSlotsFile({ version: 4, boards: {}, defaults: { junk: 7 }, overrides: {} });
+    assert.deepEqual(lines.filter((l) => l.includes("not a board map")), ["[slots] junk: not a board map (number), so no screen reads it; it stays saved as it is"]);
+  });
+});
+
+describe("promoting an exception whose slot list is not a list", () => {
+  it("is skipped with a [slots] line, and both the exception and the default stay as they are", async (t) => {
+    const { promises: fs } = await import("node:fs");
+    const pathMod = await import("node:path");
+    const file = pathMod.join(process.env.STAGE_UTILITY_DATA!, "slots.json");
+    await slotsStore.setDefault("b-promote", "100", [{ id: "d", channel: "01", order: 0, link: { kind: "static", label: "D", color: "#334455" }, deviceBinding: null }] as never);
+    const doc = JSON.parse(await fs.readFile(file, "utf8"));
+    doc.overrides["b-promote"] = { "200": { serviceTypeId: "100", sortDate: null, slots: "x" } };
+    await fs.writeFile(file, JSON.stringify(doc));
+    await slotsStore.reload();
+    const lines = captureConsole(t, "warn");
+    assert.equal(await slotsStore.promoteOverride("b-promote", "200"), null);
+    assert.ok(lines.some((l) => l.startsWith("[slots]") && l.includes("not promoted")), lines.join("\n"));
+    const back = JSON.parse(await fs.readFile(file, "utf8"));
+    assert.equal(back.overrides["b-promote"]["200"].slots, "x");
+    assert.deepEqual(back.defaults["b-promote"]["100"].map((s: { id: string }) => s.id), ["d"]);
+  });
+});

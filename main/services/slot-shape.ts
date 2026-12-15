@@ -230,8 +230,9 @@ export function isUnreadableSlot(s: unknown): boolean {
   return slotReadProblem(asRead(s)) !== null;
 }
 
-/** True the first time `key` is seen (since the set last filled). */
-function firstTime(key: string): boolean {
+/** True the first time `key` is seen (since the set last filled): a [slots]
+ *  line about a stored shape is said once, not on every read of it. */
+export function firstTime(key: string): boolean {
   if (logged.has(key)) return false;
   if (logged.size >= MAX_LOGGED) logged.clear();
   logged.add(key);
