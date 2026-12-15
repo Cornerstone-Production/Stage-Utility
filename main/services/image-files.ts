@@ -77,7 +77,7 @@ export function imageKind(bytes: Uint8Array): RasterKind | null {
   if (starts(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return "image/png";
   if (starts(0xff, 0xd8, 0xff)) return "image/jpeg";
   if (starts(0x47, 0x49, 0x46, 0x38)) return "image/gif";
-  if (starts(0x52, 0x49, 0x46, 0x46) && Buffer.from(bytes.subarray(8, 12)).toString("ascii") === "WEBP") return "image/webp";
+  if (starts(0x52, 0x49, 0x46, 0x46) && Buffer.from(bytes.subarray(8, 12)).toString("latin1") === "WEBP") return "image/webp";
   return null;
 }
 
@@ -92,6 +92,79 @@ function looksLike(mime: string, bytes: Buffer): boolean {
   // Text, not binary — an XML declaration or the root element, comments aside.
   if (mime === "image/svg+xml") return /^\s*(<\?xml|<!--|<svg)/i.test(bytes.subarray(0, 256).toString("utf8"));
   return imageKind(bytes) === mime;
+}
+
+type Dimensions = { width: number; height: number };
+
+function jpegDimensions(bytes: Buffer): Dimensions | null {
+  let offset = 2; // Skip SOI.
+  while (bytes[offset++] === 0xff) {
+    while (bytes[offset] === 0xff) offset++; // Marker fill bytes.
+    const marker = bytes[offset++];
+    if (marker === 0x01) continue; // TEM has no length.
+    if (marker < 0xc0 || (marker >= 0xd0 && marker <= 0xda) || offset + 2 > bytes.length) return null;
+    const size = bytes.readUInt16BE(offset);
+    if (size < 2 || offset + size > bytes.length) return null;
+    // C4, C8 and CC in the SOF range are DHT, JPG and DAC.
+    if (marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      if (size < 11 || size !== 8 + 3 * bytes[offset + 7]) return null;
+      return { width: bytes.readUInt16BE(offset + 5), height: bytes.readUInt16BE(offset + 3) };
+    }
+    offset += size;
+  }
+  return null;
+}
+
+function webpDimensions(bytes: Buffer): Dimensions | null {
+  if (bytes.length < 20) return null;
+  const size = bytes.readUInt32LE(16);
+  // The first chunk follows the RIFF/WEBP signature. Only its dimension
+  // header has to be present, but the declared chunk must fit inside RIFF.
+  if (12 + size + (size % 2) > bytes.readUInt32LE(4)) return null;
+  const available = Math.min(size, bytes.length - 20);
+  switch (bytes.toString("latin1", 12, 16)) {
+    case "VP8 ":
+      if (available < 10 || (bytes[20] & 1) || bytes.readUIntBE(23, 3) !== 0x9d012a) return null;
+      return { width: bytes.readUInt16LE(26) & 0x3fff, height: bytes.readUInt16LE(28) & 0x3fff };
+    case "VP8L": {
+      if (available < 5 || bytes[20] !== 0x2f) return null;
+      const fields = bytes.readUInt32LE(21);
+      if (fields >>> 29) return null; // Version must be zero.
+      return { width: (fields & 0x3fff) + 1, height: ((fields >>> 14) & 0x3fff) + 1 };
+    }
+    case "VP8X":
+      if (size !== 10 || available < 10) return null;
+      return { width: bytes.readUIntLE(24, 3) + 1, height: bytes.readUIntLE(27, 3) + 1 };
+    default:
+      return null;
+  }
+}
+
+/** The dimensions declared by a raster header. Animated formats give the canvas size. */
+export function imageDimensions(bytes: Buffer, mime: string): Dimensions | null {
+  if (imageKind(bytes) !== mime) return null;
+  let dimensions: Dimensions | null = null;
+  switch (mime) {
+    case "image/png":
+      if (bytes.length >= 33 && bytes.readUInt32BE(8) === 13 && bytes.toString("latin1", 12, 16) === "IHDR") {
+        dimensions = { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+      }
+      break;
+    case "image/jpeg":
+      dimensions = jpegDimensions(bytes);
+      break;
+    case "image/gif": {
+      const version = bytes.toString("latin1", 4, 6);
+      if (bytes.length >= 13 && (version === "7a" || version === "9a")) {
+        dimensions = { width: bytes.readUInt16LE(6), height: bytes.readUInt16LE(8) };
+      }
+      break;
+    }
+    case "image/webp":
+      dimensions = webpDimensions(bytes);
+      break;
+  }
+  return dimensions?.width && dimensions.height ? dimensions : null;
 }
 
 /** The first 16 hex digits of the SHA-256 of `data`: a short, stable name or
@@ -148,16 +221,25 @@ export function isDataUrl(v: unknown): v is string {
   return typeof v === "string" && v.startsWith("data:image/");
 }
 
+export function readImageDataUrl(dataUrl: string, rule: ContentRule): { bytes: Buffer; ext: string; mime: string } | { problem: string } {
+  const m = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/s.exec(dataUrl.trim());
+  if (!m) return { problem: "expected a base64 data:image/… URL" };
+  const mime = m[1].toLowerCase();
+  const ext = EXT_BY_MIME[mime];
+  if (!ext) return { problem: `unsupported image type: ${m[1]}` };
+  const bytes = Buffer.from(m[2], "base64");
+  if (rule.checkContent && !looksLike(mime, bytes)) return { problem: `not a valid ${mime} image` };
+  return { bytes, ext, mime };
+}
+
 /**
  * Persist a base64 data URL into `<data>/<dirName>/` under a content hash.
  * Returns the `/<dirName>/<hash>.<ext>` reference to store in place of the bytes.
  */
 export async function saveImage(dirName: string, dataUrl: string, rule: ContentRule = { checkContent: true }): Promise<string> {
-  const m = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/s.exec((dataUrl ?? "").trim());
-  if (!m) throw new Error("expected a base64 data:image/… URL");
-  const ext = EXT_BY_MIME[m[1].toLowerCase()];
-  if (!ext) throw new Error(`unsupported image type: ${m[1]}`);
-  return `/${dirName}/${await saveImageBytes(dirName, Buffer.from(m[2], "base64"), ext, rule)}`;
+  const image = readImageDataUrl(dataUrl ?? "", { checkContent: false });
+  if ("problem" in image) throw new Error(image.problem);
+  return `/${dirName}/${await saveImageBytes(dirName, image.bytes, image.ext, rule)}`;
 }
 
 /**

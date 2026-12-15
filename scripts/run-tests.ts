@@ -43,6 +43,14 @@ export const TEST_PATTERNS = [
 const TEST_TIMEOUT_MS = 120_000;
 
 /**
+ * Test files run at once. Node's default is one fewer than the cores, so two runs side by
+ * side (su-heavy's two slots) put 18 processes on a 10-core machine. Three keeps a run
+ * near the same wall time on its own and leaves cores for a second run and the agents
+ * beside it. A later --test-concurrency in the extra arguments wins.
+ */
+const TEST_CONCURRENCY = 3;
+
+/**
  * The runner's command line for run-tests.ts's own arguments. A test file named among
  * them replaces the patterns; everything else is the runner's, in its order, so a flag's
  * value given after a space stays with it and the patterns stay.
@@ -52,7 +60,7 @@ export function runnerArgs(args: readonly string[], preload: string): string[] {
   const files = args.filter(isFile);
   // The runner passes its flags on to each test file's process. The preload comes after tsx:
   // a TypeScript module Node loads on its own ahead of tsx breaks the router tests.
-  return ["--import", "tsx", "--import", preload, "--test", `--test-timeout=${TEST_TIMEOUT_MS}`, ...args.filter((a) => !isFile(a)), ...(files.length > 0 ? files : TEST_PATTERNS)];
+  return ["--import", "tsx", "--import", preload, "--test", `--test-timeout=${TEST_TIMEOUT_MS}`, `--test-concurrency=${TEST_CONCURRENCY}`, ...args.filter((a) => !isFile(a)), ...(files.length > 0 ? files : TEST_PATTERNS)];
 }
 
 function main(): void {
