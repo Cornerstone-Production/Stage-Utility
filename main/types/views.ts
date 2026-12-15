@@ -10,6 +10,7 @@
 
 import type { CalendarSelection } from "./calendar.js";
 import { externKeyed } from "./extern-keyed.js";
+import { isOneLine, isRecord, storedOr } from "./is-record.js";
 import { isWalkable } from "./layout-object.js";
 import type { Rotation } from "./output-format.js";
 
@@ -1573,8 +1574,39 @@ export function isLayoutBody(v: unknown): v is LayoutDTO {
 export const LAYOUT_BODY_ERROR =
   "body.layout must be an object with an objects array, every object having a config object, and a canvas of numeric width and height";
 
-/** A view's `slotsLayout` as PATCH /api/views/:id and a restore take it: an
- *  object, or null for the default. An array is neither. */
+/** A saved group's object as a route takes it: an object with a `config`
+ *  object, and every child one too, as isLayoutBody holds a layout's objects. */
+export function isLayoutObjectBody(v: unknown): v is LayoutObject {
+  return objectsReadable([v]);
+}
+
+/** Longest name a view, a screen, a saved layout or a saved group may be given:
+ *  a board's length, since a new slots view names its board after itself. */
+export const MAX_VIEW_NAME = 80;
+
+/**
+ * Why `v` cannot be saved as the name in `field`, or null: text, on one line of
+ * at most MAX_VIEW_NAME characters (isOneLine), and not blank unless `blankOk`
+ * (a create, where a blank name takes the default). `stored` is the name held
+ * now, which saves back whatever it is (storedOr).
+ */
+export function nameProblem(v: unknown, field: string, opts: { stored?: string; blankOk?: boolean } = {}): string | null {
+  if (typeof v !== "string") return `${field} must be text`;
+  if (!opts.blankOk && !v.trim()) return `${field} must not be blank`;
+  return storedOr(v, opts.stored, (s) => isOneLine(s, MAX_VIEW_NAME)) ? null : `${field} must be one line of at most ${MAX_VIEW_NAME} characters`;
+}
+
+/** A view's `slotsLayout` as a restore takes it: an object, or null for the
+ *  default. An array is neither. */
 export function isSlotsLayoutValue(v: unknown): v is ViewSlotsLayout | null {
   return v === null || (typeof v === "object" && !Array.isArray(v));
+}
+
+/** A `slotsLayout` PATCH /api/views/:id may set: null to clear it, or a display
+ *  width that is a positive number, with a positive column width beside it from
+ *  an editor that still sends one. Anything else turned the alignment off under
+ *  a 200. */
+export function isSlotsLayoutBody(v: unknown): v is ViewSlotsLayout | null {
+  const positive = (n: unknown) => typeof n === "number" && Number.isFinite(n) && n > 0;
+  return v === null || (isRecord(v) && positive(v.displayWidthIn) && (v.columnWidthIn === undefined || positive(v.columnWidthIn)));
 }

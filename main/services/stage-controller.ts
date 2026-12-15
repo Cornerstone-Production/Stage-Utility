@@ -15,7 +15,7 @@ import {
   repointBoards,
 } from "./slot-boards.js";
 import { fitColumnWidth, MAX_BOARD_NAME, MAX_COLUMN_WIDTH_IN, readableSlots } from "./slot-shape.js";
-import { isOneLine } from "../types/is-record.js";
+import { copyName, isOneLine } from "../types/is-record.js";
 import { checkBoards, noCapsuleSlots } from "./board-check.js";
 import { keepUnreadableObjects, mapLayoutObjects, walkLayoutObjects } from "./layout-walk.js";
 import type { OwnedBy } from "../types/automation.js";
@@ -40,12 +40,14 @@ import { sidebarConfigStore } from "./sidebar-config-store.js";
 import { keepKnownConsoles, resolveSidebar, sidebarConsolesOf, type SidebarArrangement } from "./sidebar-arrangement.js";
 import { savedColorsStore } from "./saved-colors-store.js";
 import { historyMilestonesStore } from "./history-milestones-store.js";
-import { isDisplayKind, screenIsControlSurface, screenName, screensShowing, viewIsConsole, viewSurface, viewShownInSidebar, viewCanBeControlSurface, type CreateScreenInput, type ViewSurface } from "../types/views.js";
+import { isDisplayKind, screenIsControlSurface, screenName, screensShowing, viewIsConsole, viewSurface, viewShownInSidebar, viewCanBeControlSurface, MAX_VIEW_NAME, type CreateScreenInput, type ViewSurface } from "../types/views.js";
 import { isSafeKey } from "./safe-key.js";
 import {
   CAPTION_COLOR,
   ICON_COLOR,
   ICON_GLYPH,
+  MAX_SERVICE_TYPE_ID,
+  MAX_SERVICE_TYPE_IDS,
   MAX_TESTIMONY_KEYWORD,
   PCO_REFRESH_MIN,
   RECONNECT_RANGES,
@@ -764,8 +766,16 @@ export class StageController {
     // silently re-restricted the install to those four. On any org but the one
     // the ids came from, they match nothing — so a fresh install could not pick
     // a service type at all, with an empty picker and nothing to explain it.
+    //
+    // Only what a restore keeps (boundedNames): ids that are text of one line
+    // within the route's bounds. The boot check names the rest on a [settings]
+    // line and leaves the file as it is, so this read is what keeps a number, an
+    // object or a 2 MB id a hand edit put there out of every comparison and
+    // broadcast. The file loses it the next time the allowlist itself is saved.
     const allowedServiceTypeIds: string[] = Array.isArray(settings.allowedServiceTypeIds)
-      ? settings.allowedServiceTypeIds
+      ? (settings.allowedServiceTypeIds as unknown[])
+          .filter((id): id is string => typeof id === "string" && isOneLine(id, MAX_SERVICE_TYPE_ID))
+          .slice(0, MAX_SERVICE_TYPE_IDS)
       : [];
 
     this.state = {
@@ -3269,7 +3279,7 @@ export class StageController {
   /** `POST /api/boards/:id/duplicate`: the new board's id. */
   async duplicateBoard(boardId: string, rawName?: unknown): Promise<string> {
     const src = this.boards.get(this.boardFor("board", boardId)) as SlotBoardMeta;
-    const name = rawName === undefined ? `${src.name} copy` : this.boardName(rawName);
+    const name = rawName === undefined ? copyName(src.name, MAX_BOARD_NAME) : this.boardName(rawName);
     return this.duplicateBoardRecord(boardId, name);
   }
 
@@ -4860,7 +4870,7 @@ export class StageController {
       if (!boardId || !this.boards.has(boardId)) return boardId;
       let id = fresh.get(boardId);
       if (!id) {
-        id = await this.duplicateBoardRecord(boardId, `${this.boards.get(boardId)?.name ?? boardId} copy`);
+        id = await this.duplicateBoardRecord(boardId, copyName(this.boards.get(boardId)?.name ?? boardId, MAX_BOARD_NAME));
         fresh.set(boardId, id);
       }
       return id;
@@ -4889,7 +4899,7 @@ export class StageController {
   private async copyViewRecord(id: string, name: string | undefined, copyBoards: boolean): Promise<View> {
     const src = this.requireView(id, "views:duplicate");
     const newId = await this.allocateViewId();
-    const cloned = this.cloneViewRecord(src, newId, name?.trim() || `${src.name} copy`);
+    const cloned = this.cloneViewRecord(src, newId, name?.trim() || copyName(src.name, MAX_VIEW_NAME));
     const copy = copyBoards ? await this.giveCopyItsOwnBoards(cloned.copy) : cloned.copy;
     console.log(
       `[stage-controller] duplicateView ${scrub(id)} → ${scrub(newId)} "${scrub(copy.name)}"${scrub(copyBoards ? " with its own boards" : "")}`,
