@@ -1015,7 +1015,7 @@ jobs:
           # published, so a tag moved on GitHub afterwards is refused rather than
           # installed. From the tagging step, not the tag, so a tag moved before this
           # job ran is caught as well.
-          if [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+          if [[ "${COMMIT:-}" =~ ^[0-9a-f]{40}$ ]]; then
             pin="$RUNNER_TEMP/release-commit-$COMMIT.txt"
             printf '%s\n' "$COMMIT" > "$pin"
             assets+=("$pin")
