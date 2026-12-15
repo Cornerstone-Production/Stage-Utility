@@ -84,6 +84,14 @@ describe("the wire format survives a broadcast port", () => {
     assert.ok((decoded.hostname ?? "").length <= 128);
   });
 
+  test("a hostname that is not one line is dropped", () => {
+    // It becomes the label a claim stores and the name of a new screen.
+    for (const hostname of ["pi\nSet-Cookie: a=b", "pi\u202eevil"]) {
+      const d = decodeProbe(JSON.stringify({ stageUtility: "discover", v: 1, id: "x", hostname }))!;
+      assert.equal(d.hostname, undefined, JSON.stringify(hostname));
+    }
+  });
+
   test("a malformed macs field does not break the probe", () => {
     const d = decodeProbe(JSON.stringify({ stageUtility: "discover", v: 1, id: "x", macs: [1, null, "ok"] }))!;
     assert.deepEqual(d.macs, ["ok"]);

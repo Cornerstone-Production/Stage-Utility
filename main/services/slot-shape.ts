@@ -17,7 +17,7 @@
 
 import type { Slot, SlotLink, SlotPreset } from "../types/stage.js";
 import { isRecord } from "../types/is-record.js";
-import { hasUnsafeText, UNSAFE_TEXT } from "./unsafe-text.js";
+import { UNSAFE_TEXT } from "./unsafe-text.js";
 import { scrub } from "./scrub.js";
 
 /** Most slots one list may hold. A wall of chargers is a few dozen. */
@@ -64,7 +64,7 @@ function textProblem(v: unknown, what: string, tier: Tier, rule: TextRule = {}):
   if (typeof v !== "string") return `${what} must be text`;
   if (tier === "read") return null;
   if (v.length > MAX_SLOT_TEXT) return `${what} is longer than ${MAX_SLOT_TEXT} characters`;
-  if (hasUnsafeText(v)) return `${what} must be one line`;
+  if (UNSAFE_TEXT.test(v)) return `${what} must be one line`;
   return null;
 }
 

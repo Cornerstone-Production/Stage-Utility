@@ -13,6 +13,7 @@
 import { DEVICE_OUTPUT_KINDS, type DeviceOutput, type DiscoveryProbe, type DiscoveryReply } from "../types/kiosk.js";
 import { isRecord } from "../types/is-record.js";
 import { sameJson } from "./canonical-json.js";
+import { UNSAFE_TEXT } from "./unsafe-text.js";
 
 /** Marks our datagrams so we ignore whatever else is on the port. */
 const MAGIC = "stageUtility";
@@ -36,6 +37,8 @@ export const MAX_URL = 512;
 
 const str = (v: unknown, max = MAX_STR): string | undefined =>
   typeof v === "string" && v.length > 0 ? v.slice(0, max) : undefined;
+
+const oneLine = (v: string | undefined): string | undefined => (v === undefined || UNSAFE_TEXT.test(v) ? undefined : v);
 
 /** A list off the wire: each entry a bounded string, blanks dropped, at most
  *  `maxItems` kept. Anything that is not an array is an empty list. */
@@ -102,7 +105,8 @@ export function decodeProbe(buf: Buffer | string): DiscoveryProbe | null {
   return {
     id,
     macs: strList(o.macs, MAX_MACS),
-    hostname: str(o.hostname),
+    // Shown on the Screens page, and the label and name a claim defaults to, so one line.
+    hostname: oneLine(str(o.hostname)),
     os: str(o.os),
     boundTo: str(o.boundTo),
     unreachable: o.unreachable === true,

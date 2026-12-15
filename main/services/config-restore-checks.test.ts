@@ -464,6 +464,45 @@ describe("config restore checks", () => {
     assert.deepEqual(await readOnDisk("kiosk-devices.json"), [{ id: "dev-1", outputId: "1", macs: [], token: "" }]);
   });
 
+  test("a bound device whose id is too long is dropped with a line, and the rest restores", async () => {
+    const warned: string[] = [];
+    const orig = console.warn;
+    console.warn = (...a: unknown[]) => void warned.push(a.join(" "));
+    try {
+      await configSnapshot.apply(
+        bundleOf({
+          "settings.json": { serverId: "5e0c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b" },
+          "kiosk-devices.json": [
+            { id: "d".repeat(129), token: "", outputId: "1", macs: [] },
+            { id: "dev-2", token: "", outputId: "2", macs: [] },
+          ],
+        }),
+        { replacesOriginal: true },
+      );
+    } finally {
+      console.warn = orig;
+    }
+    assert.deepEqual(await readOnDisk("kiosk-devices.json"), [{ id: "dev-2", outputId: "2", macs: [], token: "" }]);
+    assert.equal(warned.filter((l) => l.includes("[config-snapshot]") && l.includes("longer than 128")).length, 1);
+  });
+
+  test("a bound device's label that is not one line is dropped, and the binding kept", async () => {
+    await configSnapshot.apply(
+      bundleOf({
+        "settings.json": { serverId: "5e0c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b" },
+        "kiosk-devices.json": [
+          { id: "dev-1", token: "", outputId: "1", label: "line1\nline2", macs: [] },
+          { id: "dev-2", token: "", outputId: "2", label: "Left wall", macs: [] },
+        ],
+      }),
+      { replacesOriginal: true },
+    );
+    assert.deepEqual(await readOnDisk("kiosk-devices.json"), [
+      { id: "dev-1", outputId: "1", macs: [], token: "" },
+      { id: "dev-2", outputId: "2", label: "Left wall", macs: [], token: "" },
+    ]);
+  });
+
   describe("images", () => {
     const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("not really pixels")]);
     const nameOf = (bytes: Buffer, ext: string) => `${createHash("sha256").update(bytes).digest("hex").slice(0, 16)}.${ext}`;

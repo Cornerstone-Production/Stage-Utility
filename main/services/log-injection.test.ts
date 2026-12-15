@@ -396,6 +396,12 @@ const NOT_SCANNED = new Map<string, string>([
   // from what its device answered, under the same threat model as theirs.
   ["integration-base.ts", DEVICE],
   ["keyed-record-store.ts", UNAUDITED],
+  // Its restore lines name only a binding's position and fixed limits, never a
+  // device id, label or anything else out of the uploaded backup. Audited.
+  [
+    "kiosk-devices-store.ts",
+    "restore lines name a binding's position and fixed limits only, never its text; audited",
+  ],
   ["kiosk-duplicate-check.ts", DEVICE],
   ["kiosk-responder.ts", DEVICE],
   ["layout-image-store.ts", UNAUDITED],

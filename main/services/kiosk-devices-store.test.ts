@@ -165,7 +165,7 @@ describe("releasing", () => {
 
   test("releasing something unknown changes nothing", () => {
     const before = [dev()];
-    assert.deepEqual(release(before, "nope"), before);
+    assert.equal(release(before, "nope"), before, "releasing nobody made a new array, which updateDevices reads as a change");
   });
 });
 
