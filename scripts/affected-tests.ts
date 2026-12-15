@@ -36,6 +36,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import ts from "typescript";
 
+import { errorMessage } from "../main/services/errors.ts";
 import { isDocs } from "./ci-scope.ts";
 import { isMain } from "./is-main.ts";
 import { TEST_PATTERNS } from "./run-tests.ts";
@@ -233,7 +234,7 @@ function main(): void {
     chosen = changed.length === 0 ? { kind: "tests", tests: [] } : plan(ROOT, changed);
   } catch (error) {
     // A change set that cannot be read is not an empty one: say so and run everything.
-    chosen = { kind: "full", reason: `could not read the changes: ${error instanceof Error ? error.message : String(error)}` };
+    chosen = { kind: "full", reason: `could not read the changes: ${errorMessage(error)}` };
   }
   if (chosen.kind === "full") console.error(`test:affected: running the full suite (${chosen.reason})`);
   else console.error(`test:affected: ${chosen.tests.length} of ${everything.length} test files`);
