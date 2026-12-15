@@ -384,6 +384,23 @@ describe("the set changing", () => {
     assert.equal(CHANGED, 0);
   });
 
+  test("Planning Center disconnecting and reconnecting announces nothing", () => {
+    // The offered set follows CONFIGURED, so a reconnect cannot move it: a
+    // Next item that left Home Assistant on every drop broke the automations
+    // naming it.
+    builtinInputsChanged();
+    CONNECTED = new Set();
+    builtinInputsChanged();
+    assert.equal(CHANGED, 0, "a disconnect announced a change");
+    CONNECTED = new Set(["planning-center"]);
+    builtinInputsChanged();
+    assert.equal(CHANGED, 0, "a reconnect announced a change");
+    // Taking the credentials away is a real change to what is offered.
+    CONFIGURED = new Set();
+    builtinInputsChanged();
+    assert.equal(CHANGED, 1);
+  });
+
   test("PVP going offline and back announces nothing", () => {
     LAYERS = ["Lyrics"];
     builtinInputsChanged();
