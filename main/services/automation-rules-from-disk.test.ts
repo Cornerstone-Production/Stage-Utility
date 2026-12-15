@@ -339,4 +339,31 @@ describe("a restored rules file naming prototype members", () => {
       "the save's reply left out what the list marks",
     );
   });
+
+  test("a save asking for enabled: true with other fields is refused while the step is still missing", async () => {
+    await automationEngine.updateRule("rule-no-trigger", { enabled: false, name: "no trigger at all" });
+    const res = await callRoute(automationRoutes, "/api/automation/rules/rule-no-trigger", {
+      method: "PATCH",
+      body: { enabled: true, name: "renamed and switched on" },
+    });
+    const body = res.json as { code?: string; issues?: { step: string; message: string }[] };
+    assert.equal(res.status, 409, `a save with another field turned it on: ${JSON.stringify(body)}`);
+    assert.equal(body.code, "invalid-params");
+    assert.deepEqual(body.issues?.map((i) => `${i.step} ${i.message}`), ["trigger Choose a trigger"]);
+    const stored = automationEngine.listRules().find((r) => r.id === "rule-no-trigger");
+    assert.deepEqual([stored?.enabled, stored?.name], [false, "no trigger at all"], "a refused save changed the rule");
+  });
+
+  test("a save that adds the missing trigger and asks for enabled: true turns it on", async () => {
+    await automationEngine.updateRule("rule-no-trigger", { enabled: false });
+    const res = await callRoute(automationRoutes, "/api/automation/rules/rule-no-trigger", {
+      method: "PATCH",
+      body: { enabled: true, trigger: { id: "pco.service-started", params: {} } },
+    });
+    const body = res.json as { enabled?: boolean; issues?: unknown[] };
+    assert.equal(res.status, 200, `the fixing save was refused: ${JSON.stringify(body)}`);
+    assert.equal(body.enabled, true);
+    assert.deepEqual(body.issues, []);
+    assert.equal(automationEngine.listRules().find((r) => r.id === "rule-no-trigger")?.enabled, true);
+  });
 });

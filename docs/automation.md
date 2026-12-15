@@ -107,6 +107,8 @@ build does not have (a hand-edited rules file, or a step a later release
 removed), is kept and never runs. The list counts that step as a field needing
 setup (*Choose a trigger*, or *"x" is not a trigger this version has*), and the
 server logs `[automation] rule "<name>" has no usable trigger` at every start.
+A save that asks for such a rule to be on is refused with that step as the
+reason, whatever else it changes, unless the same save sets the step.
 
 The rules list marks a rule with a problem **Needs setup: N fields**, naming
 them, and its switch will not turn it on — turning ON a rule that still has a

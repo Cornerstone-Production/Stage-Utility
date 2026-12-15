@@ -482,11 +482,16 @@ export async function automationRoutes(c: RouteCtx): Promise<void> {
     // considers invalid keeps firing exactly as it did before this feature,
     // right up until an operator next saves or enables it by hand. That is
     // "enforced when next saved or enabled", not a regression on upgrade.
-    // Judged as the list judges it, so a rule the list marks Needs setup for a
-    // step this build does not have is refused too, with that step as the reason.
+    //
+    // Judged as the list judges the rule AFTER the patch. A step this build does
+    // not have (no trigger, an unknown id) is refused on ANY patch that asks for
+    // enabled: true, not only the switch's: forcing such a save off would mean the
+    // plain issues, which cannot see it, and it saved turned on. A patch that
+    // fixes the step in the same save is judged fixed, and turns on.
     const onlyAsksToEnable = body.enabled === true && Object.keys(body).length === 1;
-    const listed = onlyAsksToEnable ? listedIssues(candidate) : [];
-    if (listed.length > 0) {
+    const listed = body.enabled === true ? listedIssues(candidate) : [];
+    const unknownStep = listed.length > issues.length;
+    if (listed.length > 0 && (onlyAsksToEnable || unknownStep)) {
       console.warn(
         `[automation] refused to enable "${scrub(existing.name)}": ${scrub(fieldsNeedAttention(listed.length))}`,
       );
