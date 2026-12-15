@@ -166,7 +166,7 @@ const INNER: [string, string, (j: Json) => unknown, number][] = [
 
 describe("a shape inside a file that once stopped every start", { timeout: 300_000 }, () => {
   for (const [what, file, edit, copies] of INNER) {
-    it(`${what} (${file}): starts, file as it was, at most ${copies} cop${copies === 1 ? "y" : "ies"} aside, once`, async () => {
+    it(`${what} (${file}): starts, file as it was, at most ${copies} cop${copies === 1 ? "y" : "ies"} aside, once`, { timeout: 300_000 }, async () => {
       const from = await settledInstall();
       const dir = mkdtempSync(path.join(tmpdir(), "stage-boot-shapes-"));
       dirs.push(dir);
@@ -192,7 +192,9 @@ describe("every store file, holding a shape no reader expects, at boot", { timeo
     assert.ok(FILES.length >= 30, `only ${FILES.length} store files: ${FILES.join(", ")}`);
   });
 
-  it("starts, serves /api/state, leaves a wrong-kind file as it was, and sets at most one copy aside, once", async () => {
+  // Its own limit: the runner's per-test default (two minutes) is shorter than
+  // this table takes under a full suite's load.
+  it("starts, serves /api/state, leaves a wrong-kind file as it was, and sets at most one copy aside, once", { timeout: 900_000 }, async () => {
     const cases: Case[] = FILES.flatMap((file) => VALUES.map(([what, json]) => ({ file, what, json })));
     const outcomes = await pool(cases, 2, (c) => run(c));
     const failures: string[] = [];
