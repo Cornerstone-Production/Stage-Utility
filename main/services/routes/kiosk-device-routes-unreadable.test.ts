@@ -49,7 +49,7 @@ describe("device routes with unreadable bindings", () => {
   // a 503, not a 400 that reads as a mistake in the request.
   for (const [route, body] of [
     ["/api/devices/release", { deviceId: "pi-1" }],
-    ["/api/devices/claim", { deviceId: "pi-1", outputId: "wall" }],
+    ["/api/devices/claim", { deviceId: "pi-1", outputId: "display-1" }],
   ] as const) {
     it(`POST ${route} answers 503, not 400`, async () => {
       const r = await callRoute(kioskDeviceRoutes, route, { method: "POST", body });
