@@ -29,6 +29,7 @@ import { screensListViews } from "./home-view.js";
 import { refuse } from "./restore-check.js";
 import { viewShownInSidebar, viewSurface, type View } from "../types/views.js";
 import { isRecord } from "../types/is-record.js";
+import { UNSAFE_TEXT } from "./unsafe-text.js";
 
 export type SidebarSectionKind = "top" | "consoles" | "pages";
 
@@ -287,13 +288,6 @@ const SECTION_ID = /^[A-Za-z0-9_-]{1,40}$/;
 const KINDS = new Set<string>(["top", "consoles", "pages"]);
 /** A page's id: lower-case words joined by hyphens. */
 const PAGE_ID = /^[a-z0-9]+(-[a-z0-9]+)*$/;
-/**
- * Characters a heading may not hold: control characters (a newline among them)
- * and the bidirectional overrides and isolates, which can make a heading read
- * as something other than what it holds.
- */
-// eslint-disable-next-line no-control-regex
-const UNSAFE_TEXT = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
 
 /**
  * A saved arrangement, checked and tidied, or a refusal saying what is wrong.
