@@ -12,11 +12,12 @@
 
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { parseJson } from "./parse-json.js";
 
 /** `{"@x/*": ["./x/*"]}` from `<root>/tsconfig.json` → `{"@x": "<root>/x"}` for Vite. */
 export function tsconfigAliases(root: string): Record<string, string> {
   const paths: Record<string, string[]> =
-    JSON.parse(readFileSync(resolve(root, "tsconfig.json"), "utf8")).compilerOptions?.paths ?? {};
+    (parseJson(readFileSync(resolve(root, "tsconfig.json"), "utf8"), "tsconfig.json") as { compilerOptions?: { paths?: Record<string, string[]> } }).compilerOptions?.paths ?? {};
   const out: Record<string, string> = {};
   for (const [k, [v]] of Object.entries(paths)) {
     if (!v) continue;

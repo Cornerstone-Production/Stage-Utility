@@ -9,6 +9,7 @@ import { adoptLegacyStoreFile } from "./store-file-adoption.js";
 import type { RestoreCheck } from "./restore-check.js";
 import { registerStore, type RenamedFrom, type StoreClass } from "./store-registry.js";
 import { WriteQueue, atomicWrite } from "./write-queue.js";
+import { JsonParseError, parseJson } from "./parse-json.js";
 import { scrub, scrubError } from "./scrub.js";
 
 /**
@@ -247,7 +248,7 @@ export class DataStore<T> {
     }
     let parsed: T;
     try {
-      parsed = JSON.parse(raw) as T;
+      parsed = parseJson(raw, this.filename) as T;
     } catch (err) {
       // The file EXISTS but won't parse — corruption (e.g. a truncated write from a
       // crash). Do NOT silently fall back to defaults and then overwrite it, which
@@ -267,11 +268,13 @@ export class DataStore<T> {
       } catch {
         movedAside = false; // best-effort backup; the log below says it failed
       }
+      // Where it broke, never the parse message: that quotes the file, and
+      // settings.json can hold credentials (see parse-json.ts).
+      const at = err instanceof JsonParseError && err.line !== null ? `, at line ${err.line}, column ${err.column}` : "";
       console.error(
         movedAside
-          ? `[data-store] ${this.filename} could not be parsed (corrupt). Backed up to ${this.filename}.corrupt-* and starting fresh — recover history from that copy.`
-          : `[data-store] ${this.filename} could not be parsed (corrupt) and could not be moved aside; starting fresh — copy ${this.filename} somewhere safe before the next save replaces it.`,
-        scrubError(err),
+          ? `[data-store] ${this.filename} could not be parsed (corrupt${at}). Backed up to ${this.filename}.corrupt-* and starting fresh — recover history from that copy.`
+          : `[data-store] ${this.filename} could not be parsed (corrupt${at}) and could not be moved aside; starting fresh — copy ${this.filename} somewhere safe before the next save replaces it.`,
       );
       // A save that landed before the rename ran had its file moved aside, not
       // the corrupt one: rewrite what is served once that write is done. Counted

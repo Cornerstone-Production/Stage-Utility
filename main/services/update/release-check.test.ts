@@ -102,11 +102,11 @@ describe("packagedUpdateStatus", () => {
 });
 
 describe("fetchReleases", () => {
-  type Resp = { ok: boolean; status: number; json(): Promise<unknown> };
+  type Resp = { ok: boolean; status: number; text(): Promise<string> };
   const resp = (status: number, body: unknown): Resp => ({
     ok: status >= 200 && status < 300,
     status,
-    json: async () => body,
+    text: async () => JSON.stringify(body),
   });
   /** Serve the page and /releases/latest from canned bodies. */
   const serving = (page: Resp, latest: Resp) => (url: string) =>
@@ -255,7 +255,7 @@ describe("the rate limit, which is what a 403 here really is", () => {
     const doFetch = async () => ({
       ok: false,
       status: 403,
-      json: async () => ({ message: "API rate limit exceeded" }),
+      text: async () => JSON.stringify({ message: "API rate limit exceeded" }),
       headers: headers({ "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(resetAt) }),
     });
     await assert.rejects(() => fetchReleases(doFetch), /hourly limit for this network is used up/);
@@ -269,7 +269,7 @@ describe("the rate limit, which is what a 403 here really is", () => {
     const doFetch = async () => ({
       ok: false,
       status: 403,
-      json: async () => ({ message: "Forbidden" }),
+      text: async () => JSON.stringify({ message: "Forbidden" }),
       headers: headers({ "x-ratelimit-remaining": "57" }),
     });
     await assert.rejects(() => fetchReleases(doFetch), /GitHub answered 403/);
@@ -292,11 +292,11 @@ describe("conditional requests, so polling does not spend the quota", () => {
         return {
           ok: true,
           status: 200,
-          json: async () => [gh("v1.11.0")],
+          text: async () => JSON.stringify([gh("v1.11.0")]),
           headers: headers({ etag: 'W/"abc123"' }),
         };
       }
-      return { ok: false, status: 304, json: async () => null, headers: headers({}) };
+      return { ok: false, status: 304, text: async () => JSON.stringify(null), headers: headers({}) };
     };
 
     const first = await fetchReleases(doFetch);
@@ -329,7 +329,7 @@ describe("fetchReleaseByTag, for What's new", () => {
     const urls: string[] = [];
     const r = await fetchReleaseByTag("v1.9.4", async (url) => {
       urls.push(url);
-      return { ok: true, status: 200, json: async () => gh("v1.9.4") };
+      return { ok: true, status: 200, text: async () => JSON.stringify(gh("v1.9.4")) };
     });
     assert.equal(r?.tag, "v1.9.4");
     assert.deepEqual(urls, ["https://api.github.com/repos/Cornerstone-Production/Stage-Utility/releases/tags/v1.9.4"]);
@@ -337,20 +337,20 @@ describe("fetchReleaseByTag, for What's new", () => {
 
   it("a 404 is no release, not a failure", async () => {
     clearReleaseCache();
-    assert.equal(await fetchReleaseByTag("v1.9.4", async () => ({ ok: false, status: 404, json: async () => ({}) })), null);
+    assert.equal(await fetchReleaseByTag("v1.9.4", async () => ({ ok: false, status: 404, text: async () => JSON.stringify({}) })), null);
   });
 
   it("any other failure throws, saying a quota is a quota", async () => {
     clearReleaseCache();
     await assert.rejects(
-      fetchReleaseByTag("v1.9.4", async () => ({ ok: false, status: 500, json: async () => ({}) })),
+      fetchReleaseByTag("v1.9.4", async () => ({ ok: false, status: 500, text: async () => JSON.stringify({}) })),
       /GitHub answered 500/,
     );
     await assert.rejects(
       fetchReleaseByTag("v1.9.4", async () => ({
         ok: false,
         status: 403,
-        json: async () => ({}),
+        text: async () => JSON.stringify({}),
         headers: headers({ "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 600) }),
       })),
       /hourly limit/,
@@ -360,7 +360,7 @@ describe("fetchReleaseByTag, for What's new", () => {
   it("a body that is some other release is a failure, not that release's notes", async () => {
     clearReleaseCache();
     await assert.rejects(
-      fetchReleaseByTag("v1.9.4", async () => ({ ok: true, status: 200, json: async () => gh("v1.9.5") })),
+      fetchReleaseByTag("v1.9.4", async () => ({ ok: true, status: 200, text: async () => JSON.stringify(gh("v1.9.5")) })),
       /not the release v1\.9\.4/,
     );
   });
@@ -372,8 +372,8 @@ describe("fetchReleaseByTag, for What's new", () => {
     const doFetch = async (_url: string, init: { headers: Record<string, string> }) => {
       sent.push(init.headers["If-None-Match"]);
       return phase++ === 0
-        ? { ok: true, status: 200, json: async () => gh("v1.9.4"), headers: headers({ etag: 'W/"t1"' }) }
-        : { ok: false, status: 304, json: async () => null, headers: headers({}) };
+        ? { ok: true, status: 200, text: async () => JSON.stringify(gh("v1.9.4")), headers: headers({ etag: 'W/"t1"' }) }
+        : { ok: false, status: 304, text: async () => JSON.stringify(null), headers: headers({}) };
     };
     await fetchReleaseByTag("v1.9.4", doFetch);
     const again = await fetchReleaseByTag("v1.9.4", doFetch);
