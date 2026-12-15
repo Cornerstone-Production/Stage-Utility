@@ -968,7 +968,7 @@ describe("POST /api/automation/owned-press", () => {
     const first = (await write({ viewId: "v-booth", objectId: "fresh-7" })).json as { cue: string; rule: Rule };
     const real = automationEngine.updateRule.bind(automationEngine);
     automationEngine.updateRule = async (id, patch) => {
-      if (patch.ownedBy) throw new Error("disk full");
+      if (typeof patch !== "function" && patch.ownedBy) throw new Error("disk full");
       return real(id, patch);
     };
     const lines = captureConsole(t, "warn");
