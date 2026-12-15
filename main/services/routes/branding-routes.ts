@@ -7,7 +7,7 @@
 
 import { type RouteCtx, json, error, MAX_IMAGE_BODY_BYTES, readJsonObject, typedFields } from "./context.js";
 import { stageController } from "../stage-controller.js";
-import { ICON_IMAGE_KEYS, isTabBackground, parseAppIcon, parseCrop, type IconImageField } from "../app-icon.js";
+import { CROP_PROBLEM, ICON_IMAGE_KEYS, isTabBackground, parseAppIcon, parseCrop, type IconImageField } from "../app-icon.js";
 import { brandingImageProblem, isStoredBrandingImage, looksLikeStoredRef } from "../branding-image-store.js";
 import { isHex6 } from "../settings-rules.js";
 import { appNameProblem } from "../app-name.js";
@@ -94,12 +94,15 @@ export async function brandingRoutes(c: RouteCtx): Promise<void> {
         partial[key] = v;
       }
 
-      const readCrop = (key: "logoCrop" | "emptyLogoCrop" | "avatarCrop"): void => {
-        if (key in body) partial[key] = parseCrop(body[key]);
-      };
-      readCrop("logoCrop");
-      readCrop("emptyLogoCrop");
-      readCrop("avatarCrop");
+      for (const key of ["logoCrop", "emptyLogoCrop", "avatarCrop"]) {
+        if (!(key in body)) continue;
+        const crop = parseCrop(body[key]);
+        if (body[key] !== null && crop === null) {
+          error(res, `body.${key} ${CROP_PROBLEM}`);
+          return;
+        }
+        partial[key] = crop;
+      }
 
       // The tab and home-screen icon is validated as one unit (see app-icon.ts).
       if ("icon" in body) {

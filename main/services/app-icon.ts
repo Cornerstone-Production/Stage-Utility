@@ -2,8 +2,7 @@
 // what the server hands back for it.
 //
 // An icon is ONE thing made of five images. The operator uploads a square; the
-// browser draws every size from it (there is no image library on the server, and
-// none is wanted for this) and sends all of them together. The server's job is to
+// browser draws every size from it and sends all of them together. The server's job is to
 // refuse a set that would be served wrongly: a PNG that is not the size its name
 // and the manifest promise, a size left out, a colour that is not a colour.
 //
@@ -121,13 +120,15 @@ export function iconBackgrounds(settings: { appIconBackground?: string; appIconT
 
 type IconParse = { ok: true; value: AppIconInput | null } | { ok: false; error: string };
 
-export function parseCrop(v: unknown): IconCrop | null {
+export function parseCrop(v: unknown, { stored = false } = {}): IconCrop | null {
   if (!isRecord(v)) return null;
-  const c = v;
-  return typeof c.scale === "number" && typeof c.x === "number" && typeof c.y === "number"
-    ? { scale: c.scale, x: c.x, y: c.y }
-    : null;
+  const { scale, x, y } = v;
+  if (typeof scale !== "number" || typeof x !== "number" || typeof y !== "number") return null;
+  if (!stored && (scale <= 0 || ![scale, x, y].every(Number.isFinite))) return null;
+  return { scale, x, y };
 }
+
+export const CROP_PROBLEM = "must be null or have a positive scale and finite numeric x and y coordinates.";
 
 /** The sizes the icon images must be, by request field. `art` only has to be square. */
 const IMAGE_SIZES: Record<"art" | IconField, number | null> = { art: null, ...ICON_SIZES };
@@ -198,12 +199,17 @@ export function parseAppIcon(v: unknown): IconParse {
     original = body.original;
   }
 
+  const crop = parseCrop(body.crop);
+  if (body.crop !== undefined && body.crop !== null && crop === null) {
+    return { ok: false, error: `body.icon.crop ${CROP_PROBLEM}` };
+  }
+
   return {
     ok: true,
     value: {
       art: body.art as string,
       original,
-      crop: parseCrop(body.crop),
+      crop,
       background: background.toLowerCase(),
       tabBackground: tabBackground.toLowerCase(),
       apple: body.apple as string,

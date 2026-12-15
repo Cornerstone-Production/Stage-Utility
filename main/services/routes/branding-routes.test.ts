@@ -47,3 +47,28 @@ test("branding uploads over 8000 pixels on either edge are refused before decodi
     }
   }
 });
+
+test("malformed branding crops are refused and preserve the saved crop", async () => {
+  const crop = { scale: 1.25, x: -8, y: -16 };
+  const icon = iconInput({ crop });
+  assert.equal((await post({ logoCrop: crop, emptyLogoCrop: crop, avatarCrop: crop, icon })).status, 200);
+
+  for (const [target, field, request] of [
+    ["app", "logoCrop", { logoCrop: { scale: "big", x: 0, y: 0 } }],
+    ["empty", "emptyLogoCrop", { emptyLogoCrop: { scale: 0, x: 0, y: 0 } }],
+    ["avatar", "avatarCrop", { avatarCrop: { scale: 1, y: 0 } }],
+    ["icon", "icon.crop", { icon: { ...icon, crop: [] } }],
+  ] as const) {
+    const res = await post(request);
+    const saved = await callRoute(brandingRoutes, `/api/branding/source?target=${target}`);
+    assert.deepEqual((saved.json as { crop: unknown }).crop, crop, `${field} changed the saved crop`);
+    assert.equal(res.status, 400, field);
+    assert.deepEqual(res.json, { error: `body.${field} must be null or have a positive scale and finite numeric x and y coordinates.` });
+  }
+
+  assert.equal((await post({ logoCrop: null, emptyLogoCrop: null, avatarCrop: null, icon: { ...icon, crop: null } })).status, 200);
+  for (const target of ["app", "empty", "avatar", "icon"]) {
+    const saved = await callRoute(brandingRoutes, `/api/branding/source?target=${target}`);
+    assert.equal((saved.json as { crop: unknown }).crop, null, target);
+  }
+});
