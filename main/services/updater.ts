@@ -112,6 +112,10 @@ interface UpdaterDeps {
   /** The raw git and file reads update/pinned-line-ends.ts needs. Tests only;
    *  production uses the checkout at the app root. */
   pinned?: PinnedDeps;
+  /** Which way a stalled script is stopped (taskkill on win32, a process-group
+   *  signal elsewhere), and the execFile taskkill runs through. Tests only. */
+  platform?: NodeJS.Platform;
+  execFile?: typeof execFile;
 }
 
 /** A stalled script's process group gets this long to exit after SIGTERM (git
@@ -185,6 +189,9 @@ export class Updater {
   private lastStep: UpdateStatus["step"] = null;
   /** The hard ceiling's stop went out for this run. */
   private stopSent = false;
+  /** Why the stop did not take, while the script it could not stop lives:
+   *  the refusal of a new update says it, with the way out. */
+  private stopFailure: string | null = null;
   /** The Homebrew tap read's failures, logged once per stretch. */
   private readonly tapOutage = new OutageLog();
 
@@ -737,6 +744,7 @@ export class Updater {
     const child = this.applyChild;
     if (child && this.applyChildAlive()) {
       this.logEvent(`refused a new update: the earlier update script (pid ${child.pid}) has not exited yet`);
+      if (this.stopFailure) throw new Error(this.stopFailure);
       throw new Error("An earlier update is still running; wait for it to finish, then try again.");
     }
   }
@@ -1165,7 +1173,9 @@ export class Updater {
               ? `; still watching it, and it is stopped after ${plural(Math.round((this.deps.hardStallMs ?? HARD_STALL_MS) / 60_000), "minute")} of silence`
               : "; giving up (see update.log)"),
         );
-        this.writeStalledResult(silence, step);
+        this.writeMark(
+          `The update stopped responding at the ${step} step — nothing was written for ${silence}. The server is still running the current version; see update.log.`,
+        );
         this.status = { ...this.status, phase: "idle", step: null };
         if (!watching) this.stopProgressPolling();
         this.broadcast();
@@ -1175,24 +1185,19 @@ export class Updater {
     this.progressTimer.unref?.();
   }
 
-  /** Report the stall through the same result file the scripts use, so the
-   *  verdict survives a reload instead of living only in this process. */
-  private writeStalledResult(silence: string, step: string): void {
+  /** Report the server's own verdict on a run (a stall, a stop that did not
+   *  take) through the same result file the scripts use, so it survives a
+   *  reload instead of living only in this process. Marked, so the poller does
+   *  not read it as the script's. */
+  private writeMark(log: string): void {
     const finishedAt = new Date().toISOString();
     this.stallMark = finishedAt;
     try {
-      fs.writeFileSync(
-        this.resultFile(),
-        JSON.stringify({
-          ok: false,
-          finishedAt,
-          log: `The update stopped responding at the ${step} step — nothing was written for ${silence}. The server is still running the current version; see update.log.`,
-        }),
-      );
+      fs.writeFileSync(this.resultFile(), JSON.stringify({ ok: false, finishedAt, log }));
     } catch (err) {
       // Not fatal: the phase still drops back to idle in this process. Say so,
       // because the operator's page will then disagree after a reload.
-      this.logEvent(`could not record the stalled update: ${String(err)}`);
+      this.logEvent(`could not record the update's state: ${String(err)}`);
     }
   }
 
@@ -1310,6 +1315,7 @@ export class Updater {
     }
     const held: ApplyChild = { pid: pid as number, exited: false };
     this.applyChild = held;
+    this.stopFailure = null;
     this.recordChecked = true; // this run's own script supersedes any record
     this.writeApplyRecord(held.pid);
     const gone = () => {
@@ -1337,11 +1343,11 @@ export class Updater {
       return;
     }
     const pid = child.pid;
-    if (process.platform === "win32") {
-      execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, (err) => {
-        if (err) this.logEvent(`could not stop the update script (pid ${pid}): ${scrubError(err)}; new updates are refused until it exits`);
-      });
+    if ((this.deps.platform ?? process.platform) === "win32") {
       this.logEvent(`stopping the update script (pid ${pid}) and everything it started`);
+      (this.deps.execFile ?? execFile)("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, (err) => {
+        if (err) this.stopFailed(pid, "taskkill", err);
+      });
       return;
     }
     if (!this.signalApplyGroup(pid, "SIGTERM")) return;
@@ -1364,9 +1370,25 @@ export class Updater {
       return true;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "ESRCH") return false;
-      this.logEvent(`could not send ${signal} to the update script (pid ${pid}): ${scrubError(err)}; new updates are refused until it exits`);
+      this.stopFailed(pid, signal, err);
       return false;
     }
+  }
+
+  /**
+   * A stop that did not take. The script still counts as running, so new
+   * updates stay refused; say so on the log, in the update's result (what the
+   * panel shows), and in the refusal, each with the way out: end the process by
+   * hand (docs/ops/updates-and-logs.md), after which updates start again.
+   */
+  private stopFailed(pid: number, how: string, err: unknown): void {
+    const why = `Could not stop the update script (pid ${pid}, ${how}): ${scrubError(err)}`;
+    this.stopFailure =
+      `${why}. New updates are refused until it exits. End process ${pid} by hand ` +
+      `(Task Manager, or kill on Linux and macOS), and updates start again.`;
+    this.logEvent(`could not stop the update script (pid ${pid}, ${how}): ${scrubError(err)}; new updates are refused until it exits`);
+    this.writeMark(this.stopFailure);
+    this.broadcast();
   }
 
   private stopProgressPolling(): void {

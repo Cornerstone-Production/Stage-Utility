@@ -116,7 +116,7 @@ describe("a stalled apply's script", () => {
     }
   };
 
-  async function startStandIn(then: string, deps: { hardStallMs: number }) {
+  async function startStandIn(then: string, deps: { hardStallMs: number } & ConstructorParameters<typeof Updater>[0]) {
     const pidDir = fs.mkdtempSync(path.join(TMP, "stall-pids-"));
     const u = new Updater({
       git: noRepoGit,
@@ -174,6 +174,38 @@ describe("a stalled apply's script", () => {
     await until(() => !fs.existsSync(record), "the record to be cleared once the script exits", 5_000);
     assert.ok(lines.some((l) => /^\[updater\] the update has written nothing for .*, the hard ceiling; stopping it/.test(l)), lines.join("\n"));
     assert.ok(lines.some((l) => /^\[updater\] stopping the update script \(pid \d+\) and everything it started/.test(l)));
+  });
+
+  // Windows stops the tree with taskkill; here it is made to fail, as it does on
+  // a process it may not end. The script still runs, so updates stay refused,
+  // and every place the operator looks says why and what to do.
+  it("a stop that does not take says why, keeps refusing with the way out, and lifts once the script is ended by hand", async (t: TestContext) => {
+    const lines = captureConsole(t, "log", "warn");
+    const taskkillFails = ((_cmd: string, _args: string[], _opts: unknown, cb: (err: Error | null) => void) => {
+      setImmediate(() => cb(new Error("ERROR: The process with PID 1 could not be terminated. Reason: Access is denied.")));
+      return {};
+    }) as never;
+    const { u, parent, child } = await startStandIn("true", { hardStallMs: 1500, platform: "win32", execFile: taskkillFails });
+    await until(() => lines.some((l) => /could not stop the update script/.test(l)), "the failed stop to be said", 20_000);
+    assert.ok(
+      lines.some((l) => new RegExp(`^\\[updater\\] could not stop the update script \\(pid ${parent}, taskkill\\): .*Access is denied.*; new updates are refused until it exits`).test(l)),
+      lines.join("\n"),
+    );
+    assert.ok(alive(parent), "the stand-in was not stopped");
+    const way = new RegExp(`Could not stop the update script \\(pid ${parent}, taskkill\\).*New updates are refused until it exits\\. End process ${parent} by hand`);
+    assert.match(u.getStatus().lastResult?.log ?? "", way, "the update's result says it, for the panel");
+    await assert.rejects(u.applyUpdate(), way, "and so does the refusal");
+
+    process.kill(-parent, "SIGKILL"); // the manual fix
+    await until(() => !alive(parent) && !alive(child), "the script to be ended by hand", 10_000);
+    await u.applyUpdate();
+    const again = JSON.parse(fs.readFileSync(path.join(TMP, "update-script.json"), "utf8")).pid as number;
+    started.push(-again); // its group, for cleanup
+    assert.equal(u.getStatus().phase, "updating", "updates start again");
+    // End the second run too, and wait for this updater to stop watching, so
+    // its lines cannot reach the next test.
+    process.kill(-again, "SIGKILL");
+    await until(() => u.getStatus().phase === "idle" && !fs.existsSync(path.join(TMP, "update-script.json")), "the second run to end", 15_000);
   });
 
   it("a quiet script that writes again is followed again, and is not stopped", async (t: TestContext) => {
