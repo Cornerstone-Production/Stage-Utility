@@ -29,6 +29,6 @@ describe("cache maintenance isolation", () => {
     assert.deepEqual(await fs.readdir(root), []);
     const said = lines.filter((l) => l.startsWith("[cache-maintenance]") && l.includes("prune failed"));
     assert.equal(said.length, 1, lines.join("\n"));
-    assert.match(said[0]!, /the photos prune failed/);
+    assert.match(said[0]!, /a prune failed, the others still ran: photos/);
   });
 });

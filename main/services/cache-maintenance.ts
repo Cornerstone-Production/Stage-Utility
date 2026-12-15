@@ -10,7 +10,7 @@ import { pruneOutputHelperCache } from "./output-helper-download.js";
 import { pkgVersion } from "./updater.js";
 import { tidyStagePlotFiles } from "./stageplots-files.js";
 import { stageplotsStore } from "./stageplots-store.js";
-import { scrubError } from "./scrub.js";
+import { scrub, scrubError } from "./scrub.js";
 import { cleared, clearedInterval } from "./timers.js";
 
 const INITIAL_DELAY_MS = 30_000; // let startup settle first
@@ -55,7 +55,7 @@ class CacheMaintenance {
         await prune();
       } catch (err) {
         failed.push(name);
-        console.error(`[cache-maintenance] the ${name} prune failed, the others still ran:`, scrubError(err));
+        console.error("[cache-maintenance] a prune failed, the others still ran:", scrub(name), scrubError(err));
       }
     }
     return failed;
