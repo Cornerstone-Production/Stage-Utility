@@ -85,3 +85,32 @@ describe("cloneWithFreshIds", () => {
     }
   });
 });
+
+describe("an entry that is not a layout object (a hand-edited or restored file)", () => {
+  // `null`, or an object whose config is null: every walker callback reads
+  // `o.config.type`, and one doing it on such an entry made every boot exit.
+  const junk = (): LayoutObject[] =>
+    [o("a"), null, { id: "x", config: null }, o("b", [null, { id: "y", config: null }, o("c")] as unknown as LayoutObject[])] as unknown as LayoutObject[];
+
+  test("walkLayoutObjects visits only the objects", () => {
+    const seen: string[] = [];
+    walkLayoutObjects(junk(), (x) => seen.push(`${x.id}:${x.config.type}`));
+    assert.deepEqual(seen, ["a:text", "b:text", "c:text"]);
+  });
+
+  test("mapLayoutObjects maps only the objects, and keeps the rest where they were", () => {
+    const src = junk();
+    const out = mapLayoutObjects(src, (x) => ({ ...x, config: { ...x.config, type: "mapped" } }) as unknown as LayoutObject);
+    assert.equal(out[1], null);
+    assert.deepEqual(out[2], { id: "x", config: null });
+    assert.equal((out[3]!.children as unknown[])[0], null);
+    assert.equal(out[3]!.children![2]!.config.type as string, "mapped");
+  });
+
+  test("cloneWithFreshIds copies them as they are", () => {
+    const copy = cloneWithFreshIds(o("b", [null, { id: "y", config: null }, o("c")] as unknown as LayoutObject[]), () => "new");
+    assert.equal((copy.children as unknown[])[0], null);
+    assert.deepEqual(copy.children![1], { id: "y", config: null });
+    assert.equal(copy.children![2]!.id, "new");
+  });
+});

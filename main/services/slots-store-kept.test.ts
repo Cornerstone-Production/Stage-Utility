@@ -95,3 +95,38 @@ describe("the store itself", () => {
     assert.deepEqual(await slotsStore.getDefault("b-store", "100"), []);
   });
 });
+
+describe("every reader of a stored slot", () => {
+  // Each read path over a file holding a bad slot in a default and in a plan's
+  // own layout: none throws, none hands the bad slot on, and the file is not
+  // changed by any of them. Sorted, one per line.
+  const bad = { id: "bad", order: 1, link: { kind: "pco", matchBy: "person", personId: 5 } };
+  const READERS: [string, () => Promise<unknown>][] = [
+    ["adoptDefaultInto", () => slotsStore.adoptDefaultInto("b-read", "100", "200")],
+    ["allDefaults", async () => (await slotsStore.allDefaults())["b-read"]?.["100"]],
+    ["allOverrides", async () => (await slotsStore.allOverrides())["b-read"]?.["200"]?.slots],
+    ["getDefault", () => slotsStore.getDefault("b-read", "100")],
+    ["getOverride", async () => (await slotsStore.getOverride("b-read", "200"))?.slots],
+    ["pruneOverrides", async () => [await slotsStore.pruneOverrides(() => false)]],
+    ["resolve (default)", () => slotsStore.resolve("b-read", "100", null)],
+    ["resolve (plan)", () => slotsStore.resolve("b-read", "100", "200")],
+  ];
+  for (const [name, read] of READERS) {
+    it(`${name} skips it and changes nothing`, async () => {
+      await slotsStore.createBoard(`b-read`, { name: "Read", columnWidthIn: null, createdAt: "" }).catch(() => {});
+      const { promises: fs } = await import("node:fs");
+      const pathMod = await import("node:path");
+      const file = pathMod.join(process.env.STAGE_UTILITY_DATA!, "slots.json");
+      const doc = JSON.parse(await fs.readFile(file, "utf8"));
+      doc.defaults["b-read"] = { "100": [row("a"), bad, null] };
+      doc.overrides["b-read"] = { "200": { serviceTypeId: "100", sortDate: null, slots: [row("p"), bad] } };
+      await fs.writeFile(file, JSON.stringify(doc));
+      await slotsStore.reload();
+      const before = await fs.readFile(file, "utf8");
+      const got = await read();
+      const ids = (Array.isArray(got) ? got : []).map((s) => (s as { id?: unknown } | null)?.id ?? s);
+      assert.ok(!ids.includes("bad") && !ids.includes(null), `${name} handed on ${JSON.stringify(got)}`);
+      assert.equal(await fs.readFile(file, "utf8"), before, `${name} changed slots.json`);
+    });
+  }
+});

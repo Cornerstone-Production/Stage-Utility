@@ -399,11 +399,6 @@ describe("the stored file, as older builds wrote it", () => {
     });
   });
 
-  test("a file that is not an object at all reads as the defaults", async () => {
-    await fs.writeFile(FILE, JSON.stringify(["not", "a", "store"]));
-    await updateNoticesStore.reload();
-    assert.deepEqual(await updateNoticesStore.load(), { announcedTag: null, justUpdated: null, releaseNotes: null });
-  });
 });
 
 describe("notes that could not be kept", () => {
@@ -422,5 +417,18 @@ describe("notes that could not be kept", () => {
     assert.ok(r.ok && r.keepFailed, "the answer does not say they were not kept");
     assert.ok(!r.keepFailed.includes(TMP), `the answer names the data folder: ${r.keepFailed}`);
     assert.ok(logged.some((l) => l.includes(TMP)), `the log lost the cause: ${logged.join("\n")}`);
+  });
+});
+
+// Last in the file: a file of the wrong kind refuses saves to the store until
+// the process restarts (see DataStore.load), and every test above saves.
+describe("a file that is not an object at all", () => {
+  test("reads as the defaults, and saves to it are refused rather than replacing it", async () => {
+    await fs.rm(FILE, { recursive: true, force: true });
+    await fs.writeFile(FILE, JSON.stringify(["not", "a", "store"]));
+    await updateNoticesStore.reload();
+    assert.deepEqual(await updateNoticesStore.load(), { announcedTag: null, justUpdated: null, releaseNotes: null });
+    assert.ok(updateNoticesStore.refusingSaves(), "saves are not refused");
+    assert.equal(await fs.readFile(FILE, "utf8"), JSON.stringify(["not", "a", "store"]));
   });
 });

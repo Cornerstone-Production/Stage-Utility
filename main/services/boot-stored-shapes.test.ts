@@ -18,11 +18,11 @@
 // file. Every name is invented.
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { after, describe, it } from "node:test";
-import { bootServer, snapshotDir, type Booted } from "./fixtures/boot-server.js";
+import { bootServer, type Booted } from "./fixtures/boot-server.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 // Only so importing the stores to read the registry touches no real data dir.
@@ -43,25 +43,46 @@ const VALUES: [string, string][] = [
   ["null", "null"],
 ];
 
-/** Every file a store keeps, by the registry (a keyed store's directory is not one). */
+/** Every file a store keeps, by the registry: a DataStore's file, and a keyed
+ *  store's old single file (its per-service files are in INNER below). */
 const FILES = allStores()
-  .filter((s) => s.kind === "file")
   .map((s) => s.filename)
   .sort();
 
-/** What starting on an empty dir writes, so a case is judged on what it adds. */
-let baseline: Set<string> | null = null;
-/** The empty dir after that start: a settled install to copy. */
+/**
+ * The right-kind cases a start-up migration rewrites, as observed. Each is a
+ * store's own reading of junk of the kind it keeps, not a crash, and is listed
+ * so a new one is a decision: sorted, one per line. Three of them drop what
+ * they cannot read (bar-config resets its lists, messages its unknown keys,
+ * views its entries that are not views). history-repairs and settings keep
+ * every key and add their own. slots reads a list as its v0 shape and an
+ * object holding a list as its v1 shape, and moves either onto a board. The
+ * three keyed stores split their old single file and move it aside whole, as
+ * `<file>.migrated`.
+ */
+const REWRITTEN = [
+  "attendance-history.json holding an object it does not expect",
+  "bar-config.json holding an object it does not expect",
+  "history-repairs.json holding an object it does not expect",
+  "messages.json holding an object it does not expect",
+  "service-timeline.json holding an object it does not expect",
+  "settings.json holding an object it does not expect",
+  "slots.json holding a list",
+  "slots.json holding an object it does not expect",
+  "spl-history.json holding an object it does not expect",
+  "views.json holding a list",
+];
+
+/** An empty dir after one start: a settled install, for INNER to copy. */
 let settled: string | null = null;
-async function emptyBootFiles(): Promise<Set<string>> {
-  if (baseline) return baseline;
+async function settledInstall(): Promise<string> {
+  if (settled) return settled;
   const dir = mkdtempSync(path.join(tmpdir(), "stage-boot-shapes-"));
   dirs.push(dir);
-  settled = dir;
-  const r = await bootServer(dir);
+  const r = await bootServer(dir, 120_000);
   assert.equal(r.ended, "listening", `an empty data dir did not start:\n${r.output.slice(-2000)}`);
-  baseline = new Set(readdirSync(dir));
-  return baseline;
+  settled = dir;
+  return dir;
 }
 
 interface Case {
@@ -76,29 +97,39 @@ interface Outcome {
   wrongKind: boolean;
   /** The seeded file's bytes changed, or it is gone. */
   changed: boolean;
-  /** Files the boot made that an empty-dir boot does not. */
+  /** Copies of the file the boot set beside it (`<file>.<anything>`). */
   added: string[];
-  /** Files a SECOND boot added on top of the first's. */
+  /** Copies a SECOND boot set beside it on top of the first's. */
   addedAgain: string[];
 }
 
-async function run(c: Case, empty: Set<string>, into?: string): Promise<Outcome> {
+/** The copies of `file` beside it: every name in its folder that starts `<name>.`. */
+function copiesOf(dir: string, file: string): string[] {
+  const where = path.dirname(path.join(dir, file));
+  const prefix = `${path.basename(file)}.`;
+  return existsSync(where) ? readdirSync(where).filter((f) => f.startsWith(prefix)).sort() : [];
+}
+
+const bytesOf = (p: string): string | null => (existsSync(p) ? readFileSync(p).toString("base64") : null);
+
+async function run(c: Case, into?: string): Promise<Outcome> {
   const dir = into ?? mkdtempSync(path.join(tmpdir(), "stage-boot-shapes-"));
   if (!into) dirs.push(dir);
-  writeFileSync(path.join(dir, c.file), c.json);
-  const before = snapshotDir(dir).get(c.file);
-  const booted = await bootServer(dir);
-  const after1 = snapshotDir(dir);
-  const added = [...after1.keys()].filter((f) => f !== c.file && !empty.has(f));
+  const target = path.join(dir, c.file);
+  mkdirSync(path.dirname(target), { recursive: true });
+  writeFileSync(target, c.json);
+  const before = bytesOf(target);
+  const booted = await bootServer(dir, 120_000);
+  const added = copiesOf(dir, c.file);
   let addedAgain: string[] = [];
-  // Boot again only where the first boot set something aside: a copy made on
+  // Boot again only where the first boot set a copy aside: a copy made on
   // every start fills the data dir on a box that restarts nightly.
   if (booted.ended === "listening" && added.length > 0) {
-    await bootServer(dir);
-    addedAgain = [...snapshotDir(dir).keys()].filter((f) => !after1.has(f) && !empty.has(f));
+    await bootServer(dir, 120_000);
+    addedAgain = copiesOf(dir, c.file).filter((f) => !added.includes(f));
   }
   const wrongKind = booted.output.includes(`[data-store] ${c.file} holds `);
-  return { booted, wrongKind, changed: after1.get(c.file) !== before, added, addedAgain };
+  return { booted, wrongKind, changed: bytesOf(target) !== before, added, addedAgain };
 }
 
 /** Run `fn` over `items`, `width` at a time. */
@@ -125,6 +156,8 @@ type Json = Record<string, any>;
 const customView = (objects: unknown[]) => ({ id: "pad", name: "Pad", kind: "custom", surface: "display", createdAt: "", layout: { version: 1, canvas: { width: 1920, height: 1080 }, objects } });
 const INNER: [string, string, (j: Json) => unknown, number][] = [
   ["a sidebar that breaks its rules", "sidebar-config.json", () => ({ hidden: 5 }), 1],
+  ["a per-service arrival record that is null", "attendance-history/100-200-0900.json", () => null, 0],
+  ["a per-service timeline that is null", "service-timeline/100-200-0900.json", () => null, 0],
   ["a slot list that is not a list", "slots.json", (j) => ({ ...j, defaults: { ...j.defaults, "display-1": { "100": "x" }, b2: 5 }, overrides: { "display-1": { "200": 7 } } }), 0],
   ["a slot that is null, with a service type selected", "slots.json", (j) => ({ ...j, defaults: { ...j.defaults, "display-1": { "100": [null] } } }), 0],
   ["a view's layout object that is null", "views.json", (j) => [...(j as unknown as unknown[]), customView([null])], 0],
@@ -134,16 +167,16 @@ const INNER: [string, string, (j: Json) => unknown, number][] = [
 describe("a shape inside a file that once stopped every start", { timeout: 300_000 }, () => {
   for (const [what, file, edit, copies] of INNER) {
     it(`${what} (${file}): starts, file as it was, at most ${copies} cop${copies === 1 ? "y" : "ies"} aside, once`, async () => {
-      const empty = await emptyBootFiles();
+      const from = await settledInstall();
       const dir = mkdtempSync(path.join(tmpdir(), "stage-boot-shapes-"));
       dirs.push(dir);
-      for (const f of readdirSync(settled!)) if (f.endsWith(".json")) copyFileSync(path.join(settled!, f), path.join(dir, f));
+      for (const f of readdirSync(from)) if (f.endsWith(".json")) copyFileSync(path.join(from, f), path.join(dir, f));
       // A service type selected, so a stored slot is resolved at boot.
       const settings = JSON.parse(readFileSync(path.join(dir, "settings.json"), "utf8")) as Json;
       writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ ...settings, serviceTypeId: "100" }));
       const target = path.join(dir, file);
-      const current = file === "sidebar-config.json" ? {} : (JSON.parse(readFileSync(target, "utf8")) as Json);
-      const o = await run({ file, what, json: JSON.stringify(edit(current)) }, empty, dir);
+      const current = existsSync(target) ? (JSON.parse(readFileSync(target, "utf8")) as Json) : {};
+      const o = await run({ file, what, json: JSON.stringify(edit(current)) }, dir);
       assert.equal(o.booted.ended, "listening", `did not start:\n${o.booted.output.slice(-3000)}`);
       assert.equal(o.booted.stateStatus, 200);
       assert.equal(o.changed, false, "the file was rewritten or removed");
@@ -159,11 +192,11 @@ describe("every store file, holding a shape no reader expects, at boot", { timeo
     assert.ok(FILES.length >= 30, `only ${FILES.length} store files: ${FILES.join(", ")}`);
   });
 
-  it("starts, serves /api/state, leaves the file as it was, and sets at most one copy aside, once", async () => {
-    const empty = await emptyBootFiles();
+  it("starts, serves /api/state, leaves a wrong-kind file as it was, and sets at most one copy aside, once", async () => {
     const cases: Case[] = FILES.flatMap((file) => VALUES.map(([what, json]) => ({ file, what, json })));
-    const outcomes = await pool(cases, 3, (c) => run(c, empty));
+    const outcomes = await pool(cases, 2, (c) => run(c));
     const failures: string[] = [];
+    const rewritten: string[] = [];
     outcomes.forEach((o, i) => {
       const c = cases[i]!;
       const name = `${c.file} holding ${c.what}`;
@@ -175,11 +208,11 @@ describe("every store file, holding a shape no reader expects, at boot", { timeo
       }
       if (o.booted.stateStatus !== 200) failures.push(`${name}: /api/state answered ${o.booted.stateStatus}`);
       if (o.changed && o.wrongKind) failures.push(`${name}: read as the wrong kind, and still rewritten or removed`);
-      // Null and a number are no kind any store keeps.
-      if ((c.json === "null" || c.json === "5") && !o.wrongKind && o.changed) failures.push(`${name}: rewritten without a line saying the file is the wrong kind`);
+      if (o.changed && !o.wrongKind) rewritten.push(name);
       if (o.added.length > 1) failures.push(`${name}: set aside ${o.added.length} copies: ${o.added.join(", ")}`);
       if (o.addedAgain.length > 0) failures.push(`${name}: the next start set aside another: ${o.addedAgain.join(", ")}`);
     });
     assert.deepEqual(failures, []);
+    assert.deepEqual(rewritten.sort(), REWRITTEN, "the right-kind files a start rewrote are not the ones listed");
   });
 });

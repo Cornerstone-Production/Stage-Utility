@@ -66,6 +66,8 @@ export function mapLayoutObjects(
  * was edited.
  */
 export function cloneWithFreshIds(o: LayoutObject, mint: () => string): LayoutObject {
+  // Not a layout object (see isWalkable): copied as it is, with nothing to mint.
+  if (!isWalkable(o)) return o;
   return {
     ...o,
     id: mint(),

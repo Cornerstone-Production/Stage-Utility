@@ -24,6 +24,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 import { getUserDataPath } from "./app-paths.js";
+import { isRecord } from "../types/is-record.js";
 import { StoreReadError } from "./data-store.js";
 import { errorMessage, isNotFound } from "./errors.js";
 import { scrub } from "./scrub.js";
@@ -119,14 +120,20 @@ export class KeyedRecordStore<T extends Keyed> {
     // The split files are written into a directory that could not be listed,
     // over files that may be there unread. Left for a start that can list it.
     if (this.dirFailure) return;
-    let parsed: { services?: Record<string, T> };
+    let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
     } catch (err) {
       this.legacyUnread(new StoreReadError(this.legacyFile, err, "will not parse"));
       return;
     }
-    const records = Object.values(parsed.services ?? {});
+    // Valid JSON that is not the old file's object (`null`, a number, a list):
+    // reading `services` off it made every start exit. Left in place, said once.
+    if (!isRecord(parsed)) {
+      this.legacyUnread(new StoreReadError(this.legacyFile, new Error(parsed === null ? "null" : Array.isArray(parsed) ? "a list" : `a ${typeof parsed}`), "is not an object"));
+      return;
+    }
+    const records = Object.values(isRecord(parsed.services) ? (parsed.services as Record<string, T>) : {});
     await fs.mkdir(this.dir(), { recursive: true });
     let leftUnread = 0;
     for (const r of records) {

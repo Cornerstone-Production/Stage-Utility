@@ -28,19 +28,25 @@ const TYPE = "100";
 const good = { id: "s-good", channel: "01", order: 0, link: { kind: "static", label: "Pastor", color: "#334455" } };
 const VIEWS = [{ id: "display-1", name: "Wall", kind: "slots", surface: "display", createdAt: "", boardId: "b-1" }];
 
-function seed(slots: unknown[], serviceTypeId: string | null): { dir: string; slotsFile: string; bytes: Buffer } {
+function seed(slots: unknown[], serviceTypeId: string | null, planId: string | null = null): { dir: string; slotsFile: string; bytes: Buffer } {
   const dir = mkdtempSync(path.join(tmpdir(), "stage-slot-boot-"));
   dirs.push(dir);
   writeFileSync(
     path.join(dir, "settings.json"),
-    JSON.stringify({ serviceTypeId, planId: null, outputs: [{ id: "display-1", name: "Wall", viewId: "display-1" }] }),
+    JSON.stringify({ serviceTypeId, planId, outputs: [{ id: "display-1", name: "Wall", viewId: "display-1" }] }),
   );
   writeFileSync(path.join(dir, "views.json"), JSON.stringify(VIEWS));
   const slotsFile = path.join(dir, "slots.json");
   // v4 and complete, so nothing but the bug could have a reason to rewrite it.
   writeFileSync(
     slotsFile,
-    JSON.stringify({ version: 4, boards: { "b-1": { name: "Wall", columnWidthIn: null, createdAt: "" } }, defaults: { "b-1": { [TYPE]: slots } }, overrides: {} }, null, 2),
+    JSON.stringify(
+      planId
+        ? { version: 4, boards: { "b-1": { name: "Wall", columnWidthIn: null, createdAt: "" } }, defaults: { "b-1": { [TYPE]: [good] } }, overrides: { "b-1": { [planId]: { serviceTypeId: TYPE, sortDate: null, slots } } } }
+        : { version: 4, boards: { "b-1": { name: "Wall", columnWidthIn: null, createdAt: "" } }, defaults: { "b-1": { [TYPE]: slots } }, overrides: {} },
+      null,
+      2,
+    ),
   );
   return { dir, slotsFile, bytes: readFileSync(slotsFile) };
 }
@@ -54,6 +60,16 @@ describe("a stored slot of the wrong shape, at boot", { timeout: 120_000 }, () =
     const said = r.output.split("\n").filter((l) => l.startsWith("[slots] board b-1 default:100: slot 2"));
     assert.equal(said.length, 1, `expected one line about the skipped slot:\n${said.join("\n") || r.output.slice(-3000)}`);
     assert.match(said[0]!, /link\.personId must be text/);
+    assert.deepEqual(readFileSync(s.slotsFile), s.bytes, "slots.json changed");
+  });
+
+  it("a numeric personId in this plan's own layout: boots, logs once, file untouched", async () => {
+    // The same crash through the other branch of resolve: a plan override.
+    const s = seed([good, { id: "s-bad", channel: "02", order: 1, link: { kind: "pco", matchBy: "person", personId: 5 } }], TYPE, "200");
+    const r = await bootServer(s.dir);
+    assert.equal(r.ended, "listening", `the server did not start:\n${r.output.slice(-3000)}`);
+    assert.equal(r.stateStatus, 200);
+    assert.equal(r.output.split("\n").filter((l) => l.startsWith("[slots] board b-1 plan:200: slot 2")).length, 1, r.output.slice(-3000));
     assert.deepEqual(readFileSync(s.slotsFile), s.bytes, "slots.json changed");
   });
 

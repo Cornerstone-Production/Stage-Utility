@@ -528,6 +528,12 @@ function copyLayouts(
 }
 
 export const slotsStore = {
+  /** Read slots.json from disk again, dropping what is cached: for a test that
+   *  writes the file by hand. */
+  async reload(): Promise<void> {
+    await store.reload();
+  },
+
   /** The read failure that has this store refusing saves, or null. */
   refusingSaves() {
     return store.refusingSaves();

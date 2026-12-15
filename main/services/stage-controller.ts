@@ -227,6 +227,15 @@ function slotsRev(rows: Slot[] | null): string {
   return createHash("sha1").update(JSON.stringify(rows)).digest("hex").slice(0, 16);
 }
 
+/** A column width a screen's or widget's old `slotsLayout` may still set on its
+ *  board, or null for none to set: a positive number up to the ceiling
+ *  updateBoard holds a PATCH to. Anything else is skipped, as a non-positive one
+ *  always was, rather than failing a layout save half-way through its grids. */
+function boardColumnWidth(v: unknown): number | null {
+  const w = positiveOrNull(v);
+  return w !== null && w <= MAX_COLUMN_WIDTH_IN ? w : null;
+}
+
 /** Longest name a slot board may have, as long as the app's own name. */
 export const MAX_BOARD_NAME = 80;
 
@@ -4576,7 +4585,7 @@ export class StageController {
   private async setViewSlotsLayoutNow(id: string, slotsLayout: ViewSlotsLayout | null): Promise<StageState> {
     const view = this.requireView(id, "views:setSlotsLayout");
     const displayWidthIn = slotsLayout ? positiveOrNull(slotsLayout.displayWidthIn) : null;
-    const columnWidthIn = slotsLayout ? positiveOrNull(slotsLayout.columnWidthIn) : null;
+    const columnWidthIn = slotsLayout ? boardColumnWidth(slotsLayout.columnWidthIn) : null;
     const boardId = viewBoardId(view);
     if (columnWidthIn !== null && boardId && this.boards.has(boardId) && this.boards.get(boardId)?.columnWidthIn !== columnWidthIn) {
       await this.updateBoard(boardId, { columnWidthIn });
@@ -4793,7 +4802,7 @@ export class StageController {
       } else {
         boardId = typeof c.boardId === "string" && c.boardId ? c.boardId : (stored.get(objectId) ?? null);
       }
-      const columnWidthIn = positiveOrNull(c.slotsLayout?.columnWidthIn);
+      const columnWidthIn = boardColumnWidth(c.slotsLayout?.columnWidthIn);
       if (columnWidthIn !== null && boardId && this.boards.has(boardId) && this.boards.get(boardId)?.columnWidthIn !== columnWidthIn) {
         await this.updateBoard(boardId, { columnWidthIn });
       }
