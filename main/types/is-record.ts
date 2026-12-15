@@ -34,6 +34,15 @@ export function isOneLine(v: unknown, max: number): v is string {
 }
 
 /**
+ * Fit `v` to a one-line string of at most `max` characters, replacing line
+ * breaks, control and text-direction characters with spaces and collapsing
+ * runs of whitespace. Returns "" when nothing printable is left.
+ */
+export function fitOneLine(v: string, max: number): string {
+  return v.replace(new RegExp(UNSAFE_TEXT.source, "g"), " ").replace(/\s+/g, " ").trim().slice(0, max).trim();
+}
+
+/**
  * A value held to a bound added after it may have been saved: true when it is the
  * value stored now (`stored`, or one of them), or passes `ok`. A stored value saves
  * back with the rest of an edit; only what a save adds or changes is checked.
