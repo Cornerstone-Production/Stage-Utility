@@ -414,6 +414,53 @@ describe("the five second cache", () => {
   });
 });
 
+describe("a read out when the cache is dropped", () => {
+  /** Reads answer with the value as it was when they went out, and wait for `release`. */
+  function holdReads(): () => void {
+    let release = () => {};
+    const held = new Promise<void>((r) => (release = r));
+    let holding = true;
+    cueStatesDeps.read = async (variable) => {
+      reads.push(variable);
+      const answer = values[variable] ?? { error: "no such custom variable in Companion" };
+      if (holding) await held;
+      return answer;
+    };
+    return () => {
+      holding = false;
+      release();
+    };
+  }
+
+  test("is not cached over what changed, and its callers get a fresh read", async () => {
+    // A binding saved, or a press settling, while a round is out: the round
+    // read the old variable or the pre-press value.
+    rules = pair("dropped");
+    values.dropped_state = { value: "on" };
+    const release = holdReads();
+    const out = cueStates.read();
+    await new Promise((resolve) => setImmediate(resolve));
+    cueStates.invalidate();
+    values.dropped_state = { value: "off" };
+    release();
+    assert.equal((await out).states.get("dropped")!.state, "off", "the caller got the round from before the invalidate");
+    assert.equal((await cueStates.read()).states.get("dropped")!.state, "off", "the old round was cached");
+  });
+
+  test("a read after an invalidate does not join the round already out", async () => {
+    rules = pair("joined");
+    values.joined_state = { value: "on" };
+    const release = holdReads();
+    void cueStates.read();
+    await new Promise((resolve) => setImmediate(resolve));
+    cueStates.invalidate();
+    values.joined_state = { value: "off" };
+    const reading = cueStates.read();
+    release();
+    assert.equal((await reading).states.get("joined")!.state, "off", "the read joined the round from before the invalidate");
+  });
+});
+
 describe("the log", () => {
   test("a failure is logged once, however many times it is read", async () => {
     rules = pair("quiet");
