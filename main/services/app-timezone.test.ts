@@ -126,6 +126,41 @@ describe("startOfZonedDay", () => {
     assert.equal(zonedDateKey(t, "America/Santiago"), "2026-09-06");
   });
 
+  it("is the first 00:00 when the clocks fall back at midnight east of UTC", () => {
+    // Gaza's clocks fell back at midnight into 2021-10-29, so the day begins at
+    // 21:00Z, its first 00:00. Looking only at the offsets either side of the
+    // guess found the second 00:00, at 22:00Z, an hour late.
+    assert.equal(new Date(startOfZonedDay("2021-10-29", "Asia/Gaza")).toISOString(), "2021-10-28T21:00:00.000Z");
+  });
+
+  it("is the earliest instant whose wall date is the day, on every day of a year in zones that change", () => {
+    // Brute force as the oracle: the earliest quarter hour (every offset and every
+    // change here is a whole quarter hour) that reads as the date. A day starts
+    // between 14h before and 12h after its own UTC midnight.
+    const QUARTER = 15 * 60_000;
+    for (const [zone, year] of [
+      ["America/Chicago", 2026],
+      ["Europe/London", 2026],
+      ["Asia/Amman", 2021],
+      ["Asia/Gaza", 2021],
+      ["Australia/Lord_Howe", 2026],
+      ["Pacific/Chatham", 2026],
+    ] as const) {
+      for (let day = 0; day < 365; day++) {
+        const key = zonedDateKey(Date.UTC(year, 0, 1 + day, 12), "UTC");
+        const utcMidnight = Date.UTC(year, 0, 1 + day);
+        let earliest = Number.NaN;
+        for (let t = utcMidnight - 15 * 3_600_000; t <= utcMidnight + 13 * 3_600_000; t += QUARTER) {
+          if (zonedDateKey(t, zone) === key) {
+            earliest = t;
+            break;
+          }
+        }
+        assert.equal(startOfZonedDay(key, zone), earliest, `${zone} ${key}`);
+      }
+    }
+  });
+
   it("refuses an instant, which would be a whole offset out", () => {
     assert.throws(() => startOfZonedDay("2026-01-15T00:00:00Z", "UTC"), /YYYY-MM-DD/);
   });

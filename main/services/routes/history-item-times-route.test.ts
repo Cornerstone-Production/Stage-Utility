@@ -359,7 +359,7 @@ describe("POST /api/history/item-times", () => {
 // transports cannot drift.
 describe("the hello burst", () => {
   it("hydrates service-timeline:history with the overlay applied", async () => {
-    const { writeHelloBurst } = await import("../remote-server.js");
+    const { writeHelloBurst } = await import("../event-stream.js");
     (serviceTimelineRecorder as unknown as { current: unknown }).current = {
       serviceKey: KEY,
       serviceTypeId: "st1",
