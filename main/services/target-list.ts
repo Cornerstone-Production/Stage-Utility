@@ -8,7 +8,7 @@
 // {"name":""}, {"name":5} and {"config":"x"} were stored, where OSC and wireless
 // validated.
 
-import { Refused } from "./reply-error.js";
+import { Refused } from "./refused.js";
 import { inRange, type Range } from "./clamp.js";
 import { firstFreeNumbered } from "./first-free.js";
 import { isRecord } from "../types/is-record.js";

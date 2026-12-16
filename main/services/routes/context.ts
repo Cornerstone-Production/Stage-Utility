@@ -11,7 +11,8 @@ import * as http from "http";
 import * as zlib from "node:zlib";
 
 import { errorMessage } from "../errors.js";
-import { logShortened, Refused, replyMessage, replyStatus, replyText } from "../reply-error.js";
+import { Refused } from "../refused.js";
+import { logShortened, replyMessage, replyStatus, replyText } from "../reply-error.js";
 import { isRecord } from "../../types/is-record.js";
 import { typeName } from "../restore-check.js";
 import { isCrossOrigin } from "../http-origin.js";

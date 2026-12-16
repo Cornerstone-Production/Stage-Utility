@@ -6,7 +6,7 @@
 // tablet and display pinned to its address. Shared by the server (which assigns and
 // guards slugs) and the renderer (which resolves and builds addresses).
 
-import { Refused } from "./reply-error.js";
+import { Refused } from "./refused.js";
 import type { ServiceCueLayout } from "../types/pco.js";
 import { firstFree } from "./first-free.js";
 import { slugText } from "./slug.js";

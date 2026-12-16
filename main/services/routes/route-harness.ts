@@ -13,7 +13,7 @@
 import type * as http from "node:http";
 import { Readable } from "node:stream";
 
-import { Refused } from "../reply-error.js";
+import { Refused } from "../refused.js";
 import { type RouteCtx, replyFailure } from "./context.js";
 
 /** What a handler wrote back. */

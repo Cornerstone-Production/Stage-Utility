@@ -12,7 +12,7 @@
 // Served from memory: the hello burst cannot await, so start() loads the file
 // once and state() answers synchronously.
 
-import { Refused } from "./reply-error.js";
+import { Refused } from "./refused.js";
 import { broadcast } from "./broadcaster.js";
 import { DataStore } from "./data-store.js";
 import { asObject, checked, refuse } from "./restore-check.js";

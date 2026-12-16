@@ -20,7 +20,7 @@
 // view or service type is called "__proto__", so a request using one is not a
 // request worth guessing the intent of.
 
-import { Refused } from "./reply-error.js";
+import { Refused } from "./refused.js";
 
 /** Keys that reach the prototype chain instead of the object. */
 const FORBIDDEN = new Set(["__proto__", "constructor", "prototype"]);

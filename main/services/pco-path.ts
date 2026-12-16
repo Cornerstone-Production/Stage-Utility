@@ -25,7 +25,7 @@
 // written into a string by hand, as a backstop to the type and not a substitute
 // for it.
 
-import { Refused } from "./reply-error.js";
+import { Refused } from "./refused.js";
 
 export const PCO_BASE = "https://api.planningcenteronline.com/services/v2";
 

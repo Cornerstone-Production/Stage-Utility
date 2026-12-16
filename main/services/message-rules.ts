@@ -5,7 +5,7 @@
 // trimmed, too long. They used to say so twice with two classes for the same
 // thing; routes answer both as a 400 with the reason, so there is one.
 
-import { Refused } from "./reply-error.js";
+import { Refused } from "./refused.js";
 
 /**
  * The caller's mistake rather than ours: a body the rules refuse. Routes answer

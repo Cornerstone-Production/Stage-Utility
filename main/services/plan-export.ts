@@ -22,7 +22,7 @@ import { patchStore } from "./patch-store.js";
 import { presetsStore } from "./presets-store.js";
 import { readablePresets } from "./slot-shape.js";
 import { stageController } from "./stage-controller.js";
-import { Refused } from "./reply-error.js";
+import { Refused } from "./refused.js";
 import { scrub } from "./scrub.js";
 import type { ViewBundle } from "../types/view-bundle.js";
 

@@ -24,7 +24,7 @@
 // snooze time is now critical is the widget's call (see attention/snooze.ts),
 // because only the widget knows the item's current severity.
 
-import { Refused } from "./reply-error.js";
+import { Refused } from "./refused.js";
 import { addBroadcastListener, broadcast } from "./broadcaster.js";
 import { DataStore } from "./data-store.js";
 import { asPcoLive, serviceStarted } from "./live-service-gate.js";

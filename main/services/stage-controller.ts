@@ -1,7 +1,8 @@
 // Single source of truth for all stage state.
 // Every mutating method ends with broadcast("stage:state-changed").
 
-import { Refused } from "./reply-error.js";
+import { Refused } from "./refused.js";
+import { LayoutNameRefused } from "./servicecue-slug.js";
 import { cloneLayoutWithMap, defaultCustomLayout, defaultViewName } from "./layout-clone.js";
 import {
   effectiveSlotsLayout,
@@ -2052,7 +2053,12 @@ export class StageController {
    * no option, so there is nothing on screen to explain it.
    */
   async saveServiceCueLayouts(layouts: ServiceCueLayout[]): Promise<ServiceCueLayout[]> {
-    layouts = await serviceCueLayoutsStore.save(layouts);
+    try {
+      layouts = await serviceCueLayoutsStore.save(layouts);
+    } catch (err) {
+      if (err instanceof LayoutNameRefused) console.log(`[servicecue] refused a layout save: ${scrubCause(err.message)}`);
+      throw err;
+    }
     // A stored layout the reader skips is still the operator's, so a view pinned to it keeps its pin.
     const live = new Set([...layouts.map((l) => l.id), ...(await serviceCueLayoutsStore.unreadableIds())]);
     await this.viewWrites.enqueue(async () => {

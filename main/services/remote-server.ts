@@ -4,7 +4,8 @@
 // clean shutdown.
 
 import { errorMessage } from "./errors.js";
-import { Refused, replyMessage, replyStatus } from "./reply-error.js";
+import { Refused } from "./refused.js";
+import { replyMessage, replyStatus } from "./reply-error.js";
 import { scrub, scrubCause, scrubError } from "./scrub.js";
 import * as http from "http";
 import * as net from "net";

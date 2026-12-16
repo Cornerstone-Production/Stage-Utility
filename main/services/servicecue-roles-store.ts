@@ -1,7 +1,7 @@
 // Category roles — editable alias sets that let one layout work across service types
 // that name the same department differently.
 
-import { Refused } from "./reply-error.js";
+import { Refused } from "./refused.js";
 import type { CategoryRole } from "../types/servicecue-roles.js";
 import { DataStore } from "./data-store.js";
 import { firstFree } from "./first-free.js";

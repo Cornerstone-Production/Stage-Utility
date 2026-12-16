@@ -733,8 +733,9 @@ code: the module exists and exports every name in its Call column.
 | `main/services/pco-live.ts` | Which of a plan's service times is the relevant one? | `pickServiceTime` |
 | `main/services/pco-read-cache.ts` | Caching a Planning Center read: its TTL, a held failure, a shared read in flight, the last good answer, its outage lines | `PcoReadCache`, `PCO_FAILURE_HOLD_MS` |
 | `main/services/publish-target.ts` | Where a publisher sends, and hiding its token in what it says | `resolvePublishTarget`, `hideSecrets` |
+| `main/services/refused.ts` | A request refused in words (a body that breaks a rule, an id that names nothing), with its status | `Refused` carrying 400, 404 or 409; a route lets it throw and the dispatcher answers it. A refusal that answers with a body (`code`, `currentRev`) stays its own class |
 | `main/services/repeat-log.ts` | Logging a failure once per outage, not once per retry | `OutageLog`, `RepeatLog` |
-| `main/services/reply-error.ts` | What a failure says to the caller: no path, no stack | `replyMessage` for a thrown value, `replyText` for a message in hand; a route's `error()` already runs its message through it. A refusal in words (a body that breaks a rule, an id that names nothing) extends `Refused` with its 400, 404 or 409, and the route lets it throw |
+| `main/services/reply-error.ts` | What a failure says to the caller: no path, no stack | `replyMessage` for a thrown value, `replyText` for a message in hand; a route's `error()` already runs its message through it |
 | `main/services/retry-after.ts` | A `Retry-After` header | `retryAfterMs` |
 | `main/services/routes/context.ts` | Reading a request body; a partial update's typed fields; a numeric query parameter | `readJsonObject` for an object, `readBody` for any JSON value, `typedFields`, `queryNumber`; `readBodyOrEmpty`, `readBodyTolerant` and `readObjectBody` for the cases their comments name |
 | `main/services/saved-list.ts` | Editing a list a manager holds in memory and saves whole: one edit at a time, applied once saved | `SavedList` |
