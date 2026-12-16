@@ -42,6 +42,8 @@ import { isMain } from "./is-main.ts";
  * it reads a Worker file.
  */
 export const WORKER_TESTS = [
+  // Compiles the Worker sources the publish fixtures run in process, as part of main's own program.
+  "main/main-program.test.ts",
   "main/services/routes/servicecue-deploy-routes.test.ts",
   "main/services/routes/servicecue-layouts-shape.test.ts",
   "main/services/routes/servicecue-layouts-stored.test.ts",
