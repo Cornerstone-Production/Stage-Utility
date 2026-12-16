@@ -69,6 +69,7 @@ export const WORKER_TESTS = [
   "scripts/servicecue-bundle.test.ts",
   "scripts/servicecue-deploy-script.test.ts",
   "scripts/servicecue-public-build.test.ts",
+  "scripts/servicecue-worker-imports.test.ts",
   "scripts/tooling-imports.test.ts",
   "scripts/tooling-invocations.test.ts",
 ];
