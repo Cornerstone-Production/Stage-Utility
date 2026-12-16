@@ -964,18 +964,12 @@ export class Updater {
     const env = {
       ...process.env,
       STAGE_UPDATE_REPO: REPO_ROOT,
-      STAGE_UPDATE_BRANCH: branch,
-      // The verified release to land on. Empty means the track has no tags, and
-      // the script follows the branch tip instead.
-      STAGE_UPDATE_TAG: tag ?? "",
-      // The commit GitHub names for that tag; the script refuses a fetched tag
-      // anywhere else. Empty means unchecked (see tagCommitFor).
+      // The commit GitHub names for the pinned tag; the script refuses a fetched
+      // tag anywhere else. Empty means unchecked (see tagCommitFor).
       STAGE_UPDATE_TAG_COMMIT: tagCommit,
-      // When set, the script checks out the branch (force-points it at origin)
-      // before building — used for switching tracks, not a same-branch update.
-      STAGE_UPDATE_CHECKOUT: checkout ? "1" : "",
-      // auto-install: build everything, then stop short of the kill and leave a
-      // marker, so the operator chooses when the displays go dark.
+      // Build everything, then stop short of the kill and leave a marker, so the
+      // operator chooses when the displays go dark. update.* and install.* both
+      // read it; the branch, tag and checkout keys are the git strategy's.
       STAGE_UPDATE_DEFER_RESTART: deferRestart ? "1" : "",
       STAGE_UPDATE_RESTART_PENDING: this.restartPendingFile(),
       // So `npm`/`node` resolve under a service manager's minimal PATH.
