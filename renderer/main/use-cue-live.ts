@@ -82,30 +82,39 @@ export function useCueLiveStatus(enabled: boolean): { value: CuesLive | null; kn
   useEffect(() => {
     if (!enabled) return;
     let alive = true;
-    const read = () =>
-      invoke<CueManifest>("cues:manifest")
+    // The latest read sent; an earlier one answering after it carries the
+    // manifest that one replaced, and is dropped.
+    let latest = 0;
+    // Pair events heard while a read is out (null when none is). Each is newer
+    // than whatever that read answers with, so they are folded onto its
+    // snapshot when it lands.
+    let heard: CuesEvent[] | null = null;
+    const read = () => {
+      const mine = ++latest;
+      heard ??= [];
+      return invoke<CueManifest>("cues:manifest")
         .then((m) => {
-          if (!alive) return;
+          if (!alive || mine !== latest) return;
+          const during = heard ?? [];
+          heard = null;
           setKnown(true);
           if (!m) return;
-          setLive((prev) => {
-            // Pushes that landed during the read win over the read's snapshot.
-            const fresh = fromManifest(m);
-            if (!prev) return fresh;
-            for (const [id, s] of prev.states) if (!fresh.states.has(id)) fresh.states.set(id, s);
-            return fresh;
-          });
+          setLive(() => during.reduce((live, e) => applyCueEvent(live, e), fromManifest(m)));
         })
         .catch(() => {
           /* Not swallowed: `known` goes true with no manifest, so every cue
              button on the page renders "Unbound" and fires nothing, which is
              the failure, said on the screen the operator is looking at. The
              next manifest event or a remount re-reads. */
-          if (alive) setKnown(true);
+          if (!alive || mine !== latest) return;
+          heard = null;
+          setKnown(true);
         });
+    };
     void read();
     const off = onNotification("cues:all", (payload) => {
       const e = payload as CuesEvent;
+      if (e.type !== "manifest") heard?.push(e);
       setLive((prev) => (prev ? applyCueEvent(prev, e) : prev));
       if (e.type === "manifest") void read();
     });
