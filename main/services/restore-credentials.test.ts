@@ -10,6 +10,8 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
+import fsp from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
@@ -342,4 +344,48 @@ describe("a restore that does not land", () => {
     const left = (await fs.readdir(getUserDataPath())).filter((f) => f.endsWith(".tmp"));
     assert.deepEqual(left, [], "the staged files' scratch was left behind");
   });
+
+  test("names each credential it could not put back, to enter again", async () => {
+    const realSet = secretsStore.setManySecrets.bind(secretsStore);
+    let calls = 0;
+    const set = mock.method(secretsStore, "setManySecrets", async (entries: Record<string, Record<string, string>>) => {
+      // The clear lands; the put-back after the rollback fails.
+      if (++calls === 2) throw Object.assign(new Error("EIO: i/o error, write"), { code: "EIO" });
+      await realSet(entries);
+    });
+    let err: Error & { status?: number };
+    try {
+      err = await errorOf(failRenames((to) => path.basename(to) === "saved-colors.json", () => configSnapshot.apply(bundle).then(() => undefined)));
+    } finally {
+      set.mock.restore();
+    }
+    assert.equal(calls, 2, "precondition: the clear and one put-back");
+    assert.match(err.message, /The stored credentials of obs it had cleared could not be put back \(EIO: i\/o error, write\); enter them again/);
+    assert.deepEqual(await secretsStore.getSecrets("obs"), {});
+  });
+
+  test("clears a credential saved while its files were being written", async () => {
+    // Planned at the clear, not before the files are staged: a password entered in
+    // that window would otherwise follow the backup's address.
+    await secretsStore.clearSecrets("obs");
+    const realOpen = fsp.open;
+    let saved = false;
+    const opening = mock.method(fsp, "open", async (...args: Parameters<typeof fsp.open>) => {
+      if (!saved && path.basename(String(args[0])).startsWith(".saved-colors.json")) {
+        saved = true;
+        await secretsStore.setSecrets("obs", { password: "entered-meanwhile" });
+      }
+      return realOpen(...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      await configSnapshot.apply(bundle);
+    } finally {
+      opening.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.ok(saved, "precondition: the password was saved while the files were staged");
+    assert.deepEqual(await secretsStore.getSecrets("obs"), {}, "a password saved mid-restore followed OBS to the backup's address");
+  });
 });
+

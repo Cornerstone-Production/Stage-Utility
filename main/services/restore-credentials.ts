@@ -239,5 +239,5 @@ export async function putBackCredentials(clears: readonly CredentialClear[], hel
   const names = scrub(stay.map((c) => c.what).join(", "), 400);
   return failed
     ? `The stored credentials of ${names} it had cleared could not be put back (${scrub(failed, 200)}); enter them again`
-    : `The stored credentials of ${names} stay cleared, as their file holds the backup's addresses; enter them again after the restore is finished`;
+    : `The stored credentials of ${names} stay cleared, as the file that moves them was not put back as it was; enter them again once the config is as it should be`;
 }

@@ -108,7 +108,13 @@ class BackupScheduler {
     if (!isDue(sched, Date.now())) return;
     // Again after the awaits above: a restore may have paused runs meanwhile.
     if (this.paused) return;
-    await this.runNow();
+    try {
+      await this.runNow();
+    } catch (err) {
+      // Only a restore landing refuses a run (the rest is lastError); the next check runs it.
+      if (!(err instanceof RestoreBusyError)) throw err;
+      console.log("[backup] the scheduled backup waits: a config restore is landing. It runs on the next check if the server does not restart first");
+    }
   }
 
   /**
@@ -168,6 +174,9 @@ class BackupScheduler {
       console.log(`[backup] wrote ${scrub(at)} to ${scrub(dir)}`);
       return this.persistResult(sched, { lastRunAt: new Date().toISOString(), lastError: null });
     } catch (err) {
+      // A restore began while this run was starting: refused whole, with nothing
+      // saved, since saving lastError would write settings.json under the restore.
+      if (err instanceof RestoreBusyError) throw err;
       const msg = errorMessage(err);
       console.error("[backup] failed:", scrubCause(msg));
       // Kept in settings and in every backup: no file named. The line above has the full text.

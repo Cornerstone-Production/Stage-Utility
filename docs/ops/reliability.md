@@ -609,8 +609,8 @@ it had. A file that could not be put back is named in the answer and on
 `[config-snapshot]` by what it holds: the backup's version (restore the backup
 again to finish it, or an older one to go back), its own again but not confirmed
 by the disk, or a save made while the restore ran, which is left as it is. A
-credential whose file still holds the backup's address stays cleared, and the
-answer names it to enter again. Screens released, the server id taken and stage
+credential whose file was not put back as it was stays cleared, as does one the
+put-back itself could not write, and the answer names each to enter again. Screens released, the server id taken and stage
 plots links unpublished are said on `[config-snapshot]` only once the restore has
 landed.
 

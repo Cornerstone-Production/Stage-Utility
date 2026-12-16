@@ -41,6 +41,7 @@ import type { StagePlotsDoc } from "../types/stageplots.js";
 import { isRecord } from "../types/is-record.js";
 import { atomicWrite, stageWrite, type StagedWrite } from "./write-queue.js";
 import { checkingStoredFile } from "./restore-check.js";
+import type { CredentialClear } from "./restore-credentials.js";
 import { StoreReadError } from "./data-store.js";
 import { MAX_CONFIG_BODY_BYTES } from "./routes/context.js";
 import { errnoCode, errorMessage, isNotFound } from "./errors.js";
@@ -1235,8 +1236,13 @@ class ConfigSnapshotService {
     // before any is in place, where the other order could send one to an address
     // it was never entered for. A restore that then does not land puts each back,
     // unless its file was left holding the backup's address (putBackCredentials).
-    const clears = await credentialsARestoreMoves(toRestore);
-    const failure = await landAll(writes, () => clearCredentials(clears));
+    // Planned at the clear, not before staging: a credential saved while the files
+    // were written is cleared with the rest, and what goes back is what was there.
+    let clears: CredentialClear[] = [];
+    const failure = await landAll(writes, async () => {
+      clears = await credentialsARestoreMoves(toRestore);
+      await clearCredentials(clears);
+    });
     if (failure) {
       const credentials = failure.ranBeforeCommit ? await putBackCredentials(clears, failure.heldBack) : "";
       throw new RestoreFailedError(credentials ? `${failure.said} ${credentials}.` : failure.said, { cause: failure.cause });

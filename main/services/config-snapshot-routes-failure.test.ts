@@ -86,3 +86,44 @@ describe("a restore that rolls back", () => {
     assert.equal(await fsp.readFile(path.join(TMP, "rosstalk-settings.json"), "utf8"), prior);
   });
 });
+
+describe("while a restore is landing", () => {
+  it("a second restore, a download, a saved snapshot and Back up now each answer 409, changing nothing", async (t) => {
+    const { configSnapshot } = await import("./config-snapshot.js");
+    const { secretsStore } = await import("./secrets.js");
+    let open!: () => void;
+    const held = new Promise<void>((r) => (open = r));
+    const real = secretsStore.restoreRefusal.bind(secretsStore);
+    t.mock.method(secretsStore, "restoreRefusal", async () => {
+      await held;
+      return real();
+    });
+    const prior = '{ "simulate":false }\n';
+    await fsp.writeFile(path.join(TMP, "rosstalk-settings.json"), prior, "utf8");
+    const landing = configSnapshot.apply({ kind: "stage-utility-config", version: 1, files: { "notes.json": {} } });
+    try {
+      const json = { "Content-Type": "application/json" };
+      const second = { kind: "stage-utility-config", version: 1, files: { "rosstalk-settings.json": { simulate: true } } };
+      for (const [label, method, pathname, body] of [
+        ["POST /api/config/import", "POST", "/api/config/import", JSON.stringify({ bundle: second })],
+        ["GET /api/config/export", "GET", "/api/config/export", undefined],
+        ["POST /api/config/snapshots", "POST", "/api/config/snapshots", JSON.stringify({ name: "Mid-restore" })],
+        ["POST /api/backup/run", "POST", "/api/backup/run", "{}"],
+      ] as const) {
+        const r = await server.send(method, pathname, { headers: json, ...(body === undefined ? {} : { body }) });
+        assert.equal(r.status, 409, `${label}: ${r.body}`);
+        const answer = JSON.parse(r.body) as { error?: string; locked?: unknown; reasons?: unknown };
+        assert.match(answer.error ?? "", /restore is landing/, label);
+        // Not the update lock's 409: no reasons, so the page shows the error rather than offering an override.
+        assert.equal(answer.reasons, undefined, label);
+        assert.equal(answer.locked, undefined, label);
+      }
+    } finally {
+      open();
+      await landing;
+    }
+    assert.equal(await fsp.readFile(path.join(TMP, "rosstalk-settings.json"), "utf8"), prior, "a refused restore wrote");
+    assert.deepEqual(await fsp.readdir(path.join(TMP, "snapshots")).catch(() => []), [], "a snapshot was saved mid-restore");
+    await fsp.rm(path.join(TMP, "backups"), { recursive: true, force: true });
+  });
+});
