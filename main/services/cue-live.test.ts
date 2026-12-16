@@ -31,7 +31,7 @@ tempDataDir("cue-live-");
 const { cueLive, cueLiveDeps, CUES_POLL_MS, CUES_CHANNEL, CUES_ALL_CHANNEL } = await import(
   "./cue-live.js"
 );
-const { cueStates } = await import("./cue-states.js");
+const { cueStates, cueStatesDeps } = await import("./cue-states.js");
 const { setSubscriberCheck, setSubscriberCount } = await import("./broadcaster.js");
 type CuesEvent = import("./cue-live.js").CuesEvent;
 
@@ -654,6 +654,42 @@ describe("a pair settling from a press", () => {
       assert.deepEqual(events.at(-1), { type: "state", id: "projectors", state: "on" });
     } finally {
       for (const release of held) release();
+      await stopEverything();
+    }
+  });
+
+  test("cue-states' own settle announcement reaches this channel", async () => {
+    // Every case above calls settled() by hand, and cue-states' tests register a
+    // listener of their own, so the one line joining the two (cue-live's
+    // addSettleListener) was exercised by nothing: without it a value that
+    // landed was never announced here, and no test said so.
+    const real = { read: cueStatesDeps.read, setTimeout: cueStatesDeps.setTimeout };
+    let rereads: (() => void)[] = [];
+    cueStatesDeps.setTimeout = (fn) => {
+      rereads.push(fn);
+      return { unref: () => undefined } as unknown as NodeJS.Timeout;
+    };
+    cueStatesDeps.read = async () => ({ value: "on" });
+    try {
+      STATES = { projectors: { state: "off" } };
+      subscribed = true;
+      cueLive.subscriptionsChanged();
+      await settle();
+      assert.equal(String(reads), "1");
+
+      cueStates.noteCommand({
+        base: "projectors",
+        want: "on",
+        binding: { variable: "projectors_state", onValue: "on", offValue: "off" },
+      });
+      rereads.shift()?.();
+      await new Promise((resolve) => setImmediate(resolve));
+      await settle();
+      assert.equal(String(reads), "2", "a value that landed in cue-states was not announced to the channel");
+    } finally {
+      Object.assign(cueStatesDeps, real);
+      rereads = [];
+      cueStates.__resetSettle();
       await stopEverything();
     }
   });
