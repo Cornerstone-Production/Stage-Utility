@@ -9,6 +9,7 @@
 import type { ServiceCueLayout } from "../types/pco.js";
 import { firstFree } from "./first-free.js";
 import { addedRepeat } from "./repeated-id.js";
+import { MAX_LAYOUT_TEXT } from "./servicecue-layout-shape.js";
 import { slugText } from "./slug.js";
 
 /** The implicit layout showing every column; its slug is not a layout's to take. */
@@ -183,10 +184,21 @@ export function prepareLayoutsImport(
   // a layout here already has is dropped up front, so an import never moves one.
   const slugsHere = new Set([...stored.map(layoutSlug), ...reserved.slugs]);
   const renamed: { from: string; to: string }[] = [];
+  // Where the numbering of each name goes on from: n same-named layouts would otherwise each
+  // try every number the ones before them took.
+  const nextFor = new Map<string, number>();
   const added = incoming.map((l) => {
     const { autoNamed: _flag, slug, ...rest } = l;
     const base = l.name.trim() || "Layout";
-    const name = firstFree(base, (s) => keys.has(layoutNameKey(s)), (b, n) => `${b} ${n}`);
+    const baseKey = layoutNameKey(base);
+    let last = 1;
+    // The base gives up the room the suffix needs, so a name at the limit stays within it once numbered.
+    const numbered = (b: string, n: number) => {
+      last = n;
+      return `${b.slice(0, MAX_LAYOUT_TEXT - String(n).length - 1).trimEnd()} ${n}`;
+    };
+    const name = firstFree(base, (s) => keys.has(layoutNameKey(s)), numbered, nextFor.get(baseKey));
+    if (last > 1) nextFor.set(baseKey, last + 1);
     keys.add(layoutNameKey(name));
     if (name !== l.name.trim()) renamed.push({ from: l.name, to: name });
     return { ...rest, name, ...(isSlug(slug) && !slugsHere.has(slug) ? { slug } : {}) };
