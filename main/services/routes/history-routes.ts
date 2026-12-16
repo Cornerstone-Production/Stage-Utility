@@ -5,7 +5,7 @@
 
 import { oneOf } from "../field-rules.js";
 import { BAPTISM_MODES } from "../../types/baptism.js";
-import { type RouteCtx, json, error, pcoReadFailed, readJsonObject, replyFailure, requiredField } from "./context.js";
+import { type RouteCtx, json, error, pcoReadFailed, queryFlag, readJsonObject, replyFailure, requiredField } from "./context.js";
 import { baptismTriggersStore } from "../baptism-triggers-store.js";
 import { stageController } from "../stage-controller.js";
 import { attendanceStore } from "../attendance-store.js";
@@ -267,7 +267,11 @@ export async function historyRoutes(c: RouteCtx): Promise<void> {
       // and Home read only its stored figures, and the samples are nearly all
       // of the bytes. A record still recording keeps them (see
       // ServiceAttendanceSummary). Without it the records go out whole.
-      const summary = c.url.searchParams.get("summary") === "1";
+      const summary = queryFlag(c.url, "summary", false);
+      if (summary === null) {
+        error(res, "summary must be 1 or 0");
+        return;
+      }
       json(res, summary ? all.map((r) => (r.endedAt == null ? r : { ...r, samples: undefined })) : all);
       return;
     }

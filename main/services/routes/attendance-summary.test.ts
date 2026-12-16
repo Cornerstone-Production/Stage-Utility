@@ -71,4 +71,19 @@ describe("the attendance list", () => {
     const out = await callRoute(historyRoutes, "/api/attendance/history");
     for (const r of byKey(out.json).values()) assert.equal(r.samples.length, 2, `${r.serviceKey} lost its samples`);
   });
+
+  it("reads summary as the other flags do: true summarizes, 0 and false do not", async () => {
+    const done = async (q: string) => byKey((await callRoute(historyRoutes, `/api/attendance/history?summary=${q}`)).json).get("st1:p1:done")!;
+    assert.equal((await done("true")).samples, undefined, "summary=true sent the samples");
+    assert.equal((await done("0")).samples.length, 2);
+    assert.equal((await done("false")).samples.length, 2);
+  });
+
+  for (const q of ["yes", "2", ""]) {
+    it(`refuses summary=${q} rather than sending every record whole`, async () => {
+      const out = await callRoute(historyRoutes, `/api/attendance/history?summary=${q}`);
+      assert.equal(out.status, 400);
+      assert.deepEqual(out.json, { error: "summary must be 1 or 0" });
+    });
+  }
 });
