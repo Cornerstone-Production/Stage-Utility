@@ -12,7 +12,9 @@ import { automationEngine } from "../automation-engine.js";
 import { automationLog } from "../automation-log.js";
 import { AUTOMATION_TRIGGERS } from "../automation-triggers.js";
 import {
+  conditionValueProblem,
   fieldsNeedAttention,
+  paramProblem,
   ruleIssues,
   type RuleIssue,
   type RuleStepsLike,
@@ -109,6 +111,8 @@ function normalizeSteps(
     for (const [i, c] of body.conditions.entries()) {
       const step = stepOf(`conditions[${i}]`, c);
       if (typeof step === "string") return { problem: step };
+      const problem = conditionValueProblem(step.id, step.params);
+      if (problem) return { problem };
       steps.push(step);
     }
     out.conditions = steps;
@@ -297,6 +301,16 @@ export async function automationRoutes(c: RouteCtx): Promise<void> {
     const params = (body.params && typeof body.params === "object" && !Array.isArray(body.params))
       ? body.params as Record<string, unknown>
       : {};
+    // The same check a rule save runs, so a blank, fractional or multi-line value
+    // is refused here rather than read as something it is not. An unknown id has no
+    // spec: invokeAction names it.
+    const spec = Object.hasOwn(AUTOMATION_ACTIONS, body.actionId) ? AUTOMATION_ACTIONS[body.actionId] : undefined;
+    const sentence = spec ? paramProblem(spec.params, params) : null;
+    if (sentence) {
+      console.warn(`[action] ${scrub(body.actionId)} refused: ${scrub(sentence)}`);
+      error(res, sentence);
+      return;
+    }
     // invokeAction never throws: a failure returns { ok: false, detail } and is
     // reported to the operator rather than swallowed or turned into a 500.
     json(res, await invokeAction(body.actionId, params));

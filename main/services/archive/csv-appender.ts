@@ -1,25 +1,10 @@
 // csv-appender.ts — append-only writer for one source within one service.
 //
-// Two things this has to get right:
-//
-//   Serialisation. Samples arrive at 1 Hz and a second append can begin before the
-//   first resolves. fs.appendFile makes no interleaving promise at that
-//   granularity, and a spliced line is a corrupt row, so every write chains onto
-//   the one before it.
-//
-//   Ragged files. A meter that starts reporting a new metric mid-service changes
-//   the column set. Widening the file in place would leave earlier rows short and
-//   silently misaligned against the header, so a changed set moves to `spl.2.csv`
-//   and both files go in the manifest.
-//
-//   A file it cannot use. One that is there and cannot be read, or stops taking
-//   appends mid-service, is passed over the same way: the rows go on into the
-//   next file beside it, and the one passed over is left exactly as it was.
-//   Taking it for absent wrote a second header into the middle of a file this
-//   service had already recorded, or dropped every row for the rest of it.
-//
-// Nothing here throws at the caller. The recorders run on the live tick, and a gap
-// in the raw layer is recoverable where a crashed live service is not.
+// Three rules: every write chains onto the last (appendFile does not serialise
+// concurrent appends, and a spliced line is a corrupt row); a changed column set
+// rolls to `base.N.csv` rather than widening a file in place, and every file goes
+// in the manifest; a file that cannot be read or appended is passed over to the
+// next roll and left untouched. Never rejects: the recorders run on the live tick.
 
 import { errnoCode, errorMessage, isNotFound } from "../errors.js";
 import { scrub, scrubCause } from "../scrub.js";

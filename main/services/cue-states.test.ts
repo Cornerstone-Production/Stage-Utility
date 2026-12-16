@@ -902,6 +902,56 @@ describe("the settle window", () => {
     assert.equal(timers.length, 0);
   });
 
+  test("two pairs bound to one variable each wait for their own value", async () => {
+    // One variable, two bindings that disagree on what "on" is. The loop is one
+    // per variable, but a second press must not forget the first one's binding:
+    // with the last press alone kept, the first pair's value went by unnoticed
+    // and it was never reported settled.
+    rules = [
+      cue("a_on", { stateVariable: "shared_state", stateOnValue: "1", stateOffValue: "0" }),
+      cue("a_off"),
+      cue("b_on", { stateVariable: "shared_state", stateOnValue: "yes", stateOffValue: "no" }),
+      cue("b_off"),
+    ];
+    values.shared_state = { value: "0" };
+    const press = (base: string, onValue: string, offValue: string) =>
+      cueStates.noteCommand({
+        base,
+        want: "on",
+        binding: { variable: "shared_state", onValue, offValue },
+      });
+    press("a", "1", "0");
+    press("b", "yes", "no");
+    assert.equal(timers.length, 1, "the second press started a second loop");
+
+    await withLog(async () => {
+      values.shared_state = { value: "1" };
+      await tickSettle();
+      values.shared_state = { value: "yes" };
+      await tickSettle();
+    });
+    assert.deepEqual(logged, [
+      "[cues] state of shared_state settled to 1 after 1 s",
+      "[cues] state of shared_state settled to yes after 2 s",
+    ]);
+    assert.equal(timers.length, 0, "a timer outlived both presses");
+  });
+
+  test("the time a settle took includes the read that saw it", async () => {
+    // The clock was taken before the await, so a read that itself took three
+    // seconds reported a settle that was three seconds quicker than it was.
+    rules = pair("slow");
+    values.slow_state = { value: "off" };
+    commandOn("slow");
+    cueStatesDeps.read = async (variable) => {
+      clock += 3000;
+      return values[variable] ?? { error: "no such custom variable in Companion" };
+    };
+    values.slow_state = { value: "on" };
+    await withLog(tickSettle);
+    assert.deepEqual(logged, ["[cues] state of slow_state settled to on after 4 s"]);
+  });
+
   test("__resetSettle cancels the timer as well as the command", async () => {
     rules = pair("cancelled");
     values.cancelled_state = { value: "off" };

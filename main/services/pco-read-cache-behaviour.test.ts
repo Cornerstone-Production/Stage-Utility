@@ -263,6 +263,7 @@ describe("the controller's plan reads", () => {
   type Ctl = {
     state: Record<string, unknown>;
     noteCategoryOrder(serviceTypeId: string): Promise<string[]>;
+    reads: import("./pco-read-cache.js").PcoReadCache;
   };
   const ctl = stageController as unknown as Ctl;
   const svc = pcoServicesApi as unknown as Record<string, unknown>;
@@ -368,6 +369,95 @@ describe("the controller's plan reads", () => {
     const said = lines.filter((l) => l.includes("[pco] note categories for service type 81"));
     assert.equal(said.filter((l) => l.includes("could not be read")).length, 1, JSON.stringify(said));
     assert.equal(said.filter((l) => l.includes("can be read again")).length, 1, JSON.stringify(said));
+  });
+
+  it("never answers one account's service times with another's last good ones", async (t) => {
+    captureConsole(t, "log", "warn");
+    ctl.state = { ...ctl.state, serviceTypeId: "93", planId: null };
+    svc.listUpcomingPlans = async () => [{ id: "94", title: "Sunday", seriesTitle: null, sortDate: null, dates: null }];
+    svc.listPlanItems = async () => [];
+    svc.listOrgTimeZone = async () => null;
+    svc.listServiceTypes = async () => [];
+    svc.listItemNoteCategories = async () => [];
+    let down = false;
+    liveSvc.listPlanServiceTimes = async () => {
+      if (down) throw new Error("Planning Center returned 503");
+      return ["2026-03-01T15:00:00Z"];
+    };
+    assert.deepEqual((await stageController.getServiceCueRundown("93", "94")).serviceTimes, ["2026-03-01T15:00:00Z"]);
+    setPcoAccount(pcoHttp, B.appId, B.secret);
+    down = true;
+    assert.deepEqual(
+      (await stageController.getServiceCueRundown("93", "94")).serviceTimes,
+      [],
+      "another account's rundown took the last account's service times",
+    );
+  });
+
+  it("never answers one account's note categories with another's last good ones", async (t) => {
+    captureConsole(t, "log", "warn");
+    let down = false;
+    svc.listItemNoteCategories = async () => {
+      if (down) throw new Error("Planning Center returned 503");
+      return ["Tech"];
+    };
+    assert.deepEqual(await ctl.noteCategoryOrder("93"), ["Tech"]);
+    setPcoAccount(pcoHttp, B.appId, B.secret);
+    down = true;
+    assert.deepEqual(await ctl.noteCategoryOrder("93"), [], "another account's rundown took the last account's note categories");
+  });
+
+  describe("the switcher's list across accounts", () => {
+    const plan = (id: string) => ({ id, title: id, seriesTitle: null, sortDate: "2026-03-03T15:00:00.000Z", dates: "Mar 3" });
+    const TYPES: Record<string, string> = { [A.appId]: "1", [B.appId]: "2" };
+    let gate: Promise<void> = Promise.resolve();
+    let bDown = false;
+
+    beforeEach(() => {
+      ctl.state = { ...ctl.state, allowedServiceTypeIds: [], planId: null, serviceTypeId: null };
+      ctl.reads.clear();
+      ctl.reads.outages.forget();
+      gate = Promise.resolve();
+      bDown = false;
+      svc.listServiceTypes = async (acct: { appId: string }) => {
+        await gate;
+        if (acct.appId === B.appId && bDown) throw new Error("Planning Center returned 503");
+        return [{ id: TYPES[acct.appId], name: `Type of ${acct.appId}`, itemTypeColors: [] }];
+      };
+      svc.listRecentPlans = async () => [];
+      svc.listUpcomingPlans = async (typeId: string) => [plan(`plan-of-${typeId}`)];
+    });
+
+    const planIds = async () => (await stageController.getUpcomingPlanList(60)).plans.map((p) => p.planId);
+
+    it("lists the new account's service types after a switch, not the old account's for five minutes", async (t) => {
+      captureConsole(t, "log", "warn");
+      assert.deepEqual(await planIds(), ["plan-of-1"]);
+      setPcoAccount(pcoHttp, B.appId, B.secret);
+      assert.deepEqual(await planIds(), ["plan-of-2"], "the switcher kept the previous account's list");
+    });
+
+    it("answers a failed read with no list, not the previous account's last good one", async (t) => {
+      captureConsole(t, "log", "warn");
+      assert.deepEqual(await planIds(), ["plan-of-1"]);
+      setPcoAccount(pcoHttp, B.appId, B.secret);
+      bDown = true;
+      const list = await stageController.getUpcomingPlanList(60);
+      assert.deepEqual(list.plans, [], "the previous account's plans answered the new account's failed read");
+      assert.ok(list.unavailable);
+    });
+
+    it("does not share a read already out with an asker on the other account", async (t) => {
+      captureConsole(t, "log", "warn");
+      let release!: () => void;
+      gate = new Promise<void>((resolve) => (release = resolve));
+      const first = planIds();
+      setPcoAccount(pcoHttp, B.appId, B.secret);
+      const second = planIds();
+      release();
+      assert.deepEqual(await first, ["plan-of-1"]);
+      assert.deepEqual(await second, ["plan-of-2"], "the second account was handed the first account's read");
+    });
   });
 
   it("serves the switcher's list for its five minutes", async (t) => {
