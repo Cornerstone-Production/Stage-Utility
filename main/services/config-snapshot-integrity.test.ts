@@ -479,4 +479,20 @@ describe("restores and backups at the same time", () => {
     assert.equal(JSON.parse(await read("settings.json")).appName, "Restored");
     await fsp.rm(at("backups"), { recursive: true, force: true });
   });
+
+  it("refuses Back up now while the scheduler is held, saving nothing, even where the destination fails before a backup is built", async () => {
+    const { settingsStore } = await import("./settings-store.js");
+    // A destination beneath a regular file cannot be created, so the run fails before build() could refuse it.
+    await fsp.writeFile(at("not-a-dir"), "", "utf8");
+    await settingsStore.patch({ backupSchedule: { enabled: false, intervalDays: 7, keep: 10, includeArchive: false, destination: at("not-a-dir/backups") } });
+    const before = await read("settings.json");
+    const resume = backupScheduler.pause();
+    try {
+      await assert.rejects(backupScheduler.runNow(), (err: Error & { status?: number }) => err.status === 409, "Back up now ran while the scheduler was held");
+    } finally {
+      resume();
+      await fsp.rm(at("not-a-dir"), { force: true });
+    }
+    assert.equal(await read("settings.json"), before, "Back up now saved its lastError into settings.json while a restore held the scheduler");
+  });
 });
