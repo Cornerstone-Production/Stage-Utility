@@ -218,7 +218,10 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
           this.current.endedAt = null; // resumed after a lull/cooldown
           changed = true;
         }
-        if (!this.current.serviceStartedAt) this.current.serviceStartedAt = new Date().toISOString();
+        if (!this.current.serviceStartedAt) {
+          this.current.serviceStartedAt = new Date().toISOString();
+          changed = true;
+        }
       } else if (phase === "post" && !this.current.endedAt) {
         this.finalizeRecord(); // stamp the service-end boundary once
         changed = true;
