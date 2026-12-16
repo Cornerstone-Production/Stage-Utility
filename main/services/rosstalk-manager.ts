@@ -260,8 +260,7 @@ class RossTalkManager {
     return { ok: true, line, simulated: false };
   }
 
-  /** Stop every connection. Used on shutdown and by tests so the event loop can
-   *  drain — without it a persistent socket keeps the process alive. */
+  /** Stop every connection (shutdown and tests, so a persistent socket does not keep the process alive). */
   stopAll(): void {
     for (const conn of this.conns.values()) conn.stop();
     this.conns.clear();
@@ -272,10 +271,9 @@ class RossTalkManager {
 
   /**
    * Bring the sockets in line with the list, restarting only a target whose
-   * connection settings changed: a restart drops a healthy switcher for a moment,
-   * and a cue fired then fails. A target that is off reads disconnected. Ends with
-   * a broadcast so add and rename reach the page too (the shape osc-manager uses).
-   * `retryId` names the target just saved: if it is in error it is restarted too.
+   * connection settings changed (a restart drops a healthy switcher). A target
+   * that is off reads disconnected; ends with a broadcast so add and rename reach
+   * the page. `retryId` names the target just saved: if in error it restarts too.
    */
   private reapply(retryId?: string): void {
     for (const t of this.targets) {
@@ -291,8 +289,7 @@ class RossTalkManager {
       const host = t.config.host ?? null;
       const port = Number(t.config.port) || DEFAULT_PORT;
       const key = `${host?.trim() ?? ""}:${port}`;
-      // A target in error that the operator just saved retries now, not at the
-      // end of its backoff.
+      // A target in error that the operator just saved retries now, not at the end of its backoff.
       const retry = t.id === retryId && t.connection === "error";
       if (existing && this.applied.get(t.id) === key && !retry) continue;
       const conn =
