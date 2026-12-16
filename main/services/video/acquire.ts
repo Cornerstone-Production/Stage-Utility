@@ -34,14 +34,11 @@ const execFileAsync = promisify(execFile);
 // Content-Length, which is a progress hint only.
 const MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024;
 
-/** A download is abandoned when no bytes arrive for this long (the connect and
- *  the response headers count too), so a slow but steady link still finishes. */
-const DOWNLOAD_IDLE_TIMEOUT_MS = 30_000;
-/** The outright ceiling, for a host that trickles just fast enough never to
- *  idle: MAX_DOWNLOAD_BYTES bounds the size, this bounds the time. */
-const DOWNLOAD_TOTAL_TIMEOUT_MS = 60 * 60 * 1000;
-
-const DEFAULT_DOWNLOAD_TIMEOUTS: DownloadTimeouts = { idleMs: DOWNLOAD_IDLE_TIMEOUT_MS, totalMs: DOWNLOAD_TOTAL_TIMEOUT_MS };
+/** A download is abandoned when no bytes arrive for `idleMs` (the connect and
+ *  the response headers count too), so a slow but steady link still finishes.
+ *  `totalMs` is the outright ceiling, for a host that trickles just fast enough
+ *  never to idle: MAX_DOWNLOAD_BYTES bounds the size, this bounds the time. */
+const DEFAULT_DOWNLOAD_TIMEOUTS: DownloadTimeouts = { idleMs: 30_000, totalMs: 60 * 60 * 1000 };
 
 export function relayDir(): string {
   return path.join(getUserDataPath(), "video-relay");
@@ -122,44 +119,33 @@ async function downloadToPart(
 ): Promise<DownloadResult> {
   const watchdog = downloadWatchdog(timeouts);
   try {
-    return await fetchToPart(url, partPath, fetchImpl, onProgress, totalHint, watchdog);
+    let response: Response;
+    try {
+      response = await fetchImpl(url, { redirect: "follow", signal: watchdog.signal });
+    } catch (err) {
+      return { ok: false, reason: `could not reach ${url}: ${errorMessage(err)}` };
+    }
+    if (!response.ok) return { ok: false, reason: `download of ${url} failed: HTTP ${response.status}` };
+    if (!response.body) return { ok: false, reason: `download of ${url} returned no body` };
+
+    const declared = Number(response.headers.get("content-length"));
+    const total = Number.isFinite(declared) && declared > 0 ? declared : totalHint;
+
+    try {
+      const written = await streamToPart(response.body, partPath, {
+        maxBytes: MAX_DOWNLOAD_BYTES,
+        onChunk: (_chunk, received) => {
+          watchdog.touch();
+          onProgress?.(received, total);
+        },
+      });
+      if (!written.ok) return { ok: false, reason: `download of ${url} exceeded ${MAX_DOWNLOAD_BYTES} bytes; refused` };
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, reason: `download of ${url} failed: ${errorMessage(err)}` };
+    }
   } finally {
     watchdog.stop();
-  }
-}
-
-async function fetchToPart(
-  url: string,
-  partPath: string,
-  fetchImpl: typeof fetch,
-  onProgress: ((received: number, total: number) => void) | undefined,
-  totalHint: number,
-  watchdog: { signal: AbortSignal; touch: () => void },
-): Promise<DownloadResult> {
-  let response: Response;
-  try {
-    response = await fetchImpl(url, { redirect: "follow", signal: watchdog.signal });
-  } catch (err) {
-    return { ok: false, reason: `could not reach ${url}: ${errorMessage(err)}` };
-  }
-  if (!response.ok) return { ok: false, reason: `download of ${url} failed: HTTP ${response.status}` };
-  if (!response.body) return { ok: false, reason: `download of ${url} returned no body` };
-
-  const declared = Number(response.headers.get("content-length"));
-  const total = Number.isFinite(declared) && declared > 0 ? declared : totalHint;
-
-  try {
-    const written = await streamToPart(response.body, partPath, {
-      maxBytes: MAX_DOWNLOAD_BYTES,
-      onChunk: (_chunk, received) => {
-        watchdog.touch();
-        onProgress?.(received, total);
-      },
-    });
-    if (!written.ok) return { ok: false, reason: `download of ${url} exceeded ${MAX_DOWNLOAD_BYTES} bytes; refused` };
-    return { ok: true };
-  } catch (err) {
-    return { ok: false, reason: `download of ${url} failed: ${errorMessage(err)}` };
   }
 }
 
