@@ -15,6 +15,7 @@ import { rebuildSplRecord, rebuildTimelineRecord } from "./archive/rebuild.js";
 import { rebuildBaptismSessions, readBaptismRows, type BaptismRow } from "./archive/rebuild-baptism.js";
 import { sampleArchive } from "./archive/sample-archive.js";
 import { errorMessage } from "./errors.js";
+import { replyMessage } from "./reply-error.js";
 import { scrub, scrubCause } from "./scrub.js";
 import { serviceTimelineStore } from "./service-timeline-store.js";
 import { attendanceStore } from "./attendance-store.js";
@@ -1233,10 +1234,9 @@ export interface MergeOutcome {
   archivesMoved: boolean;
 }
 
-/** A merge that stopped part-way. `outcome` is what landed before `failed`;
- *  the cause is on the log line, not in the reply, which reaches the LAN. */
+/** A merge that stopped part-way (500). `outcome` is what landed before
+ *  `failed`; the cause is told as replyMessage tells it, never a server path. */
 export class MergePartlyFailedError extends Error {
-  readonly status = 500;
   constructor(
     readonly failed: string,
     readonly outcome: MergeOutcome,
@@ -1246,8 +1246,8 @@ export class MergePartlyFailedError extends Error {
     const archive = outcome.archivesMoved ? ", and the raw samples had moved to the target" : "";
     super(
       `The merge stopped at the ${failed} record: ` +
-        (landed.length ? `${landed.join(", ")} had already merged${archive}.` : `nothing had merged yet${archive}.`) +
-        " The log says why.",
+        (landed.length ? `${landed.join(", ")} had already merged${archive}. ` : `nothing had merged yet${archive}. `) +
+        replyMessage(cause),
       { cause },
     );
     this.name = "MergePartlyFailedError";

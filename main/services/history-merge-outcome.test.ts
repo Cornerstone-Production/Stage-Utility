@@ -16,6 +16,7 @@ const { attendanceStore } = await import("./attendance-store.js");
 const { serviceTimelineStore } = await import("./service-timeline-store.js");
 const { splHistoryStore } = await import("./spl-history-store.js");
 const { mergeServiceRecords } = await import("./history-edit.js");
+const { replyStatus } = await import("./reply-error.js");
 
 const T = Date.parse("2026-09-20T14:00:00.000Z");
 const iso = (offsetMs: number) => new Date(T + offsetMs).toISOString();
@@ -139,13 +140,14 @@ describe("a merge that fails part-way says what already merged", () => {
     await assert.rejects(
       () => mergeServiceRecords("m-src", "m-tgt"),
       (err: unknown) => {
-        const e = err as Error & { status?: number; failed?: string; outcome?: { merged: string[]; moved: string[] } };
+        const e = err as Error & { failed?: string; outcome?: { merged: string[]; moved: string[] } };
         assert.equal(e.failed, "attendance");
         assert.deepEqual(e.outcome?.merged, ["timeline"]);
         assert.deepEqual(e.outcome?.moved, []);
         assert.match(e.message, /timeline/);
         assert.match(e.message, /attendance/);
-        assert.equal(e.status, 500);
+        assert.match(e.message, /disk full/, "the cause, as a reply may tell it");
+        assert.equal(replyStatus(e), 500);
         return true;
       },
     );

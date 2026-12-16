@@ -188,7 +188,12 @@ describe("a history edit whose save fails", { skip }, () => {
       const srcBefore = await seed(store, MAKE[leg](src));
       const tgtBefore = await seed(store, MAKE[leg](tgt));
       await refuseWrites(t, dirName);
-      await assert.rejects(mergeServiceRecords(src, tgt), /EACCES/);
+      await assert.rejects(mergeServiceRecords(src, tgt), (err: Error) => {
+        assert.match(err.message, new RegExp(`stopped at the ${leg} record: nothing had merged yet`));
+        assert.match(err.message, /not allowed to use its data folder/, "the reply's own sentence for EACCES");
+        assert.match(String(err.cause), /EACCES/);
+        return true;
+      });
       assert.deepEqual(await store.get(tgt), tgtBefore, "target");
       assert.deepEqual(await store.get(src), srcBefore, "source");
     });
