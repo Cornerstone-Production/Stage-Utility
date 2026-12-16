@@ -1,8 +1,3 @@
-// shure-psm.ts — DeviceProvider for Shure PSM series In-Ear Monitor transmitters.
-// Protocol: ASCII-over-TCP on port 2202 (Shure control protocol, PSM family).
-// PSM is a TRANSMITTER: no battery telemetry, no SAMPLE messages.
-// online = socket connected && channel not RF-muted.
-// Audio metering arrives as periodic REP {ch} AUDIO_IN_LVL {value} messages.
 
 import {
   ShureBaseProvider,
@@ -37,7 +32,6 @@ export class ShurePsm extends ShureBaseProvider {
     }
   }
 
-  // ── Init commands ─────────────────────────────────────────────────────────
 
   protected onConnected(): void {
     console.log(`[shure:${this.id}] sending init commands`);
@@ -52,7 +46,6 @@ export class ShurePsm extends ShureBaseProvider {
     }
   }
 
-  // ── REP / REPORT messages ─────────────────────────────────────────────────
 
   protected handleReport(channel: number, token: string, rest: string[]): void {
     if (channel === 0) {
@@ -67,11 +60,7 @@ export class ShurePsm extends ShureBaseProvider {
 
     switch (token) {
       case "CHAN_NAME": {
-        // PSM CHAN_NAME max 8 chars.
         const name = stripBraces(value).slice(0, 8) || null;
-        // CHAN_NAME is in every `GET 0 ALL` dump, so an unconditional line here
-        // is one per channel per poll, for ever. Same gate as mute and
-        // interference: log the change, not the reading.
         if (name === state.name) break;
         state.name = name;
         console.log(`[shure:${this.id}] ch${channel} name: ${state.name ?? "(none)"}`);
@@ -79,7 +68,7 @@ export class ShurePsm extends ShureBaseProvider {
       }
 
       case "RF_MUTE": {
-        // "0" = not muted (TX is on); "1" = muted (TX is off).
+        // RF_MUTE means carrier off, independent of audio mute.
         const muted = value === "1";
         this.rfMuted.set(channel, muted);
         state.online = !muted;
@@ -120,8 +109,6 @@ export class ShurePsm extends ShureBaseProvider {
     this.emitChannel(channel);
   }
 
-  // ── SAMPLE messages ───────────────────────────────────────────────────────
-  // PSM does not send SAMPLE messages. If one arrives unexpectedly, ignore it.
 
   protected handleSample(channel: number, _tokens: string[]): void {
     console.debug(`[shure:${this.id}] ch${channel} unexpected SAMPLE — ignoring (PSM is TX-only)`);
