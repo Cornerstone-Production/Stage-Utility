@@ -34,10 +34,8 @@ import { getUserDataPath } from "./app-paths.js";
 import { serverPort } from "./server-port.js";
 import { parseJson } from "./parse-json.js";
 import { detectInstallKind, type InstallKind } from "./update/install-kind.js";
-import { detectTrack } from "./update/detect-track.js";
-import { fetchReleases, fetchTagCommit, packagedUpdateStatus, type ReleaseInfo } from "./update/release-check.js";
-import { fetchTapVersion, homebrewInstallable, tarballInstallable, type TapFetch } from "./update/package-availability.js";
-import { FORMULA } from "./update/homebrew-strategy.js";
+import { fetchReleases, fetchTagCommit, type ReleaseInfo } from "./update/release-check.js";
+import { PackagedCheck, trackRecordFile, type TapFetch } from "./update/package-availability.js";
 import { selectStrategy } from "./update/select-strategy.js";
 import { CheckoutCheck } from "./update/git-strategy.js";
 import type { UpdateStrategy } from "./update/strategy.js";
@@ -49,8 +47,7 @@ import { broadcast } from "./broadcaster.js";
 import { plural } from "./plural.js";
 import { latestOnTrack } from "./release-tags.js";
 import { appendUpdateLog, updateLogPath } from "./update-log.js";
-import { scrub, scrubCause, scrubError } from "./scrub.js";
-import { OutageLog } from "./repeat-log.js";
+import { scrubCause, scrubError } from "./scrub.js";
 import { armTimeout, clearedInterval } from "./timers.js";
 
 const execFileAsync = promisify(execFile);
@@ -153,7 +150,16 @@ export class Updater {
       log: (msg) => this.logEvent(msg),
       warn: (msg) => console.warn(msg),
     });
+    this.packaged = new PackagedCheck(this.kind, {
+      fetchReleases: () => this.fetchReleases(),
+      fetchTap: deps.fetchTap,
+      log: (msg) => this.logEvent(msg),
+      warn: (msg) => console.warn(msg),
+    });
   }
+
+  /** The check on a packaged install, which keeps the tap's outage log. */
+  private readonly packaged: PackagedCheck;
 
   /** The check on a checkout, which keeps its own once-per-stretch log state. */
   private readonly checkout: CheckoutCheck;
@@ -209,8 +215,6 @@ export class Updater {
   /** Why the stop did not take, while the script it could not stop lives:
    *  the refusal of a new update says it, with the way out. */
   private stopFailure: string | null = null;
-  /** The Homebrew tap read's failures, logged once per stretch. */
-  private readonly tapOutage = new OutageLog();
 
   /** Before the dirty-tree check: a file pinned `-text` that differs only in its
    *  line ends is put back rather than blocking every update (see
@@ -262,40 +266,6 @@ export class Updater {
     } catch {
       return null;
     }
-  }
-
-  /**
-   * The track a packaged install follows, plus where that answer came from.
-   *
-   * A packaged install has no branch to read, so this is derived from the
-   * install: the formula name for Homebrew, the version for a tarball. The sha
-   * and commit date are cleared with it — on a packaged install they described
-   * whichever repository happened to be up the tree, which was worse than
-   * showing nothing.
-   */
-  /** Where the updater records the track it last launched an update on. In the
-   *  data dir because that outlives every release — the point of the record. */
-  private trackRecordFile(): string {
-    return path.join(getUserDataPath(), "update-track");
-  }
-
-  private recordedTrack(): string | null {
-    try {
-      return fs.readFileSync(this.trackRecordFile(), "utf8").trim() || null;
-    } catch {
-      return null; // never written — older install, or a fresh one
-    }
-  }
-
-  private packagedTrack(): Pick<UpdateStatus, "branch" | "trackSource" | "currentSha" | "currentDate"> {
-    const { track, source } = detectTrack({
-      kind: this.kind,
-      appRoot: REPO_ROOT,
-      version: this.version(),
-      gitBranch: null,
-      recorded: this.recordedTrack(),
-    });
-    return { branch: track, trackSource: source, currentSha: null, currentDate: null };
   }
 
   /**
@@ -390,14 +360,17 @@ export class Updater {
     this.status.phase = "checking";
     this.status.error = null;
     try {
-      if (!(await this.isCheckout())) return await this.checkPackaged();
+      // Is THIS DIRECTORY a checkout? A Homebrew keg sits inside Homebrew's own repository.
+      const { fields, error } = (await this.isCheckout())
+        ? { fields: await this.checkout.check(), error: null }
+        : await this.packaged.check(this.version());
       this.status = {
         ...this.status,
-        ...(await this.checkout.check()),
+        ...fields,
         version: this.version(),
         lastCheckedAt: new Date().toISOString(),
         phase: "idle",
-        error: null,
+        error,
       };
     } catch (err) {
       console.warn(`[updater] the update check failed: ${scrubCause(errorMessage(err))}`);
@@ -408,95 +381,6 @@ export class Updater {
         error: replyText(errorMessage(err)),
       };
     }
-    this.broadcast();
-    return this.getStatus();
-  }
-
-  /**
-   * The packaged half of a check: no repository to fetch, so the track comes
-   * from the install itself and what is newest comes from the releases API —
-   * the same source install.sh resolves against.
-   *
-   * Without the release check this set the track and stopped: `behind` stayed 0
-   * forever, so the UI said "Up to date" with the Update button disabled and the
-   * scheduled auto-apply never fired, on every install that was not a checkout.
-   * The strategies could apply an update; nothing ever detected one.
-   */
-  /**
-   * Whether THIS box can install a given release right now.
-   *
-   * A release is published before its per-platform archives finish uploading
-   * and before the Homebrew tap is regenerated. Offering one inside that window
-   * produces an installer that 404s, or a `brew upgrade` that does nothing and
-   * restarts the displays for it. The predicate lets the check report the gap
-   * instead of pretending the box is current.
-   */
-  private async installableHere(track: string): Promise<(r: ReleaseInfo) => boolean> {
-    if (this.kind === "homebrew") {
-      const formula = track === "beta" ? FORMULA.beta : FORMULA.main;
-      // Null when the tap cannot be read — homebrewInstallable then allows
-      // everything, so an unreachable tap never invents a "still building".
-      const tap = await fetchTapVersion(formula, this.deps.fetchTap);
-      this.reportTap(tap.failure);
-      return (r) => homebrewInstallable(r, tap.version);
-    }
-    if (this.kind === "tarball") {
-      return (r) => tarballInstallable(r, process.platform, process.arch);
-    }
-    return () => true;
-  }
-
-  /** Say when the tap cannot be read, once per stretch of failures (with a
-   *  reminder if it goes on), and when it reads again. */
-  private reportTap(failure: string | null): void {
-    const now = Date.now();
-    if (failure) {
-      const d = this.tapOutage.fail("tap", failure, now);
-      if (d.log) this.logEvent(`could not read the Homebrew tap's formula version (${scrub(failure)}); no release is held back for it${d.note}`);
-    } else {
-      const d = this.tapOutage.ok("tap", now);
-      if (d.log) this.logEvent(`reads the Homebrew tap's formula version again${d.note}`);
-    }
-  }
-
-  private async checkPackaged(): Promise<UpdateStatus> {
-    // Derived from the install itself — the formula for Homebrew, the version
-    // for a tarball. Never defaulted: a confidently wrong track is the bug this
-    // replaces.
-    const packaged = this.packagedTrack();
-
-    let availability: Partial<UpdateStatus> = {};
-    let error: string | null = null;
-    if (packaged.branch) {
-      try {
-        availability = packagedUpdateStatus(
-          await this.fetchReleases(),
-          packaged.branch,
-          this.version(),
-          await this.installableHere(packaged.branch),
-        );
-      } catch (err) {
-        // Same contract as a failed `git fetch` on the git path: report it, keep
-        // the last known numbers, stay idle.
-        console.warn(`[updater] the release check failed: ${scrubCause(errorMessage(err))}`);
-        error = replyText(errorMessage(err));
-      }
-    } else {
-      error =
-        "Could not tell which update track this install follows, so there is " +
-        "nothing to compare against. Reinstall with the documented installer.";
-    }
-
-    this.status = {
-      ...this.status,
-      isGitRepo: false,
-      ...packaged,
-      ...availability,
-      version: this.version(),
-      phase: "idle",
-      lastCheckedAt: new Date().toISOString(),
-      error,
-    };
     this.broadcast();
     return this.getStatus();
   }
@@ -741,7 +625,7 @@ export class Updater {
     // stable it is deliberately offered has a hyphen-less VERSION afterwards,
     // reads as "main" from then on, and never sees another beta.
     try {
-      fs.writeFileSync(this.trackRecordFile(), branch);
+      fs.writeFileSync(trackRecordFile(), branch);
     } catch (err) {
       // Not fatal to the update itself, but say so: the next check may report
       // the wrong track.

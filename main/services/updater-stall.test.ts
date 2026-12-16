@@ -319,7 +319,8 @@ describe("an unreadable Homebrew tap", () => {
       version: () => "1.10.0-beta.30",
       fetchTap: async () => new Response("", { status: 503 }),
     });
-    const installableHere = (u as unknown as { installableHere(track: string): Promise<unknown> }).installableHere.bind(u);
+    const { packaged } = u as unknown as { packaged: { installable(track: string): Promise<unknown> } };
+    const installableHere = packaged.installable.bind(packaged);
     await installableHere("beta");
     await installableHere("beta");
     await installableHere("beta");
