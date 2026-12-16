@@ -3,10 +3,7 @@
 import type { CredentialTarget } from "./credential-target.js";
 import type { IntegrationId } from "./integration-ids.js";
 
-/**
- * A saved number, which the settings form may have stored as a number or as the
- * string it was typed as. NaN when unset, blank or not a number.
- */
+/** A saved number, stored as a number or as typed text. NaN when unset, blank or not a number. */
 export function configNumber(raw: unknown): number {
   if (typeof raw === "number") return raw;
   if (typeof raw === "string" && raw.trim()) return parseInt(raw, 10);
