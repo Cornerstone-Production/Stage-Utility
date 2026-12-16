@@ -193,3 +193,51 @@ describe("Undo", () => {
     }
   });
 });
+
+describe("a slots widget sent as Define here", () => {
+  // It takes the server's board pointer once ITS save is back. A save that failed has no
+  // save to come back: a revision from elsewhere is not it.
+  const grid = { id: "g1", x: 0, y: 0, w: 1, h: 1, z: 1, config: { type: "slots-grid", source: "inline", boardId: "b-mine" }, style: {} };
+  const elsewhere = { ...grid, config: { type: "slots-grid", boardId: "b-theirs" } };
+
+  test("takes the server's pointer once its save is back", async () => {
+    const saved: Saved[] = [];
+    const { f, rerender } = await mount(async (l) => { saved.push(l); }, viewWith([grid], 1));
+    try {
+      await setCanvasWidth(1280);
+      await clickSave();
+      rerender(viewWith([elsewhere], 2));
+      await settleAct();
+      await setCanvasWidth(1440);
+      await clickSave();
+      assert.deepEqual(saved.at(-1)!.objects[0]!.config, elsewhere.config, "the saved pointer was not adopted");
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("after a save that failed, is left as it is by a later revision of the view", async () => {
+    let fail = true;
+    const saved: Saved[] = [];
+    const { f, rerender } = await mount(async (l) => {
+      if (fail) throw new Error("refused");
+      saved.push(l);
+    }, viewWith([grid], 1));
+    try {
+      await setCanvasWidth(1280);
+      await clickSave();
+      fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+      await settleAct();
+      assert.equal(unsaved(), null);
+      // Someone else saves the view.
+      rerender(viewWith([elsewhere], 2));
+      await settleAct();
+      fail = false;
+      await setCanvasWidth(1440);
+      await clickSave();
+      assert.deepEqual(saved.at(-1)!.objects[0]!.config, grid.config, "a failed save's pending adopt rewrote the draft");
+    } finally {
+      f.restore();
+    }
+  });
+});
