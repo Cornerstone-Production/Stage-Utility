@@ -13,7 +13,7 @@
 
 import { randomUUID } from "node:crypto";
 import { formatBytes } from "./bytes-format.js";
-import { readFileSync } from "node:fs";
+import { constants as fsConstants, readFileSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
@@ -186,13 +186,22 @@ interface PlannedWrite {
  *  file (a directory) throws, so it fails before anything is written rather than
  *  as a rename half-way through. */
 async function bytesAt(dest: string): Promise<Buffer | null> {
+  const notAFile = (code: string) => Object.assign(new Error(`${path.basename(dest)} is not a file`), { code });
+  let handle: fs.FileHandle;
   try {
-    const stat = await fs.lstat(dest);
-    if (!stat.isFile()) throw Object.assign(new Error(`${path.basename(dest)} is not a file`), { code: stat.isDirectory() ? "EISDIR" : "not a file" });
-    return await fs.readFile(dest);
+    // One handle for the check and the read; O_NOFOLLOW refuses a link as lstat did.
+    handle = await fs.open(dest, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
   } catch (err) {
     if (isNotFound(err)) return null;
+    if (errnoCode(err) === "ELOOP") throw notAFile("not a file");
     throw err;
+  }
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile()) throw notAFile(stat.isDirectory() ? "EISDIR" : "not a file");
+    return await handle.readFile();
+  } finally {
+    await handle.close();
   }
 }
 
