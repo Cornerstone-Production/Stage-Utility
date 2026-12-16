@@ -1,20 +1,4 @@
-// reaper-service.ts — Connects to REAPER's built-in Web Interface (Preferences →
-// Control/OSC/web → "Web browser interface") and broadcasts live transport state
-// on "reaper:status" for the custom-layout "REAPER status" object.
-//
-// REAPER has no external scripting socket (ReaScript is in-process only), so the
-// integration polls the web interface's `GET /_/TRANSPORT` endpoint over HTTP.
-// The response is one tab-separated line:
-//   TRANSPORT \t playstate \t position_seconds \t isRepeatOn \t position_string \t position_beats
-// playstate is a bitmask (bit0 playing, bit1 paused, bit2 recording), so REAPER
-// reports 0=stopped, 1=playing, 2=paused, 5=recording, 6=record-paused.
-//
-// The same interface RUNS an action — `GET /_/<command id>` — which is what the
-// `reaper.transport` automation action drives through `transport()` below.
-//
-// Lifecycle mirrors the other LAN integrations (obs-service.ts): a single timer
-// polls while running, steps to a slower cadence when nobody's watching the
-// channel, and backs off exponentially while REAPER is unreachable.
+// Poll the REAPER Web Interface because it has no push socket.
 
 import { fetchFailureMessage } from "./errors.js";
 import type { ReaperStatusDTO } from "../types/stage.js";
@@ -54,27 +38,9 @@ const OFFLINE: ReaperStatusDTO = {
   positionString: null,
 };
 
-/**
- * The result of reading `/_/TRANSPORT`.
- *
- * `read` is the whole point: it separates "REAPER answered and said stopped"
- * from "something answered and I could not read it". They used to be the same
- * value — an unreadable body produced `recording: false` — and `transport`
- * below presses a TOGGLE on that answer, so a captive portal, a reverse proxy
- * or a login page in front of REAPER's web interface turned "start recording"
- * into "stop the recording of the service", reported as success.
- *
- * A separate field rather than `recording: boolean | null` on the DTO: the DTO
- * is broadcast to every display and read by automation conditions, and "false"
- * is the right thing for all of them (nothing may act as if a machine it cannot
- * read is rolling). Only the thing that presses a toggle needs the distinction,
- * and a value it has to destructure is harder to ignore than a nullable field
- * that compares falsy anyway.
- */
+/** Keep read separate from the status DTO so an unreadable transport cannot be mistaken for stopped. */
 export interface TransportRead {
-  /** True only when a well-formed TRANSPORT line was found in the body. */
   read: boolean;
-  /** The snapshot. All-offline-but-connected when `read` is false. */
   status: ReaperStatusDTO;
 }
 
@@ -163,9 +129,6 @@ class ReaperService extends StatusIntegration<ReaperStatusDTO> {
 
   /** One `GET /_/<path>` against the web interface. Throws on anything but 2xx. */
   private async get(host: string, port: number, path: string): Promise<string> {
-    // AbortSignal.timeout rather than a hand-rolled controller-plus-clearTimeout:
-    // the timer cannot be leaked, because there is no timer to forget. Every
-    // other fetch in this codebase already does it this way.
     const res = await reaperDeps.fetch(`http://${host}:${port}/_/${path}`, {
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
@@ -173,28 +136,7 @@ class ReaperService extends StatusIntegration<ReaperStatusDTO> {
     return await res.text();
   }
 
-  /**
-   * Run one transport command, for the `reaper.transport` action.
-   *
-   * NEVER THROWS: the action reports a failure rather than raising it, exactly
-   * as osc.send does, so one unreachable REAPER cannot stop the engine.
-   *
-   * RECORD IS A TOGGLE. REAPER's 1013 is "Transport: Record", which STOPS a
-   * recording that is already running — so a cue called twice, or a Home
-   * Assistant switch that repeats `turn_on`, would end the recording of the
-   * service. The transport is read first and 1013 is sent only when REAPER is
-   * not already recording. Stop and Play are idempotent in REAPER itself and go
-   * out unconditionally.
-   *
-   * AND AN UNREADABLE ANSWER REFUSES. `parseTransport` reports `read: false` for
-   * any 200 whose body is not a TRANSPORT line — a captive-portal redirect on a
-   * re-DHCPed VLAN, a reverse proxy, a REAPER build answering a login page on
-   * `/_/`. That used to parse as `recording: false`, so "start recording" sent
-   * 1013 into a machine that was already rolling and reported `ok: true` with
-   * `[reaper] transport record -> sent 1013` on the log. Refusing is the correct
-   * direction: a cue that did nothing and said so costs a retry, a cue that
-   * ended the recording costs the service.
-   */
+  /** Record (1013) toggles, so read the current transport before sending it. */
   async transport(command: ReaperTransportCommand): Promise<{ ok: boolean; detail: string }> {
     // One action at a time, each reading the transport inside its own turn: two
     // records racing both read "not recording" and the second press stops it.
@@ -298,30 +240,7 @@ class ReaperService extends StatusIntegration<ReaperStatusDTO> {
     }
   }
 
-  /**
-   * Overrides the base's shallow compare: while recording, tick EVERY poll so a
-   * timecode display advances, which a change-only broadcast would freeze.
-   *
-   * THIS IS THE SHAPE obs-service.ts NO LONGER HAS, and it was left here on
-   * purpose rather than overlooked. OBS's record clock was the same 1 Hz frame
-   * to every connected browser; it now ships an ANCHOR and the display reads it
-   * forward. REAPER cannot copy that as it stands, for a reason about the
-   * number rather than about the transport:
-   *
-   * `outputDuration` is the RECORDING's own elapsed time, and OBS's DTO carries
-   * a complete rate for it — `recordPaused` is 0 or 1. `positionSeconds` is the
-   * TIMELINE CURSOR, and nothing in a `/_/TRANSPORT` line says how fast it is
-   * moving: REAPER's play rate is a project setting the line does not report,
-   * and `isRepeatOn` (field 3, which parseTransport discards) means the cursor
-   * can wrap backwards mid-recording. Interpolating from it would be guessing.
-   * `positionString` is also REAPER's own text, so reading it forward means
-   * this app formats the number instead — a visible change to two widgets, not
-   * a quiet saving.
-   *
-   * So it is a design question about REAPER, not a mechanical copy of the OBS
-   * change, and it wants a real REAPER to answer. The 1 Hz frame is gated on
-   * `inDemand` meanwhile, so nothing is paying for it with no display attached.
-   */
+  /** Tick while recording. OBS exposes duration for a clock anchor, while REAPER only supplies transport position and state. */
   protected override changed(p: ReaperStatusDTO, next: ReaperStatusDTO): boolean {
     const stateChanged =
       p.connected !== next.connected ||
