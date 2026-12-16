@@ -27,8 +27,7 @@ export function parseWorkspace(json: unknown): PvpLayerDTO[] {
     const t = rec(rec(entry).transportState);
     const layer = rec(t.layer);
     const uuid = str(layer.uuid);
-    // No uuid, no layer. It is the diff key for every trigger and the address for
-    // every action; two layers keyed on "" would collide and read as one.
+    // No uuid, no layer: it is the diff key and action address, and "" keys would collide.
     if (!uuid) return;
 
     const media = rec(t.playingMedia);
@@ -38,10 +37,7 @@ export function parseWorkspace(json: unknown): PvpLayerDTO[] {
     const playbackRate = num(t.playbackRate, 0);
     const elapsed = num(t.timeElapsed, 0);
     const remaining = num(t.timeRemaining, 0);
-    // Used ONLY to tell "ended" from a still — both report timeRemaining 0, and
-    // a still reports this true while an ended clip reports it false. Never
-    // stored on the DTO: the doc at the top of pvp.ts explains why a field named
-    // the opposite of what it means is not one to carry further.
+    // Tells "ended" from a still (both report timeRemaining 0); never stored on the DTO.
     const isPlaying = rec(t).isPlaying;
 
     // A paused clip and a still both have rate zero. Only the paused clip has time remaining.
@@ -61,29 +57,20 @@ export function parseWorkspace(json: unknown): PvpLayerDTO[] {
       state,
       mediaName: hasMedia ? str(media.name) : null,
       mediaUuid: hasMedia ? str(media.uuid) : null,
-      // Raw, including on an empty layer where it is stale by definition. It is
-      // the only field that can confirm a trigger action landed; PvpLayerRow is
-      // the single place that decides whether to draw it.
+      // Raw, even on an empty layer: the only field that confirms a trigger landed.
       lastCueName: str(rec(t.playingItem).name),
       lastCueUuid: str(rec(t.playingItem).uuid),
-      // The playlist tree is a SEPARATE request, so this parser cannot know it.
-      // withNextCues fills it in once the service has a cached tree; null here
-      // means "not looked up", which renders identically to "unknown".
+      // A separate request: withNextCues fills it in; null means "not looked up".
       nextCueName: null,
-      // Filled by the SERVICE from a map it keeps across polls — this parser
-      // sees one sample and has no way to know when the media arrived.
-      // withMediaSinceAt fills it in once the service has stamped a layer.
+      // Filled by the service from a map kept across polls: one sample cannot know when media arrived.
       mediaSinceAt: null,
       hidden: layer.isHidden === true,
       muted: layer.isMuted === true,
-      // Absent means fully opaque. Defaulting to 0 would render every layer of a
-      // build that omits the field invisible.
+      // Absent means fully opaque; defaulting to 0 would hide the layer.
       opacity: clamp01(num(layer.opacity, 1)),
       playbackRate,
       anchorElapsedSec: state === "empty" ? null : elapsed,
-      // A still reports timeRemaining 0, so its "duration" would be a meaningless
-      // echo of its elapsed. Keyed on the remaining time rather than on the rate,
-      // so a PAUSED clip keeps its bar instead of losing it the moment it stops.
+      // A still reports timeRemaining 0; keyed on that, not rate, so a paused clip keeps its bar.
       durationSec: timed ? elapsed + remaining : null,
     });
   });
@@ -141,24 +128,15 @@ export function layerSignature(layers: readonly PvpLayerDTO[]): string {
   );
 }
 
-/** What the service remembers about a layer's current media, to answer "how
- *  long has this been up" without re-deriving it from scratch every poll. */
+/** What the service remembers about a layer's current media, to answer "how long has this been up". */
 export interface MediaSinceEntry {
-  /** `mediaUuid`, falling back to `mediaName` when PVP omits the uuid. Never the
-   *  layer alone: the whole point is to notice a CUE CHANGE on a stable layer. */
+  /** `mediaUuid`, falling back to `mediaName` when PVP omits it; notices a cue change on a stable layer. */
   mediaKey: string;
   /** When this key was first seen, in service-clock ms. */
   sinceMs: number;
 }
 
-/**
- * The media key a layer's PRESENCE map is keyed on, or null for an empty layer.
- *
- * `mediaUuid` first, because two cues in different playlists can share a file
- * name (see the DTO's own doc on `mediaUuid`); `mediaName` only when PVP has
- * given no uuid at all, so the layer still gets a key rather than being treated
- * as unchanging forever.
- */
+/** The media key a layer's presence map is keyed on, or null for an empty layer: `mediaUuid` (names can collide across playlists), else `mediaName`. */
 function mediaKeyFor(l: PvpLayerDTO): string | null {
   return hasContent(l) ? (l.mediaUuid ?? l.mediaName ?? "") : null;
 }
@@ -178,13 +156,7 @@ export function updateMediaSince(
   return out;
 }
 
-/**
- * The same layers, each carrying its `mediaSinceAt`.
- *
- * Same shape as `withNextCues` and for the same reason: a new array only where
- * the value actually changed, so `emitFresh`'s previous snapshot (which
- * `emitIfChanged` compares against) is never mutated in place.
- */
+/** The same layers each carrying `mediaSinceAt`: a new array only where a value changed, so the previous snapshot is never mutated. */
 export function withMediaSinceAt(
   layers: readonly PvpLayerDTO[],
   since: ReadonlyMap<string, MediaSinceEntry>,
@@ -219,7 +191,7 @@ export function driftedLayers(
 ): string[] {
   const prevAtMs = Date.parse(prev.sampledAt ?? "");
   const nextAtMs = Date.parse(next.sampledAt ?? "");
-  // No usable pair of timestamps, no prediction — and never a frame every poll.
+  // No usable timestamps, no prediction, and never a frame every poll.
   if (!Number.isFinite(prevAtMs) || !Number.isFinite(nextAtMs)) return [];
 
   const before = new Map(prev.layers.map((l) => [l.uuid, l]));
