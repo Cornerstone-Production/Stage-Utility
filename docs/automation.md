@@ -128,7 +128,8 @@ config — keeps running exactly as it did.** Loading it, restoring it, or a
 background pass (the Companion reconcile, learning a state source) touching an
 unrelated field never turns it off. The list still shows the badge; the switch
 still refuses to re-enable it if you turn it off yourself. It is enforced the
-next time *you* save or enable it, not the moment this build starts.
+next time *you* save or enable it, not the moment this build starts. Invalid stored
+time and day conditions block the rule when evaluated, as described below.
 
 The layout editor's **Button**, when set to **App action**, follows the same check, live as you
 edit — there is no Save step there. A required field left blank is marked in the
@@ -274,12 +275,17 @@ Conditions only **hold** or don't — unlike a trigger they never fire on their 
 "OBS is recording" qualifies a rule that some other trigger started; it is not a
 way to act the moment recording begins. Use the matching trigger for that.
 
-A time window may cross midnight, and day-of-week and time-of-day both read the
-app's time zone (Settings → Advanced → General), not the server's clock. An unconfigured
-condition holds rather than blocking, so a half-built rule does not silently never
-fire — with one deliberate exception: a ProVideoPlayer layer condition with no
-layer named does **not** hold, because "some layer, I did not say which" would
-qualify a rule against a layer nobody chose. That question is **ProVideoPlayer has
+A time window requires two 24-hour times in `HH:MM` format (`00:00` through
+`23:59`). It may cross midnight, for example `22:00` to `02:00`. Day-of-week
+uses the days you tick and matches every day when no days are selected. Both
+conditions use the app's time zone (Settings → Advanced → General). A save with
+invalid time or day values is refused. A malformed condition already stored on
+disk does not hold and writes one `[automation]` warning per rule per server run
+when evaluated.
+
+A ProVideoPlayer layer condition with no layer named does **not** hold, because
+"some layer, I did not say which" would qualify a rule against a layer nobody
+chose. That question is **ProVideoPlayer has
 something on screen**, which exists separately. For the same reason a layer name
 two PVP layers share does not hold either (see
 [ProVideoPlayer](integrations/provideoplayer.md#rules)). None of them hold while PVP has

@@ -18,7 +18,7 @@ import type { PcoLiveDTO } from "../types/stage.js";
 import { addBroadcastListener, addChannelDemandSource, broadcast } from "./broadcaster.js";
 import { AUTOMATION_ACTIONS } from "./automation-actions.js";
 import { missingSentence, readFingerprint } from "./companion-fingerprint.js";
-import { AUTOMATION_CONDITIONS, allConditionsHold, firstFailingCondition, serviceQuietness } from "./automation-conditions.js";
+import { AUTOMATION_CONDITIONS, firstFailingCondition, serviceQuietness } from "./automation-conditions.js";
 import { sampleArchive } from "./archive/sample-archive.js";
 import { automationLog } from "./automation-log.js";
 import { automationStore } from "./automation-store.js";
@@ -187,6 +187,7 @@ class AutomationEngine {
   private prev = new Map<string, unknown>();
   private lastFiredAt = new Map<string, number>();
   private firedForService = new Map<string, string>();
+  private readonly warnedInvalidConditions = new Set<string>();
   /** The last pco:live snapshot off the bus, for oncePerService's occurrence.
    *  Preferred over stageController so the engine stays drivable by a broadcast
    *  alone — which is what makes oncePerService testable without the controller.
@@ -638,6 +639,7 @@ class AutomationEngine {
     const saving = this.saved.withdraw(id, "remove");
     this.rulesChanged();
     await saving;
+    this.warnedInvalidConditions.delete(id);
     // After the save, not before: a removal that did not save comes back at the
     // next restart, and must come back with the service it already ran in.
     await this.forgetOnce(gone);
@@ -820,7 +822,7 @@ class AutomationEngine {
       if (offline !== null) return blocked("integration-offline", offline);
 
       const ctx = this.conditionCtx();
-      const failing = firstFailingCondition(r.conditions, ctx, now);
+      const failing = this.failingCondition(r, ctx, now);
       if (failing !== null) {
         // `service.is-not-live` is called out by name because it is the guard that
         // exists for this feature — "not during a service" — and a caller reading
@@ -1231,7 +1233,7 @@ class AutomationEngine {
     if (trigger.channel === CALL_CHANNEL) return;
     if (!trigger.didFire(prev, payload, rule.trigger.params, now)) return;
 
-    if (!allConditionsHold(rule.conditions, this.conditionCtx(), now)) {
+    if (this.failingCondition(rule, this.conditionCtx(), now) !== null) {
       this.log(rule, "condition-not-met", "a condition did not hold");
       return;
     }
@@ -1316,6 +1318,14 @@ class AutomationEngine {
     this.saidBroken.add(rule.id);
     // By its id when it has no name: a hand-edited rule may have none.
     this.log(rule.name ? rule : { ...rule, name: rule.id }, "failed", `skipped, the other rules still run: ${scrubCause(why)}`);
+  }
+
+  private failingCondition(rule: Rule, ctx: ConditionCtx, now: number): string | null {
+    return firstFailingCondition(rule.conditions, ctx, now, (condition) => {
+      if (this.warnedInvalidConditions.has(rule.id)) return;
+      this.warnedInvalidConditions.add(rule.id);
+      console.warn(`[automation] Rule "${scrub(rule.name)}" (${scrub(rule.id)}) has invalid values for ${scrub(condition.label)}.`);
+    });
   }
 
   /** Why this rule may not fire right now, or null if it may. */

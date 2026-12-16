@@ -76,8 +76,8 @@ export interface ConditionDef {
    */
   channel: string | null;
   params: ParamDef[];
-  /** PURE. Does this qualifier hold right now? */
-  holds(ctx: ConditionCtx, params: Record<string, unknown>, now: number): boolean;
+  /** Does this qualifier hold right now? Invalid stored values may also be reported to the caller. */
+  holds(ctx: ConditionCtx, params: Record<string, unknown>, now: number, onInvalid?: () => void): boolean;
   /** One line for the picker: when this holds. Required for the reason a
    *  trigger's is. */
   help: string;
