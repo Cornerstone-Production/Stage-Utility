@@ -24,7 +24,8 @@ import type { CredentialTarget } from "./credential-target.js";
 // the whole server-side provider graph. Re-exported rather than moved out of
 // sight: this file's callers and its own test read `MASK` from here.
 export { MASK, isMask } from "./mask.js";
-import { MASK, hasSecretValue, isBlankSecret, isMask, isTypedSecret } from "./mask.js";
+import { foldSecret } from "./credential-fold.js";
+import { MASK, hasSecretValue, isTypedSecret } from "./mask.js";
 
 /** The secrets-store slot for one connection's credentials. Per connection:
  *  two Spectera base stations are two different passwords. */
@@ -162,16 +163,12 @@ export function foldSecrets(
   const ignored: { key: string; type: string }[] = [];
   for (const key of credentialKeys(providerId)) {
     if (!(key in incoming)) continue;
-    const value = incoming[key];
-    if (isMask(value)) continue; // unchanged
-    if (isBlankSecret(value)) { // explicit clear — whitespace is empty
+    const edit = foldSecret(incoming[key]);
+    if (edit.kind === "clear") {
       if (hasSecretValue(next[key])) cleared.push(key);
       delete next[key];
-    } else if (typeof value === "string") {
-      next[key] = value;
-    } else {
-      ignored.push({ key, type: value === null ? "null" : typeof value });
-    }
+    } else if (edit.kind === "set") next[key] = edit.value;
+    else if (edit.kind === "ignore") ignored.push({ key, type: edit.type });
   }
   return { next, cleared, ignored };
 }

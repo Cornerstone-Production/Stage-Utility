@@ -1,15 +1,23 @@
 // credential-fold.ts — what one value in a credential field asks the server to do.
 //
-// A credential comes back as a mask when the operator did not retype it, so one
-// field carries four cases:
+// A credential leaves the server as a mask and comes back as one when the
+// operator did not retype it, so a save carries three intentions in the same
+// field, plus junk:
 //
 //   a mask         keep what is stored (any run of bullets: see mask.isMask)
-//   blank          clear it (whitespace is blank: see mask.isBlankSecret)
+//   blank          clear it. Whitespace is blank (see mask.isBlankSecret). This
+//                  case used to be missing from the integration fold, so no
+//                  integration secret could be taken back out from its dialog
 //   another string set it, untrimmed: a password may begin or end with a space
-//   anything else  ignore it and say so, never String(value) ("null" would be stored);
-//                  not cleared, because a malformed body must not delete a working credential
+//   anything else  ignore it and say so. NOT String(value): String(null) is
+//                  "null", which was once stored AS a SafeSpace id. Ignored rather
+//                  than cleared, because deleting a working credential over a
+//                  malformed body is the worse wrong answer
 //
-// Server-only; mask.ts stays the renderer's leaf.
+// The integration fold (integration-manager.ts foldConfigEntries) and the
+// wireless fold (wireless-credentials.ts foldSecrets) read each field through this.
+//
+// Server-only. mask.ts is the renderer's leaf and stays one.
 
 import { isBlankSecret, isMask } from "./mask.js";
 
