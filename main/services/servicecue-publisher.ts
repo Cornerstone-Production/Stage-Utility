@@ -308,15 +308,33 @@ export class ServiceCuePublisher {
   }
 
   /**
-   * The page was deployed from this server, on its own account or by "Update the page now". A run held
-   * by the page (another protocol, most often) starts again: the Worker that held it has been replaced.
+   * The page was deployed from this server, on its own account or by "Update the page now". What the old
+   * Worker refused is sent again, and a run held by the page (another protocol, most often) starts again:
+   * the Worker that refused or held it has been replaced.
    */
   pageDeployed(): void {
     this.deployedAt = Date.now();
+    if (this.run) this.forgetRefusals(this.run);
     if (!this.run?.held) return;
     console.log("[publish] the page was deployed from this server, so publishing starts again");
     // start() is apply() that puts a failure on the card and the log: there is no caller here to hand it to.
     void this.start();
+  }
+
+  /** What the page refused goes again: a refused rundown is due at once, the rest go at their next send. */
+  private forgetRefusals(run: Run): void {
+    const docs = run.refused.size;
+    const images = run.assets.refused.size;
+    if (docs + images === 0) return;
+    for (const doc of run.refused.keys()) run.nextDue.delete(doc);
+    run.refused.clear();
+    run.assets.refused.clear();
+    console.log(`[publish] the page was deployed from this server, so ${scrub(plural(docs, "document"))} and ${scrub(plural(images, "image"))} it refused are sent again`);
+  }
+
+  /** Just after this server deployed the page, the old Worker may still be answering: what it refuses then is not remembered. */
+  private settling(): boolean {
+    return Date.now() - this.deployedAt < this.timings.deploySettleMs;
   }
 
   /** Replace some timings. For a test that must not wait out a real minute. */
@@ -524,7 +542,7 @@ export class ServiceCuePublisher {
         return;
       case "protocol":
         // Just after a deploy from here, the old Worker may still be answering: wait that out.
-        if (Date.now() - this.deployedAt < this.timings.deploySettleMs) {
+        if (this.settling()) {
           this.failed(run, item, problemOf(r), r.detail);
           return;
         }
@@ -772,10 +790,15 @@ export class ServiceCuePublisher {
     }
     if (this.noteLost(run, `doc:${key}`, `the document ${key}`, r)) {
       this.markUnsure(run, key);
+    } else if (r.kind === "refused" && this.settling()) {
+      // Due again at once, a rundown included: the Worker that refused it may be the one just replaced.
+      run.nextDue.delete(key);
+      const note = this.news(run, `settle:${key}`, `${r.status ?? ""}`);
+      if (note !== null) console.warn(`[publish] not sent: ${scrub(key)}, refused just after the page was deployed, so it is tried again — ${scrub(failureForLog(r.message, r.detail), FAILURE_LOG_MAX)}${scrub(note)}`);
     } else if (r.kind === "refused") {
-      // Remembered by its text, so it is not tried again until it changes.
+      // Remembered by its text, so it is not tried again until it changes or the page is deployed again.
       run.refused.set(key, hash);
-      console.warn(`[publish] not sent: ${scrub(key)}, and not tried again until it changes — ${scrub(failureForLog(r.message, r.detail), FAILURE_LOG_MAX)}`);
+      console.warn(`[publish] not sent: ${scrub(key)}, and not tried again until it changes or the page is deployed — ${scrub(failureForLog(r.message, r.detail), FAILURE_LOG_MAX)}`);
     }
     return false;
   }
@@ -980,9 +1003,12 @@ export class ServiceCuePublisher {
       } else if (this.noteLost(run, `asset:${name}`, `the branding image ${name}`, r)) {
         // Not counted as sent, so it goes again while it is wanted; and if it is not, the list of what to keep takes it off.
         run.unsure.assets.add(name);
+      } else if (r.kind === "refused" && this.settling()) {
+        const note = this.news(run, `settle:asset:${name}`, `${r.status ?? ""}`);
+        if (note !== null) console.warn(`[publish] not sent: the branding image ${scrub(name)}, refused just after the page was deployed, so it is tried again — ${scrub(failureForLog(r.message, r.detail), FAILURE_LOG_MAX)}${scrub(note)}`);
       } else if (r.kind === "refused") {
         run.assets.refused.add(name);
-        console.warn(`[publish] not sent: the branding image ${scrub(name)}, and it is left off the page — ${scrub(failureForLog(r.message, r.detail), FAILURE_LOG_MAX)}`);
+        console.warn(`[publish] not sent: the branding image ${scrub(name)}, and it is left off the page until the page is deployed — ${scrub(failureForLog(r.message, r.detail), FAILURE_LOG_MAX)}`);
       }
     }
   }
@@ -1169,7 +1195,7 @@ export class ServiceCuePublisher {
    *
    * Not before what is public is known (the live channels), not when what it would say is what the page
    * already has (a keepalive that moved only the clock), and not again after the page refused it: that would
-   * be refused again. A refusal is said once, until the page takes a frame again.
+   * be refused again, until the page is deployed. A refusal is said once, until the page takes a frame again.
    */
   private async publishFrame(run: Run, channel: FrameChannel): Promise<void> {
     const doc = FRAME_DOCS.get(channel);
@@ -1189,7 +1215,8 @@ export class ServiceCuePublisher {
       // The page may show it: the next frame goes whatever it says, the one it said before included.
       run.sent.delete(doc);
     } else if (r.kind === "refused") {
-      run.refused.set(doc, hash);
+      // Just after a deploy, the old Worker may be the one refusing: the next frame goes whatever it says.
+      if (!this.settling()) run.refused.set(doc, hash);
       const note = this.news(run, `frame:${channel}`, `${r.status ?? ""}`);
       if (note !== null) console.warn(`[publish] the page refused a ${scrub(channel)} frame — ${scrub(failureForLog(r.message, r.detail), FAILURE_LOG_MAX)}${scrub(note)}`);
     }

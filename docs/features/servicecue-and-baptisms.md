@@ -517,7 +517,9 @@ change and lost its answer therefore never shows it after the source changes bac
 | A redirect, or no answer | The address redirects, or could not be reached | Tried again, as above |
 
 A 4xx for one document, image or frame (too large, an unknown key) says nothing
-against the page: that one thing is skipped until it changes. A page that comes and
+against the page: that one thing is skipped until it changes, or until the page is
+deployed from this server, which sends it again. One refused in the two minutes after
+that deploy, while the old Worker may still answer, is tried again. A page that comes and
 goes within two minutes is one outage in the log, not one per flap.
 
 ### The token and switching off
