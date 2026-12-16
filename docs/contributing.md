@@ -754,6 +754,7 @@ code: the module exists and exports every name in its Call column.
 | `renderer/lib/api.ts` | Showing a write's reply that the server also pushes, without painting over a newer push | `applyReplyUnlessPushed` |
 | `renderer/lib/app-zone.ts` | Which zone a page answers "what day is it" in | `appZoneOf` |
 | `renderer/lib/clipboard.ts` | Copying to the clipboard | `copyText` (returns whether it worked), `copyWithToast` |
+| `renderer/lib/download.ts` | Saving a file from the browser; a file the server answers as an attachment, fetched so a refusal is a toast (`fetchDownload` in `renderer/lib/api.ts`) | `downloadBlob`, `downloadJson`, `fileSlug` |
 | `renderer/lib/clock-format.ts` | A time or date of an instant shown in the browser, in the app's zone and hour cycle | `formatClock`, `formatDate`, `formatDateTime` (`viewerZone()` to choose the page's own machine) |
 | `renderer/lib/keyboard-target.ts` | Should a key press run a shortcut? | `isTypingTarget`, `modalOpen`, `isMod` |
 | `renderer/lib/list-move.ts` | Moving an item within a list | `moveTo` |

@@ -397,6 +397,28 @@ async function sendAsAsked<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+/** How long a download may take: a config with every stored image, read on a Raspberry Pi. */
+const DOWNLOAD_TIMEOUT_MS = 120_000;
+
+/**
+ * GET a file the server answers as an attachment: its bytes and the name its
+ * Content-Disposition gives (`fallback` when there is none). A refusal throws the
+ * same Error any other request does, with the reply's text, rather than navigating
+ * to the route and showing its JSON in place of the page.
+ */
+export async function fetchDownload(path: string, fallback: string): Promise<{ filename: string; blob: Blob }> {
+  let res: Response;
+  try {
+    res = await fetch(path, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "TimeoutError") throw timeoutError(path, err);
+    throw err;
+  }
+  if (!res.ok) throw httpError(res.status, res.statusText, await errorBody(res));
+  const named = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") ?? "");
+  return { filename: named?.[1] ?? fallback, blob: await res.blob() };
+}
+
 function sendJson<T>(method: "POST" | "PATCH" | "PUT", path: string, body: unknown, keepalive?: boolean): Promise<T> {
   return apiFetch<T>(path, { method, body: body !== undefined ? JSON.stringify(body) : undefined, ...(keepalive ? { keepalive } : {}) });
 }
