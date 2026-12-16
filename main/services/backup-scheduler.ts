@@ -138,12 +138,17 @@ class BackupScheduler {
   /**
    * Hold every run until the returned resume, for a config restore: a run's last
    * step saves settings.json from the store's cache, which would land over the
-   * restored file. Waits for a run in flight to finish. A restore that lands
-   * restarts the server and never resumes.
+   * restored file. Refused, never waited for, while a run is in flight: its
+   * destination may be a share or a stick whose write never returns, and a
+   * restore waiting on it held every other writer paused until a restart.
+   * Synchronous, so no run can start between the check and the hold. A restore
+   * that lands restarts the server and never resumes.
    */
-  async pause(): Promise<() => void> {
+  pause(): () => void {
+    if (this.running) {
+      throw new RestoreBusyError("A backup is being written; nothing was changed. Try the restore again when it finishes.");
+    }
     this.paused = true;
-    await this.running?.catch(() => undefined);
     return () => {
       this.paused = false;
     };

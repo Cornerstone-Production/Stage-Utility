@@ -447,41 +447,36 @@ describe("restores and backups at the same time", () => {
     assert.equal((b.files["settings.json"] as { appName?: string }).appName, "Before", "the backup read a file the restore had written");
   });
 
-  it("waits for a scheduled backup in flight, whose last save would land over the restored settings", async (t) => {
+  it("refuses, with 409 and before pausing anything, while a backup is being written, however long it takes", async (t) => {
     const { settingsStore } = await import("./settings-store.js");
     await settingsStore.patch({ backupSchedule: { enabled: false, intervalDays: 7, keep: 10, includeArchive: false, destination: "" } });
+    // A destination whose write never returns (a hard-mounted share, a slow stick): held until opened.
     const held = gate();
     let reached!: () => void;
-    const saving = new Promise<void>((r) => (reached = r));
-    const realPatch = settingsStore.patch.bind(settingsStore);
-    t.mock.method(settingsStore, "patch", async (p: Parameters<typeof settingsStore.patch>[0]) => {
-      if (p.backupSchedule?.lastRunAt) {
-        reached();
-        await held.shut;
-      }
-      return realPatch(p);
+    const writing = new Promise<void>((r) => (reached = r));
+    const svc = configSnapshot as unknown as { buildNow: (name?: string) => Promise<unknown> };
+    const real = svc.buildNow.bind(configSnapshot);
+    t.mock.method(svc, "buildNow", async (name?: string) => {
+      const b = await real(name);
+      reached();
+      await held.shut;
+      return b;
     });
+    const pausedPoller = t.mock.method(livePoller, "pause");
     const run = backupScheduler.runNow();
-    await saving;
-    const restoring = configSnapshot.apply(BUNDLE);
-    await settle(restoring, 150);
-    held.open();
-    await run;
-    await restoring;
-    assert.equal(JSON.parse(await read("settings.json")).appName, "Restored", "a backup's own save landed over the restored settings.json");
-    await assert.rejects(
-      async () => {
-        const resume = await backupScheduler.pause();
-        try {
-          await backupScheduler.runNow();
-        } finally {
-          resume();
-        }
-      },
-      (err: Error & { status?: number }) => err.status === 409,
-      "Back up now ran while a restore was landing",
-    );
+    try {
+      await writing;
+      const restoring = configSnapshot.apply(BUNDLE);
+      assert.equal(await settle(restoring, 500), "settled", "the restore waited on a backup whose write never returns");
+      await assert.rejects(restoring, (err: Error & { status?: number }) => err.status === 409 && /A backup is being written/.test(err.message));
+      assert.equal(pausedPoller.mock.callCount(), 0, "the restore paused the live poller before refusing");
+    } finally {
+      held.open();
+      await run;
+    }
+    // Nothing was left held: the same restore lands once the backup is done.
+    await configSnapshot.apply(BUNDLE);
+    assert.equal(JSON.parse(await read("settings.json")).appName, "Restored");
     await fsp.rm(at("backups"), { recursive: true, force: true });
   });
 });
-

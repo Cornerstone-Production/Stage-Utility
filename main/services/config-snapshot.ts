@@ -806,12 +806,22 @@ async function pauseBackgroundWriters(): Promise<() => void> {
     ["the wireless certificate saves", () => import("./wireless-manager.js").then((m) => m.wirelessManager.holdPinSaves())],
     // A target or rule list saving a removal whose own save failed, set off by any write landing.
     ["the target and rule lists", () => import("./saved-list.js").then((m) => m.pauseOwedSaves())],
-    // Waits for a backup in flight: its last step saves settings.json from the store's
-    // cache, over the restored file. None starts until the restore is over.
-    ["the backup scheduler", () => import("./backup-scheduler.js").then((m) => m.backupScheduler.pause())],
   ] as const;
+  // The backup scheduler first, alone: a run's last step saves settings.json from the
+  // store's cache, over the restored file, so none may start until the restore is over.
+  // One already in flight refuses the restore (409) before anything else is paused: its
+  // destination may be a share whose write never returns, and waiting on it held the
+  // poller and every display paused until a restart.
+  const { backupScheduler } = await import("./backup-scheduler.js");
+  let resumeBackups: () => void;
+  try {
+    resumeBackups = backupScheduler.pause();
+  } catch (err) {
+    console.warn(`[config-snapshot] restore refused: ${scrub(errorMessage(err), 300)}`);
+    throw err;
+  }
   const settled = await Promise.allSettled(writers.map(([, pause]) => pause()));
-  const undos = settled.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+  const undos = [resumeBackups, ...settled.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []))];
   const resume = () => {
     for (const undo of undos) undo();
   };

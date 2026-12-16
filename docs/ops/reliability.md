@@ -586,9 +586,13 @@ screen bindings, the late save of a removed or switched-off target or rule
 ([When a target or rule will not save](#when-a-target-or-rule-will-not-save)) and
 automatic backups are paused before anything is written; if any of them cannot be, the
 restore is refused, the others are resumed, nothing is written, and `[config-snapshot]`
-names which. A backup already running finishes first, and none starts (automatic,
-**Back up now**, a saved snapshot or a download, each answering `409`) until the
-restore is over, so no backup holds half of each config. One restore lands at a
+names which. A restore that arrives while an automatic or **Back up now** backup is
+being written is refused with `409` ("a backup is being written") before anything is
+paused, and logged on `[config-snapshot]`: the backup's destination may be a share or
+a stick whose write never returns, and the restore does not wait on it. Try it again
+when the backup finishes. A saved snapshot or a download being read finishes first.
+No backup starts (automatic, **Back up now**, a saved snapshot or a download, each
+answering `409`) until the restore is over, so no backup holds half of each config. One restore lands at a
 time: a second, or a recall, while one is landing is refused with `409` and changes
 nothing. A restore that lands holds both refusals until the server exits to restart,
 about a second later, and the `409` then says a restart is pending: a second restore
