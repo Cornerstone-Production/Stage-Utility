@@ -179,10 +179,12 @@ class PcoServicesApi {
   }
 
   /** How many service types these credentials can see: credentials that may not be the
-   *  ones in use, checked through this client's gate, rate limit and cache, without
-   *  changing the account the app reads with. */
+   *  ones in use, checked through this client's gate and rate limit without changing the
+   *  account the app reads with. Never through the read cache, which is keyed by App ID
+   *  alone: a candidate secret for the App ID in use would be answered by the account's
+   *  cached service types, and its failure held where the account's next read finds it. */
   async checkCredentials(appId: string, secret: string): Promise<number> {
-    return (await this.listServiceTypes({ appId, secret })).length;
+    return (await this.fetchServiceTypes({ appId, secret })).length;
   }
 
   /** Human label for where a file is attached (so the picker can disambiguate). */
@@ -295,23 +297,25 @@ class PcoServicesApi {
   }
 
   async listServiceTypes(acct = pcoHttp.account()): Promise<ServiceTypeDTO[]> {
-    const url = pcoUrl`/service_types?per_page=100`;
     // A failure held like the other long reads (HELD): every rundown, the plan scan
     // and the reconnect windows read this, and a 429 episode must not be asked again by each.
-    return this.reads.read(`service-types:${acct.appId}`, async () => {
-      const json = await pcoHttp.request(url, acct);
-      const items = Array.isArray(json.data) ? json.data : [json.data];
-      return items.map((item) => ({
-        id: item.id,
-        name: String(item.attributes.name ?? "Unknown"),
-        // Free: this resource already carries the colors, we just stopped throwing
-        // them away. `index` is PCO's palette slot and is not useful to us.
-        itemTypeColors: [
-          ...toItemColors(item.attributes.standard_item_types, false),
-          ...toItemColors(item.attributes.custom_item_types, true),
-        ],
-      }));
-    }, HELD);
+    return this.reads.read(`service-types:${acct.appId}`, () => this.fetchServiceTypes(acct), HELD);
+  }
+
+  /** The service types `acct` can see, asked of Planning Center every time. */
+  private async fetchServiceTypes(acct: PcoAccount): Promise<ServiceTypeDTO[]> {
+    const json = await pcoHttp.request(pcoUrl`/service_types?per_page=100`, acct);
+    const items = Array.isArray(json.data) ? json.data : [json.data];
+    return items.map((item) => ({
+      id: item.id,
+      name: String(item.attributes.name ?? "Unknown"),
+      // Free: this resource already carries the colors, we just stopped throwing
+      // them away. `index` is PCO's palette slot and is not useful to us.
+      itemTypeColors: [
+        ...toItemColors(item.attributes.standard_item_types, false),
+        ...toItemColors(item.attributes.custom_item_types, true),
+      ],
+    }));
   }
 
   async listUpcomingPlans(serviceTypeId: string, acct = pcoHttp.account()): Promise<PlanDTO[]> {

@@ -110,49 +110,15 @@
 //    session's mode. Rows before the first `start` or after a `reset` belong to
 //    no session and are not drawn — the timer had no session to record them in.
 //
-// ── A clock started from armed with no row of its own ────────────────────────
+// ── A clock started with no row of its own ───────────────────────────────────
 //
-// A clock can start that the rows do not show: they say nothing, or say the
-// section re-armed, while a baptism clock runs. PR 1's emitter, which ships
-// before this one, did it on two presses, and rows are append-only, so the files
-// it wrote keep them:
-//
-//  - POST /api/baptism/next while ARMED — a documented route; advance() is what
-//    the panel sends — closes person 1 without a row, since nobody's clock ran,
-//    and started person 2's clock with none either. It writes `baptisms-start`
-//    now.
-//  - Undo after a Finish pressed while armed reopened the LAST person's baptism
-//    with a clock running, writing only its `undo` row. It re-arms now, and the
-//    lane reads that row as the re-arm (see the undo rule above), so in an old
-//    file the clock it started is silent too.
-//
-// And one path in this code still does it. A session PR 1 finished while armed
-// was persisted before `finishedFrom` existed, so after the upgrade it restores
-// with none, and Undo takes undo()'s fallback for such records: it reopens a
-// running baptism at index 0 and writes only its `undo` row — exactly what the
-// re-arm writes. From that row on the clock is silent, so while that session is
-// live the lane draws nothing running until the next row arrives.
-//
-// The first row after a silent start is usually the `pause` that banks that
-// clock or the `person-complete` that ends it, and either way its segmentMs is
-// the clock's whole run, because the clock started from zero. So the span is
-// placed at that row's time minus its segmentMs: the timer's own measurement,
-// not a guess. Without it the lane would draw counted time as a gap.
-//
-// An `undo` can stop a silent clock instead. Landing on the silent clock's own
-// index, which only index 0 allows, it re-arms as it does after "First person
-// in": nothing was drawn, and the timer threw that time away. Landing one index
-// before it, it is a step back and re-times that person like any other. The
-// silent clock's index is the person after the armed one for next(), and the
-// index the undo row names for a reopened armed Finish — PR 1's or the
-// fallback's.
-//
-// Apart from that fallback, nothing the emitter writes reaches any of this:
-// every other clock it starts has its row, and an armed timer's undo lands in
-// the testimonies. baptism-lane-roundtrip.test.ts drives the fallback through a
-// restored record, and holds next()'s shape to the store by stripping the row
-// from real sessions; PR 1's reopened armed Finish, which no current press
-// produces, is held by fixtures in baptism-lane.test.ts.
+// A clock can start with no row (old files' next-while-armed and armed-Finish
+// undo; today only undo()'s fallback for records without `finishedFrom`). The
+// next pause or person-complete's segmentMs is its whole run, so the span opens
+// at that row's time minus segmentMs, never before armedAt. An undo at the
+// silent index re-arms; one index before it re-times.
+// baptism-lane-roundtrip.test.ts drives the fallback through a restored record;
+// the older fixtures are in baptism-lane.test.ts.
 
 import { BAPTISM_RAW_EVENTS, type BaptismMode, type BaptismRawEvent } from "../../types/stage.js";
 import { scrub } from "../scrub.js";
