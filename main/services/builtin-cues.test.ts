@@ -54,6 +54,7 @@ const { CALL_TRIGGER_ID } = await import("./cue-aliases.js");
 type Rule = import("../types/automation.js").Rule;
 
 let ENABLED = new Set<string>();
+let CONFIGURED = new Set<string>();
 let CONNECTED = new Set<string>();
 let LAYERS: string[] = [];
 let CHANGED = 0;
@@ -61,11 +62,13 @@ let LOG: string[] = [];
 
 beforeEach((t) => {
   ENABLED = new Set(["obs", "reaper", "pvp"]);
+  CONFIGURED = new Set(["planning-center"]);
   CONNECTED = new Set(["planning-center"]);
   LAYERS = [];
   CHANGED = 0;
   LOG = captureConsole(t, "log");
   builtinCuesDeps.enabled = () => ENABLED;
+  builtinCuesDeps.configured = () => CONFIGURED;
   builtinCuesDeps.connected = () => CONNECTED;
   builtinCuesDeps.pvpLayers = () => LAYERS;
   builtinCuesDeps.changed = () => {
@@ -272,15 +275,18 @@ describe("slugs", () => {
 describe("gating", () => {
   test("a disabled integration offers nothing", () => {
     ENABLED = new Set();
+    CONFIGURED = new Set();
     CONNECTED = new Set();
     LAYERS = ["Lyrics"];
     assert.deepEqual(cueNames(builtinCueRules([])), ["display_refresh"]);
   });
 
-  test("Planning Center gates on connected, not enabled", () => {
-    ENABLED = new Set(["planning-center"]);
+  test("Planning Center is offered when configured, connected or not", () => {
+    CONFIGURED = new Set();
     CONNECTED = new Set();
     assert.equal(cueNames(builtinCueRules([])).includes("pco_advance"), false);
+    CONFIGURED = new Set(["planning-center"]);
+    assert.equal(cueNames(builtinCueRules([])).includes("pco_advance"), true);
     CONNECTED = new Set(["planning-center"]);
     assert.equal(cueNames(builtinCueRules([])).includes("pco_advance"), true);
   });
@@ -343,6 +349,7 @@ describe("the count line", () => {
     builtinCueRules([]);
     assert.deepEqual(LOG, [], "an unchanged set said something");
     ENABLED = new Set(["reaper"]);
+    CONFIGURED = new Set();
     CONNECTED = new Set();
     builtinCueRules([]);
     assert.deepEqual(offeredLines(), ["[cues] 2 built-in cues offered (reaper 1, app 1)"]);
@@ -375,6 +382,25 @@ describe("the set changing", () => {
     ENABLED = new Set(["obs", "reaper", "pvp"]);
     builtinInputsChanged();
     assert.equal(CHANGED, 0);
+  });
+
+  test("Planning Center disconnecting and reconnecting announces its availability, not a new set", () => {
+    builtinInputsChanged();
+    const names = () => cueNames(builtinCueRules([])).sort();
+    const before = names();
+    CONNECTED = new Set();
+    builtinInputsChanged();
+    assert.equal(CHANGED, 1, "a disconnect did not announce that Next item is unavailable");
+    assert.deepEqual(names(), before, "a disconnect changed which cues are offered");
+    CONNECTED = new Set(["planning-center"]);
+    builtinInputsChanged();
+    assert.equal(CHANGED, 2, "a reconnect did not announce that Next item is available");
+    assert.deepEqual(names(), before, "a reconnect changed which cues are offered");
+    // Taking the credentials away removes the cue.
+    CONFIGURED = new Set();
+    builtinInputsChanged();
+    assert.equal(CHANGED, 3);
+    assert.equal(names().includes("pco_advance"), false);
   });
 
   test("PVP going offline and back announces nothing", () => {

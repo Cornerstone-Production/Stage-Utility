@@ -142,6 +142,9 @@ const NO_PLAN = { planId: null, planTitle: null, planSeriesTitle: null, planDate
 /** The upcoming list's keys in the controller's read cache: each window and allowlist's
  *  entry, and the last good list, whatever window it was read for. */
 const UPCOMING_LIST = "upcoming-list";
+/** Where the switcher's last good list of one account is kept. Not `upcoming-list:`, the
+ *  prefix of its read keys, which a held failure's cleanup matches. */
+export const upcomingKept = (appId: string): string => `${UPCOMING_LIST}@${appId}`;
 /** The upcoming list could not be read from Planning Center: an answer, held and said,
  *  where any other throw is a bug. */
 class UpcomingUnavailable extends Error {}
@@ -594,7 +597,10 @@ export class StageController {
    * The controller's Planning Center reads (pco-read-cache.ts). Its outage keys:
    * `recent:`, `followed:`, `upcoming:`, `end:` and `hold:<serviceTypeId>`, `upcoming`,
    * and a rundown part's (rundownPart): `note categories:<serviceTypeId>`, `service
-   * times:<serviceTypeId>`, and the org-wide `the time zone` and `service types`.
+   * times:<planId>`, and the org-wide `the time zone` and `service types`. Outage keys
+   * name no account (they only say a line once); every key that holds an answer does:
+   * `upcoming-list:<appId>:…`, its kept list `upcoming-list@<appId>`, and a part's
+   * `<what>:<appId>[:<keep>]`.
    *
    * It also keeps the last upcoming-plan list read (UPCOMING_LIST), for two reasons:
    * the switcher is opened over and over while an operator edits three service types
@@ -1319,9 +1325,9 @@ export class StageController {
 
   // ── Service type ──────────────────────────────────────────────────────
 
-  async listServiceTypes(): Promise<ServiceTypeDTO[]> {
+  async listServiceTypes(acct = pcoHttp.account()): Promise<ServiceTypeDTO[]> {
     // The account read is this method's not-configured check, ahead of the read.
-    return pcoServicesApi.listServiceTypes(pcoHttp.account());
+    return pcoServicesApi.listServiceTypes(acct);
   }
 
   async setServiceType(id: string): Promise<StageState> {
@@ -1353,7 +1359,7 @@ export class StageController {
    * already happened.
    */
   async listPlans(serviceTypeId: string): Promise<PlanDTO[]> {
-    return (await this.readPlans(serviceTypeId)).plans;
+    return (await this.readPlans(serviceTypeId, pcoHttp.account())).plans;
   }
 
   /**
@@ -1361,8 +1367,7 @@ export class StageController {
    * the upcoming plans, which is what the picker wants; a caller that must not mistake the
    * shorter list for the whole one reads `recentFailed`.
    */
-  private async readPlans(serviceTypeId: string): Promise<{ plans: PlanDTO[]; recentFailed: boolean }> {
-    const acct = pcoHttp.account();
+  private async readPlans(serviceTypeId: string, acct: PcoAccount): Promise<{ plans: PlanDTO[]; recentFailed: boolean }> {
     let recentFailed = false;
     // Said once per outage of the type, not once per list: every open picker asks.
     const key = `recent:${serviceTypeId}`;
@@ -1442,10 +1447,19 @@ export class StageController {
     // another allowlist answers for service types the operator has since turned on or
     // off. setAllowedServiceTypes drops the entries outright; this is the second half.
     const allowed = [...this.state.allowedServiceTypeIds];
-    const key = `${UPCOMING_LIST}:${days}|${allowed.join(",")}`;
+    // And for ONE account, read once here: a read that runs across a change of account
+    // finishes for the account it began with, under that account's key, and neither a
+    // later asker nor the last good list is answered with the other account's plans.
+    let acct: PcoAccount;
+    try {
+      acct = pcoHttp.account();
+    } catch (err) {
+      return { plans: [], cacheAgeMs: 0, unavailable: errorMessage(err) };
+    }
+    const key = `${UPCOMING_LIST}:${acct.appId}:${days}|${allowed.join(",")}`;
     try {
       const read = (): Promise<UpcomingList> =>
-        this.readUpcomingPlanList(days, allowed).catch((err: unknown) => {
+        this.readUpcomingPlanList(days, allowed, acct).catch((err: unknown) => {
           // One held unavailable answer: a failure replaces any other window's hold.
           if (err instanceof UpcomingUnavailable) {
             this.reads.clear((k) => k.startsWith(`${UPCOMING_LIST}:`) && this.reads.get(k) === undefined);
@@ -1459,7 +1473,7 @@ export class StageController {
         holdFailureMs: PCO_FAILURE_HOLD_MS,
         isOutage: (err) => err instanceof UpcomingUnavailable,
         coalesce: true,
-        keepLastGood: UPCOMING_LIST,
+        keepLastGood: upcomingKept(acct.appId),
         pinLastGood: true,
         outage: {
           key: "upcoming",
@@ -1475,16 +1489,16 @@ export class StageController {
       // Planning Center's failure is an answer; anything else is a bug and propagates.
       if (!(err instanceof UpcomingUnavailable)) throw err;
       // The last good list, from any window, with `unavailable` set, or an empty one.
-      const last = this.reads.lastGood<UpcomingList>(UPCOMING_LIST);
+      const last = this.reads.lastGood<UpcomingList>(upcomingKept(acct.appId));
       return { plans: last?.value.plans ?? [], cacheAgeMs: last ? Date.now() - last.at : 0, unavailable: err.message };
     }
   }
 
   /** The list, read whole. Throws UpcomingUnavailable when no type can be read. */
-  private async readUpcomingPlanList(days: number, allowed: string[]): Promise<UpcomingList> {
+  private async readUpcomingPlanList(days: number, allowed: string[], acct: PcoAccount): Promise<UpcomingList> {
     let all: ServiceTypeDTO[];
     try {
-      all = await this.listServiceTypes();
+      all = await this.listServiceTypes(acct);
     } catch (err) {
       throw new UpcomingUnavailable(errorMessage(err));
     }
@@ -1500,7 +1514,7 @@ export class StageController {
         // every thirty seconds until it came back.
         const key = `upcoming:${t.id}`;
         try {
-          const read = await this.reads.read(key, () => this.readPlans(t.id), {
+          const read = await this.reads.read(key, () => this.readPlans(t.id, acct), {
             outage: {
               key,
               back: (note) => `[plans] upcoming list: ${scrub(t.name)} can be read again${note}`,
@@ -1536,11 +1550,16 @@ export class StageController {
     return { plans, incomplete };
   }
 
+  /** The last good switcher list of the account in use, or nothing when none is set. */
+  private lastUpcoming(): { value: UpcomingList; at: number } | undefined {
+    return pcoHttp.configured ? this.reads.lastGood<UpcomingList>(upcomingKept(pcoHttp.account().appId)) : undefined;
+  }
+
   /** One switcher row from the cached list, for labelling a target that is not
    *  the machine's own plan. Never reaches for the network. */
   private cachedUpcoming(planId: string | null): UpcomingPlan | null {
     if (!planId) return null;
-    return this.reads.lastGood<UpcomingList>(UPCOMING_LIST)?.value.plans.find((p) => p.planId === planId) ?? null;
+    return this.lastUpcoming()?.value.plans.find((p) => p.planId === planId) ?? null;
   }
 
   /**
@@ -1555,7 +1574,7 @@ export class StageController {
   private cachedTypeName(serviceTypeId: string | null): string | null {
     if (!serviceTypeId) return null;
     if (serviceTypeId === this.state.serviceTypeId) return this.state.serviceTypeName;
-    return this.reads.lastGood<UpcomingList>(UPCOMING_LIST)?.value.plans.find((p) => p.serviceTypeId === serviceTypeId)?.serviceTypeName ?? null;
+    return this.lastUpcoming()?.value.plans.find((p) => p.serviceTypeId === serviceTypeId)?.serviceTypeName ?? null;
   }
 
   /** How the editor's plan switcher steps. Operator setting; changes nothing the
@@ -1723,9 +1742,10 @@ export class StageController {
     const empty: PlanItemsDTO = { planId: this.state.planId, items: [], noteCategories: [] };
     if (!pcoHttp.configured) return empty;
     if (!this.state.serviceTypeId || !this.state.planId) return empty;
+    const acct = pcoHttp.account();
     const [items, categories] = await Promise.all([
-      pcoServicesApi.listPlanItems(this.state.serviceTypeId, this.state.planId),
-      this.noteCategoryOrder(this.state.serviceTypeId),
+      pcoServicesApi.listPlanItems(this.state.serviceTypeId, this.state.planId, acct),
+      this.noteCategoryOrder(this.state.serviceTypeId, acct),
     ]);
     return { planId: this.state.planId, items, noteCategories: columnsInOrder(items, categories) };
   }
@@ -1740,8 +1760,9 @@ export class StageController {
    * or none (the items' own order). The note-categories route and Home's row read the
    * categories themselves, and still fail.
    */
-  private noteCategoryOrder(serviceTypeId: string, acct?: PcoAccount): Promise<string[]> {
+  private noteCategoryOrder(serviceTypeId: string, acct = pcoHttp.account()): Promise<string[]> {
     return this.rundownPart({
+      acct,
       what: "note categories",
       serviceTypeId,
       keep: serviceTypeId,
@@ -1754,7 +1775,7 @@ export class StageController {
    * One read that only dresses a rundown whose items were read: its column order,
    * service times, time zone or row colours. Never rejects.
    *
-   * A failure answers with the part's last good value (kept per `keep`: the plan for
+   * A failure answers with the part's last good value (kept per account and `keep`: the plan for
    * its times, the service type for its categories), so a degraded rundown is the one
    * last served rather than an emptied one: the public page's publisher keeps its last
    * good copy only for a failed read, and would otherwise replace a good page with one
@@ -1764,14 +1785,17 @@ export class StageController {
    * null) is one outage however many types' rundowns ask.
    */
   private async rundownPart<T>(part: {
+    /** Part of every key: two accounts never share a read or a kept answer. */
+    acct: PcoAccount;
     what: string;
     serviceTypeId: string | null;
-    keep: string;
+    /** What the part is for within the account; none for an org-wide part. */
+    keep?: string;
     read: () => Promise<T>;
     none: { value: T; without: string };
   }): Promise<T> {
     const { what, serviceTypeId, read, none } = part;
-    const keepKey = `${what}:${part.keep}`;
+    const keepKey = `${what}:${part.acct.appId}${part.keep === undefined ? "" : `:${part.keep}`}`;
     const forWhom = serviceTypeId === null ? "" : ` for service type ${serviceTypeId}`;
     const kept = () => this.reads.lastGood<T>(keepKey);
     try {
@@ -2192,6 +2216,7 @@ export class StageController {
       pcoServicesApi.listPlanItems(serviceTypeId, plan.id, acct),
       this.noteCategoryOrder(serviceTypeId, acct),
       this.rundownPart({
+        acct,
         what: "service times",
         serviceTypeId,
         keep: plan.id,
@@ -2200,16 +2225,16 @@ export class StageController {
       }),
       // Org-wide, so one outage however many types ask. Never read: the app's own zone.
       this.rundownPart<string | null>({
+        acct,
         what: "the time zone",
         serviceTypeId: null,
-        keep: acct.appId,
         read: () => pcoServicesApi.listOrgTimeZone(acct),
         none: { value: appTimeZone(), without: "in this server's time zone" },
       }),
       this.rundownPart({
+        acct,
         what: "service types",
         serviceTypeId: null,
-        keep: acct.appId,
         read: () => pcoServicesApi.listServiceTypes(acct),
         none: { value: [] as ServiceTypeDTO[], without: "with no item row colours" },
       }),

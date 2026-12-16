@@ -1,16 +1,8 @@
 // sample-archive.ts — the raw layer's front door.
 //
-// The recorders call this on the live tick, so nothing here blocks or throws:
-// every record method returns void, writes queue on the appender's chain, and a
-// failure is logged there. Losing a sample is survivable; taking the live service
-// down to record one is not.
-//
-// Gated on serviceKey. No open service record means no key, and no key means every
-// call is a no-op — which is what keeps a Tuesday afternoon out of the archive.
-//
-// Why this exists: the SPL recorder folds each 1 Hz reading into max/leq/count and
-// discards it. That fold cannot be undone, which is why a corrected Leq could not
-// be applied to anything already recorded. See docs/data-archive.md.
+// Called on the live tick: never blocks or throws; no serviceKey means a no-op.
+// Every record method returns void, writes queue on the appender's chain, and a
+// failure is logged there. See docs/data-archive.md.
 
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -27,10 +19,8 @@ export interface ServiceCtx {
   serviceDate: string;
 }
 
-/** What a `kind=item` event row knows about the plan item that went live.
- *  Everything the timeline record needs that a title alone cannot supply: a
- *  title is not an identity (two items can share one) and a planned length is
- *  nowhere in the raw layer otherwise. */
+/** What a `kind=item` event row knows about the plan item that went live: an
+ *  identity (titles are not unique) and a planned length. */
 export interface EventItemFields {
   itemId: string;
   plannedLengthSec: number | null;
@@ -40,10 +30,8 @@ export interface EventItemFields {
 
 const MANIFEST_VERSION = 1;
 
-/** Every source this archive writes. Merging has to move all of them, so the
- *  list is named once rather than inferred from whatever happens to be on disk.
- *  Exported for the guard in archive-sources.test.ts — a source missing here is
- *  one a history merge silently leaves behind. */
+/** Every source a merge must move. Exported for archive-sources.test.ts: a
+ *  source missing here is one a history merge leaves behind. */
 export const ARCHIVE_SOURCES = ["spl", "attendance", "events", "baptism"] as const;
 
 interface ServiceEntry {
@@ -103,15 +91,12 @@ class SampleArchive {
   }
 
   /**
-   * Sparse state changes — a plan item going live, an automation rule firing.
+   * Sparse state changes: a plan item going live, an automation rule firing.
    *
-   * The column set is FIXED, not widened per row. A `kind=item` row carries the
-   * plan item's identity and planned length so the timeline record can be
-   * rebuilt from these rows (see rebuildTimelineRecord); an automation row has
-   * nothing to put there and writes empty cells rather than a narrower header.
-   * Two header shapes in one source would roll the file on every alternation,
-   * and readArchiveRows concatenates rolled files in FILE order — so the rows a
-   * rebuild walks would no longer be in time order.
+   * The column set is FIXED: two header shapes would roll the file on every
+   * alternation, and readArchiveRows concatenates rolled files in file order, so a
+   * rebuild would walk rows out of time order. An automation row writes empty
+   * cells where a `kind=item` row carries identity (see rebuildTimelineRecord).
    */
   recordEvent(ctx: ServiceCtx, source: string, kind: string, detail: string, item?: EventItemFields): void {
     const e = this.entry(ctx);
@@ -131,28 +116,13 @@ class SampleArchive {
   }
 
   /**
-   * One row per operator action on the baptism timer.
+   * One row per operator action on the baptism timer. Fixed column set, as
+   * recordEvent. APPEND ONLY: an undo is a new `undo` row, so a replay can
+   * reproduce any intermediate state. `item` names the plan item live at the
+   * time, so the plan lane can be redrawn from raw.
    *
-   * The column set is FIXED for the same reason recordEvent's own doc gives:
-   * a source that alternates header shapes rolls the file on every alternation,
-   * and readArchiveRows concatenates rolled files in FILE order, so a rebuild
-   * would walk rows out of time order.
-   *
-   * APPEND ONLY. An undo is a new `undo` row, never the removal of the row it
-   * undoes, so the file is the full record of what the operator did and a replay
-   * can reproduce any intermediate state.
-   *
-   * `item` names the plan item live at the time. Without it the file knows a
-   * baptism happened at 11:31:40 but not that the room was singing O Praise The
-   * Name, and the plan lane cannot be redrawn from raw.
-   *
-   * `at` defaults to this call's own clock read, like every other recorder
-   * here — but a caller that already stamped this exact moment elsewhere may
-   * pass it in, so the row carries that SAME string rather than a moment-later
-   * read of the clock. The baptism timer's `start` and `finish` rows do this,
-   * so a rebuilt session's id/startedAt/finishedAt match what the store holds
-   * instead of drifting a millisecond apart from it (see baptism-timer-
-   * service.ts's emitRaw and rebuild-baptism.ts's header).
+   * `at` may be passed so the row carries the caller's exact stamp (rebuilt
+   * session ids must match the store's; see baptism-timer-service.ts's emitRaw).
    */
   recordBaptism(ctx: ServiceCtx, fields: BaptismRawFields, at: string = new Date().toISOString()): void {
     const e = this.entry(ctx);
@@ -175,15 +145,9 @@ class SampleArchive {
   }
 
   /**
-   * Settle every queued write.
-   *
-   * The recorders never await this, since the live tick must not block on disk.
-   * A READER of these files must, before it reads: every record method queues its
-   * append without awaiting it. GET /api/baptism/lane is one — the Baptisms tab
-   * fetches it on the very `baptism:state` push a press broadcasts, and without
-   * this every read made on that push came back a row short
-   * (baptism-lane-route.test.ts fails on it). writeManifest below awaits it for
-   * the same reason. Do not remove a reader's call to it.
+   * Settle every queued write. Readers await this first: appends are queued, not
+   * awaited (GET /api/baptism/lane without it comes back a row short;
+   * baptism-lane-route.test.ts fails on it). Do not remove a reader's call.
    */
   async flush(): Promise<void> {
     const waits: Promise<void>[] = [];
@@ -202,30 +166,13 @@ class SampleArchive {
   }
 
   /**
-   * Move one service's raw rows into another's, then remove the source.
+   * Move one service's raw rows into another's, then remove the source. The
+   * archive is the source of truth (a restart rebuilds from it), so merging only
+   * the derived records would be undone.
    *
-   * The archive is the source of truth, not a copy: a restart resumes SPL by
-   * rebuilding the record from these rows. So a history merge that only combined
-   * the derived records undid itself — forget(targetKey) is exactly what triggers
-   * the rebuild, and the rebuild read the target's own directory, which had never
-   * heard of the merged-in items. The operator saw the merge succeed and the next
-   * restart silently put it back.
-   *
-   * Rewritten rather than appended, for two reasons. Order: the merge panel
-   * offers every same-day recording, so the source is as often the earlier
-   * fragment as the later tail, and rebuild takes each item's last row as its
-   * end — appending an earlier fragment onto the end would date every item to
-   * the wrong moment. Columns: two recordings of the same service can carry
-   * different metric sets, and a full rewrite can widen every row to the union
-   * instead of leaving a ragged file that only the roll logic can read.
-   *
-   * Returns rows moved per source, for the caller to log. Throws: unlike the
-   * record path this is an operator action with a caller waiting on the answer,
-   * so a failure must reach them rather than be logged past.
-   *
-   * Every file on both sides is read before the first write, so a file that
-   * cannot be read refuses the whole merge with nothing changed, rather than
-   * leaving the sources before it rewritten for a retry to merge in twice.
+   * Rewrites the target sorted by time over the union header (an appended earlier
+   * fragment would misdate every item). Every file is read before the first write.
+   * Returns rows moved per source. Throws to the operator.
    */
   async mergeInto(source: ServiceCtx, target: ServiceCtx): Promise<Record<string, number>> {
     const srcDir = serviceDirPath(source.serviceKey, source.serviceDate);
@@ -247,17 +194,14 @@ class SampleArchive {
       await fs.mkdir(tgtDir, { recursive: true });
       const body = [encodeRow(header), ...all.map((r) => encodeRow(header.map((h) => r[h] ?? "")))].join("");
       await atomicWrite(path.join(tgtDir, `${base}.csv`), body);
-      // The union lives in `${base}.csv` now, so every rolled file this source
-      // had is stale. Left in place they would be read back as duplicate rows.
+      // The union is in `${base}.csv`; rolled files would read back as duplicates.
       for (const name of tgtRolled) {
         if (name !== `${base}.csv`) await fs.rm(path.join(tgtDir, name), { force: true });
       }
       moved[base] = srcRows.length;
     }
 
-    // Both, not just the source. The target's in-memory appender still points at
-    // the file that was just rewritten under it, holding the pre-merge column
-    // set — its next append would write short rows against the wider header.
+    // Both: the target's appender holds the pre-merge header.
     this.closeService(source.serviceKey);
     this.closeService(target.serviceKey);
     await fs.rm(srcDir, { recursive: true, force: true });

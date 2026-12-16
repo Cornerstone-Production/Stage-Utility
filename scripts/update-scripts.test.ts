@@ -104,12 +104,19 @@ async function silent(): Promise<{ url: string; close: () => void }> {
   return { url: `http://127.0.0.1:${port}`, close: () => p.kill() };
 }
 
+/** Whether `pid` has exited, waiting up to ten seconds for it to: a signal is
+ *  delivered at once but the process leaves on its own schedule, and a loaded
+ *  runner can be slow to let it. */
+function exited(pid: number): boolean {
+  for (let i = 0; i < 200 && alive(pid); i++) spawnSync("sleep", ["0.05"]);
+  return !alive(pid);
+}
+
 /** The pid of a process that has exited: the server is gone. */
 function gonePid(): number {
   const pid = standInServer();
   process.kill(pid, "SIGKILL");
-  for (let i = 0; i < 200 && alive(pid); i++) spawnSync("sleep", ["0.05"]);
-  assert.equal(alive(pid), false, `pid ${pid} did not exit`);
+  assert.equal(exited(pid), true, `pid ${pid} did not exit`);
   return pid;
 }
 
@@ -147,7 +154,7 @@ interface Case {
 function runUpdate(
   script: "update.sh" | "update.ps1",
   c: Case,
-): { calls: string[]; marker: string | null; head: string; before: string; second: string; log: string; serverAlive: boolean; restartPending: boolean } {
+): { calls: string[]; marker: string | null; head: string; before: string; second: string; log: string; serverPid: number; restartPending: boolean } {
   const dir = fs.mkdtempSync(path.join(SCRATCH, "case-"));
   const origin = path.join(dir, "origin.git");
   const repo = path.join(dir, "repo");
@@ -219,7 +226,7 @@ function runUpdate(
   return {
     calls: fs.existsSync(calls) ? fs.readFileSync(calls, "utf8").trim().split("\n") : [],
     marker: fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : null,
-    serverAlive: serverPid > 0 && alive(serverPid),
+    serverPid,
     restartPending: fs.existsSync(path.join(dir, "restart-pending")),
     head: git(repo, "rev-parse", "HEAD").trim(),
     before,
@@ -300,7 +307,7 @@ for (const [script, available] of SCRIPT_LIST) {
       try {
         const r = runUpdate(script, { changes: ["README.md"], restart: { url: g.url } });
         assert.equal(r.head, r.second, "the build is installed");
-        assert.equal(r.serverAlive, true, "the server must not be restarted during a service");
+        assert.equal(alive(r.serverPid), true, "the server must not be restarted during a service");
         assert.equal(r.restartPending, true, "the restart waits for the operator");
         assert.match(r.log, /\[update\] restart held: the server says a service is under way/);
       } finally {
@@ -312,7 +319,7 @@ for (const [script, available] of SCRIPT_LIST) {
       const g = await gate({ mayRestart: true, reasons: [] });
       try {
         const r = runUpdate(script, { changes: ["README.md"], restart: { url: g.url } });
-        assert.equal(r.serverAlive, false, "the server is signalled to restart");
+        assert.equal(exited(r.serverPid), true, "the server is signalled to restart");
         assert.equal(r.restartPending, false);
       } finally {
         g.close();
@@ -321,7 +328,7 @@ for (const [script, available] of SCRIPT_LIST) {
 
     test("a server that refuses the connection is down, and is restarted: there is nothing to interrupt", async () => {
       const r = runUpdate(script, { changes: ["README.md"], restart: { url: await nobody() } });
-      assert.equal(r.serverAlive, false);
+      assert.equal(exited(r.serverPid), true);
       assert.match(r.log, /\[update\] the server refused the may-restart question/);
     });
 
@@ -533,7 +540,7 @@ exit $LASTEXITCODE
     assert.equal(result.ok, true, log);
     return {
       swapped: fs.realpathSync(path.join(prefix, "current")) === fs.realpathSync(path.join(prefix, "releases", VERSION)),
-      serverAlive: alive(serverPid),
+      serverPid,
       restartPending: fs.existsSync(path.join(dir, "restart-pending")),
       log,
     };
@@ -550,7 +557,7 @@ exit $LASTEXITCODE
       try {
         const r = runInstall(script, g.url);
         assert.equal(r.swapped, true, "the new release is in place");
-        assert.equal(r.serverAlive, true, "the server must not be restarted during a service");
+        assert.equal(alive(r.serverPid), true, "the server must not be restarted during a service");
         assert.equal(r.restartPending, true, "the restart waits for the operator");
         assert.match(r.log, /^\[update\] restart held: the server says a service is under way/m, "and /log says why");
       } finally {
@@ -563,7 +570,7 @@ exit $LASTEXITCODE
       try {
         const r = runInstall(script, g.url);
         assert.equal(r.swapped, true);
-        assert.equal(r.serverAlive, false, "the server is signalled to restart");
+        assert.equal(exited(r.serverPid), true, "the server is signalled to restart");
         assert.equal(r.restartPending, false);
       } finally {
         g.close();
