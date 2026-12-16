@@ -2,8 +2,7 @@
 //
 // Binary (1 MB = 1024 * 1024), because every limit in the app is written that
 // way ("12 * 1024 * 1024" is the 12 MB image cap) and the label has to agree
-// with the cap it is quoted beside. Written out nine times before, some decimal
-// and some binary. Importable from the renderer too, like clamp.ts.
+// with the cap it is quoted beside. Importable from the renderer too, like clamp.ts.
 
 export interface BytesOptions {
   /** Whole megabytes ("64 MB") for a limit, not "64.0 MB". */
