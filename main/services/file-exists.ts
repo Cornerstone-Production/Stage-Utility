@@ -1,13 +1,6 @@
 // file-exists.ts — "is there a file at this path", with one policy for a failure.
 //
-// Server-only, so not in errors.ts: the renderer imports that for errorMessage,
-// and node:fs has no place in its bundle.
-//
-// Only ENOENT means "not there". Three copies answered every other failure
-// (EACCES, EIO, ENOTDIR) as "not there" too, so an archive the process could not
-// read looked absent and was downloaded again, and the permission error that
-// explained it was never shown. A failure to look is thrown: the caller decides
-// what to tell the operator.
+// Only ENOENT means "not there"; any other failure is thrown. Server-only (node:fs).
 
 import * as fs from "node:fs/promises";
 
