@@ -73,19 +73,7 @@ const durationSec = (startedAt: string | null | undefined, endedAt: string | nul
   return Number.isFinite(a) && Number.isFinite(b) ? Math.round((b - a) / 1000) : null;
 };
 
-/**
- * Absolute link to the shared READ-ONLY History page for one service — `/history`,
- * never `/history/manage`, so a spreadsheet handed outside Production cannot open
- * into the operator app. Blank when either half is missing, or when the Host
- * header is not a plain host (originFromHost), since neither a relative path, a
- * link with nothing to open, nor whatever a client put in its Host belongs in
- * the cell.
- *
- * `service` is the param name `HISTORY_SERVICE_PARAM` defines in
- * service-history-section.tsx (renderer) — that file cannot be imported here, so
- * the name is repeated rather than shared, and would need to change in both
- * places together.
- */
+/** Absolute link to read-only /history, blank without a plain Host or service key. Keep the service parameter in sync with HISTORY_SERVICE_PARAM in service-history-section.tsx. */
 const historyUrl = (host: string | null | undefined, serviceKey: string | null | undefined): string | null => {
   const origin = originFromHost(host, false);
   return origin && serviceKey ? `${origin}/history?service=${encodeURIComponent(serviceKey)}` : null;
@@ -399,19 +387,7 @@ export async function buildHistoryWorkbook(opts: HistoryExportOptions): Promise<
   }
 
   if (include.includes("baptisms")) {
-    // One row per person, not per session: the timings are per person, and a
-    // session is just when the operator started and stopped. Sessions carry the
-    // service they were recorded in, so these line up with the other sheets by
-    // date and time rather than needing to be matched by hand.
-    //
-    // Dated by the linked service's own zoned date, not a slice of the raw
-    // `startedAt` ISO string — that string is UTC, so a session after 19:00
-    // Chicago read as the next day and fell outside a date-bounded export that
-    // should have included it. Falls back to the session's own startedAt,
-    // zoned, only for a session no service record names. A start that cannot be
-    // read gives no date at all: dating it "today" put a session from months ago
-    // in whichever export was made today. An undated session is in an export
-    // with no bounds, and in none that has one, since nothing places it in range.
+    // One row per person, dated by the linked service's zoned date or the session's own zoned start.
     const baptismDate = (b: (typeof baptismSessions)[number]): string => {
       const linked = timelineByKey.get(b.serviceKey ?? "")?.serviceDate;
       if (linked) return linked;
@@ -452,25 +428,12 @@ export async function buildHistoryWorkbook(opts: HistoryExportOptions): Promise<
           },
           { header: "Session", width: 22, value: ({ b }) => b.title ?? "" },
           { header: "#", width: 6, value: (r) => r.n },
-          // A grouped session times every testimony first, then every baptism, so a
-          // person whose testimony closed before anyone was baptized has baptizeMs
-          // 0 — the same rule reduceBaptismPeople (renderer/lib/baptism-people.ts)
-          // shares between baptismStats and summarizeBaptism: baptized only once
-          // baptizeMs is greater than zero, never merely by being in `people`.
+          // Baptized only when baptizeMs > 0, as in reduceBaptismPeople.
           { header: "Baptized", width: 10, value: ({ p }) => (p.baptizeMs > 0 ? "Yes" : "No") },
           { header: "Testimony (s)", width: 14, value: ({ p }) => Math.round(p.testimonyMs / 1000) },
           { header: "Baptism (s)", width: 13, value: ({ p }) => Math.round(p.baptizeMs / 1000) },
           { header: "Total (s)", width: 11, value: ({ p }) => Math.round((p.testimonyMs + p.baptizeMs) / 1000) },
-          // The SESSION's wall-clock length, not the sum of the people in it — the
-          // same value repeats on every row of that session, same as Service time.
-          // The same figure the History page's own "Segment" stat reports
-          // (historyBaptismFigures → sessionWindow in
-          // renderer/settings/sections/baptisms/session-lane.ts), for the same
-          // startedAt/finishedAt pair. sessionWindow additionally floors a
-          // corrupted record's window at 1ms rather than reporting it as blank —
-          // a case `finish()` never actually produces, since a session is only
-          // ever pushed to the store once finishedAt is a real timestamp — so a
-          // blank cell here is the more honest answer for data that never occurs.
+          // The session's wall-clock length, as in History's Segment stat.
           { header: "Segment (s)", width: 12, value: ({ b }) => durationSec(b.startedAt, b.finishedAt) },
           { header: "History", width: 46, value: ({ b }) => historyUrl(host, b.serviceKey) },
         ],
@@ -479,13 +442,7 @@ export async function buildHistoryWorkbook(opts: HistoryExportOptions): Promise<
     );
   }
 
-  // Each sheet's shape, in sheet order, so the table parts name their columns
-  // exactly as row 1 does. Derived from what was just built rather than read back
-  // out of the XML, where the header strings are not resolvable yet. Computed
-  // LAST, after every conditional sheet (including Baptisms) has been pushed —
-  // this used to run before the Baptisms push, so `specs` was always one short
-  // whenever that sheet was included and it silently never became a real Excel
-  // table (no filter arrows, no PivotTable-ready range).
+  // Compute after every sheet is pushed so each table names its columns as row 1 does.
   const specs: TableSpec[] = sheets.map((s, i) => ({
     headers: tabular[i]
       ? (s.data[0] ?? []).map((c) => (c && typeof c === "object" && "value" in c ? String(c.value ?? "") : ""))
