@@ -328,9 +328,10 @@ export function RossTalkButtonConfig({
             label={p.label}
             hint={p.help}
             value={Number(c.params[p.key] ?? numberParamDefault(p))}
+            step={1}
             min={p.min}
             max={p.max}
-            onChange={(n) => onConfig({ ...c, params: { ...c.params, [p.key]: n } })}
+            onChange={(n) => onConfig({ ...c, params: { ...c.params, [p.key]: Math.round(n) } })}
           />
         ) : p.type === "enum" ? (
           <RowSelect

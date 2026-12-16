@@ -354,6 +354,49 @@ describe("the plan attachment's file picker", () => {
   });
 });
 
+describe("a RossTalk number param is a whole number", () => {
+  test("one Increase from 1 stores 2, and a typed 1.5 is stored whole", async () => {
+    const CC = {
+      id: "cc",
+      label: "Custom control",
+      family: "carbonite",
+      params: [{ key: "bank", label: "Bank", type: "number", min: 1, max: 9 }],
+    };
+    const f = stubFetch("/api/rosstalk/targets", { status: 200, body: { targets: [] } }, (url) =>
+      url.includes("/api/rosstalk/commands") ? ok([CC]) : ok({}),
+    );
+    let last: Record<string, string | number> | null = null;
+    type RossTalkButtonC = Extract<LayoutObjectConfig, { type: "rosstalk-button" }>;
+    try {
+      function Wrapper() {
+        const [c, setC] = React.useState<RossTalkButtonC>({
+          type: "rosstalk-button", targetId: "t1", commandId: "cc", params: { bank: 1 }, label: "x",
+        } as RossTalkButtonC);
+        return React.createElement(RossTalkButtonConfig, {
+          c,
+          onConfig: (next: LayoutObjectConfig) => {
+            last = (next as RossTalkButtonC).params;
+            setC(next as RossTalkButtonC);
+          },
+        });
+      }
+      await mount(React.createElement(Wrapper));
+      await eventually(() => assert.ok(screen.getByLabelText("Bank")));
+      // The stepper steps on pointerdown (number-input.tsx), not on click.
+      const inc = screen.getByRole("button", { name: "Increase" });
+      fireEvent.pointerDown(inc, { pointerId: 1, isPrimary: true });
+      fireEvent.pointerUp(inc, { pointerId: 1, isPrimary: true });
+      await settle();
+      assert.deepEqual(last, { bank: 2 }, `one Increase from 1 must give 2, got ${JSON.stringify(last)}`);
+      fireEvent.change(screen.getByLabelText("Bank"), { target: { value: "3.5" } });
+      await settle();
+      assert.equal(Number.isInteger(last!.bank), true, `a typed 3.5 must be stored whole, got ${JSON.stringify(last)}`);
+    } finally {
+      f.restore();
+    }
+  });
+});
+
 describe("the Plan file inspector's Fit box to file", () => {
   const attachment = () =>
     React.createElement(PlanAttachmentConfig, {
