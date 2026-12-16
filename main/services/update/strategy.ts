@@ -1,6 +1,13 @@
-// plan() returns what to spawn so tests can inspect it without launching a child.
+// How an install updates: one strategy per install kind. plan() returns what to
+// spawn so tests can inspect it without launching a child.
 
+import * as fs from "node:fs";
+
+import { APP_ROOT } from "../app-root.js";
+import { GitStrategy } from "./git-strategy.js";
+import { HomebrewStrategy } from "./homebrew-strategy.js";
 import type { InstallKind } from "./install-kind.js";
+import { TarballStrategy } from "./tarball-strategy.js";
 
 export interface SpawnPlan {
   command: string;
@@ -28,4 +35,17 @@ export interface UpdateStrategy {
   /** Check before spawning because the child is detached with stdio ignored. */
   canApply(): { ok: true } | { ok: false; reason: string };
   plan(options: ApplyOptions): SpawnPlan;
+}
+
+/** The only kind-to-strategy map. Null for unknown, so the caller can name what it detected. */
+export function selectStrategy(
+  kind: InstallKind,
+  platform: NodeJS.Platform,
+  exists: (p: string) => boolean = fs.existsSync,
+  appRoot: string = APP_ROOT,
+): UpdateStrategy | null {
+  if (kind === "git") return new GitStrategy(appRoot, platform, exists);
+  if (kind === "tarball") return new TarballStrategy(platform);
+  if (kind === "homebrew") return new HomebrewStrategy(exists);
+  return null;
 }
