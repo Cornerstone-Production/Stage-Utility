@@ -7,7 +7,9 @@ import {
   channelHasSubscribers,
   channelInDemand,
 } from "./broadcaster.js";
+import { errorMessage } from "./errors.js";
 import { DEFAULT_SETTLE_MS, OutageLog } from "./repeat-log.js";
+import { scrubCause } from "./scrub.js";
 import { serviceWindow } from "./service-window.js";
 import { armTimeout, backoffMs, cleared } from "./timers.js";
 
@@ -142,7 +144,16 @@ export abstract class ConnectionLifecycle<S = never> {
    * poll the ticker knows nothing about and so never re-arms.
    */
   protected begin(): void {
-    void this.connect();
+    this.launch();
+  }
+
+  /** One connect(), whose throw outside its own try is a failed attempt like any other: reported and retried. */
+  private launch(): void {
+    const run = this.runId;
+    this.connect().catch((err: unknown) => {
+      const msg = errorMessage(err);
+      this.failAttempt(run, `the connection attempt failed before it started (${scrubCause(msg)}) — backing off quietly`, `Can't connect — ${msg}`);
+    });
   }
 
   stop(): void {
@@ -355,7 +366,7 @@ export abstract class ConnectionLifecycle<S = never> {
   protected scheduleIn(delayMs: number, run: number = this.runId): void {
     if (!this.current(run)) return;
     this.clearReconnect();
-    this.reconnectTimer = armTimeout(() => void this.connect(), delayMs);
+    this.reconnectTimer = armTimeout(() => this.launch(), delayMs);
     if (this.unrefReconnect) this.reconnectTimer.unref();
   }
 
