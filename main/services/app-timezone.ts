@@ -120,6 +120,13 @@ export function zonedDateKey(ms: number, tz: TimeZone = appTimeZone()): string {
   return `${p.year}-${pad(p.month)}-${pad(p.day)}`;
 }
 
+/** A bare "YYYY-MM-DD" as [year, month, day]; `who` names the caller in the error. */
+function ymd(dateKey: string, who: string): [number, number, number] {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
+  if (!m) throw new Error(`${who} expects a YYYY-MM-DD date, got "${dateKey}"`);
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
 /**
  * The civil date `n` days after `dateKey` ("YYYY-MM-DD"), or before it for a
  * negative `n`. No zone is involved: "the day after the 14th" is the 15th
@@ -130,9 +137,8 @@ export function zonedDateKey(ms: number, tz: TimeZone = appTimeZone()): string {
  * @throws if `dateKey` is not a bare YYYY-MM-DD.
  */
 export function addDays(dateKey: string, n: number): string {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
-  if (!m) throw new Error(`addDays expects a YYYY-MM-DD date, got "${dateKey}"`);
-  const t = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + n));
+  const [y, mo, d] = ymd(dateKey, "addDays");
+  const t = new Date(Date.UTC(y, mo - 1, d + n));
   return `${t.getUTCFullYear()}-${pad(t.getUTCMonth() + 1)}-${pad(t.getUTCDate())}`;
 }
 
@@ -183,9 +189,8 @@ export function zonedWallTime(
   second = 0,
   tz: TimeZone = appTimeZone(),
 ): number {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
-  if (!m) throw new Error(`zonedWallTime expects a YYYY-MM-DD date, got "${dateKey}"`);
-  const wall = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), hour, minute, second);
+  const [y, mo, d] = ymd(dateKey, "zonedWallTime");
+  const wall = Date.UTC(y, mo - 1, d, hour, minute, second);
   // The offsets a day either side, as well as wallCandidates' two: east of UTC
   // both of those can land after a fall-back change and agree on the SECOND
   // reading (02:30 in Berlin on 25 Oct), and the first would never be tried.
@@ -243,23 +248,16 @@ export function zonedTimeNear(
 }
 
 /**
- * The instant local midnight begins on `dateKey` ("YYYY-MM-DD") in `tz`: the
- * inverse of {@link zonedDateKey}, which needs the zone's offset AT THAT DATE.
- * Zones that SKIP midnight on spring-forward (Santiago, Beirut) begin the day
- * when the clocks jumped.
+ * The first instant of `dateKey` ("YYYY-MM-DD") in `tz`: its earliest 00:00, or,
+ * where the zone skips midnight (Santiago, Beirut), the instant the clocks jumped.
+ * The same answer as {@link zonedWallTime} at 00:00, which is the one place the
+ * zone's changes around a wall reading are worked out, a fall-back at midnight east
+ * of UTC (Amman, Gaza) included.
  *
- * @throws if `dateKey` is not a bare YYYY-MM-DD (an instant would place the day an offset away).
+ * @throws if `dateKey` is not a bare YYYY-MM-DD.
  */
 export function startOfZonedDay(dateKey: string, tz: TimeZone = appTimeZone()): number {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
-  if (!m) throw new Error(`startOfZonedDay expects a YYYY-MM-DD date, got "${dateKey}"`);
-  const [earlier, later] = wallCandidates(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])), tz);
-
-  // The earliest instant that reads as this date: the first 00:00 on a fall-back date.
-  if (zonedDateKey(earlier, tz) === dateKey) return earlier;
-  if (zonedDateKey(later, tz) === dateKey) return later;
-  // Neither reads as this date: the zone skips midnight, so `later` starts the day.
-  return later;
+  return zonedWallTime(dateKey, 0, 0, 0, tz);
 }
 
 /** HH:MM:SS in `tz` (h23, so midnight is 00), for a log line an operator matches to their own clock. */

@@ -32,7 +32,7 @@ import { youtubeService } from "./youtube-service.js";
 import { pvpService } from "./pvp-service.js";
 import { reaperService } from "./reaper-service.js";
 import { baptismTimerService } from "./baptism-timer-service.js";
-import { AUTOMATION_TRIGGERS, CALL_CHANNEL, CALL_TRIGGER_ID, isValidCueName, triggersForChannel } from "./automation-triggers.js";
+import { AUTOMATION_TRIGGERS, CALL_CHANNEL, isValidCueName, triggersForChannel } from "./automation-triggers.js";
 import {
   APP_STATE_FAMILIES,
   APP_STATE_SOURCES,
@@ -46,13 +46,12 @@ import {
   BUILTIN_ID_PREFIX,
   builtinCueRules,
   builtinUnavailable,
-  logBuiltinCues,
   reservedCueNames,
 } from "./builtin-cues.js";
 import { cueStates, type CueCommand, type CueStateName } from "./cue-states.js";
 import { notePressForLearning } from "./companion-state-probe.js";
 import { cueLive } from "./cue-live.js";
-import { calledCueName, cueKey, parseAliases } from "./cue-aliases.js";
+import { CALL_TRIGGER_ID, calledCueName, cueKey, parseAliases } from "./cue-aliases.js";
 import { serviceOccurrence } from "./service-key.js";
 import { countdownStartMs, serviceRunning } from "./live-service-gate.js";
 import { splRecorder } from "./spl-recorder.js";
@@ -250,7 +249,7 @@ class AutomationEngine {
     // cues a console is bound to. Here rather than at the top of the file
     // because integration-manager calls this LAST, with every integration's
     // enabled flag already loaded.
-    logBuiltinCues(this.rules);
+    builtinCueRules(this.rules); // building them is what logs the count line
     // Re-seeding on every init is deliberate: a restart must never inherit stale
     // edges from the previous process.
     this.prev.clear();

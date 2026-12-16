@@ -411,6 +411,11 @@ const NOT_SCANNED = new Map<string, string>([
   ["branding-image-store.ts", UNAUDITED],
   ["broadcaster.ts", UNAUDITED],
   ["cache-maintenance.ts", UNAUDITED],
+  [
+    "cache-prune.ts",
+    "runs on a daily timer, not from a request: its one line names a cache label the " +
+      "two callers hold as a literal, a count, and the first file system error, all scrubbed.",
+  ],
   ["calendar-broadcaster.ts", UNAUDITED],
   ["companion-api.ts", DEVICE],
   ["config-snapshot.ts", UNAUDITED],

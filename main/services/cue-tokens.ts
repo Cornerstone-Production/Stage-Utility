@@ -41,12 +41,7 @@ export interface CueTokenRecord {
 }
 
 /** What a caller may see: everything but the hash. */
-export interface CueTokenSummary {
-  id: string;
-  label: string;
-  createdAt: string;
-  lastUsedAt: string | null;
-}
+export type CueTokenSummary = Omit<CueTokenRecord, "hash">;
 
 /** The identified caller behind a request. */
 export interface CueCaller {
