@@ -851,13 +851,6 @@ interface BaptismRebuildPlan {
    *  newer, disagreeing, invalid) leaves the stored session alone and so is
    *  never in this list at all. */
   toWrite: BaptismSession[];
-  /** The ids (as they appear in `toWrite`) of sessions with no stored
-   *  counterpart at all. */
-  addedIds: Set<string>;
-  /** The STORED ids of matched sessions whose people/finishedAt the rebuild's
-   *  rows actually updated — a genuinely later Finish, more than
-   *  BAPTISM_FINISH_TIE_MS ahead of the stored one's. */
-  updatedIds: Set<string>;
   /** Matched, within BAPTISM_FINISH_TIE_MS of the stored finishedAt, with
    *  IDENTICAL people — the rows reproduced this session exactly. Left as
    *  stored (there is nothing to write) but distinct from `kept`: this one
@@ -920,8 +913,6 @@ async function planBaptismRebuild(serviceKey: string, serviceDate: string): Prom
     return {
       rows: null,
       toWrite: [],
-      addedIds: new Set(),
-      updatedIds: new Set(),
       unchanged: 0,
       newer: 0,
       disagreeing: 0,
@@ -967,17 +958,13 @@ async function planBaptismRebuild(serviceKey: string, serviceDate: string): Prom
   }
   candidates.sort((a, b) => a.delta - b.delta);
   const fallbackMatch = new Map<BaptismSession, BaptismSession>();
-  const takenStored = new Set<string>();
   for (const c of candidates) {
-    if (fallbackMatch.has(c.r) || takenStored.has(c.s.id)) continue;
+    if (fallbackMatch.has(c.r) || consumed.has(c.s.id)) continue;
     fallbackMatch.set(c.r, c.s);
-    takenStored.add(c.s.id);
     consumed.add(c.s.id);
   }
 
   const toWrite: BaptismSession[] = [];
-  const addedIds = new Set<string>();
-  const updatedIds = new Set<string>();
   let unchanged = 0;
   let newer = 0;
   let disagreeing = 0;
@@ -995,7 +982,6 @@ async function planBaptismRebuild(serviceKey: string, serviceDate: string): Prom
         invalidNotes.push(`a session starting ${r.startedAt} has no readable finish time in the rows — not added`);
         continue;
       }
-      addedIds.add(r.id);
       toWrite.push(r);
       continue;
     }
@@ -1010,7 +996,6 @@ async function planBaptismRebuild(serviceKey: string, serviceDate: string): Prom
     // Replace only on a later Finish. Inside the tie band the store wins.
     const delta = rMs - mMs;
     if (delta > BAPTISM_FINISH_TIE_MS) {
-      updatedIds.add(match.id);
       // Keep the stored identity and take only people and finishedAt from the rows.
       toWrite.push({ ...match, people: r.people, finishedAt: r.finishedAt });
     } else if (delta < -BAPTISM_FINISH_TIE_MS) {
@@ -1029,8 +1014,6 @@ async function planBaptismRebuild(serviceKey: string, serviceDate: string): Prom
   return {
     rows,
     toWrite,
-    addedIds,
-    updatedIds,
     unchanged,
     newer,
     disagreeing,
@@ -1055,27 +1038,17 @@ async function applyBaptismRebuild(
     `${scrub(plan.unchanged)} unchanged, ${scrub(plan.newer)} newer in the store, ` +
     `${scrub(plan.disagreeing)} disagreeing with the rows, ${scrub(plan.kept)} not in the raw rows` +
     (plan.invalid > 0 ? `, ${scrub(plan.invalid)} unreadable` : "");
-  let added = 0;
-  let addedIds: ReadonlySet<string> = new Set();
-  let updated = 0;
-  let updatedIds: ReadonlySet<string> = new Set();
-  let full = 0;
-
-  if (plan.toWrite.length > 0) {
-    try {
-      ({ added, addedIds, updated, updatedIds, full } = await baptismStore.mergeRebuilt(plan.toWrite));
-    } catch (err) {
-      // Rethrow the original error because both callers sanitize and errorMessage reads .message.
-      console.warn(`[baptism] rebuild of ${scrub(serviceKey)} failed: ${scrubCause(errorMessage(err))}`);
-      throw err;
-    }
-
-    if (full > 0) {
-      console.warn(
-        `[baptism] rebuild: the store is full at ${scrub(MAX_BAPTISM_SESSIONS)} sessions — ` +
-          `${scrub(full)} new session(s) for ${scrub(serviceKey)} could not be added`,
-      );
-    }
+  // An empty plan writes nothing: mergeRebuilt answers zeros for it.
+  const { added, addedIds, updated, updatedIds, full } = await baptismStore.mergeRebuilt(plan.toWrite).catch((err: unknown) => {
+    // Rethrow the original error because both callers sanitize and errorMessage reads .message.
+    console.warn(`[baptism] rebuild of ${scrub(serviceKey)} failed: ${scrubCause(errorMessage(err))}`);
+    throw err;
+  });
+  if (full > 0) {
+    console.warn(
+      `[baptism] rebuild: the store is full at ${scrub(MAX_BAPTISM_SESSIONS)} sessions — ` +
+        `${scrub(full)} new session(s) for ${scrub(serviceKey)} could not be added`,
+    );
   }
 
   // An add or update restores a failed save. An id refused at capacity stays unresolved.
