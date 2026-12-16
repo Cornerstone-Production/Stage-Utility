@@ -19,7 +19,7 @@
 // stored: they are a fact about the recordings, re-derived on every read, and
 // writing them down would leave them behind when a recording is corrected.
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { DataStore } from "./data-store.js";
 import { asArray, asObject, checked, optional, refuse, textOrNull } from "./restore-check.js";
@@ -121,6 +121,7 @@ export function partitionMilestones(raw: unknown): {
   const skipped: string[] = [];
   const skippedRows: unknown[] = [];
   if (!Array.isArray(raw)) return { valid, skipped, skippedRows };
+  const seen = new Map<string, number>();
   for (const row of raw) {
     if (!row || typeof row !== "object") {
       // Named, not merely kept. A row that is a string or a null is skipped for
@@ -139,13 +140,26 @@ export function partitionMilestones(raw: unknown): {
       continue;
     }
     valid.push({
-      id: typeof r.id === "string" && r.id ? r.id : randomUUID(),
+      id: typeof r.id === "string" && r.id ? r.id : idFor(r, seen),
       date: r.date,
       label,
       serviceTypeId: typeof r.serviceTypeId === "string" && r.serviceTypeId ? r.serviceTypeId : null,
     });
   }
   return { valid, skipped, skippedRows };
+}
+
+/**
+ * The id for a row stored without one (a hand edit, an old file): the same on
+ * every read, so a page holding the list from before a restart can still
+ * delete it. Derived rather than written back: the file stays as the operator
+ * left it until they change the list. `seen` tells identical rows apart.
+ */
+function idFor(row: Partial<HistoryMilestone>, seen: Map<string, number>): string {
+  const content = JSON.stringify([row.date, row.label ?? null, row.serviceTypeId ?? null]);
+  const n = seen.get(content) ?? 0;
+  seen.set(content, n + 1);
+  return `row-${createHash("sha256").update(`${content}#${n}`).digest("hex").slice(0, 16)}`;
 }
 
 /** Log each entry skipped on the way in. `scrub` because the label is operator

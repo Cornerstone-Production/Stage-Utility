@@ -72,6 +72,21 @@ describe("reading the list", () => {
     assert.equal(logged.filter((l) => l.includes("Summer\nseries")).length, 0);
   });
 
+  test("a row with no id is given the same id on every read, so it can be deleted after a restart", () => {
+    // A fresh random id on every init meant a page holding the list from
+    // before a restart deleted by an id that was gone, and got a 404.
+    const file = [
+      { date: "2026-08-02", label: "No id" },
+      { date: "2026-08-02", label: "No id" },
+      { id: "kept", date: "2026-08-09", label: "Has one" },
+    ];
+    const first = partitionMilestones(structuredClone(file)).valid.map((m) => m.id);
+    const again = partitionMilestones(structuredClone(file)).valid.map((m) => m.id);
+    assert.deepEqual(again, first, "a row with no id was given a different one on the next read");
+    assert.equal(new Set(first).size, 3, "two identical rows share an id, so deleting one deletes both");
+    assert.equal(first[2], "kept");
+  });
+
   test("the newest milestone is first", () => {
     assert.deepEqual(historyMilestonesStore.all().map((m) => m.date), ["2026-05-10", "2026-03-01"]);
   });
