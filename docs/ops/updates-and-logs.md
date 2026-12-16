@@ -16,14 +16,17 @@ somehow diverged fails loudly instead of having its history rewritten underneath
 A tag the server picked that is not on origin after the fetch fails the run (`[update]
 release tag v1.28.0 is not on origin after the fetch - refusing to update to the branch
 tip instead`) with nothing changed; only a track that has never released follows its
-tip. The fetch takes tags with `--force`, so a release that was retagged still
-arrives. Before the fetch, the server reads the commit GitHub names for the tag (its
+tip. The fetch takes tags with `--force`, so a stale local copy of a tag gives way
+to GitHub's. Before the fetch, the server reads the commit GitHub names for the tag (its
 `git/ref/tags` entry, peeled through an annotated tag) and the script refuses a
 fetched tag at any other commit (`[update] release tag v1.28.0 is at <commit> after
 the fetch, but GitHub names <commit> for it - refusing`), again with nothing changed.
 That catches a checkout whose `origin` is not the GitHub repository, or serves a
-different commit for the tag. A tag moved on GitHub itself moves both answers, so it
-does not catch that.
+different commit for the tag. A tag moved on GitHub itself moves both answers, so
+this check does not catch that; what stops it is upstream: GitHub locks each
+published release to its commit, and the release workflow refuses to publish a tag
+that moved before its release was created
+([Releases and distribution](distribution.md#a-tag-that-moved-is-not-published)).
 When GitHub cannot be read the update goes ahead unchecked and `[updater]` says
 `could not read the commit GitHub names for v1.28.0; the fetched tag is not checked
 against it this time`.
@@ -389,7 +392,7 @@ a path or a credential. If you see one, report it.
 | `[bar-config]` | The context bar's one-time migration splitting service type out of a plan item, on the one start that needed it; a `bar-config.json` holding fields the bar does not read (a newer build's, or an item set that is not a list), kept in the file by every save until that set is saved again: [The context bar](../features/context-bar.md) |
 | `[branding]` | A logo or avatar image failing to externalize to `branding-images/`; the custom tab and home-screen icon being set or removed, a custom icon whose stored file cannot be read, so the built-in one is served (once per file), and, from the browser, the Branding page failing to draw an icon or to open an image in the crop editor, and the tab failing to draw itself from the icon's art (or to recolor the logo), so the built-in icon or the plain logo shows: [Branding](../features/operator-app.md#branding); and a branding write the server refused |
 | `[broadcaster]` | A subscriber's own callback throwing while handling a broadcast — internal plumbing, not an operator signal |
-| `[cache-maintenance]` | The daily disk-cache prune (photos, attachments, layout images, the Mac output helper's cached zips) failing outright: [Under load](reliability.md#under-load) |
+| `[cache-maintenance]` | The daily disk-cache prune (photos, attachments, layout images, stage plot files, the Mac output helper's cached zips): one prune throwing, named, with the others still run; a photo or attachment cache that could not be listed or had files it could not delete, once per cache per run with the first error, so a cache that keeps growing says why. A file already gone is not a failure: [Under load](reliability.md#under-load) |
 | `[calendar]` | The pushed month-grid view folding or failing a refresh: [Calendar](../integrations/planning-center.md#calendar); browser-side, a calendar picker unable to read its sources or save what a calendar shows |
 | `[checklist]` | A pre-service checklist tick failing to save: [Plan notes as a checklist](../integrations/planning-center.md#plan-notes-as-a-checklist); browser-side, a plan's checklist ticks failing to save or clear, and the note-category read failing |
 | `[clock]` | Browser-side: the on-screen clock's own drift correction reporting a failure |

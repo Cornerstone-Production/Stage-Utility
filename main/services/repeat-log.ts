@@ -10,24 +10,11 @@
 // reminds you it is still going, and a recovery is news once. Nothing is silently
 // dropped — a suppressed run is always accounted for by the line that ends it.
 //
-// ── Why a "first failure, then quiet" flag is not enough ───────────────────
-//
-// That is what this file used to be, and it is what sensource-service.ts's
-// per-transition flags were, and the measured result in production was 3,527
-// warning and error lines from SenSource alone in five days — 2,837 of them in
-// one day — against under 200 for everything else combined.
-//
-// The reason is that a transition guard assumes an outage is a solid block. A
-// flaky upstream does not fail that way: it fails, succeeds, fails, succeeds.
-// Every success clears the flag, so every failure is a fresh "first failure" and
-// the guard writes a line on each one. The flag was doing exactly what it was
-// written to do and the log was still unreadable.
-//
-// So a run does not END on the first success. It ends on a success that has HELD
-// for `settleMs` — which is what makes an alternating 401/200 one outage with one
+// A run does not END on the first success. It ends on a success that has HELD
+// for `settleMs`, which is what makes an alternating 401/200 one outage with one
 // line rather than one per poll. `settleMs` has to be longer than the caller's
-// poll, or every success outlasts it and the rule is the transition flag again;
-// a caller whose interval the operator sets says so with `settleAfter`.
+// poll, or every success outlasts it; a caller whose interval the operator sets
+// says so with `settleAfter`.
 //
 // The reminder floor is the second half: even if something else resets the state,
 // an endpoint cannot speak more than once per `remindMs` per failure kind.
@@ -44,15 +31,8 @@ import { plural } from "./plural.js";
 /** Milliseconds between "still failing" reminders while a run continues. */
 const REMIND_EVERY_MS = 15 * 60 * 1000;
 /**
- * How long a success must hold before a run is declared over.
- *
- * Two minutes is several polls at every FIXED cadence in this app (REAPER and
- * ProPresenter seconds, the PCO live tick 1s), so a genuine recovery is announced
- * within a couple of minutes while an upstream flapping every other poll stays
- * one outage.
- *
- * It is a DEFAULT and not a law, because a caller whose cadence the operator sets
- * can poll slower than this — see `settleAfter`.
+ * How long a success must hold before a run is declared over. Several polls at
+ * every fixed cadence; a caller whose interval the operator sets uses `settleAfter`.
  */
 export const DEFAULT_SETTLE_MS = 2 * 60 * 1000;
 /**
@@ -87,18 +67,9 @@ interface Run {
   /** Per failure kind, when it was last written. Never larger than
    *  MAX_KINDS_PER_RUN — everything past that shares `overflowAt`. */
   spokenAt: Map<string, number>;
-  /**
-   * When the OVERFLOW bucket last spoke, once the run has seen more kinds than
-   * it will remember. Undefined until then.
-   *
-   * The cap used to EVICT the oldest kind, which is the wrong trade. An upstream
-   * whose message carries a timestamp or a request id rotates through kinds
-   * without limit; every eviction makes an already-seen kind new again, and "one
-   * line per kind per 15 minutes" degrades to one line per report — the flood the
-   * cap was sitting right next to. Folding the overflow into one shared bucket
-   * bounds the map AND keeps the floor. This repo has already been bitten by the
-   * varying-body shape once, in this integration.
-   */
+  /** When the OVERFLOW bucket last spoke, once the run has seen more kinds than
+   *  it remembers. Past the cap, kinds share one bucket: a message carrying a
+   *  timestamp would otherwise evict its way past the floor. */
   overflowAt?: number;
 }
 
@@ -120,17 +91,7 @@ export class OutageLog {
     private readonly remindMs: number = REMIND_EVERY_MS,
   ) {}
 
-  /**
-   * Replace the settle window.
-   *
-   * For a caller whose cadence the OPERATOR sets. A settle window shorter than
-   * one poll ends the run on every single success, which is the
-   * once-per-transition rule this class exists to replace — so an absolute
-   * default is only safe while the caller polls faster than it. SenSource's
-   * interval has no ceiling (the field allows an hour, and its help text invites
-   * raising it to cut API calls), so at 300s a fixed two minutes puts the 2,837
-   * lines straight back.
-   */
+  /** Replace the settle window. For a caller whose poll the operator sets: settleMs must outlast one poll. */
   settleAfter(ms: number): void {
     this.settleMs = ms;
   }
@@ -179,10 +140,8 @@ export class OutageLog {
   /**
    * Report a success of `key`.
    *
-   * @returns a recovery decision only once the run has genuinely settled. A
-   *   success arriving inside `settleMs` of the last failure is a gap in a
-   *   flapping outage, not the end of one, and saying "recovered" there is what
-   *   turned one bad afternoon into 2,837 log lines.
+   * @returns a recovery decision only once the run has genuinely settled; a
+   *   success inside `settleMs` of the last failure is a gap in a flapping outage.
    */
   ok(key: string, now: number): OutageDecision {
     const run = this.runs.get(key);
@@ -224,15 +183,7 @@ export interface RepeatLogDecision {
   level: "error" | "info";
 }
 
-/**
- * One subject's outage, as a ready-made line.
- *
- * A thin wrapper over a single-key OutageLog rather than a second copy of the
- * rules — "log once per outage" existing in two implementations is precisely how
- * this repository's patterns drift. The message text IS the kind here, so a
- * different message is news, which is the behaviour its callers were written
- * against.
- */
+/** One subject's outage, as a ready-made line: a single-key OutageLog; the message text is the kind. */
 export class RepeatLog {
   private readonly outage: OutageLog;
 

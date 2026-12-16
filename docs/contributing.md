@@ -234,6 +234,10 @@ How that turns into a number, and how a running server gets the result, is in
 
 `package.json` is bumped and committed forward, then tagged. **Nothing is ever
 force-pushed** — deployments track `beta` and a rewrite breaks their in-app updater.
+Releases are immutable on GitHub, so each published release is locked to the commit
+its tag was at, and the workflow refuses to publish a tag that moved between
+tagging and publishing ([A tag that moved is not
+published](ops/distribution.md#a-tag-that-moved-is-not-published)).
 The workflow runs lint, type-check, tests and build over the merged tree, on every
 push to `main` and on `beta`'s head at the top of the hour after a merge, releasable
 or not, and only then tags, so a red build cannot become a release. It is the one gate a push gets: the CI workflow runs on
@@ -711,6 +715,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/canonical-json.ts` | Do two records say the same thing? | `canonicalJson`, `sameJson` |
 | `main/services/capped-download.ts` | Downloading under a size cap and a stall timeout | `readCapped`, `streamToPart`, `downloadWatchdog` |
 | `main/services/commit-subject.ts` | Reading a commit subject | `parseSubject`, `isShownInNotes` |
+| `main/services/companion-export.ts` | Which style layers a Companion key draws | `enabledLayers` |
 | `main/services/cue-name.ts` | A cue name from typed words | `deriveCueName` |
 | `main/services/data-store.ts` | Persisting a store | `DataStore` |
 | `main/services/duration-format.ts` | Seconds as `h:mm:ss` | `formatHms`, `formatSignedHms` |

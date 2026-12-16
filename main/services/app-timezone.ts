@@ -1,15 +1,8 @@
 // app-timezone.ts — the one wall-clock zone this app reasons in.
 //
-// Anything asking "what day is it?" or "is it 3am yet?" must ask HERE, never the
-// host clock. The two are not the same thing, and assuming they were cost a
-// service: most Linux images (and every container) run UTC, so on a UTC host the
-// calendar date rolls at 19:00 in Chicago. Every "is this today?" comparison in
-// the app flipped mid-evening, and a live service stopped recording at 7pm on the
-// dot — see docs/integrations/service-history.md.
-//
-// Resolution order: the operator's configured zone, else the host's. An invalid
-// zone falls back to the host instead of throwing: a typo in settings must not
-// take the server down, and a slightly wrong clock beats no server at all.
+// Every local date/hour decision goes through here, never the host clock
+// (servers run UTC). The zone is the operator's configured one, else the host's;
+// an invalid zone falls back to the host.
 
 /** An IANA zone name (e.g. "America/Chicago"). */
 export type TimeZone = string;
@@ -250,41 +243,26 @@ export function zonedTimeNear(
 }
 
 /**
- * The instant local midnight begins on `dateKey` ("YYYY-MM-DD") in `tz`.
+ * The instant local midnight begins on `dateKey` ("YYYY-MM-DD") in `tz`: the
+ * inverse of {@link zonedDateKey}, which needs the zone's offset AT THAT DATE.
+ * Zones that SKIP midnight on spring-forward (Santiago, Beirut) begin the day
+ * when the clocks jumped.
  *
- * The inverse of {@link zonedDateKey}, and the reason it lives here rather than
- * beside its caller: turning a wall-clock date back into a point in time needs
- * the zone's offset AT THAT DATE, and a second private implementation of that is
- * exactly the kind of copy this repository has watched drift.
- *
- * The offset is read twice because the first read happens at the wrong instant
- * whenever the guess lands on the far side of a DST change. Both candidates are
- * then checked against the zone, because a handful of zones (Santiago, Beirut)
- * SKIP midnight on the spring-forward date — there is no 00:00 that day, and the
- * day begins at the instant the clocks jumped.
- *
- * @throws if `dateKey` is not a bare YYYY-MM-DD. An instant would silently work
- *   under the regexless version of this and place the day an offset away.
+ * @throws if `dateKey` is not a bare YYYY-MM-DD (an instant would place the day an offset away).
  */
 export function startOfZonedDay(dateKey: string, tz: TimeZone = appTimeZone()): number {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
   if (!m) throw new Error(`startOfZonedDay expects a YYYY-MM-DD date, got "${dateKey}"`);
   const [earlier, later] = wallCandidates(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])), tz);
 
-  // The EARLIEST instant that reads as this date locally — on a fall-back date
-  // that is the first of the two 00:00s, not the second.
+  // The earliest instant that reads as this date: the first 00:00 on a fall-back date.
   if (zonedDateKey(earlier, tz) === dateKey) return earlier;
   if (zonedDateKey(later, tz) === dateKey) return later;
-  // Neither reads as this date, which happens only where the zone SKIPS midnight
-  // (Santiago, Beirut): the day has no 00:00 and begins when the clocks jumped,
-  // so the later candidate is the first instant on it.
+  // Neither reads as this date: the zone skips midnight, so `later` starts the day.
   return later;
 }
 
-/** HH:MM:SS in `tz` (the app zone by default) — for a log line an operator has
- *  to match against their own clock. The production box runs UTC, so a
- *  host-clock time in a log line is one no operator can match to their
- *  morning. One definition: this was written twice, once per caller. */
+/** HH:MM:SS in `tz` (h23, so midnight is 00), for a log line an operator matches to their own clock. */
 export function clockOf(ms: number, tz: TimeZone = appTimeZone()): string {
   try {
     return new Intl.DateTimeFormat("en-US", {

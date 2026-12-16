@@ -1,13 +1,6 @@
 // duration-format.ts — seconds as "m:ss", "h:mm:ss" and signed deltas.
 //
-// One place for the shapes every clock, countdown and pacing readout prints.
-// It used to be written out a dozen times (pco-timer, recording status, the
-// overview, baptisms, the ServiceCue columns, the YouTube pairing countdown),
-// and two surfaces printed the same 4500 s item as "75:00" and "1:15:00".
-// Pure, and importable from the renderer and the server alike (like
-// app-timezone.ts); renderer/main/pco-timer.ts and servicecue-columns.tsx ship
-// in the public ServiceCue bundle, so this file is on that bundle's list in
-// scripts/servicecue-public-build.test.ts.
+// Pure; ships in the public ServiceCue bundle (scripts/servicecue-public-build.test.ts).
 
 export function pad2(n: number): string {
   return String(n).padStart(2, "0");

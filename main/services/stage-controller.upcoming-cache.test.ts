@@ -22,6 +22,8 @@ const { stageController } = await import("./stage-controller.js");
 const { UPCOMING_CACHE_MS, UPCOMING_PARTIAL_CACHE_MS } = await import("./upcoming-plans.js");
 const { PCO_FAILURE_HOLD_MS: UPCOMING_OUTAGE_CACHE_MS } = await import("./pco-read-cache.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
+const { pcoHttp } = await import("./pco-http.js");
+const { setPcoAccount } = await import("./fixtures/pco-request.js");
 
 const ctl = stageController as unknown as {
   listServiceTypes: () => Promise<{ id: string; name: string }[]>;
@@ -42,6 +44,7 @@ let failing = new Set<string>();
 let recentFailing = new Set<string>();
 
 beforeEach(() => {
+  setPcoAccount(pcoHttp, "app-upcoming", "secret");
   reads = [];
   typeReads = 0;
   typesFail = false;

@@ -6,8 +6,12 @@
 
 import * as fs from "fs/promises";
 import * as path from "path";
+import { errorMessage, isNotFound } from "./errors.js";
+import { scrub } from "./scrub.js";
 
 export interface PruneOptions {
+  /** What the cache is called in the log line a failed prune writes. */
+  label: string;
   /** Delete files whose mtime is older than this many ms. */
   maxAgeMs: number;
   /** After the age pass, if the dir still exceeds this, delete oldest-first. */
@@ -17,15 +21,31 @@ export interface PruneOptions {
 export interface PruneResult {
   removed: number;
   freedBytes: number;
+  /** Entries that could not be read or deleted. A file that vanished is not one. */
+  failed: number;
 }
 
-/** Prune one cache directory. Best-effort: missing dir / unlink errors are ignored. */
+/**
+ * Prune one cache directory. A missing directory or a file that vanished is
+ * nothing to do; any other failure is counted in `failed` and said once on the
+ * log, not once per file.
+ */
 export async function pruneCacheDir(dir: string, opts: PruneOptions): Promise<PruneResult> {
   let entries: string[];
+  const errors: unknown[] = [];
+  const report = (): void => {
+    if (errors.length === 0) return;
+    console.warn(
+      `[cache-maintenance] could not prune ${errors.length} file(s) in the ${scrub(opts.label)} cache, it may be growing: ${scrub(errorMessage(errors[0]))}`,
+    );
+  };
   try {
     entries = await fs.readdir(dir);
-  } catch {
-    return { removed: 0, freedBytes: 0 };
+  } catch (err) {
+    if (isNotFound(err)) return { removed: 0, freedBytes: 0, failed: 0 };
+    errors.push(err);
+    report();
+    return { removed: 0, freedBytes: 0, failed: 1 };
   }
 
   const now = Date.now();
@@ -35,8 +55,8 @@ export async function pruneCacheDir(dir: string, opts: PruneOptions): Promise<Pr
     try {
       const st = await fs.stat(fp);
       if (st.isFile()) files.push({ file: fp, mtime: st.mtimeMs, size: st.size });
-    } catch {
-      /* vanished — ignore */
+    } catch (err) {
+      if (!isNotFound(err)) errors.push(err);
     }
   }
 
@@ -51,8 +71,8 @@ export async function pruneCacheDir(dir: string, opts: PruneOptions): Promise<Pr
         await fs.unlink(f.file);
         removed++;
         freedBytes += f.size;
-      } catch {
-        /* ignore */
+      } catch (err) {
+        if (!isNotFound(err)) errors.push(err);
       }
     } else {
       survivors.push(f);
@@ -70,11 +90,12 @@ export async function pruneCacheDir(dir: string, opts: PruneOptions): Promise<Pr
         removed++;
         freedBytes += f.size;
         total -= f.size;
-      } catch {
-        /* ignore */
+      } catch (err) {
+        if (!isNotFound(err)) errors.push(err);
       }
     }
   }
 
-  return { removed, freedBytes };
+  report();
+  return { removed, freedBytes, failed: errors.length };
 }

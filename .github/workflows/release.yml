@@ -213,6 +213,9 @@ jobs:
       # actually reached the remote, so a run that stood down builds nothing.
       version: ${{ steps.version.outputs.version }}
       published: ${{ steps.push.outputs.pushed }}
+      # The commit the tag was pushed at. The create step refuses to publish
+      # when the tag on GitHub is no longer there.
+      commit: ${{ steps.push.outputs.bump }}
       last: ${{ steps.version.outputs.last }}
       stable: ${{ steps.version.outputs.stable }}
       prerelease: ${{ steps.version.outputs.prerelease }}
@@ -955,6 +958,7 @@ jobs:
           LAST: ${{ needs.release.outputs.last }}
           STABLE: ${{ needs.release.outputs.stable }}
           PRE: ${{ needs.release.outputs.prerelease }}
+          COMMIT: ${{ needs.release.outputs.commit }}
         run: |
           set -euo pipefail
           # Scope the notes the way the version is scoped: a stable release spans
@@ -1005,6 +1009,25 @@ jobs:
             assets+=("${sigs[@]}")
           else
             echo "::error title=Release signing::v$V is published WITHOUT signatures: $why. Every Mac helper and Windows kiosk refuses an unsigned update, so they stay on the version they have until a signed release."
+          fi
+          # Releases here are immutable: whatever commit the tag is at when the
+          # release is created, the release is locked to for good. So the tag is
+          # read from GitHub, not this checkout, and must still be where the
+          # release job pushed it. A tag moved in between (minutes, while the
+          # builds ran) is refused, and nothing is published: the tag stays
+          # pushed with no release, which no updater installs.
+          if ! [[ "${COMMIT:-}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error title=Release commit::the release job handed over '${COMMIT:-}' as the commit it tagged, which is not a commit, so v$V cannot be checked and is not published."
+            exit 1
+          fi
+          if ! remote=$(git ls-remote origin "refs/tags/v$V" "refs/tags/v$V^{}"); then
+            echo "::error title=Release commit::could not read v$V from GitHub, so it is not published. Rerun this job."
+            exit 1
+          fi
+          at=$(awk -v t="refs/tags/v$V" '$2 == t "^{}" { p = $1 } $2 == t { l = $1 } END { print (p != "" ? p : l) }' <<<"$remote")
+          if [ "$at" != "$COMMIT" ]; then
+            echo "::error title=Release commit::v$V is at ${at:-no commit} on GitHub, but the release job tagged $COMMIT, so v$V is not published: the release would lock the moved tag for good. Put the tag back at $COMMIT and rerun this job."
+            exit 1
           fi
           if [ "$PRE" = true ]; then kind=--prerelease; else kind=--latest; fi
           gh release create "v$V" \

@@ -219,7 +219,7 @@ export async function __settlePhotoFetchesForTests(): Promise<void> {
 /** Evict stale/oversized cached photos. Safe — pruned photos re-fetch on demand. */
 export async function prunePhotoCache(): Promise<void> {
   const dir = await getCacheDir();
-  const r = await pruneCacheDir(dir, { maxAgeMs: MAX_AGE_MS, maxBytes: MAX_BYTES });
+  const r = await pruneCacheDir(dir, { label: "photos", maxAgeMs: MAX_AGE_MS, maxBytes: MAX_BYTES });
   if (r.removed > 0) {
     console.log(`[photo-cache] pruned ${scrub(r.removed)} file(s), freed ${scrub(formatBytes(r.freedBytes))}`);
   }
