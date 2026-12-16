@@ -27,8 +27,12 @@ describe("cache maintenance", () => {
     cacheMaintenance.start();
     t.mock.timers.tick(30_000);
     try {
-      // runOnce is not awaited by the timer; wait for its effect.
-      for (let i = 0; i < 200 && (await fs.readdir(root)).length > 1; i++) await new Promise((r) => setImmediate(r));
+      // runOnce is not awaited by the timer, and it prunes four other caches before
+      // this one, each a real disk round trip. Wait for the effect against the wall
+      // clock (mocked timers leave Date.now alone): a count of event-loop turns runs
+      // out in milliseconds when a loaded machine is slow to answer the disk.
+      const deadline = Date.now() + 30_000;
+      while (Date.now() < deadline && (await fs.readdir(root)).length > 1) await new Promise((r) => setImmediate(r));
       assert.deepEqual(await fs.readdir(root), [pkgVersion()]);
       assert.deepEqual(await fs.readdir(path.join(root, pkgVersion())), ["keep"]);
     } finally {
