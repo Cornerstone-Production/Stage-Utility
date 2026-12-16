@@ -11,6 +11,7 @@
 // cannot flicker the flag.
 
 import type { DuplicateCheck, DuplicateServer } from "../types/kiosk.js";
+import { errorMessage } from "./errors.js";
 import { scrub } from "./scrub.js";
 import { armTimeout, cleared } from "./timers.js";
 
@@ -22,7 +23,7 @@ const CLEAR_AFTER_MISSES = 2;
 
 export interface DuplicateCheckOptions {
   /** Send the check once, to every target. Answers null when it went out
-   *  anywhere, or why it went out nowhere. Never rejects. */
+   *  anywhere, or why it went out nowhere. A rejection counts as the reason. */
   send: () => Promise<string | null>;
   /** The id being checked for, for the log line. */
   serverId: () => string;
@@ -123,7 +124,7 @@ function checkNow(): void {
   windowTimer = cleared(windowTimer);
   const round = ++started;
   inFlight = true;
-  void o.send().then((failure) => {
+  void o.send().catch(errorMessage).then((failure) => {
     // Stopped, or overtaken by a newer round, while this was sending.
     if (round !== started || opts !== o) return;
     if (failure !== null) {
@@ -167,7 +168,7 @@ function countRound(): void {
 function finishRound(): void {
   inFlight = false;
   report();
-  if (recheckTimer || duplicates.size === 0 || !opts) return;
+  if (recheckTimer || !opts || duplicates.size === 0) return;
   recheckTimer = armTimeout(() => {
     recheckTimer = null;
     checkNow();

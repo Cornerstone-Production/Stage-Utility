@@ -129,3 +129,27 @@ describe("the schedule", () => {
     assert.equal(duplicateCheckState().check.state, "off");
   });
 });
+
+describe("a check that could not be sent", () => {
+  test("a send that rejects reads as failed, and evidence heard later still starts a round", async () => {
+    stopDuplicateCheck();
+    let calls = 0;
+    startDuplicateCheck({
+      send: () => {
+        calls += 1;
+        return calls === 1 ? Promise.reject(new Error("ERR_SOCKET_DGRAM_NOT_RUNNING")) : new Promise((resolve) => sends.push({ resolve }));
+      },
+      serverId: () => "srv",
+      port: 8789,
+      recheckMs: RECHECK,
+      replyWindowMs: WINDOW,
+      onChange: (s) => reports.push(s),
+    });
+    await flush();
+    assert.equal(duplicateCheckState().check.state, "failed", "a rejected send left the check where it was");
+    assert.ok(duplicateCheckState().check.reason?.includes("ERR_SOCKET_DGRAM_NOT_RUNNING"));
+    heardDuplicate("192.0.2.60", "it checked for this id");
+    await flush();
+    assert.equal(calls, 2, "a rejected send stranded the round: nothing heard later starts another");
+  });
+});
