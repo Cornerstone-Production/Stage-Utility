@@ -88,7 +88,7 @@ export async function statusRoutes(c: RouteCtx): Promise<void> {
         return;
       }
       const { favourites } = checked;
-      // integration-manager reapplies on scores:favourites-changed and honours the enabled flag.
+      // integration-manager reapplies on scores:favourites-changed because scoresService.configure() ignores the enabled flag.
       const saved = await scoresStore.setFavourites(favourites);
       json(res, saved);
       return;
