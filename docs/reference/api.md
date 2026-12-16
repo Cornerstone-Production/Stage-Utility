@@ -555,7 +555,7 @@ routes, not this server's.
 and each returns the new timer state: `start`, `baptized`, `start-baptisms`,
 `next`, `advance`, `undo`, `finish`, `pause`, `resume`, `reset`,
 `dismiss-save-error` (clears the note a failed session save leaves), and `mode`
-(`{mode: "grouped"|"per-person"}`). `advance` dispatches to whichever action is
+(`{mode: "grouped"|"per-person"}`; anything else is `400` and the mode stays). `advance` dispatches to whichever action is
 legal for the timer's current phase — meant for a caller (an automation,
 Companion) that should not have to track phase to drive the timer forward. The
 operator panel itself calls it only while armed ("First person in"); once a

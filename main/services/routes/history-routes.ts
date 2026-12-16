@@ -3,6 +3,8 @@
 // Recorded service history: attendance counts, actual rundown timing, and
 // the baptism timer.
 
+import { oneOf } from "../field-rules.js";
+import { BAPTISM_MODES } from "../../types/baptism.js";
 import { type RouteCtx, json, error, pcoReadFailed, readJsonObject, replyFailure, requiredField } from "./context.js";
 import { baptismTriggersStore } from "../baptism-triggers-store.js";
 import { stageController } from "../stage-controller.js";
@@ -386,7 +388,7 @@ export async function historyRoutes(c: RouteCtx): Promise<void> {
         case "dismiss-save-error": json(res, baptismTimerService.dismissSaveError()); return;
         case "mode": {
           const body = await readJsonObject(req);
-          json(res, baptismTimerService.setMode(body.mode === "grouped" ? "grouped" : "per-person"));
+          json(res, baptismTimerService.setMode(oneOf(body.mode, "body.mode", BAPTISM_MODES)));
           return;
         }
         case "rebuild": {
