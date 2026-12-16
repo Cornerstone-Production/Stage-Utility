@@ -619,7 +619,9 @@ enter again. A file that could not be put back is named in the answer and on
   differ. A restore through the API keeps this server's id unless it says
   otherwise ([API](../reference/api.md)).
 - **Screen bindings follow the id.** A config's bindings are written only when
-  its id is taken (this server's own config, or ticked). A restore that keeps
+  its id is taken (this server's own config, or ticked). Bindings it carries
+  otherwise, including in a backup with no `settings.json`, are not restored, and
+  `[config-snapshot]` says so and why. A restore that keeps
   this server's id but brings the config's screens (its `settings.json`), or
   takes another server's id from a config with no bindings in it, **releases**
   every screen set up on this server: screen ids are counters

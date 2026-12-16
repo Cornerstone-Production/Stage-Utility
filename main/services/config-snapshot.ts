@@ -1075,7 +1075,14 @@ class ConfigSnapshotService {
       // names: never this one's. And once the config's screens replace this
       // server's, its own bindings point at screen ids (display-N, counters that
       // collide across servers) that are now somebody else's screens.
-      toRestore.delete(BINDINGS_FILE);
+      if (toRestore.delete(BINDINGS_FILE)) {
+        const why = !configSettings
+          ? "it carries no settings.json, so no screens to bind them to"
+          : serverIdIn(configSettings) === null
+            ? "its settings.json names no server id, so they are bound to no server this one can be"
+            : "they are bound to the server it was saved on, and this server kept its own id";
+        console.warn(`[config-snapshot] restore: the backup's screen bindings (${BINDINGS_FILE}) were not restored: ${why}`);
+      }
       if (configSettings) await releaseBindings(toRestore);
     } else if (live && serverIdIn(configSettings) !== live.serverId && !toRestore.has(BINDINGS_FILE)) {
       // Taken from another server that never set up a device: there are no

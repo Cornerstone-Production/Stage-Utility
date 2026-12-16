@@ -231,3 +231,25 @@ describe("the saved snapshots list", () => {
   });
 });
 
+describe("screen bindings in a restore", () => {
+  const devices = [{ id: "dev-1", token: "", outputId: "display-2", label: "Lobby", macs: [] }];
+
+  it("says so when a bundle's bindings are not restored because it carries no settings.json", async (t) => {
+    const lines = captureConsole(t, "warn");
+    const applied = await configSnapshot.apply(snapshotOf({ "kiosk-devices.json": devices, "rosstalk-settings.json": { simulate: true } }));
+    assert.ok(!applied.includes("kiosk-devices.json"));
+    assert.ok(
+      lines.some((l) => l.startsWith("[config-snapshot]") && l.includes("kiosk-devices.json") && l.includes("settings.json")),
+      `the dropped bindings were not said: ${lines.join(" | ")}`,
+    );
+  });
+
+  it("says so when the config names no server id to bind them to", async (t) => {
+    const lines = captureConsole(t, "warn");
+    await configSnapshot.apply(snapshotOf({ "settings.json": { appName: "R" }, "kiosk-devices.json": devices }));
+    assert.ok(
+      lines.some((l) => l.startsWith("[config-snapshot]") && l.includes("kiosk-devices.json") && l.includes("not restored")),
+      `the dropped bindings were not said: ${lines.join(" | ")}`,
+    );
+  });
+});
