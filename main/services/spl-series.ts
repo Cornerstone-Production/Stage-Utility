@@ -91,7 +91,9 @@ export function clampBucketSec(sec: unknown): number {
  * was in it.
  */
 export function bucketSeries(rows: readonly ArchiveRow[], metric: string, bucketSec: number): SplBucket[] {
-  const width = clampBucketSec(bucketSec) * 1000;
+  // As given: bucketSecFor already held the ask in range and may have widened
+  // it past MAX_BUCKET_SEC to stay under the cap.
+  const width = bucketSec * 1000;
   // The anchor is the EARLIEST usable row, not the first one seen, so an
   // interleaved file cannot move the bucket boundaries by a few seconds
   // depending on which run happened to be read first.
