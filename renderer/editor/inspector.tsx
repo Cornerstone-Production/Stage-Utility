@@ -5,6 +5,7 @@
 // selection and writes config and style back.
 
 import { useState, useEffect, type MutableRefObject } from "react";
+import { useLatestRef } from "../lib/use-latest-ref";
 import {
   Trash2Icon,
   CopyIcon,
@@ -550,6 +551,8 @@ export function PlanAttachmentConfig({
   // both it and a thrown fetch used to read "No documents on the current plan".
   const { failed, fail, clear } = useFailedReads<"files">("layout-editor");
   const [fitting, setFitting] = useState(false);
+  // The box may be dragged or resized while the file loads.
+  const latest = useLatestRef({ o, canvas });
   // The files are the current plan's, from Planning Center, so they are asked
   // for only once it is connected, and until then the picker says to connect
   // it rather than that the plan has none (see pcoConnected).
@@ -614,8 +617,9 @@ export function PlanAttachmentConfig({
       );
       if (r && typeof r === "object" && r.height > 0) {
         const aspect = r.width / r.height; // w:h of the image in px
-        const newH = (o.w * canvas.width) / aspect / canvas.height;
-        onGeom({ h: clamp(newH, MIN, 1 - o.y) });
+        const { o: now, canvas: cv } = latest.current;
+        const newH = (now.w * cv.width) / aspect / cv.height;
+        onGeom({ h: clamp(newH, MIN, 1 - now.y) });
       } else {
         // Nothing to size the box to. Doing nothing read as a button that does not work.
         toast.error(r === "empty" ? `No file matching "${match}" is on the current plan, so the box was left as it is.` : couldNotLoad);

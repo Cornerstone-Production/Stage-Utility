@@ -390,7 +390,7 @@ describe("a RossTalk number param is a whole number", () => {
       assert.deepEqual(last, { bank: 2 }, `one Increase from 1 must give 2, got ${JSON.stringify(last)}`);
       fireEvent.change(screen.getByLabelText("Bank"), { target: { value: "3.5" } });
       await settle();
-      assert.equal(Number.isInteger(last!.bank), true, `a typed 3.5 must be stored whole, got ${JSON.stringify(last)}`);
+      assert.equal(Number.isInteger((last as Record<string, number> | null)?.bank), true, `a typed 3.5 must be stored whole, got ${JSON.stringify(last)}`);
     } finally {
       f.restore();
     }
@@ -456,5 +456,69 @@ describe("the Plan file inspector's Fit box to file", () => {
     const { errors } = await fitWith(502);
     assert.equal(errors.length, 1);
     assert.match(errors[0], /Couldn't load the file/);
+  });
+  test("the height comes from the box as it is when the file arrives, not as it was at the click", async () => {
+    // A 2:1 picture decoded without a real image pipeline: jsdom decodes nothing.
+    const g = globalThis as unknown as Record<string, unknown>;
+    const realImage = g.Image;
+    const realCreate = URL.createObjectURL;
+    const realRevoke = URL.revokeObjectURL;
+    const proto = window.HTMLCanvasElement.prototype as unknown as Record<string, unknown>;
+    const realCtx = proto.getContext;
+    const realData = proto.toDataURL;
+    g.Image = class {
+      naturalWidth = 1000;
+      naturalHeight = 500;
+      onload: (() => void) | null = null;
+      set src(_: string) { queueMicrotask(() => this.onload?.()); }
+    };
+    URL.createObjectURL = () => "blob:x";
+    URL.revokeObjectURL = () => {};
+    proto.getContext = () => ({ drawImage() {} });
+    proto.toDataURL = () => "data:image/png;base64,";
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const f = stubFetchWithLog(async (url) => {
+      if (url.includes("/api/pco/attachment?")) {
+        await gate;
+        return { ok: true, status: 200, headers: new Headers({ "content-type": "image/png" }), arrayBuffer: async () => new ArrayBuffer(4) };
+      }
+      return ok([]);
+    });
+    const heights: number[] = [];
+    const canvas = { width: 1920, height: 1080, background: null };
+    const config = { type: "plan-attachment", match: "stage plot" } as Extract<LayoutObjectConfig, { type: "plan-attachment" }>;
+    const view = (w: number) =>
+      React.createElement(
+        TooltipProvider,
+        null,
+        React.createElement(PlanAttachmentConfig, {
+          c: config,
+          onConfig: () => {},
+          o: { id: "o1", x: 0, y: 0, w, h: 0.5 } as LayoutObject,
+          canvas,
+          onGeom: (g: { h?: number }) => { if (g.h !== undefined) heights.push(g.h); },
+        }),
+      );
+    try {
+      const { rerender } = render(view(0.5));
+      await settle();
+      fireEvent.click(screen.getByRole("button", { name: /Fit box to file/ }));
+      await settle();
+      // The operator narrows the box while the file is still loading.
+      rerender(view(0.25));
+      await settle();
+      release();
+      await eventually(() => assert.equal(heights.length, 1, "Fit box to file never sized the box"));
+      const fromNewWidth = (0.25 * 1920) / 2 / 1080;
+      assert.ok(Math.abs(heights[0] - fromNewWidth) < 1e-9, `height came from the old width: ${heights[0]}, want ${fromNewWidth}`);
+    } finally {
+      f.restore();
+      g.Image = realImage;
+      URL.createObjectURL = realCreate;
+      URL.revokeObjectURL = realRevoke;
+      proto.getContext = realCtx;
+      proto.toDataURL = realData;
+    }
   });
 });
