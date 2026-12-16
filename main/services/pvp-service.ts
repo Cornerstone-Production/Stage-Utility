@@ -79,12 +79,7 @@ function plainOrigin(t: PvpTarget): string {
   return `${t.https ? "https" : "http"}://${t.host}:${t.port}`;
 }
 
-/**
- * The origin the bearer token is allowed to reach, built from the configured host
- * and port. Throws when they do not make a bare origin: a host carrying a `/`,
- * `?`, `#`, `@` or `\` parses with a path, query, fragment or credentials, and a
- * request built on it would go somewhere the operator did not configure.
- */
+/** The origin the bearer token may reach. Throws unless host and port make a bare origin: a host with `/ ? # @ \` would send the request elsewhere. */
 export function pvpOrigin(t: PvpTarget): PvpOrigin {
   const text = plainOrigin(t);
   let u: URL;
@@ -153,9 +148,7 @@ class PvpService extends StatusIntegration<PvpStatusDTO> {
       console.warn(`[pvp] image duration ${imageDurationSec} ignored, using ${DEFAULT_IMAGE_DURATION_SEC}`);
       this.imageDurationSec = DEFAULT_IMAGE_DURATION_SEC;
     }
-    // A (re)configure is a fresh start for "how long has this been up" — the
-    // old map may be keyed against a workspace on a machine the operator just
-    // switched away from.
+    // A (re)configure is a fresh start: the old map may belong to a machine the operator switched away from.
     this.mediaSince = new Map();
     this.resetReport();
     this.restart();
@@ -184,8 +177,7 @@ class PvpService extends StatusIntegration<PvpStatusDTO> {
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     if (!res.ok) {
-      // A 404 does NOT distinguish "wrong path" from "Network API disabled" —
-      // PVP returns 404 for both, so the message says so rather than guessing.
+      // PVP answers 404 for both a wrong path and a disabled Network API.
       if (res.status === 404) {
         throw new Error(
           "HTTP 404 — either the path is wrong or PVP's Network API is off. Check Preferences -> Network -> Network API, and that the port is the API port, not the documentation port.",
@@ -202,11 +194,7 @@ class PvpService extends StatusIntegration<PvpStatusDTO> {
   private async fetchWorkspace(t: PvpTarget): Promise<PvpLayerDTO[]> {
     const res = await this.request(t, "/transportState/workspace");
     const body = await parseJsonResponse(res, "ProVideoPlayer's workspace");
-    // A 200 is not enough. parseWorkspace answers [] both for a workspace with
-    // no layers and for a response that was never a workspace, and treating the
-    // second as the first is how "Connected — 0 layers" would be reported for
-    // the API DOCUMENTATION port — the exact setup mistake this integration
-    // warns about, confirmed as working by the one control meant to catch it.
+    // A 200 is not enough: parseWorkspace answers [] for an empty workspace and for a non-workspace response (the API documentation port).
     if (!isWorkspaceResponse(body)) {
       throw new Error(
         "answered, but the response was not a ProVideoPlayer workspace. Check the port is the Network API port from Preferences -> Network -> Network API, not the port PVP serves its API documentation on.",
@@ -221,9 +209,7 @@ class PvpService extends StatusIntegration<PvpStatusDTO> {
     try {
       const res = await this.request(t, "/data/playlists");
       const body = await parseJsonResponse(res, "ProVideoPlayer's playlist tree");
-      // The same trap the workspace read guards: PVP's documentation port
-      // answers 200 with JSON, and an empty map cached from it would look like a
-      // workspace that genuinely has no playlists.
+      // Same trap as the workspace read: the documentation port answers 200 with JSON.
       if (!isPlaylistsResponse(body)) return { error: "the response was not a ProVideoPlayer playlist tree" };
       return { successors: cueSuccessors(body) };
     } catch (err) {
@@ -244,42 +230,27 @@ class PvpService extends StatusIntegration<PvpStatusDTO> {
       return;
     }
 
-    // Stamped BEFORE the read, so a failing endpoint is retried on the cooldown
-    // rather than on every poll.
+    // Stamped before the read so a failing endpoint retries on the cooldown, not every poll.
     this.playlistsReadAtMs = Date.now();
     const got = await this.loadSuccessors(t);
     if ("error" in got) {
       if (!this.playlistErrorLogged) {
         this.playlistErrorLogged = true;
-        // Not `report`: the transport-state poll is working, so the integration
-        // is not in error. What the operator sees is the "next cue" line absent,
-        // which is what this line explains if they come looking.
+        // Not `report`: the transport poll works, so the integration is not in error.
         console.warn(`[pvp] playlist tree unavailable (${scrubCause(got.error)}) — the next-cue line will stay blank`);
       }
       return;
     }
-    // The target can change while a read is in flight — an operator switching
-    // PVP hosts in Settings — and a tree from the OLD machine cached against the
-    // new one would name next cues from the wrong box for five minutes, with
-    // nothing to say so. Two boxes running the same workspace file would never
-    // trip the unknown-cue path that would otherwise recover it.
+    // The target can change mid-read: a tree from the old machine must not be cached against the new one.
     if (!this.running || this.target !== t) return;
     this.playlistErrorLogged = false;
     this.successors = got.successors;
   }
 
   /**
-   * The target an ACTION may use, or null.
-   *
-   * `running` as well as `target`, and the difference is a real bug rather than
-   * belt and braces: switching the integration off calls stop(), which clears
-   * `running` but leaves `target` set, because nothing re-runs configure(). A
-   * check on `target` alone would let an armed rule go on driving PVP after the
-   * operator had switched it off — a switch that appears to do something and
-   * does not. RossTalk refuses a disabled target for the same reason.
-   *
-   * test() deliberately does NOT come through here: it takes its target as
-   * arguments, because Test connection has to work before the switch is on.
+   * The target an ACTION may use, or null. Checks `running` too: stop() clears it
+   * but leaves `target`, and a disabled integration must not keep driving PVP.
+   * test() does not come through here: it takes its target as arguments.
    */
   private get liveTarget(): PvpTarget | null {
     return this.running ? this.target : null;
@@ -310,9 +281,7 @@ class PvpService extends StatusIntegration<PvpStatusDTO> {
       };
     } catch (err) {
       const msg = errorMessage(err);
-      // PVP's own documentation uses `curl -k` throughout, which implies a
-      // self-signed certificate, and Node's fetch will not accept one. Say that
-      // rather than letting an operator read a TLS failure as "PVP is down".
+      // PVP's docs use `curl -k`, implying a self-signed cert Node's fetch rejects: say so, not "PVP is down".
       if (https && /certificate|self.signed|TLS|SSL/i.test(msg)) {
         return {
           ok: false,
@@ -326,62 +295,31 @@ class PvpService extends StatusIntegration<PvpStatusDTO> {
   protected async connect(): Promise<void> {
     const t = this.target;
     if (!this.running || !t) return;
-    // Stamped before the request, so a slow poll cannot overwrite a verify read
-    // that started later and finished sooner.
+    // Stamped before the request so a slow poll cannot overwrite a later verify read.
     const startedAtMs = Date.now();
     try {
       const layers = await this.fetchWorkspace(t);
-      // `this.target !== t` as well as `running`, the same guard refreshSuccessors
-      // carries and for the same reason: the operator can switch PVP hosts in
-      // Settings while this read is in flight. configure() calls restart(), which
-      // clears `running` and sets it straight back, so a check on `running` alone
-      // never sees the change — and a workspace from the OLD machine would be
-      // broadcast as the new one's, with nothing to say so.
+      // Host switched mid-read: configure() restarts (running clears and resets), so `running` alone misses it.
       if (!this.running || this.target !== t) return;
       if (!this.last.connected) {
         this.resetBackoff();
         this.report("connected", `Connected to ProVideoPlayer at ${t.host}:${t.port}`);
-        // A fresh connect, whether the first one or a recovery from an outage.
-        // A still already up when we (re)connect counts its hold from now — see
-        // the field's doc on `mediaSince`.
+        // A fresh connect (first or recovery): a still already up counts its hold from now.
         this.mediaSince = new Map();
       }
       this.emitFresh(layers, startedAtMs);
-      // inDemand, not hasSubscribers: a rule reading this channel is a watcher,
-      // and an appliance with no browser attached is exactly where "nobody is
-      // looking" is permanent.
+      // inDemand, not hasSubscribers: a rule reading this channel is a watcher.
       this.scheduleIn(this.inDemand ? POLL_MS : IDLE_POLL_MS);
 
-      // AFTER both, and deliberately NOT awaited.
-      //
-      // This can issue a second request, to /data/playlists, and every request
-      // here carries a 4-second timeout. Awaiting it between the workspace read
-      // and the emit put that timeout in front of BOTH the layer snapshot and
-      // the scheduling of the next poll: one hung playlist endpoint froze the
-      // layer view — the part of this integration that has to be current within
-      // a second — for four seconds at a time, forever, while the transport
-      // state it was showing was arriving perfectly well.
-      //
-      // The cost is that a next-cue line first appears one poll (1s) later than
-      // it used to, on the first read after a tree is loaded. emitFresh
-      // decorates from the cache, so every frame after that carries it.
-      //
-      // The catch is the TOP of this chain — there is no caller to hand a
-      // failure back to — so it says so on the tagged line an operator reads.
-      // refreshSuccessors does not reject today; this is what keeps that from
-      // becoming an unhandled rejection if it ever does.
+      // After both, deliberately not awaited: a hung playlist endpoint (4s timeout)
+      // must not delay the layer snapshot or the next poll. Top of the chain, so the
+      // catch logs on the tagged line.
       void this.refreshSuccessors(t, layers).catch((err: unknown) => {
         console.warn(`[pvp] playlist refresh failed (${scrubCause(errorMessage(err))}) — the next-cue line may be stale`);
       });
     } catch (err) {
       const msg = errorMessage(err);
-      // The same guard on the failure side, where it matters most. A host change
-      // makes the in-flight read against the OLD box fail — of course it does,
-      // the operator moved on from it — and without this that failure was
-      // reported as the NEW target's: an error naming a host nobody asked about,
-      // every PVP object blanked by goOffline(), and the healthy poll timer the
-      // restart had just scheduled replaced by a back-off. Nothing to report and
-      // nothing to schedule: the new target's own poll is already running.
+      // Same guard on failure: a read against the OLD host failing is not the new target's error, and the new poll is already running.
       if (!this.running || this.target !== t) return;
       this.noteOutage(`${t.host}:${t.port} unreachable (${msg}) — backing off quietly`);
       this.report("error", `Can't reach ${t.host}:${t.port} — ${msg}`);
@@ -430,24 +368,13 @@ class PvpService extends StatusIntegration<PvpStatusDTO> {
     return { ok: false, detail: `PVP answered 200 but ${verify.what} did not take effect${trailing}` };
   }
 
-  /**
-   * Fold a read into the channel, unless something newer already got there.
-   *
-   * `readAtMs` is taken BEFORE the request goes out, so a response that overtook
-   * a newer one is dropped rather than broadcast backwards.
-   */
+  /** Fold a read into the channel unless something newer got there; `readAtMs` is taken before the request. */
   private emitFresh(layers: PvpLayerDTO[], readAtMs: number): void {
     if (readAtMs < this.freshestReadAtMs) return;
     this.freshestReadAtMs = readAtMs;
-    // Advanced from EVERY read that reaches here, including command()'s verify
-    // reads — those are real observations of layer state too, and skipping them
-    // would let a still that only ever shows up between polls, on a busy rule,
-    // never get a `mediaSinceAt` at all.
+    // Advanced from every read, including command()'s verify reads.
     this.mediaSince = updateMediaSince(layers, this.mediaSince, readAtMs);
-    // Decorated HERE, not at each call site: command()'s verify reads fold their
-    // layers back into the channel too, and a frame from one of those without
-    // next cues (or a media-since stamp) would blank the line for a beat every
-    // time a rule fired.
+    // Decorated here, not per call site: verify reads fold layers in too and must not blank the next-cue line.
     this.noteDuplicateNames(layers);
     const withCues = this.successors ? withNextCues(layers, this.successors) : layers;
     const decorated = withMediaSinceAt(withCues, this.mediaSince);
@@ -459,19 +386,10 @@ class PvpService extends StatusIntegration<PvpStatusDTO> {
     });
   }
 
-  /**
-   * Say when two or more layers share a name, and again when that changes.
-   *
-   * Nothing that takes a layer by name picks one of them (see findPvpLayer): a
-   * cue naming it fails, a rule conditioned on it stops holding, a switch reads
-   * unknown and a widget pinned to it shows neither. The cue's failure is
-   * logged where it happens; the quiet ones are not, so this line is what an
-   * operator finds when a rule went silent or a widget went blank.
-   */
+  /** Say when two or more layers share a name, and again when it changes: lookups by name pick none of them, so rules go silent without this line. */
   private noteDuplicateNames(layers: readonly PvpLayerDTO[]): void {
     const names = duplicatedPvpLayerNames(layers);
-    // Compared case- and order-blind, as the names are matched: PVP listing the
-    // same two layers the other way round is not news.
+    // Compared case- and order-blind, as names are matched.
     const said = names.map(pvpLayerKey).sort().join("\n");
     if (said === this.loggedDuplicateNames) return;
     this.loggedDuplicateNames = said;
