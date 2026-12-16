@@ -135,9 +135,7 @@ export abstract class SennheiserSscBase extends DeviceProviderBase implements De
     sock.on("message", (msg: Buffer) => this.onDatagram(msg.toString("utf8")));
     sock.on("error", (err: NodeJS.ErrnoException) => {
       this.reportFailure(`socket ${err.code ?? err.message}`, `${this.where()} socket error: ${scrubCause(err.message)}`, unreachable("receiver"));
-      // The link's ping, poll and watchdog go with its socket; the retry brings
-      // new ones. Left running, the watchdog reported the same outage again as
-      // "has not answered".
+      // The link's timers go with its socket; the retry brings new ones (a left-running watchdog re-reported the outage).
       this.stopLinkTimers();
       this.closeSocket();
       this.markAllOffline();
@@ -185,8 +183,7 @@ export abstract class SennheiserSscBase extends DeviceProviderBase implements De
         this.handleFrame(msg as Record<string, unknown>);
         this.reportWorking("frame");
       } catch (err) {
-        // Not a link failure — the receiver answered — so on its own key, where
-        // it can neither end an outage nor be hidden by one.
+        // Not a link failure: the receiver answered, so on its own key.
         this.reportFailure("parse", `${this.where()} sent a frame this driver could not read: ${scrubCause(String(err))}`, null, "frame");
       }
     }
