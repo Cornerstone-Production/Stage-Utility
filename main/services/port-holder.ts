@@ -1,13 +1,6 @@
 // port-holder.ts — identifying what is on the other end of a bound port, and
 // whether this process is running from the wrong data directory.
-//
-// Grew out of a production incident: a stale systemd unit from an old install
-// started a second copy of this server with no STAGE_UTILITY_DATA set, so it
-// ran from an empty home-directory data folder and won the race for the main
-// port. The real service sat retrying for a minute, logging only a pid and a
-// user — nothing said the holder was ANOTHER STAGE UTILITY running from the
-// wrong place, and working that out cost an hour of remote diagnosis. Both
-// checks below exist to say that on the log line, not make an operator infer it.
+// Both checks say on the log line that a port clash is another Stage Utility, and its data dir.
 
 import { execFileSync } from "node:child_process";
 import * as http from "node:http";
@@ -238,26 +231,16 @@ export async function describePortHolder(port: number, proto: "tcp" | "udp" = "t
   return rawPortHolder(port, proto);
 }
 
-/**
- * Where the one-line installer puts the data directory, by platform — see
- * `install.sh`'s `DATA=` assignment. Used only to catch a second copy running
- * from the home-directory default while an installed service also has one.
- */
+/** Where the one-line installer puts the data directory, by platform (install.sh `DATA=`). */
 export const SYSTEM_DATA_DIRS: Readonly<Partial<Record<NodeJS.Platform, string>>> = {
   linux: "/var/lib/stage-utility",
   darwin: "/usr/local/var/stage-utility",
 };
 
 /**
- * A one-line warning when this process resolved the home-directory default
- * data dir while the platform's installed-service data dir also holds a
- * configuration — the shape of the incident this file exists for: a second
- * copy started by hand (or a leftover unit) racing the real service.
- *
- * Never warns when `STAGE_UTILITY_DATA` was set explicitly (the operator
- * chose this path on purpose), when the resolved dir already IS the system
- * dir, or when the system dir has no `settings.json` (nothing to collide
- * with).
+ * A one-line warning when this process fell back to the home-directory data dir
+ * while the installed service's dir also holds a configuration: a second copy
+ * racing the real service.
  */
 export function wrongDataDirWarning(
   resolved: string,

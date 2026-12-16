@@ -990,6 +990,12 @@ export function configuredFor(
       refreshToken: String(c.refreshToken ?? ""),
     });
   }
+  // Planning Center carries defaulted selects (the countdown target), so "any
+  // value present" called a box that never had credentials configured. It is
+  // the credentials, and the masked secret reads as present, as above.
+  if (state.id === "planning-center") {
+    return String(state.config.appId ?? "") !== "" && String(state.config.secret ?? "") !== "";
+  }
   return Object.values(state.config).some((v) => v !== "" && v != null);
 }
 

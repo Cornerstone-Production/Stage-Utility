@@ -25,4 +25,24 @@ describe("CachedRead", () => {
     assert.equal(value, 2, "the caller was given the read from before the invalidate, or never answered");
     assert.equal(reads, 2);
   });
+
+  test("an answer is as old as the start of its read, not the end", async () => {
+    // A read that takes four seconds under a five second ttl was kept five more
+    // seconds from the moment it landed, so a caller was served values up to nine
+    // seconds old.
+    let clock = 0;
+    let reads = 0;
+    const cache = new CachedRead<number>({
+      ttlMs: 5000,
+      now: () => clock,
+      read: async () => {
+        reads++;
+        clock += 4000;
+        return reads;
+      },
+    });
+    assert.equal((await cache.get()).value, 1);
+    clock = 6000;
+    assert.equal((await cache.get()).value, 2, "a read begun six seconds ago was served under a five second ttl");
+  });
 });

@@ -49,16 +49,24 @@ describe("advanceGuard", () => {
 describe("pco.live.advance", () => {
   const action = AUTOMATION_ACTIONS["pco.live.advance"];
   const realGetLive = liveDeps.getLive;
+  const realReadLive = liveDeps.readLive;
   const realAdvance = liveDeps.advance;
   afterEach(() => {
     liveDeps.getLive = realGetLive;
+    liveDeps.readLive = realReadLive;
     liveDeps.advance = realAdvance;
   });
 
   let calls = 0;
+  let reads = 0;
   function fakePco(nextItemTitle: string | null, onAdvance?: () => Promise<void>): void {
     calls = 0;
+    reads = 0;
     liveDeps.getLive = () => makeLive({ nextItemTitle });
+    liveDeps.readLive = async () => {
+      reads++;
+      return makeLive({ nextItemTitle });
+    };
     liveDeps.advance = async () => {
       calls++;
       if (onAdvance) await onAdvance();
@@ -91,6 +99,7 @@ describe("pco.live.advance", () => {
     fakePco("Doors Open");
     const r = await action.run({ guardTitle: "doors" }, { simulate: true });
     assert.equal(calls, 0);
+    assert.equal(reads, 0, "a dry run asked Planning Center for Live");
     assert.match(r.detail, /^would advance/);
   });
 
@@ -115,13 +124,70 @@ describe("pco.live.advance", () => {
 
   it("never throws, whatever PCO does", async () => {
     // The engine trusts every action to return rather than throw; one bad
-    // provider must not stop the rules that follow it.
-    liveDeps.getLive = () => {
+    // provider must not stop the rules that follow it. The last reading says
+    // the guard holds: a failed fresh read must not fall back to it and step.
+    fakePco("Doors Open");
+    liveDeps.readLive = async () => {
       throw new Error("no plan selected");
     };
     const r = await action.run({ guardTitle: "doors" }, { simulate: false });
     assert.equal(r.ok, false);
     assert.match(r.detail, /no plan selected/);
+    assert.equal(calls, 0, "it stepped on the last reading after a failed read");
+  });
+
+  /** Planning Center as a position in a rundown. A step moves it only once
+   *  `release()` is called, and only the fresh read sees it move: the poller's
+   *  last reading stays on the first item throughout, as it does between polls. */
+  function fakeRundown(titles: string[], onAdvance?: () => void) {
+    let at = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    calls = 0;
+    const reading = (i: number) => makeLive({ currentItemTitle: titles[i], nextItemTitle: titles[i + 1] ?? null });
+    liveDeps.getLive = () => reading(0);
+    liveDeps.readLive = async () => reading(at);
+    liveDeps.advance = async () => {
+      calls++;
+      onAdvance?.();
+      await gate;
+      at++;
+    };
+    return { release };
+  }
+
+  it("two fires before the next poll step once, and the second says why it did not", async () => {
+    // Both fires land while the last reading still says "next is Sermon". The
+    // second must wait for the first step and judge where it left the plan.
+    const pco = fakeRundown(["Welcome", "Sermon", "Response"]);
+    const first = action.run({ guardTitle: "Sermon" }, { simulate: false });
+    const second = action.run({ guardTitle: "Sermon" }, { simulate: false });
+    await new Promise((resolve) => setImmediate(resolve));
+    pco.release();
+    const [a, b] = await Promise.all([first, second]);
+    assert.equal(calls, 1, "Live stepped past the item the guard named");
+    assert.match(a.detail, /^advanced - next item is "Sermon"/);
+    assert.equal(b.ok, true);
+    assert.equal(b.detail, 'skipped - next item is "Response", not "Sermon"');
+  });
+
+  it("a refused step does not stop the next fire", async () => {
+    // One 403 must not wedge every later step behind it.
+    let refuse = true;
+    const pco = fakeRundown(["Welcome", "Sermon", "Response"], () => {
+      if (refuse) {
+        refuse = false;
+        throw new Error("PCO API error 403: not a live controller");
+      }
+    });
+    pco.release();
+    const first = action.run({ guardTitle: "Sermon" }, { simulate: false });
+    const second = action.run({ guardTitle: "Sermon" }, { simulate: false });
+    const [a, b] = await Promise.all([first, second]);
+    assert.equal(a.ok, false);
+    assert.match(a.detail, /403/);
+    assert.match(b.detail, /^advanced - next item is "Sermon"/);
+    assert.equal(calls, 2);
   });
 });
 

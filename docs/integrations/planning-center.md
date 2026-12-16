@@ -139,8 +139,10 @@ the size each screen draws them (see [Photos](#photos)), and plan attachments
 (e.g. the stage plot) are proxied and cached so kiosk displays get a stable URL
 that always tracks the current plan.
 
-Testing the integration lists service types as a minimal auth check. The Secret
-is stored encrypted (secret key `secret`).
+Testing the integration lists service types as a minimal auth check, asked of
+Planning Center with the saved App ID and Secret every time: it never answers from
+the read cache, and a refused check leaves nothing there for the account in use.
+The Secret is stored encrypted (secret key `secret`).
 
 ## Photos
 
@@ -371,6 +373,8 @@ BEFORE or COUNTDOWN TO comes directly before it).
 **Plan times override it.** A `plan_time` whose name matches an item's title pins
 that item to a real clock instead. This is the way to make an item exact, and it
 holds when the service runs long. Match is on the whole name, case-insensitively.
+Where several plan times share a name, the one nearest the service start wins: the
+latest at or before it, else the earliest after.
 
 Automation reads this clock — see [Automation](../automation.md#firing-an-item-on-time).
 

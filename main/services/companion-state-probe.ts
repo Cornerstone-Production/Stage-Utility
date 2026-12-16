@@ -407,14 +407,16 @@ function schedule(watch: Watch): void {
 }
 
 /**
- * One re-read of every candidate that has not moved yet.
+ * One re-read of every candidate.
  *
- * A candidate that HAS moved is dropped from the polling: its settled value is
- * the first one that differs from before the press, and re-reading it for the
- * rest of the window costs seven more GETs to learn nothing. That also makes a
- * variable that flickers back — a momentary `last_command` — read as having
- * moved, which is correct: it moved, and whether it moved in both directions to
- * two values is what decides the binding.
+ * Every candidate is read to the end of the window, moved or not, because what
+ * a press teaches is the value the device SETTLED to and the first value that
+ * differs from before is not that: a recorder goes Stopped, Starting,
+ * Recording, and a read that stopped at Starting would bind a state the device
+ * leaves a second later. The last good read wins, so a variable that flickers
+ * and returns ends equal to its pre-press value, and a late failed read keeps
+ * the one before it. A pair is watched for at most three presses, so the polls
+ * this costs are bounded.
  *
  * Never throws: it is a timer callback and there is nobody to return a failure
  * to. Every failure ends the watch with a line.
@@ -422,25 +424,18 @@ function schedule(watch: Watch): void {
 async function poll(watch: Watch): Promise<void> {
   if (watching.get(watch.base) !== watch) return;
   watch.timer = null;
-  const pending = watch.candidates.filter((ref) => watch.after.get(ref) === undefined);
-  const values = await readAll(pending);
+  const values = await readAll(watch.candidates);
   if (watching.get(watch.base) !== watch) return;
-  for (const [ref, value] of values) {
-    const before = watch.before.get(ref);
-    if (before !== undefined && value !== before) watch.after.set(ref, value);
-  }
+  for (const [ref, value] of values) watch.after.set(ref, value);
 
-  const done =
-    stateProbeDeps.now() - watch.startedAt >= SETTLE_MS ||
-    watch.candidates.every((ref) => watch.after.get(ref) !== undefined);
-  if (!done) {
+  if (stateProbeDeps.now() - watch.startedAt < SETTLE_MS) {
     schedule(watch);
     return;
   }
 
   watching.delete(watch.base);
-  // Every candidate that never moved settles to its pre-press value, which is
-  // what the fold compares: absent would read as "could not be read" and a
+  // A candidate with no read after the press keeps its pre-press value, which
+  // is what the fold compares: absent would read as "could not be read" and a
   // static candidate would never be ruled out.
   const after = new Map([...watch.before, ...watch.after]);
   await finish(watch, after);

@@ -180,6 +180,24 @@ describe("the companion.press action", () => {
     assert.equal(calls.length, 1, "only the string-but-whole coordinate was sent");
   });
 
+  test("a blank coordinate is refused, not read as 0", async () => {
+    target({ host: "10.0.0.5", port: 8000 });
+    const calls = stub(() => new Response("ok", { status: 200 }));
+
+    for (const params of [
+      { page: 3, row: "", col: "" },
+      { page: 3, row: " ", col: 0 },
+      { page: 3, row: 0, col: null },
+      { page: 3, row: true, col: 0 },
+      { page: "", row: 0, col: 0 },
+    ]) {
+      const r = await action.run(params, { simulate: false });
+      assert.equal(r.ok, false, `${JSON.stringify(params)} was accepted`);
+      assert.equal(r.detail, "no Companion button chosen");
+    }
+    assert.equal(calls.length, 0, "nothing was dialled");
+  });
+
   test("a refused press is a failed result, with the reason", async () => {
     target({ host: "10.0.0.5", port: 8000 });
     stub(() => new Response(null, { status: 204 }));
