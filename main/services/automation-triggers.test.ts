@@ -210,6 +210,22 @@ describe("pco.item-due", () => {
     assert.equal(t.didFire(at(DOORS - 10_000), at(DOORS + 10_000), p, NOW), false);
   });
 
+  test("the window is (from, to]: due at the close fires, due at the open does not", () => {
+    assert.equal(t.didFire(at(DOORS - 30_000), at(DOORS), params, NOW), true);
+    assert.equal(t.didFire(at(DOORS), at(DOORS + 30_000), params, NOW), false);
+  });
+
+  test("an unreadable item time, anchor time or clock never fires", () => {
+    const sched = (dueAt: string) =>
+      live({ serverNow: new Date(DOORS).toISOString(), itemSchedule: [{ title: "Doors Open", dueAt, exact: true }] });
+    const early = live({ serverNow: new Date(DOORS - 30_000).toISOString() });
+    assert.equal(t.didFire(early, sched("not a date"), params, NOW), false, "bad item time");
+    assert.equal(t.didFire(early, sched(""), params, NOW), false, "empty item time");
+    const noStart = { ...sched(new Date(DOORS).toISOString()), serviceTimeStartsAt: null };
+    assert.equal(t.didFire(early, noStart, { ...params, anchor: "service-start" }, NOW), false, "no service start");
+    assert.equal(t.didFire(live({ serverNow: "garbage" }), sched(new Date(DOORS).toISOString()), params, NOW), false, "bad clock");
+  });
+
   test("does not fire when the payload carries no schedule", () => {
     const bare = live({ serverNow: new Date(DOORS - 30_000).toISOString() });
     const bare2 = live({ serverNow: new Date(DOORS + 30_000).toISOString() });
@@ -584,6 +600,21 @@ describe("wireless thresholds", () => {
     assert.equal(t.didFire(before, after, { slot: "Vox 2", threshold: 20 }, NOW), true);
     assert.equal(t.didFire(before, after, { slot: "Vox 1", threshold: 20 }, NOW), false);
     assert.equal(t.didFire(before, after, { threshold: 20 }, NOW), true);
+  });
+
+  test("the threshold edge: sitting at it before and dropping under fires, landing on it does not", () => {
+    const t = AUTOMATION_TRIGGERS["wireless.battery-below"];
+    const p = { slot: "Vox 1", threshold: 20 };
+    assert.equal(t.didFire(dev("Vox 1", 20, 5), dev("Vox 1", 19, 5), p, NOW), true);
+    assert.equal(t.didFire(dev("Vox 1", 25, 5), dev("Vox 1", 20, 5), p, NOW), false);
+  });
+
+  test("a pack with no baseline, or a non-finite threshold, never fires", () => {
+    const t = AUTOMATION_TRIGGERS["wireless.battery-below"];
+    const before = payload({ slot: "a", name: "Vox 1", battery: 25 });
+    const after = payload({ slot: "a", name: "Vox 1", battery: 25 }, { slot: "b", name: "Vox 2", battery: 5 });
+    assert.equal(t.didFire(before, after, { threshold: 20 }, NOW), false, "new pack, no baseline");
+    assert.equal(t.didFire(dev("Vox 1", 25, 5), dev("Vox 1", 5, 5), { threshold: Number.NaN }, NOW), false);
   });
 
   test("a slot with no device bound never fires", () => {

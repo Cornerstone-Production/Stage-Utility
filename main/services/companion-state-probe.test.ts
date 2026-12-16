@@ -40,7 +40,7 @@ import {
 } from "./companion-state-learn.js";
 import { SETTLE_MS, SETTLE_POLL_MS } from "./cue-states.js";
 import { cuePairs } from "./cue-pairs.js";
-import { CALL_TRIGGER_ID } from "./automation-triggers.js";
+import { CALL_TRIGGER_ID } from "./cue-aliases.js";
 import type { CompanionButton } from "./companion-export.js";
 import type { Rule } from "../types/automation.js";
 import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";

@@ -30,7 +30,7 @@ import {
   STATE_OFF_DEFAULT,
   STATE_ON_DEFAULT,
 } from "./cue-pairs.js";
-import { CALL_TRIGGER_ID } from "./automation-triggers.js";
+import { CALL_TRIGGER_ID } from "./cue-aliases.js";
 import type { Rule } from "../types/automation.js";
 
 /** One called cue, with only the fields these functions read set meaningfully. */

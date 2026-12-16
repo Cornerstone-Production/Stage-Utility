@@ -24,7 +24,7 @@ tempDataDir("cue-aliases-", { home: true });
 const { errorMessage } = await import("./errors.js");
 const { automationEngine } = await import("./automation-engine.js");
 const { automationLog } = await import("./automation-log.js");
-const { CALL_TRIGGER_ID } = await import("./automation-triggers.js");
+const { CALL_TRIGGER_ID } = await import("./cue-aliases.js");
 const { MAX_ALIASES, encodeAliases, nextAliases, parseAliases, takenCueNames } = await import("./cue-aliases.js");
 type Rule = import("../types/automation.js").Rule;
 

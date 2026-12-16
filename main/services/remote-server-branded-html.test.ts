@@ -29,10 +29,8 @@ for (const doc of ["index.html", "app.html"]) {
 writeFileSync(path.join(root, "build", "renderer", "control.html"), "<html><head><title>Stage Utility — Remote</title></head></html>");
 process.env.STAGE_UTILITY_ROOT = root;
 
-const { remoteServer } = await import("./remote-server.js");
+const { tryServeStatic } = await import("./static-files.js");
 const { stageController } = await import("./stage-controller.js");
-
-type Serve = (pathname: string, res: http.ServerResponse, acceptEncoding?: string) => Promise<boolean>;
 
 async function fetchDoc(pathname: string): Promise<string> {
   let body = "";
@@ -43,8 +41,7 @@ async function fetchDoc(pathname: string): Promise<string> {
       return res;
     },
   } as unknown as http.ServerResponse;
-  const serve = (remoteServer as unknown as { tryServeStatic: Serve }).tryServeStatic.bind(remoteServer);
-  assert.equal(await serve(pathname, res), true, `${pathname} was not served`);
+  assert.equal(await tryServeStatic(pathname, res), true, `${pathname} was not served`);
   return body;
 }
 

@@ -11,10 +11,9 @@
 // every trigger in automation-triggers.test.ts.
 
 import type { ParamDef, TriggerDef } from "../types/automation.js";
-import { dueAt } from "./automation-due-time.js";
 import { findItemByTitle } from "./automation-pco-items.js";
 import { PREFERRED_METRICS } from "./spl-recorder.js";
-import { planTimeDueIn } from "./automation-plan-times.js";
+import { dueInWindow, planTimeDueIn } from "./automation-plan-times.js";
 import type { PlanTimeDTO } from "../types/stage.js";
 import { asPcoLive, serviceStarted, serviceStopped } from "./live-service-gate.js";
 import { externKeyed } from "../types/extern-keyed.js";
@@ -548,12 +547,9 @@ function deviceCrossedBelow(
   field: "battery" | "rf",
   th: number,
 ): boolean {
-  if (!Number.isFinite(th)) return false;
   const before = deviceReadings(prev, name, field);
   for (const [slotId, b] of deviceReadings(next, name, field)) {
-    const a = before.get(slotId);
-    if (a === undefined) continue; // no baseline for this pack
-    if (a >= th && b < th) return true;
+    if (crossed(before.get(slotId) ?? null, b, th, "below")) return true; // no baseline: false
   }
   return false;
 }
@@ -642,16 +638,6 @@ const DISPLAY_NAME: ParamDef = {
  * would make the exemption a lie the moment somebody broadcast on it.
  */
 export const CALL_CHANNEL = "cue:call";
-
-/**
- * The one trigger on CALL_CHANNEL. Named so callers do not spell it twice.
- *
- * DEFINED in cue-aliases.ts and re-exported here, where every caller already
- * imports it from. This file reaches node:url through spl-recorder's metric
- * list, so the settings page cannot import it — see the comment on the
- * definition.
- */
-export { CALL_TRIGGER_ID } from "./cue-aliases.js";
 
 /** Snake_case, so the name survives being said out loud and pasted into YAML. */
 const CUE_NAME_RE = /^[a-z0-9]+(?:_[a-z0-9]+)*$/;
@@ -1233,20 +1219,15 @@ export const AUTOMATION_TRIGGERS: Record<string, TriggerDef> = externKeyed({
       // the upper bound instead would overlap successive windows and double-fire.
       const from = Date.parse(before.serverNow ?? "");
       const to = Date.parse(after.serverNow ?? "");
-      if (Number.isNaN(from) || Number.isNaN(to) || to <= from) return false;
 
       const item = findItemByTitle(after.itemSchedule ?? [], String(params.title ?? ""));
       if (!item) return false; // unknown item: never guess at a moment to fire
 
-      const due = dueAt({
-        anchor: params.anchor === "service-start" ? "service-start" : "item",
-        itemTimeIso: item.dueAt,
-        serviceStartIso: after.serviceTimeStartsAt ?? null,
-        offsetMinutes: Number(params.offsetMinutes) || 0,
-      });
-      if (due === null) return false;
-
-      return due > from && due <= to;
+      // An unreadable time parses to NaN, which dueInWindow refuses; falling back to
+      // the other anchor would fire at the wrong moment.
+      const iso = params.anchor === "service-start" ? after.serviceTimeStartsAt : item.dueAt;
+      const due = Date.parse(iso ?? "") + (Number(params.offsetMinutes) || 0) * 60_000;
+      return dueInWindow(due, from, to);
     },
   }),
 
