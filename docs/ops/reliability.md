@@ -673,6 +673,12 @@ enter again. A file that could not be put back is named in the answer and on
   address with an `@` in it.
 - A snapshot listing more than 500 files, or more than 2000 images, is refused
   outright. No backup the app writes comes near either.
+- Ids are numbered (`view-3`, `display-4`), and the next one counts on from the
+  highest. An id floor in `settings.json` that is not a whole number from 0 to
+  1,000,000,000 is dropped and logged, and the floor is worked out from the ids in
+  the backup. A view numbered past that is left out and logged, and does not count
+  toward the floor; a screen, or a legacy display, numbered past it refuses the
+  restore. No install the app has made comes near it.
 
 Four things a save checks are not checked on a restore, because the snapshot
 cannot answer them: whether a service type or plan still exists in Planning

@@ -32,7 +32,7 @@ import {
   storedOriginalProblem,
 } from "./stageplots-files.js";
 import { configFilenames, renamedStores, restoreCheckFor, storesOfClass } from "./stores.js";
-import { initialFloor, type IdKind } from "./id-allocator.js";
+import { idNumberTooLarge, initialFloor, isUsableFloor, MAX_ID_NUMBER, type IdKind } from "./id-allocator.js";
 import { scrub, scrubCause } from "./scrub.js";
 import { plural } from "./plural.js";
 import { mergeRestoredStagePlots, type LiveStagePlots, type RestoreMode } from "./stageplots-doc.js";
@@ -667,21 +667,25 @@ function restoredSettings(contents: object, live: LiveSettings, files: Record<st
 function mergeIdFloors(contents: object, live: Record<string, unknown> | null, files: Record<string, unknown>): unknown {
   const incoming = (contents as FloorsOnly).idFloors ?? {};
   // Views are their own file; outputs live in the settings.json being written.
+  // `files` is the bundle as it came, not as checked: a view the check leaves out
+  // for its number (idNumberTooLarge) must not raise the floor past what Add can
+  // count on from, either.
   const restoredIds: Record<IdKind, string[]> = {
-    view: idsIn(files["views.json"]),
-    output: idsIn((contents as { outputs?: unknown }).outputs),
+    view: idsIn(files["views.json"]).filter((id) => !idNumberTooLarge("view", id)),
+    output: idsIn((contents as { outputs?: unknown }).outputs).filter((id) => !idNumberTooLarge("output", id)),
   };
 
   /**
    * A floor is a number or it is nothing.
    *
    * The value comes out of a snapshot file — hand-edited, corrupted or hostile —
-   * and validate() checks only `kind` and `files`. Anything else is dropped to 0
+   * and validate() checks only `kind` and `files`. A whole number up to
+   * MAX_ID_NUMBER, so the allocator can count on from it. Anything else is dropped to 0
    * and SAID SO below rather than coerced: falling back to the collision walk
    * gives an id nothing else is using, where a coerced floor would hand out one
    * that is.
    */
-  const asNumber = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+  const asNumber = (v: unknown): number => (isUsableFloor(v) ? v : 0);
   // A Map, and Object.fromEntries at the end: the keys are snapshot-controlled,
   // and this way nothing is ever written to a computed property name.
   const merged = new Map<string, number>();
@@ -712,7 +716,7 @@ function mergeIdFloors(contents: object, live: Record<string, unknown> | null, f
   if (ignored.length > 0) {
     console.warn(
       `[config-snapshot] ignored ${ignored.length} id floor(s) the snapshot could not supply — ` +
-        `not a number, or not a usable name: ${scrub(ignored.join(", "))}. ` +
+        `not a whole number from 0 to ${MAX_ID_NUMBER}, or not a usable name: ${scrub(ignored.join(", "))}. ` +
         "Ids for those kinds fall back to the collision walk.",
     );
   }

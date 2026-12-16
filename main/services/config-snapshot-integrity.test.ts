@@ -152,3 +152,60 @@ describe("a restore that fails part-way", () => {
   });
 });
 
+describe("a restore's id floors and ids", () => {
+  const writtenFloors = async () => (JSON.parse(await read("settings.json")) as { idFloors?: Record<string, unknown> }).idFloors ?? {};
+
+  for (const [label, floor] of [
+    ["1e300", 1e300],
+    ["2^53 - 1", Number.MAX_SAFE_INTEGER],
+    ["a fraction", 2.5],
+  ] as const) {
+    it(`does not write a view floor of ${label}`, async (t) => {
+      const lines = captureConsole(t, "warn");
+      await configSnapshot.apply(snapshotOf({ "settings.json": { appName: "R", idFloors: { view: floor } } }));
+      const view = (await writtenFloors()).view;
+      // Dropped to what the bundle itself supports: the first view, 1.
+      assert.equal(view, 1, `a floor of ${label} was restored as ${String(view)}: the second Add view would hang`);
+      assert.ok(lines.some((l) => l.includes("[config-snapshot]") && l.includes("view")), "the dropped floor was not said");
+    });
+  }
+
+  it("keeps an ordinary floor", async () => {
+    await configSnapshot.apply(snapshotOf({ "settings.json": { appName: "R", idFloors: { view: 40 } } }));
+    assert.equal((await writtenFloors()).view, 40);
+  });
+
+  it("leaves out a view whose id number is past what the allocator can count", async () => {
+    const views = [
+      { id: "view-9007199254740993", name: "Huge", kind: "custom" },
+      { id: "view-3", name: "Fine", kind: "custom" },
+    ];
+    await configSnapshot.apply(snapshotOf({ "views.json": views }));
+    const ids = (JSON.parse(await read("views.json")) as { id: string }[]).map((v) => v.id);
+    assert.deepEqual(ids, ["view-3"], "a view id near 2^53 was restored: the second Add view would hang");
+  });
+
+  it("does not raise the view floor from a view it left out for its number", async () => {
+    // 993, not 992: parseInt rounds this one to 2^53 and the old code returns; from
+    // 992 the old floor computation itself spins inside apply().
+    const views = [{ id: "view-9007199254740993", name: "Huge", kind: "custom" }, { id: "view-3", name: "Fine", kind: "custom" }];
+    await configSnapshot.apply(snapshotOf({ "settings.json": { appName: "R" }, "views.json": views }));
+    const view = (await writtenFloors()).view;
+    assert.equal(view, 4, `the view floor was raised to ${String(view)} by a view the restore left out`);
+  });
+
+  it("refuses a legacy display whose id number is past what the allocator can count", async () => {
+    await assert.rejects(
+      () => configSnapshot.apply(snapshotOf({ "settings.json": { appName: "R", displays: [{ id: "display-9007199254740993", name: "Huge" }] } })),
+      /legacy display 1's id is numbered past/,
+    );
+  });
+
+  it("refuses a screen whose id number is past what the allocator can count", async () => {
+    await assert.rejects(
+      () => configSnapshot.apply(snapshotOf({ "settings.json": { appName: "R", outputs: [{ id: "display-9007199254740993", name: "Huge" }] } })),
+      /screen "Huge"'s id/,
+    );
+  });
+});
+
