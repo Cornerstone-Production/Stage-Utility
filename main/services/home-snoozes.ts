@@ -24,6 +24,7 @@
 // snooze time is now critical is the widget's call (see attention/snooze.ts),
 // because only the widget knows the item's current severity.
 
+import { Refused } from "./reply-error.js";
 import { addBroadcastListener, broadcast } from "./broadcaster.js";
 import { DataStore } from "./data-store.js";
 import { asPcoLive, serviceStarted } from "./live-service-gate.js";
@@ -48,12 +49,7 @@ interface SnoozeFile {
 }
 
 /** A body that breaks a rule; the route answers it 400. */
-export class SnoozeRefused extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "SnoozeRefused";
-  }
-}
+export class SnoozeRefused extends Refused {}
 
 const store = new DataStore<SnoozeFile>("home-snoozes.json", { snoozes: [] }, "runtime");
 

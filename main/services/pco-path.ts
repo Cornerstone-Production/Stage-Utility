@@ -25,6 +25,8 @@
 // written into a string by hand, as a backstop to the type and not a substitute
 // for it.
 
+import { Refused } from "./reply-error.js";
+
 export const PCO_BASE = "https://api.planningcenteronline.com/services/v2";
 
 /**
@@ -33,23 +35,15 @@ export const PCO_BASE = "https://api.planningcenteronline.com/services/v2";
  * id, which the route layer answers as a 400 rather than a 500 or a retried 502.
  * Deterministic, so the request loop never retries it.
  */
-export class PcoUrlRefused extends Error {
-  readonly status = 400;
-  constructor(message: string) {
-    super(message);
-    this.name = "PcoUrlRefused";
-  }
-}
+export class PcoUrlRefused extends Refused {}
 
 /**
  * Planning Center has no App ID or secret yet. A 400 wherever it reaches a reply: it is
  * the operator's setup, not this app failing (500) or Planning Center being down (502).
  */
-export class PcoNotConfigured extends Error {
-  readonly status = 400;
+export class PcoNotConfigured extends Refused {
   constructor(message = "Planning Center is not configured: add its App ID and secret in Integrations.") {
     super(message);
-    this.name = "PcoNotConfigured";
   }
 }
 

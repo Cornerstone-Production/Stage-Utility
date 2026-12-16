@@ -1,6 +1,7 @@
 // Single source of truth for all stage state.
 // Every mutating method ends with broadcast("stage:state-changed").
 
+import { Refused } from "./reply-error.js";
 import { cloneLayoutWithMap, defaultCustomLayout, defaultViewName } from "./layout-clone.js";
 import {
   effectiveSlotsLayout,
@@ -107,7 +108,6 @@ import { settingsStore, DEFAULT_TAPER_WINDOW, type SettingsData } from "./settin
 import { slotsStore, describeSlotsTarget, type SlotsOverride, type SlotsTarget, type SlotsWrite } from "./slots-store.js";
 import { viewsStore } from "./views-store.js";
 import { serviceCueLayoutsStore } from "./servicecue-layouts-store.js";
-import { LayoutNameRefused } from "./servicecue-slug.js";
 import { readableConfig, serviceCueConfigStore } from "./servicecue-config-store.js";
 import { serviceWindow, DEFAULT_RECONNECT_SCHEDULE } from "./service-window.js";
 import { autoApplyDecision, migrateAutoUpdate, scheduledTimesThisWeek, type AutoApplyDecision } from "./auto-apply-gate.js";
@@ -246,20 +246,18 @@ function slotsRev(rows: Slot[] | null): string {
   return createHash("sha1").update(JSON.stringify(rows)).digest("hex").slice(0, 16);
 }
 
-export class SlotsNotFoundError extends Error {
-  readonly code = "slots-target";
+export class SlotsNotFoundError extends Refused {
   constructor(
     message: string,
     /** 404 for "no such view / object / override", 400 for a target that cannot
      *  be true (a plan target naming another service type), 409 for a layout
      *  saved elsewhere since the caller read it. */
-    readonly status: 404 | 400 | 409 = 404,
+    status: 404 | 400 | 409 = 404,
     /** More for the answer than its message: a save-all refused for boards
      *  changed elsewhere lists every one of them. */
     readonly body?: { code: string; [k: string]: unknown },
   ) {
-    super(message);
-    this.name = "SlotsNotFoundError";
+    super(message, status);
   }
 }
 
@@ -2054,12 +2052,7 @@ export class StageController {
    * no option, so there is nothing on screen to explain it.
    */
   async saveServiceCueLayouts(layouts: ServiceCueLayout[]): Promise<ServiceCueLayout[]> {
-    try {
-      layouts = await serviceCueLayoutsStore.save(layouts);
-    } catch (err) {
-      if (err instanceof LayoutNameRefused) console.log(`[servicecue] refused a layout save: ${scrubCause(err.message)}`);
-      throw err;
-    }
+    layouts = await serviceCueLayoutsStore.save(layouts);
     // A stored layout the reader skips is still the operator's, so a view pinned to it keeps its pin.
     const live = new Set([...layouts.map((l) => l.id), ...(await serviceCueLayoutsStore.unreadableIds())]);
     await this.viewWrites.enqueue(async () => {

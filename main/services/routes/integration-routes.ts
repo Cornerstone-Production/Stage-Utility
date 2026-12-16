@@ -11,7 +11,6 @@ import { wirelessManager } from "../wireless-manager.js";
 import { oscManager } from "../osc-manager.js";
 import * as youtubeConnect from "../youtube-connect.js";
 import { isRecord } from "../../types/is-record.js";
-import { answeringUnknownTarget } from "./unknown-target.js";
 import { SHA256_FINGERPRINT } from "../../providers/wireless/tls-certificate.js";
 import { inRange } from "../clamp.js";
 import { METER_RATE_MS, integrationConfigProblem } from "../settings-rules.js";
@@ -96,7 +95,7 @@ export async function integrationRoutes(c: RouteCtx): Promise<void> {
       const body = await readJsonObject(req);
       const rawPatch = wrappedPatch(body);
       const patch = parseTargetPatch(rawPatch, { providerId: true });
-      await answeringUnknownTarget(res, async () => json(res, await wirelessManager.updateConnection({ id, patch })));
+      json(res, await wirelessManager.updateConnection({ id, patch }));
       return;
     }
 
@@ -104,7 +103,7 @@ export async function integrationRoutes(c: RouteCtx): Promise<void> {
     const wirelessConnDeleteMatch = pathname.match(/^\/api\/wireless\/connections\/([^/]+)$/);
     if (method === "DELETE" && wirelessConnDeleteMatch) {
       const id = wirelessConnDeleteMatch[1];
-      await answeringUnknownTarget(res, async () => json(res, await wirelessManager.removeConnection({ id })));
+      json(res, await wirelessManager.removeConnection({ id }));
       return;
     }
 
@@ -112,7 +111,7 @@ export async function integrationRoutes(c: RouteCtx): Promise<void> {
     const wirelessTestMatch = pathname.match(/^\/api\/wireless\/connections\/([^/]+)\/test$/);
     if (method === "POST" && wirelessTestMatch) {
       const id = wirelessTestMatch[1];
-      await answeringUnknownTarget(res, async () => json(res, await wirelessManager.testConnection({ id })));
+      json(res, await wirelessManager.testConnection({ id }));
       return;
     }
 
@@ -129,11 +128,9 @@ export async function integrationRoutes(c: RouteCtx): Promise<void> {
         error(res, "body.sha256 must be a SHA-256 fingerprint: 32 bytes as colon-separated upper-case hex");
         return;
       }
-      await answeringUnknownTarget(res, async () => {
-        const outcome = await wirelessManager.trustCertificate({ id, sha256 });
-        if (outcome.ok) json(res, outcome);
-        else error(res, outcome.reason, 409);
-      });
+      const outcome = await wirelessManager.trustCertificate({ id, sha256 });
+      if (outcome.ok) json(res, outcome);
+      else error(res, outcome.reason, 409);
       return;
     }
 
@@ -194,20 +191,16 @@ export async function integrationRoutes(c: RouteCtx): Promise<void> {
       const body = await readJsonObject(req);
       const rawPatch = wrappedPatch(body);
       const patch = parseTargetPatch(rawPatch, { configRules: OSC_CONFIG_RULES });
-      await answeringUnknownTarget(res, async () => {
-        const targets = await oscManager.updateTarget({ id, patch });
-        integrationManager.refreshOscSummary();
-        json(res, targets);
-      });
+      const targets = await oscManager.updateTarget({ id, patch });
+      integrationManager.refreshOscSummary();
+      json(res, targets);
       return;
     }
     // DELETE /api/osc/targets/:id
     if (method === "DELETE" && oscTargetMatch) {
-      await answeringUnknownTarget(res, async () => {
-        const targets = await oscManager.removeTarget({ id: oscTargetMatch[1] });
-        integrationManager.refreshOscSummary();
-        json(res, targets);
-      });
+      const targets = await oscManager.removeTarget({ id: oscTargetMatch[1] });
+      integrationManager.refreshOscSummary();
+      json(res, targets);
       return;
     }
 

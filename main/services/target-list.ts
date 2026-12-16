@@ -8,15 +8,15 @@
 // {"name":""}, {"name":5} and {"config":"x"} were stored, where OSC and wireless
 // validated.
 
+import { Refused } from "./reply-error.js";
 import { inRange, type Range } from "./clamp.js";
 import { firstFreeNumbered } from "./first-free.js";
 import { isRecord } from "../types/is-record.js";
 
-/** An id no entry in the list has. The routes answer it as 404 (answeringUnknownTarget). */
-export class UnknownTargetError extends Error {
+/** An id no entry in the list has: a 404. */
+export class UnknownTargetError extends Refused {
   constructor(message: string) {
-    super(message);
-    this.name = "UnknownTargetError";
+    super(message, 404);
   }
 }
 

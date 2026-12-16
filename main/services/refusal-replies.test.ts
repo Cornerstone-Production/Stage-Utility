@@ -7,6 +7,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 
+import { captureConsole } from "./fixtures/capture-console.js";
 import { serveOnSocket, type SocketServer } from "./fixtures/socket-server.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -66,4 +67,30 @@ describe("a refusal the server declares", () => {
       assert.deepEqual(JSON.parse(answer.body), { error: text });
     });
   }
+});
+
+describe("the log for a refusal", () => {
+  it("is one info line naming the route and the reason, and never a handler error", async (t) => {
+    const errors = captureConsole(t, "error");
+    const infos = captureConsole(t, "info");
+    await ask("POST", "/api/home/snoozes", { key: "no subject", severity: "warn" });
+    assert.deepEqual(errors, []);
+    assert.deepEqual(infos, ["[remote-server] refused /api/home/snoozes: key must look like source:subject"]);
+  });
+});
+
+describe("a layout whose slots widget names a board that is gone", () => {
+  it("is a 400 naming the board", async () => {
+    const made = await ask("POST", "/api/views", { name: "Pad", kind: "custom" });
+    assert.equal(made.status, 201, made.body);
+    const id = (JSON.parse(made.body).views as Array<{ id: string; name: string }>).find((v) => v.name === "Pad")!.id;
+    const layout = {
+      version: 1,
+      canvas: { width: 1920, height: 1080 },
+      objects: [{ id: "g", x: 0, y: 0, w: 1, h: 1, z: 0, config: { type: "slots-grid", boardId: "nope" } }],
+    };
+    const answer = await ask("PATCH", `/api/views/${id}`, { layout });
+    assert.equal(answer.status, 400, answer.body);
+    assert.equal(JSON.parse(answer.body).error, "There is no board nope for mic-slots object g to show.");
+  });
 });

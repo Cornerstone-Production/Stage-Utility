@@ -26,7 +26,7 @@ import {
 } from "../history-edit.js";
 import { broadcastTimeline, overlaidTimeline } from "../history-item-times.js";
 import { historyMilestonesStore } from "../history-milestones-store.js";
-import { trendsPrefs, TrendsPrefsRefused } from "../trends-prefs.js";
+import { trendsPrefs } from "../trends-prefs.js";
 import { sampleArchive } from "../archive/sample-archive.js";
 import { readBaptismRows } from "../archive/rebuild-baptism.js";
 import { baptismLaneSpans, type BaptismSpan } from "../archive/baptism-lane.js";
@@ -214,12 +214,7 @@ export async function historyRoutes(c: RouteCtx): Promise<void> {
     }
     if (method === "POST" && pathname === "/api/history/trends-prefs") {
       const body = await readJsonObject(req);
-      try {
-        json(res, await trendsPrefs.setSoundMetric(body.soundMetric));
-      } catch (err) {
-        if (!(err instanceof TrendsPrefsRefused)) throw err;
-        error(res, err.message);
-      }
+      json(res, await trendsPrefs.setSoundMetric(body.soundMetric));
       return;
     }
     // ── Milestones: the operator's own dates marked under the Trends chart ──

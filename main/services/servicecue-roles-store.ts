@@ -1,6 +1,7 @@
 // Category roles — editable alias sets that let one layout work across service types
 // that name the same department differently.
 
+import { Refused } from "./reply-error.js";
 import type { CategoryRole } from "../types/servicecue-roles.js";
 import { DataStore } from "./data-store.js";
 import { firstFree } from "./first-free.js";
@@ -57,12 +58,7 @@ const isText = (v: unknown): v is string => typeof v === "string";
  */
 /** A roles save refused by rolesRefusal, thrown from inside the store's queue so the
  *  check reads the roles committed when the save runs. Nothing is written. */
-export class RolesRefused extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "RolesRefused";
-  }
-}
+export class RolesRefused extends Refused {}
 
 export function rolesRefusal(raw: unknown, stored: readonly CategoryRole[]): string | null {
   if (!Array.isArray(raw)) return "body.roles (array) required";

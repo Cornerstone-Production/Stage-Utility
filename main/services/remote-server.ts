@@ -4,7 +4,7 @@
 // clean shutdown.
 
 import { errorMessage } from "./errors.js";
-import { replyMessage, replyStatus } from "./reply-error.js";
+import { Refused, replyMessage, replyStatus } from "./reply-error.js";
 import { scrub, scrubCause, scrubError } from "./scrub.js";
 import * as http from "http";
 import * as net from "net";
@@ -488,7 +488,9 @@ export class RemoteServer {
       const msg = errorMessage(err);
       const status = handlerErrorStatus(err);
       const code = handlerErrorCode(err, status);
-      console.error(`[remote-server] handler error ${scrub(pathname)}: ${scrubCause(msg)}`);
+      // A refusal is the caller's mistake, said in words: not a handler fault.
+      if (err instanceof Refused) console.info(`[remote-server] refused ${scrub(pathname)}: ${scrubCause(msg)}`);
+      else console.error(`[remote-server] handler error ${scrub(pathname)}: ${scrubCause(msg)}`);
       // The reader paused an over-limit body rather than destroying the socket,
       // so the response reaches the client; closing after it releases the rest.
       if (status === 413) res.setHeader("Connection", "close");

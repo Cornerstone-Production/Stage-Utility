@@ -6,6 +6,7 @@
 // tablet and display pinned to its address. Shared by the server (which assigns and
 // guards slugs) and the renderer (which resolves and builds addresses).
 
+import { Refused } from "./reply-error.js";
 import type { ServiceCueLayout } from "../types/pco.js";
 import { firstFree } from "./first-free.js";
 import { slugText } from "./slug.js";
@@ -122,7 +123,7 @@ export function layoutNameRefusal(incoming: ServiceCueLayout[], stored: ServiceC
 }
 
 /** A save refused over a layout's name, id or size; the route answers it with a 400. */
-export class LayoutNameRefused extends Error {}
+export class LayoutNameRefused extends Refused {}
 
 /**
  * What stored layouts the reader skips still hold: their ids, names and addresses stay

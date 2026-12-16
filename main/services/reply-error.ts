@@ -74,6 +74,23 @@ export function logShortened(full: string, shown: string): void {
 }
 
 /**
+ * A request the server refuses in words: a body that breaks a rule, an id that names
+ * nothing, a save made against an older copy. It carries the status it answers, so a
+ * route lets it throw and the dispatcher replies with it (replyStatus). Only a subclass
+ * declares one, so a stray `status` on an unrelated error still cannot read as a refusal.
+ * A refusal that answers with a body (a `code`, `currentRev`, `screens`) is its own class.
+ */
+export class Refused extends Error {
+  constructor(
+    message: string,
+    readonly status: 400 | 404 | 409 = 400,
+  ) {
+    super(message);
+    this.name = new.target.name;
+  }
+}
+
+/**
  * The status a thrown value answers: the one rule for the dispatcher (remote-server.ts,
  * fallback 500) and for a route's own catch (fallback 400, the body it refused).
  *

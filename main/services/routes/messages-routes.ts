@@ -3,7 +3,6 @@
 // Path ids are shape-checked before lookup.
 
 import { MESSAGE_ID } from "../../types/messages.js";
-import { MessageRefused } from "../message-rules.js";
 import { GroupsNotCleared, messagesService } from "../messages-service.js";
 import { MessagingConflict } from "../messaging-store.js";
 import { type RouteCtx, error, json, readBodyOrEmpty, readBodyTolerant } from "./context.js";
@@ -24,8 +23,6 @@ function answerFailure(res: http.ServerResponse, err: unknown): void {
     // and a code, so the page can tell it from a save that did not happen: the
     // config it holds is out of date either way.
     error(res, err.message, 500, "groups-not-cleared");
-  } else if (err instanceof MessageRefused) {
-    error(res, err.message);
   } else {
     throw err;
   }
