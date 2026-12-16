@@ -1,14 +1,5 @@
-// The exact set of layout object types, for tests only.
-//
-// Five guards across main and renderer each pinned this set with a bare count
-// (`assert.equal(types.length, 62)`), and every one of them lived on the same
-// line two branches would touch when each added a type — a guaranteed merge
-// conflict, and a count that cannot tell an add plus a remove from no change.
-//
-// One list here, sorted, one entry per line, replaces all five. Two branches
-// adding different types touch different lines and merge cleanly; the rare
-// same-line collision resolves as "keep both". Each guard asserts the
-// registry's keys, sorted, equal this list exactly.
+// The exact layout object types for the registry guards, sorted one per line.
+// Separate entries let additions merge without editing a shared count.
 export const LAYOUT_OBJECT_TYPES = [
   "baptism-timer",
   "brand-logo",
