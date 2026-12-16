@@ -1,13 +1,4 @@
-// git-strategy.ts — updating a source checkout.
-//
-// This is the behaviour the app has always had, moved behind the interface
-// unchanged: scripts/update.sh pulls, reinstalls if the lockfile moved, builds,
-// and kills the server so the service manager relaunches it.
-//
-// Worth preserving deliberately: update.sh does every slow step while the server
-// keeps serving and signals it only as its final action. Displays stay up for the
-// whole pull and build; the outage is one restart. Every other strategy follows
-// that same ordering.
+// Every slow step runs while the server is serving. The kill comes last.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -20,7 +11,6 @@ export class GitStrategy implements UpdateStrategy {
 
   constructor(
     private readonly appRoot: string,
-    /** Injected so the Windows branch is reachable from a test on any host. */
     private readonly platform: NodeJS.Platform = process.platform,
     private readonly exists: (p: string) => boolean = fs.existsSync,
   ) {}
@@ -48,8 +38,6 @@ export class GitStrategy implements UpdateStrategy {
       STAGE_UPDATE_DEFER_RESTART: o.deferRestart ? "1" : "",
       ...(o.version ? { STAGE_UPDATE_TAG: o.version } : {}),
     };
-    // update.ps1 is PowerShell, not bash. The pre-refactor updater branched on
-    // platform here; losing that would break Windows checkouts silently.
     if (this.platform === "win32") {
       return {
         command: "powershell.exe",
