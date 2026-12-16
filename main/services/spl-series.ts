@@ -41,8 +41,8 @@ export interface SplBucket {
 export const MAX_BUCKETS = 2000;
 
 /** Bucket sizes a caller may ask for, in seconds. */
-export const MIN_BUCKET_SEC = 1;
-export const MAX_BUCKET_SEC = 600;
+const MIN_BUCKET_SEC = 1;
+const MAX_BUCKET_SEC = 600;
 
 /**
  * The bucket width actually used: the one asked for, widened until the window
@@ -52,10 +52,10 @@ export const MAX_BUCKET_SEC = 600;
  * its first 100 minutes and say nothing about it — a chart that silently stops
  * before the sermon is worse than a coarser one.
  */
-export function bucketSecFor(spanMs: number, requestedSec: number, maxBuckets = MAX_BUCKETS): number {
+export function bucketSecFor(spanMs: number, requestedSec: number): number {
   const asked = clampBucketSec(requestedSec);
   if (!(spanMs > 0)) return asked;
-  const needed = Math.ceil(spanMs / 1000 / maxBuckets);
+  const needed = Math.ceil(spanMs / 1000 / MAX_BUCKETS);
   return Math.max(asked, needed);
 }
 
@@ -105,13 +105,16 @@ export function bucketSeries(rows: readonly ArchiveRow[], metric: string, bucket
   }
   if (!Number.isFinite(anchor)) return [];
 
-  const open = new Map<number, { max: number; leq: number | null; count: number }>();
+  const open = new Map<number, { max: number; leq: number; count: number }>();
   for (const row of rows) {
     if (!usable(row, metric)) continue;
     const v = Number(row[metric]);
     const index = Math.floor((Date.parse(row.at as string) - anchor) / width);
-    let b = open.get(index);
-    if (!b) open.set(index, (b = { max: v, leq: null, count: 0 }));
+    const b = open.get(index);
+    if (!b) {
+      open.set(index, { max: v, leq: v, count: 1 });
+      continue;
+    }
     b.max = Math.max(b.max, v);
     b.leq = addLeqSample(b.leq, b.count, v);
     b.count += 1;
@@ -119,7 +122,6 @@ export function bucketSeries(rows: readonly ArchiveRow[], metric: string, bucket
 
   const out: SplBucket[] = [];
   for (const [index, b] of open) {
-    if (b.leq == null) continue;
     out.push({ t: anchor + index * width, max: round2(b.max), avg: round2(b.leq) });
   }
   // A Map iterates in insertion order, which is file order. Sorted, because an
