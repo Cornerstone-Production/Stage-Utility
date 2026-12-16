@@ -28,20 +28,7 @@ export interface StoredLogLine {
 }
 
 export interface LogLine extends StoredLogLine {
-  /**
-   * Monotonic, per-process, assigned in push() and never reused.
-   *
-   * It exists so /log can poll incrementally. The viewer refetched the whole
-   * buffer every 2 seconds; measured on a freshly booted server that is already
-   * 140 KB, and a full 10,000-line buffer projects to ~1.5 MB — per poll, per
-   * open tab, off a Raspberry Pi. `?since=` turns the steady state into a few
-   * hundred bytes.
-   *
-   * Deliberately NOT persisted: on replay the lines are pushed back through
-   * push() and get fresh numbers, so a seq always means the same line for as
-   * long as a client's connection to THIS process lasts, and never survives a
-   * restart to mean something else.
-   */
+  /** Per-process, never persisted: lets /log poll with ?since=. Replayed lines get fresh numbers. */
   seq: number;
 }
 
@@ -101,11 +88,7 @@ export function getLogLines(): LogLine[] {
   return lines.slice();
 }
 
-/** How many warnings and errors the buffer is currently holding.
- *
- *  Counted here rather than by copying the buffer out to count it: /log asks on
- *  every 2-second poll, and slicing 10,000 objects to look at one field of each
- *  would give back most of what `?since=` just saved. */
+/** Warnings and errors held. Counted in place, not by copying the buffer: asked on every poll. */
 export function getLevelCounts(): { errors: number; warnings: number } {
   let errors = 0;
   let warnings = 0;
@@ -144,17 +127,7 @@ export function getLogSince(since: number | null): LogSlice {
 
   if (since === null || !Number.isFinite(since) || since < 0) return everything();
 
-  // A cursor from BEFORE a restart. seq is per-process and starts again at 1, so
-  // a cursor ABOVE the newest line cannot be a position in this buffer at all —
-  // and the viewer never notices, because a poll that returns nothing takes its
-  // early-out and leaves `since` where it was. The page then sits silent with its
-  // header still ticking, and once the new process has logged past that number it
-  // starts appending, having dropped every line in between. This is the surface
-  // CLAUDE.md points at for production evidence, and it broke precisely when
-  // somebody had left it open across the restart they were investigating.
-  //
-  // Answered as a reset — the same signal the client already handles for
-  // eviction — which puts its cursor back into this process's numbering.
+  // A cursor above the newest seq is from before a restart: answer with a reset.
   if (since > latestSeq) return everything();
 
   if (lines.length > 0 && since + 1 < oldest) return everything();
