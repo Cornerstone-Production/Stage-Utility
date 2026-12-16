@@ -2554,7 +2554,7 @@ export async function loadProcessedAttachment(
   } catch (err) {
     // Say which of the two ended it: the timer is ours, the signal is the caller's.
     if (ctl.signal.aborted && !how.signal?.aborted) {
-      throw new Error(`no answer in ${PLAN_ATTACHMENT_FETCH_TIMEOUT_MS / 1000} s`);
+      throw new Error(`no answer in ${PLAN_ATTACHMENT_FETCH_TIMEOUT_MS / 1000} s`, { cause: err });
     }
     throw err;
   } finally {
