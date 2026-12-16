@@ -10,15 +10,12 @@ import { PULL_START_TIMEOUT_MS } from "../video/reconcile-plan.js";
 import { videoService } from "../video/video-service.js";
 import { type RouteCtx, error, readRawBody } from "./context.js";
 
-/** Mutable so a test can shrink them; production never assigns. */
 export const proxyTimeouts = {
-  /** Past PULL_START_TIMEOUT_MS, so the relay's own "source timed out" (naming the
-   *  device) arrives first. */
+  /** Wait past PULL_START_TIMEOUT_MS so the relay can report its own source timeout first. */
   whepWhip: PULL_START_TIMEOUT_MS + 5_000,
   /** LL-HLS blocking reload holds the request. */
   hls: 30_000,
 };
-/** An SDP offer or answer is a few KB. */
 const MAX_PROXY_BODY_BYTES = 64 * 1024;
 
 /** UUIDs; a `/` would smuggle a second upstream path segment. */
@@ -93,7 +90,6 @@ function reportProxyRecovered(feedId: string): void {
   }
 }
 
-/** Only Content-Type, OBS's WHIP Authorization, and the relay's own HLS cookie. */
 function forwardedHeaders(req: http.IncomingMessage, bodyLength: number | null): http.OutgoingHttpHeaders {
   const headers: http.OutgoingHttpHeaders = {};
   const contentType = req.headers["content-type"];
@@ -153,12 +149,10 @@ function forwardToUpstream(
           return;
         }
         if (rewritten) outHeaders.location = rewritten;
-        // LL-HLS reuses file names across a stream: never cached.
         if (kind === "hls") outHeaders["cache-control"] = "no-store";
         res.writeHead(status, outHeaders);
         upstreamRes.pipe(res);
         upstreamRes.on("error", (err) => {
-          // A relay dying mid-segment is news; the viewer's own departure is not.
           if (!clientGone) reportProxyFailure(outageId, err);
           res.destroy();
           resolve();
@@ -171,7 +165,6 @@ function forwardToUpstream(
       upstreamReq.destroy(new Error("The video relay did not answer in time"));
     });
     upstreamReq.on("error", (err) => {
-      // The viewer left first (the close handler destroyed this request): nothing to report or answer.
       if (clientGone) {
         resolve();
         return;
@@ -181,7 +174,6 @@ function forwardToUpstream(
       else error(res, errorMessage(err), 502);
       resolve();
     });
-    // A viewer gone mid-stream must not leave the upstream half running.
     res.on("close", () => {
       clientGone = true;
       upstreamReq.destroy();
@@ -206,7 +198,6 @@ export async function videoProxyRoutes(c: RouteCtx): Promise<void> {
     return;
   }
 
-  // HLS is read-only: any other method is refused before the body is read.
   if (parsed.kind === "hls" && method !== "GET" && method !== "HEAD") {
     res.writeHead(405, { "Content-Type": "application/json", Allow: "GET, HEAD" });
     res.end(JSON.stringify({ error: "Method not allowed" }));
