@@ -52,7 +52,7 @@ import { mapLayoutObjects, walkLayoutObjects } from "./layout-walk.js";
 const LEGACY_CARD = { background: "#191919", borderColor: "rgba(255,255,255,0.10)" } as const;
 const CURRENT_CARD = { background: "#141414", borderColor: CARD_HAIRLINE } as const;
 
-const norm = (v?: string) => (v ?? "").replace(/\s+/g, "").toLowerCase();
+const norm = (v?: string | null) => (v ?? "").replace(/\s+/g, "").toLowerCase();
 
 function isLegacyCard(style: LayoutObject["style"]): boolean {
   return norm(style?.background) === LEGACY_CARD.background && norm(style?.borderColor) === LEGACY_CARD.borderColor;

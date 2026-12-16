@@ -25,7 +25,7 @@ import type { CredentialTarget } from "./credential-target.js";
 // sight: this file's callers and its own test read `MASK` from here.
 export { MASK, isMask } from "./mask.js";
 import { foldSecret } from "./credential-fold.js";
-import { MASK, hasSecretValue, isMask, isTypedSecret } from "./mask.js";
+import { MASK, hasSecretValue, isTypedSecret } from "./mask.js";
 
 /** The secrets-store slot for one connection's credentials. Per connection:
  *  two Spectera base stations are two different passwords. */
