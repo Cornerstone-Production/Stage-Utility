@@ -18,6 +18,7 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 tempDataDir("stage-subscribe-", { home: true });
 
 const { RemoteServer } = await import("./remote-server.js");
+const { startEventStream, stopEventStream } = await import("./event-stream.js");
 const { channelReports } = await import("./event-stream.js");
 const { channelNamedByClient, channelSubscriberCount } = await import("./broadcaster.js");
 const { MAX_CHANNELS, MAX_CID_LENGTH, MAX_SUBSCRIBE_BODY_BYTES, MAX_UNCLAIMED, UNCLAIMED_TTL_MS } = await import("./channel-reports.js");
@@ -47,9 +48,12 @@ function openStream(query: string): Promise<{ close(): Promise<void> }> {
 
 before(async () => {
   server = await serveOnSocket(new RemoteServer().handle);
+  // The subscriber counts the reconnect test waits on; RemoteServer.start() installs them.
+  startEventStream();
 });
 
 after(async () => {
+  stopEventStream();
   await server.close();
 });
 

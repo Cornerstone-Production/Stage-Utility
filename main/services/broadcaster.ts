@@ -31,9 +31,9 @@ export function broadcast(channel: string, payload: unknown, serialized?: string
 }
 
 // Lets a producer skip work when nothing is listening to its channel. The transport
-// (event-stream) registers the real check over its connected clients when it loads;
-// in a process that never loads it (a producer's own test) we assume "watched", so
-// producers never wrongly idle.
+// (event-stream) registers the real check over its connected clients when the server
+// starts; until then we assume "watched", so producers never wrongly idle (tests,
+// and the integrations that initialise before the server starts).
 let subscriberCheck: ((channel: string) => boolean) | null = null;
 export function setSubscriberCheck(fn: (channel: string) => boolean): void {
   subscriberCheck = fn;

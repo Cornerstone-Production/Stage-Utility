@@ -308,17 +308,11 @@ export function hasNamedSubscriber(channel: string): boolean {
   }
   return false;
 }
-// At load, not in startEventStream(): none of it needs a listening socket, a test
-// of the wiring can drive handleRequest() without binding a port, and a server
-// started again after a stop does not register a second broadcast listener, which
-// sent every frame twice.
+// At load, not in startEventStream(): neither needs a listening socket, a test of
+// the wiring can drive handleRequest() without binding a port, and a server started
+// again after a stop does not register a second broadcast listener, which sent
+// every frame twice.
 setNamedSubscriberCheck(hasNamedSubscriber);
-// Let producers idle when nothing is watching their channel: true if any client
-// is subscribed to it, or any client hasn't reported a filter yet (wants all).
-setSubscriberCheck((channel) => countSubscribers(channel) > 0);
-// The same walk, counted. A producer that names its subscriber count in the
-// log needs the number; everything else asks the boolean above.
-setSubscriberCount(countSubscribers);
 addBroadcastListener((channel, payload, serialized) => {
   // Poll clients collect from a replay buffer rather than a held stream.
   // A no-op when none are attached, so an appliance with only SSE clients
@@ -492,8 +486,23 @@ function helloSnapshot(): PollFrame[] {
 
 let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
-/** Start the heartbeat. Called by RemoteServer.start(). */
+/**
+ * Install the subscriber checks and start the heartbeat. Called by
+ * RemoteServer.start().
+ *
+ * The checks wait for start(), unlike the listener above: until they are set the
+ * broadcaster answers "watched", and the integrations initialised before the
+ * server starts schedule their next poll on that answer. Set at load, a producer
+ * whose idle cadence is minutes (YouTube's five) would wait that long after a
+ * restart before its first live poll. Setting them twice is harmless.
+ */
 export function startEventStream(): void {
+  // Let producers idle when nothing is watching their channel: true if any client
+  // is subscribed to it, or any client hasn't reported a filter yet (wants all).
+  setSubscriberCheck((channel) => countSubscribers(channel) > 0);
+  // The same walk, counted. A producer that names its subscriber count in the
+  // log needs the number; everything else asks the boolean above.
+  setSubscriberCount(countSubscribers);
   // Heartbeat: ping every open stream so idle intermediaries don't drop it and so
   // half-open/stalled clients get reaped (write fails or backs up → dropped).
   heartbeatTimer = setInterval(writeSseHeartbeats, SSE_HEARTBEAT_MS);
