@@ -1,12 +1,6 @@
-// tsl-service.ts — Pushes live people counts to a Ross multiviewer as on-tile
-// text using the TSL UMD 3.1 protocol over TCP.
-//
-// RossTalk can't set arbitrary multiviewer text — TSL UMD is the protocol that
-// overwrites a tile's source label. Each "feed" maps a count (attendance or
-// occupancy, building total or one zone) to a TSL display address; on every
-// people:count update (and a periodic refresh so the label persists) we format
-// the number and send an 18-byte TSL 3.1 packet per feed.
-//
+// Pushes live people counts to a Ross multiviewer as on-tile text over TCP
+// (TSL UMD 3.1; RossTalk cannot set arbitrary text). Each feed maps a count to a
+// TSL display address, re-sent periodically so the label persists.
 // TSL 3.1 packet (zero-dep): [ 0x80|address ][ control ][ 16 ASCII bytes ]
 //   header  = display address 0..126 + 0x80
 //   control = bits0-3 tally, bits4-5 brightness (11 = full = 0x30), bits6-7 = 0
