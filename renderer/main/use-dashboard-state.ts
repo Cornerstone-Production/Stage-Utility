@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
-import { invoke, onNotification } from "../lib/api";
+import { applyReplyUnlessPushed, invoke, onNotification } from "../lib/api";
 import { useStageState } from "./use-stage-state";
 import { useStatusChannel, type StatusChannelResult } from "./use-status-channel";
 
@@ -46,13 +46,17 @@ export function useDashboardState(): UseDashboardStateResult {
   // way or the other whatever the server does. (The failure itself is still not
   // reported here — it never was; a PCO that is down is surfaced on the
   // Integrations page, which is where an operator can act on it.)
+  //
+  // With no rev, the read is ordered against the pushes by when it went out: a
+  // live push that lands while it is out is as new as its answer or newer, so
+  // the answer is then dropped (a replay, an older cached frame, does not count).
   useEffect(() => {
     let cancelled = false;
-    invoke<PcoLiveDTO | null>("pco:getLive")
-      .then((l) => {
-        if (cancelled) return;
-        if (l) setPcoLive(l);
-        setPcoLiveKnown(true);
+    applyReplyUnlessPushed("pco:live", () => invoke<PcoLiveDTO | null>("pco:getLive"), (l) => {
+      if (!cancelled && l) setPcoLive(l);
+    })
+      .then(() => {
+        if (!cancelled) setPcoLiveKnown(true);
       })
       .catch(() => { if (!cancelled) setPcoLiveKnown(true); });
     return () => { cancelled = true; };
@@ -95,8 +99,10 @@ export function usePropInstances(enabled = true): PropInstancesDTO | null {
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
-    invoke<PropInstancesDTO>("propresenter:getInstances")
-      .then((d) => { if (!cancelled && d) setInstances(d); })
+    // Ordered against the pushes as pco:live is, above: no rev on either.
+    applyReplyUnlessPushed("propresenter:instances", () => invoke<PropInstancesDTO>("propresenter:getInstances"), (d) => {
+      if (!cancelled && d) setInstances(d);
+    })
       .catch(() => { /* not configured yet — ignore */ });
     return () => { cancelled = true; };
   }, [enabled]);
