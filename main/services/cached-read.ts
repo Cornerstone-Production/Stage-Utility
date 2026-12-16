@@ -28,7 +28,7 @@ export class CachedRead<T> {
 
   /**
    * The cached answer while it is fresh, else the read already out, else a new
-   * one, with when it was read. `force` drops what there is first, as
+   * one, with when it began. `force` drops what there is first, as
    * invalidate() does. A read that lands after an invalidate() is given up for
    * one fresh read, once: a cache invalidated on every round would otherwise
    * never answer.
@@ -57,10 +57,14 @@ export class CachedRead<T> {
 
   private start(): Promise<{ at: number; value: T }> {
     const generation = this.generation;
+    // When the read BEGAN, not when it landed: the values are as old as the start
+    // of the read, and a slow one stamped at its end stays cached for a whole ttl
+    // longer than it was fresh.
+    const at = this.now();
     const read: Promise<{ at: number; value: T }> = this.opts
       .read()
       .then((value) => {
-        const entry = { at: this.now(), value };
+        const entry = { at, value };
         if (generation === this.generation && (this.opts.keep?.(value) ?? true)) this.cached = entry;
         return entry;
       })

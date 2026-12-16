@@ -44,6 +44,7 @@ import {
   type PairHalf,
   importedCueNames,
   importedCues,
+  togglePairSlug,
 } from "./companion-export.js";
 import { sameJson } from "./canonical-json.js";
 import { encodeAliases, nextAliases } from "./cue-aliases.js";
@@ -289,6 +290,7 @@ function renamePass(
     for (const alias of c.aliases) if (!held.has(alias)) held.set(alias, c.ruleId);
   }
   const wouldBe = importedCues(buttons);
+  const relabelledByRule = new Map(relabelled.map((r) => [r.ruleId, r]));
 
   // The candidates: a relabelled button whose cue was named after it and whose
   // new label yields a different, usable name.
@@ -297,9 +299,19 @@ function renamePass(
     const cue = byRuleId.get(r.ruleId);
     if (!cue?.name) continue;
     const target = wouldBe.get(`${r.button.page}:${r.button.row}:${r.button.col}`);
-    if (!target?.slug || target.slug === cue.name) continue;
-    if (!importedCueNames(r.was.label, r.button.pageName).includes(cue.name)) continue;
-    candidates.push({ cue, was: r.was, button: r.button, slug: target.slug, pair: target.pair });
+    if (!target?.slug) continue;
+
+    // Both halves of a toggle are fingerprinted against the same button.
+    const half = pairHalfOf(cue.name);
+    const partnerId = half && held.get(`${half.base}_${half.other}`);
+    const partner = partnerId ? relabelledByRule.get(partnerId) : undefined;
+    const toggle = partner?.button === r.button && partner.was.label === r.was.label ? half : null;
+    const pair = toggle
+      ? { base: target.pair?.base ?? togglePairSlug(target.slug, r.button.label), half: toggle.half }
+      : target.pair;
+    const slug = pair ? `${pair.base}_${pair.half}` : target.slug;
+    if (slug === cue.name || !importedCueNames(r.was.label, r.button.pageName, toggle?.half).includes(cue.name)) continue;
+    candidates.push({ cue, was: r.was, button: r.button, slug, pair });
   }
 
   const claimed = new Set<string>();
@@ -371,11 +383,11 @@ interface Candidate {
 }
 
 /** `projectors_on` -> the pair's base and the other half's suffix, or null. */
-function pairHalfOf(name: string): { base: string; other: PairHalf } | null {
+function pairHalfOf(name: string): { base: string; half: PairHalf; other: PairHalf } | null {
   for (const [half, other] of [["on", "off"], ["off", "on"]] as const) {
     if (name.endsWith(`_${half}`)) {
       const base = name.slice(0, -`_${half}`.length);
-      if (base) return { base, other };
+      if (base) return { base, half, other };
     }
   }
   return null;

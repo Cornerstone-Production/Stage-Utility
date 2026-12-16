@@ -312,6 +312,10 @@ function outputTriggers(spec: {
       params: [],
       help: started.help,
       didFire: (prev, next) => {
+        // Both halves refuse an unreachable side. A drop publishes every output
+        // as false, so the first poll after the reconnect reads false -> true
+        // with nothing having started: that is unknown becoming known, not an edge.
+        if (!reachable(prev) || !reachable(next)) return false;
         return read(prev) !== true && read(next) === true;
       },
     }),
@@ -377,40 +381,19 @@ function recorderTriggers(
 }
 
 /**
- * Went-live / went-offline for one streaming platform.
- *
- * Same shape and the same refusal as the OBS output pair: a platform that has
- * gone unreachable reports `live: false`, and treating that as "the stream
- * stopped" would fire a stop rule because an API call timed out. On a Sunday
- * that could kill a recording or drop a scene while the service is still going
- * out. Unknown is not a value.
+ * Went-live / went-offline for one streaming platform: the same pair as an OBS
+ * output, reading `live`. A platform that has gone unreachable reports
+ * `live: false`, so neither edge may be read across a drop.
  */
 function streamTriggers(platform: string, channel: string, label: string): Record<string, TriggerDef> {
-  const asStream = (v: unknown) => (v ?? {}) as { connected?: boolean; live?: boolean };
-  return {
-    [`${platform}.went-live`]: def({
-      id: `${platform}.went-live`,
-      label: `${label} goes live`,
-      channel,
-      params: [],
-      help: `${label} reports the stream is live.`,
-      didFire: (prev, next) => {
-        return asStream(prev).live !== true && asStream(next).live === true;
-      },
-    }),
-    [`${platform}.went-offline`]: def({
-      id: `${platform}.went-offline`,
-      label: `${label} stops streaming`,
-      channel,
-      params: [],
-      help: `Does not fire when ${label} simply becomes unreachable — unreachable is unknown, not stopped.`,
-      didFire: (prev, next) => {
-        const n = asStream(next);
-        if (n.connected === false) return false;
-        return asStream(prev).live === true && n.live === false;
-      },
-    }),
-  };
+  return outputTriggers({
+    channel,
+    read: (snap) => (snap as { live?: boolean } | null | undefined)?.live,
+    reachable: (snap) => (snap as { connected?: boolean } | null | undefined)?.connected !== false,
+    device: label,
+    started: { id: `${platform}.went-live`, label: `${label} goes live`, help: `${label} reports the stream is live.` },
+    stopped: { id: `${platform}.went-offline`, label: `${label} stops streaming` },
+  });
 }
 
 // ── Inbound OSC ─────────────────────────────────────────────────────────────
@@ -828,6 +811,7 @@ export const AUTOMATION_TRIGGERS: Record<string, TriggerDef> = externKeyed({
         key: "argument",
         label: "Argument",
         type: "number",
+        integer: true,
         min: 0,
         max: 7,
         optional: true,
@@ -880,9 +864,11 @@ export const AUTOMATION_TRIGGERS: Record<string, TriggerDef> = externKeyed({
       // EQUALS is an edge too: the value must have CHANGED into a match. The
       // channel re-sends every address whenever any one of them moves, so a
       // level test would fire this rule every time somebody touched a fader
-      // somewhere else on the desk. An absent `before` counts as changed — the
-      // first time an address appears with the value is the moment it happened.
-      return before !== after && oscEquals(after, params.value);
+      // somewhere else on the desk. "Changed into" is judged by the rule's own
+      // comparison, not by identity: 1 becoming "1.0" or true, or "ON" becoming
+      // "on", was already a match and is no edge. An absent `before` matches
+      // nothing, so the first time an address appears with the value fires.
+      return !oscEquals(before, params.value) && oscEquals(after, params.value);
     },
   }),
 
@@ -944,6 +930,7 @@ export const AUTOMATION_TRIGGERS: Record<string, TriggerDef> = externKeyed({
         key: "minutes",
         label: "Minutes before",
         type: "number",
+        integer: true,
         min: 1,
         max: 1440,
         help: "Keep this inside the reconnect lead time (Advanced) or the gear may still be off.",
@@ -1100,7 +1087,7 @@ export const AUTOMATION_TRIGGERS: Record<string, TriggerDef> = externKeyed({
     label: "A pack's battery falls below",
     channel: "slots:devices",
     params: [
-      { key: "threshold", label: "Battery (%)", type: "number", min: 0, max: 100 },
+      { key: "threshold", label: "Battery (%)", type: "number", integer: true, min: 0, max: 100 },
       { key: "slot", label: "Mic", type: "string", optional: true, help: "The device's name, as its receiver channel names it. Leave blank for any." },
     ],
     help: "A pack going offline does not fire this — a missing reading is unknown, not low.",
@@ -1114,7 +1101,7 @@ export const AUTOMATION_TRIGGERS: Record<string, TriggerDef> = externKeyed({
     label: "A pack's RF falls below",
     channel: "slots:devices",
     params: [
-      { key: "threshold", label: "RF bars", type: "number", min: 0, max: 5 },
+      { key: "threshold", label: "RF bars", type: "number", integer: true, min: 0, max: 5 },
       { key: "slot", label: "Mic", type: "string", optional: true, help: "The device's name, as its receiver channel names it. Leave blank for any." },
     ],
     help: "A pack going offline does not fire this — a missing reading is unknown, not low.",
@@ -1127,7 +1114,7 @@ export const AUTOMATION_TRIGGERS: Record<string, TriggerDef> = externKeyed({
     id: "service.running-over",
     label: "The service runs over plan by",
     channel: "service-timeline:history",
-    params: [{ key: "minutes", label: "Minutes over", type: "number", min: 1, max: 120 }],
+    params: [{ key: "minutes", label: "Minutes over", type: "number", integer: true, min: 1, max: 120 }],
     help: "Measured across finished items, so it is checked as each item ends. Only ever measured within one service.",
     didFire: (prev, next, params) => {
       // Both readings must be the SAME occurrence. This channel carries any
@@ -1226,6 +1213,7 @@ export const AUTOMATION_TRIGGERS: Record<string, TriggerDef> = externKeyed({
         key: "offsetMinutes",
         label: "Offset (minutes)",
         type: "number",
+        integer: true,
         min: -720,
         max: 720,
         help: "Negative fires before, positive after.",

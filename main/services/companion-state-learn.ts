@@ -138,13 +138,17 @@ export interface CandidateObservation {
   /** What it held once the device settled after an OFF press, or absent. */
   off?: string;
   /**
-   * Every distinct value it has ever settled to, in the order first seen.
+   * Every distinct value it has held at either end of a press that moved it,
+   * in the order first seen: what it read before the press and what it settled
+   * to.
    *
    * A candidate that has taken THREE values is not a two-state variable and is
    * disqualified — a clock, a counter, a scene name. Without this, a `status`
    * variable reading `Standby`, `Warming`, `Active` would bind on the first
    * ON/OFF pair of readings and then read unknown every time the device passed
-   * through the third.
+   * through the third. A value passed through inside one press's window is not
+   * recorded, so a device that goes Stopped, Starting, Recording on ON still
+   * binds Recording / Stopped.
    */
   values: string[];
 }
@@ -337,7 +341,10 @@ export interface Observation {
   want: "on" | "off";
   /** Value per candidate ref as read at the start of the window. */
   before: ReadonlyMap<string, string>;
-  /** Value per candidate ref as read once it settled, or absent when unread. */
+  /**
+   * Value per candidate ref as last read in the window, which is what the
+   * device settled to, or absent when unread.
+   */
   after: ReadonlyMap<string, string>;
 }
 
@@ -365,7 +372,7 @@ export interface LearnOutcome {
  * enough.
  *
  * A candidate is a HIT for this press when its value CHANGED between the two
- * reads. A press that moved nothing is still an attempt — a pair pressed OFF
+ * reads (before, and settled). A press that moved nothing is still an attempt — a pair pressed OFF
  * while its device was already off is the ordinary case, and it has to cost
  * something or a pair that will never learn probes forever.
  *
@@ -395,7 +402,7 @@ export function observePress(
     if (before === after) continue;
     const entry = observed.get(ref) ?? { values: [] };
     entry[observation.want] = after;
-    if (!entry.values.includes(after)) entry.values.push(after);
+    for (const seen of [before, after]) if (!entry.values.includes(seen)) entry.values.push(seen);
     observed.set(ref, entry);
   }
 
@@ -434,8 +441,9 @@ export function observePress(
 /**
  * Has this candidate earned a binding?
  *
- * Moved in BOTH directions, to two values that differ, and never to a third.
- * The third-value clause is what keeps a three-state `status` out: it would
+ * Moved in BOTH directions, to two values that differ, and never to a third
+ * resting value (either end of a press counts, so a window that ended on a
+ * transient reads as three values and does not bind). The third-value clause is what keeps a three-state `status` out: it would
  * otherwise be bound on its first two readings and read unknown every time the
  * device passed through the state nobody saw.
  */

@@ -32,6 +32,7 @@ import {
   learnableConnections,
 } from "./companion-state-source.js";
 import { collapse, slugForCue } from "./cue-slug.js";
+import { firstFree } from "./first-free.js";
 import { isRecord } from "../types/is-record.js";
 
 /** One pressable Companion button, at the coordinates the press API takes. */
@@ -162,6 +163,11 @@ const rec = (v: unknown): Record<string, unknown> =>
 
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 
+/** Layers the style draws, in export order. */
+export function enabledLayers(style: Record<string, unknown>): Record<string, unknown>[] {
+  return arr(style.layers).map(rec).filter((layer) => rec(layer.enabled).value !== false);
+}
+
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 
 /** The Companion build string from an export, or null. */
@@ -181,8 +187,7 @@ function textPartsOf(control: Record<string, unknown>): TextPart[] {
   const style = rec(control.style);
   const parts: TextPart[] = [];
   if (typeof style.text === "string") parts.push({ text: style.text, expression: false });
-  for (const layer of arr(style.layers)) {
-    const l = rec(layer);
+  for (const l of enabledLayers(style)) {
     if (l.type !== "text") continue;
     const t = l.text;
     if (typeof t === "string") parts.push({ text: t, expression: false });
@@ -191,7 +196,7 @@ function textPartsOf(control: Record<string, unknown>): TextPart[] {
   return parts;
 }
 
-/** Every text a button draws, joined — 5.x text layers first, 3.x flat style too. */
+/** The drawn text joined and collapsed into the button's label. */
 function labelOf(control: Record<string, unknown>): string {
   return collapse(textPartsOf(control).map((p) => p.text).join(" "));
 }
@@ -263,9 +268,8 @@ const PT_TO_PERCENT = 100 / 60;
  */
 function textLayoutOf(control: Record<string, unknown>): { size: number | null; halign: TextAlign | null; valign: TextVAlign | null } {
   const style = rec(control.style);
-  for (const layer of arr(style.layers)) {
-    const l = rec(layer);
-    if (l.type !== "text" || rec(l.enabled).value === false) continue;
+  for (const l of enabledLayers(style)) {
+    if (l.type !== "text") continue;
     const t = rec(l.text);
     if (typeof l.text !== "string" && !(typeof t.value === "string" && t.value.trim() !== "")) continue;
     const fs = rec(l.fontsize);
@@ -449,10 +453,8 @@ function hexOf(value: unknown): string | null {
  */
 function layerColor(control: Record<string, unknown>, layerType: "box" | "text"): string | null {
   const style = rec(control.style);
-  for (const layer of arr(style.layers)) {
-    const l = rec(layer);
+  for (const l of enabledLayers(style)) {
     if (l.type !== layerType) continue;
-    if (rec(l.enabled).value === false) continue;
     const c = rec(l.color);
     if (c.isExpression === true) return null;
     return hexOf(c.value);
@@ -468,8 +470,7 @@ function layerColor(control: Record<string, unknown>, layerType: "box" | "text")
  * name this server cannot draw. Only the first is returned.
  */
 function iconOf(control: Record<string, unknown>): string | null {
-  for (const layer of arr(rec(control.style).layers)) {
-    const l = rec(layer);
+  for (const l of enabledLayers(rec(control.style))) {
     if (l.type !== "image") continue;
     const v = rec(l.base64Image).value;
     if (typeof v === "string" && v.startsWith("data:image/")) return v;
@@ -586,8 +587,8 @@ function styleSourceOf(control: Record<string, unknown>): string | null {
  * A control's look as Companion draws it. A button using another button's style
  * (feedback `bank_style`) is drawn with the look of the button at that location, and
  * its own layers are blank, so the key and its label are those of the source,
- * followed through a chain. A missing target, a target that is not a button, and a chain
- * deeper than MAX_STYLE_DEPTH (which is what a cycle is) leave the control's own look.
+ * followed through a chain. A chain deeper than MAX_STYLE_DEPTH (including a cycle)
+ * falls back to the original control's own look.
  */
 function lookOf(control: Record<string, unknown>, index: ControlIndex) {
   let current = control;
@@ -595,7 +596,8 @@ function lookOf(control: Record<string, unknown>, index: ControlIndex) {
     const at = styleSourceOf(current);
     if (at === null) return ownLookOf(current);
     const next = index.get(at);
-    if (!next || !isPressable(next)) return ownLookOf(control);
+    // Companion's rendering of a broken chain is unverified.
+    if (!next || !isPressable(next)) return ownLookOf(current);
     current = next;
   }
   return ownLookOf(control);
@@ -916,22 +918,14 @@ export function isSuggestedPair(pair: CompanionPair): boolean {
  * `projectors` from being page-qualified by a single button labelled
  * "Projectors", which collides with neither half.
  *
- * Only the CLASHING offers grow a prefix. Naming every cue after its page would
- * make `main_tvs_pjs_projectors_on` the normal case, which is a thing nobody will
- * say out loud.
+ * If qualifying by page still leaves a collision, a number goes before the
+ * qualified name. This also keeps a button's trailing direction word available
+ * for togglePairSlug to strip when the button is imported as a toggle.
  */
 export interface CueSlugs {
-  /** A pair's base name, keyed `<page>:<base slug>`. The halves add `_on`/`_off`. */
-  pairs: Map<string, string>;
-  /**
-   * A single button's whole cue name, keyed `<page>:<row>:<col>`.
-   *
-   * Keyed by COORDINATES rather than by slug, because two buttons on the same
-   * page can perfectly well carry the same label — and unlike a pair, there is
-   * nothing else to tell them apart. Both get the same name, and the second is
-   * skipped on import and reported, which is the honest answer: nothing here
-   * can name them differently.
-   */
+  /** A pair's base name, keyed by the pair itself. The halves add `_on`/`_off`. */
+  pairs: Map<CompanionPair, string>;
+  /** A single button's whole cue name, keyed `<page>:<row>:<col>`. */
   buttons: Map<string, string>;
 }
 
@@ -941,11 +935,9 @@ export function cueSlugs(
 ): CueSlugs {
   /** One offer, reduced to the names it would claim and how to qualify them. */
   interface Offer {
-    key: string;
-    kind: "pair" | "button";
+    key: CompanionPair | string;
     base: string;
-    /** The cue names this offer would create. Empty when it would create none. */
-    names: string[];
+    suffixes: string[];
     pageName: string;
   }
 
@@ -953,10 +945,9 @@ export function cueSlugs(
   for (const p of pairs) {
     const base = slugForCue(p.base);
     offers.push({
-      key: `${p.page}:${base}`,
-      kind: "pair",
+      key: p,
       base,
-      names: base ? [`${base}_on`, `${base}_off`] : [],
+      suffixes: base ? ["_on", "_off"] : [],
       pageName: p.pageName,
     });
   }
@@ -964,24 +955,38 @@ export function cueSlugs(
     const base = slugForCue(b.label);
     offers.push({
       key: `${b.page}:${b.row}:${b.col}`,
-      kind: "button",
       base,
-      names: base ? [base] : [],
+      suffixes: base ? [""] : [],
       pageName: b.pageName,
     });
   }
 
   const counts = new Map<string, number>();
   for (const offer of offers) {
-    for (const name of offer.names) counts.set(name, (counts.get(name) ?? 0) + 1);
+    for (const suffix of offer.suffixes) {
+      const name = offer.base + suffix;
+      counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
   }
 
-  const out: CueSlugs = { pairs: new Map(), buttons: new Map() };
-  for (const offer of offers) {
-    const clashes = offer.names.some((n) => (counts.get(n) ?? 0) > 1);
+  const proposed = offers.map((offer) => {
+    const clashes = offer.suffixes.some((suffix) => (counts.get(offer.base + suffix) ?? 0) > 1);
     const page = slugForCue(offer.pageName);
-    const unique = clashes && page ? `${page}_${offer.base}` : offer.base;
-    (offer.kind === "pair" ? out.pairs : out.buttons).set(offer.key, offer.base ? unique : "");
+    return { ...offer, preferred: clashes && page ? `${page}_${offer.base}` : offer.base, clashes };
+  });
+  // Keep plain names first, then resolve page-qualified ties in offer order.
+  proposed.sort((a, b) => Number(a.clashes) - Number(b.clashes));
+  const reserved = new Set(proposed.flatMap(({ preferred, suffixes }) => suffixes.map((s) => preferred + s)));
+  const used = new Set<string>();
+  const out: CueSlugs = { pairs: new Map(), buttons: new Map() };
+  for (const { key, preferred, suffixes } of proposed) {
+    const unique = firstFree(preferred, (candidate) => suffixes.some((suffix) => {
+      const name = candidate + suffix;
+      return used.has(name) || (candidate !== preferred && reserved.has(name));
+    }), (base, n) => `${n}_${base}`);
+    for (const suffix of suffixes) used.add(unique + suffix);
+    if (typeof key === "string") out.buttons.set(key, unique);
+    else out.pairs.set(key, unique);
   }
   return out;
 }
@@ -1035,7 +1040,7 @@ export function importedCues(buttons: readonly CompanionButton[]): Map<string, I
   const singles = singleButtons(buttons, pairs);
   const slugs = cueSlugs(pairs, singles);
   for (const p of pairs) {
-    const base = slugs.pairs.get(`${p.page}:${slugForCue(p.base)}`) ?? "";
+    const base = slugs.pairs.get(p) ?? "";
     for (const [half, button] of [["on", p.on], ["off", p.off]] as const) {
       out.set(key(button), {
         slug: base ? `${base}_${half}` : "",
@@ -1063,9 +1068,10 @@ export function importedCues(buttons: readonly CompanionButton[]): Map<string, I
  * afterwards. Whether a slug needed its page name in front of it depended on the
  * whole export at the time, and a pair is named from its shared BASE with an
  * `_on`/`_off` suffix — so "Rig Startup" is `rig_on`, not `rig_startup`. Both
- * spellings, with and without the page, count as named after the button.
+ * spellings, with and without the page, count as named after the button. When
+ * both halves press one toggle button, either half uses the toggle's base.
  */
-export function importedCueNames(label: string, pageName: string): string[] {
+export function importedCueNames(label: string, pageName: string, toggleHalf?: PairHalf): string[] {
   const page = slugForCue(pageName);
   const out = new Set<string>();
   const add = (slug: string): void => {
@@ -1074,7 +1080,14 @@ export function importedCueNames(label: string, pageName: string): string[] {
     if (page) out.add(`${page}_${slug}`);
   };
 
-  add(slugForCue(label));
+  const slug = slugForCue(label);
+  if (toggleHalf) {
+    const base = togglePairSlug(slug, label);
+    if (base) add(`${base}_${toggleHalf}`);
+    return [...out];
+  }
+
+  add(slug);
   const split = splitSuffix(label);
   if (split) {
     const half: PairHalf = SUFFIX_PAIRS.some(([on]) => on === split.suffix) ? "on" : "off";
@@ -1088,14 +1101,14 @@ export function importedCueNames(label: string, pageName: string): string[] {
  *
  * Letters, digits, `_`, `-` and `.`, which is Companion's own rule for the name
  * inside `$(custom:…)`. Bounded in length because the name is pasted into a URL
- * path (`/api/custom-variable/<name>/value`) — that is this app's reason for a
- * cap, not Companion's rule, and 100 is longer than any name a person types.
+ * path (`/api/custom-variable/<name>/value`). Dot-only names are also refused
+ * so a variable name stays a path component.
  *
  * Lives here rather than beside the cue that binds one, because this is the
  * module that knows what Companion's document says. cue-pairs.ts validates a
  * binding with it and companion-api.ts refuses to fetch a name it rejects.
  */
-const COMPANION_VARIABLE_RE = /^[A-Za-z0-9_.-]{1,100}$/;
+const COMPANION_VARIABLE_RE = /^(?!\.+$)[A-Za-z0-9_.-]{1,100}$/;
 
 /** Is this a name Companion could have as a custom variable? */
 export function isCompanionVariableName(name: string): boolean {
