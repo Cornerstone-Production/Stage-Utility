@@ -8,6 +8,7 @@ import { summarizeChangelog } from "../changelog.js";
 import { errorMessage } from "../errors.js";
 import { latestOnTrack, newerThan, unpublishedTags } from "../release-tags.js";
 import { scrubCause } from "../scrub.js";
+import { logUpdateEvent } from "../update-log.js";
 import type { InstallKind } from "./install-kind.js";
 import { CHANGELOG_CAP, NOTES_CAP, type ReleaseInfo } from "./release-check.js";
 import { mergeReleaseSections, parseReleaseIntro, parseReleaseSections, type ReleaseSection } from "./release-notes.js";
@@ -60,8 +61,6 @@ export class GitStrategy implements UpdateStrategy {
 interface CheckoutIo {
   git(args: string[], timeoutMs?: number): Promise<string>;
   fetchReleases(): Promise<ReleaseInfo[]>;
-  /** An [updater] lifecycle line (console and update.log). */
-  log(msg: string): void;
   /** A console warning only. */
   warn(msg: string): void;
 }
@@ -200,7 +199,7 @@ export class CheckoutCheck {
       releases = await this.io.fetchReleases();
     } catch (err) {
       if (!this.publishedReadFailed) {
-        this.io.log(`could not read the published releases; choosing among all tags — ${errorMessage(err)}`);
+        logUpdateEvent(`could not read the published releases; choosing among all tags — ${errorMessage(err)}`);
       }
       this.publishedReadFailed = true;
       return { tags, releases: null };
@@ -210,14 +209,14 @@ export class CheckoutCheck {
     for (const h of held) {
       if (this.heldLogged.has(h.tag)) continue;
       this.heldLogged.add(h.tag);
-      this.io.log(`${h.tag} is tagged but its release is not published yet; waiting for it`);
+      logUpdateEvent(`${h.tag} is tagged but its release is not published yet; waiting for it`);
     }
     const heldSet = new Set(held.map((h) => h.tag));
     const kept = tags.filter((t) => !heldSet.has(t));
     // Holding every tag would leave no target, and no target means the branch
     // tip, unpinned: worse than the held tag. Take the tags as they are, and say so.
     if (held.length > 0 && latestOnTrack(kept, branch) === null) {
-      this.io.log(`no published release on ${branch} is in this checkout's tags; not holding ${held[0].tag}`);
+      logUpdateEvent(`no published release on ${branch} is in this checkout's tags; not holding ${held[0].tag}`);
       return { tags, releases };
     }
     return { tags: kept, releases };

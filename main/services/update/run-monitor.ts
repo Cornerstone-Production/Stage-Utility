@@ -14,6 +14,7 @@ import { parseJson } from "../parse-json.js";
 import { plural } from "../plural.js";
 import { scrubError } from "../scrub.js";
 import { armTimeout, clearedInterval } from "../timers.js";
+import { logUpdateEvent } from "../update-log.js";
 
 /** No progress file change, no log growth, no result, for this long → marked
  *  stalled: the UI leaves "updating" and the log says so. Nothing is killed. */
@@ -71,8 +72,6 @@ const osBootAt = (): number => Date.now() - os.uptime() * 1000;
 
 /** What the monitor needs from the updater that owns the run. */
 export interface RunHost {
-  /** An [updater] lifecycle line. */
-  log(msg: string): void;
   run(): Pick<UpdateStatus, "phase" | "step">;
   /** Set the run's phase and step, and tell every client. */
   set(phase: UpdateStatus["phase"], step: UpdateStatus["step"]): void;
@@ -160,7 +159,7 @@ export class RunMonitor {
   refuseWhileRunning(): void {
     const child = this.applyChild;
     if (child && this.applyChildAlive()) {
-      this.host.log(`refused a new update: the earlier update script (pid ${child.pid}) has not exited yet`);
+      logUpdateEvent(`refused a new update: the earlier update script (pid ${child.pid}) has not exited yet`);
       if (this.stopFailure) throw new Error(this.stopFailure);
       throw new Error("An earlier update is still running; wait for it to finish, then try again.");
     }
@@ -224,7 +223,7 @@ export class RunMonitor {
     for (const raw of fresh.split("\n")) {
       const line = raw.trimEnd();
       if (!line.startsWith("[update]")) continue;
-      this.host.log(line.replace(/^\[update\]\s?/, ""));
+      logUpdateEvent(line.replace(/^\[update\]\s?/, ""));
     }
     return true;
   }
@@ -249,21 +248,21 @@ export class RunMonitor {
       const result = this.readResult();
       if (result && Date.parse(result.finishedAt || "") >= this.applyStartedAt && result.finishedAt !== this.stallMark) {
         this.drainLiveLog();
-        if (markedStalled) this.host.log(`the update marked stalled finished after all (${result.ok ? "ok" : "failed"})`);
+        if (markedStalled) logUpdateEvent(`the update marked stalled finished after all (${result.ok ? "ok" : "failed"})`);
         if (result.ok) {
           if (this.host.restartPending()) {
             // Deferred: nothing is coming to kill this process, and restart()
             // refuses while the phase says "updating".
-            this.host.log("build applied — restart deferred until the operator takes it");
+            logUpdateEvent("build applied — restart deferred until the operator takes it");
             this.host.set("idle", null);
             this.stopProgressPolling();
           } else if (this.host.run().step !== "restarting") {
-            this.host.log("build succeeded — restarting into the new version");
+            logUpdateEvent("build succeeded — restarting into the new version");
             this.host.set("updating", "restarting");
           }
         } else {
           // Failed apply — server lives on. Drop back to idle and show why.
-          this.host.log(`update FAILED — server left running on the current version${result.log ? ` (see update.log)` : ""}`);
+          logUpdateEvent(`update FAILED — server left running on the current version${result.log ? ` (see update.log)` : ""}`);
           this.host.set("idle", null);
           this.stopProgressPolling();
         }
@@ -274,14 +273,14 @@ export class RunMonitor {
       // Against the step it was marked stalled at: the mark clears status.step.
       const advanced = step !== null && step !== (markedStalled ? this.lastStep : this.host.run().step);
       if (advanced) {
-        this.host.log(`step: ${step}`);
+        logUpdateEvent(`step: ${step}`);
         this.host.set(this.host.run().phase, step);
       }
       if (grew || advanced) {
         this.watchdog.touch(Date.now());
         if (markedStalled) {
           // Quiet, not dead: a slow npm ci on a Pi prints nothing until it is done.
-          this.host.log("the update marked stalled is writing again; following it");
+          logUpdateEvent("the update marked stalled is writing again; following it");
           this.stallMark = null;
           this.host.set("updating", step ?? this.lastStep);
         }
@@ -294,7 +293,7 @@ export class RunMonitor {
       if (!this.stopSent && this.watchdog.stalled(Date.now(), this.deps.hardStallMs ?? HARD_STALL_MS)) {
         this.stopSent = true;
         const ceiling = plural(Math.round((this.deps.hardStallMs ?? HARD_STALL_MS) / 60_000), "minute");
-        this.host.log(`the update has written nothing for ${ceiling}, the hard ceiling; stopping it`);
+        logUpdateEvent(`the update has written nothing for ${ceiling}, the hard ceiling; stopping it`);
         this.stopApplyChild();
         if (!this.applyChildAlive()) this.stopProgressPolling();
         return;
@@ -307,7 +306,7 @@ export class RunMonitor {
         const step = this.host.run().step ?? "pull";
         this.lastStep = this.host.run().step;
         const watching = this.applyChildAlive();
-        this.host.log(
+        logUpdateEvent(
           `update STALLED at step ${step} — nothing written for ${silence}` +
             (watching
               ? `; still watching it, and it is stopped after ${plural(Math.round((this.deps.hardStallMs ?? HARD_STALL_MS) / 60_000), "minute")} of silence`
@@ -336,7 +335,7 @@ export class RunMonitor {
     } catch (err) {
       // Not fatal: the phase still drops back to idle in this process. Say so,
       // because the operator's page will then disagree after a reload.
-      this.host.log(`could not record the update's state: ${String(err)}`);
+      logUpdateEvent(`could not record the update's state: ${String(err)}`);
     }
   }
 
@@ -347,7 +346,7 @@ export class RunMonitor {
     if (child === null || child.exited) return false;
     if (child.adopted && !pidAlive(child.pid)) {
       child.exited = true;
-      this.host.log(`the update script from before this server started (pid ${child.pid}) has exited; updates may start again`);
+      logUpdateEvent(`the update script from before this server started (pid ${child.pid}) has exited; updates may start again`);
       this.clearApplyRecord();
       return false;
     }
@@ -374,25 +373,25 @@ export class RunMonitor {
       rec = parseJson(fs.readFileSync(this.applyRecordFile(), "utf8"), "update-script.json") as typeof rec;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
-        this.host.log(`could not read the record of the last update script (${scrubError(err)}); clearing it`);
+        logUpdateEvent(`could not read the record of the last update script (${scrubError(err)}); clearing it`);
         this.clearApplyRecord();
       }
       return;
     }
     const pid = rec.pid;
     if (!Number.isInteger(pid) || (pid as number) <= 1 || typeof rec.bootAt !== "number") {
-      this.host.log("the record of the last update script is not one this build can read; clearing it");
+      logUpdateEvent("the record of the last update script is not one this build can read; clearing it");
       this.clearApplyRecord();
       return;
     }
     const sameBoot = Math.abs((this.deps.bootAt ?? osBootAt)() - rec.bootAt) <= SAME_BOOT_MS;
     if (!sameBoot || !pidAlive(pid as number)) {
-      this.host.log(`cleared the record of an earlier update script (pid ${pid}): it is no longer running`);
+      logUpdateEvent(`cleared the record of an earlier update script (pid ${pid}): it is no longer running`);
       this.clearApplyRecord();
       return;
     }
     this.applyChild = { pid: pid as number, exited: false, adopted: true };
-    this.host.log(`an update script from before this server started (pid ${pid}) is still running; new updates are refused until it exits`);
+    logUpdateEvent(`an update script from before this server started (pid ${pid}) is still running; new updates are refused until it exits`);
     this.watchAdopted();
   }
 
@@ -432,7 +431,7 @@ export class RunMonitor {
     try {
       fs.writeFileSync(this.applyRecordFile(), JSON.stringify({ pid, bootAt: (this.deps.bootAt ?? osBootAt)() }));
     } catch (err) {
-      this.host.log(`could not record the update script's pid (${scrubError(err)}); a restart before it exits will not know it is running`);
+      logUpdateEvent(`could not record the update script's pid (${scrubError(err)}); a restart before it exits will not know it is running`);
     }
   }
 
@@ -440,7 +439,7 @@ export class RunMonitor {
     try {
       fs.rmSync(this.applyRecordFile(), { force: true });
     } catch (err) {
-      this.host.log(`could not clear the record of the last update script (${scrubError(err)})`);
+      logUpdateEvent(`could not clear the record of the last update script (${scrubError(err)})`);
     }
   }
 
@@ -478,25 +477,25 @@ export class RunMonitor {
   private stopApplyChild(): void {
     const child = this.applyChild;
     if (!child || child.exited) {
-      this.host.log("no update script is left to stop");
+      logUpdateEvent("no update script is left to stop");
       return;
     }
     const pid = child.pid;
     if ((this.deps.platform ?? process.platform) === "win32") {
-      this.host.log(`stopping the update script (pid ${pid}) and everything it started`);
+      logUpdateEvent(`stopping the update script (pid ${pid}) and everything it started`);
       (this.deps.execFile ?? execFile)("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, (err) => {
         if (err) this.stopFailed(pid, "taskkill", err);
       });
       return;
     }
     if (!this.signalApplyGroup(pid, "SIGTERM")) return;
-    this.host.log(`stopping the update script (pid ${pid}) and everything it started`);
+    logUpdateEvent(`stopping the update script (pid ${pid}) and everything it started`);
     const graceMs = this.deps.stopGraceMs ?? STOP_GRACE_MS;
     armTimeout(() => {
       // The group, not the leader: a child that outlived its script still holds
       // the tree. A group id is not reused while any member lives.
       if (this.signalApplyGroup(pid, "SIGKILL")) {
-        this.host.log(`the update script (pid ${pid}) was still running ${graceMs / 1000} s after SIGTERM; sent SIGKILL`);
+        logUpdateEvent(`the update script (pid ${pid}) was still running ${graceMs / 1000} s after SIGTERM; sent SIGKILL`);
       }
     }, graceMs).unref?.();
   }
@@ -525,7 +524,7 @@ export class RunMonitor {
     this.stopFailure =
       `${why}. New updates are refused until it exits. End process ${pid} by hand ` +
       `(Task Manager, or kill on Linux and macOS), and updates start again.`;
-    this.host.log(`could not stop the update script (pid ${pid}, ${how}): ${scrubError(err)}; new updates are refused until it exits`);
+    logUpdateEvent(`could not stop the update script (pid ${pid}, ${how}): ${scrubError(err)}; new updates are refused until it exits`);
     this.writeMark(this.stopFailure);
     this.host.broadcast();
   }

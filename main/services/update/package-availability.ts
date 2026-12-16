@@ -13,6 +13,7 @@ import { compareTags, parseTag, releaseTagOf } from "../release-tags.js";
 import { OutageLog } from "../repeat-log.js";
 import { replyText } from "../reply-error.js";
 import { scrub, scrubCause } from "../scrub.js";
+import { logUpdateEvent } from "../update-log.js";
 import { detectTrack } from "./detect-track.js";
 import { FORMULA } from "./homebrew-strategy.js";
 import type { InstallKind } from "./install-kind.js";
@@ -117,8 +118,6 @@ interface PackagedIo {
   fetchReleases(): Promise<ReleaseInfo[]>;
   /** The Homebrew tap's HTTP read. Tests only. */
   fetchTap?: TapFetch;
-  /** An [updater] lifecycle line (console and update.log). */
-  log(msg: string): void;
   /** A console warning only. */
   warn(msg: string): void;
 }
@@ -178,10 +177,10 @@ export class PackagedCheck {
     const now = Date.now();
     if (failure) {
       const d = this.tapOutage.fail("tap", failure, now);
-      if (d.log) this.io.log(`could not read the Homebrew tap's formula version (${scrub(failure)}); no release is held back for it${d.note}`);
+      if (d.log) logUpdateEvent(`could not read the Homebrew tap's formula version (${scrub(failure)}); no release is held back for it${d.note}`);
     } else {
       const d = this.tapOutage.ok("tap", now);
-      if (d.log) this.io.log(`reads the Homebrew tap's formula version again${d.note}`);
+      if (d.log) logUpdateEvent(`reads the Homebrew tap's formula version again${d.note}`);
     }
   }
 }

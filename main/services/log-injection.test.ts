@@ -482,6 +482,11 @@ const NOT_SCANNED = new Map<string, string>([
   ],
   ["stream-start-store.ts", UNAUDITED],
   ["tsl-service.ts", DEVICE],
+  [
+    "update-log.ts",
+    "the updater's [updater] sink: logs the line its callers (updater.ts, update/*.ts) compose and " +
+      "reads nothing itself, so what reaches it is audited, or not, at those callers.",
+  ],
   ["update/relaunch.ts", UNAUDITED],
   [
     "update/running-notes.ts",

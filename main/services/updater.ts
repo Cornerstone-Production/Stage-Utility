@@ -43,7 +43,7 @@ import { exitForRestart, selfRecovers } from "./update/relaunch.js";
 import { broadcast } from "./broadcaster.js";
 import { plural } from "./plural.js";
 import { latestOnTrack } from "./release-tags.js";
-import { appendUpdateLog, updateLogPath } from "./update-log.js";
+import { logUpdateEvent, updateLogPath } from "./update-log.js";
 import { scrubCause, scrubError } from "./scrub.js";
 
 const execFileAsync = promisify(execFile);
@@ -110,18 +110,15 @@ export class Updater {
     this.checkout = new CheckoutCheck({
       git: (args, timeoutMs) => this.git(args, timeoutMs),
       fetchReleases: () => this.fetchReleases(),
-      log: (msg) => this.logEvent(msg),
       warn: (msg) => console.warn(msg),
     });
     this.packaged = new PackagedCheck(this.kind, {
       fetchReleases: () => this.fetchReleases(),
       fetchTap: deps.fetchTap,
-      log: (msg) => this.logEvent(msg),
       warn: (msg) => console.warn(msg),
     });
     this.monitor = new RunMonitor(
       {
-        log: (msg) => this.logEvent(msg),
         run: () => this.status,
         set: (phase, step) => {
           this.status = { ...this.status, phase, step };
@@ -183,18 +180,11 @@ export class Updater {
   /** Say what restorePinned did: what it put back, and each path it could not. */
   private reportPinned(r: PinnedResult): void {
     if (r.restored.length > 0) {
-      this.logEvent(`checked out ${r.restored.join(", ")} again: only its line ends differed from git, which .gitattributes pins`);
+      logUpdateEvent(`checked out ${r.restored.join(", ")} again: only its line ends differed from git, which .gitattributes pins`);
     }
     for (const f of r.failed) {
-      this.logEvent(`could not check ${f.file || "the modified files"} for line ends .gitattributes pins: ${f.error}`);
+      logUpdateEvent(`could not check ${f.file || "the modified files"} for line ends .gitattributes pins: ${f.error}`);
     }
-  }
-
-  /** Log an update lifecycle event to stdout (captured live in the /log buffer)
-   *  and to the persisted update.log (survives the post-update restart). */
-  private logEvent(msg: string): void {
-    console.log(`[updater] ${msg}`);
-    appendUpdateLog(`[updater] ${msg}`);
   }
 
   /** Written by the update script when it applied a build but deliberately did
@@ -418,7 +408,7 @@ export class Updater {
       // but the failure that produced it must not vanish: unpinned, the
       // installer lands on whatever is newest when IT runs, which may not be
       // what the operator was shown.
-      this.logEvent(
+      logUpdateEvent(
         `could not resolve the newest release on ${branch}; applying unpinned — ${errorMessage(err)}`,
       );
       return null;
@@ -438,7 +428,7 @@ export class Updater {
     try {
       return await (this.deps.fetchTagCommit ?? fetchTagCommit)(tag);
     } catch (err) {
-      this.logEvent(`could not read the commit GitHub names for ${tag}; the fetched tag is not checked against it this time — ${scrubError(err)}`);
+      logUpdateEvent(`could not read the commit GitHub names for ${tag}; the fetched tag is not checked against it this time — ${scrubError(err)}`);
       return "";
     }
   }
@@ -540,7 +530,7 @@ export class Updater {
     } catch (err) {
       // Not fatal to the update itself, but say so: the next check may report
       // the wrong track.
-      this.logEvent(`could not record the update track: ${String(err)}`);
+      logUpdateEvent(`could not record the update track: ${String(err)}`);
     }
 
     const env = {
@@ -565,7 +555,7 @@ export class Updater {
       STAGE_UPDATE_LOG: updateLogPath(),
     };
 
-    this.logEvent(
+    logUpdateEvent(
       `${checkout ? "switching to" : "applying update on"} ${branch} — ` +
         `${this.status.currentTag ?? this.status.currentSha ?? "?"} -> ${tag ?? this.status.latestSha ?? "tip"}` +
         ` (${plural(this.status.behind, "commit")})`,
@@ -583,10 +573,10 @@ export class Updater {
     // nobody can attach to, this line plus the installer's own output in
     // update.log is the whole diagnosis: which install kind was detected, which
     // strategy that chose, and the literal command it ran.
-    this.logEvent(
+    logUpdateEvent(
       `install kind=${this.kind} strategy=${strategy.kind} platform=${process.platform} root=${REPO_ROOT}`,
     );
-    this.logEvent(`spawning (cwd=${plan.cwd ?? REPO_ROOT}): ${plan.command} ${plan.args.join(" ")}`);
+    logUpdateEvent(`spawning (cwd=${plan.cwd ?? REPO_ROOT}): ${plan.command} ${plan.args.join(" ")}`);
     const child = (this.deps.spawn ?? spawn)(plan.command, plan.args, {
       // The strategy's, when it has one. A packaged install must NOT run from
       // the install root: that directory is what the update replaces, and the
