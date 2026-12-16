@@ -5,8 +5,9 @@
 // in, so scrolling past a plot on a page still scrolls the page. Buttons zoom
 // in, out and back to the whole plot.
 //
-// The geometry is pure functions below; the pointer handling needs a layout
-// engine (jsdom measures every element as 0 by 0) and is checked in a browser.
+// The geometry is pure functions below. The pointer handling needs a layout engine
+// (jsdom measures every element as 0 by 0): use-pan-zoom-gestures.test.ts stubs the
+// frame for the bookkeeping, and capture and the feel of a drag are checked in a browser.
 
 import { useEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
 
@@ -71,6 +72,7 @@ export interface PanZoom {
     onPointerMove: (e: PointerEvent<SVGSVGElement>) => void;
     onPointerUp: (e: PointerEvent<SVGSVGElement>) => void;
     onPointerCancel: (e: PointerEvent<SVGSVGElement>) => void;
+    onLostPointerCapture: (e: PointerEvent<SVGSVGElement>) => void;
   };
 }
 
@@ -126,6 +128,11 @@ export function usePanZoom(svgRef: RefObject<SVGSVGElement | null>, fullW: numbe
   };
   const onPointerMove = (e: PointerEvent<SVGSVGElement>) => {
     const ps = pointers.current;
+    // A move with no button down is a pointer that is no longer pressed whose release was never heard.
+    if (e.buttons === 0) {
+      onPointerUp(e);
+      return;
+    }
     const prev = ps.get(e.pointerId);
     if (!prev) return;
     const m = measure();
@@ -161,6 +168,6 @@ export function usePanZoom(svgRef: RefObject<SVGSVGElement | null>, fullW: numbe
     zoomOut: () => setView(zoomView(view, { w: fullW, h: fullH }, 1 / ZOOM_STEP, center())),
     fit: () => setView(fitView({ w: fullW, h: fullH })),
     claim: (pointerId: number) => claimed.current.add(pointerId),
-    handlers: { onPointerDown, onPointerMove, onPointerUp, onPointerCancel: onPointerUp },
+    handlers: { onPointerDown, onPointerMove, onPointerUp, onPointerCancel: onPointerUp, onLostPointerCapture: onPointerUp },
   };
 }

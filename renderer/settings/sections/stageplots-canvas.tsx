@@ -264,7 +264,7 @@ export function StagePlotsCanvas({ name, items, selectedId, background, fade, pz
       fade={fade}
       view={pz.view}
       selectedId={selectedId}
-      gestures={{ onPointerDown, onPointerMove, onPointerUp, onPointerCancel: onPointerUp }}
+      gestures={{ onPointerDown, onPointerMove, onPointerUp, onPointerCancel: onPointerUp, onLostPointerCapture: onPointerUp }}
       className="w-full touch-none rounded-[0.875rem] outline-none focus-visible:ring-2 focus-visible:ring-focus [&_[data-id]]:cursor-move"
       svgProps={{ tabIndex: 0, role: "application", "aria-label": "Plot canvas", "data-testid": "canvas", onKeyDown } as SVGProps<SVGSVGElement>}
     />
