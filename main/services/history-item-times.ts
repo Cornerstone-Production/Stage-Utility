@@ -234,8 +234,7 @@ export function clampItemTimeEdits(record: ServiceTimeline): CarriedItemTimeEdit
 
   const lo = Date.parse(record.startedAt);
   const hi = record.endedAt ? Date.parse(record.endedAt) : Number.POSITIVE_INFINITY;
-  const clamp = (iso: string | undefined): string | undefined => {
-    if (iso == null) return undefined;
+  const clamp = (iso: string): string => {
     const t = Date.parse(iso);
     // An unparseable stamp is not evidence about where it belongs, and moving it
     // to a window edge would invent a time. Left for the drop test below.
