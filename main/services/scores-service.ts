@@ -67,16 +67,13 @@ class ScoresService extends StatusIntegration<ScoresStatusDTO> {
     this.seeded = false;
     this.liveSlates.clear();
     this.carryLogged = false;
-    this.resetReport();
-    this.restart();
+    this.reconfigure();
     // restart() only starts when configured; following nobody leaves the channel empty rather than holding the last game.
     if (!this.configured) this.emitIfChanged({ ...SCORES_OFFLINE });
   }
 
-  override start(): void {
-    if (this.running || !this.configured) return;
-    console.log(`[scores] following ${this.favourites.length} team(s)`);
-    super.start();
+  protected override get startNote(): string {
+    return `following ${this.favourites.length} team(s)`;
   }
 
   /** Which leagues have at least one followed team. Never poll an empty league. */
@@ -170,7 +167,7 @@ class ScoresService extends StatusIntegration<ScoresStatusDTO> {
     });
 
     const decision = nextPoll(sorted, Date.now(), this.inDemand);
-    this.scheduleIn(decision.delayMs);
+    this.scheduleIn(decision.delayMs, run);
   }
 
   /** Compare games by value because each poll creates a new array. fetchedAt alone does not warrant a frame. */

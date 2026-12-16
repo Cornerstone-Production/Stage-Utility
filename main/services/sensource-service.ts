@@ -531,10 +531,12 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
     this.restart();
   }
 
+  protected override get startNote(): string {
+    return `polling every ${this.veaSeconds()}s`;
+  }
+
   override start(): void {
     if (this.running || !this.configured) return;
-    const sec = this.veaSeconds();
-    console.log(`[sensource] polling every ${sec}s`);
     super.start(); // sets `running`, then begin() runs the first poll
     // Read SafeSpace immediately and schedule attendance because the main poll already fetches it.
     if (this.cfg?.safeSpaceId) {

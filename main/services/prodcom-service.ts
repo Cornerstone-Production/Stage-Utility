@@ -398,6 +398,10 @@ export class ProdComService extends ConnectionLifecycle {
     this.host = host?.trim() || null;
     this.port = port > 0 ? Math.floor(port) : null;
     this.apiKey = apiKey?.trim() || null;
+    this.reconfigure();
+  }
+
+  protected override forgetTarget(): void {
     this.useWebSocket = true;
     this.sseReconnects = 0;
     // Nothing learned about the old box or key (outage run, WebSocket verdicts) holds for a new one.
@@ -407,14 +411,10 @@ export class ProdComService extends ConnectionLifecycle {
     this.wsLastGiveUpWasSilence = false;
     // Ids from the old box mean nothing on a new one.
     this.clearedIds.clear();
-    this.resetReport();
-    this.restart();
   }
 
-  override start(): void {
-    if (this.running || !this.configured) return;
-    console.log(`[prodcom] connecting ${scrub(this.host)}:${scrub(this.port)}`);
-    super.start();
+  protected override get startNote(): string {
+    return `connecting ${scrub(this.host)}:${scrub(this.port)}`;
   }
 
   protected override teardown(): void {

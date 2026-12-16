@@ -4,7 +4,7 @@ import * as net from "node:net";
 
 import type { RossTalkFamily, RossTalkTarget, RossTalkTargetConfig } from "../types/rosstalk.js";
 import { broadcast } from "./broadcaster.js";
-import { ConnectionLifecycle, OUTPUT_RECONNECT_CEILING_MS } from "./integration-base.js";
+import { ConnectionLifecycle, dialTarget, OUTPUT_RECONNECT_CEILING_MS } from "./integration-base.js";
 import { ROSSTALK_COMMANDS, formatCommand, sanitiseRaw } from "./rosstalk-commands.js";
 import { rosstalkSettings, rosstalkTargets } from "./rosstalk-store.js";
 import { errorMessage } from "./errors.js";
@@ -15,10 +15,8 @@ import { configOf, idleTarget, newTargetName, requireTarget, withLiveState } fro
 const DEFAULT_PORT = 7788;
 
 /** One target's socket. */
-export class RossTalkConnection extends ConnectionLifecycle {
+export class RossTalkConnection extends ConnectionLifecycle<{ host: string; port: number }> {
   private socket: net.Socket | null = null;
-  private host: string | null = null;
-  private port: number = DEFAULT_PORT;
 
   constructor(
     targetId: string,
@@ -30,14 +28,7 @@ export class RossTalkConnection extends ConnectionLifecycle {
   }
 
   configure(host: string | null, port: number): void {
-    this.host = host?.trim() || null;
-    this.port = port > 0 ? Math.floor(port) : DEFAULT_PORT;
-    this.resetReport();
-    this.restart();
-  }
-
-  protected get configured(): boolean {
-    return !!this.host;
+    this.retarget(dialTarget(host, port > 0 ? port : DEFAULT_PORT));
   }
 
   protected override teardown(): void {
@@ -50,25 +41,23 @@ export class RossTalkConnection extends ConnectionLifecycle {
   }
 
   protected async connect(): Promise<void> {
-    if (!this.running || !this.host) return;
+    const t = this.target;
+    if (!this.running || !t) return;
     // close checks its captured run because a restart can begin before the old socket closes.
     const run = this.run;
-    const sock = net.connect({ host: this.host, port: this.port });
+    const sock = net.connect({ host: t.host, port: t.port });
     sock.unref(); // an idle output socket must not hold the process open
     this.socket = sock;
-    sock.on("connect", () => {
-      this.resetBackoff();
-      this.report("connected", `Connected to ${this.host}:${this.port}`);
-    });
+    sock.on("connect", () => this.reachable(`Connected to ${t.host}:${t.port}`));
     // RossTalk is send-only. Drain any incoming bytes.
     sock.on("data", () => {});
     sock.on("error", (err) => {
-      this.noteOutage(`${this.host}:${this.port} unreachable (${err.message})`);
-      this.report("error", `Can't reach ${this.host}:${this.port} — ${err.message}`);
+      this.noteOutage(`${t.host}:${t.port} unreachable (${err.message})`);
+      this.report("error", `Can't reach ${t.host}:${t.port} — ${err.message}`);
     });
     sock.on("close", () => {
       if (this.socket === sock) this.socket = null;
-      if (this.current(run)) this.scheduleReconnect();
+      this.scheduleReconnect(run);
     });
   }
 

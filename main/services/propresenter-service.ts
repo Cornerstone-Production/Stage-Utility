@@ -426,11 +426,6 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
     this.stop();
   }
 
-  override start(): void {
-    if (this.running || !this.configured) return;
-    super.start();
-  }
-
   get isRunning(): boolean {
     return this.running;
   }
@@ -442,9 +437,9 @@ class ProPresenterService extends StatusIntegration<ProPresenterStatusDTO> {
   }
 
   /** Record the scheduled delay so the reconnect log can report it. */
-  protected override scheduleIn(delayMs: number): void {
+  protected override scheduleIn(delayMs: number, run?: number): void {
     this.nextDelayMs = delayMs;
-    super.scheduleIn(delayMs);
+    super.scheduleIn(delayMs, run);
   }
 
   protected override teardown(): void {
