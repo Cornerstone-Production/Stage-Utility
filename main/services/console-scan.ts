@@ -1,4 +1,4 @@
-// Test guards use a small scanner because they need complete console calls, including nested templates.
+// Test-only helper (console-scan, log-injection, pco-link-safety tests): a small scanner, because guards need whole console calls including nested templates.
 
 /** Include debug because it reaches the terminal even though /log excludes it. */
 export const CONSOLE_LEVELS = ["log", "info", "warn", "error", "debug"] as const;
@@ -64,14 +64,7 @@ export function consoleCalls(source: string): ConsoleCall[] {
   return calls;
 }
 
-/**
- * The TOP-LEVEL arguments of one captured call, as source text.
- *
- * Split on the commas that are actually separators: not the ones inside a
- * nested call, an array, an object, a quoted string or a template's `${…}`. A
- * splitter that cut on every comma would read `scrub(a, b)` as two arguments and
- * excuse the second for not starting with `scrub(`.
- */
+/** The top-level arguments of one captured call, split only on real separators (`scrub(a, b)` is one argument). */
 export function consoleArguments(callText: string): string[] {
   const args: string[] = [];
   const stack: string[] = [];
