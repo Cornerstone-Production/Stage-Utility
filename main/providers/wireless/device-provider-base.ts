@@ -1,20 +1,3 @@
-// device-provider-base.ts — the lifecycle every wireless driver shares.
-//
-// Shure, Sennheiser SSC (ewG4 / EW-DX) and Spectera speak three unrelated
-// protocols — ASCII over TCP, JSON over UDP, JSON over HTTPS+SSE — but each had
-// independently grown the same surrounding machinery: the callbacks the
-// device manager registers, a connection state that must only be reported when it
-// CHANGES, a reconnect timer, and the fourteen-field DeviceStatus literal.
-//
-// The copies had already drifted in ways that mattered. The Spectera channel
-// struct silently lost five telemetry fields — all still present in its payload,
-// pinned to null, so the type checker was satisfied and a pack simply reported no
-// charge state. And NONE of the three passed `forceActive` to capDelayMs, so a
-// receiver that dropped stayed on the dormant reconnect ceiling — up to an hour —
-// even while an operator sat watching the wireless panel waiting for it.
-//
-// What stays per-driver is the transport and the parsing. This owns only the
-// bookkeeping around it.
 
 import type { ConnectionState } from "../../types/integrations.js";
 import type { CertificateEvent, DeviceStatus, Failure } from "../../types/devices.js";
@@ -24,13 +7,6 @@ import { armInterval, armTimeout, cleared } from "../../services/timers.js";
 import { OutageLog } from "../../services/repeat-log.js";
 import { METER_RATE_MS } from "../../services/settings-rules.js";
 
-/**
- * Per-channel telemetry, shared by every driver.
- *
- * One definition on purpose: this existed three times, and the third copy had
- * quietly dropped five fields. A driver that cannot source a field leaves it
- * null — which is the honest answer and what the UI renders as a dash.
- */
 export interface ChannelState {
   channelId: string;
   name: string | null;
@@ -44,35 +20,22 @@ export interface ChannelState {
   charging: boolean | null;
   frequencyLabel: string | null;
   audioLevel: number | null;
-  /** The channel is muted — at the receiver, or at the pack. A muted pack still
-   *  reports five bars and a full battery, so without this it looks perfect on a
-   *  stage display while nothing comes out of it. */
+  /** A muted pack can still report full battery. */
   muted: boolean | null;
-  /** Channel quality 0-5. NOT signal strength: it accounts for interference, so a
-   *  pack can sit at five bars of RF with a quality of two. It is the figure
-   *  Wireless Workbench leads with. */
+  /** Quality accounts for interference beyond signal strength. */
   quality: number | null;
-  /** The receiver is reporting RF interference on this channel. */
   interference: boolean | null;
-  /** Charger-bay telemetry (null for mics and IEMs). */
   cycles: number | null;
   health: number | null;
   tempC: number | null;
-  /** Minutes until the docked pack is charged, where the charger computes one.
-   *  Null on a bay that is already full, empty or faulted — the charger answers
-   *  "not applicable" there, and a zero would read as "ready now". */
+  /** Full, empty and faulted bays report no time to full. */
   timeToFullMinutes: number | null;
-  /** A short operator-readable fault on this bay/channel, e.g. "Error 007". The
-   *  only signal a bay or its battery is bad: a faulted bay still reports a
-   *  battery as DOCKED, so without this it renders as an ordinary occupied bay. */
+  /** A faulted bay can still report a docked pack. */
   fault: string | null;
-  /** The charger is in storage mode: it charges to about 40% and stops. Without
-   *  it an operator sees 40% and no charging indicator and has no way to know
-   *  why. Device-level, mirrored onto every bay. Null where not applicable. */
+  /** Storage mode stops charging at about 40%. */
   storageMode: boolean | null;
 }
 
-/** A blank channel: everything unknown until the device says otherwise. */
 export function blankChannel(
   channelId: string,
   opts: { name?: string | null; deviceType?: ChannelState["deviceType"] } = {},
@@ -101,11 +64,6 @@ export function blankChannel(
   };
 }
 
-/**
- * What a failure is a failure OF, so one cannot end or hide another: the link
- * itself, a Spectera telemetry subscription, an SSC frame the driver could not
- * read. A union, so a typo cannot open an outage nobody closes.
- */
 export type OutageKey = "link" | "subscribe" | "frame";
 
 /** The SSE channel the wireless panel listens on — see reconnectDelayMs. */
@@ -189,15 +147,7 @@ export abstract class DeviceProviderBase {
     }
   }
 
-  /**
-   * Clamp a retry delay to the service window.
-   *
-   * `forceActive` is the part every driver was missing. capDelayMs otherwise
-   * clamps to the DORMANT ceiling outside a service window — up to an hour —
-   * which is right for gear nobody is looking at and wrong the moment an operator
-   * opens the wireless panel to find out why a pack went dark. Subscribers on the
-   * wireless channel mean someone is watching, so the retry stays brisk.
-   */
+  /** Force the active retry cap while the wireless panel is watching, even outside a service. */
   protected reconnectDelayMs(rawMs: number): number {
     return serviceWindow.capDelayMs(rawMs, channelHasSubscribers(WIRELESS_CHANNEL));
   }
@@ -222,11 +172,6 @@ export abstract class DeviceProviderBase {
     return this.reconnectTimer !== null;
   }
 
-  // ── Timers that belong to one link ──────────────────────────────────────────
-  //
-  // Held here, not by each driver, because a driver-held timer is one only that
-  // driver remembers to stop. A driver asks for a timer by name;
-  // stopLinkTimers() ends every one of them.
 
   /** Run `fn` every `ms` while this link is up, held to the meter rate's range,
    *  which takes every fixed ping, poll and heartbeat a driver runs too. A
@@ -251,9 +196,7 @@ export abstract class DeviceProviderBase {
     }, ms);
   }
 
-  /** Stop the link's timers: every interval and the watchdog. Not a queued
-   *  retry — that belongs to the next link, and a socket closing is exactly when
-   *  one gets queued. */
+  /** Keep the queued retry because a closing socket may have just scheduled it. */
   protected stopLinkTimers(): void {
     for (const t of this.intervals.values()) clearInterval(t);
     this.intervals.clear();
@@ -266,29 +209,8 @@ export abstract class DeviceProviderBase {
     this.clearReconnect();
   }
 
-  // ── Saying a link failed ────────────────────────────────────────────────────
-  //
-  // Once per OUTAGE, through the shared OutageLog (services/repeat-log.ts): the
-  // first failure of a run, the first of each new kind, a reminder every 15
-  // minutes, and one line when the link has held again. Not under a debug
-  // variable: Spectera and SSC used to write their failures only under
-  // SPECTERA_DEBUG / SENNHEISER_DEBUG, so a wrong password or a wrong address
-  // left the panel saying "error" and /log saying nothing.
 
-  /**
-   * Report a failure. `kind` separates problems that must not hide one another
-   * (a refused password, then an unreachable host). `key` separates failures
-   * that are not the link's — a frame the driver could not read is not an
-   * outage, and must not end or extend one. `message` is the operator's line,
-   * without the tag; every device- or operator-supplied value in it is scrubbed
-   * by the caller.
-   *
-   * `shown` is what the card says if the driver goes to "error" over this, in
-   * fixed copy with no raw error text (that stays on the log line): the short
-   * `cause` the badge displays and the `detail` sentence (what is wrong, where
-   * to fix it) it carries as its title. Null for a failure that is not the
-   * link's, which must not change what the badge says.
-   */
+  /** Pass shown=null when the failure belongs to something other than the link. */
   protected reportFailure(kind: string, message: string, shown: Failure | null, key: OutageKey = "link"): void {
     if (shown !== null) this.failureShown = shown;
     const d = this.outages.fail(key, kind, Date.now());

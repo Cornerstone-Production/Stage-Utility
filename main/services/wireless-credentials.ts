@@ -1,28 +1,9 @@
-// wireless-credentials.ts — keep wireless passwords out of the config store.
-//
-// A wireless connection's `config` is provider-defined, and for Sennheiser
-// Spectera it contains the base station's API password. That whole object used
-// to be persisted verbatim in wireless-connections.json, returned unmasked by
-// GET /api/wireless/connections, broadcast over SSE, and — because the file is
-// in CONFIG_FILES — written into every config snapshot, directly contradicting
-// what the snapshot tells the operator ("secrets are not included, so the file
-// is safe to store").
-//
-// Credentials now follow the same route integration secrets already take: split
-// out of the config on the way to disk, stored encrypted, and replaced with a
-// mask on the way out. The mask is the same "••••" integration-manager uses, and
-// means the same thing — "a value is set, and it is not being shown to you". An
-// incoming config that still carries the mask is saying "leave it alone", which
-// is what lets the UI round-trip a form it never received the real value for.
+// Split credentials before writing config, store them encrypted and mask them on readout. An incoming mask preserves the stored value.
 
 import { providerRegistry } from "../providers/registry.js";
 import { specteraTarget } from "../providers/wireless/sennheiser-spectera.js";
 import type { CredentialTarget } from "./credential-target.js";
 
-// The mask and the test for it live in mask.ts, which the RENDERER can import —
-// this module cannot be imported there, because providerRegistry above pulls in
-// the whole server-side provider graph. Re-exported rather than moved out of
-// sight: this file's callers and its own test read `MASK` from here.
 export { MASK, isMask } from "./mask.js";
 import { MASK, hasSecretValue, isBlankSecret, isMask, isTypedSecret } from "./mask.js";
 
@@ -36,20 +17,7 @@ export function credentialKeys(providerId: string): string[] {
   return schema.filter((f) => f.type === "password").map((f) => f.key);
 }
 
-/**
- * Every key that is a credential for ANY registered provider.
- *
- * Stripping keys off the CURRENT provider's schema is not enough. Changing a
- * connection's provider assigns the new id before the config is rebuilt, and only
- * Spectera declares a password — so switching a configured Spectera to any other
- * provider made credentialKeys() return [] while the real password was still
- * sitting in conn.config. Every guard became a no-op at once: the plaintext went
- * into wireless-connections.json (and therefore into config snapshots) and came
- * back unmasked from GET /api/wireless/connections. One click in the panel.
- *
- * So anything that removes or masks a credential works from the union. Only the
- * merge semantics, which reason about the incoming patch, stay provider-specific.
- */
+/** A provider change can set the new id before rebuilding config. Use the union so an old password is recognized even under a schema with no password field. */
 export function allCredentialKeys(): string[] {
   const keys = new Set<string>();
   for (const d of providerRegistry.getDescriptors()) {
@@ -87,8 +55,6 @@ export function splitConfig(config: Record<string, unknown>): {
   safe: Record<string, unknown>;
   secret: Record<string, string>;
 } {
-  // Deliberately takes no providerId: it splits on the union, so it cannot be
-  // weakened by being handed the wrong provider. See allCredentialKeys.
   const keys = allCredentialKeys();
   const safe: Record<string, unknown> = { ...config };
   const secret: Record<string, string> = {};
@@ -112,9 +78,6 @@ export function publicConfig(
   providerId: string,
   config: Record<string, unknown>,
 ): Record<string, unknown> {
-  // Strip on the union so nothing can slip through, then re-add placeholders only
-  // for THIS provider's fields — a phantom `password` on a provider that has none
-  // would show up as an empty field the panel never asked for.
   const { safe } = splitConfig(config);
   for (const key of credentialKeys(providerId)) {
     const value = config[key];
@@ -131,27 +94,13 @@ export function withSecrets(
   return { ...safe, ...secret };
 }
 
-/** What folding a patch into the stored credentials did. Key NAMES only. */
+/** Keep credential key names separate from values for logging. */
 export interface SecretFold {
-  /** The credentials to store. */
   next: Record<string, string>;
-  /** Keys that held a value and were cleared by an explicit blank. */
   cleared: string[];
-  /** Keys whose incoming value was not a string, with its type; left as they were. */
   ignored: { key: string; type: string }[];
 }
 
-/**
- * Fold an incoming patch into the stored credentials.
- *
- * A masked or absent value keeps what is already stored; an empty string is an
- * explicit clear. Without this an operator editing only the IP would blank the
- * password, because the form posts back the mask it was given.
- *
- * Returns what it cleared and what it ignored, so the caller can say so: a
- * cleared credential has no other trace, and a silently skipped one is how an
- * operator concludes the field is broken. integration-manager's fold logs both.
- */
 export function foldSecrets(
   providerId: string,
   incoming: Record<string, unknown>,
