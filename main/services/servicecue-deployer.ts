@@ -440,6 +440,7 @@ export class ServiceCueDeployer implements DeployHook {
           return { kind: "current" };
         }
         const holds = await client.deployedPage();
+        if (this.replaced(generation, "reading what is deployed")) return { kind: "unchecked" };
         if (holds.build === manifest.build) return this.notThePage(manifest.name, manifest.build, pageBuild ?? null, creds.accountId, running);
         // Another server's build is there now: that is the newer and other-build cases below, not a Worker that is not the page.
         this.memo = null;
@@ -451,6 +452,8 @@ export class ServiceCueDeployer implements DeployHook {
       }
       await client.verifyToken();
       const deployed = await client.deployedPage();
+      // Nothing is deployed, or recorded, under credentials the operator has since replaced or cleared.
+      if (this.replaced(generation, "reading what is deployed")) return { kind: "unchecked" };
       this.page = { build: pageBuild ?? deployed.build, version: deployed.version, at: deployed.at };
       const older = deployed.version !== null && isOlderVersion(running, deployed.version);
       // The same version from another build: two servers at one version would flip the page between them.
@@ -500,7 +503,7 @@ export class ServiceCueDeployer implements DeployHook {
         files = this.files ?? { uploaded: 0, held: 0 };
       }
       if (mode === "now") this.lastNowDeployAt = Date.now();
-      return this.deployed(manifest.build, running, key, files, mode === "now" && unknown, overrode);
+      return this.deployed(generation, manifest.build, running, key, files, mode === "now" && unknown, overrode);
     } catch (err) {
       return this.failedWith(err, generation);
     }
@@ -566,6 +569,7 @@ export class ServiceCueDeployer implements DeployHook {
     } else if (!(this.memo?.kind === "current" && this.memo.key === key)) {
       try {
         const deployed = await createCloudflare({ origin: this.apiOrigin, accountId: creds.accountId, token: creds.token, script: name }).deployedPage();
+        if (this.replaced(generation, "reading what is deployed")) return { kind: "unchecked" };
         this.page = { build, version: deployed.version, at: deployed.at };
         this.memo = { kind: "current", key, build, at: Date.now() };
         this.error = null;
@@ -583,7 +587,10 @@ export class ServiceCueDeployer implements DeployHook {
     return { kind: "current" };
   }
 
-  private deployed(build: string, version: string, key: string, files: { uploaded: number; held: number }, serviceStateUnknown: boolean, overrode: string[] | null): DeployNowOutcome {
+  /** Recorded against the credentials it was made with: one that lands after they changed is said, and left out of the card, the memo and the listeners. */
+  private deployed(generation: number, build: string, version: string, key: string, files: { uploaded: number; held: number }, serviceStateUnknown: boolean, overrode: string[] | null): DeployNowOutcome {
+    const outcome: DeployNowOutcome = { kind: "deployed", ...files, ...(serviceStateUnknown ? { serviceStateUnknown: true as const } : {}), ...(overrode ? { overrode } : {}) };
+    if (this.replaced(generation, `deployed build ${build} as ${version}`)) return outcome;
     this.state = "current";
     this.page = { build, version, at: Date.now() };
     this.files = files;
@@ -595,7 +602,7 @@ export class ServiceCueDeployer implements DeployHook {
     this.log("info", `deployed build ${build} as ${version}: ${plural(files.uploaded, "file")} uploaded, ${files.held} already on Cloudflare`);
     this.said = `current:${build}`;
     for (const listener of this.deployedListeners) listener();
-    return { kind: "deployed", ...files, ...(serviceStateUnknown ? { serviceStateUnknown: true as const } : {}), ...(overrode ? { overrode } : {}) };
+    return outcome;
   }
 
   /** A deploy went through and the page still serves another build: the Worker is not the page. Nothing more is deployed on its own. */
@@ -608,17 +615,21 @@ export class ServiceCueDeployer implements DeployHook {
     return { kind: "failed", message, code: null, status: null, step: "check the page" };
   }
 
+  /** Have the credentials changed since an attempt began at `generation`? Then what it came to is said, and nothing of it is recorded against the new ones. */
+  private replaced(generation: number, what: string): boolean {
+    if (generation === this.generation) return false;
+    this.log("warn", `${what}; that was with credentials since replaced, so it is ignored`);
+    if (this.state === "updating") this.state = this.creds ? "unchecked" : "off";
+    return true;
+  }
+
   /** The failure goes to the card, the log and the caller. Retried on the backoff, unless the token was refused; ignored when the credentials changed under the attempt. */
   private failedWith(err: unknown, generation: number, read = false, unsure = false): DeployNowOutcome {
     if (err instanceof BundleUnavailable) return this.noCopy(err);
     const failure = err instanceof CloudflareError ? err : new CloudflareError(errorMessage(err), null, null, "deploy");
     const where = read ? "reading what is deployed failed" : "the update failed";
     const outcome = { kind: "failed", ...failureOf(failure), ...(unsure ? { unsure: true as const } : {}) } as const;
-    if (generation !== this.generation) {
-      this.log("warn", `${where} ${failure.describe()}; that was with credentials since replaced, so it is ignored`);
-      if (this.state === "updating") this.state = this.creds ? "unchecked" : "off";
-      return outcome;
-    }
+    if (this.replaced(generation, `${where} ${failure.describe()}`)) return outcome;
     this.failures += 1;
     const refused = failure.refused;
     const wait = backoffMs(this.failures, this.timings.backoffMinMs, this.timings.backoffMaxMs);

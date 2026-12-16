@@ -330,6 +330,12 @@ server's build instead, that is the newer or other-build case, not this. The hol
 when a status read shows the page serving this build, when the credentials change, or on
 a successful "Update the page now".
 
+**If the token changes mid-update.** An update or a read of the page that began under the
+old token or account and answers after the new one is saved is ignored: nothing it found
+is shown against the new credentials, no deploy follows from a read made with the old
+ones, and the log says so (`[servicecue-deploy] … that was with credentials since
+replaced, so it is ignored`). The page is then looked at again with the new ones.
+
 **If an update fails.** The page keeps what it had: Cloudflare swaps a Worker's version
 all at once. The server records Cloudflare's error code and words, and tries again after
 a minute, then two, doubling to at most once an hour. A `401` or `403` is not tried again
