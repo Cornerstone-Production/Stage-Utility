@@ -19,7 +19,7 @@ const VERSION = 1;
 /** Bounds on untrusted input: truncating beats letting a broadcast decide our memory. */
 export const MAX_STR = 128;
 export const MAX_MACS = 8;
-/** A DeckLink port reports a few dozen modes at most, and the datagram cap above
+/** A DeckLink port reports a few dozen modes at most, and the datagram cap below
  *  would refuse a probe long before this many fit. Bounded anyway: the Map this
  *  lands in lives for as long as the device is heard. */
 export const MAX_MODES = 24;
