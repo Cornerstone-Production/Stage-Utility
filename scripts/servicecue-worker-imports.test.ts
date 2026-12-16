@@ -7,7 +7,9 @@
 // TypeScript's own preprocessor (not a regex, so a comment naming a path is not an import),
 // and two exact lists are pinned: the main/ files the Worker's own files import, which is the
 // contract alone, and every main/ file the walk reaches through them. A new import into main/,
-// direct or one file further on, changes a list here on purpose or fails.
+// direct or one file further on, changes a list here on purpose or fails. Every other
+// specifier (a package or an alias such as @main/) is pinned too, since the walk does not
+// follow it.
 //
 // It lives in scripts/ and not under the Worker because the Worker's own TypeScript has no
 // preprocessor to call; ci-scope.ts runs it in the worker job.
@@ -46,8 +48,9 @@ function workerFiles(): string[] {
     .filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"));
 }
 
-function walk(roots: string[]): { direct: string[]; reached: string[]; unresolved: string[] } {
+function walk(roots: string[]): { direct: string[]; reached: string[]; bare: string[]; unresolved: string[] } {
   const own = new Set(roots);
+  const bare = new Set<string>();
   const direct = new Set<string>();
   const reached = new Set<string>();
   const unresolved: string[] = [];
@@ -58,7 +61,10 @@ function walk(roots: string[]): { direct: string[]; reached: string[]; unresolve
     if (seen.has(file)) continue;
     seen.add(file);
     for (const spec of specifiers(fs.readFileSync(file, "utf8"))) {
-      if (!spec.startsWith("./") && !spec.startsWith("../")) continue;
+      if (!spec.startsWith("./") && !spec.startsWith("../")) {
+        bare.add(spec);
+        continue;
+      }
       const target = resolve(file, spec);
       if (!target) {
         unresolved.push(`${rel(file)}: ${spec}`);
@@ -71,7 +77,7 @@ function walk(roots: string[]): { direct: string[]; reached: string[]; unresolve
       if (target.endsWith(".ts") && !target.endsWith(".d.ts")) queue.push(target);
     }
   }
-  return { direct: [...direct].sort(), reached: [...reached].sort(), unresolved: unresolved.sort() };
+  return { direct: [...direct].sort(), reached: [...reached].sort(), bare: [...bare].sort(), unresolved: unresolved.sort() };
 }
 
 describe("the ServiceCue Worker's imports from main/", () => {
@@ -84,7 +90,7 @@ describe("the ServiceCue Worker's imports from main/", () => {
   });
 
   const files = workerFiles();
-  const { direct, reached, unresolved } = walk(files);
+  const { direct, reached, bare, unresolved } = walk(files);
 
   it("walk the Worker's own source, at any depth", () => {
     assert.ok(files.some((f) => rel(f) === "publish/servicecue/src/validate.ts"), "the walk did not find validate.ts");
@@ -93,6 +99,12 @@ describe("the ServiceCue Worker's imports from main/", () => {
 
   it("each resolve to a file", () => {
     assert.deepEqual(unresolved, []);
+  });
+
+  it("are relative, and the only other names are the runtime's: no alias reaches main/ unseen", () => {
+    assert.deepEqual(bare, [
+      "cloudflare:workers",
+    ]);
   });
 
   it("are the contract alone, from the Worker's own files", () => {
