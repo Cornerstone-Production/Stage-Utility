@@ -596,7 +596,7 @@ export class RemoteServer {
       return;
     }
     if (method === "GET" && pathname === "/api/events/poll") {
-      pollEvents(res, _url);
+      pollEvents(req, res, _url);
       return;
     }
     if (method === "POST" && pathname === "/api/events/subscribe") {

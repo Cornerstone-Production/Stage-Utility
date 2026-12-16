@@ -5,6 +5,7 @@
 // and hands the three /api/events routes to the functions at the foot of this file.
 
 import { scrub, scrubError } from "./scrub.js";
+import { cutText } from "../types/is-record.js";
 import * as http from "http";
 
 import {
@@ -248,6 +249,31 @@ function logClientCounts(): void {
   console.log(`[events] ${scrub(describeCounts(now))} (was ${scrub(describeCounts(loggedCounts))})`);
   loggedCounts = now;
   countsLoggedAt = Date.now();
+}
+
+// Which browser a client is, once, on /log: the poll transport exists because some
+// panel browsers cannot hold a stream, and the only way to learn which engine is
+// the User-Agent it sends. A start line per connection would be the flood the
+// count line above was throttled against, so a given (transport, User-Agent) is
+// said once per UA_REMIND_MS: every distinct browser reaches /log, a kiosk
+// reconnecting in a loop does not. The map is bounded; at the cap the oldest goes.
+const UA_MAX_CHARS = 120;
+const UA_REMIND_MS = 10 * 60_000;
+const UA_MAX_KEYS = 64;
+const agentsLoggedAt = new Map<string, number>();
+
+/** A client began: its transport and its (cut, scrubbed) User-Agent, if not said lately. */
+function noteClientStart(kind: "stream" | "poll client", req: http.IncomingMessage): void {
+  const raw = req.headers["user-agent"];
+  const agent = scrub(cutText(raw ? raw : "unknown", UA_MAX_CHARS));
+  const key = `${kind}\n${agent}`;
+  const now = Date.now();
+  const last = agentsLoggedAt.get(key);
+  if (last !== undefined && now - last < UA_REMIND_MS) return;
+  agentsLoggedAt.delete(key);
+  if (agentsLoggedAt.size >= UA_MAX_KEYS) agentsLoggedAt.delete(agentsLoggedAt.keys().next().value!);
+  agentsLoggedAt.set(key, now);
+  console.log(`[events] ${scrub(kind)} started, browser: ${scrub(agent)}`);
 }
 
 /** Write a pre-built SSE frame. False when the client is gone or so far behind
@@ -494,6 +520,7 @@ export function startEventStream(): void {
 export function stopEventStream(): void {
   heartbeatTimer = clearedInterval(heartbeatTimer);
   countLogTimer = cleared(countLogTimer);
+  agentsLoggedAt.clear();
   eventPoll.reset();
   channelReports.reset();
 }
@@ -514,6 +541,7 @@ export function openEventStream(req: http.IncomingMessage, res: http.ServerRespo
   writeHelloBurst(res);
   sseClients.add(res);
   sseHost.set(res, req.headers.host);
+  noteClientStart("stream", req);
   noteClientCounts();
   // Correlate this stream to its client id so POST /api/events/subscribe can set
   // its channel filter. No cid (or no report yet) → the fan-out sends everything.
@@ -554,7 +582,7 @@ export function openEventStream(req: http.IncomingMessage, res: http.ServerRespo
 }
 
 /** `GET /api/events/poll`: for a browser that cannot hold the stream above. See event-poll.ts. */
-export function pollEvents(res: http.ServerResponse, url: URL): void {
+export function pollEvents(req: http.IncomingMessage, res: http.ServerResponse, url: URL): void {
   const cid = url.searchParams.get("cid");
   if (!usableCid(cid)) {
     error(res, `cid is required, at most ${MAX_CID_LENGTH} characters`, 400);
@@ -565,6 +593,7 @@ export function pollEvents(res: http.ServerResponse, url: URL): void {
     return;
   }
   taken(pollRefusals);
+  if (!eventPoll.holds(cid)) noteClientStart("poll client", req);
   const since = queryNumber(url, "since");
   // Held while this client keeps polling; the hub's expiry releases it.
   channelReports.claim(cid, POLL_CLAIM);
