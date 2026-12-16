@@ -617,7 +617,10 @@ it had. A file that could not be put back is named in the answer and on
 again to finish it, or an older one to go back), its own again but not confirmed
 by the disk, or a save made while the restore ran, which is left as it is. A
 credential whose file was not put back as it was stays cleared, as does one the
-put-back itself could not write, and the answer names each to enter again. Screens released, the server id taken and stage
+put-back itself could not write, and the answer names each to enter again. A
+credential saved again while the restore ran (a new password entered in Settings
+before the put-back) is kept as saved, not put back over, and the answer names it
+as kept. Screens released, the server id taken and stage
 plots links unpublished are said on `[config-snapshot]` only once the restore has
 landed.
 

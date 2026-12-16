@@ -433,6 +433,23 @@ class SecretsStore {
     await this.commit((blob) => Object.entries(entries).flatMap(([id, secrets]) => putSlot(blob, id, secrets)));
   }
 
+  /**
+   * Fill each slot that holds nothing, in one write, and leave alone any that holds
+   * something: decided on the blob as the write queue holds it, so a credential saved
+   * since the caller last read is never written over. For a restore putting back the
+   * credentials it cleared. Returns the slots left alone. Same contract as setSecret.
+   */
+  async fillEmptySlots(entries: Record<string, Record<string, string>>): Promise<string[]> {
+    let kept: string[] = [];
+    await this.commit((blob) => {
+      const ids = Object.keys(entries);
+      kept = ids.filter((id) => (blob as Record<string, unknown>)[id] !== undefined);
+      const fill = ids.filter((id) => !kept.includes(id));
+      return fill.length === 0 ? null : fill.flatMap((id) => putSlot(blob, id, entries[id]!));
+    });
+    return kept;
+  }
+
   /** Same contract as setSecret: a slot is gone from memory only once it is gone
    *  from the file. */
   async clearSecrets(integrationId: string): Promise<void> {

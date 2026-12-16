@@ -224,27 +224,40 @@ export async function clearCredentials(clears: readonly CredentialClear[]): Prom
 /**
  * After a restore that did not land: put back, in one write, each credential it
  * cleared, except those whose file `heldBack` names (that file still holds the
- * backup's address, so the credential stays off it). Returns the sentence for the
- * operator about any that stay cleared, or "" when none do. Each step said on
- * [config-snapshot].
+ * backup's address, so the credential stays off it) and those saved again since
+ * the clear (secretsStore.fillEmptySlots: the operator's newer one is kept).
+ * Returns the sentences for the operator about any that stay cleared or were kept,
+ * or "" when every one went back. Each step said on [config-snapshot].
  */
 export async function putBackCredentials(clears: readonly CredentialClear[], heldBack: ReadonlySet<string>): Promise<string> {
   const back = clears.filter((c) => !heldBack.has(c.file));
   const stay = clears.filter((c) => heldBack.has(c.file));
   let failed = "";
+  let kept: CredentialClear[] = [];
   if (back.length > 0) {
     try {
-      await secretsStore.setManySecrets(Object.fromEntries(back.map((c) => [c.slot, c.secrets])));
-      console.warn(`[config-snapshot] put back the stored credentials of ${scrub(back.map((c) => c.what).join(", "), 400)}: the restore that cleared them did not land`);
+      const left = new Set(await secretsStore.fillEmptySlots(Object.fromEntries(back.map((c) => [c.slot, c.secrets]))));
+      kept = back.filter((c) => left.has(c.slot));
+      const put = back.filter((c) => !left.has(c.slot));
+      if (put.length > 0) console.warn(`[config-snapshot] put back the stored credentials of ${scrub(put.map((c) => c.what).join(", "), 400)}: the restore that cleared them did not land`);
+      if (kept.length > 0) console.warn(`[config-snapshot] kept the stored credentials of ${scrub(kept.map((c) => c.what).join(", "), 400)} as saved during the restore, rather than put back the ones it had cleared`);
     } catch (err) {
       failed = errorMessage(err);
       stay.push(...back);
     }
   }
-  if (stay.length === 0) return "";
-  for (const c of stay) sayCleared(c);
-  const names = scrub(stay.map((c) => c.what).join(", "), 400);
-  return failed
-    ? `The stored credentials of ${names} it had cleared could not be put back (${scrub(failed, 200)}); enter them again`
-    : `The stored credentials of ${names} stay cleared, as the file that moves them was not put back as it was; enter them again once the config is as it should be`;
+  const said: string[] = [];
+  if (kept.length > 0) {
+    said.push(`The stored credentials of ${scrub(kept.map((c) => c.what).join(", "), 400)} were saved again while it ran and are kept as saved, not put back`);
+  }
+  if (stay.length > 0) {
+    for (const c of stay) sayCleared(c);
+    const names = scrub(stay.map((c) => c.what).join(", "), 400);
+    said.push(
+      failed
+        ? `The stored credentials of ${names} it had cleared could not be put back (${scrub(failed, 200)}); enter them again`
+        : `The stored credentials of ${names} stay cleared, as the file that moves them was not put back as it was; enter them again once the config is as it should be`,
+    );
+  }
+  return said.join(". ");
 }

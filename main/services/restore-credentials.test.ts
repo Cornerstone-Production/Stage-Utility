@@ -297,6 +297,25 @@ describe("a restore that does not land", () => {
     assert.deepEqual(await secretsStore.getSecrets("obs"), { password: "obs-password" }, "a rolled-back restore lost the OBS password");
   });
 
+  test("keeps a password saved while the restore was rolling back, rather than put back the one it cleared", async () => {
+    let saving: Promise<void> | undefined;
+    const err = await errorOf(
+      failRenames(
+        (to) => {
+          // The operator saves a new OBS password in the window between the clear and the put-back.
+          if (path.basename(to) === "saved-colors.json") saving ??= secretsStore.setSecret("obs", "password", "typed-during-restore");
+          return path.basename(to) === "saved-colors.json";
+        },
+        () => configSnapshot.apply(bundle).then(() => undefined),
+      ),
+    );
+    await saving;
+    assert.ok(saving, "precondition: the password was saved inside the restore");
+    assert.equal(err.status, 503);
+    assert.deepEqual(await secretsStore.getSecrets("obs"), { password: "typed-during-restore" }, "the put-back wrote the old OBS password over the one saved during the restore");
+    assert.match(err.message, /The stored credentials of obs were saved again while it ran and are kept as saved, not put back/);
+  });
+
   test("keeps a credential cleared while its file could not be put back, and says so", async () => {
     // settings.json lands; saved-colors.json fails; putting settings.json back fails too.
     let settingsRenames = 0;
@@ -352,20 +371,17 @@ describe("a restore that does not land", () => {
   });
 
   test("names each credential it could not put back, to enter again", async () => {
-    const realSet = secretsStore.setManySecrets.bind(secretsStore);
-    let calls = 0;
-    const set = mock.method(secretsStore, "setManySecrets", async (entries: Record<string, Record<string, string>>) => {
-      // The clear lands; the put-back after the rollback fails.
-      if (++calls === 2) throw Object.assign(new Error("EIO: i/o error, write"), { code: "EIO" });
-      await realSet(entries);
+    // The clear lands; the put-back after the rollback fails.
+    const fill = mock.method(secretsStore, "fillEmptySlots", async () => {
+      throw Object.assign(new Error("EIO: i/o error, write"), { code: "EIO" });
     });
     let err: Error & { status?: number };
     try {
       err = await errorOf(failRenames((to) => path.basename(to) === "saved-colors.json", () => configSnapshot.apply(bundle).then(() => undefined)));
     } finally {
-      set.mock.restore();
+      fill.mock.restore();
     }
-    assert.equal(calls, 2, "precondition: the clear and one put-back");
+    assert.equal(fill.mock.callCount(), 1, "precondition: one put-back");
     assert.match(err.message, /The stored credentials of obs it had cleared could not be put back \(EIO: i\/o error, write\); enter them again/);
     assert.deepEqual(await secretsStore.getSecrets("obs"), {});
   });
