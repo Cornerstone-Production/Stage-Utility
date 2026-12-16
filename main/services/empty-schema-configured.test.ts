@@ -83,3 +83,16 @@ describe("integrations whose setup is not in state.config", () => {
     assert.equal(configuredFor({ id: "companion", config: {} }, NOTHING, true), true);
   });
 });
+
+describe("Planning Center", () => {
+  // Its countdown select carries a default, so "any value present" said a box
+  // with no credentials was set up. That offered the Next item cue on installs
+  // that had never connected Planning Center.
+  test("a defaulted select alone is not configured; an App ID and a stored secret are", () => {
+    const pco = (config: Record<string, unknown>) =>
+      configuredFor({ id: "planning-center", config }, NOTHING, false);
+    assert.equal(pco({ appId: "", secret: "", countdownTarget: "plan-start" }), false);
+    assert.equal(pco({ appId: "abc", secret: "", countdownTarget: "plan-start" }), false);
+    assert.equal(pco({ appId: "abc", secret: "••••", countdownTarget: "plan-start" }), true);
+  });
+});

@@ -34,6 +34,7 @@ const { automationStore } = await import("./automation-store.js");
 const { cueManifest, manifestVersion } = await import("./cue-manifest.js");
 const { cueStates, cueStatesDeps } = await import("./cue-states.js");
 const { cueLiveDeps } = await import("./cue-live.js");
+const { liveDeps } = await import("./automation-actions.js");
 const { builtinCuesDeps, __resetBuiltinCues } = await import("./builtin-cues.js");
 const { obsOutputDeps } = await import("./obs-service.js");
 const { broadcast } = await import("./broadcaster.js");
@@ -43,6 +44,8 @@ type Rule = import("../types/automation.js").Rule;
 type CuesEvent = import("./cue-live.js").CuesEvent;
 
 let ENABLED = new Set<string>();
+let CONFIGURED = new Set<string>();
+let CONNECTED = new Set<string>();
 let LAYERS: string[] = [];
 /** What the state seam answers per variable. See cueStatesDeps.read. */
 let VALUES: Record<string, string> = {};
@@ -70,7 +73,10 @@ beforeEach(async () => {
   events = [];
   __resetBuiltinCues();
   builtinCuesDeps.enabled = () => ENABLED;
-  builtinCuesDeps.connected = () => new Set();
+  CONFIGURED = new Set();
+  CONNECTED = new Set();
+  builtinCuesDeps.configured = () => CONFIGURED;
+  builtinCuesDeps.connected = () => CONNECTED;
   builtinCuesDeps.pvpLayers = () => LAYERS;
   // The same seam `GET /api/cues/states` reads through, so nothing below it —
   // the cache, the settle window, the manifest's state — knows this is a stub.
@@ -433,6 +439,91 @@ describe("the set changing", () => {
     await settle();
     assert.deepEqual(events, []);
     assert.equal(manifestVersion(), before);
+  });
+});
+
+describe("Next item while Planning Center comes and goes", () => {
+  const nextItem = async () =>
+    (await cueManifest()).buttons.find((b) => b.id === "pco_advance");
+
+  test("is listed unavailable while disconnected, and available once connected", async () => {
+    CONFIGURED = new Set(["planning-center"]);
+    const down = await nextItem();
+    assert.ok(down, "a configured but disconnected Planning Center dropped the entity");
+    assert.equal(down.available, false);
+    assert.equal(down.builtin, true);
+    CONNECTED = new Set(["planning-center"]);
+    assert.equal((await nextItem())!.available, true);
+  });
+
+  test("a disconnect and reconnect keep every id and flip only available", async () => {
+    CONFIGURED = new Set(["planning-center"]);
+    CONNECTED = new Set(["planning-center"]);
+    __resetBuiltinCues();
+    broadcast("integrations:state-changed", []);
+    await settle();
+    const ids = async () => {
+      const m = await cueManifest();
+      return [...m.switches.map((s) => s.id), ...m.buttons.map((b) => b.id)].sort();
+    };
+    const before = await ids();
+    CONNECTED = new Set();
+    broadcast("integrations:state-changed", []);
+    await settle();
+    assert.deepEqual(await ids(), before, "the disconnect changed the cue set");
+    assert.equal((await nextItem())!.available, false);
+    CONNECTED = new Set(["planning-center"]);
+    broadcast("integrations:state-changed", []);
+    await settle();
+    assert.deepEqual(await ids(), before, "the reconnect changed the cue set");
+    assert.equal((await nextItem())!.available, true);
+  });
+
+  test("the version moves when Next item's availability changes", async () => {
+    CONFIGURED = new Set(["planning-center"]);
+    CONNECTED = new Set(["planning-center"]);
+    __resetBuiltinCues();
+    broadcast("integrations:state-changed", []);
+    await settle();
+    events = [];
+    const v0 = manifestVersion();
+    CONNECTED = new Set();
+    broadcast("integrations:state-changed", []);
+    await settle();
+    const v1 = manifestVersion();
+    assert.equal(v1 > v0, true, "a disconnect did not move the version");
+    assert.equal(events.some((e) => e.type === "manifest"), true);
+    CONNECTED = new Set(["planning-center"]);
+    broadcast("integrations:state-changed", []);
+    await settle();
+    assert.equal(manifestVersion() > v1, true, "a reconnect did not move the version");
+  });
+
+  test("an unconfigured Planning Center offers nothing", async () => {
+    assert.equal(await nextItem(), undefined);
+  });
+
+  test("a press while disconnected is refused and advances nothing", async () => {
+    CONFIGURED = new Set(["planning-center"]);
+    let advanced = 0;
+    const saved = liveDeps.advance;
+    liveDeps.advance = async () => {
+      advanced++;
+    };
+    try {
+      const r = await automationEngine.callByName("pco_advance", { caller: "test" });
+      assert.equal(r.status, 409);
+      assert.equal((r.body as { reason: string }).reason, "integration-offline");
+      assert.match((r.body as { error: string }).error, /Planning Center is not connected/);
+      assert.equal(advanced, 0);
+      // The same press once it is connected goes through.
+      CONNECTED = new Set(["planning-center"]);
+      const ok = await automationEngine.callByName("pco_advance", { caller: "test" });
+      assert.equal(ok.status, 200);
+      assert.equal(advanced, 1);
+    } finally {
+      liveDeps.advance = saved;
+    }
   });
 });
 
