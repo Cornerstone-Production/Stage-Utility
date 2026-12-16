@@ -9,6 +9,7 @@ import { invoke } from "../../lib/api";
 // bare carriage return came back as two rows.
 import { encodeRows, parseTable } from "@main/services/csv";
 import { plural } from "@main/services/plural";
+import { downloadBlob } from "../../lib/download";
 
 type FieldKey = "index" | "label" | "mic" | "phantom" | "console" | "from";
 const FIELDS: { key: FieldKey; label: string; required?: boolean }[] = [
@@ -110,12 +111,7 @@ export function PatchImport({
         ? [["1", "Kick In", "e901", "X", "1", `${sn} 1`], ["2", "Kick Out", "Beta 52", "", "2", `${sn} 2`], ["41", "Wireless 1", "", "", "41", ""]]
         : [["1", "Mains L", "1", `${sn} 1`], ["2", "IEM Vox 1", "2", ""]];
     const csv = encodeRows([header, ...rows]);
-    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `patch-${dir === "in" ? "inputs" : "outputs"}-template.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadBlob(`patch-${dir === "in" ? "inputs" : "outputs"}-template.csv`, new Blob([csv], { type: "text/csv" }));
   }
 
   const preview = useMemo(() => (parsed ? parsed.rows.slice(0, 3) : []), [parsed]);

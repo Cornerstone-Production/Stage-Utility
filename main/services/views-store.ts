@@ -15,6 +15,7 @@ import { scrub } from "./scrub.js";
 import { asArray, checked, restoredAround, restoredName } from "./restore-check.js";
 import { adoptLegacyViewFields } from "./servicecue-legacy-names.js";
 import { isSafeKey } from "./safe-key.js";
+import { idNumberTooLarge, MAX_ID_NUMBER } from "./id-allocator.js";
 
 /**
  * A restored views.json, read through the legacy-field adoption a load applies
@@ -48,6 +49,10 @@ const restoreCheck = checked((raw) => {
     // slots.json, notes and screens key on a view's id.
     if (!isSafeKey(id) || seen.has(id)) {
       said(`${what}'s id`, id, seen.has(id) ? "listed twice; the second left out" : "not allowed; the view left out");
+      return [];
+    }
+    if (idNumberTooLarge("view", id)) {
+      said(`${what}'s id`, id, `numbered past ${MAX_ID_NUMBER}, which Add view cannot count on from; the view left out`);
       return [];
     }
     if (!isDisplayKind(v.kind)) {

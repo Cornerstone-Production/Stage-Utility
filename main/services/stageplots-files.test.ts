@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { after, before, describe, test } from "node:test";
+import { after, before, describe, test, beforeEach } from "node:test";
 
 import sharp from "sharp";
 
@@ -17,6 +17,9 @@ const TMP = tempDataDir("stageplots-files-", { home: true });
 const files = await import("./stageplots-files.js");
 const { stageplotsStore } = await import("./stageplots-store.js");
 const { configSnapshot, restoreCeilingNote } = await import("./config-snapshot.js");
+// A restore that lands holds its lock until the process exits; each test starts with none.
+beforeEach(() => configSnapshot.resetRestoreLockForTests());
+
 const { MAX_CONFIG_BODY_BYTES } = await import("./routes/context.js");
 const { RemoteServer } = await import("./remote-server.js");
 const asRoot = process.getuid?.() === 0;
