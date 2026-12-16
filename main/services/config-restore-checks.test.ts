@@ -489,6 +489,39 @@ describe("config restore checks", () => {
     assert.equal(warned.filter((l) => l.includes("[config-snapshot]") && l.includes("longer than 128")).length, 1);
   });
 
+  test("a bound device repeating an earlier one's device id or screen is dropped with a line, and the rest restores", async () => {
+    const warned: string[] = [];
+    const orig = console.warn;
+    console.warn = (...a: unknown[]) => void warned.push(a.join(" "));
+    try {
+      await configSnapshot.apply(
+        bundleOf({
+          "settings.json": { serverId: "5e0c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b" },
+          "kiosk-devices.json": [
+            { id: "dev-1", token: "", outputId: "1", macs: [] },
+            { id: "dev-2", token: "", outputId: "1", macs: [] },
+            { id: "dev-1", token: "", outputId: "3", macs: [] },
+            { id: "dev-4", token: "", outputId: "4", macs: [] },
+          ],
+        }),
+        { replacesOriginal: true },
+      );
+    } finally {
+      console.warn = orig;
+    }
+    assert.deepEqual(await readOnDisk("kiosk-devices.json"), [
+      { id: "dev-1", outputId: "1", macs: [], token: "" },
+      { id: "dev-4", outputId: "4", macs: [], token: "" },
+    ]);
+    assert.deepEqual(
+      warned.filter((l) => l.startsWith("[config-snapshot]")),
+      [
+        "[config-snapshot] restore: bound device 2 shows a screen bound device 1 already shows, so that binding was not restored; set the device up again from Screens",
+        "[config-snapshot] restore: bound device 3 has the same device id as bound device 1, so that binding was not restored; set the device up again from Screens",
+      ],
+    );
+  });
+
   test("a bound device's label that is not one line is dropped, and the binding kept", async () => {
     await configSnapshot.apply(
       bundleOf({

@@ -640,7 +640,9 @@ found by both.
   Advanced row and the Network tab, and logged once on `[kiosk-responder]`.
 - While one is heard, the check repeats every 60 seconds. An address clears after
   two checks in a row go unanswered, so within about two minutes of the other
-  server changing its id or going away. With none heard, nothing repeats: two
+  server changing its id or going away. A check that could not be sent (a
+  server that booted before its network had an address, say) is tried again
+  every 60 seconds until one goes out. Otherwise, with none heard, nothing repeats: two
   servers that are both already running when they first meet (a laptop install
   joining the network, say) are found when either next starts.
 - **New server id…**, in the alert on that row, gives this server a new id, after
