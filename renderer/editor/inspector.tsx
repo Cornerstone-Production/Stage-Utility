@@ -4,7 +4,7 @@
 // type is added. It has nothing to do with the canvas beside it: it reads the
 // selection and writes config and style back.
 
-import { useState, useEffect, type MutableRefObject } from "react";
+import { useState, useEffect } from "react";
 import {
   Trash2Icon,
   CopyIcon,
@@ -95,7 +95,7 @@ import { ResponsiveControls } from "./responsive-controls";
 import { MessagesGroupsPicker } from "./messages-groups-picker";
 import { ButtonInspector } from "./button-inspector";
 import { EmbeddedViewRows } from "./embedded-view-rows";
-import type { PressSettle } from "./button-presses";
+import type { PressSettles } from "./button-presses";
 import { cn } from "../lib/cn";
 import { ColorField } from "../components/ui/color-field";
 import {
@@ -838,7 +838,7 @@ export function ReaperLiveLabel() {
 }
 
 export function Inspector({
-  o, viewId, viewName, draftObjects, pressSettleRef, onBound, canvas, parentW, parentH, nested, locked, onGeom, onStyle, onResetLook, onConfig, onReorder, onDuplicate, onRemove, onReparentOut, onToggleLock, onSaveGroup, onSnapToGrid,
+  o, viewId, viewName, draftObjects, pressSettles, onBound, canvas, parentW, parentH, nested, locked, onGeom, onStyle, onResetLook, onConfig, onReorder, onDuplicate, onRemove, onReparentOut, onToggleLock, onSaveGroup, onSnapToGrid,
 }: {
   o: LayoutObject;
   /** The view being edited (`"home"` for Home) and its name: which Buttons' own commands are this one's. */
@@ -846,8 +846,8 @@ export function Inspector({
   viewName: string;
   /** Every object of the layout being edited, as drafted, nested ones inside their parents. */
   draftObjects: readonly LayoutObject[];
-  /** Filled by a Button's Presses control with the wait the editor's Save does first. */
-  pressSettleRef?: MutableRefObject<PressSettle | null>;
+  /** Joined by every Button's Presses control: what the editor's Save waits on first. */
+  pressSettles?: PressSettles;
   /** A Button's pick, bound by the server: see ButtonPresses. */
   onBound: (cue: string | null, layoutRev: number | undefined) => void;
   canvas: LayoutCanvas;
@@ -1564,7 +1564,7 @@ export function Inspector({
         );
       })()}
       {c.type === "cue-button" && (
-        <ButtonInspector c={c} cues={cues} viewId={viewId} viewName={viewName} objectId={o.id} draftObjects={draftObjects} settleRef={pressSettleRef} onConfig={onConfig} onBound={onBound} />
+        <ButtonInspector c={c} cues={cues} viewId={viewId} viewName={viewName} objectId={o.id} draftObjects={draftObjects} settles={pressSettles} onConfig={onConfig} onBound={onBound} />
       )}
       {c.type === "people-counter" && (() => {
         const zones = peopleCount?.zones ?? [];

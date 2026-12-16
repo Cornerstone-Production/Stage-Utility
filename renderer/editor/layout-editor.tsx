@@ -110,7 +110,7 @@ import { AlignmentGuides } from "./alignment-guides";
 const ALIGN_TOLERANCE_PX = 8;
 
 import { uid, dashboardTemplate, confidenceMonitorTemplate, ultritouchTemplate, ultritouchCanvas, type UltritouchModel, CANVAS_PRESETS, isUltritouchCanvas, canvasAfterPreset } from "./layout-templates";
-import type { PressSettle } from "./button-presses";
+import { PressSettles } from "./button-presses";
 import { VisualScale } from "../lib/visual-scale";
 import { Inspector } from "./inspector";
 import { SavedGroupsLibrary, useSavedGroups } from "./saved-groups";
@@ -1279,8 +1279,9 @@ export function LayoutEditor({
   const initial = view.layout ?? { version: 1 as const, canvas: { width: 1920, height: 1080, background: null }, objects: [] };
   const [canvas, setCanvas] = useState<LayoutCanvas>(initial.canvas);
   const [objects, setObjects] = useState<LayoutObject[]>(initial.objects);
-  // Filled by the selected Button's Presses control: what Save waits on before it reads the layout.
-  const pressSettle = useRef<PressSettle | null>(null);
+  // Joined by every Button's Presses control, the selected one and any with a write still out:
+  // what Save waits on before it reads the layout.
+  const [pressSettles] = useState(() => new PressSettles());
   // Multi-selection is the source of truth; `selectedId` is the single primary
   // (for the inspector + resize handles) and is null unless exactly one is picked.
   const [selectedIds, setSelectedIds] = useState<Set<string>>(
@@ -2055,7 +2056,7 @@ export function LayoutEditor({
       // A Button pick, or an action field still waiting out its typing delay, is written and
       // bound first: a Save that raced it stored the Button unbound, and the command's own
       // onConfig then landed on an editor that had left edit mode.
-      const failed = await pressSettle.current?.();
+      const failed = await pressSettles.settle();
       if (failed) {
         // A Button's command write failed, so the layout is not saved: its reason is the message.
         toast.error(failed);
@@ -2651,7 +2652,7 @@ export function LayoutEditor({
                 viewId={view.id}
                 viewName={view.name}
                 draftObjects={objects}
-                pressSettleRef={pressSettle}
+                pressSettles={pressSettles}
                 onBound={(cue, rev) => bindButton(selected.id, cue, rev)}
                 canvas={canvas}
                 parentW={selParentAbs.w * canvas.width}
