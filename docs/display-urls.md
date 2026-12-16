@@ -209,6 +209,11 @@ The server counts polling clients and open streams on
 [events] 3 streams, 1 poll client (was 3 streams, 0 poll clients)
 ```
 
+The server holds at most 64 polling clients (and 256 streams). A page past that
+is refused, backs off as from any failed poll, and gets in once another client
+has gone quiet for 30 seconds; the refusal is an `[events] poll clients: refused
+one` line on `/log`.
+
 A client that has not polled for 30 seconds is treated as gone, and any producer
 that only runs while something is watching stands down with it — the same
 accounting an open stream gets.

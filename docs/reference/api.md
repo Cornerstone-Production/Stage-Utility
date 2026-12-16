@@ -902,6 +902,12 @@ for the same reason — a client caches every hydrated channel at connect so tha
 component mounting later is served from that cache rather than waiting for the
 channel to change.
 
+The server holds at most 64 poll clients. Past that, a request with a new `cid`
+is `503` (`too many poll clients on this server`) until one expires, and a `cid`
+already held is answered as usual. Event streams are capped at 256 the same way
+(`GET /api/events`). The app's pages treat either `503` as a failed connection
+and retry with a backoff; a client of your own should do the same.
+
 A `cid` that has not polled for 30 seconds is dropped. Poll clients count as
 subscribers exactly as open streams do, so a producer that only runs while
 something is watching starts for a polling client and stands down when it
