@@ -247,7 +247,12 @@ export async function probeStateCandidates(
   found: ReadonlyMap<string, CompanionButton>,
 ): Promise<ProbeOutcome[]> {
   const out: ProbeOutcome[] = [];
-  for (const { pair, labels } of probeTargets(pairs, found, stateProbeDeps.now())) {
+  // The pass's start, read once and used for the stamp too. Stamped after the
+  // reads, a pass of a few seconds put `probedAt` past the next hourly pass's
+  // own start, so `now - probedAt < PROBE_EVERY_MS` skipped it and the probe
+  // ran every two hours.
+  const startedAt = stateProbeDeps.now();
+  for (const { pair, labels } of probeTargets(pairs, found, startedAt)) {
     const probed = await probeRefs(candidateRefs(labels));
     // Companion unreachable. Nothing recorded and nothing logged: the export
     // fetch already wrote `[companion] export unavailable` if it is down, and a
@@ -263,7 +268,7 @@ export async function probeStateCandidates(
       observed: new Map(
         probed.existing.map((ref) => [ref, { values: [probed.values.get(ref)!] }]),
       ),
-      probedAt: new Date(stateProbeDeps.now()).toISOString(),
+      probedAt: new Date(startedAt).toISOString(),
       probes,
       // A connection that has answered for NONE of the names three times over
       // is a connection that does not publish one. Stopped, so it is not asked
