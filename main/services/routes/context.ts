@@ -54,25 +54,8 @@ export type RouteModule = (c: RouteCtx) => Promise<void>;
 export const GZIP_MIN_BYTES = 8 * 1024;
 
 export function json(res: http.ServerResponse, data: unknown, status = 200): void {
-  // A second reply is a BUG, but it must not be a fatal one.
-  //
-  // The rule above says a route replies exactly once. When one does not -- an
-  // await after the response, a handler whose catch fires late -- writeHead on a
-  // finished response throws ERR_HTTP_HEADERS_SENT, and thrown from inside an
-  // async handler's catch that is an unhandled rejection, which takes the process
-  // down and blanks every display. A view import whose post-response
-  // reloadViews() rejected did exactly that.
-  //
-  // Losing the second reply is the right trade: the first one already reached the
-  // client. It is logged rather than swallowed, because a route replying twice is
-  // something to go and fix.
+  // Log and ignore a second reply because the client already received the first.
   if (res.headersSent || res.writableEnded) {
-    // Scrubbed: this file is request-facing, and log-injection.test.ts holds
-    // every interpolation AND every argument in it to scrub(). `status` is our
-    // own number, but the rule exists so nobody has to judge that case by case —
-    // moving a value out of the template and into an argument used to step
-    // around the interpolation half of it, which is why there is an argument
-    // half.
     console.warn(
       "[routes] ignored a second reply — the response was already sent; status:",
       scrub(status),
@@ -80,12 +63,7 @@ export function json(res: http.ServerResponse, data: unknown, status = 200): voi
     return;
   }
   const body = JSON.stringify(data);
-  // Compressed when the browser says it accepts gzip and the body is big enough
-  // to matter. A month of History is about 1 MB of repetitive numbers; level 4
-  // takes JSON like it to about an eighth for roughly 3 ms per MB here, and a
-  // phone on the building Wi-Fi was spending most of the page load downloading it.
-  // `res.req` is the request Node attached; a response built without one (a
-  // test's stand-in) is simply sent plain.
+  // Use gzip only when accepted and worth it. Test stand-ins may lack `res.req`.
   const accepts = /\bgzip\b/.test(String(res.req?.headers["accept-encoding"] ?? ""));
   if (accepts && body.length >= GZIP_MIN_BYTES) {
     res.writeHead(status, { "Content-Type": "application/json", "Content-Encoding": "gzip", Vary: "Accept-Encoding" });
@@ -213,50 +191,14 @@ export function pcoReadFailed(res: http.ServerResponse, what: string, err: unkno
   error(res, message, 502);
 }
 
-/**
- * Ceilings on an incoming request body.
- *
- * Neither reader had one. The app has no auth by design — it is LAN-trusted —
- * and a POST sent by curl carries no Origin, so the cross-origin write gate does
- * not apply to it either. `curl -X POST --data-binary @big.bin` therefore
- * accumulated without bound until the heap died, taking every stage display with
- * it and losing whatever the recorders had not yet flushed. Two limits because
- * the two bodies are nothing alike: JSON here is config, an upload is a zip or an
- * image.
- */
+/** Every body needs a ceiling because the server has no auth and curl sends no Origin. */
 export const MAX_JSON_BODY_BYTES = 8 * 1024 * 1024;
-/**
- * Upload ceiling, sized for the hardware rather than for the format.
- *
- * readRawBody holds the chunk list, then Buffer.concat allocates a second full
- * copy — so the peak is roughly twice the body. 512 MB was above what a
- * Raspberry Pi survives, which left the unauthenticated OOM this cap exists to
- * prevent still one curl away; the number just had to be reached. 128 MB is
- * comfortably larger than any real archive this app produces and safe to hold
- * twice on the smallest supported box. A bundle genuinely bigger than this wants
- * streaming to a temp file, not a bigger number.
- */
+/** Sized to hold two copies on a Pi. Larger uploads need streaming. */
 export const MAX_UPLOAD_BODY_BYTES = 128 * 1024 * 1024;
 
-/**
- * JSON ceilings for the two routes that legitimately carry a payload.
- *
- * The 8 MB default is the right size for config POSTs and wrong for these: the
- * app's own image limit is 12 MB, base64 adds about a third, and a config
- * snapshot embeds every stored image at once. So the app could export a backup
- * it then refused to import, and reject an image the image store would have
- * accepted — a 413 from a limit nobody had lined up against the limit beside it.
- *
- * Raised here per route rather than globally: the small default is what keeps an
- * unauthenticated LAN POST from growing without bound, and these two are the
- * only routes with a reason to be bigger. `bodyLimits.test.ts` fails if either
- * of these ever drops below what the image store accepts, which is the drift
- * that caused this.
- */
+/** Raised per route to fit what the image store accepts (bodyLimits.test.ts). */
 export const MAX_IMAGE_BODY_BYTES = 24 * 1024 * 1024;
-/** A snapshot carries every config file AND every uploaded image, base64'd. Big
- *  enough for a real install's worth; a bundle past this wants streaming to a
- *  temp file rather than a larger number held twice in memory on a Pi. */
+/** A snapshot embeds every config file and uploaded image. */
 export const MAX_CONFIG_BODY_BYTES = 64 * 1024 * 1024;
 
 /** Thrown past the route handlers so remote-server can answer 413. */
@@ -318,11 +260,7 @@ export async function readBody(
   req: http.IncomingMessage,
   limit = MAX_JSON_BODY_BYTES,
 ): Promise<unknown> {
-  // Decoded once, from the whole body. Decoding each chunk as it arrived split any
-  // multi-byte character that straddled a chunk boundary into two halves, each of
-  // which decodes to U+FFFD — so a curly apostrophe in a song title or an accent
-  // in a name came back as replacement characters, depending only on where TCP
-  // happened to cut the stream.
+  // Decode the whole body because per-chunk decoding can split multi-byte characters.
   const text = Buffer.from(await readRawBody(req, limit)).toString("utf8");
   if (!text) return {};
   try {
@@ -348,16 +286,8 @@ export async function readJsonObject(
 }
 
 /**
- * Read a JSON body, tolerating junk but NOT an oversized one. Any JSON value
- * comes back as it is, an array or a string included; a body that is not JSON,
- * or is `null`, reads as `{}`. A caller that needs to tell an array from an
- * object uses this; one that only reads fields uses readBodyOrEmpty.
- *
- * Replaces `readBody(req).catch(() => ({}))`, which was written to shrug off an
- * unparseable body and also swallowed the size limit — so an over-cap request
- * proceeded with an empty body and answered 200, and the 413 never reached
- * anyone. A body too large to read is a different thing from a body we chose not
- * to parse.
+ * Invalid JSON or null reads as `{}`. Other JSON values are returned as parsed.
+ * A too-large body still throws a 413.
  */
 export async function readBodyTolerant(
   req: http.IncomingMessage,
