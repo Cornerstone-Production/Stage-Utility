@@ -431,7 +431,12 @@ export async function automationRoutes(c: RouteCtx): Promise<void> {
     const candidate = { ...existing, ...body } as unknown as RuleStepsLike;
     const issues = issuesFor(candidate);
     // An enable-only patch with issues is refused. A patch that also edits fields can save the rule off.
-    // Judge the merged rule. Any patch asking to enable an unknown step is refused.
+    //
+    // Judged as the list judges the rule AFTER the patch. A step this build does
+    // not have (no trigger, an unknown id) is refused on ANY patch that asks for
+    // enabled: true, not only the switch's: forcing such a save off would mean the
+    // plain issues, which cannot see it, and it saved turned on. A patch that
+    // fixes the step in the same save is judged fixed, and turns on.
     const onlyAsksToEnable = body.enabled === true && Object.keys(body).length === 1;
     const listed = body.enabled === true ? listedIssues(candidate) : [];
     const unknownStep = listed.length > issues.length;

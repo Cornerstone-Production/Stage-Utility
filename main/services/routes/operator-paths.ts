@@ -41,7 +41,7 @@ export function legacyPageRedirect(pathname: string, search = ""): string | null
   return movedPath(MOVED_PAGE_PREFIXES, pathname, search);
 }
 
-/** A moved prefix must end at the path boundary or a slash. */
+/** A moved prefix must be followed by a slash or the end of the path. */
 export function movedPath(
   moved: readonly (readonly [from: string, to: string])[],
   pathname: string,

@@ -256,7 +256,6 @@ export async function integrationRoutes(c: RouteCtx): Promise<void> {
       return;
     }
 
-    // ── YouTube device-flow connect ──────────────────────────────────────
 
     if (method === "POST" && pathname === "/api/integrations/youtube/connect") {
       const ctx = await integrationManager.getYouTubeConnectContext();
