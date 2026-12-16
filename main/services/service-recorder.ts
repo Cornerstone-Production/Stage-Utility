@@ -43,7 +43,6 @@ type TickPlacement =
   | {
       kind: "new";
       key: string;
-      st: ReturnType<typeof stageController.getState>;
       serviceTypeId: string;
       planId: string;
       date: string;
@@ -815,7 +814,7 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
         ? this.shouldHoldThroughServiceTimeChange(live, serviceTimeId, gapSinceLive)
         : null;
     if (verdict?.hold) return { kind: "held", verdict };
-    return { kind: "new", key, st, serviceTypeId, planId, date, verdict };
+    return { kind: "new", key, serviceTypeId, planId, date, verdict };
   }
 
   /**
