@@ -18,6 +18,8 @@ import { useServerClock } from "@renderer/lib/server-clock";
 import { invoke } from "../lib/api";
 import { rasterizePdf } from "../lib/pdf-raster";
 import { logReadFailure, logToServer } from "../lib/client-log";
+import { errorMessage } from "@main/services/errors";
+import { scrubCause } from "@main/services/scrub";
 import { BrandLogo } from "../components/brand-logo";
 import { Readout } from "./readout";
 import { IDIOM_TYPES } from "@main/types/readout-types";
@@ -2520,7 +2522,7 @@ export async function loadProcessedAttachment(
      *  the answer (the widget unmounted, or its target changed). */
     signal?: AbortSignal;
   } = {},
-): Promise<{ dataUrl: string; width: number; height: number; etag: string | null } | "empty" | "unchanged" | null> {
+): Promise<{ dataUrl: string; width: number; height: number; etag: string | null } | "empty" | "unchanged"> {
   const bust = cacheBust ? `&plan=${encodeURIComponent(cacheBust)}` : "";
   // A re-check follows a 404 or a failure, which is exactly the answer the
   // browser must not reuse. A revalidation is a conditional request whatever the
@@ -2544,11 +2546,17 @@ export async function loadProcessedAttachment(
       ...(cache ? { cache } : {}),
     });
     if (resp.status === 404) return "empty";
-    if (!resp.ok) return null;
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     etag = resp.headers.get("etag");
     if (how.revalidate && etag !== null && etag === how.revalidate.etag) return "unchanged";
     ct = resp.headers.get("content-type") ?? "";
     buf = await resp.arrayBuffer();
+  } catch (err) {
+    // Say which of the two ended it: the timer is ours, the signal is the caller's.
+    if (ctl.signal.aborted && !how.signal?.aborted) {
+      throw new Error(`no answer in ${PLAN_ATTACHMENT_FETCH_TIMEOUT_MS / 1000} s`);
+    }
+    throw err;
   } finally {
     clearTimeout(timer);
     how.signal?.removeEventListener("abort", abandoned);
@@ -2635,11 +2643,13 @@ function PlanAttachment({
     void (async () => {
       let shown: "loading" | "empty" | "error" = "loading";
       let failures = 0; // consecutive failed loads
-      let logged = false;
+      let logged = false; // a failure is on /log and a recovery line is owed
+      let lastReason: string | null = null; // the failure last put on /log
       let drawnEtag: string | null | undefined; // undefined: nothing drawn yet
       for (let tries = 0; ; tries++) {
         const revalidating = drawnEtag !== undefined;
-        let result: Awaited<ReturnType<typeof loadProcessedAttachment>>;
+        let result: Awaited<ReturnType<typeof loadProcessedAttachment>> | null;
+        let reason = "";
         try {
           result = await loadProcessedAttachment(
             match,
@@ -2647,18 +2657,36 @@ function PlanAttachment({
             planId,
             { signal: ctl.signal, ...(revalidating ? { revalidate: { etag: drawnEtag! } } : { recheck: tries > 0 }) },
           );
-        } catch {
+        } catch (err) {
           result = null;
+          reason = scrubCause(errorMessage(err));
         }
         if (cancelled) return;
+        // One line per outage and per CHANGE of reason, never one per retry. A
+        // wall stuck on "Couldn't load file" is otherwise invisible on /log, and
+        // a 404, a 500, a timeout and a bad PDF read the same on screen.
+        if (!result) {
+          if (reason !== lastReason) {
+            lastReason = reason;
+            logged = true;
+            logToServer(
+              "plan-file",
+              revalidating
+                ? `"${match}" could not be re-checked on ${window.location.pathname}: ${reason}; the picture on screen is kept`
+                : `"${match}" did not load on ${window.location.pathname}: ${reason}; retrying, then checking again every ${PLAN_ATTACHMENT_RECHECK_MS / 60_000} min`,
+            );
+          }
+        } else {
+          lastReason = null;
+          if (logged && result !== "empty") {
+            logged = false;
+            logToServer("plan-file", `"${match}" draws again on ${window.location.pathname}`);
+          }
+        }
         if (result && result !== "empty" && result !== "unchanged") {
           setSrc(result.dataUrl);
           setStatus("ready");
           drawnEtag = result.etag;
-          if (logged) {
-            logged = false;
-            logToServer("plan-file", `"${match}" draws again on ${window.location.pathname}`);
-          }
         } else if (!revalidating) {
           if (result === "empty") {
             failures = 0;
@@ -2671,16 +2699,6 @@ function PlanAttachment({
             if (shown === "loading") {
               shown = "error";
               setStatus("error");
-            }
-            if (failures > PLAN_ATTACHMENT_RETRY_MS.length && !logged) {
-              logged = true;
-              // The server cannot say which display this is, and a wall stuck on
-              // "Couldn't load file" is otherwise invisible on /log. Once per
-              // outage, not once per slow re-check, and a line when it recovers.
-              logToServer(
-                "plan-file",
-                `"${match}" still not loading on ${window.location.pathname} after ${failures} tries; checking again every ${PLAN_ATTACHMENT_RECHECK_MS / 60_000} min`,
-              );
             }
             await sleep(PLAN_ATTACHMENT_RETRY_MS[failures - 1] ?? PLAN_ATTACHMENT_RECHECK_MS);
           }

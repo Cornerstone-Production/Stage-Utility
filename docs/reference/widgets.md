@@ -164,9 +164,10 @@ eight minutes, and a page that has just loaded may show the browser's copy until
 first check. A check that finds the same file does nothing, and the old picture
 stays until the new one is ready. A failed
 check never swaps a picture, or the notice on screen, for another one. Switching
-plans loads the new plan's file at once. A display that is still failing after
-its quick retries logs a `[plan-file]` line once, so `/log` says which page and
-which file, and one more when the file draws again.
+plans loads the new plan's file at once. A display whose file fails to load, or
+whose check fails, logs a `[plan-file]` line the first time and again whenever the
+reason changes (an HTTP status, a timeout, a decode error), never once per retry,
+so `/log` says which page, which file and why, and one more when the file draws again.
 
 **Embedded view** and **Embedded screen** can be expanded: on an operator
 surface each tile carries a control in its bottom-right corner that grows it to
