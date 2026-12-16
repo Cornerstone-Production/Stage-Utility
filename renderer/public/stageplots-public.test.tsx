@@ -243,7 +243,7 @@ describe("the published stage plots page", () => {
       index({ plots: [null] as unknown as PublishedVenue["plots"] }),
       index({ name: 5 as unknown as string }),
       index({ plan: { date: 7 } as unknown as PublishedVenue["plan"] }),
-      index({ timeZone: "Not/A_Zone" }),
+      index({ timeZone: 5 as unknown as string }),
       ["not", "an", "index"],
     ]) {
       STORED.set("index", bad);
@@ -286,6 +286,23 @@ describe("the published stage plots page", () => {
     } finally {
       console.error = errors;
     }
+  });
+
+  test("a read when the tab comes back keeps the plot the visitor chose", async () => {
+    await mount();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("tab", { name: /Standard/ }));
+    });
+    await settle();
+    assert.equal(screen.getByRole("tab", { selected: true }).textContent, "StandardDefault");
+    await comeBack();
+    assert.equal(screen.getByRole("tab", { selected: true }).textContent, "StandardDefault", "a refresh put the visitor back on the plan's plot");
+  });
+
+  test("a time zone this browser does not know shows the plan's own words for its date", async () => {
+    STORED.set("index", index({ timeZone: "Not/A_Zone" }));
+    await mount();
+    assert.equal(screen.getByTestId("plan-badge").textContent, "For this plan · November 15, 2026");
   });
 
   test("a link with nothing behind it says so, and asks for nothing more", async () => {

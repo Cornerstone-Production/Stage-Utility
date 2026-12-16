@@ -13,6 +13,7 @@
 
 import { useEffect, useState } from "react";
 
+import { isValidTimeZone } from "@main/services/app-timezone";
 import { isRecord } from "@main/types/is-record";
 import { STAGEPLOTS_PATH, stagePlotsImageKey, stagePlotsPath } from "@main/types/servicecue-publish";
 import type { Plot, PlotBackground, PublishedPlot, PublishedVenue } from "@main/types/stageplots";
@@ -35,20 +36,10 @@ type Loaded =
   | { kind: "loading" }
   | { kind: "missing" }
   | { kind: "failed" }
-  | { kind: "ready"; index: PublishedVenue; plots: Map<string, PlotRead>; read: number };
+  | { kind: "ready"; index: PublishedVenue; plots: Map<string, PlotRead> };
 
 const isText = (v: unknown): v is string => typeof v === "string";
 const isTextOrNull = (v: unknown): v is string | null => v === null || typeof v === "string";
-
-function isTimeZone(v: unknown): v is string {
-  if (typeof v !== "string") return false;
-  try {
-    new Intl.DateTimeFormat("en", { timeZone: v });
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 /**
  * Is this an index the page can draw. What a publisher of another version, or a hand-made
@@ -67,7 +58,7 @@ function isVenue(v: unknown): v is PublishedVenue {
     isTextOrNull(v.shown.plotId) &&
     (v.shown.reason === "plan" || v.shown.reason === "default") &&
     (v.plan === null || (isRecord(v.plan) && isTextOrNull(v.plan.date) && isTextOrNull(v.plan.dates))) &&
-    isTimeZone(v.timeZone)
+    isText(v.timeZone)
   );
 }
 
@@ -79,6 +70,7 @@ function isPlot(v: unknown): v is PublishedPlot {
     Array.isArray(v.items) &&
     v.items.every((it) => isRecord(it) && isText(it.id) && isText(it.type)) &&
     (v.background === null ||
+      v.background === undefined ||
       (isRecord(v.background) && isTextOrNull(v.background.hash) && typeof v.background.width === "number" && typeof v.background.height === "number"))
   );
 }
@@ -90,9 +82,6 @@ async function read<T>(url: string, fits: (v: unknown) => v is T): Promise<{ ok:
   const value: unknown = await res.json().catch(() => undefined);
   return fits(value) ? { ok: true, value } : { ok: false, status: 0 };
 }
-
-/** Reads that have answered: the drawing below is mounted afresh for each, so one that could not be drawn does not outlive a good read. */
-let reads = 0;
 
 /**
  * Read the venue again. A plot whose read fails keeps the copy `before` had of it, marked stale:
@@ -111,7 +100,7 @@ async function load(secret: string, before: Loaded): Promise<Loaded> {
       plots.set(id, r && r.ok ? { doc: r.value, stale: false } : last?.doc ? { doc: last.doc, stale: true } : { doc: null });
     }),
   );
-  return { kind: "ready", index: index.value, plots, read: ++reads };
+  return { kind: "ready", index: index.value, plots };
 }
 
 function Message({ children }: { children: string }) {
@@ -176,7 +165,8 @@ export function StagePlotsPublicPage({ path }: { path: string }) {
   const shown = plots.find((p) => p.id === index.shown.plotId) ?? null;
   return (
     <main className="mx-auto px-3 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:max-w-[1100px] sm:px-5 sm:pt-6">
-      <ErrorBoundary key={loaded.read} fallback={failed}>
+      {/* A read that answers clears a drawing that threw: the next one may draw. */}
+      <ErrorBoundary resetKey={loaded} fallback={failed}>
         <VenuePlots
           id="published"
           name={index.name}
@@ -184,7 +174,7 @@ export function StagePlotsPublicPage({ path }: { path: string }) {
           plots={plots}
           defaultPlotId={index.defaultPlotId}
           resolved={{ plot: shown, reason: index.shown.reason }}
-          planDay={index.plan ? planDateLabel(index.plan.date, index.timeZone, { dates: index.plan.dates }) : null}
+          planDay={index.plan ? (isValidTimeZone(index.timeZone) ? planDateLabel(index.plan.date, index.timeZone, { dates: index.plan.dates }) : index.plan.dates) : null}
           backgroundOf={backgroundOf}
           channelsOf={(plot, itemId) => loaded.plots.get(plot.id)?.doc?.items.find((it) => it.id === itemId)?.patch ?? null}
           plotState={(plot) => {
