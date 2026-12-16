@@ -325,8 +325,8 @@ const SEAM = "a test's seam for the timer; its one caller passes a constant";
 const ALLOWED: readonly (readonly [site: string, reason: string])[] = [
   ["main/services/calendar-broadcaster.ts:start: setInterval(…, REFRESH_MS)", "CALENDAR_REFRESH_MS, a constant in types/calendar.ts"],
   ["main/services/cue-live.ts:setInterval: setInterval(…, ms)", SEAM + " (CUES_POLL_MS)"],
+  ["main/services/event-stream.ts:startEventStream: setInterval(…, SSE_HEARTBEAT_MS)", "a constant in types/sse.ts"],
   ["main/services/obs-service.ts:startKeepalive: setInterval(…, this.anchorKeepaliveMs)", "ANCHOR_KEEPALIVE_MS, shortened only by a test's subclass"],
-  ["main/services/remote-server.ts:start: setInterval(…, SSE_HEARTBEAT_MS)", "a constant in types/sse.ts"],
   ["main/services/servicecue-publisher.ts:begin: setInterval(…, this.timings.heartbeatMs)", "DEFAULT_TIMINGS (30 s), shortened only by a test"],
   ["main/services/timers.ts:armInterval: setInterval(…, every)", "the helper: clamped to 1 ms..MAX_TIMER_MS above"],
   ["main/services/timers.ts:armTimeout: setInterval(…, Math.ceil(wait / steps))", "the helper: each step is at most MAX_TIMER_MS"],

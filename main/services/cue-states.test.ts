@@ -29,7 +29,7 @@ import {
   SETTLE_POLL_MS,
 } from "./cue-states.js";
 import type { VariableResult } from "./companion-api.js";
-import { CALL_TRIGGER_ID } from "./automation-triggers.js";
+import { CALL_TRIGGER_ID } from "./cue-aliases.js";
 import type { Rule } from "../types/automation.js";
 import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
 

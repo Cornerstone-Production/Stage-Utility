@@ -1,6 +1,7 @@
 // context.ts — the shared surface every route module is written against.
 //
-// remote-server.ts owns the listener, the SSE hub and the static-file path; each
+// remote-server.ts owns the listener and the dispatch, event-stream.ts the SSE hub and
+// static-files.ts the static-file path; each
 // domain's routes live in a sibling module here and are handed this context. The
 // helpers below moved out of remote-server.ts unchanged so nothing imports the
 // server back (route modules stay a leaf of the dependency graph).
