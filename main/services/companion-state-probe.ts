@@ -29,10 +29,8 @@ import { errorMessage } from "./errors.js";
 import { scrub, scrubCause } from "./scrub.js";
 import {
   type LearningState,
-  type LearnedBinding,
   candidateRefs,
   gaveUpLog,
-  learnAgainParams,
   learnedLog,
   LEARN_MAX_PROBES,
   learningParams,
@@ -47,8 +45,6 @@ import { cuePairs, stateBindingParams, type CuePair } from "./cue-pairs.js";
 import { SETTLE_MS, SETTLE_POLL_MS } from "./cue-states.js";
 import type { CompanionButton } from "./companion-export.js";
 import { armTimeout } from "./timers.js";
-
-export { learnAgainParams };
 
 /** How often one pair's candidates are re-probed. */
 export const PROBE_EVERY_MS = 60 * 60 * 1000;
@@ -486,6 +482,3 @@ async function finish(watch: Watch, after: ReadonlyMap<string, string>): Promise
     console.warn(scrub(gaveUpLog(watch.base), 600));
   }
 }
-
-/** Re-exported so the engine and the editor agree on one binding shape. */
-export type { LearnedBinding };

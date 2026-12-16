@@ -818,6 +818,21 @@ describe("readVariable dispatches on the form of the binding", () => {
     assert.equal(calls[0]!.signal instanceof AbortSignal, true, "the read was sent with no timeout");
   });
 
+  test("a binding padded with spaces is read trimmed, for both kinds", async () => {
+    target({ host: "10.0.0.5", port: 8000 });
+    const calls = stub(() => new Response("on", { status: 200 }));
+
+    await companionApi.readVariable("  projectors_state ");
+    await companionApi.readVariable(" Booth-Overhead-Light:power_state  ");
+    assert.deepEqual(
+      calls.map((c) => c.url),
+      [
+        "http://10.0.0.5:8000/api/custom-variable/projectors_state/value",
+        "http://10.0.0.5:8000/api/variable/Booth-Overhead-Light/power_state/value",
+      ],
+    );
+  });
+
   test("404 on a module variable names it, rather than reading as HTTP 404", async () => {
     target({ host: "10.0.0.5", port: 8000 });
     stub(() => new Response("Not found", { status: 404 }));
