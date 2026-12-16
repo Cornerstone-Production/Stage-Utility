@@ -690,11 +690,11 @@ export class ServiceCuePublisher {
   }
 
   /**
-   * What one read said: its value, or why there is none. Said once per outage, with what becomes of the page's copy: `kept` says,
-   * and by default the page keeps the last copy of what could not be read. `failure` is for an answer that is a failure in
+   * What one read said: its value, or why there is none. Said once per outage, with what becomes of the page's copy: unless
+   * `kept` is false, the page keeps the last copy of what could not be read. `failure` is for an answer that is a failure in
    * disguise: the app serves its last list with the reason it could not refresh it.
    */
-  private async read<T>(run: Run, what: string, fn: () => Promise<T>, failure?: (value: T) => string | undefined, kept = "the page keeps its last copy"): Promise<ReadResult<T>> {
+  private async read<T>(run: Run, what: string, fn: () => Promise<T>, failure?: (value: T) => string | undefined, kept = true): Promise<ReadResult<T>> {
     let reason: string | undefined;
     let value: T | undefined;
     try {
@@ -708,12 +708,14 @@ export class ServiceCuePublisher {
       return { ok: true, value: value as T };
     }
     const note = this.news(run, `read:${what}`, reason);
-    if (note !== null) console.warn(`[publish] could not read ${scrub(what)}: ${scrubCause(reason)}; ${kept}${scrub(note)}`);
+    if (note === null) return { ok: false, reason };
+    if (kept) console.warn(`[publish] could not read ${scrub(what)}: ${scrubCause(reason)}; the page keeps its last copy${scrub(note)}`);
+    else console.warn(`[publish] could not read ${scrub(what)}: ${scrubCause(reason)}; the page is not told to keep its copy until it is read${scrub(note)}`);
     return { ok: false, reason };
   }
 
   /** A read from Planning Center, for the document `key`: as `read`, and remembered for the card's source problem. */
-  private async pcoRead<T>(run: Run, key: string, what: string, fn: () => Promise<T>, failure?: (value: T) => string | undefined, kept?: string): Promise<ReadResult<T>> {
+  private async pcoRead<T>(run: Run, key: string, what: string, fn: () => Promise<T>, failure?: (value: T) => string | undefined, kept?: boolean): Promise<ReadResult<T>> {
     const r = await this.read(run, what, fn, failure, kept);
     if (r.ok) this.sourceRead(run, key);
     else run.sourceFailures.set(key, r.reason);
@@ -837,8 +839,7 @@ export class ServiceCuePublisher {
       const typeKey = rundownKey(id);
       if (typeKey === null) continue;
       // Not read yet this run, the page is not told to keep the copy it has: it may be a plan the switcher does not offer.
-      const kept = run.typeRundown.has(id) ? undefined : "the page is not told to keep its copy until it is read";
-      const r = await this.pcoRead(run, typeKey, `the rundown for service type ${id}`, () => source.rundown(id, null), undefined, kept);
+      const r = await this.pcoRead(run, typeKey, `the rundown for service type ${id}`, () => source.rundown(id, null), undefined, run.typeRundown.has(id));
       if (!r.ok) continue;
       const planId = r.value.planId;
       // A type opens on its nearest plan, which can be past the switcher's window. A type with no plan opens on an empty rundown: nothing to keep back.
