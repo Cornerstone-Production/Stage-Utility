@@ -1535,7 +1535,7 @@ export function Inspector({
               </span>
               {args.map((a, i) => (
                 <div key={i} className="flex items-center gap-1">
-                  <Select value={a.type} onValueChange={(v: string) => setArg(i, { type: v as OscArg["type"] })}>
+                  <Select value={a.type} onValueChange={(v: string) => setArg(i, { type: v as OscArg["type"], ...(v === "i" || v === "f" ? { value: Number.isFinite(Number(a.value)) ? Number(a.value) : 0 } : {}) })}>
                     <SelectTrigger aria-label={`Argument ${i + 1} type`} className="w-20"><SelectValue /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="i">int</SelectItem>
@@ -1545,13 +1545,22 @@ export function Inspector({
                       <SelectItem value="F">false</SelectItem>
                     </SelectContent>
                   </Select>
-                  {a.type !== "T" && a.type !== "F" && (
+                  {(a.type === "i" || a.type === "f") && (
+                    <NumberField
+                      aria-label={`Argument ${i + 1} value`}
+                      value={Number(a.value)}
+                      step={a.type === "i" ? 1 : 0.01}
+                      className="flex-1 min-w-0"
+                      onChange={(n) => setArg(i, { value: a.type === "i" ? Math.round(n) : n })}
+                    />
+                  )}
+                  {a.type === "s" && (
                     <Input aria-label={`Argument ${i + 1} value`} value={String(a.value ?? "")} onChange={(e) => setArg(i, { value: e.target.value })} placeholder="value" className="flex-1 min-w-0 text-fg" />
                   )}
                   <Button variant="transparent" size="small" iconOnly onClick={() => onConfig({ ...c, args: args.filter((_, idx) => idx !== i) })} aria-label="Remove argument"><Trash2Icon className="size-3.5 text-fg-muted" /></Button>
                 </div>
               ))}
-              <Button variant="transparent" size="small" className="self-start" onClick={() => onConfig({ ...c, args: [...args, { type: "i", value: "1" }] })}>Add argument</Button>
+              <Button variant="transparent" size="small" className="self-start" onClick={() => onConfig({ ...c, args: [...args, { type: "i", value: 1 }] })}>Add argument</Button>
             </div>
             <RowSwitch label="Feedback" hint="Reflect the device's state on the button: watch a return OSC address and recolor the button when its value matches (e.g. light up when the channel is live)." checked={!!fb} onChange={(v) => onConfig({ ...c, feedback: v ? { address: c.address || "/", equals: 1 } : null })} />
             {fb && (

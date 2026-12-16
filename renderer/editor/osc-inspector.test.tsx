@@ -2,6 +2,8 @@
 //
 //  - "Active when =" says "blank = any truthy", so clearing it must store NO match
 //    (absent), not "" which never equals anything and left the button dark.
+//  - An int or float argument is a number field (NumberInput), so "abc" cannot be
+//    saved as an int; a string argument stays free text.
 //
 // NOT unit-tested: how the stepper looks. jsdom loads no stylesheet.
 
@@ -77,5 +79,27 @@ describe("the OSC button's feedback match", () => {
   test("a match saved as '' by an older build still lights on any truthy value", () => {
     assert.equal(resolveOscActive({ values: { "*::/a": 1 } } as never, null, { address: "/a", equals: "" }), true);
     assert.equal(resolveOscActive({ values: { "*::/a": 0 } } as never, null, { address: "/a", equals: "" }), false);
+  });
+});
+
+describe("the OSC button's int and float arguments are number fields", () => {
+  test("an int steps by 1 and rounds; a float keeps its decimals; a string stays text", async () => {
+    const f = stubFetchWithLog(() => ok([]));
+    try {
+      const seen = await mount({
+        args: [{ type: "i", value: 1 }, { type: "f", value: 0.5 }, { type: "s", value: "x" }],
+      } as Partial<OscC>);
+      // A NumberInput carries stepper buttons; a plain Input does not.
+      const steppers = (n: number) => screen.getByLabelText(`Argument ${n} value`).closest("div.flex")!.querySelectorAll('button[aria-label="Increase"]').length;
+      assert.deepEqual([steppers(1), steppers(2), steppers(3)], [1, 1, 0], "int and float are NumberInputs, the string is not");
+      fireEvent.change(screen.getByLabelText("Argument 2 value"), { target: { value: "0.25" } });
+      await settle();
+      assert.equal(seen.at(-1)!.args![1].value, 0.25, "a float must keep its decimals");
+      fireEvent.change(screen.getByLabelText("Argument 1 value"), { target: { value: "3.7" } });
+      await settle();
+      assert.equal(seen.at(-1)!.args![0].value, 4, "an int must be a whole number");
+    } finally {
+      f.restore();
+    }
   });
 });
