@@ -193,17 +193,7 @@ class OscManager {
     return { port: next };
   }
 
-  /**
-   * Re-derive runtime state + restart subscribe keepalives (after enable/config).
-   *
-   * The ONE place `t.connection`/`t.message` are decided, on purpose: a bind
-   * failure on the shared feedback socket used to be visible only in the log,
-   * because nothing that runs afterward — addTarget, updateTarget, a target
-   * reload — consulted it, so any of them would paint every card back to a
-   * plain green "connected" the next time they ran. Folding
-   * `feedbackBindError` in here means there is nowhere left for that to happen
-   * by accident.
-   */
+  /** Decide connection and message here, including feedbackBindError, so target edits cannot hide a bind failure. */
   reapply(): void {
     this.clearSubTimers();
     for (const t of this.targets) {
@@ -231,13 +221,6 @@ class OscManager {
     this.broadcastTargets();
   }
 
-  /**
-   * Close both sockets and stop every timer.
-   *
-   * Called from the server's shutdown handler beside every other integration's
-   * stop(), which this was missing from. It is also what lets a test drive
-   * receive() without leaving a bound UDP socket holding the event loop open.
-   */
   stop(): void {
     this.clearSubTimers();
     if (this.resolveTimer) {
@@ -433,15 +416,6 @@ class OscManager {
     }
   }
 
-  /**
-   * The only caller that can act on a resolve failure, and all it can do is say
-   * so — the target keeps working for SEND (dgram resolves the hostname itself);
-   * what it loses is being told apart from every other sender.
-   *
-   * Said when it CHANGES, not every pass. A name that will never resolve is a
-   * standing condition, and a warning repeated every five minutes for the rest
-   * of the week is a log an operator learns to scroll past.
-   */
   private async reportResolve(): Promise<void> {
     const { resolved, failed } = await this.resolveHosts();
     const key = failed.join("; ");
@@ -457,14 +431,7 @@ class OscManager {
     if (resolved > 0) console.log(`[osc] ${resolved} address(es) resolved for hostname targets`);
   }
 
-  /**
-   * Map every hostname-configured target to the addresses it may send from.
-   *
-   * PARTIAL BY DESIGN: one unresolvable target must not cost the others their
-   * mapping, so the failures come back to the caller rather than aborting the
-   * pass. Targets configured with a literal IP never reach DNS — resolveTargetId
-   * matches those on the string, exactly as it always has.
-   */
+  /** Partial resolution is intentional so one failed hostname does not discard other results. */
   private async resolveHosts(): Promise<{ resolved: number; failed: string[] }> {
     const next = new Map<string, string>();
     const failed: string[] = [];
@@ -472,52 +439,25 @@ class OscManager {
       const { host } = this.addrOf(t);
       if (!host || isIP(host)) continue;
       try {
-        // FIRST CONFIGURED WINS, matching the literal lookup below, which is a
-        // `find`. Two targets on one address can only ever have one of them
-        // attributed, and the two tie-breaks disagreeing would make WHICH one
-        // depend on whether the target was typed as a name or an address.
+        // First configured wins, as with the literal address lookup.
         for (const ip of await oscDeps.lookup(host)) if (!next.has(ip)) next.set(ip, t.id);
       } catch (err) {
         failed.push(`${t.name} (${host}): ${errorMessage(err)}`);
       }
     }
     this.warnAboutSharedAddresses();
-    // Logged only when it CHANGES: a five-minute refresh that says the same
-    // thing forever is noise an operator learns to scroll past.
     const changed =
       next.size !== this.resolvedIps.size || [...next].some(([ip, id]) => this.resolvedIps.get(ip) !== id);
     this.resolvedIps = next;
     return { resolved: changed ? next.size : 0, failed };
   }
 
-  /**
-   * Which configured target sent this packet?
-   *
-   * The literal host match comes FIRST — that is what every IP-configured target
-   * has always used, and it does not wait on a DNS pass having finished. A
-   * target configured by NAME falls through to the resolved map, which is why
-   * one exists: `"console.local" === "192.0.2.5"` is never true, so its values
-   * landed under the wildcard alone and neither a button nor a rule could tell
-   * it from any other sender on the network.
-   */
   private resolveTargetId(sourceIp: string): string {
     const literal = this.targets.find((t) => this.addrOf(t).host === sourceIp);
     return literal?.id ?? this.resolvedIps.get(sourceIp) ?? "*";
   }
 
-  /**
-   * Two enabled targets configured with the same address.
-   *
-   * A packet carries a source ADDRESS and no port, so there is nothing in it to
-   * tell an X32 entry for sending from a second entry for its /xremote
-   * subscribe, or QLab from Companion on one Mac. Only the first target gets
-   * its own key; the rest are reachable only through the wildcard.
-   *
-   * A layout BUTTON survives that — resolveOscActive falls back to the wildcard.
-   * A RULE does not: a trigger scoped to the second target builds one key, that
-   * key is never written, and the rule fires never with nothing anywhere saying
-   * why. Which is what this line is for.
-   */
+  /** Feedback packets carry no target port, so rules for the second target at the same address never fire. */
   private warnAboutSharedAddresses(): void {
     const byAddress = new Map<string, string[]>();
     for (const t of this.targets) {
@@ -551,13 +491,7 @@ class OscManager {
     this.listening = new Promise((resolve) => {
       settle = resolve;
     });
-    // dgram reports almost every bind failure — EADDRINUSE chief among them —
-    // on this EVENT, asynchronously, never by throwing. The try/catch below
-    // catches only the rare synchronous throw (a malformed call), so this is
-    // the one that actually fires for a port already taken, and the one that
-    // used to only log: `this.recvSocket = s` below still ran, leaving every
-    // enabled target's card reporting "connected" with feedback silently gone
-    // for good.
+    // dgram reports bind failures on the error event.
     s.on("error", (e) => {
       console.error(`[osc] feedback socket error (port ${this.feedbackPort}):`, scrubError(e));
       this.reportFeedbackBind(errorMessage(e));
@@ -619,18 +553,7 @@ class OscManager {
     return this.listening;
   }
 
-  /**
-   * Record the outcome of a bind attempt and re-derive every target's
-   * connection state from it via reapply() — the one place that decides
-   * `t.connection`, so this cannot be silently overwritten by the next
-   * addTarget/updateTarget the way a direct assignment here could be.
-   *
-   * Said — and reapplied — only when the outcome CHANGES, not on every rebind
-   * with the same one: a port that stays taken is a standing condition, and
-   * reapply() rebuilds every target and restarts every keepalive timer, which
-   * is not free to do on every unrelated config change once this is already
-   * known.
-   */
+  /** Reapply only when the bind outcome changes. */
   private reportFeedbackBind(error: string | null): void {
     if (error === this.feedbackBindError) return;
     this.feedbackBindError = error;

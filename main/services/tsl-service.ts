@@ -83,8 +83,6 @@ class TslService extends ConnectionLifecycle {
   private refreshTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor() {
-    // No SSE channel: TSL is an OUTPUT (tally to a Ross switcher), so nothing
-    // subscribes to it. That is also why it sets its own reconnect ceiling below.
     super("tsl", "tsl:status");
   }
 
@@ -136,19 +134,7 @@ class TslService extends ConnectionLifecycle {
     if (this.connected) this.sendAll(people);
   }
 
-  /**
-   * One-shot reachability test for the Integrations "Test connection" button.
-   *
-   * CONNECTS AND SENDS NOTHING. This used to write `STAGE UTILITY` to display
-   * address 0, which is not a probe — it is a UMD write to whatever tile the
-   * multiviewer has on address 0, and nothing repaints that tile afterwards
-   * unless address 0 happens to be one of the configured feeds. A button an
-   * operator presses to ask "can I reach this?" must not change what is on a
-   * screen in front of the room.
-   *
-   * The same reasoning is written on rosstalkManager.testTarget, which has
-   * always connected and sent nothing. This is the second of two.
-   */
+  /** Test connects without sending because a write would repaint tile 0. */
   async test(host: string, port: number): Promise<{ ok: boolean; message?: string }> {
     return new Promise((resolve) => {
       const sock = net.connect({ host, port }, () => {
@@ -166,12 +152,7 @@ class TslService extends ConnectionLifecycle {
 
   protected async connect(): Promise<void> {
     if (!this.running || !this.host || !this.port) return;
-    // `close` asks whether its socket's run is still current: a restart destroys
-    // this socket, and its `close` lands after start() has set `running` back to
-    // true. A `running` check marked the NEW socket disconnected and queued a
-    // reconnect that opened a second one over it. `connect` and `error` need no
-    // check: a destroyed socket emits neither, and a replaced run's socket has
-    // always been destroyed (teardown).
+    // close checks current(run) because an old socket can close after restart.
     const run = this.run;
     const sock = net.connect({ host: this.host, port: this.port });
     this.socket = sock;
@@ -182,8 +163,6 @@ class TslService extends ConnectionLifecycle {
       this.sendAll(sensourceService.getLatest());
     });
     sock.on("error", (err) => {
-      // Said here as well as reported: the manager stores the state without
-      // logging it, so a dark tally output was silent in /log.
       this.noteOutage(`${this.host}:${this.port} unreachable (${err.message})`);
       this.report("error", `Can't reach ${this.host}:${this.port} — ${err.message}`);
     });
@@ -208,12 +187,7 @@ class TslService extends ConnectionLifecycle {
     }
   }
 
-  /**
-   * TSL's own fixed 30s ceiling instead of the base's window-aware cap. Nothing
-   * subscribes to a tally output, so the shared cap would read it as "dormant"
-   * and stretch retries to 30 minutes — meaning a switcher powered on mid-week
-   * could sit dark for half an hour. Deliberate divergence.
-   */
+  /** Use a fixed ceiling because TSL is an output with no SSE subscribers. */
   protected override get reconnectCeilingMs(): number {
     return OUTPUT_RECONNECT_CEILING_MS;
   }
