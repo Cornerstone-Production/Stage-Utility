@@ -1,5 +1,6 @@
-// The responder's socket failing: a port that will not bind. Each socket the
-// responder makes is caught at bind(), so a test can fail it by hand.
+// The responder's socket failing: a port that will not bind, and a late error
+// from a socket already replaced. Each socket the responder makes is caught at
+// bind(), so a test can fail it or fire an error on an old one by hand.
 
 import assert from "node:assert/strict";
 import * as dgram from "node:dgram";
@@ -51,4 +52,31 @@ test("a port that will not bind reaches the duplicate check as failed, with the 
   assert.equal(told.at(-1)?.check.state, "failed", `the Screens page was never told discovery failed; told ${JSON.stringify(told)}`);
   assert.match(told.at(-1)?.check.reason ?? "", /EADDRINUSE/);
   assert.ok(lines.some((l) => l.startsWith("[kiosk-responder] socket error")), JSON.stringify(lines));
+});
+
+test("a late error from a socket already stopped does not take down the one that replaced it", async (t) => {
+  captureConsole(t, "warn", "log");
+  const port = await udpPort();
+  const sockets = catchSockets(t);
+  const told: DuplicateCheck[] = [];
+  startKioskResponder(options(port));
+  stopKioskResponder();
+  startKioskResponder(options(port, (s) => told.push(s)));
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(sockets.length, 2);
+  sockets[0].emit("error", new Error("late error on the old socket"));
+  await new Promise((r) => setImmediate(r));
+  assert.notEqual(told.at(-1)?.check.state, "failed", "the old socket's error marked the new responder failed");
+  // Still listening: the new socket answers a probe.
+  t.mock.restoreAll();
+  const client = dgram.createSocket("udp4");
+  const replies: string[] = [];
+  client.on("message", (buf) => replies.push(buf.toString()));
+  await new Promise<void>((resolve) => client.bind(0, "127.0.0.1", resolve));
+  const { encodeProbe } = await import("./kiosk-discovery.js");
+  client.send(encodeProbe({ id: "late-error-probe", macs: [], hostname: "pi", os: "linux", boundTo: "srv-socket" }), port, "127.0.0.1");
+  const until = Date.now() + 1000;
+  while (replies.length === 0 && Date.now() < until) await new Promise((r) => setTimeout(r, 10));
+  await new Promise<void>((resolve) => client.close(() => resolve()));
+  assert.ok(replies.length > 0, "the new responder stopped answering after the old socket's error");
 });
