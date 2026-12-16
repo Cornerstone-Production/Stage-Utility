@@ -1,14 +1,7 @@
 // credential-target.ts — where a stored credential is sent, compared.
 //
-// ProdCom's API key, the OBS, Smaart and PVP passwords, a Spectera base
-// station's API password and a pulled camera's password all go to an address
-// the operator typed. A save that changed the address used to keep the stored
-// credential, because the form posts it back masked: so any settings write could
-// repoint one at another machine, and the next connect or Test handed it over.
-// A credential is now kept only while it goes where it was entered for. Each
-// path that can change one of those addresses works out the target before and
-// after with its own subsystem's rule, the same one its connection dials with,
-// and compares the two here.
+// A credential is kept only while it goes where it was entered for; each subsystem
+// builds its target with the rule its connection dials with.
 
 /**
  * One place a credential goes: a host, and whatever else picks the listener

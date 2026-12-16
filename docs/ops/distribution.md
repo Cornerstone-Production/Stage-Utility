@@ -190,6 +190,27 @@ error annotation, and every Mac helper and Windows kiosk refuses that release, s
 on the version it has, until a signed one. A partial or mismatched set is never
 attached.
 
+### A tag that moved is not published
+
+Because releases here are immutable, each published release is also locked to the
+commit its tag is at when the release is created; GitHub refuses to move or delete
+that tag afterwards. The tag is pushed minutes earlier, before the builds, so just
+before `gh release create` the artifacts job reads the tag from GitHub (`git
+ls-remote origin`, not its own checkout) and publishes only when it is still at the
+commit the release job pushed it at. A tag that moved in between, is gone, or cannot
+be read is refused on the run page, and so is a release job that handed over no
+well-formed commit:
+
+```
+Release commit: v1.29.1-beta.5 is at <commit> on GitHub, but the release job tagged <commit>, so v1.29.1-beta.5 is not published: the release would lock the moved tag for good. Put the tag back at <commit> and rerun this job.
+```
+
+Nothing is published then: the tag stays pushed with no release, and a server only
+updates to a published release. Put the tag back and re-run the failed jobs. This
+catches a tag moved by mistake while the builds run. It is not a control against
+someone who can write to the repository, who can still move a tag in the seconds
+between the check and the create; tag rulesets are the control for that.
+
 ## The release signing key
 
 The private key exists only as the GitHub Actions secret `RELEASE_SIGNING_KEY`. The

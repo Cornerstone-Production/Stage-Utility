@@ -1,10 +1,6 @@
 // csv.ts — CSV rows, encoded and parsed, with no I/O.
 //
-// One implementation, because there were four: the archive's encoder and parser,
-// the patch export's encoder, and the patch import's parser. They were written
-// separately and disagreed — the import-side encoder tested `/[",\n]/` and not
-// `\r`, so a value carrying a bare carriage return went out unquoted and came
-// back as two rows.
+// One implementation for the archive and the patch sheet.
 //
 // Two callers genuinely need different things at the END of a file, and that is
 // the one difference kept rather than smoothed away:
@@ -72,9 +68,7 @@ function scan(text: string): { rows: string[][]; partial: string[] | null } {
       cell = "";
       started = true;
     } else if (c === "\n" || c === "\r") {
-      // CRLF is one terminator, not two. An archive file is written with LF
-      // alone, so outside a quoted cell a CR only ever arrives from a file
-      // something else wrote.
+      // CRLF is one terminator.
       if (c === "\r" && text[i + 1] === "\n") i++;
       row.push(cell);
       rows.push(row);

@@ -1,9 +1,3 @@
-// boot-reconcile.ts — the boot step that closes history records a prior run left
-// open, split out of server.ts so what it logs can be tested.
-//
-// server.ts is a script: importing it starts the whole server, so a log line in
-// it can only be checked by reading its source. This runs the real thing.
-
 import { reconcileOpenRecords } from "./reconcile-records.js";
 import { scrubError } from "./scrub.js";
 

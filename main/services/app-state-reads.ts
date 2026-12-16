@@ -1,17 +1,14 @@
 // app-state-reads.ts — what each `app:` state source currently says.
 //
-// The registry itself is pure and lives in app-state-sources.ts, because the
-// rule editor imports it through cue-pairs.ts. This half touches the services
-// and is server-only.
+// The registry is pure (app-state-sources.ts, imported by the rule editor via
+// cue-pairs.ts); this half touches the services and is server-only.
 //
-// One reader per source, in a Record over the id union: a source added to
-// APP_STATE_SOURCE_IDS without a reader here does not compile. A Map with an
-// optional lookup would instead have shipped a source that reads unknown
-// forever, which is exactly the silent failure the binding exists to remove.
+// One reader per source in a Record over the id union, so a source without a
+// reader does not compile. A reader never throws and never guesses: the
+// operator sees the `reason` on the cue state.
 //
-// A reader NEVER throws and never guesses: "REAPER is not connected" is the
-// honest answer for an integration that is off or unreachable, and it reaches
-// the operator as the cue state's `reason`.
+// Unreachable reads unknown, never off: a switch must not report "not recording"
+// when nobody knows.
 
 import {
   APP_STATE_FAMILIES,
@@ -45,22 +42,13 @@ const RESI_LIVE = APP_STATE_SOURCES.get("resi.live")!;
 const READS: Record<AppStateSourceId, () => AppStateValue> = {
   "reaper.recording": () => {
     const status = reaperService.getLatest();
-    // NOT "off" for a REAPER nobody can reach. An unreachable recorder reporting
-    // "not recording" is a Home Assistant switch saying the service is not being
-    // recorded when the truth is that we do not know.
     if (!status.connected) return { value: null, reason: "REAPER is not connected" };
     return { value: status.recording ? REAPER.onValue : REAPER.offValue };
   },
-  // OBS costs nothing to read: the snapshot is pushed by obs-websocket on
-  // RecordStateChanged and StreamStateChanged, so it is already what OBS said
-  // rather than what a poll last managed to ask.
+  // OBS pushes its state, so the snapshot is what OBS said, not a stale poll.
   "obs.recording": () => {
     const status = obsService.getLatest();
-    // Unknown, not "off", for the same reason REAPER's reader refuses to guess:
-    // a recorder nobody can reach reported as "not recording" is a switch
-    // saying the service is not being recorded when the truth is nobody knows.
-    // A PAUSED recording is still a recording — OBS has one in progress, and
-    // the snapshot's `recording` already says so.
+    // A PAUSED recording is still a recording; `recording` already says so.
     if (!status.connected) return { value: null, reason: "OBS is not connected" };
     return { value: status.recording ? OBS_RECORDING.onValue : OBS_RECORDING.offValue };
   },
@@ -74,12 +62,8 @@ const READS: Record<AppStateSourceId, () => AppStateValue> = {
     if (!status.connected) return { value: null, reason: "OBS is not connected" };
     return { value: status.virtualCam ? OBS_VIRTUAL_CAM.onValue : OBS_VIRTUAL_CAM.offValue };
   },
-  // The two platforms, which no action here can start or stop. `connected` is
-  // the link to the platform's API and `live` is whether it is broadcasting —
-  // two different problems, and only one of them is anybody's to fix mid-service
-  // (see StreamStatusDTO). A YouTube we cannot reach reported as "off" would be
-  // a light saying the service is not on air during the one part of the morning
-  // somebody would act on it.
+  // `connected` (the API link) and `live` (broadcasting) are different problems
+  // (see StreamStatusDTO); no action here can start or stop either platform.
   "youtube.live": () => {
     const status = youtubeService.getLatest();
     if (!status.connected) return { value: null, reason: "YouTube is not connected" };
@@ -99,16 +83,10 @@ const PVP_MUTED = APP_STATE_FAMILIES.get("pvp.layer-muted")!;
  * The one PVP layer this ref names, or why nobody can say.
  *
  * Through findPvpLayer, as pvp-actions.ts's `resolveLayer` is, so the switch and
- * the action that drives it find the same layer or fail together. A reading
- * that resolved a name the action could not would be a switch reporting a
- * state for a layer the cue never touched. Two layers of the same name is
- * UNKNOWN rather than the first hit, as findPvpLayer says.
+ * the action find the same layer. Two layers of the same name is unknown.
  */
 function pvpLayer(name: string): { layer: PvpLayerDTO } | { reason: string } {
   const status = pvpService.getLatest();
-  // Not "shown"/"unmuted" for a PVP nobody can reach, for the reason every
-  // reader above refuses to guess: a layer reported as visible when the truth is
-  // that nobody knows is a switch lying during the one hour it is watched.
   if (!status.connected) return { reason: "ProVideoPlayer is not connected" };
   const got = findPvpLayer(status.layers, name);
   if (got.kind === "duplicate") return { reason: `Two or more PVP layers are called "${name}"` };
@@ -126,19 +104,13 @@ const flag = (
   return { value: read(got.layer) ? def.onValue : def.offValue };
 };
 
-/**
- * One reader per FAMILY, taking the parameter — a Record over the family union,
- * so a family added without a reader does not compile, exactly as above.
- */
+/** One reader per FAMILY, taking the parameter; exhaustive like READS. */
 const FAMILY_READS: Record<AppStateFamilyId, (param: string) => AppStateValue> = {
   "pvp.layer-hidden": (name) => flag(name, (l) => l.hidden, PVP_HIDDEN),
   "pvp.layer-muted": (name) => flag(name, (l) => l.muted, PVP_MUTED),
 };
 
-/**
- * Read one `app:` ref, in the same shape `companionApi.readVariable` answers in
- * — so cue-states.ts treats both namespaces identically from there on.
- */
+/** Read one `app:` ref, in the shape `companionApi.readVariable` answers in. */
 export function readAppState(variable: string): VariableResult {
   const parsed = parseAppStateRef(variable);
   if (!parsed) return { error: `no Stage Utility state source called "${variable.trim()}"` };
