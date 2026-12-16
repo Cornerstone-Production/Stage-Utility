@@ -19,25 +19,15 @@ import { OPERATOR_PATHS } from "./routes/operator-paths.js";
 
 /**
  * Paths the app serves itself. A display slug may never take one of these.
- *
- * The operator surfaces are DERIVED from OPERATOR_PATHS rather than restated.
- * They were listed by hand until the operator app took them over, and adding
- * /automation and /integrations there left both unreserved — a display slugged
- * "automation" would have resolved to the operator app and never rendered.
- * Deriving removes that class of mistake: a new operator route is reserved the
- * moment it is routed.
+ * Operator paths are derived from OPERATOR_PATHS, so a new operator route is reserved when it is routed.
  */
 export const RESERVED_SLUGS: readonly string[] = [
   "", // the display picker
   "settings",
   "photos",
-  // Both spellings of the log viewer, DERIVED for the same reason the operator
-  // paths are: `/logs` was added as an alias of `/log` and reserving it by hand
-  // is exactly the step that gets missed. A display slugged "logs" would resolve
-  // to the redirect and never render.
+  // Both log spellings, derived the same way.
   ...LOG_PAGE_PATHS.map((p) => p.replace(/^\//, "")),
-  // The one URL every kiosk device opens. An output slug of "enroll" would
-  // shadow it and leave every unclaimed screen showing that output instead.
+  // Every kiosk opens /enroll.
   "enroll",
   ...OPERATOR_PATHS.map((p) => p.replace(/^\//, "")),
 ];

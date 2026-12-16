@@ -24,7 +24,9 @@ import type { PcoReadCache } from "./pco-read-cache.js";
 
 tempDataDir("stage-slot-targets-", { home: true });
 
-const { stageController } = await import("./stage-controller.js");
+const { stageController, upcomingKept } = await import("./stage-controller.js");
+const { pcoHttp } = await import("./pco-http.js");
+const { setPcoAccount } = await import("./fixtures/pco-request.js");
 const { slotsStore } = await import("./slots-store.js");
 
 const VIEW = "v-slots";
@@ -291,13 +293,14 @@ describe("the editor's two boards", () => {
   // after saving a Weekend board, and named the wrong type in the revert and
   // promote confirmations — both of which delete or overwrite a board.
   it("names the service type of a DEFAULT target it is not currently on", async () => {
-    // The last good upcoming list, as a read keeps it.
+    // The last good upcoming list of the account in use, as a read keeps it.
+    const was = setPcoAccount(pcoHttp, "app-slot-targets", "secret");
     await ctl.reads.read("upcoming-list", async () => ({
       incomplete: [],
       plans: [
         { serviceTypeId: OTHER_TYPE, serviceTypeName: "Youth", planId: "y1", title: "Youth", sortDate: null, dates: null, isCurrent: false },
       ] as unknown as UpcomingPlan[],
-    }), { keepLastGood: "upcoming-list" });
+    }), { keepLastGood: upcomingKept("app-slot-targets") });
     const targets = await stageController.getSlotTargets("view", VIEW, {
       serviceTypeId: OTHER_TYPE,
       planId: null,
@@ -308,6 +311,7 @@ describe("the editor's two boards", () => {
       "naming another type's default with the live type's name mislabels a save that deletes a board",
     );
     ctl.reads.clear();
+    setPcoAccount(pcoHttp, ...was);
   });
 
   it("says nothing rather than guessing when the type is in no list at all", async () => {

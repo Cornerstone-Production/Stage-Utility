@@ -16,14 +16,17 @@ somehow diverged fails loudly instead of having its history rewritten underneath
 A tag the server picked that is not on origin after the fetch fails the run (`[update]
 release tag v1.28.0 is not on origin after the fetch - refusing to update to the branch
 tip instead`) with nothing changed; only a track that has never released follows its
-tip. The fetch takes tags with `--force`, so a release that was retagged still
-arrives. Before the fetch, the server reads the commit GitHub names for the tag (its
+tip. The fetch takes tags with `--force`, so a stale local copy of a tag gives way
+to GitHub's. Before the fetch, the server reads the commit GitHub names for the tag (its
 `git/ref/tags` entry, peeled through an annotated tag) and the script refuses a
 fetched tag at any other commit (`[update] release tag v1.28.0 is at <commit> after
 the fetch, but GitHub names <commit> for it - refusing`), again with nothing changed.
 That catches a checkout whose `origin` is not the GitHub repository, or serves a
-different commit for the tag. A tag moved on GitHub itself moves both answers, so it
-does not catch that.
+different commit for the tag. A tag moved on GitHub itself moves both answers, so
+this check does not catch that; what stops it is upstream: GitHub locks each
+published release to its commit, and the release workflow refuses to publish a tag
+that moved before its release was created
+([Releases and distribution](distribution.md#a-tag-that-moved-is-not-published)).
 When GitHub cannot be read the update goes ahead unchecked and `[updater]` says
 `could not read the commit GitHub names for v1.28.0; the fetched tag is not checked
 against it this time`.
