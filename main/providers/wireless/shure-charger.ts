@@ -8,37 +8,21 @@ export class ShureCharger extends ShureBaseProvider {
 
   protected readonly defaultChannels = 8;
   protected readonly defaultDeviceType = "charger" as const;
-  // `GET 0 ALL` dumps every populated bay, so let bays self-discover even if the
-  // connection's "Number of Bays" was set too low (e.g. 4 linked units = bays
-  // 1–8 over one IP). Capped by maxDynamicChannels in the base.
+  // `GET 0 ALL` dumps every populated bay: let bays self-discover past the configured count.
   protected override allowDynamicChannels = true;
 
   // Poll because chargers change slowly and can omit spontaneous reports.
   private static readonly POLL_MS = 30_000;
 
-  /** The unit's own name (DEVICE_ID), e.g. "RF: 5-8". Device-level, so it is held
-   *  here and applied to each bay — it arrives once per dump, before or after the
-   *  bays depending on frame order, and a bay discovered later still needs it. */
+  /** The unit's own name (DEVICE_ID), device-level: held here and applied to each bay, including later-discovered ones. */
   private deviceId: string | null = null;
-  /** Per-bay BATT_STATE and BATT_ERROR. A bay is faulted if EITHER says so, and
-   *  the two arrive in separate frames, so the fault is derived from both rather
-   *  than written by whichever landed last. */
+  /** Per-bay BATT_STATE and BATT_ERROR arrive in separate frames; a bay is faulted if EITHER says so. */
   private bayState = new Map<number, string>();
   private bayError = new Map<number, number>();
-  /**
-   * Faults already LOGGED, per bay, so a charger left with a dead pack in it does
-   * not reprint the same line every poll for a week.
-   *
-   * A bay absent from this map has no fault on the record — which is not the same
-   * as "healthy and previously faulted", and conflating the two is what made a
-   * healthy charger announce a clearance for all eight bays on every connect.
-   * Only ever holds real fault strings; a clearance DELETES rather than storing
-   * an empty one.
-   */
+  /** Faults already logged, per bay; absent means no fault on record. A clearance deletes the entry. */
   private loggedFaults = new Map<number, string>();
 
-  /** The last STORAGE_MODE actually logged, or null for "not said yet on this
-   *  connection". The charger re-reports the field on every dump. */
+  /** The last STORAGE_MODE logged, or null if not said yet on this connection. */
   private loggedStorageMode: boolean | null = null;
 
   protected initChannelStates(count: number): void {
@@ -51,12 +35,7 @@ export class ShureCharger extends ShureBaseProvider {
     super.initChannelStates(count);
   }
 
-  /** A bay starts named after the unit, not after its index. Overridden HERE
-   *  rather than in a loop inside initChannelStates because `GET 0 ALL` dumps
-   *  bays past the configured count and those are built by `ensureChannel` — a
-   *  per-bay loop misses exactly the bays that self-discover. (RF, audio and
-   *  frequency need no clearing: `blankChannel` already leaves them null, and
-   *  `defaultDeviceType` already makes this a charger.) */
+  /** A bay starts named after the unit. Overridden here because `ensureChannel` builds self-discovered bays too. */
   protected override buildDefaultChannelState(n: number): ChannelState {
     const state = super.buildDefaultChannelState(n);
     this.applyDeviceId(n, state);
@@ -77,9 +56,7 @@ export class ShureCharger extends ShureBaseProvider {
   }
 
   private pollAllBays(): void {
-    // One command dumps every field for all bays (+ device info). Confirmed
-    // against a live SBC220 (FW 1.4.53): per-bay BATT_DETECTED/CHARGE/STATE/
-    // CYCLE/HEALTH/TEMP_F, device-level MODEL/FW_VER/DEVICE_ID.
+    // One command dumps every bay field plus device info.
     this.send("GET 0 ALL");
   }
 
@@ -121,9 +98,7 @@ export class ShureCharger extends ShureBaseProvider {
         break;
       }
 
-      // Charge cycles (zero-padded e.g. "00569"), a 16-bit field. An empty bay
-      // answers 65535 and a faulted one 65534 — the old guard here was `>= 65535`,
-      // so a faulted bay rendered "65534 cyc" on every display with cycles on.
+      // Charge cycles, a 16-bit field: empty answers 65535, faulted 65534.
       case "BATT_CYCLE": {
         state.cycles = shureNumber(value, { width: 16, min: 0 });
         break;
