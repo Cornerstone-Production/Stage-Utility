@@ -209,3 +209,25 @@ describe("a restore's id floors and ids", () => {
   });
 });
 
+describe("the saved snapshots list", () => {
+  it("lists the readable ones and says which it skipped, never throwing", async (t) => {
+    const lines = captureConsole(t, "warn");
+    const saved = await configSnapshot.save("Real");
+    assert.ok(saved);
+    await fsp.writeFile(path.join(TMP, "snapshots", "empty-1.json"), "{}", "utf8");
+    await fsp.writeFile(path.join(TMP, "snapshots", "empty-2.json"), "{}", "utf8");
+    await fsp.writeFile(path.join(TMP, "snapshots", "garbled.json"), "not json", "utf8");
+    const list = await configSnapshot.list();
+    assert.deepEqual(list.map((m) => m.name), ["Real"]);
+    for (const f of ["empty-1.json", "empty-2.json", "garbled.json"]) {
+      assert.ok(lines.some((l) => l.startsWith("[config-snapshot]") && l.includes(f)), `${f} was skipped without a line`);
+    }
+    // Said once per file, not on every page load.
+    const before = lines.length;
+    await configSnapshot.list();
+    assert.equal(lines.length, before, "the same skipped file was said again on the next list");
+    // Never deleted: they are the operator's to look at.
+    assert.equal(await exists("snapshots/garbled.json"), true);
+  });
+});
+

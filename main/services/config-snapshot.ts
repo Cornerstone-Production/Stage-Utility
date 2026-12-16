@@ -1155,17 +1155,40 @@ class ConfigSnapshotService {
     }
   }
 
+  /** Saved snapshot files list() has said it skips, so a page load does not say it again. */
+  private readonly skipsSaid = new Set<string>();
+
+  /**
+   * Every saved snapshot that can be read. One that cannot (a read error, text
+   * that does not parse, no creation date) is left out of the list and said on
+   * [config-snapshot] once while it stays that way, never deleted: it may be the
+   * operator's only copy. A folder that cannot be listed still throws.
+   */
   async list(): Promise<SnapshotMeta[]> {
     const entries = await this.snapshotFiles();
     const out: SnapshotMeta[] = [];
+    const skipped = new Set<string>();
+    const skip = (file: string, why: string) => {
+      skipped.add(file);
+      if (this.skipsSaid.has(file)) return;
+      this.skipsSaid.add(file);
+      console.warn(`[config-snapshot] saved snapshot ${scrub(file)} is not listed: ${why}. It is left in the snapshots folder as it is`);
+    };
     for (const file of entries) {
+      let b: unknown;
       try {
-        const b = JSON.parse(await fs.readFile(path.join(this.snapshotsDir(), file), "utf8")) as ConfigSnapshot;
-        out.push(this.metaOf(file.replace(/\.json$/, ""), b));
-      } catch {
-        /* skip unreadable */
+        b = parseJson(await fs.readFile(path.join(this.snapshotsDir(), file), "utf8"), `snapshot ${file}`);
+      } catch (err) {
+        skip(file, scrubCause(errorMessage(err)));
+        continue;
       }
+      if (!isRecord(b) || typeof b.createdAt !== "string") {
+        skip(file, "it is not a saved snapshot (it has no creation date)");
+        continue;
+      }
+      out.push(this.metaOf(file.replace(/\.json$/, ""), b as unknown as ConfigSnapshot));
     }
+    for (const file of this.skipsSaid) if (!skipped.has(file)) this.skipsSaid.delete(file);
     return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
