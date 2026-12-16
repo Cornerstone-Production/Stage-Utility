@@ -7,7 +7,8 @@
 // app did not write arrived anyway".
 //
 // Three things are guarded that have no other check anywhere:
-//  - a create or update with issues is saved anyway, turned OFF, not refused.
+//  - a create or update with setup issues is saved turned OFF.
+//  - malformed time and day condition values are refused with 400.
 //  - an explicit ask to ENABLE a rule that still has issues IS refused (409),
 //    and leaves the stored rule untouched.
 //  - a rule already enabled with issues (predates this feature, or was loaded
@@ -233,6 +234,58 @@ describe("GET /api/automation/rules reports issues the list and the editor both 
     const body = res.json as { rules: { id: string; issues: { key: string }[] }[] };
     const row = body.rules.find((r) => r.id === id);
     assert.deepEqual(row?.issues.map((i) => i.key).sort(), ["meter", "targetId"]);
+  });
+});
+
+describe("time and day condition values on save", () => {
+  const overnight = { id: "time.between", params: { from: "22:00", to: "02:00" } };
+  const weekdays = { id: "time.day-of-week", params: { days: "0,1,6" } };
+
+  for (const [id, key, values] of [
+    ["time.between", "from", ["6pm", "6:00", "24:00", "18:60", "18:00\n", "", 1800]],
+    ["time.between", "to", ["6pm"]],
+    ["time.day-of-week", "days", ["1,", ",1", "1,,2", "1, ,2", "1,1", "7", "-1", "1.0", "0x1", [0, 1]]],
+  ] as const) {
+    const sentence = key === "days"
+      ? /^Days must be .*0.*6.*\.$/
+      : new RegExp(`^${key === "from" ? "From" : "To"} must be .*HH:MM.*\\.$`);
+    for (const value of values) {
+      const valid = id === weekdays.id ? weekdays : overnight;
+      const conditions = [{ id, params: { ...valid.params, [key]: value } }];
+      test(`POST refuses ${key} = ${JSON.stringify(value)} with 400`, async () => {
+        const res = await callRoute(automationRoutes, "/api/automation/rules", {
+          method: "POST", body: goodRule({ enabled: false, conditions }),
+        });
+        assert.equal(res.status, 400);
+        assert.match((res.json as { error: string }).error, sentence);
+        assert.deepEqual(automationEngine.listRules(), []);
+      });
+      test(`PATCH refuses ${key} = ${JSON.stringify(value)} with 400`, async () => {
+        const created = await callRoute(automationRoutes, "/api/automation/rules", {
+          method: "POST", body: goodRule({ conditions: [overnight, weekdays] }),
+        });
+        assert.equal(created.status, 201);
+        const { id } = created.json as { id: string };
+        const res = await callRoute(automationRoutes, `/api/automation/rules/${id}`, {
+          method: "PATCH", body: { conditions },
+        });
+        assert.equal(res.status, 400);
+        assert.match((res.json as { error: string }).error, sentence);
+        assert.deepEqual(automationEngine.listRules()[0].conditions, [overnight, weekdays]);
+      });
+    }
+  }
+
+  test("accepts both clock limits and an empty day selection", async () => {
+    const conditions = [
+      { id: "time.between", params: { from: "00:00", to: "23:59" } },
+      { id: "time.day-of-week", params: { days: "" } },
+    ];
+    const res = await callRoute(automationRoutes, "/api/automation/rules", {
+      method: "POST", body: goodRule({ conditions }),
+    });
+    assert.equal(res.status, 201);
+    assert.deepEqual(automationEngine.listRules()[0].conditions, conditions);
   });
 });
 

@@ -11,19 +11,8 @@ interface BaptismFile {
 }
 
 /**
- * Hard ceiling on stored sessions — a bound on file growth, NOT a retention
- * policy, and deliberately far above any real history.
- *
- * It used to be 100 and applied on every live append, which quietly made the
- * restore fix pointless: importing 240 sessions worked, and then the very next
- * baptism sliced the list back to 100 and destroyed 139 of them for good. A
- * number small enough to reach in normal use is a data-loss mechanism wearing a
- * cap's clothing. At a few hundred bytes each, 2000 sessions is well under a
- * megabyte and no church reaches it.
- *
- * Exported so a rebuild's own log line (history-edit.ts) can name the same
- * number this file enforces, rather than a second copy of "2000" the two
- * could drift on.
+ * Bounds file growth, not retention: a cap reachable in normal use deletes history.
+ * Exported so history-edit's log line names the same number.
  */
 export const MAX_SESSIONS = 2000;
 
@@ -36,18 +25,8 @@ class BaptismStore {
   }
 
   /**
-   * Settle every write already queued against this store.
-   *
-   * addSession and saveCurrent both queue their write (DataStore.update, over
-   * the store's own WriteQueue) and return before it lands. finalize()
-   * (baptism-timer-service.ts) broadcasts baptism:state the instant it CALLS
-   * addSession, not once that write settles — a Baptisms tab or History page
-   * open elsewhere reloads its sessions on exactly that push
-   * (reload-on-baptism-change.ts), and a read answered from a call still
-   * queued behind addSession's own write (a saveCurrent in flight, say) came
-   * back a session short. A no-op mutator (`f => f`) queues behind whatever
-   * is already there and writes nothing itself — same pattern, same reason,
-   * as sampleArchive.flush() for GET /api/baptism/lane.
+   * Settles writes already queued: finalize() broadcasts before addSession lands, and a
+   * reload on that push must not read a session short. `f => f` writes nothing.
    */
   async flush(): Promise<void> {
     await this.store.update((f) => f);
@@ -63,21 +42,8 @@ class BaptismStore {
   }
 
   /**
-   * Finished sessions, newest first — one per id, even when the FILE holds
-   * more than one.
-   *
-   * v1.23.0's addSession prepended rather than replacing by id (see
-   * addSession's own doc comment above), so finish, undo, finish left TWO
-   * rows sharing an id in a box's baptism.json. This release stops writing new
-   * ones, but an upgraded box's already-written file keeps its old pair, and
-   * every caller of this method — the API, and linkBaptisms downstream of it —
-   * counted that session's people twice.
-   *
-   * Fixed here, on the READ side, deliberately: the operator's file is never
-   * rewritten or pruned to fix this, only what the server SERVES from it. The
-   * later `finishedAt` wins, the same preference addSession's own replace-by-id
-   * already gives a corrected re-finish. Logged on a tagged line when
-   * duplicates are present, once per distinct count rather than on every read.
+   * Finished sessions, newest first, one row per id, later finishedAt wins: v1.23.0 files
+   * hold duplicate ids; fixed on read, the file is never rewritten. Logged once per distinct count.
    */
   async listSessions(): Promise<BaptismSession[]> {
     return this.distinctSessions(await this.store.load());
@@ -116,26 +82,8 @@ class BaptismStore {
   }
 
   /**
-   * Append a finished session, or replace one already carrying this id.
-   *
-   * Not a plain prepend. `finalize()` derives the id from `sessionStartedAt`,
-   * and `undo()` from the finished state clears `finishedAt` and re-enters the
-   * baptism phase without touching that stamp — so finish -> undo -> finish
-   * re-finalizes the SAME session. Prepended, that left two rows sharing an id,
-   * and `linkBaptisms` counted the service's people twice.
-   *
-   * The replacement keeps its position rather than jumping to the head: the list
-   * is read newest-first by `startedAt`, and a corrected session did not start
-   * again.
-   *
-   * A genuinely new session is capped at `max(MAX_SESSIONS, the store's size
-   * before this append)`, not at a bare `MAX_SESSIONS`. A restore
-   * (`addSessions`) never evicts, so it can legitimately leave the store
-   * holding more than the cap — a plain `.slice(0, MAX_SESSIONS)` here would
-   * then let the very next live Finish silently delete every session over the
-   * cap in one shot. This still evicts exactly one once the store is AT the
-   * cap, the same as before; it only refuses to evict MORE than the one
-   * session this append would otherwise add past an already-over-cap store.
+   * Replaces by id (finish, undo, finish reuses the id), keeping position. A new session is
+   * capped at max(MAX_SESSIONS, current size), so a restore over the cap is not cut back in one Finish.
    */
   async addSession(session: BaptismSession): Promise<void> {
     await this.store.update((file) => {
@@ -156,27 +104,7 @@ class BaptismStore {
     });
   }
 
-  /**
-   * Merge in sessions from a restore, newest first, without a cap.
-   *
-   * An archive import used to call addSession once per session, and every call
-   * re-applied the cap — so importing 45 sessions into a box holding 80 pushed 25
-   * of the operator's OWN recordings past index 100 and deleted them, while the
-   * API cheerfully reported only what had been added. That directly contradicts
-   * importArchive's documented "merges and never overwrites".
-   *
-   * The cap exists to bound an append during a live service, where the list grows
-   * one session at a time and old ones stop mattering. A restore is the opposite
-   * situation: the operator is deliberately putting history back, and silently
-   * dropping the oldest of it is the one thing they would not forgive. Existing
-   * ids win, so a re-import is idempotent.
-   *
-   * Genuinely uncapped: this can leave the store holding more than
-   * MAX_SESSIONS. `addSession` (the live-append path) knows about that —
-   * see its own doc comment — so the very next Finish does not silently
-   * delete the excess in one shot; it pares the store back toward the cap one
-   * session at a time instead.
-   */
+  /** Restore merge: uncapped, existing ids win, so re-import is idempotent and never evicts the operator's history. */
   async addSessions(sessions: BaptismSession[]): Promise<number> {
     if (sessions.length === 0) return 0;
     let added = 0;
@@ -193,60 +121,10 @@ class BaptismStore {
   }
 
   /**
-   * Apply a rebuild's reconciled sessions in ONE write, so a crash mid-merge
-   * cannot leave the store half updated.
-   *
-   * Each session either REPLACES the stored entry with the same id (one the
-   * rebuild matched and brought up to date) or is APPENDED (one it found no
-   * stored counterpart for). Everything else already in the file — every
-   * session this rebuild did not touch, whichever service it names — is left
-   * exactly as it was.
-   *
-   * NEVER evicts an existing session, unlike addSession/addSessions. A
-   * rebuild's job is to reconstruct data the operator already has, not to
-   * delete some of it to make room for the rest — quietly evicting the
-   * oldest session to fit a rebuild in is exactly the "delete an operator's
-   * data to tidy something up" this repo forbids. If adding every session
-   * this batch wants to APPEND would push the store past MAX_SESSIONS, only
-   * as many as fit are added (in the order handed in); the rest are
-   * reported back as `full` rather than silently dropped or evicted to make
-   * room. An operator who wants those in has one option: delete some old
-   * sessions and rebuild again. Every REPLACEMENT lands unconditionally —
-   * overwriting an existing session's own fields never changes how many
-   * sessions the store holds, so it is never capacity-limited.
-   *
-   * Returns `addedIds` and `updatedIds` — the ids of `sessions` that actually
-   * landed as a NEW entry or as a REPLACEMENT of an existing one, not merely
-   * planned to — alongside `full`, all counted here, at write time, from the
-   * same batch the write itself just applied. `added`/`updated` are
-   * `addedIds.size`/`updatedIds.size`, never separate counts: a caller that
-   * needs to know WHICH sessions were restored (the save-failure note's own
-   * Rebuild offer clears an entry only for an id that genuinely landed,
-   * whether that landing was an add or an update — a session whose LATER
-   * re-Finish failed to save already has a stored counterpart, so its own
-   * rebuild can only ever update it) cannot get that from a bare number, and
-   * a caller must not re-derive either from its own plan-time count of how
-   * many rows it expected to add or update — the store can change between
-   * planning a rebuild and applying it (an operator deleting a session this
-   * rebuild had matched, another save landing), and subtracting a stale
-   * plan-time count from a fresh write-time one can drift, even go negative.
-   * `added + full` is exactly `sessions.length` minus however many were
-   * REPLACEMENTS (`updated`), by construction.
-   *
-   * See rebuildServiceBaptisms in history-edit.ts, which is the only caller
-   * and decides what belongs in `sessions`, and already refuses to let two
-   * rebuilt sessions claim the same stored one. This is the second line of
-   * defence: two sessions sharing an id here can only mean the caller's own
-   * matching has a bug, and a `Map` built from `sessions` would silently
-   * keep the LAST of them and drop the other's data — the exact
-   * silent-collapse shape this refuses instead.
-   *
-   * A session identical, field for field, to what is already stored leaves
-   * that entry as that SAME object rather than a new one carrying equal
-   * values, so an already-intact store's file is untouched byte for byte —
-   * verified by `baptism-store.test.ts`'s spy on the underlying write, not
-   * merely claimed: DataStore.update() skips the write entirely when the
-   * mutator hands back the object it was given.
+   * One write: each session replaces the stored one with its id or is appended. Never evicts:
+   * appends past MAX_SESSIONS are counted in `full`. Ids and `full` are counted at write time
+   * (the store can change after planning). Duplicate ids in the input throw. An unchanged
+   * session keeps its stored object, so no write happens (DataStore.update's reference check).
    */
   async mergeRebuilt(
     sessions: BaptismSession[],
@@ -279,20 +157,9 @@ class BaptismStore {
         return repl;
       });
       updatedIds = updated;
-      // Whatever is left in `incoming` after every replacement is consumed
-      // are genuinely new sessions. `next.length` here still equals the
-      // store's own current size — every existing session was either kept
-      // or replaced in place, never added or removed — so this is exactly
-      // how much room is left under the cap, with no eviction involved.
+      // Left in `incoming` are the new sessions; next.length is the store size, so this is the room under the cap.
       const toAdd = [...incoming.values()];
       const room = Math.max(0, MAX_SESSIONS - next.length);
-      // `addedIds`, `updatedIds` and `full` all come from the SAME
-      // toAdd/room/updated right here, at write time, rather than being
-      // derived by the caller from a plan-time count — the store can change
-      // between planning a rebuild and applying it (an operator deleting a
-      // matched session, another save landing), and a caller subtracting a
-      // stale plan-time count could go negative. Returning the real ids the
-      // write itself just produced cannot.
       const writable = toAdd.slice(0, room);
       addedIds = new Set(writable.map((s) => s.id));
       full = toAdd.length - writable.length;
@@ -301,14 +168,7 @@ class BaptismStore {
         next.push(s);
       }
       if (!changed) return file;
-      // Newest-first, like addSessions' own merge — never a bare push. addSession's
-      // cap eviction (see its own doc comment) trusts file.sessions to already be in
-      // that order and evicts from the tail without re-sorting; a session this
-      // pushed onto the end regardless of its own startedAt landed in the "oldest"
-      // storage position even when it was the newest thing in the store, so the very
-      // next live Finish evicted the session a rebuild had just restored instead of
-      // one genuinely old. Unreachable below MAX_SESSIONS, so this is for
-      // consistency with the store's own ordering contract, not a live risk today.
+      // addSession evicts from the tail; keep newest-first.
       next.sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""));
       return { ...file, sessions: next };
     });
@@ -325,20 +185,8 @@ class BaptismStore {
   }
 
   /**
-   * Re-key every session recorded under `from` onto `to`.
-   *
-   * Not a per-serviceKey record like the timeline/attendance/SPL stores
-   * mergeServiceRecords (history-edit.ts) also touches — this store holds every
-   * service's sessions in one flat list, each carrying its own `serviceKey`
-   * field. A history merge moves `baptism.csv` to the target's archive
-   * directory (see mergeArchives), but a session already SAVED under the
-   * source key does not follow it on its own: `GET
-   * /api/baptism/lane?serviceKey=<target>` answered `[]` for it, and the
-   * source's own service record having just been deleted by the merge, it
-   * would link to nothing at all. Returns the ids that moved, so the caller
-   * can log or broadcast only when it actually did something — the same
-   * shape a rebuild's own `restoredIds` carries into its own
-   * `baptism:rebuilt` push.
+   * Sessions live in one flat list keyed by serviceKey, so a history merge must move them itself or the
+   * target's lane reads empty. Returns moved ids so the caller logs/broadcasts only on change.
    */
   async rekeyServiceKey(from: string, to: string): Promise<Set<string>> {
     const movedIds = new Set<string>();

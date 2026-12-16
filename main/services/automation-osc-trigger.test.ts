@@ -75,6 +75,19 @@ describe("the osc.value edge", () => {
     assert.equal(eq(2, "1.0"), false, "and it must still not match a different number");
   });
 
+  test("a value that only changes representation is not a new match", () => {
+    // The edge is "was not a match, now is", by the rule's own comparison. Raw
+    // identity (`before !== after`) called 1 -> true, 1 -> "1.0" and "ON" -> "on"
+    // a change, so a rule already matched fired again.
+    const fire = (before: number | string | boolean, after: number | string | boolean, want: string) =>
+      t.didFire(feed({ "*::/x": before }), feed({ "*::/x": after }), { address: "/x", match: "equals", value: want }, NOW);
+    assert.equal(fire(1, true, "1"), false, "1 -> true fired a rule whose value 1 already matched");
+    assert.equal(fire(1, "1.0", "1"), false, "1 -> \"1.0\" fired a rule whose value 1 already matched");
+    assert.equal(fire("ON", "on", "on"), false, "ON -> on fired a rule whose value already matched");
+    assert.equal(fire(0, true, "1"), true, "a genuine change into the value must still fire");
+    assert.equal(fire("off", "on", "on"), true, "a genuine change into the value must still fire");
+  });
+
   test("true/false match an OSC T/F", () => {
     const on = { ...P, value: "true" };
     assert.equal(t.didFire(feed({ "*::/record": false }), feed({ "*::/record": true }), on, NOW), true);
