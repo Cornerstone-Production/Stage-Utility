@@ -42,6 +42,7 @@ import { readAppState } from "./app-state-reads.js";
 import { isAppStateRef } from "./app-state-sources.js";
 import { CachedRead } from "./cached-read.js";
 import { boundCuePairs, stateFor, type StateBinding } from "./cue-pairs.js";
+import { readEach } from "./companion-read-each.js";
 import { errorMessage } from "./errors.js";
 import { companionApi, type VariableResult } from "./companion-api.js";
 import { scrub } from "./scrub.js";
@@ -468,18 +469,12 @@ class CueStates {
   private async readOnce(): Promise<CueStatesAnswer> {
     const pairs = boundCuePairs(await cueStatesDeps.rules());
     const variables = [...new Set(pairs.map((p) => p.binding!.variable))];
-    // allSettled, not all. `read` is documented as never throwing and every
-    // implementation of it means to be, but one rejection under Promise.all
-    // rejects the whole batch and takes `read()` — and with it the route, and
-    // with it every OTHER pair's state — down with it. That is the failure this
-    // module exists to avoid, one level up: a rejected read is that variable's
-    // `{ error }` and nobody else's problem.
-    const settled = await Promise.allSettled(variables.map((v) => cueStatesDeps.read(v)));
+    // readEach, not a bare Promise.all: one rejected read is that variable's
+    // `{ error }` and nobody else's. That is the failure this module exists to
+    // avoid, one level up: a rejection would take `read()` — and the route, and
+    // every OTHER pair's state — down with it.
     const read = new Map<string, VariableResult>(
-      variables.map((v, i) => {
-        const result = settled[i]!;
-        return [v, result.status === "fulfilled" ? result.value : { error: errorMessage(result.reason) }];
-      }),
+      (await readEach(variables, cueStatesDeps.read)).map((r) => [r.ref, r.result]),
     );
 
     // A MAP, and the one this answer carries — see CueStatesAnswer.states.
