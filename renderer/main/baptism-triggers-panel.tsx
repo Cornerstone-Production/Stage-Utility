@@ -12,6 +12,7 @@ import {
   Switch,
   toast,
 } from "../components/ui";
+import { useResyncOn } from "../lib/use-resync-on";
 import { usePlanItems } from "./use-plan-items";
 import { useStageState } from "./use-stage-state";
 import { errorMessage } from "@main/services/errors";
@@ -56,6 +57,15 @@ export function BaptismTriggersPanel() {
   }
 
   const planId = plan?.planId ?? null;
+
+  // The picks belong to one plan. Without this a new plan shows the old one's until
+  // its read answers (for good if that read fails), and a pick on it posts the old
+  // plan's other binding onto the new one.
+  useResyncOn([planId], () => {
+    setTestimony("");
+    setBaptism("");
+    setLoaded(false);
+  });
 
   useEffect(() => {
     if (!planId) return;
