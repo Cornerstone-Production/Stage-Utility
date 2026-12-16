@@ -1975,34 +1975,19 @@ class IntegrationManager {
   }
 
   /**
-   * Re-apply the scores poll after the followed teams changed.
-   *
-   * Public because the favourites live in their own store rather than in
-   * `integrationConfigs`, so saving them does not go through setConfig. It must
-   * still go through the applier and not straight to `configure()`: the applier
-   * is what honours the integration's ENABLED flag, and calling configure()
-   * directly would start polling ESPN for an operator who had deliberately
-   * switched the integration off.
-   */
-  /**
    * Channels announcing a change to a list that IS an integration's setup, and
    * what each one has to re-derive.
    *
-   * A table rather than four identical `if` clauses, and it is not only tidying:
-   * scores was the ONE out-of-band integration wired by an explicit call from
-   * its route instead of by this broadcast, so a second writer of setFavourites
-   * that forgot `refreshScores()` would leave the poller stopped with the panel
-   * saying it was following teams. The store now announces the change like the
-   * other three, and this is where all four are answered.
+   * The applier, not `configure()`, for scores: it is what honours the
+   * integration's ENABLED flag, and configuring the service straight from a route
+   * would start polling for an operator who had switched scores off.
    */
-  private get setupListRefreshers(): Record<string, () => void | Promise<void>> {
-    return {
-      "wireless:connections-changed": () => this.refreshWirelessSummary(),
-      "osc:targets-changed": () => this.refreshOscSummary(),
-      "rosstalk:targets-changed": () => this.refreshRossTalkSummary(),
-      "scores:favourites-changed": () => this.applyScores(),
-    };
-  }
+  private readonly setupListRefreshers: Record<string, () => void | Promise<void>> = {
+    "wireless:connections-changed": () => this.refreshWirelessSummary(),
+    "osc:targets-changed": () => this.refreshOscSummary(),
+    "rosstalk:targets-changed": () => this.refreshRossTalkSummary(),
+    "scores:favourites-changed": () => this.applyScores(),
+  };
 
   /**
    * One of those lists changed: re-derive, then send the states frame.
@@ -2032,15 +2017,6 @@ class IntegrationManager {
       }
       this.broadcastStates();
     })();
-  }
-
-  async refreshScores(): Promise<void> {
-    await this.applyScores();
-    // The followed-teams list IS scores' setup, so `configured` just changed and
-    // the panel is holding a cached copy. applyService only broadcasts when the
-    // service's own connection listener fires, which it does not when scores is
-    // switched off — the case where the card is sitting in "Not set up".
-    this.broadcastStates();
   }
 
   /**
@@ -2411,7 +2387,7 @@ class IntegrationManager {
    * carries simulate mode, because a connected badge would otherwise imply commands
    * are reaching the device when they are being swallowed.
    */
-  refreshRossTalkSummary(): void {
+  private refreshRossTalkSummary(): void {
     const targets = rosstalkManager.listTargets();
     const enabled = targets.filter((t) => t.enabled);
     const connected = enabled.filter((t) => t.connection === "connected").length;
@@ -2426,7 +2402,7 @@ class IntegrationManager {
   }
 
   /** Reflect an aggregated summary of OSC targets on the master "osc" state. */
-  refreshOscSummary(): void {
+  private refreshOscSummary(): void {
     const targets = oscManager.listTargets();
     const enabled = targets.filter((t) => t.enabled).length;
     if (enabled > 0) {
