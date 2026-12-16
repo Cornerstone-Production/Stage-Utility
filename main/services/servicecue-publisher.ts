@@ -244,8 +244,12 @@ class Run {
   readonly unsure = { docs: new Set<string>(), assets: new Set<string>() };
   readonly nextDue = new Map<string, number>();
   readonly currentKeys = new Set<string>();
-  /** The landing types whose last good read opened on a plan the switcher does not offer: their own rundown is kept off the page. */
-  readonly withheld = new Set<string>();
+  /**
+   * Each landing type's own rundown, by this run's last good read of it: true when the page may hold it (it opens on a
+   * plan the switcher offers, or on none), false when it is kept off. A type not here has not been read this run, and
+   * the manifest does not name it either: a copy from before a restart may be a plan the switcher does not offer.
+   */
+  readonly typeRundown = new Map<string, boolean>();
   /** The manifest the page last accepted, and what the last status said it holds. */
   manifestKey: string | null = null;
   pageHolds: PageStatus | null = null;
@@ -457,9 +461,9 @@ export class ServiceCuePublisher {
     };
   }
 
-  /** Why Planning Center could not be read, from the first failed read of a document the page still wants: none while it is not connected. */
+  /** Why Planning Center could not be read, from the first failed read of a document it is still read for: none while it is not connected. */
   private sourceProblem(run: Run): SourceProblem | null {
-    const wanted = new Set(this.wantedDocs(run));
+    const wanted = this.readFor(run);
     const failed = [...run.sourceFailures].find(([key]) => wanted.has(key));
     return failed ? { message: scrub(failed[1]) } : null;
   }
@@ -686,10 +690,11 @@ export class ServiceCuePublisher {
   }
 
   /**
-   * What one read said: its value, or why there is none. Said once per outage; the page keeps the last copy of what could not be
-   * read. `failure` is for an answer that is a failure in disguise: the app serves its last list with the reason it could not refresh it.
+   * What one read said: its value, or why there is none. Said once per outage, with what becomes of the page's copy: `kept` says,
+   * and by default the page keeps the last copy of what could not be read. `failure` is for an answer that is a failure in
+   * disguise: the app serves its last list with the reason it could not refresh it.
    */
-  private async read<T>(run: Run, what: string, fn: () => Promise<T>, failure?: (value: T) => string | undefined): Promise<ReadResult<T>> {
+  private async read<T>(run: Run, what: string, fn: () => Promise<T>, failure?: (value: T) => string | undefined, kept = "the page keeps its last copy"): Promise<ReadResult<T>> {
     let reason: string | undefined;
     let value: T | undefined;
     try {
@@ -703,13 +708,13 @@ export class ServiceCuePublisher {
       return { ok: true, value: value as T };
     }
     const note = this.news(run, `read:${what}`, reason);
-    if (note !== null) console.warn(`[publish] could not read ${scrub(what)}: ${scrubCause(reason)}; the page keeps its last copy${scrub(note)}`);
+    if (note !== null) console.warn(`[publish] could not read ${scrub(what)}: ${scrubCause(reason)}; ${kept}${scrub(note)}`);
     return { ok: false, reason };
   }
 
   /** A read from Planning Center, for the document `key`: as `read`, and remembered for the card's source problem. */
-  private async pcoRead<T>(run: Run, key: string, what: string, fn: () => Promise<T>, failure?: (value: T) => string | undefined): Promise<ReadResult<T>> {
-    const r = await this.read(run, what, fn, failure);
+  private async pcoRead<T>(run: Run, key: string, what: string, fn: () => Promise<T>, failure?: (value: T) => string | undefined, kept?: string): Promise<ReadResult<T>> {
+    const r = await this.read(run, what, fn, failure, kept);
     if (r.ok) this.sourceRead(run, key);
     else run.sourceFailures.set(key, r.reason);
     return r;
@@ -831,16 +836,18 @@ export class ServiceCuePublisher {
       if (!this.alive(run) || !this.pcoClear(run)) return;
       const typeKey = rundownKey(id);
       if (typeKey === null) continue;
-      const r = await this.pcoRead(run, typeKey, `the rundown for service type ${id}`, () => source.rundown(id, null));
+      // Not read yet this run, the page is not told to keep the copy it has: it may be a plan the switcher does not offer.
+      const kept = run.typeRundown.has(id) ? undefined : "the page is not told to keep its copy until it is read";
+      const r = await this.pcoRead(run, typeKey, `the rundown for service type ${id}`, () => source.rundown(id, null), undefined, kept);
       if (!r.ok) continue;
       const planId = r.value.planId;
       // A type opens on its nearest plan, which can be past the switcher's window. A type with no plan opens on an empty rundown: nothing to keep back.
       if (planId !== null && !this.publishes(run, id, planId)) {
-        if (!run.withheld.has(id)) console.log(`[publish] service type ${scrub(id)} opens on a plan the plan switcher does not offer; its rundown is kept off the page until the switcher offers it`);
-        run.withheld.add(id);
+        if (run.typeRundown.get(id) !== false) console.log(`[publish] service type ${scrub(id)} opens on a plan the plan switcher does not offer; its rundown is kept off the page until the switcher offers it`);
+        run.typeRundown.set(id, false);
         continue;
       }
-      run.withheld.delete(id);
+      run.typeRundown.set(id, true);
       await this.put(run, typeKey, JSON.stringify(r.value));
       const planKey = planId ? rundownKey(id, planId) : null;
       if (planKey !== null) {
@@ -990,7 +997,7 @@ export class ServiceCuePublisher {
    * Every document the page should hold, whether or not it has been sent this run: all the contract's
    * fixed keys (so one added to it cannot be deleted by the manifest for being forgotten here), less the
    * two that need Planning Center while it is not connected, and a rundown for each plan offered and each landing type
-   * not known to open on a plan that is not.
+   * this run has read opening on one that is offered, or on none.
    */
   private wantedDocs(run: Run): string[] {
     const keys = new Set<string>(FIXED_DOC_KEYS);
@@ -998,11 +1005,22 @@ export class ServiceCuePublisher {
       keys.delete("service-types");
       keys.delete("plans-upcoming");
     } else {
-      const opened = run.known.landingIds.filter((id) => !run.withheld.has(id));
+      const opened = run.known.landingIds.filter((id) => run.typeRundown.get(id) === true);
       const rundowns = [...opened.map((id) => rundownKey(id)), ...this.plansOf(run).map((p) => rundownKey(p.serviceTypeId, p.planId))];
       for (const key of rundowns) if (key !== null) keys.add(key);
     }
     return [...keys].sort();
+  }
+
+  /** What the page wants, and each landing type's own rundown not yet read this run: the page is not told to keep that until it is, but it is still wanted. */
+  private readFor(run: Run): Set<string> {
+    const keys = new Set(this.wantedDocs(run));
+    if (!run.known.pcoConfigured) return keys;
+    for (const id of run.known.landingIds) {
+      const key = rundownKey(id);
+      if (key !== null && !run.typeRundown.has(id)) keys.add(key);
+    }
+    return keys;
   }
 
   /**
@@ -1060,8 +1078,9 @@ export class ServiceCuePublisher {
     for (const doc of [...run.sent.keys()]) if (!docs.includes(doc)) run.sent.delete(doc);
     for (const doc of [...run.unsure.docs]) if (!docs.includes(doc)) run.unsure.docs.delete(doc);
     for (const doc of [...run.nextDue.keys()]) if (!docs.includes(doc)) run.nextDue.delete(doc);
-    // And its failure: a plan that comes back is not shown as failing before it has been read again.
-    for (const doc of [...run.sourceFailures.keys()]) if (!docs.includes(doc)) run.sourceFailures.delete(doc);
+    // And its failure: a plan that comes back is not shown as failing before it has been read again. A type not yet read is still read for.
+    const readFor = this.readFor(run);
+    for (const doc of [...run.sourceFailures.keys()]) if (!readFor.has(doc)) run.sourceFailures.delete(doc);
     for (const name of [...run.assets.sent]) if (!assets.includes(name)) run.assets.sent.delete(name);
     for (const name of [...run.unsure.assets]) if (!assets.includes(name)) run.unsure.assets.delete(name);
     // The page's own account of what it deleted: the evidence that a type or a plan that left the landing page has left the public one.

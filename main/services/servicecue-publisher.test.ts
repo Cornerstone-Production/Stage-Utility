@@ -410,6 +410,47 @@ describe("the rundown a type opens on", () => {
     assert.equal(h.page.putKeys().includes("rundown-100-1002"), false, "a plan the switcher stopped offering during its read was sent");
   });
 
+  // An upgrade from a version that sent every type's rundown leaves a copy on the page that may be a plan the switcher does
+  // not offer. Until this run has read the type and seen its plan offered, the manifest does not name it, so that copy goes.
+  it("is not kept on the page after a restart until this run has read it, when its read fails", async (t) => {
+    const lines = logs(t);
+    const h = await harness();
+    h.page.docs.set("rundown-200", '{"planId":"2009","held":"from before the upgrade"}');
+    const read = h.source.rundown;
+    h.source.rundown = async (typeId, planId) => {
+      if (typeId === "200" && planId === null) throw new Error("Planning Center returned 503");
+      return read(typeId, planId);
+    };
+    await publishAll(h);
+    assert.equal(h.page.manifests().at(-1)!.docs.includes("rundown-200"), false, "the manifest kept a type's rundown this run has not read");
+    assert.equal(h.page.docs.has("rundown-200"), false, "the page still holds a type's rundown from before the restart");
+    assert.ok(h.page.manifests().at(-1)!.docs.includes("rundown-200-2001"), "an offered plan of the type was dropped with it");
+    assert.deepEqual(h.pub.status().sourceProblem, { message: "Planning Center returned 503" }, "a type the page is not told to keep still fails on the card");
+    assert.ok(lines.some((l) => /could not read the rundown for service type 200: Planning Center returned 503; the page is not told to keep its copy until it is read/.test(l)), JSON.stringify(lines));
+    // Once it reads, it goes.
+    h.source.rundown = read;
+    await h.pub.runCycle();
+    assert.ok(h.page.docs.has("rundown-200"));
+    assert.ok(h.page.manifests().at(-1)!.docs.includes("rundown-200"));
+  });
+
+  it("is not kept on the page after a restart until this run has read it, when the rate limit stops the reads first", async () => {
+    const h = await harness();
+    h.page.docs.set("rundown-200", '{"planId":"2009","held":"from before the upgrade"}');
+    const read = h.source.rundown;
+    h.source.rundown = async (typeId, planId) => {
+      const r = await read(typeId, planId);
+      // The first type's read takes the last of the headroom.
+      if (typeId === "100") h.source.data.tight = true;
+      return r;
+    };
+    await h.pub.start();
+    await h.pub.runCycle();
+    assert.equal(h.source.calls.rundown.some((c) => c.typeId === "200"), false, "the rate limit did not stop the reads before type 200");
+    assert.equal(h.page.manifests().at(-1)!.docs.includes("rundown-200"), false, "the manifest kept a type's rundown this run has not read");
+    assert.equal(h.page.docs.has("rundown-200"), false, "the page still holds a type's rundown from before the restart");
+  });
+
   it("is not read until the plan list has been, since nothing is known to be offered before it", async (t) => {
     const lines = logs(t);
     const h = await harness();
