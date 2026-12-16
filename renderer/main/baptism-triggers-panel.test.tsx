@@ -10,7 +10,7 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
-import { eventually, installRenderDom, settle, unmountAndTeardown } from "../test-dom.js";
+import { eventually, installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { ok, reply } from "../test-fixtures/fetch-log.js";
 
@@ -22,7 +22,10 @@ const React = await import("react");
 const { BaptismTriggersPanel } = await import("./baptism-triggers-panel.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => cleanup());
+afterEach(async () => {
+  cleanup();
+  await resetClientCaches();
+});
 
 const item = (id: string, title: string) => ({ id, title, itemType: "song", lengthSec: 0, sequence: 0, notesByCategory: {}, description: null });
 const PLANS: Record<string, { items: ReturnType<typeof item>[] }> = {
@@ -30,7 +33,7 @@ const PLANS: Record<string, { items: ReturnType<typeof item>[] }> = {
   "plan-2": { items: [item("t2", "Stories"), item("b2", "Closing song")] },
 };
 
-function stub(current: { planId: string }, posts: unknown[]) {
+function stub(current: { planId: string }, posts: unknown[], plan2Read?: Promise<unknown>) {
   return (async (input: string, init?: RequestInit) => {
     const url = String(input);
     if (url.includes("/api/pco/plan-items")) return ok({ planId: current.planId, items: PLANS[current.planId].items, noteCategories: [] });
@@ -39,8 +42,10 @@ function stub(current: { planId: string }, posts: unknown[]) {
         posts.push(JSON.parse(String(init.body)));
         return ok({});
       }
-      // Plan 1 has both bound; plan 2's read is refused.
+      // Plan 1 has both bound; plan 2's read is refused, or held and then answered
+      // with a testimony binding of its own.
       if (url.includes("planId=plan-1")) return ok({ testimonyItemId: "t1", baptismItemId: "b1" });
+      if (plan2Read) return ok(await plan2Read);
       return reply(500, { error: "refused" });
     }
     return ok({});
@@ -51,7 +56,8 @@ test("a pick on a new plan does not carry the previous plan's other binding", as
   const current = { planId: "plan-1" };
   const posts: unknown[] = [];
   const realFetch = globalThis.fetch;
-  globalThis.fetch = stub(current, posts);
+  // Plan 2 has only a testimony binding of its own.
+  globalThis.fetch = stub(current, posts, Promise.resolve({ testimonyItemId: "t2", baptismItemId: null }));
   try {
     const view = render(React.createElement(BaptismTriggersPanel));
     const selects = () => [...view.container.querySelectorAll("select")] as HTMLSelectElement[];
@@ -61,11 +67,41 @@ test("a pick on a new plan does not carry the previous plan's other binding", as
     await act(async () => FakeEventSource.last!.push("stage:state-changed", { planId: "plan-2" }));
     await settle();
     await eventually(() => assert.ok([...selects()[1].options].some((o) => o.value === "b2"), "plan 2's items never loaded"));
-    await settle();
+    await eventually(() => assert.equal(selects()[0].value, "t2", "plan 2's own binding did not load"));
 
     await act(async () => { fireEvent.change(selects()[1], { target: { value: "b2" } }); });
     await eventually(() => assert.equal(posts.length, 1, "the pick was not saved"));
-    assert.deepEqual(posts[0], { planId: "plan-2", testimonyItemId: null, baptismItemId: "b2" }, "plan 1's testimony item was written onto plan 2");
+    assert.deepEqual(posts[0], { planId: "plan-2", testimonyItemId: "t2", baptismItemId: "b2" }, "plan 1's testimony item was written onto plan 2");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("a pick made before the new plan's bindings load does not clear its saved binding", async () => {
+  const current = { planId: "plan-1" };
+  const posts: unknown[] = [];
+  let release!: (v: unknown) => void;
+  const read = new Promise<unknown>((r) => (release = r));
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = stub(current, posts, read);
+  try {
+    const view = render(React.createElement(BaptismTriggersPanel));
+    const selects = () => [...view.container.querySelectorAll("select")] as HTMLSelectElement[];
+    await eventually(() => assert.equal(selects()[0]?.value, "t1"));
+
+    current.planId = "plan-2";
+    await act(async () => FakeEventSource.last!.push("stage:state-changed", { planId: "plan-2" }));
+    await settle();
+    await eventually(() => assert.ok([...selects()[1].options].some((o) => o.value === "b2"), "plan 2's items never loaded"));
+
+    // Plan 2's read is still out: its saved testimony binding is not known yet.
+    await act(async () => { fireEvent.change(selects()[1], { target: { value: "b2" } }); });
+    await settle();
+    assert.deepEqual(posts, [], "a pick before the bindings loaded posted, and would have cleared plan 2's testimony binding");
+
+    await act(async () => release({ testimonyItemId: "t2", baptismItemId: null }));
+    await eventually(() => assert.equal(selects()[0].value, "t2"));
+    assert.deepEqual(posts, [], "nothing the operator did should have been saved");
   } finally {
     globalThis.fetch = realFetch;
   }

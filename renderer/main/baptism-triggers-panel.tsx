@@ -36,6 +36,10 @@ export function BaptismTriggersPanel() {
   const [testimonyItemId, setTestimony] = useState<string>("");
   const [baptismItemId, setBaptism] = useState<string>("");
   const [loaded, setLoaded] = useState(false);
+  // True only once THIS plan's saved bindings have been read. A pick posts both
+  // bindings, so before then (or after a failed read) it would write "none" over
+  // the one the operator had saved and not yet seen.
+  const [bound, setBound] = useState(false);
   // Typing stays local until blur, so a save round-trip cannot fight the cursor.
   // Adjusted during render rather than in an effect — the documented way to reset
   // state when a prop changes.
@@ -65,6 +69,7 @@ export function BaptismTriggersPanel() {
     setTestimony("");
     setBaptism("");
     setLoaded(false);
+    setBound(false);
   });
 
   useEffect(() => {
@@ -75,6 +80,7 @@ export function BaptismTriggersPanel() {
         if (cancelled) return;
         setTestimony(t?.testimonyItemId ?? "");
         setBaptism(t?.baptismItemId ?? "");
+        setBound(true);
         setLoaded(true);
       })
       // Render the panel either way, but say so — swallowing this is what let the
@@ -123,7 +129,9 @@ export function BaptismTriggersPanel() {
   const picker = (value: string, onPick: (v: string) => void, label: string) => (
     <Select
       value={value}
+      disabled={!bound}
       onValueChange={(v: string) => {
+        if (!bound) return;
         const id = v === "__none__" ? "" : v;
         onPick(id);
         void save({
