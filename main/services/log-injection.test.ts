@@ -120,6 +120,10 @@ const REQUEST_FACING = [
   "cue-states.ts",
   "cue-tokens.ts",
   "event-poll.ts",
+  // Reached by GET /api/events and POST /api/displays/presence; its lines are a count of open
+  // streams, one the heartbeat could not record and one for the streams a refused name held,
+  // all scrubbed.
+  "event-stream.ts",
   // Its rebuild lines name a serviceKey, which arrives verbatim in an HTTP
   // body, and rebuildTimelineRecord reaches it with plan item titles.
   "history-edit.ts",
@@ -401,6 +405,11 @@ const NOT_SCANNED = new Map<string, string>([
   ["branding-image-store.ts", UNAUDITED],
   ["broadcaster.ts", UNAUDITED],
   ["cache-maintenance.ts", UNAUDITED],
+  [
+    "cache-prune.ts",
+    "runs on a daily timer, not from a request: its one line names a cache label the " +
+      "two callers hold as a literal, a count, and the first file system error, all scrubbed.",
+  ],
   ["calendar-broadcaster.ts", UNAUDITED],
   ["companion-api.ts", DEVICE],
   ["config-snapshot.ts", UNAUDITED],
@@ -598,6 +607,10 @@ function requestFacingFiles(): string[] {
     // caller put on the /api/events/poll query string — an attacker's value,
     // verbatim, reaching /log.
     path.join(HERE, "event-poll.ts"),
+    // Opens the streams GET /api/events asks for and takes the display heartbeat
+    // POST /api/displays/presence carries. Its lines are counts and a screen-size
+    // failure, scanned rather than excluded so the next line added is under the scan.
+    path.join(HERE, "event-stream.ts"),
     // The ffmpeg path is typed into PATCH /api/video/ffmpeg and reaches its
     // "not found at" and "found at" log lines.
     path.join(HERE, "video/ffmpeg-system.ts"),

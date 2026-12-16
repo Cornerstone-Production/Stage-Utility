@@ -10,7 +10,8 @@
 //
 // Here: the recent-broadcast ring buffer those polls read from, and the registry
 // of which poll clients are currently alive (so subscriber-gated producers count
-// them the way they count an open stream). remote-server.ts owns the HTTP.
+// them the way they count an open stream). remote-server.ts owns the HTTP;
+// event-stream.ts holds the routes that use them.
 //
 // Split out of remote-server.ts so the buffer and the expiry rules can be driven
 // directly by a test rather than through a socket.
@@ -234,7 +235,7 @@ export class EventPollHub {
   }
 
   /**
-   * Live poll-client ids, for the subscriber accounting in remote-server.
+   * Live poll-client ids, for the subscriber accounting in event-stream.
    *
    * An iterator, not an array. countSubscribers runs once per channel per
    * broadcast — on the 4 Hz metrics channel with a busy box that is thousands

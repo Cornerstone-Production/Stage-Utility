@@ -47,7 +47,7 @@
 // schedule, and eight sensors on one URL is eight times the requests for the
 // same answer. See cue-states.ts.
 
-import { CALL_TRIGGER_ID } from "./automation-triggers.js";
+import { CALL_TRIGGER_ID } from "./cue-aliases.js";
 import { calledCueName, parseAliases } from "./cue-aliases.js";
 import {
   cuePairs,

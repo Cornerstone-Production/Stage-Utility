@@ -363,10 +363,15 @@ class CueStates {
    */
   private withSettling(answer: CueStatesAnswer): CueStatesAnswer {
     const now = cueStatesDeps.now();
-    if (![...this.commands.keys()].some((base) => this.commandedWithin(base, now))) return answer;
+    const live = new Map<string, { want: "on" | "off"; at: number }>();
+    for (const base of [...this.commands.keys()]) {
+      const command = this.commandedWithin(base, now);
+      if (command) live.set(base, command);
+    }
+    if (live.size === 0) return answer;
     const states = new Map<string, CueStateRow>();
     for (const [base, row] of answer.states) {
-      const command = this.commandedWithin(base, now);
+      const command = live.get(base);
       states.set(base, command ? { ...row, settling: true, commanded: command.want } : row);
     }
     return { ...answer, states };

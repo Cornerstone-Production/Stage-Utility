@@ -275,7 +275,7 @@ version line says a bump is pending, and **Update now** still applies it.
 
 Because a successful update restarts the server, the settings page's SSE socket
 drops and reconnects. `update:status` **hydrates on every SSE (re)connect**
-(`remote-server.ts`), so the reconnecting page immediately sees the finished
+(`event-stream.ts`), so the reconnecting page immediately sees the finished
 state — it can't get stuck on the last-seen step. Two independent signals then
 reload the page onto the new assets (guarded so only one fires):
 
@@ -392,7 +392,7 @@ a path or a credential. If you see one, report it.
 | `[bar-config]` | The context bar's one-time migration splitting service type out of a plan item, on the one start that needed it; a `bar-config.json` holding fields the bar does not read (a newer build's, or an item set that is not a list), kept in the file by every save until that set is saved again: [The context bar](../features/context-bar.md) |
 | `[branding]` | A logo or avatar image failing to externalize to `branding-images/`; the custom tab and home-screen icon being set or removed, a custom icon whose stored file cannot be read, so the built-in one is served (once per file), and, from the browser, the Branding page failing to draw an icon or to open an image in the crop editor, and the tab failing to draw itself from the icon's art (or to recolor the logo), so the built-in icon or the plain logo shows: [Branding](../features/operator-app.md#branding); and a branding write the server refused |
 | `[broadcaster]` | A subscriber's own callback throwing while handling a broadcast — internal plumbing, not an operator signal |
-| `[cache-maintenance]` | The daily disk-cache prune (photos, attachments, layout images, the Mac output helper's cached zips) failing outright: [Under load](reliability.md#under-load) |
+| `[cache-maintenance]` | The daily disk-cache prune (photos, attachments, layout images, stage plot files, the Mac output helper's cached zips): one prune throwing, named, with the others still run; a photo or attachment cache that could not be listed or had files it could not delete, once per cache per run with the first error, so a cache that keeps growing says why. A file already gone is not a failure: [Under load](reliability.md#under-load) |
 | `[calendar]` | The pushed month-grid view folding or failing a refresh: [Calendar](../integrations/planning-center.md#calendar); browser-side, a calendar picker unable to read its sources or save what a calendar shows |
 | `[checklist]` | A pre-service checklist tick failing to save: [Plan notes as a checklist](../integrations/planning-center.md#plan-notes-as-a-checklist); browser-side, a plan's checklist ticks failing to save or clear, and the note-category read failing |
 | `[clock]` | Browser-side: the on-screen clock's own drift correction reporting a failure |

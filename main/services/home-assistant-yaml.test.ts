@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import { homeAssistantYaml } from "./home-assistant-yaml.js";
-import { CALL_TRIGGER_ID } from "./automation-triggers.js";
+import { CALL_TRIGGER_ID } from "./cue-aliases.js";
 import type { Rule } from "../types/automation.js";
 import { captureConsoleDuring } from "./fixtures/capture-console.js";
 

@@ -74,7 +74,7 @@ function extFor(contentType: string | null, filename: string): string {
 /** Evict stale/oversized cached attachments. Safe — pruned files re-download on demand. */
 export async function pruneAttachmentCache(): Promise<void> {
   const dir = await getCacheDir();
-  const r = await pruneCacheDir(dir, { maxAgeMs: MAX_AGE_MS, maxBytes: MAX_BYTES });
+  const r = await pruneCacheDir(dir, { label: "attachments", maxAgeMs: MAX_AGE_MS, maxBytes: MAX_BYTES });
   if (r.removed > 0) {
     console.log(`[attachment-cache] pruned ${r.removed} file(s), freed ${formatBytes(r.freedBytes)}`);
   }
