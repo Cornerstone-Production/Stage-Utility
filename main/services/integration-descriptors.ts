@@ -4,6 +4,7 @@
 
 import type { IntegrationDescriptor } from "../types/integrations.js";
 import { DEFAULT_COMPANION_PORT } from "./companion-api.js";
+import { hostField, portField, secretField } from "./config-fields.js";
 import {
   DEFAULT_POLL_SECONDS as SENSOURCE_DEFAULT_POLL_SECONDS,
   MIN_POLL_SECONDS as SENSOURCE_MIN_POLL_SECONDS,
@@ -133,18 +134,8 @@ const PROPRESENTER_DESCRIPTOR: IntegrationDescriptor = {
       type: "text",
       placeholder: "Main (e.g. Auditorium 1)",
     },
-    {
-      key: "host",
-      label: "ProPresenter Host",
-      type: "text",
-      placeholder: "192.168.1.100",
-    },
-    {
-      key: "port",
-      label: "API Port",
-      type: "number",
-      placeholder: "1025",
-    },
+    hostField("ProPresenter Host", "192.168.1.100"),
+    portField("API Port", "1025"),
     {
       key: "pollMs",
       label: "Poll interval (ms)",
@@ -180,24 +171,9 @@ const PRODCOM_DESCRIPTOR: IntegrationDescriptor = {
     "Puts live production transcription — captions — on a stage display.",
   docs: "prodcom",
   configSchema: [
-    {
-      key: "host",
-      label: "ProdCom Host",
-      type: "text",
-      placeholder: "192.168.1.201",
-    },
-    {
-      key: "port",
-      label: "API Port",
-      type: "number",
-      placeholder: "24480",
-    },
-    {
-      key: "apiKey",
-      label: "API Key",
-      type: "password",
-      placeholder: "(only if Require Authentication is on)",
-    },
+    hostField("ProdCom Host", "192.168.1.201"),
+    portField("API Port", "24480"),
+    secretField("apiKey", "API Key", "(only if Require Authentication is on)"),
     {
       key: PRODCOM_REDACT_KEY,
       label: "Hide sensitive keywords",
@@ -223,24 +199,9 @@ const SMAART_DESCRIPTOR: IntegrationDescriptor = {
     "Puts FOH sound-level (SPL) readings from Smaart on a stage display.",
   docs: "smaart",
   configSchema: [
-    {
-      key: "host",
-      label: "Smaart Host",
-      type: "text",
-      placeholder: "192.168.1.50",
-    },
-    {
-      key: "port",
-      label: "API Port",
-      type: "number",
-      placeholder: "26000",
-    },
-    {
-      key: "password",
-      label: "API Password",
-      type: "password",
-      placeholder: "(only if the Smaart API requires authentication)",
-    },
+    hostField("Smaart Host", "192.168.1.50"),
+    portField("API Port", "26000"),
+    secretField("password", "API Password", "(only if the Smaart API requires authentication)"),
   ],
 };
 
@@ -255,24 +216,9 @@ const OBS_DESCRIPTOR: IntegrationDescriptor = {
     "Shows whether OBS is recording, streaming, or running its virtual camera.",
   docs: "obs",
   configSchema: [
-    {
-      key: "host",
-      label: "OBS Host",
-      type: "text",
-      placeholder: "192.168.1.50",
-    },
-    {
-      key: "port",
-      label: "WebSocket Port",
-      type: "number",
-      placeholder: "4455",
-    },
-    {
-      key: "password",
-      label: "Server Password",
-      type: "password",
-      placeholder: "(from OBS → Tools → WebSocket Server Settings)",
-    },
+    hostField("OBS Host", "192.168.1.50"),
+    portField("WebSocket Port", "4455"),
+    secretField("password", "Server Password", "(from OBS → Tools → WebSocket Server Settings)"),
   ],
 };
 
@@ -288,18 +234,8 @@ const REAPER_DESCRIPTOR: IntegrationDescriptor = {
     "Shows whether REAPER is recording.",
   docs: "reaper",
   configSchema: [
-    {
-      key: "host",
-      label: "REAPER Host",
-      type: "text",
-      placeholder: "192.168.1.50",
-    },
-    {
-      key: "port",
-      label: "Web Interface Port",
-      type: "number",
-      placeholder: "8080",
-    },
+    hostField("REAPER Host", "192.168.1.50"),
+    portField("Web Interface Port", "8080"),
   ],
 };
 
@@ -319,7 +255,7 @@ const PVP_DESCRIPTOR: IntegrationDescriptor = {
     "Shows what ProVideoPlayer has on each layer, and lets automation rules fire cues and clear, hide, mute and fade layers. Names, states and times — PVP offers no preview image of any kind.",
   docs: "provideoplayer",
   configSchema: [
-    { key: "host", label: "ProVideoPlayer Host", type: "text", placeholder: "192.168.1.50" },
+    hostField("ProVideoPlayer Host", "192.168.1.50"),
     {
       key: "port",
       label: "Network API Port",
@@ -377,7 +313,7 @@ const RESI_DESCRIPTOR: IntegrationDescriptor = {
   docs: "resi",
   configSchema: [
     { key: "username", label: "Resi Email", type: "text", placeholder: "you@example.org" },
-    { key: "password", label: "Resi Password", type: "password" },
+    secretField("password", "Resi Password"),
     {
       key: "encoderIds",
       label: "Encoders to watch",
@@ -573,12 +509,7 @@ const ROSS_TSL_DESCRIPTOR: IntegrationDescriptor = {
     "Puts a people count onto a Ross multiviewer tile as on-tile text, over TSL UMD.",
   docs: "ross-tsl",
   configSchema: [
-    {
-      key: "host",
-      label: "Switcher Host",
-      type: "text",
-      placeholder: "192.168.1.60",
-    },
+    hostField("Switcher Host", "192.168.1.60"),
     {
       key: "port",
       label: "TSL Port",

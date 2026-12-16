@@ -9,6 +9,7 @@
 
 import type { DeviceProvider } from "../types/devices.js";
 import type { ConfigField, IntegrationDescriptor } from "../types/integrations.js";
+import { hostField, portField, secretField } from "../services/config-fields.js";
 import { NoneProvider } from "./wireless/none-provider.js";
 import { SennheiserEwG4 } from "./wireless/sennheiser-ewg4.js";
 import { SennheiserEwDx } from "./wireless/sennheiser-ewdx.js";
@@ -21,8 +22,8 @@ import { ShureUlxd } from "./wireless/shure-ulxd.js";
 // The address fields every Shure provider asks for.
 function shureAddress(hostPlaceholder = "192.168.1.100"): ConfigField[] {
   return [
-    { key: "host", label: "Device IP / Hostname", type: "text", placeholder: hostPlaceholder },
-    { key: "port", label: "TCP Port", type: "number", placeholder: "2202" },
+    hostField("Device IP / Hostname", hostPlaceholder),
+    portField("TCP Port", "2202"),
   ];
 }
 
@@ -80,8 +81,8 @@ const PROVIDERS = new Map<string, Entry>([
     "sennheiser-ewg4",
     "Sennheiser ewG4 (SSC)",
     [
-      { key: "host", label: "Device IP / Hostname", type: "text", placeholder: "192.168.1.120" },
-      { key: "port", label: "SSC Port", type: "number", placeholder: "45" },
+      hostField("Device IP / Hostname", "192.168.1.120"),
+      portField("SSC Port", "45"),
       { key: "channels", label: "Number of Channels", type: "number", placeholder: "2" },
     ],
     () => new SennheiserEwG4(),
@@ -91,7 +92,7 @@ const PROVIDERS = new Map<string, Entry>([
     "sennheiser-ewdx",
     "Sennheiser EW-DX",
     [
-      { key: "host", label: "Device IP / Hostname", type: "text", placeholder: "192.168.1.120" },
+      hostField("Device IP / Hostname", "192.168.1.120"),
       {
         key: "model",
         label: "Model",
@@ -110,9 +111,9 @@ const PROVIDERS = new Map<string, Entry>([
     "sennheiser-spectera",
     "Sennheiser Spectera",
     [
-      { key: "host", label: "Base Station IP / Hostname", type: "text", placeholder: "192.168.1.130" },
-      { key: "port", label: "HTTPS Port", type: "number", placeholder: "443" },
-      { key: "password", label: "API Password", type: "password" },
+      hostField("Base Station IP / Hostname", "192.168.1.130"),
+      portField("HTTPS Port", "443"),
+      secretField("password", "API Password"),
     ],
     () => new SennheiserSpectera(),
     "Reads telemetry from a Spectera Base Station over SSCv2, HTTPS on port 443. Set an API password on the base station first (WebUI / LinkDesk) — the API stays disabled until one exists — and enter it below. The username is fixed at controlSennheiser.",
