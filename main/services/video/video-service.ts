@@ -88,6 +88,17 @@ function tooManyFeeds(adding: number): string {
   return `This server keeps at most ${MAX_FEEDS} feeds; adding ${adding} would pass that. Remove some first.`;
 }
 
+/** Undoes a failed write, then rethrows the write's own error. An undo that
+ *  fails too is logged with what it left behind, never thrown in its place. */
+async function undoThenRethrow(err: unknown, undo: () => Promise<unknown>, tag: "video" | "video-import", leftBehind: string): Promise<never> {
+  try {
+    await undo();
+  } catch (undoErr) {
+    console.warn(`[${tag}] ${scrub(leftBehind)}: ${scrubCause(errorMessage(undoErr))}`);
+  }
+  throw err;
+}
+
 /** newPushPassword()'s own rotation-summary line, per KickResult — never
  *  the password either side of it. */
 const KICK_LOG_TEXT: Record<KickResult, string> = {
@@ -1842,8 +1853,12 @@ class VideoService {
         console.warn(`[video] ${scrub(added.name)}: cleared a password left behind by an earlier feed with the same id`);
       }
     } catch (err) {
-      await videoFeedsStore.update((current) => ({ ...current, feeds: feedsOf(current).filter((f) => f.id !== added.id) }));
-      throw err;
+      await undoThenRethrow(
+        err,
+        () => videoFeedsStore.update((current) => ({ ...current, feeds: feedsOf(current).filter((f) => f.id !== added.id) })),
+        "video",
+        `${added.name}: its password could not be saved, and taking the feed back out failed, so it is stored without one`,
+      );
     }
     await this.publish();
     await this.notifyFeedsChanged(added.id);
@@ -1894,7 +1909,10 @@ class VideoService {
         feeds: feedsOf(current).map((f) => (f.id === id ? feed : f)),
       }));
     } catch (err) {
-      if (clearedForMove) await this.setFeedPassword(id, stored!);
+      if (clearedForMove) {
+        await undoThenRethrow(err, () => this.setFeedPassword(id, stored!), "video",
+          `${existing.name}: the edit could not be saved, and putting back the password it cleared failed, so the feed has none`);
+      }
       throw err;
     }
     await this.updateFeedSecret(id, existing.source.kind, feed.source.kind, parsed.password);
@@ -2203,8 +2221,8 @@ class VideoService {
         return { ...current, feeds: next };
       });
     } catch (err) {
-      await restoreCleared(() => false);
-      throw err;
+      await undoThenRethrow(err, () => restoreCleared(() => false), "video-import",
+        "import failed, and putting back the passwords cleared for moved feeds failed, so some feeds have none");
     }
     if (landed.length === 0 && adds > 0) {
       await restoreCleared(() => false);
