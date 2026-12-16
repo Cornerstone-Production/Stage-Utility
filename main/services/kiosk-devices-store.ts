@@ -118,6 +118,11 @@ export interface ClaimDetails {
   now?: number;
 }
 
+/** A probe that reports no MACs (an agent that cannot read them) sends an
+ *  empty list, which says nothing about the hardware: keep what is stored. */
+const macsOr = (reported: string[] | undefined, stored: string[] | undefined): string[] =>
+  reported?.length ? reported : (stored ?? []);
+
 /**
  * Bind a device to an EXISTING output, so a replacement Pi inherits the slot, its
  * view, slug and QR codes. An output holds one device: claiming a held output
@@ -139,7 +144,7 @@ export function claim(
     token,
     outputId,
     label: details.label ?? existing?.label ?? details.hostname,
-    macs: details.macs ?? existing?.macs ?? [],
+    macs: macsOr(details.macs, existing?.macs),
     hostname: details.hostname ?? existing?.hostname,
     os: details.os ?? existing?.os,
     ip: details.ip ?? existing?.ip,
@@ -190,7 +195,7 @@ export function touch(
   const i = devices.findIndex((d) => d.id === id);
   if (i === -1) return devices as BoundDevice[];
   const d = devices[i];
-  const macs = seen.macs ?? d.macs;
+  const macs = macsOr(seen.macs, d.macs);
   const changed =
     (seen.mode !== undefined && seen.mode !== d.screen?.mode) ||
     d.hostname !== (seen.hostname ?? d.hostname) ||
