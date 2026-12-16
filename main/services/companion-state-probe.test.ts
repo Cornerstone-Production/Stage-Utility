@@ -455,7 +455,7 @@ describe("batching", () => {
     });
     for (let i = 0; i < 6; i++) await flush();
     assert.equal(peak(), 4);
-    assert.equal(reads.length, 10, "the ref that threw did not stop the others being read");
+    assert.equal(reads.length, 9, "the ref that threw is not recorded, and did not stop the others");
   });
 });
 
