@@ -340,12 +340,7 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
     this.openStream();
   }
 
-  /**
-   * The stream was refused at the handshake: the base station presented a
-   * certificate for another key. Nothing was sent; the connection stays down and
-   * retries on the backoff until the remembered key answers or the operator
-   * trusts the new one.
-   */
+  /** Refused at the handshake: another key presented. Nothing sent; retries on the backoff until the remembered key answers or the operator trusts the new one. */
   private onAnotherKey(cert: PresentedCertificate): void {
     const pin = this.pin;
     if (pin) this.setChange(changeFrom(cert, pin));
@@ -379,12 +374,7 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
     this.checkBaseStation(this.sessionUuid);
   }
 
-  /**
-   * Ask a quiet base station whether it is still there. Any HTTP answer, of
-   * any status, proves it is up and the stream is simply quiet; no answer
-   * within `timeoutMs` means it is gone. A base station that rebooted
-   * answers this but resets the old stream's socket on the next TCP keep-alive.
-   */
+  /** Ask a quiet base station whether it is still there: any HTTP answer proves it is up, none within `timeoutMs` means gone. */
   private checkBaseStation(uuid: string): void {
     const agent = this.agent;
     if (!this.host || !agent || this.probe) return;
@@ -653,32 +643,14 @@ function changeFrom(cert: PresentedCertificate, pin: TlsPin | null): Certificate
 }
 
 /**
- * Hang up on a request this driver no longer wants: the stream, or a check on it.
- *
- * BY NAME — 'error', 'response' and the check's 'timeout' are the ones this file
- * attaches to a request ('response' being the callback passed to
- * https.request()), and 'socket' is keepSocketAlive's. 'error' is the one that matters: on the stream it calls
- * onStreamClosed(), so destroying a request on purpose would otherwise schedule
- * a reconnect for a stream we hung up on. A bare removeAllListeners() would take
- * Node's own listeners with them.
- *
- * The data/end/close handlers live on the RESPONSE, which is a different emitter
- * and was never reachable from here; destroy() below closes it, and
- * onStreamClosed() is idempotent and gated on `running`.
+ * Hang up on a request this driver no longer wants. Listeners come off BY NAME
+ * (a bare removeAllListeners() would strip Node's own), or 'error' would
+ * reschedule a reconnect for a stream we hung up on.
  */
 function discardRequest(req: ReturnType<typeof https.request>): void {
   for (const event of ["error", "response", "socket", "timeout"] as const) req.removeAllListeners(event);
-  // An 'error' still arrives AFTER the listeners come off, and it arrives
-  // asynchronously, so the try/catch below cannot see it: Node's HTTP client
-  // manufactures "socket hang up" when a socket closes with a response still
-  // outstanding, which is exactly what destroying a half-open SSE request does.
-  // With nothing listening that is an uncaughtException, and it takes the whole
-  // server down — an operator disabling this integration while it was
-  // mid-reconnect was one keystroke from doing it.
-  //
-  // Absorbed rather than reported: this request was hung up on deliberately,
-  // there is no caller left to hand a failure to. Kept on DEBUG so it is still
-  // visible when somebody is pinning the schema against a real base station.
+  // A late "socket hang up" 'error' still arrives after this and needs a sink,
+  // or it is an uncaughtException. Deliberate hang-up: absorbed, DEBUG-visible.
   req.on("error", (err: Error) => {
     if (DEBUG) console.log(`[spectera] discarded request error after abort: ${scrubCause(err.message)}`);
   });
