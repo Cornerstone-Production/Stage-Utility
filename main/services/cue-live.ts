@@ -225,8 +225,8 @@ class CueLive {
       // channel was actually sent rather than against the whole answer.
       const all = [...answer.states];
       const shown = all.filter(([, row]) => !row.hiddenFromHome);
-      this.push(shown, this.last, cueLiveDeps.emit, false);
-      this.push(all, this.lastAll, cueLiveDeps.emitAll, true);
+      this.push(shown, this.last, cueLiveDeps.emit);
+      this.push(all, this.lastAll, cueLiveDeps.emitAll);
     } catch (err) {
       // NOT swallowed: cueStates.read is documented as never throwing, so this
       // is the case where that contract broke. Logged and the poll carries on,
@@ -246,15 +246,13 @@ class CueLive {
   /**
    * Push what changed since the last round on one channel.
    *
-   * `sayHidden` is what separates the two: on `cues:all` a hidden pair carries
-   * `hiddenFromHome: true` so a cue button can draw it as what it is, and on
-   * `cues` a hidden pair never reaches here at all.
+   * On `cues:all` a hidden pair carries `hiddenFromHome: true` so a cue button
+   * can draw it as what it is; on `cues` a hidden pair never reaches here.
    */
   private push(
     rows: [string, LiveRow][],
     last: Map<string, string>,
     emit: (event: CuesEvent) => void,
-    sayHidden: boolean,
   ): void {
     for (const [id, row] of rows) {
       // The REASON is part of the comparison: a pair that goes from
@@ -280,7 +278,7 @@ class CueLive {
         event.settling = true;
         event.commanded = row.commanded;
       }
-      if (sayHidden && row.hiddenFromHome) event.hiddenFromHome = true;
+      if (row.hiddenFromHome) event.hiddenFromHome = true;
       emit(event);
     }
     // A pair that has gone away — deleted, unbound, or hidden — stops being
