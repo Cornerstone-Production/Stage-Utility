@@ -19,6 +19,14 @@
 import { hasUserinfo } from "./http-origin.js";
 import { scrub } from "./scrub.js";
 
+/** `parsed`'s path and query on `origin`, built by assignment (see the header). */
+export function onOrigin(origin: string, parsed: URL): string {
+  const rebuilt = new URL(origin);
+  rebuilt.pathname = parsed.pathname;
+  rebuilt.search = parsed.search;
+  return rebuilt.toString();
+}
+
 /**
  * `candidate`'s path and query on `origin`, which is `https://host[:port]` with
  * nothing after it (the caller made it: a constant, or a validated operator
@@ -38,14 +46,13 @@ export function pinToOrigin(origin: string, candidate: string, tag: string): str
   } catch {
     throw new Error(`[${tag}] a request URL could not be parsed, so it was not sent`);
   }
-  const rebuilt = new URL(origin);
-  rebuilt.pathname = parsed.pathname;
-  rebuilt.search = parsed.search;
-  if (parsed.origin !== rebuilt.origin || hasUserinfo(parsed)) {
+  const pinned = onOrigin(origin, parsed);
+  const pinnedOrigin = new URL(pinned).origin;
+  if (parsed.origin !== pinnedOrigin || hasUserinfo(parsed)) {
     console.error(
-      `[${scrub(tag, 20)}] BUG: a request URL for ${scrub(parsed.origin, 80)} was sent to ${scrub(rebuilt.origin, 80)} instead. ` +
+      `[${scrub(tag, 20)}] BUG: a request URL for ${scrub(parsed.origin, 80)} was sent to ${scrub(pinnedOrigin, 80)} instead. ` +
         "Whatever built that URL is wrong; the credential stayed on the configured origin.",
     );
   }
-  return rebuilt.toString();
+  return pinned;
 }

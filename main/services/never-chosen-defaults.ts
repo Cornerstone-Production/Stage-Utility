@@ -52,11 +52,10 @@ import { mapLayoutObjects, walkLayoutObjects } from "./layout-walk.js";
 const LEGACY_CARD = { background: "#191919", borderColor: "rgba(255,255,255,0.10)" } as const;
 const CURRENT_CARD = { background: "#141414", borderColor: CARD_HAIRLINE } as const;
 
+const norm = (v?: string) => (v ?? "").replace(/\s+/g, "").toLowerCase();
+
 function isLegacyCard(style: LayoutObject["style"]): boolean {
-  return (
-    (style?.background ?? "").replace(/\s+/g, "").toLowerCase() === LEGACY_CARD.background &&
-    (style?.borderColor ?? "").replace(/\s+/g, "").toLowerCase() === LEGACY_CARD.borderColor
-  );
+  return norm(style?.background) === LEGACY_CARD.background && norm(style?.borderColor) === LEGACY_CARD.borderColor;
 }
 
 /**
@@ -134,7 +133,7 @@ export function countNeverChosen(views: readonly View[]): number {
 const FAINT_HAIRLINE = "rgba(255,255,255,0.08)";
 
 function hasFaintHairline(style: LayoutObject["style"]): boolean {
-  return (style?.borderColor ?? "").replace(/\s+/g, "").toLowerCase() === FAINT_HAIRLINE;
+  return norm(style?.borderColor) === FAINT_HAIRLINE;
 }
 
 /**

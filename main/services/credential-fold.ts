@@ -14,10 +14,8 @@
 //                  than cleared, because deleting a working credential over a
 //                  malformed body is the worse wrong answer
 //
-// The integration fold (integration-manager.ts foldConfigEntries) reads each
-// field through this. The wireless fold (wireless-credentials.ts) is still a
-// copy of the same rule, left alone while PR #911 rewrites it; it moves onto
-// this once that lands.
+// The integration fold (integration-manager.ts foldConfigEntries) and the
+// wireless fold (wireless-credentials.ts foldSecrets) read each field through this.
 //
 // Server-only. mask.ts is the renderer's leaf and stays one.
 

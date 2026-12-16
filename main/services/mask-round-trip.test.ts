@@ -22,7 +22,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { MASK, FORM_MASK, isMask, isSecretStored, isBlankSecret, hasSecretValue } from "./mask.js";
+import { MASK, FORM_MASK, isMask, isBlankSecret, hasSecretValue } from "./mask.js";
 import { mergeSecrets, publicConfig, splitConfig } from "./wireless-credentials.js";
 import { foldConfigEntries } from "./integration-manager.js";
 
@@ -60,10 +60,10 @@ describe("what the form sends back", () => {
   test("a stored secret reads as stored, an unset one does not", () => {
     // What the SenSource panel asks before it decides whether SafeSpace has its
     // id. The server writes MASK or "" into the state and nothing else.
-    assert.equal(isSecretStored(MASK), true);
-    assert.equal(isSecretStored(FORM_MASK), true);
-    assert.equal(isSecretStored(""), false, "an unset credential read as stored — no notice is shown");
-    assert.equal(isSecretStored(undefined), false);
+    assert.equal(isMask(MASK), true);
+    assert.equal(isMask(FORM_MASK), true);
+    assert.equal(isMask(""), false, "an unset credential read as stored — no notice is shown");
+    assert.equal(isMask(undefined), false);
   });
 
   test("a real value is still stored, so none of the above passes by refusing everything", () => {

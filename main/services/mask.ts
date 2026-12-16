@@ -42,18 +42,6 @@ export function isMask(value: unknown): boolean {
 }
 
 /**
- * Does the state say a secret is stored for this field?
- *
- * The server writes {@link MASK} when one is and `""` when none is, so this is
- * the same question {@link isMask} answers — named for what the caller is
- * actually asking, because "is the field masked" and "is there a credential
- * behind it" read as different questions and were written as different code.
- */
-export function isSecretStored(value: unknown): boolean {
-  return isMask(value);
-}
-
-/**
  * Is there nothing in this credential field?
  *
  * WHITESPACE IS NOTHING. This was `value === ""` in seven places and
