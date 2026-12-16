@@ -14,44 +14,29 @@ export const OFFERED_KINDS: ReadonlySet<VideoSourceKind> = new Set<VideoSourceKi
 /** Longest name a feed may have, after trimming. */
 export const MAX_NAME_LENGTH = 60;
 
-/** Longest address a pull or external feed may have: a camera's is far shorter, and
- *  each one rides every video:state push. */
+/** Longest address a pull or external feed may have; each rides every video:state push. */
 export const MAX_URL_LENGTH = 2048;
 
-/** Most feeds one server keeps. Every feed rides every video:state push and the
- *  relay's config, so an add or an import that would pass it is refused. */
+/** Most feeds one server keeps; each rides every video:state push and the relay config. */
 export const MAX_FEEDS = 200;
 
 function isOneOf<T extends string>(list: readonly T[], v: unknown): v is T {
   return typeof v === "string" && (list as readonly string[]).includes(v);
 }
 
-/** Printable ASCII, space to tilde — what an encoder's own settings page
- *  takes for an SRT passphrase, and what makes the length rule's
- *  "characters" the same count as MediaMTX's bytes. */
+/** Printable ASCII: what an encoder's settings page takes for an SRT passphrase, and makes characters equal MediaMTX's bytes. */
 const PLAIN_ASCII = /^[\x20-\x7E]*$/;
 
 /** The pull schemes that carry the password inside an encrypted connection. */
 const ENCRYPTED_PULL_SCHEMES = new Set(["https:", "rtsps:"]);
 
-/**
- * Where a pull feed's stored password is sent: the camera's host, and whether
- * the connection to it is encrypted. Null for a source that is not a pull with
- * an address that parses, which takes no password. Takes `unknown` because the
- * update and import paths ask before the source is validated (see
- * video-service.ts's updateFeed).
- *
- * The host and not the port, unlike an integration's target: one camera serves
- * RTSP, SRT and HLS on ports of its own, and moving a feed between them is an
- * ordinary edit, where the kept password is already held to the SRT passphrase
- * rule (passphraseProblem). Encrypted or not, so an edit cannot take the
- * password from rtsps or https down to a scheme that sends it in the clear.
- */
 /** A pull or external feed's address, the one string a feed holds that MAX_URL_LENGTH bounds. */
 export function feedUrlOf(source: unknown): string | undefined {
   return isRecord(source) && (source.kind === "pull" || source.kind === "external") && typeof source.url === "string" ? source.url : undefined;
 }
 
+/** Where a pull feed's stored password is sent. Null for a non-pull or unparseable source. Takes `unknown` because update and import ask before validation.
+ *  Host, not port: one camera serves RTSP, SRT and HLS on different ports, and moving between them is an ordinary edit. Encrypted or not, so an edit cannot move the password from rtsps/https to a clear scheme. */
 export function pullCredentialTarget(source: unknown): CredentialTarget | null {
   if (typeof source !== "object" || source === null) return null;
   const s = source as Record<string, unknown>;
@@ -170,8 +155,7 @@ export function parseFeedInput(
       return { ok: false, error: "Pull source protocol must be rtsp, rtsps, srt, http, or https." };
     }
 
-    // `rtsp://` and `srt://` alone parse, with an empty host, and saved a feed
-    // that could never play. The editor's own check says the same words.
+    // `rtsp://` alone parses with an empty host and saved a feed that could never play.
     if (url.hostname === "") {
       return { ok: false, error: "Enter the address, including what comes after the scheme (for example rtsp://192.0.2.10/stream)." };
     }
@@ -180,9 +164,7 @@ export function parseFeedInput(
       return { ok: false, error: "Put the username and password in their own fields, not the address." };
     }
 
-    // The address is stored in video-feeds.json and broadcast on video:state
-    // and /api/video/feeds; the Password field is kept in the secrets store
-    // and never sent anywhere. The key is matched without regard to case.
+    // The address is stored and broadcast; the Password field never is. Key match is case-insensitive.
     if (url.protocol === "srt:" && [...url.searchParams.keys()].some((key) => key.toLowerCase() === "passphrase")) {
       return { ok: false, error: "Put the SRT passphrase in the Password field, not the address." };
     }
@@ -200,11 +182,7 @@ export function parseFeedInput(
       return { ok: false, error: "Password must be at most 200 characters." };
     }
 
-    // SRT authenticates a pull by passphrase alone (reconcile-plan.ts's
-    // pullSource puts it in the query and has nowhere for a username), and
-    // MediaMTX refuses a passphrase outside 10 to 80 bytes on every dial,
-    // for as long as the feed exists. Plain ASCII only, so a character is a
-    // byte and the length sentence is exact.
+    // SRT authenticates by passphrase alone (no username); MediaMTX refuses one outside 10 to 80 bytes. Plain ASCII keeps characters equal to bytes.
     if (url.protocol === "srt:") {
       if (username !== "") return { ok: false, error: "SRT uses a passphrase only, no username: leave Username empty." };
       const passphrase = password ?? keptPassword;
@@ -224,11 +202,7 @@ export function parseFeedInput(
       },
       ...audioFields,
     };
-    // `!== undefined`, not truthy: `password: ""` is how an update explicitly
-    // CLEARS a stored password (video-service.ts's updateFeed), and a truthy
-    // check here dropped that "" on the floor before it ever reached the
-    // caller, so a PATCH carrying it silently left the old password in place
-    // — the same bug class CLAUDE.md names for wireless.
+    // `""` clears a stored password, so test `!== undefined`, not truthiness.
     if (password !== undefined) result.password = password;
     return result;
   }
