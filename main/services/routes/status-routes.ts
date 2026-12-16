@@ -17,7 +17,7 @@ import { youtubeService } from "../youtube-service.js";
 import { pvpService } from "../pvp-service.js";
 import { reaperService } from "../reaper-service.js";
 import { scoresService } from "../scores-service.js";
-import { checkFavourites, scoresStore } from "../scores-store.js";
+import { checkFavourites, scoresFavourites, setFavourites } from "../scores-store.js";
 import { leagueById } from "../../types/scores.js";
 import { oscManager } from "../osc-manager.js";
 import { sensourceService } from "../sensource-service.js";
@@ -74,8 +74,7 @@ export async function statusRoutes(c: RouteCtx): Promise<void> {
       return;
     }
     if (method === "GET" && pathname === "/api/scores/favourites") {
-      await scoresStore.init();
-      json(res, scoresStore.get());
+      json(res, await scoresFavourites.load());
       return;
     }
     if (method === "POST" && pathname === "/api/scores/favourites") {
@@ -84,8 +83,7 @@ export async function statusRoutes(c: RouteCtx): Promise<void> {
         error(res, "body.favourites (array) required");
         return;
       }
-      await scoresStore.init();
-      const checked = checkFavourites(body.favourites, scoresStore.get().favourites);
+      const checked = checkFavourites(body.favourites, (await scoresFavourites.load()).favourites);
       if ("problem" in checked) {
         error(res, checked.problem);
         return;
@@ -102,7 +100,7 @@ export async function statusRoutes(c: RouteCtx): Promise<void> {
       // applier is what honours the enabled flag, and configuring the service
       // straight from here would start polling for an operator who switched
       // scores off.
-      const saved = await scoresStore.setFavourites(favourites);
+      const saved = await setFavourites(favourites);
       json(res, saved);
       return;
     }

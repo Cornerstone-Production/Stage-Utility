@@ -15,7 +15,7 @@ import { youtubeService, configComplete, type YouTubeConfig, type YouTubeMode } 
 import { pvpService } from "./pvp-service.js";
 import { reaperService } from "./reaper-service.js";
 import { scoresService } from "./scores-service.js";
-import { scoresStore } from "./scores-store.js";
+import { scoresFavourites } from "./scores-store.js";
 import { oscManager } from "./osc-manager.js";
 import { rosstalkManager } from "./rosstalk-manager.js";
 import { prodcomService } from "./prodcom-service.js";
@@ -1205,7 +1205,7 @@ class IntegrationManager {
       wirelessConnections: wirelessManager.listConnections().length,
       oscTargets: oscManager.listTargets().length,
       rossTalkTargets: rosstalkManager.listTargets().length,
-      followedTeams: scoresStore.get().favourites.length,
+      followedTeams: this.followedTeams,
       // current(), not state(): getStates() is synchronous and this runs on
       // every broadcast — see current()'s own comment on why it exists.
       // Only a pull or push feed needs the relay at all — an embed or
@@ -1218,6 +1218,8 @@ class IntegrationManager {
   /** Live count of connected Companion-module clients (pushed from event-stream
    *  as SSE streams marked with the X-Companion-Module header connect/close). */
   private companionClients = 0;
+  /** How many teams scores follows, as of the last apply: read on every states frame, so not read from the store. */
+  private followedTeams = 0;
   /** The inbound and outbound writers compose in applyCompanionRow. */
   private companionOutbound: { failed: boolean; message: string } | null = null;
 
@@ -2049,9 +2051,9 @@ class IntegrationManager {
    * a poller with nothing to ask about.
    */
   private async applyScores(): Promise<void> {
-    await scoresStore.init();
+    const { favourites } = await scoresFavourites.load();
+    this.followedTeams = favourites.length;
     await this.applyService("scores", scoresService, () => {
-      const favourites = scoresStore.get().favourites;
       return favourites.length > 0
         ? {
             connecting: `Following ${favourites.length} team(s)`,
