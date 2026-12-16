@@ -9,10 +9,7 @@
 // Each record stores `attendance` as the raw daily counter minus ITS OWN
 // baseline: the counter's value when that record began (attendance-recorder.ts).
 // Two records are therefore in two frames, and a sample from one cannot sit
-// beside a sample from the other until both are shifted into a common one. The
-// history merge learned that from a cliff to zero at the seam; the import merge
-// had never shifted at all, so two boxes' series interleaved twenty people
-// apart and the curve saw-toothed across the whole overlap.
+// beside a sample from the other until both are shifted into a common one.
 //
 // Pure: no stores, no recorders, no logging. A caller that cannot align two
 // records is told so and says it on its own tag.

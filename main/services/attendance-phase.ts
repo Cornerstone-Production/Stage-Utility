@@ -18,12 +18,7 @@
 //
 //   3. TAPER — the emptying room, for `postMs` after the record closed.
 //
-// The taper must stay reachable from BOTH "none" and "preservice" mode. It did not
-// used to be: the preservice branch ended in an unconditional `return null`, and
-// PCO reports mode "preservice" whenever a service time exists and no item is live
-// — which is the normal state right after a benediction. So the taper only ran on
-// plans with no service time at all, and every real Sunday recorded nothing after
-// the last item. The 60-minute window was configured, read, and never reached.
+// The taper is reachable from both none and preservice because PCO reports preservice after a benediction.
 
 import type { PcoLiveDTO } from "../types/stage.js";
 import { isServiceNearNow, nearStart, shouldRecordLive } from "./live-service-gate.js";
@@ -54,15 +49,6 @@ export interface PhaseContext {
    * that distinction a late-starting service tapered its own arrival crowd: it
    * sits in "preservice" past the ramp grace, the fall-through closes the fresh
    * record, and the taper immediately reopens it — see the header.
-   *
-   * This was `heldServiceTimeId`, compared for INEQUALITY against the live
-   * occurrence. That blocked the false taper, but it also blocked every true one
-   * for the last service of a day: pickServiceTime (pco-live.ts) deliberately keeps
-   * reporting the service that just happened, so the ids matched and the taper
-   * never fired. On a single-service Sunday the configured window recorded
-   * nothing at all — the attendance trend flatlined at the benediction and the
-   * emptying-room curve was missing from History and every export. The ids were
-   * never the question; whether the service ran is.
    */
   heldServiceStartedAt: string | null;
   /** Arrival-ramp lead window (ms). 0 disables the ramp. */
@@ -95,12 +81,7 @@ export function classifyPhase(
     if (!live.serviceEnded) {
       return live.beforeServiceStart ? "pre" : "service"; // "pre": a pre-roll item above SERVICE START
     }
-    // Parked on an item past SERVICE END. With the record still open this is
-    // the close, and the recorder stamps the end on it. Once it has closed, PCO
-    // stays parked there until somebody moves it, and that is the taper (step 3),
-    // bounded by its window. Answering "post" here for a closed record kept
-    // sampling for as long as the start window allowed, 12 h past the start,
-    // with the taper switched off too.
+    // A parked item past SERVICE END closes an open record. A closed record uses the taper window, independent of the 12 h start window.
     if (ctx.hasOpenRecord) return "post";
   }
 
