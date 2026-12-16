@@ -221,15 +221,9 @@ export class Updater {
     return (this.deps.fetchReleases ?? fetchReleases)();
   }
 
-  /** Whether in-app updates are possible here, and why not. Asked of the
-   *  strategy, not isGitRepo: a Homebrew or tarball install updates fine. */
-  private updatability(): { canUpdate: boolean; updateBlockedReason: string | null } {
-    const r = this.ready();
-    return { canUpdate: r.strategy !== null, updateBlockedReason: r.reason };
-  }
-
-  /** The strategy, when this install can update through it right now. Asked
-   *  again on every use: brew or the update script can appear or vanish. */
+  /** The strategy, when this install can update through it right now, else why
+   *  not. Asked again on every use: brew or the update script can appear or
+   *  vanish. Asked of the strategy, not isGitRepo: a packaged install updates. */
   private ready(): { strategy: UpdateStrategy; reason: null } | { strategy: null; reason: string } {
     if (!this.strategy) {
       return {
@@ -245,9 +239,11 @@ export class Updater {
 
   /** Cached status (no network). Refreshes the local bits (sha, result file). */
   getStatus(): UpdateStatus {
+    const ready = this.ready();
     return {
       ...this.status,
-      ...this.updatability(),
+      canUpdate: ready.strategy !== null,
+      updateBlockedReason: ready.reason,
       // Reported alongside the version because the UI has to warn BEFORE an
       // action that exits, not after — by then the server is gone and there is
       // nothing left to deliver a message with.
@@ -355,11 +351,8 @@ export class Updater {
    */
   async applyUpdate(opts: { deferRestart?: boolean } = {}): Promise<UpdateStatus> {
     this.refuseWhileApplying();
-    // Can this install update at all? Asked of the strategy layer, not of
-    // isGitRepo: a Homebrew or tarball install is not a checkout and updates
-    // through its own strategy. Refusing on isGitRepo blocked exactly those.
-    const { canUpdate, updateBlockedReason } = this.updatability();
-    if (!canUpdate) throw new Error(updateBlockedReason ?? "In-app updates are not available for this install.");
+    const ready = this.ready();
+    if (!ready.strategy) throw new Error(ready.reason);
 
     // The dirty-tree check is a GIT concern. A packaged install has no working
     // tree, and running git here read whatever repository happened to be up the
@@ -462,8 +455,8 @@ export class Updater {
   async switchTrack(branch: string): Promise<UpdateStatus> {
     if (!TRACKS.includes(branch)) throw new Error(`Unknown update track: ${branch}`);
     this.refuseWhileApplying();
-    const { canUpdate, updateBlockedReason } = this.updatability();
-    if (!canUpdate) throw new Error(updateBlockedReason ?? "Switching tracks is not available for this install.");
+    const ready = this.ready();
+    if (!ready.strategy) throw new Error(ready.reason);
 
     if (branch === this.status.branch) {
       // Already on this track — just run a normal update so it's not a no-op.
