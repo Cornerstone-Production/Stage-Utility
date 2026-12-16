@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test, describe } from "node:test";
 
-import { everyViewKind, viewSurface, screenIsControlSurface, screensShowing, surfaceOfScreen, viewCanBeControlSurface, viewIsConsole } from "./views.js";
+import { everyViewKind, screenIsControlSurface, screensShowing, surfaceOfScreen, type View, viewCanBeControlSurface, viewIsConsole, viewSurface } from "./views.js";
 
 // A View declares what it is FOR, and that is the whole of a screen's role: a
 // screen is a control surface exactly when the view it shows is a console. The

@@ -26,7 +26,7 @@ import { getUserDataPath } from "./app-paths.js";
 import { adoptLegacyStoreFiles } from "./store-file-adoption.js";
 import { migrateNeverChosenDefaults, countNeverChosen, migrateCardHairline, countFaintHairlines } from "./never-chosen-defaults.js";
 import { liveRulesDeps, runActionButtonMigration } from "./action-button-migration.js";
-import { seedHomeView, screensListViews, HOME_VIEW_ID } from "./home-view";
+import { seedHomeView, screensListViews, HOME_VIEW_ID } from "./home-view.js";
 import { messagingStore } from "./messaging-store.js";
 import { notesStore, type NotesContent } from "./notes-store.js";
 import { checklistTicksStore } from "./checklist-ticks-store.js";

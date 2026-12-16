@@ -19,6 +19,7 @@ import { SHA256_FINGERPRINT } from "../../providers/wireless/tls-certificate.js"
 import { inRange } from "../clamp.js";
 import { METER_RATE_MS, integrationConfigProblem } from "../settings-rules.js";
 import { OSC_CONFIG_RULES, parseTargetPatch, wrappedPatch } from "../target-list.js";
+import type { OscArg } from "../../types/osc.js";
 
 
 export async function integrationRoutes(c: RouteCtx): Promise<void> {

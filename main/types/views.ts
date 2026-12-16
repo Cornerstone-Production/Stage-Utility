@@ -13,6 +13,7 @@ import { externKeyed } from "./extern-keyed.js";
 import { isOneLine, isRecord, storedOr } from "./is-record.js";
 import { isWalkable } from "./layout-object.js";
 import type { Rotation } from "./output-format.js";
+import type { OscArg, OscFeedbackBind } from "./osc.js";
 
 export type ViewKind =
   | "slots"

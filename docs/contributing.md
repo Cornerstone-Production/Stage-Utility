@@ -324,6 +324,15 @@ git diff --numstat origin/beta...HEAD -- main renderer publish scripts ':(exclud
 git diff --numstat origin/beta...HEAD -- '*.test.*' '**/test/**' | awk '{a+=$1; d+=$2} END {printf "tests +%d -%d\n", a, d}'
 ```
 
+`npm run type-check` compiles the whole app, then `main/` on its own
+(`main/tsconfig.json`), then the tooling scripts. The second pass is why a server
+file must import every type it names: the renderer declares `View`, `Output`, `Slot`
+and about a hundred more as globals, and the whole-app pass lets a server file use
+one it never imported. `main/` may not import `renderer/`; shared code lives under
+`main/` and the renderer imports it as `@main/...`. A test that must drive renderer
+code against the server is named in that config's `exclude`, which
+`main/main-program.test.ts` holds to an exact list.
+
 CI runs the same four, plus `npm audit --audit-level=high`. Lint is clean; a new
 warning is yours to fix. Two cheap checks run on every pull request and are worth
 running first: `node scripts/check-public-hygiene.ts` (see
