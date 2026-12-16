@@ -95,11 +95,7 @@ export class ShurePsm extends ShureBaseProvider {
       }
 
       default:
-        // Routed to the shared handler like the other three drivers. PSM was the
-        // one that did not, and it carried its own copy of FREQUENCY to make up
-        // for it — which is how the family drifts. RF_MUTE above stays here: on a
-        // transmitter it means the RF carrier is off, which is "offline", not the
-        // audio mute the common handler reads.
+        // Routed to the shared handler like the other drivers. RF_MUTE above stays here: it means carrier off ("offline"), not the audio mute.
         if (!this.handleCommonReport(channel, token, value, state)) {
           console.debug(`[shure:${this.id}] ch${channel} unrecognized field: ${token}`);
         }
