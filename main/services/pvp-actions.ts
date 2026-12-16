@@ -9,12 +9,7 @@ import { externKeyed } from "../types/extern-keyed.js";
 const ok = (detail: string): ActionResult => ({ ok: true, detail });
 const fail = (detail: string): ActionResult => ({ ok: false, detail });
 
-/** The two things these actions touch, behind a seam. Tests replace them;
- *  nothing else should. Kept narrow on purpose — the point is to be able to
- *  assert that an action which cannot confirm its write reports a FAILURE.
- *
- *  pvp-service.test.ts exercises the REAL command() over a stubbed transport, so
- *  the method itself is not proved by this double. */
+/** The two things these actions touch, behind a seam so tests can replace them; an action that cannot confirm its write must report a failure. */
 export const pvpDeps: {
   readLayers: () => Promise<PvpLayerDTO[]>;
   command: (
@@ -53,9 +48,7 @@ async function resolveLayer(
 ): Promise<{ layer: PvpLayerDTO } | { error: string }> {
   const name = String(params.layer ?? "");
   if (!name.trim()) return { error: "no layer name configured" };
-  // Through readWorkspace, which is the same try/catch producing the same
-  // message. Two copies of a read that turns a throw into an operator-facing
-  // string is two places for the wording, and the recovery, to drift.
+  // Through readWorkspace: one place turns a throw into the operator-facing message.
   const got = await readWorkspace();
   if ("error" in got) return got;
   const layers = got.layers;
@@ -108,10 +101,7 @@ function cueLandedSince(before: PvpLayerDTO | undefined, after: PvpLayerDTO | un
 const byUuidMap = (layers: readonly PvpLayerDTO[]): Map<string, PvpLayerDTO> =>
   new Map(layers.map((l) => [l.uuid, l]));
 
-/**
- * The whole workspace, or a failure. Every trigger action needs a pre-image, and
- * a trigger that cannot take one cannot be confirmed, so it must not be sent.
- */
+/** The whole workspace, or a failure: a trigger that cannot take a pre-image cannot be confirmed, so it is not sent. */
 async function readWorkspace(): Promise<{ layers: PvpLayerDTO[] } | { error: string }> {
   try {
     return { layers: await pvpDeps.readLayers() };
@@ -157,11 +147,7 @@ export const PVP_ACTIONS: Record<string, ActionDef> = externKeyed({
       if (ctx.simulate) return ok(`would clear layer ${r.layer.name}`);
       return await pvpDeps.command(`/clear/layer/${r.layer.uuid}`, undefined, {
         what: `layer ${r.layer.name} cleared`,
-        // The PRESENCE of media is the only reliable has-content signal. Not
-        // isPlaying (a still reports true) and not the cue name, which is
-        // residual and survives a clear on every layer we have seen — a verify
-        // that asked about the cue would report a working clear as failed
-        // forever.
+        // Presence of media is the only has-content signal: isPlaying is true for a still and the cue name survives a clear.
         holds: (layers) => { const l = byUuid(layers, r.layer.uuid); return !!l && !hasContent(l); },
       });
     },
@@ -236,9 +222,7 @@ export const PVP_ACTIONS: Record<string, ActionDef> = externKeyed({
         what: stale
           ? `cue "${cueName}" fired (it was already the last cue here, so only a restart can confirm it)`
           : `cue "${cueName}" fired`,
-        // ANY layer, because this form does not say which one it will land on —
-        // PVP decides that from the cue. Asking about a specific layer here would
-        // report a working trigger as failed.
+        // Any layer: PVP picks it from the cue.
         holds: (layers) => layers.some((l) => cueLandedSince(before.get(l.uuid), l, cueName)),
       });
     },
