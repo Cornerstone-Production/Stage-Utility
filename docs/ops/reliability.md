@@ -690,7 +690,9 @@ works — SMB, NFS, an external disk — with no credentials stored here.
 
 A failed run leaves the existing backups untouched and is retried on the next
 check rather than skipping an interval. A config file or uploaded image that is
-there but cannot be read fails the run rather than being left out of it. A
+there but cannot be read, or a config file that does not parse, fails the run
+rather than being left out of it, and the run's error names the file. Saving a
+snapshot or downloading one is refused the same way. A
 machine that was switched off runs one backup when it returns rather than one per
 interval it missed.
 

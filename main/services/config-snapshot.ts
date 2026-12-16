@@ -673,10 +673,10 @@ class ConfigSnapshotService {
   }
 
   /**
-   * Read + parse a config store file, or undefined if it is absent or does not
-   * parse. A file that is there and cannot be read throws: left out, it made a
-   * backup that reported success without the operator's work in it, and the
-   * scheduler then pruned the older copies that still had it.
+   * Read + parse a config store file, or undefined if it is absent. A file that
+   * is there and cannot be read, or does not parse, throws naming it: left out,
+   * it made a backup that reported success without the operator's work in it,
+   * and the scheduler then pruned the older copies that still had it.
    */
   private async readFile(name: string): Promise<unknown | undefined> {
     let raw: string;
@@ -687,9 +687,10 @@ class ConfigSnapshotService {
       throw new StoreReadError(name, err, "could not be read for the backup");
     }
     try {
-      return JSON.parse(raw);
-    } catch {
-      return undefined;
+      // parseJson: the failure says where in the file, never its text.
+      return parseJson(raw, name);
+    } catch (err) {
+      throw new StoreReadError(name, err, "does not parse, so the backup cannot carry it");
     }
   }
 
@@ -726,7 +727,13 @@ class ConfigSnapshotService {
     }
     const files: Record<string, unknown> = {};
     for (const f of configFiles()) {
-      const v = await this.readFile(f);
+      let v: unknown;
+      try {
+        v = await this.readFile(f);
+      } catch (err) {
+        console.warn(`[config-snapshot] backup refused, nothing written: ${scrubCause(errorMessage(err))}`);
+        throw err;
+      }
       if (v !== undefined) files[f] = redactForExport(f, v);
     }
     const images = await this.readFiles(IMAGE_SOURCES);
@@ -931,18 +938,20 @@ class ConfigSnapshotService {
       try {
         value = await this.readFile(name);
       } catch (err) {
-        // Returned with the rest, not swallowed: the store's own load says the
-        // same on [data-store] and refuses saves to it.
-        failures.push(`${name}: ${errorMessage(err)}`);
+        // Returned with the rest, not swallowed: the store's own load says what
+        // it does with the file on [data-store]. Until then no backup can be taken.
+        const failure = `${name}: ${errorMessage(err)}`;
+        console.warn(`[config-snapshot] ${scrubCause(failure)} -- no backup can be taken until it is fixed; the store's own line says how it is used`);
+        failures.push(failure);
         continue;
       }
       if (value === undefined || value === null) continue;
       // Its per-field lines are the store's own, not a restore's: see restoredAround.
       const result = await checkingStoredFile(() => this.runCheck(name, value));
-      if (!result.ok) failures.push(`${name}: ${result.reason}`);
-    }
-    for (const f of failures) {
-      console.warn(`[config-snapshot] ${scrub(f, 400)} -- a save would refuse this; left on disk as it is, and the store's own line says how it is used`);
+      if (result.ok) continue;
+      const failure = `${name}: ${result.reason}`;
+      console.warn(`[config-snapshot] ${scrub(failure, 400)} -- a save would refuse this; left on disk as it is, and the store's own line says how it is used`);
+      failures.push(failure);
     }
     return failures;
   }
