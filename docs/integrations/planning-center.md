@@ -371,6 +371,8 @@ BEFORE or COUNTDOWN TO comes directly before it).
 **Plan times override it.** A `plan_time` whose name matches an item's title pins
 that item to a real clock instead. This is the way to make an item exact, and it
 holds when the service runs long. Match is on the whole name, case-insensitively.
+Where several plan times share a name, the one nearest the service start wins: the
+latest at or before it, else the earliest after.
 
 Automation reads this clock — see [Automation](../automation.md#firing-an-item-on-time).
 
