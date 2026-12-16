@@ -1,8 +1,8 @@
 // stageplots-routes.ts — venues, stage-plot backgrounds and plots.
 // Route reference in docs/reference/api.md#stageplots.
-// Refused uploads and item saves log the reason on [stageplots].
-// checkStagePlotsDoc checks every write so a plot cannot point at a missing
-// venue or background.
+// Refused uploads and item saves log why on [stageplots].
+// A rule violation is 400 and an unknown id is 404.
+// checkStagePlotsDoc checks every write for missing venues or backgrounds.
 
 import { randomBytes } from "node:crypto";
 import { formatBytes } from "../bytes-format.js";
