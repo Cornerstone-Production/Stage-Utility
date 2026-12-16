@@ -967,24 +967,15 @@ class AutomationEngine {
       }
     }
 
-    const last = this.lastFiredAt.get(rule.id);
-    if (last !== undefined && rule.cooldownSec > 0) {
-      const remaining = Math.ceil((last + rule.cooldownSec * 1000 - now) / 1000);
-      if (remaining > 0) {
-        return blocked("cooldown", `${wanted} just ran — try again in ${plural(remaining, "second")}`);
-      }
-    }
-
     // oncePerService applies to a CALL exactly as it does to a triggered fire —
     // it was read from the rule and silently ignored here, so "the pre-service
     // announcement, once" ran as often as anybody asked for it. Checked before
     // the confirmation so a cue that cannot run is not answered "say that again".
-    if (rule.oncePerService) {
-      const key = this.serviceKey();
-      if (key && this.firedForService.get(rule.id) === key) {
-        return blocked("once-per-service", `${wanted} has already run for this service`);
-      }
+    const suppression = this.suppressionFor(rule, now);
+    if (suppression?.reason === "cooldown") {
+      return blocked("cooldown", `${wanted} just ran — try again in ${plural(suppression.remaining, "second")}`);
     }
+    if (suppression) return blocked("once-per-service", `${wanted} has already run for this service`);
 
     if (rule.confirmRequired) {
       const pending = this.pendingConfirm.get(rule.id);
@@ -1239,7 +1230,11 @@ class AutomationEngine {
 
     const suppression = this.suppressionFor(rule, now);
     if (suppression) {
-      this.log(rule, "suppressed", suppression);
+      this.log(
+        rule,
+        "suppressed",
+        suppression.reason === "cooldown" ? `cooldown (${suppression.remaining}s remaining)` : "already fired this service",
+      );
       return;
     }
 
@@ -1328,17 +1323,18 @@ class AutomationEngine {
   }
 
   /** Why this rule may not fire right now, or null if it may. */
-  private suppressionFor(rule: Rule, now: number): string | null {
+  private suppressionFor(
+    rule: Rule,
+    now: number,
+  ): { reason: "cooldown"; remaining: number } | { reason: "once-per-service" } | null {
     const last = this.lastFiredAt.get(rule.id);
     if (last !== undefined && rule.cooldownSec > 0) {
       const remaining = Math.ceil((last + rule.cooldownSec * 1000 - now) / 1000);
-      if (remaining > 0) return `cooldown (${remaining}s remaining)`;
+      if (remaining > 0) return { reason: "cooldown", remaining };
     }
     if (rule.oncePerService) {
       const key = this.serviceKey();
-      if (key && this.firedForService.get(rule.id) === key) {
-        return "already fired this service";
-      }
+      if (key && this.firedForService.get(rule.id) === key) return { reason: "once-per-service" };
     }
     return null;
   }
