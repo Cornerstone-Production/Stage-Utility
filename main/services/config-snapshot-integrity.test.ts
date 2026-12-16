@@ -496,3 +496,40 @@ describe("restores and backups at the same time", () => {
     assert.equal(await read("settings.json"), before, "Back up now saved its lastError into settings.json while a restore held the scheduler");
   });
 });
+
+describe("automatic backups after a restore that did not land", () => {
+  // A restore holds the backup scheduler while it works and resumes it when it does
+  // not land. A resume that went missing would stop scheduled backups until a restart,
+  // with every other test green: a held scheduler answers Back up now with 409.
+  const BUNDLE = snapshotOf({ "settings.json": { appName: "Restored" }, "saved-colors.json": ["#ff0000"] });
+
+  async function backupRuns() {
+    const { settingsStore } = await import("./settings-store.js");
+    await settingsStore.patch({ backupSchedule: { enabled: false, intervalDays: 7, keep: 10, includeArchive: false, destination: at("backups") } });
+    try {
+      await backupScheduler.runNow();
+    } finally {
+      await fsp.rm(at("backups"), { recursive: true, force: true });
+    }
+  }
+
+  it("are not held once a rolled-back restore is over", async (t) => {
+    captureConsole(t, "warn", "error", "log");
+    await failRenames(
+      (to) => path.basename(to) === "saved-colors.json",
+      async () => {
+        await assert.rejects(() => configSnapshot.apply(BUNDLE), (err: Error & { status?: number }) => err.status === 503);
+      },
+    );
+    await assert.doesNotReject(backupRuns(), "Back up now is refused after a rolled-back restore: the scheduler was never resumed");
+  });
+
+  it("are not held once a restore is refused for a writer that could not be paused", async (t) => {
+    captureConsole(t, "warn", "error", "log");
+    t.mock.method(livePoller, "pause", async () => {
+      throw new Error("it would not stop");
+    });
+    await assert.rejects(() => configSnapshot.apply(BUNDLE), /could not be paused/);
+    await assert.doesNotReject(backupRuns(), "Back up now is refused after a refused restore: the scheduler was never resumed");
+  });
+});
