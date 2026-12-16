@@ -4,10 +4,7 @@
 // The recorder writes what it observed, and `events.csv` keeps the same
 // transitions as raw rows that `rebuildTimelineRecord` re-derives the items
 // from. So a correction cannot be written INTO an item: the next rebuild would
-// throw it away without saying so. It is stored beside the items as
-// `itemTimeEdits` and applied HERE, on read, in one place — `overlaidTimeline`
-// and `broadcastTimeline` are the only two ways a stored timeline reaches a
-// client, so a new read path cannot forget the overlay by omission.
+// throw it away. Store it as itemTimeEdits and apply the overlay on every timeline read or push.
 //
 // Two things this deliberately does NOT do:
 //
@@ -40,7 +37,6 @@ function runKey(run: { itemId: string; sequence: number }): string {
   return JSON.stringify([run.itemId, run.sequence]);
 }
 
-/** Seconds between two ISO stamps, or null if the end is open or either is junk. */
 /**
  * How long a run lasted, in whole seconds and never negative (Planning Center's
  * live_start_at can sit a moment ahead of this host's clock), or null when it
@@ -55,16 +51,7 @@ export function runLengthSec(startedAt: string, endedAt: string | null): number 
   return Math.max(0, Math.round((e - s) / 1000));
 }
 
-/**
- * The item as the recorder wrote it, undoing an overlay already applied.
- *
- * Makes `applyItemTimeEdits` total: applying it to a record that has been
- * through it once is the same as applying it once, rather than recording the
- * EDITED stamps as "what was recorded" and losing the real ones. Records do
- * reach a second read overlaid — the route answers with the overlaid record and
- * the SSE push carries it — and a caller that fed one back would otherwise
- * quietly destroy the operator's undo.
- */
+/** Undo an overlay already applied so feeding an overlaid record back in gives the same result. */
 function rawItem(it: ServiceTimelineItem): ServiceTimelineItem {
   if (!it.editedFrom) return it;
   const { editedFrom, ...rest } = it;
@@ -76,15 +63,7 @@ function rawItem(it: ServiceTimelineItem): ServiceTimelineItem {
   };
 }
 
-/**
- * Apply a record's `itemTimeEdits` over its items.
- *
- * Pure — no store, no disk, no broadcast — so the rebuild path and the tests can
- * use it directly. `actualDurationSec` is recomputed from the EFFECTIVE stamps,
- * which is what makes the Actual and Avg-overrun tiles follow an edit: both sum
- * `actualDurationSec` over the counted items (see `summarize` and
- * `overrunStats`), so neither needs to know this feature exists.
- */
+/** Pure overlay. Recomputes actualDurationSec from the effective stamps so Actual and overrun follow the edit. */
 export function applyItemTimeEdits(record: ServiceTimeline): ItemTimeOverlay {
   const items = record.items.map(rawItem);
   const edits = record.itemTimeEdits ?? [];
@@ -111,12 +90,7 @@ export function applyItemTimeEdits(record: ServiceTimeline): ItemTimeOverlay {
     if (byRun.get(runKey(edit)) !== edit) continue; // superseded
     const raw = items[i];
     const startedAt = edit.startedAt ?? raw.startedAt;
-    // An item with no recorded end is ON AIR — the recorder either has not closed
-    // it yet or stepped back and REOPENED it, which sets endedAt to null. An end
-    // override left over from before the reopen would close it again behind the
-    // recorder's back: the row would show a finished duration for an item still
-    // running, and the pacing readout would treat the live item as done. The
-    // override is kept, not deleted, so closing the item restores it.
+    // An open or reopened item is on air. Keep its end override and apply it only when the item closes.
     const endedAt = raw.endedAt == null ? null : (edit.endedAt ?? raw.endedAt);
     // An override that restates the recorded value is not an edit, and marking
     // the row "edited" for it would be a lie in the UI.
@@ -132,27 +106,11 @@ export function applyItemTimeEdits(record: ServiceTimeline): ItemTimeOverlay {
   return { record: { ...record, items }, orphaned };
 }
 
-/**
- * The single read gate: a stored timeline as the operator sees it.
- *
- * Every route that answers a timeline and every broadcast of one goes through
- * this or through `broadcastTimeline`.
- *
- * SILENT about orphans, deliberately. This runs on every read — every SSE push,
- * every poll of the History list, every hello burst — so a warning here printed
- * the same line hundreds of times during one service and still could not say
- * which operation had orphaned the correction. Orphaning is reported by the
- * thing that causes it: a rebuild, a merge, or a window edit, each through
- * logOrphanedItemTimeEdits. If one of those leaves an orphan behind, that is a
- * bug in the operation, not something for the reader to announce forever.
- */
 export function overlaidTimeline(record: ServiceTimeline): ServiceTimeline {
   return applyItemTimeEdits(record).record;
 }
 
-/** Push a timeline to clients with the overlay already on it. The ONLY way a
- *  timeline is broadcast — `broadcast("service-timeline:history", …)` appears
- *  nowhere else, so a new push cannot ship raw stamps by forgetting a call. */
+/** Every push of this channel carries the overlay. */
 export function broadcastTimeline(record: ServiceTimeline): void {
   broadcast("service-timeline:history", overlaidTimeline(record));
 }
@@ -321,14 +279,7 @@ export function clampItemTimeEdits(record: ServiceTimeline): CarriedItemTimeEdit
   return { edits: kept, orphaned };
 }
 
-/**
- * The one place an orphaned correction is reported.
- *
- * Logged where the orphaning HAPPENS — a rebuild, a merge, a window edit — and
- * not on the read path: reads run on every SSE push and every poll, so warning
- * there printed the same line hundreds of times a service while saying nothing
- * about which operation caused it.
- */
+/** Report orphaned edits where they occur in a rebuild, merge or window edit to avoid repeated warnings on reads. */
 export function logOrphanedItemTimeEdits(
   serviceKey: string,
   cause: string,
