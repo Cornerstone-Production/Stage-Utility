@@ -84,3 +84,71 @@ describe("a backup", () => {
   });
 });
 
+describe("a restore that fails part-way", () => {
+  // Not canonically formatted, so a rollback that rewrites the parsed value
+  // instead of the exact bytes shows up.
+  const PRIOR = '{ "simulate":false }  \n';
+  const BUNDLE = snapshotOf({ "rosstalk-settings.json": { simulate: true }, "saved-colors.json": ["#ff0000"] });
+
+  beforeEach(async () => {
+    await fsp.writeFile(at("rosstalk-settings.json"), PRIOR, "utf8");
+  });
+
+  it("changes nothing when a later file's place is taken by a directory", async () => {
+    await fsp.mkdir(at("saved-colors.json"));
+    await assert.rejects(() => configSnapshot.apply(BUNDLE));
+    assert.equal(await read("rosstalk-settings.json"), PRIOR, "the first file was restored though the restore failed");
+  });
+
+  it("changes nothing when writing a later file fails", async () => {
+    await tearing(
+      (f) => path.basename(f).startsWith(".saved-colors.json"),
+      async () => {
+        await assert.rejects(() => configSnapshot.apply(BUNDLE), /ENOSPC|saved-colors\.json/);
+      },
+    );
+    assert.equal(await read("rosstalk-settings.json"), PRIOR, "the first file was restored though the restore failed");
+    assert.equal(await exists("saved-colors.json"), false);
+    const left = (await fsp.readdir(TMP)).filter((f) => f.endsWith(".tmp"));
+    assert.deepEqual(left, [], "scratch files were left in the data folder");
+  });
+
+  it("puts back the exact bytes of every file it had already replaced, and removes one it created", async (t) => {
+    const lines = captureConsole(t, "warn", "error", "log");
+    // The second rename into place fails: the first file has really been replaced.
+    await failRenames(
+      (to) => path.basename(to) === "saved-colors.json",
+      async () => {
+        await assert.rejects(
+          () => configSnapshot.apply(snapshotOf({ "rosstalk-settings.json": { simulate: true }, "notes.json": {}, "saved-colors.json": ["#ff0000"] })),
+          (err: Error & { status?: number }) => {
+            assert.match(err.message, /put back/);
+            assert.equal(err.status, 503);
+            return true;
+          },
+        );
+      },
+    );
+    assert.equal(await read("rosstalk-settings.json"), PRIOR, "the replaced file was not put back byte for byte");
+    assert.equal(await exists("notes.json"), false, "a file the restore created was left behind");
+    assert.equal(await exists("saved-colors.json"), false);
+    assert.ok(lines.some((l) => l.startsWith("[config-snapshot]") && l.includes("rolled back")), `no [config-snapshot] line said so: ${lines.join(" | ")}`);
+  });
+
+  it("does not report a file it never replaced as one it could not put back", async () => {
+    // The first rename fails, and every rename onto that file with it: a rewrite of
+    // bytes that never left would fail too, and say the file holds the backup's.
+    await failRenames(
+      (to) => path.basename(to) === "rosstalk-settings.json",
+      async () => {
+        await assert.rejects(() => configSnapshot.apply(BUNDLE), (err: Error) => {
+          assert.match(err.message, /every file it had replaced was put back/);
+          assert.doesNotMatch(err.message, /could not be put back/);
+          return true;
+        });
+      },
+    );
+    assert.equal(await read("rosstalk-settings.json"), PRIOR);
+  });
+});
+

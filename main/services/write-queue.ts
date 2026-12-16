@@ -89,8 +89,39 @@ export async function atomicWrite(
   data: string | Uint8Array,
   opts: { mode?: number } = {},
 ): Promise<void> {
+  const staged = await stageWrite(filePath, data, opts);
+  try {
+    await staged.commit();
+  } catch (err) {
+    await staged.discard();
+    throw err;
+  }
+}
+
+/** A write whose bytes are on disk beside its target, not yet in its place. */
+export interface StagedWrite {
+  readonly target: string;
+  /** Rename it into place, then flush the directory. */
+  commit(): Promise<void>;
+  /** Remove the scratch file. Never throws: a leftover costs disk, nothing else. */
+  discard(): Promise<void>;
+}
+
+/**
+ * atomicWrite's first half: the temp file written and fsynced, the target not
+ * touched. For a writer that must have every one of several files staged before
+ * it replaces any (a config restore). A failed stage leaves nothing behind.
+ */
+export async function stageWrite(
+  filePath: string,
+  data: string | Uint8Array,
+  opts: { mode?: number } = {},
+): Promise<StagedWrite> {
   const dir = path.dirname(filePath);
   const tmp = path.join(dir, `.${path.basename(filePath)}.${process.pid}.${++counter}.tmp`);
+  // Never leave scratch behind on a failed write — on a full disk that is the
+  // one thing that makes the next attempt fail too.
+  const discard = () => fs.rm(tmp, { force: true }).catch(() => {});
   try {
     const fh = await fs.open(tmp, "w", opts.mode);
     try {
@@ -99,14 +130,18 @@ export async function atomicWrite(
     } finally {
       await fh.close();
     }
-    await fs.rename(tmp, filePath);
   } catch (err) {
-    // Never leave scratch behind on a failed write — on a full disk that is the
-    // one thing that makes the next attempt fail too.
-    await fs.rm(tmp, { force: true }).catch(() => {});
+    await discard();
     throw err;
   }
-  await syncDirectory(dir);
+  return {
+    target: filePath,
+    async commit() {
+      await fs.rename(tmp, filePath);
+      await syncDirectory(dir);
+    },
+    discard,
+  };
 }
 
 /**

@@ -6,7 +6,7 @@
 // boot that follows sends each one to whatever address the bundle named. A
 // crafted bundle could point OBS at another machine and collect its password.
 //
-// So the restore clears, before it writes anything, every stored credential that
+// So the restore clears, before any file is in place, every stored credential that
 // would go somewhere other than where it was entered for, by the same rule a save
 // follows (credential-target.ts). One the bundle leaves where it was stays.
 //

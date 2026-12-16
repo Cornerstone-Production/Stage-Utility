@@ -587,6 +587,17 @@ screen bindings and the late save of a removed or switched-off target or rule
 paused before anything is written; if any of them cannot be, the restore is refused, the
 others are resumed, nothing is written, and `[config-snapshot]` names which.
 
+A restore lands whole or not at all. Every file and image is written beside its
+place first, and only once all of them are does any replace what is there. A
+write that fails before that point (a full disk, a directory where a file belongs)
+changes nothing. One that fails while they are put in place puts back the exact
+bytes of every file already replaced and removes every file the restore created;
+the restore answers `503` saying so, and the server keeps running on the config
+it had. Stored credentials the restore would have moved are cleared before the
+files go in place, so after a rolled-back restore those are the one thing to
+enter again. A file that could not be put back is named in the answer and on
+`[config-snapshot]`.
+
 - A restore never writes `secrets.bin` or `encryption.key`. A credential found
   inside a config file (a wireless password, an integration's API key) is dropped
   rather than stored, and a screen binding's token is restored empty, so the

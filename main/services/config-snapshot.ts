@@ -21,7 +21,7 @@ import { APP_ROOT } from "./app-root.js";
 
 import { getUserDataPath } from "./app-paths.js";
 import { BRANDING_IMAGE_DIR } from "./branding-image-store.js";
-import { listImages, readImage, restoreImage, storedImageProblem, type ContentRule } from "./image-files.js";
+import { imageDir, listImages, readImage, storedImageProblem, type ContentRule } from "./image-files.js";
 import { LAYOUT_IMAGE_DIR, LAYOUT_IMAGE_RULE } from "./layout-image-store.js";
 import {
   STAGEPLOT_IMAGE_DIR,
@@ -29,7 +29,6 @@ import {
   STAGEPLOT_ORIGINAL_DIR,
   listStagePlotOriginals,
   readStagePlotOriginal,
-  restoreStagePlotOriginal,
   storedOriginalProblem,
 } from "./stageplots-files.js";
 import { configFilenames, renamedStores, restoreCheckFor, storesOfClass } from "./stores.js";
@@ -40,11 +39,11 @@ import { mergeRestoredStagePlots, type LiveStagePlots, type RestoreMode } from "
 import { isStagePlotsSecret } from "../types/servicecue-publish.js";
 import type { StagePlotsDoc } from "../types/stageplots.js";
 import { isRecord } from "../types/is-record.js";
-import { atomicWrite } from "./write-queue.js";
+import { atomicWrite, stageWrite, type StagedWrite } from "./write-queue.js";
 import { checkingStoredFile } from "./restore-check.js";
 import { StoreReadError } from "./data-store.js";
 import { MAX_CONFIG_BODY_BYTES } from "./routes/context.js";
-import { errorMessage, isNotFound } from "./errors.js";
+import { errnoCode, errorMessage, isNotFound } from "./errors.js";
 import { parseJson } from "./parse-json.js";
 
 // main/services/config-snapshot.ts → repo root is two levels up.
@@ -152,6 +151,111 @@ export class RestoreRefusedError extends Error {
   constructor(readonly failures: string[]) {
     super(`The backup was not restored, and nothing was changed. ${failures.join("; ")}`);
     this.name = "RestoreRefusedError";
+  }
+}
+
+/** A restore that failed while writing. Says what it put back, and anything it
+ *  could not. A disk that refuses a write is not a bug in the server: 503. */
+export class RestoreFailedError extends Error {
+  readonly status = 503;
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "RestoreFailedError";
+  }
+}
+
+/** One file a restore writes: its name as a message says it, where it goes, what it holds. */
+interface PlannedWrite {
+  name: string;
+  dest: string;
+  data: string | Buffer;
+}
+
+/** What is at a restore's destination now, byte for byte, or null for nothing.
+ *  Anything but a file where one goes (a directory) is a failure here, before
+ *  anything is written, rather than a rename that fails half-way through. */
+async function priorBytes(w: PlannedWrite): Promise<Buffer | null> {
+  try {
+    const stat = await fs.lstat(w.dest);
+    if (!stat.isFile()) throw Object.assign(new Error(`${w.name} is not a file`), { code: stat.isDirectory() ? "EISDIR" : "not a file" });
+    return await fs.readFile(w.dest);
+  } catch (err) {
+    if (isNotFound(err)) return null;
+    throw err;
+  }
+}
+
+const codeOf = (err: unknown) => errnoCode(err) ?? errorMessage(err);
+
+/**
+ * Land every write or none. Each is staged (written and flushed beside its
+ * target) before any target is replaced, and `beforeCommit` runs between the
+ * two; a failure up to there removes the scratch and changes nothing. A rename
+ * that then fails puts back the exact prior bytes of every file already
+ * replaced, and removes every file the restore created. Throws
+ * RestoreFailedError saying which happened, and naming any file it could not
+ * put back. Each step said on [config-snapshot].
+ */
+async function landAll(writes: readonly PlannedWrite[], beforeCommit: () => Promise<void>): Promise<void> {
+  const fail = (message: string, cause: unknown): never => {
+    console.error(`[config-snapshot] ${scrub(message, 800)}`);
+    throw new RestoreFailedError(message, { cause });
+  };
+  const prior: (Buffer | null)[] = [];
+  const staged: StagedWrite[] = [];
+  const discardAll = () => Promise.all(staged.map((s) => s.discard()));
+  let step = "";
+  try {
+    for (const w of writes) {
+      step = `${w.name} could not be read before it was replaced`;
+      prior.push(await priorBytes(w));
+    }
+    for (const w of writes) {
+      step = `${w.name} could not be written`;
+      await fs.mkdir(path.dirname(w.dest), { recursive: true });
+      staged.push(await stageWrite(w.dest, w.data));
+    }
+  } catch (err) {
+    await discardAll();
+    return fail(`restore failed, nothing changed: ${step} (${codeOf(err)})`, err);
+  }
+  try {
+    await beforeCommit();
+  } catch (err) {
+    await discardAll();
+    return fail(
+      `restore failed, no config file changed: clearing the stored credentials it would move failed (${codeOf(err)}); any already cleared is named above`,
+      err,
+    );
+  }
+  let i = 0;
+  try {
+    for (; i < staged.length; i++) await staged[i]!.commit();
+  } catch (err) {
+    await discardAll();
+    // Up to and including the one that failed: its rename may have landed before
+    // the directory flush threw. Newest first.
+    const notPutBack: string[] = [];
+    for (let j = i; j >= 0; j--) {
+      const w = writes[j]!;
+      const was = prior[j];
+      try {
+        if (was === null) await fs.rm(w.dest, { force: true });
+        // The one that failed may never have landed: left alone when it holds what it held.
+        else if (!(await fs.readFile(w.dest).then((now) => now.equals(was), () => false))) await atomicWrite(w.dest, was);
+      } catch (undoErr) {
+        notPutBack.push(`${w.name} (${codeOf(undoErr)})`);
+      }
+    }
+    const undone =
+      notPutBack.length === 0
+        ? "every file it had replaced was put back as it was, and every file it had created removed"
+        : `these could not be put back and hold the backup's version: ${notPutBack.join(", ")}; restore this backup again to finish it, or an older one to go back`;
+    return fail(
+      `restore failed and rolled back: ${writes[i]!.name} could not be put in place (${codeOf(err)}); ${undone}. ` +
+        "Stored credentials it would have moved were already cleared; enter them again",
+      err,
+    );
   }
 }
 
@@ -596,10 +700,6 @@ function mergeIdFloors(contents: object, live: Record<string, unknown> | null, f
     // `"idFloors": {"view": 3, "constructor": 1}` made this branch true, handed
     // initialFloor Object.prototype.constructor, and threw
     // "TypeError: function is not iterable" out of nextId's `new Set(...)`.
-    // writeSnapshot writes one file at a time, so views.json was already on disk
-    // when the loop died: a half-restored box, with views referencing output ids
-    // the un-restored settings.json does not have. routes/context.ts:60 carries
-    // the same note for the same reason.
     const fromRestored = Object.hasOwn(restoredIds, kind)
       ? initialFloor(kind as IdKind, restoredIds[kind as IdKind])
       : 0;
@@ -765,8 +865,8 @@ class ConfigSnapshotService {
 
   /**
    * Write a snapshot's config files and images back to the data dir, once every
-   * one of them has passed its check (see checkBundle). Returns what was
-   * applied. Caller restarts to apply.
+   * one of them has passed its check (see checkBundle): all of them, or none
+   * (landAll). Returns what was applied. Caller restarts to apply.
    */
   async apply(bundle: unknown, opts: RestoreOptions = KEEP_OWN_ID): Promise<string[]> {
     this.validate(bundle);
@@ -998,35 +1098,31 @@ class ConfigSnapshotService {
         );
       }
     }
-    // A bundle carries addresses and no secrets, so a stored credential would
-    // follow whatever address it names. Cleared before anything is written: a
-    // write that then fails costs the operator a password typed again, where
-    // the other order could send one to an address it was never entered for.
     // Imported lazily for the reason pauseBackgroundWriters is.
     const { clearCredentialsARestoreMoves, keepRememberedCertificates } = await import("./restore-credentials.js");
     if (toRestore.has(WIRELESS_FILE)) toRestore.set(WIRELESS_FILE, (await keepRememberedCertificates(toRestore.get(WIRELESS_FILE))) as object);
-    await clearCredentialsARestoreMoves(toRestore);
+    // Every write, its final bytes decided before any is made. Atomic each, for the
+    // reason data-store.ts spells out (a torn settings.json boots as defaults), and
+    // all or none: see landAll.
+    const writes: PlannedWrite[] = [];
     for (const [name, contents] of toRestore) {
-      const dest = path.join(getUserDataPath(), name);
       const toWrite =
         name === "settings.json" && typeof contents === "object" && !Array.isArray(contents)
           ? restoredSettings(contents, live!, bundle.files, take)
           : contents;
-      // Atomic, for the reason data-store.ts spells out: a plain writeFile
-      // truncates in place, so a power cut here leaves a short settings.json that
-      // the next boot cannot parse, quarantines, and replaces with defaults —
-      // losing the settings the operator restored this bundle to recover.
-      await atomicWrite(dest, JSON.stringify(toWrite, null, 2));
-      applied.push(name);
+      writes.push({ name, dest: path.join(getUserDataPath(), name), data: JSON.stringify(toWrite, null, 2) });
     }
-    // Uploaded images, under the content-hashed names checkImages confirmed.
-    for (const { dir, file, bytes } of checked.images) {
-      if (await restoreImage(dir, file, bytes)) applied.push(`${dir}/${file}`);
+    // Uploaded images and originals, under the content-hashed names checkBundle confirmed.
+    for (const { dir, file, bytes } of [...checked.images, ...checked.originals]) {
+      writes.push({ name: `${dir}/${file}`, dest: path.join(imageDir(dir), file), data: bytes });
     }
-    for (const { dir, file, bytes } of checked.originals) {
-      await restoreStagePlotOriginal(file, bytes);
-      applied.push(`${dir}/${file}`);
-    }
+    // A bundle carries addresses and no secrets, so a stored credential would
+    // follow whatever address it names. Cleared once every file is staged and
+    // before any is in place: a restore that then fails costs the operator a
+    // password typed again, where the other order could send one to an address
+    // it was never entered for.
+    await landAll(writes, () => clearCredentialsARestoreMoves(toRestore));
+    applied.push(...writes.map((w) => w.name));
     return applied;
   }
 

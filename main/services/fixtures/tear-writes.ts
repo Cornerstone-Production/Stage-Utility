@@ -59,3 +59,26 @@ export async function tearing(which: (file: string) => boolean, body: () => Prom
     restore();
   }
 }
+
+type Renamer = (from: unknown, to: unknown) => Promise<void>;
+
+/**
+ * Run `body` with every rename onto a path `which` accepts failing EIO, as a
+ * card that dies between two writes does: the scratch file is whole, and it
+ * never reaches its place. Covers atomicWrite's last step.
+ */
+export async function failRenames(which: (to: string) => boolean, body: () => Promise<void>): Promise<void> {
+  const realRename = fsp.rename as unknown as Renamer;
+  const rename: Renamer = async (from, to) => {
+    if (which(String(to))) throw Object.assign(new Error("EIO: i/o error, rename"), { code: "EIO" });
+    return realRename(from, to);
+  };
+  (fsp as unknown as { rename: Renamer }).rename = rename;
+  syncBuiltinESMExports();
+  try {
+    await body();
+  } finally {
+    (fsp as unknown as { rename: Renamer }).rename = realRename;
+    syncBuiltinESMExports();
+  }
+}
