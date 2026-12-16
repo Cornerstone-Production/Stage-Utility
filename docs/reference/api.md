@@ -500,7 +500,8 @@ thing.
 Two things to know:
 
 - **A service that is recording right now cannot be edited or deleted** — these
-  answer `409`. The recorder holds the same record and would write its own copy
+  answer `409`. That includes the attendance record of the arrival ramp before
+  the service starts, which is sampled with nothing yet live. The recorder holds the same record and would write its own copy
   back over any change, and releasing it only makes the next live tick start a
   fresh empty record in its place. Correcting a recording is a post-hoc repair.
   A service whose record a recorder could not save yet is refused the same way,
