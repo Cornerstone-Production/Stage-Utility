@@ -82,6 +82,8 @@ class BaptismTimerService {
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
   /** The debounced save last failed; cleared when one lands. */
   private persistFailing = false;
+  /** Bumped by flush(), which saves now: a debounced save that fails after it is not retried. */
+  private flushes = 0;
 
   /** Resume a persisted in-progress session on startup (tolerating older records
    *  that predate mode/baptismIndex). */
@@ -219,6 +221,7 @@ class BaptismTimerService {
    */
   async flush(): Promise<void> {
     this.persistTimer = cleared(this.persistTimer);
+    this.flushes += 1; // a debounced save still out does not retry past this
     await baptismStore.saveCurrent(this.state);
   }
 
@@ -234,6 +237,7 @@ class BaptismTimerService {
     if (this.persistTimer) return;
     this.persistTimer = setTimeout(() => {
       this.persistTimer = null;
+      const flushes = this.flushes;
       void baptismStore.saveCurrent(this.state).then(
         () => {
           if (!this.persistFailing) return;
@@ -243,7 +247,7 @@ class BaptismTimerService {
         (err) => {
           if (!this.persistFailing) console.error("[baptism-timer] persist failed, trying again:", scrubError(err));
           this.persistFailing = true;
-          this.schedulePersist();
+          if (flushes === this.flushes) this.schedulePersist();
         },
       );
     }, 800);
