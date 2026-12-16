@@ -55,7 +55,7 @@ test("a port that will not bind reaches the duplicate check as failed, with the 
 });
 
 test("a late error from a socket already stopped does not take down the one that replaced it", async (t) => {
-  captureConsole(t, "warn", "log");
+  const lines = captureConsole(t, "warn", "log");
   const port = await udpPort();
   const sockets = catchSockets(t);
   const told: DuplicateCheck[] = [];
@@ -67,6 +67,7 @@ test("a late error from a socket already stopped does not take down the one that
   sockets[0].emit("error", new Error("late error on the old socket"));
   await new Promise((r) => setImmediate(r));
   assert.notEqual(told.at(-1)?.check.state, "failed", "the old socket's error marked the new responder failed");
+  assert.ok(lines.some((l) => l.startsWith("[kiosk-responder] error on a socket already stopped") && l.includes("late error")), JSON.stringify(lines));
   // Still listening: the new socket answers a probe.
   t.mock.restoreAll();
   const client = dgram.createSocket("udp4");

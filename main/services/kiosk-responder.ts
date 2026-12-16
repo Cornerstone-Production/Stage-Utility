@@ -189,8 +189,11 @@ export function startKioskResponder(opts: ResponderOptions): void {
   /** Whether the duplicate-id check started, which it does once the port binds. */
   let checking = false;
   sock.on("error", (err) => {
-    // A late error from a socket already stopped is not this responder's.
-    if (socket !== sock) return;
+    // A late error from a socket already stopped is not this responder's: said, nothing stopped.
+    if (socket !== sock) {
+      console.warn(`[kiosk-responder] error on a socket already stopped, ignored: ${scrubCause(err.message)}`);
+      return;
+    }
     // A bound port is the realistic failure — say which, because "discovery does
     // not work" with no reason is the kind of thing that eats a Sunday morning.
     console.warn(`[kiosk-responder] socket error on udp/${port}: ${scrubCause(err.message)}`);
