@@ -547,8 +547,9 @@ const BACKGROUND_MAX = {
 /**
  * A backup can carry sizes no upload makes (a 1e12-unit plot, which the public page is then
  * sent). Every whole-number size over what an upload can produce is brought down to it, and
- * said once on [stageplots]; the restore is not refused for it. Anything that is not a whole
- * number is left for checkStagePlotsDoc to refuse.
+ * said once on [stageplots]; the restore is not refused for it. A side that is 0, negative or not a
+ * whole number is reset to a 16:9 box. Anything that is not a number is left for checkStagePlotsDoc
+ * to refuse.
  */
 function fitBackgrounds<T extends StagePlotsDoc>(doc: T): T {
   if (!Array.isArray(doc.backgrounds)) return doc;
@@ -564,13 +565,19 @@ function fitBackgrounds<T extends StagePlotsDoc>(doc: T): T {
     const mark = () => {
       changed = true;
     };
+    // A side below 1 (or not a whole number) gives a plot no height an item fits in; both sides
+    // are reset to the 16:9 box plotHeight already falls back to, as the stored image's real size
+    // cannot be read here.
+    const unusable = (v: unknown) => typeof v === "number" && (!Number.isInteger(v) || v < 1);
+    const reset = unusable(b.converted.width) || unusable(b.converted.height);
+    if (reset) mark();
     const next = {
       ...b,
       original: { ...b.original, bytes: cap(b.original.bytes, BACKGROUND_MAX.originalBytes, mark) },
       converted: {
         ...b.converted,
-        width: cap(b.converted.width, BACKGROUND_MAX.width, mark),
-        height: cap(b.converted.height, BACKGROUND_MAX.height, mark),
+        width: reset ? BACKGROUND_MAX.width : cap(b.converted.width, BACKGROUND_MAX.width, mark),
+        height: reset ? Math.round((BACKGROUND_MAX.height * 9) / 16) : cap(b.converted.height, BACKGROUND_MAX.height, mark),
         bytes: cap(b.converted.bytes, BACKGROUND_MAX.convertedBytes, mark),
       },
       pdfPage: cap(b.pdfPage, BACKGROUND_MAX.pages, mark),

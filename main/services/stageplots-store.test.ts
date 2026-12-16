@@ -96,6 +96,21 @@ describe("stageplots store restore check", () => {
     );
   });
 
+  test("a restored background with a side below 1 is reset to a 16:9 box, not refused", async (t) => {
+    for (const bad of [0, -5, 1.5]) {
+      const doc = goodDoc();
+      Object.assign(doc.backgrounds[0].converted, { width: 2400, height: bad });
+      const logged = captureConsole(t, "warn");
+      const check = restoreCheckFor("stageplots.json");
+      assert.ok(check);
+      const r = await check(doc);
+      assert.ok(r.ok, `height ${bad} was refused`);
+      const c = (r.value as typeof doc).backgrounds[0].converted;
+      assert.deepEqual([c.width, c.height], [2400, 1350], `height ${bad}`);
+      assert.equal(logged.filter((l) => l.startsWith("[stageplots] ")).length, 1, `height ${bad}`);
+    }
+  });
+
   test("restore check accepts the empty doc", () => {
     assert.deepEqual(checkStagePlotsDoc({ venues: [], backgrounds: [], plots: [], overrides: [] }), { venues: [], backgrounds: [], plots: [], overrides: [], pendingRemovals: [] });
   });
