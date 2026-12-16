@@ -154,9 +154,7 @@ export function checkItems(raw: unknown, height: number, what: string): PlotItem
   return items;
 }
 
-/** Why `items` cannot be saved on a plot `height` units high, or null. The
- *  routes and the restore check use checkItems; this is the test seam, and the
- *  renderer's tests hold the editor's drafts to the server's rules with it. */
+/** Return the checkItems refusal or null so clipboard pastes follow the server's rules. */
 export function validateItems(items: unknown, height: number): string | null {
   try {
     checkItems(items, height, "the plot");
