@@ -391,6 +391,40 @@ describe("configure() and the image duration default", () => {
   });
 });
 
+describe("a host change forgets the old machine's playlists", () => {
+  test("the new machine's first frame names no next cue from the old machine's tree", async (t) => {
+    captureConsole(t, "warn");
+    const playlists = readFileSync(new URL("./fixtures/pvp-playlists.json", import.meta.url), "utf8");
+    const svc = new PvpService();
+    started.push(svc);
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      const json = { status: 200, headers: { "content-type": "application/json" } };
+      if (url.includes("/data/playlists")) {
+        return url.includes("old-desk.invalid") ? new Response(playlists, json) : new Response("", { status: 404 });
+      }
+      return new Response(FIXTURE_TEXT, json);
+    }) as typeof fetch;
+
+    svc.configure("old-desk.invalid", 8080, false, null, 20);
+    await settle();
+    // The tree loads after the first frame; a second read shows it decorating.
+    await svc.command("/noop", undefined, { what: "x", holds: () => true });
+    assert.ok(
+      svc.getLatest().layers.some((l) => l.nextCueName !== null),
+      "the old machine's tree never decorated a frame, so this proves nothing",
+    );
+
+    svc.configure("new-desk.invalid", 8080, false, null, 20);
+    await settle();
+    assert.deepEqual(
+      svc.getLatest().layers.filter((l) => l.nextCueName !== null).map((l) => l.nextCueName),
+      [],
+      "the new machine's layers were named from the old machine's playlists",
+    );
+  });
+});
+
 describe("mediaSinceAt — how long a still's current media has been up", () => {
   test("the first read stamps every layer with content, and it survives an unrelated re-read", async () => {
     const svc = serviceUnderTest();

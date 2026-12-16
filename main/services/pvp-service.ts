@@ -144,9 +144,12 @@ class PvpService extends StatusIntegration<PvpStatusDTO, PvpTarget> {
     this.retarget(at && { ...at, https, token: token?.trim() || null });
   }
 
-  /** A (re)configure is a fresh start: the old map may belong to a machine the operator switched away from. */
+  /** A (re)configure is a fresh start: the hold times and the playlist tree may belong to a machine the operator switched away from. */
   protected override forgetTarget(): void {
     this.mediaSince = new Map();
+    this.successors = null;
+    this.playlistsReadAtMs = 0;
+    this.playlistErrorLogged = false;
   }
 
   /** The token is never logged, here or anywhere. */
