@@ -1546,6 +1546,8 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
       if (pollBack.log) console.log(`[sensource] the poll is answering again${pollBack.note}`);
       ok = true;
     } catch (err) {
+      // Reconfigured while this poll was in flight: its failure belongs to the replaced config, as its answer would.
+      if (epoch !== this.pollEpoch) return "skip";
       const msg = errorMessage(err);
       // Once per OUTAGE. This was `if (this.attempt === 0)`, which is the same
       // transition rule the rest of this file has just moved off, defeated the
@@ -1559,10 +1561,8 @@ class SenSourceService extends StatusIntegration<PeopleCountDTO> {
       this.report("error", msg);
       this.goOffline();
     } finally {
-      // Cleared unconditionally, including on the reconfigured-mid-poll return
-      // above: a stale `true` here would block every fast attendance read for
-      // good, on an epoch nothing is ever going to complete.
-      this.mainPollInFlight = false;
+      // Only this config's poll clears it: after a configure() the flag may be the replacing poll's. That poll clears it in turn.
+      if (epoch === this.pollEpoch) this.mainPollInFlight = false;
     }
     return ok ? "ok" : "failed";
   }
