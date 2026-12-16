@@ -600,6 +600,97 @@ test("an HLS picture gets HLS_FRAME_STALL_MS before it counts as frozen", async 
   }
 });
 
+// A browser with no getVideoPlaybackQuality (an old panel's engine) reads the
+// element's playback position instead. Whether a real stalled MediaStream
+// stops currentTime, rather than letting it run on with the clock, is a
+// browser's behaviour jsdom cannot show; these hold the logic to it.
+
+/** A <video> with no decoded-frame count, and with or without the frame callback. */
+function positionOnlyVideo(frameCallback: boolean): FakeVideo & { readyState: number } {
+  const video = new FakeVideo() as FakeVideo & { readyState: number };
+  Object.assign(video, { getVideoPlaybackQuality: undefined, readyState: 0 });
+  if (!frameCallback) Object.assign(video, { requestVideoFrameCallback: undefined, cancelVideoFrameCallback: undefined });
+  return video;
+}
+
+/** Plays for `ms`: the position moves with the clock, a frame to show. */
+function playFor(video: FakeVideo & { readyState: number }, ms: number, poll: number): void {
+  video.readyState = 4;
+  for (let t = 0; t < ms; t += poll) {
+    video.currentTime += poll / 1000;
+    mock.timers.tick(poll);
+  }
+}
+
+test("with neither the frame callback nor a decoded-frame count, a moving playback position is the first frame", async () => {
+  const g = stubGlobals("succeed");
+  mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const video = positionOnlyVideo(false);
+  const { calls, cb } = makeCallbacks();
+  try {
+    const attempt = startPlaybackAttempt(video as unknown as HTMLVideoElement, WHEP_RELAY, cb);
+    await flush();
+    FakePeerConnection.instances[0]!.setConnectionState("connected");
+    playFor(video, 1000, FRAME_POLL_MS);
+    mock.timers.tick(FIRST_FRAME_TIMEOUT_MS);
+    await flush();
+    assert.deepEqual(
+      calls.map((c) => c.arg ?? c.fn),
+      ["connecting", "live"],
+      "a picture that plays must go live in a browser with neither frame API",
+    );
+    attempt.stop();
+  } finally {
+    mock.timers.reset();
+    g.restore();
+  }
+});
+
+test("a position moved with no frame to show (a seek before data) is not a first frame", async () => {
+  const g = stubGlobals("succeed");
+  mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const video = positionOnlyVideo(false);
+  const { calls, cb } = makeCallbacks();
+  try {
+    startPlaybackAttempt(video as unknown as HTMLVideoElement, WHEP_RELAY, cb);
+    await flush();
+    FakePeerConnection.instances[0]!.setConnectionState("connected");
+    video.readyState = 1; // metadata only
+    video.currentTime = 100;
+    mock.timers.tick(FIRST_FRAME_TIMEOUT_MS);
+    await flush();
+    assert.deepEqual(calls.filter((c) => c.fn !== "onPhase").map((c) => c.fn), ["onWebrtcUnusable"], "a seek with nothing loaded lifted the cover");
+  } finally {
+    mock.timers.reset();
+    g.restore();
+  }
+});
+
+for (const frameCallback of [false, true]) {
+  test(`with no decoded-frame count${frameCallback ? " but the frame callback" : " and no frame callback"}, a playback position that stops is a frozen picture`, async () => {
+    const g = stubGlobals("succeed");
+    mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+    const video = positionOnlyVideo(frameCallback);
+    const { calls, cb } = makeCallbacks();
+    try {
+      startPlaybackAttempt(video as unknown as HTMLVideoElement, WHEP_RELAY, cb);
+      await flush();
+      FakePeerConnection.instances[0]!.setConnectionState("connected");
+      if (frameCallback) video.fireFrame();
+      playFor(video, 30_000, FRAME_POLL_MS);
+      assert.deepEqual(calls.filter((c) => c.fn === "onDropped"), [], "a picture that keeps playing is never dropped");
+
+      // One poll more: the stall poll's phase follows whichever signal saw the first frame.
+      mock.timers.tick(FRAME_STALL_MS + STALL_POLL_MS);
+      await flush();
+      assert.deepEqual(calls.filter((c) => c.fn !== "onPhase"), [{ fn: "onDropped", arg: "the picture froze: no new frame for 5 s" }]);
+    } finally {
+      mock.timers.reset();
+      g.restore();
+    }
+  });
+}
+
 test("through the hook: a frozen picture shows the offline cover, reconnects by itself, and a freeze that recurs is one outage with one recovery line", async () => {
   const g = stubGlobals("succeed");
   mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
