@@ -138,8 +138,7 @@ export abstract class DeviceProviderBase {
     this.statusCb?.({ ...st, updatedAt: new Date().toISOString() });
   }
 
-  /** Mark every channel offline and report it — a socket closing, a stop().
-   *  One name and one shape for all three drivers. */
+  /** Mark every channel offline and report it (a socket closing, a stop()). */
   protected offlineAll(channels: Iterable<ChannelState>): void {
     for (const st of channels) {
       st.online = false;
@@ -152,9 +151,7 @@ export abstract class DeviceProviderBase {
     return serviceWindow.capDelayMs(rawMs, channelHasSubscribers(WIRELESS_CHANNEL));
   }
 
-  /** Queue `fn` after `rawMs`, clamped. A retry already pending wins.
-   *  Named distinctly from each driver's own scheduleReconnect so an override
-   *  cannot silently shadow it. */
+  /** Queue `fn` after `rawMs`, clamped; a pending retry wins. Named apart from each driver's scheduleReconnect so an override cannot shadow it. */
   protected queueReconnect(rawMs: number, fn: () => void): void {
     if (this.reconnectTimer) return;
     this.reconnectTimer = armTimeout(() => {
@@ -173,10 +170,7 @@ export abstract class DeviceProviderBase {
   }
 
 
-  /** Run `fn` every `ms` while this link is up, held to the meter rate's range,
-   *  which takes every fixed ping, poll and heartbeat a driver runs too. A
-   *  second call under the same `name` replaces the first, so a reconnect cannot
-   *  stack two. */
+  /** Run `fn` every `ms` while this link is up (held to the meter rate's range). A second call under the same `name` replaces the first. */
   protected every(name: string, ms: number, fn: () => void): void {
     const prev = this.intervals.get(name);
     if (prev) clearInterval(prev);
@@ -217,15 +211,13 @@ export abstract class DeviceProviderBase {
     if (d.log) console.warn(`${this.logTag()} ${message}${d.note}`);
   }
 
-  /** The link is working: the device sent something. Cheap enough to call on
-   *  every chunk, and ends a run only once it has held. */
+  /** The link is working: the device sent something. Cheap per chunk; ends a run only once it has held. */
   protected reportWorking(key: OutageKey = "link"): void {
     const d = this.outages.ok(key, Date.now());
     if (d.log) console.log(`${this.logTag()} working again${d.note}`);
   }
 
-  /** A new configuration: nothing learned about the old address or password is
-   *  true of the new one, so the next failure is news. */
+  /** A new configuration: nothing learned about the old address or password holds, so the next failure is news. */
   protected forgetFailures(): void {
     this.outages.forget();
   }
