@@ -5,12 +5,7 @@ import type { ReaperStatusDTO } from "../types/stage.js";
 import { StatusIntegration } from "./integration-base.js";
 import { scrubCause } from "./scrub.js";
 
-/**
- * The web interface also RUNS an action: `GET /_/<command id>`. These three are
- * REAPER's own transport commands, and Record (1013) is a TOGGLE — pressed while
- * recording it stops the recording, which is why `transport("record")` reads the
- * transport before it sends anything. See `transport`.
- */
+/** The web interface also RUNS an action: `GET /_/<command id>`. These are REAPER's transport commands; Record (1013) is a toggle, so `transport("record")` reads first. */
 const COMMAND_IDS = { record: 1013, stop: 1016, play: 1007 } as const;
 
 /** What `reaper.transport` can ask for. */
@@ -53,9 +48,7 @@ export function parseTransport(body: string): TransportRead {
   const line = body.split("\n").find((l) => l.startsWith("TRANSPORT")) ?? "";
   const f = line.split("\t");
   if (f[0] !== "TRANSPORT" || f.length < 2) return { read: false, status: { ...OFFLINE, connected: true } };
-  // An empty or non-numeric playstate is not an answer: Number("") is 0, which
-  // would read as "stopped" and let Record press its toggle on a machine that may
-  // be rolling.
+  // An empty or non-numeric playstate is not an answer: Number("") is 0 and would read as "stopped".
   const playstate = f[1].trim() === "" ? NaN : Number(f[1]);
   if (!Number.isFinite(playstate)) return { read: false, status: { ...OFFLINE, connected: true } };
   const recording = (playstate & 4) === 4;
@@ -73,9 +66,7 @@ export function parseTransport(body: string): TransportRead {
   };
 }
 
-/** The web interface answered and REAPER did not — a 200 carrying something that
- *  is not a TRANSPORT line. Its own type so the poll can word it correctly while
- *  still taking the single failure path connect() already has. */
+/** The web interface answered and REAPER did not: a 200 that is not a TRANSPORT line. Its own type so the poll words it correctly. */
 class UnreadableTransport extends Error {
   constructor() {
     super("answered, but the reply was not REAPER's transport — is the web interface enabled?");
@@ -111,9 +102,7 @@ class ReaperService extends StatusIntegration<ReaperStatusDTO> {
   /** One-shot reachability check for the Integrations "Test connection" button. */
   async test(host: string, port: number): Promise<{ ok: boolean; message?: string }> {
     try {
-      // Through the parser, not a second `startsWith` of its own: "is this
-      // REAPER's transport" must have ONE answer, or Test and the poll disagree
-      // about a body with the line in second place, or with no tab after the tag.
+      // Through the parser, so Test and the poll share one answer to "is this REAPER's transport".
       if (!parseTransport(await this.fetchTransport(host, port)).read) {
         return { ok: false, message: "Reached the server, but it didn't return TRANSPORT data — is REAPER's web interface enabled?" };
       }
@@ -138,8 +127,7 @@ class ReaperService extends StatusIntegration<ReaperStatusDTO> {
 
   /** Record (1013) toggles, so read the current transport before sending it. */
   async transport(command: ReaperTransportCommand): Promise<{ ok: boolean; detail: string }> {
-    // One action at a time, each reading the transport inside its own turn: two
-    // records racing both read "not recording" and the second press stops it.
+    // One action at a time, each reading the transport in its own turn: two racing records would stop it.
     const turn = this.transportTurn.then(() => this.runTransport(command));
     this.transportTurn = turn.then(() => undefined, () => undefined);
     return turn;
@@ -162,10 +150,7 @@ class ReaperService extends StatusIntegration<ReaperStatusDTO> {
           console.warn(`[reaper] transport record refused: ${detail}`);
           return { ok: false, detail };
         }
-        // The read is NOT published. Publishing it set connected=true, so after an
-        // outage connect()'s "was it down?" check passed and the recovery was never
-        // reported. The state belongs to the poll alone; the one scheduled below
-        // refreshes the indicator.
+        // The read is not published: it would set connected=true and hide the recovery from connect(). The poll below owns state.
         if (status.recording) {
           console.log("[reaper] transport record -> already recording");
           if (this.running) this.scheduleIn(0);
@@ -175,15 +160,11 @@ class ReaperService extends StatusIntegration<ReaperStatusDTO> {
       const id = COMMAND_IDS[command];
       await this.get(host, port, String(id));
       console.log(`[reaper] transport ${command} -> sent ${id}`);
-      // Poll NOW rather than at the idle cadence: the recording indicator and a
-      // bound cue pair both read the poll's snapshot. scheduleIn reuses the one
-      // timer this integration has — a second timer would double the poll rate.
+      // Poll now, not at the idle cadence: the recording indicator and bound cues read the poll's snapshot. scheduleIn reuses the one timer.
       if (this.running) this.scheduleIn(0);
       return { ok: true, detail: `sent ${id}` };
     } catch (err) {
-      // NOT errorMessage: Node says "fetch failed" for every network failure and
-      // puts ECONNREFUSED and the address on `cause`. "REAPER transport failed:
-      // fetch failed" is a line an operator can do nothing with at 9am.
+      // Not errorMessage: Node says "fetch failed" for every network failure and puts the real cause on `cause`.
       const detail = fetchFailureMessage(err, `${host}:${port}`);
       console.warn(`[reaper] transport ${command} failed: ${scrubCause(detail)}`);
       return { ok: false, detail };
@@ -195,39 +176,22 @@ class ReaperService extends StatusIntegration<ReaperStatusDTO> {
     const run = this.run;
     try {
       const body = await this.fetchTransport(this.host, this.port);
-      // The run, not `running`: a host change restarts inside this await, and
-      // the old box's answer must not be published as the new one's.
+      // The run, not `running`: a host change restarts inside this await.
       if (!this.current(run)) return;
       const { read, status } = parseTransport(body);
-      // Reached SOMETHING, but not REAPER. A green badge over a machine whose
-      // transport cannot be read is the same lie `transport` now refuses to act
-      // on, and `test()` has always called this out — so the poll says it too,
-      // rather than publishing a confident "not recording" and reporting
-      // "Connected".
-      //
-      // THROWN rather than handled here, so it takes the one failure path this
-      // function already has: reporting, going offline, backing off and the
-      // first-failure gate are written once. A second copy of that block would
-      // be a second outage line in a release whose whole point was that there
-      // were already twelve copies of one.
+      // Reached something, but not REAPER: thrown so it takes connect()'s one failure path (reporting, offline, backoff).
       if (!read) throw new UnreadableTransport();
       if (!this.last.connected) {
         this.resetBackoff();
         this.report("connected", `Connected to REAPER at ${this.host}:${this.port}`);
       }
       this.emitIfChanged(status);
-      // Poll fast while anything is consuming this channel — a display OR an
-      // in-process reader the SSE check cannot see, such as an automation rule
-      // carrying the "REAPER is recording" condition. Asking only about browsers
-      // left that condition reading a snapshot up to IDLE_POLL_MS stale on the
-      // unattended box that is the whole point of automation.
+      // Poll fast while anything consumes this channel, including in-process readers (automation rules) the SSE check cannot see.
       this.scheduleIn(this.inDemand ? POLL_MS : IDLE_POLL_MS);
     } catch (err) {
-      // A failure from the host the operator has just moved away from is not
-      // the new host's: nothing to report, blank or reschedule.
+      // A failure from the host the operator moved away from is not the new host's.
       if (!this.current(run)) return;
-      // "Unreachable" is the wrong word for a box that answered, so the two
-      // causes word themselves and share everything else.
+      // "Unreachable" is wrong for a box that answered, so the two causes word themselves.
       const where = `${this.host}:${this.port}`;
       const detail =
         err instanceof UnreadableTransport
