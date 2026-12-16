@@ -139,8 +139,10 @@ the size each screen draws them (see [Photos](#photos)), and plan attachments
 (e.g. the stage plot) are proxied and cached so kiosk displays get a stable URL
 that always tracks the current plan.
 
-Testing the integration lists service types as a minimal auth check. The Secret
-is stored encrypted (secret key `secret`).
+Testing the integration lists service types as a minimal auth check, asked of
+Planning Center with the saved App ID and Secret every time: it never answers from
+the read cache, and a refused check leaves nothing there for the account in use.
+The Secret is stored encrypted (secret key `secret`).
 
 ## Photos
 
