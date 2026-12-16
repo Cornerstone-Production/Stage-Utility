@@ -32,7 +32,7 @@ import { youtubeService } from "./youtube-service.js";
 import { pvpService } from "./pvp-service.js";
 import { reaperService } from "./reaper-service.js";
 import { baptismTimerService } from "./baptism-timer-service.js";
-import { AUTOMATION_TRIGGERS, CALL_CHANNEL, CALL_TRIGGER_ID, isValidCueName, triggersForChannel } from "./automation-triggers.js";
+import { AUTOMATION_TRIGGERS, CALL_CHANNEL, isValidCueName, triggersForChannel } from "./automation-triggers.js";
 import {
   APP_STATE_FAMILIES,
   APP_STATE_SOURCES,
@@ -51,7 +51,7 @@ import {
 import { cueStates, type CueCommand, type CueStateName } from "./cue-states.js";
 import { notePressForLearning } from "./companion-state-probe.js";
 import { cueLive } from "./cue-live.js";
-import { calledCueName, cueKey, parseAliases } from "./cue-aliases.js";
+import { CALL_TRIGGER_ID, calledCueName, cueKey, parseAliases } from "./cue-aliases.js";
 import { serviceOccurrence } from "./service-key.js";
 import { countdownStartMs, serviceRunning } from "./live-service-gate.js";
 import { splRecorder } from "./spl-recorder.js";
