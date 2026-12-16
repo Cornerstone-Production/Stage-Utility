@@ -1,15 +1,8 @@
 // app-timezone.ts — the one wall-clock zone this app reasons in.
 //
-// Anything asking "what day is it?" or "is it 3am yet?" must ask HERE, never the
-// host clock. The two are not the same thing, and assuming they were cost a
-// service: most Linux images (and every container) run UTC, so on a UTC host the
-// calendar date rolls at 19:00 in Chicago. Every "is this today?" comparison in
-// the app flipped mid-evening, and a live service stopped recording at 7pm on the
-// dot — see docs/integrations/service-history.md.
-//
-// Resolution order: the operator's configured zone, else the host's. An invalid
-// zone falls back to the host instead of throwing: a typo in settings must not
-// take the server down, and a slightly wrong clock beats no server at all.
+// Every local date/hour decision goes through here, never the host clock
+// (servers run UTC). The zone is the operator's configured one, else the host's;
+// an invalid zone falls back to the host.
 
 /** An IANA zone name (e.g. "America/Chicago"). */
 export type TimeZone = string;
@@ -267,10 +260,7 @@ export function startOfZonedDay(dateKey: string, tz: TimeZone = appTimeZone()): 
   return zonedWallTime(dateKey, 0, 0, 0, tz);
 }
 
-/** HH:MM:SS in `tz` (the app zone by default) — for a log line an operator has
- *  to match against their own clock. The production box runs UTC, so a
- *  host-clock time in a log line is one no operator can match to their
- *  morning. One definition: this was written twice, once per caller. */
+/** HH:MM:SS in `tz` (h23, so midnight is 00), for a log line an operator matches to their own clock. */
 export function clockOf(ms: number, tz: TimeZone = appTimeZone()): string {
   try {
     return new Intl.DateTimeFormat("en-US", {
