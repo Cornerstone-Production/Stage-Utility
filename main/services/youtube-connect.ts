@@ -25,22 +25,17 @@ export interface ConnectStatus {
   channelTitle?: string | null;
 }
 
-/** I/O the state machine needs, injected so a test never touches the network,
- *  a real clock, or integration-manager's config store. Mutable, like the
- *  equivalent `stateProbeDeps` — a test overwrites a function here and
- *  restores it in `afterEach`. */
+/** I/O the state machine needs, injected so a test never touches the network or a real clock. Mutable: tests overwrite a function and restore it. */
 export const youtubeConnectDeps: {
   now: () => number;
   fetch: typeof fetch;
   /** Runs `fn` after `ms`; returns a canceller. Never keeps the process alive. */
   schedule: (fn: () => void, ms: number) => () => void;
-  /** Stores the result of a successful attempt, through setConfig's ordinary
-   *  secret path, and runs the integration's test. */
+  /** Stores the result of a successful attempt through setConfig's secret path, and runs the integration's test. */
   saveConnection: (refreshToken: string, channelTitle: string) => Promise<void>;
   /** Clears the stored refresh token and channel title, and stops the poll. */
   clearConnection: () => Promise<void>;
-  /** Whether a refresh token is on file right now, read from storage rather
-   *  than from this module's own memory — see getYouTubeConnectionInfo. */
+  /** Whether a refresh token is on file now, read from storage rather than this module's memory (a pasted token can land without this module). */
   connectionInfo: () => Promise<{ connected: boolean; channelTitle: string | null }>;
 } = {
   now: () => Date.now(),
@@ -79,9 +74,7 @@ function schedulePoll(delayMs: number): void {
   pollCancel = youtubeConnectDeps.schedule(() => void doPoll(), delayMs);
 }
 
-/** Google's device/code error, mapped to a sentence an operator can act on.
- *  Used at the START step only — the one place a wrong client TYPE (Web /
- *  Desktop rather than TV & Limited Input) shows up. */
+/** Google's device/code error as an operator-actionable sentence; START step only (a wrong client TYPE shows up there). */
 function describeStartError(body: { error?: string; error_description?: string }): string {
   if (body.error === "invalid_client" || body.error === "unauthorized_client") {
     return "This OAuth client cannot use the device flow. Create one of type TVs and Limited Input devices.";
@@ -264,8 +257,7 @@ export async function status(): Promise<ConnectStatus> {
   return { status: "idle" };
 }
 
-/** DELETE with no `disconnect` flag: give up on a pending attempt. A no-op
- *  when nothing is pending. */
+/** DELETE without `disconnect`: give up on a pending attempt; a no-op when none. */
 export function cancel(): void {
   if (!attempt) {
     lastError = null;
@@ -277,10 +269,7 @@ export function cancel(): void {
   console.log("[youtube] connect: cancelled");
 }
 
-/** DELETE with `{ disconnect: true }`: clear the stored refresh token and
- *  channel title, and stop the service. Through the same setConfig path every
- *  integration write uses, so the refresh token leaves secrets.bin the same
- *  way it arrived. */
+/** DELETE with `{ disconnect: true }`: clear the stored refresh token and channel title and stop the service, through setConfig. */
 export async function disconnect(): Promise<void> {
   stopPolling();
   attempt = null;
@@ -289,8 +278,7 @@ export async function disconnect(): Promise<void> {
   console.log("[youtube] disconnected, refresh token cleared");
 }
 
-/** Test-only: the module holds a singleton attempt, and nothing else resets
- *  it between test files. */
+/** Test-only: resets the singleton attempt between test files. */
 export function __resetForTests(): void {
   stopPolling();
   attempt = null;
