@@ -207,6 +207,13 @@ export async function credentialsARestoreMoves(files: ReadonlyMap<string, unknow
   return [...clears.values()];
 }
 
+/** Say on [config-snapshot] that a credential was cleared and why: once the restore
+ *  lands, or once it is rolled back with the credential's file not put back. */
+export function sayCleared(c: CredentialClear): void {
+  // Built from scrubbed parts already; scrubbed whole too, as every logged value is.
+  console.warn(scrub(c.line, 1000));
+}
+
 /** Clear them all in one write of secrets.bin: it lands whole or changes nothing
  *  (secretsStore.commit), so a clear never fails part-way. */
 export async function clearCredentials(clears: readonly CredentialClear[]): Promise<void> {
@@ -235,7 +242,7 @@ export async function putBackCredentials(clears: readonly CredentialClear[], hel
     }
   }
   if (stay.length === 0) return "";
-  for (const c of stay) console.warn(c.line);
+  for (const c of stay) sayCleared(c);
   const names = scrub(stay.map((c) => c.what).join(", "), 400);
   return failed
     ? `The stored credentials of ${names} it had cleared could not be put back (${scrub(failed, 200)}); enter them again`

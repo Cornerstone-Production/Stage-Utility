@@ -1214,7 +1214,7 @@ class ConfigSnapshotService {
       }
     }
     // Imported lazily for the reason pauseBackgroundWriters is.
-    const { clearCredentials, credentialsARestoreMoves, keepRememberedCertificates, putBackCredentials } = await import("./restore-credentials.js");
+    const { clearCredentials, credentialsARestoreMoves, keepRememberedCertificates, putBackCredentials, sayCleared } = await import("./restore-credentials.js");
     if (toRestore.has(WIRELESS_FILE)) toRestore.set(WIRELESS_FILE, (await keepRememberedCertificates(toRestore.get(WIRELESS_FILE))) as object);
     // Every write, its final bytes decided before any is made. Atomic each, for the
     // reason data-store.ts spells out (a torn settings.json boots as defaults), and
@@ -1248,7 +1248,7 @@ class ConfigSnapshotService {
       throw new RestoreFailedError(credentials ? `${failure.said} ${credentials}.` : failure.said, { cause: failure.cause });
     }
     for (const line of onLanding) console.log(line);
-    for (const c of clears) console.warn(c.line);
+    for (const c of clears) sayCleared(c);
     applied.push(...writes.map((w) => w.name));
     return applied;
   }
