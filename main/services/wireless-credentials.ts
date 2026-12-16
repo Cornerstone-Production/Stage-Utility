@@ -26,18 +26,9 @@ export function allCredentialKeys(): string[] {
   return [...keys];
 }
 
-/**
- * Where a connection's credential is sent: its provider, and the host and port
- * that provider's driver dials. A provider change counts as a move, since the
- * credential was entered for a different device.
- *
- * Exported for the update path and for a config restore, which both drop a
- * credential whose target moved (see credential-target.ts).
- */
+/** Where a connection's credential is sent: provider plus the host and port its driver dials. A provider change counts as a move (see credential-target.ts). */
 export function wirelessCredentialTarget(providerId: string, config: Record<string, unknown>): CredentialTarget {
-  // A provider whose driver dials an address of its own reads it with the
-  // driver's function, so the two cannot disagree. Compared by name, never
-  // looked up by it: providerId arrives in a request body.
+  // Read with the driver's own function so the two cannot disagree. Compared by name, never looked up: providerId arrives in a request body.
   if (providerId === "sennheiser-spectera") return { ...specteraTarget(config), provider: providerId };
   const host = typeof config.host === "string" && config.host.trim() ? config.host.trim() : null;
   const port = typeof config.port === "number" && config.port > 0 ? config.port : null;
@@ -67,13 +58,7 @@ export function splitConfig(config: Record<string, unknown>): {
   return { safe, secret };
 }
 
-/**
- * The config a client may see, from the full in-memory one.
- *
- * Takes the config with credentials present and returns it with each replaced by
- * the mask (or "" when unset), so a caller cannot leak a password by forgetting
- * to strip it first.
- */
+/** The config a client may see: each credential replaced by the mask, or "" when unset. */
 export function publicConfig(
   providerId: string,
   config: Record<string, unknown>,
