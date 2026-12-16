@@ -103,17 +103,13 @@ class ReaperService extends StatusIntegration<ReaperStatusDTO> {
   async test(host: string, port: number): Promise<{ ok: boolean; message?: string }> {
     try {
       // Through the parser, so Test and the poll share one answer to "is this REAPER's transport".
-      if (!parseTransport(await this.fetchTransport(host, port)).read) {
+      if (!parseTransport(await this.get(host, port, "TRANSPORT")).read) {
         return { ok: false, message: "Reached the server, but it didn't return TRANSPORT data — is REAPER's web interface enabled?" };
       }
       return { ok: true, message: `Connected to REAPER at ${host}:${port}` };
     } catch (err) {
       return { ok: false, message: fetchFailureMessage(err, `${host}:${port}`) };
     }
-  }
-
-  private async fetchTransport(host: string, port: number): Promise<string> {
-    return this.get(host, port, "TRANSPORT");
   }
 
   /** One `GET /_/<path>` against the web interface. Throws on anything but 2xx. */
@@ -141,7 +137,7 @@ class ReaperService extends StatusIntegration<ReaperStatusDTO> {
     if (!host || !port) return { ok: false, detail: "REAPER is not configured" };
     try {
       if (command === "record") {
-        const { read, status } = parseTransport(await this.fetchTransport(host, port));
+        const { read, status } = parseTransport(await this.get(host, port, "TRANSPORT"));
         if (!read) {
           const detail =
             `could not read REAPER's transport at ${host}:${port} — refusing to press Record, ` +
@@ -175,7 +171,7 @@ class ReaperService extends StatusIntegration<ReaperStatusDTO> {
     if (!this.running || !this.host || !this.port) return;
     const run = this.run;
     try {
-      const body = await this.fetchTransport(this.host, this.port);
+      const body = await this.get(this.host, this.port, "TRANSPORT");
       // The run, not `running`: a host change restarts inside this await.
       if (!this.current(run)) return;
       const { read, status } = parseTransport(body);

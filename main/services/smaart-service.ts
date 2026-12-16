@@ -158,7 +158,7 @@ class SmaartService extends StatusIntegration<SplMetricsDTO> {
         ts: reading.timestamp,
       };
     }
-    this.scheduleBroadcast();
+    this.throttle.schedule();
   }
 
   /** A stream dropped — if we're still meant to be running, reconnect the lot. */
@@ -181,10 +181,6 @@ class SmaartService extends StatusIntegration<SplMetricsDTO> {
         /* ignore */
       }
     }
-  }
-
-  private scheduleBroadcast(): void {
-    this.throttle.schedule();
   }
 
   protected override emit(snapshot: SplMetricsDTO): void {
