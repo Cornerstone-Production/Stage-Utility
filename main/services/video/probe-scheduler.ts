@@ -168,7 +168,11 @@ export class ProbeScheduler {
       return;
     }
     if (changed) this.deps.publish(this.current());
-    await Promise.all(feeds.filter((f) => !only || only.has(f.id)).map((feed) => this.check(feed, generation, seen)));
+    // Every feed settles before the round does: one feed's failure must not
+    // read as idle while the others are still asking.
+    const settled = await Promise.allSettled(feeds.filter((f) => !only || only.has(f.id)).map((feed) => this.check(feed, generation, seen)));
+    const failed = settled.find((s) => s.status === "rejected");
+    if (failed) throw failed.reason;
   }
 
   private async check(feed: VideoFeed, generation: number, seen: RevisionSnapshot): Promise<void> {
