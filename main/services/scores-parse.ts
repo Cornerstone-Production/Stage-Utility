@@ -63,13 +63,7 @@ function parseTeam(competitor: Obj): ScoreTeamDTO | null {
   };
 }
 
-/**
- * The sport-specific garnish, or null.
- *
- * Returns null rather than a half-filled object whenever the sport's own fields
- * are absent — a renderer that draws an empty bases diamond over a football game
- * is worse than one that draws the status detail alone.
- */
+/** The sport-specific garnish, or null whenever the sport's own fields are absent (never a half-filled object). */
 function parseSituation(kind: SportKind, situation: Obj | null): ScoreSituation | null {
   if (!situation) return null;
   switch (kind) {
@@ -96,15 +90,8 @@ function parseSituation(kind: SportKind, situation: Obj | null): ScoreSituation 
         down: down !== null && down > 0 ? down : null,
         distance: num(situation.distance),
         redZone: bool(situation.isRedZone),
-        // A bare team id, ABSENT (not null) in some states — an official
-        // timeout, and between a kickoff and the receiving team's first snap.
-        // Deliberately not possessionText, which is the ball's field position
-        // ("SJSU 28"), and not lastPlay.start.team.id, which on that same
-        // kickoff names the team that just kicked it away.
-        //
-        // Read INDEPENDENTLY of downDistance below. Bailing out of this whole
-        // arm when possession is missing would drop the down and distance for
-        // the first play of every drive, where it is present and possession is not.
+        // A bare team id, absent (not null) at timeouts and before the receiving team's first snap. Not possessionText
+        // (field position) and not lastPlay.start.team.id. Read independently of downDistance, which exists without it.
         possession: str(situation.possession),
         // The short form: "3rd & 10". The long form repeats the field position,
         // which the centre has no room for.
@@ -122,14 +109,7 @@ function parseState(v: unknown): ScoreState {
   return v === "in" || v === "post" ? v : "pre";
 }
 
-/**
- * Followed games from one league's scoreboard.
- *
- * `followed` is a set of ESPN team ids. An empty set matches nothing — "follow
- * everything" is not a state this feature has, and defaulting an empty
- * favourites list to every game in a league would poll and render 15 games
- * nobody asked for.
- */
+/** Followed games from one league's scoreboard. `followed` is a set of ESPN team ids; an empty set matches nothing. */
 export function parseScoreboard(
   league: LeagueId,
   payload: unknown,
@@ -167,8 +147,7 @@ export function parseScoreboard(
       league,
       sport: meta.kind,
       state: parseState(type?.state),
-      // A rain delay reports state "in". Keying only on state shows a delayed
-      // game as live, so this is called out rather than inferred by every caller.
+      // A rain delay reports state "in", so it is called out here rather than inferred by callers.
       delayed: str(type?.name) === "STATUS_DELAYED",
       detail: (type ? str(type.detail) : null) ?? "",
       shortDetail: (type ? str(type.shortDetail) : null) ?? (type ? str(type.detail) : null) ?? "",
@@ -207,20 +186,9 @@ export function baselineOf(games: readonly ScoreGameDTO[]): ScoreBaseline {
 }
 
 /**
- * What scored between two polls.
- *
- * Three cases deliberately produce NOTHING:
- *
- *  - A side that was not in the baseline at all. The first successful poll seeds
- *    and emits nothing; otherwise every followed team "scores" the moment the
- *    server starts.
- *  - A move out of `null`. The per-team endpoint returns null scores for games
- *    that are demonstrably in progress, so null-to-0 is a reading arriving, not
- *    a run scoring.
- *  - A move INTO `null`, which is a reading going away.
- *
- * A score going DOWN is reported. A review reversing a touchdown is news, and a
- * silent correction would leave the card and the baseline disagreeing.
+ * What scored between two polls. Emits nothing for a side missing from the
+ * baseline (the first poll seeds), a move out of `null` (a reading arriving) or
+ * into `null`. A score going down is reported: a reversal is news.
  */
 export function diffScores(
   baseline: ScoreBaseline,
