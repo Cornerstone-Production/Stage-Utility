@@ -90,6 +90,10 @@ async function clickSave() {
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await settleAct();
 }
+async function clickUndo() {
+  fireEvent.click(screen.getByRole("button", { name: /Undo/ }));
+  await settleAct();
+}
 
 describe("an edit made while a save is in flight", () => {
   test("a save with nothing edited behind it ends clean", async () => {
@@ -150,6 +154,40 @@ describe("an edit made while a save is in flight", () => {
       await setCanvasWidth(1280);
       await clickSave();
       assert.ok(unsaved(), "a failed save reads as saved");
+    } finally {
+      f.restore();
+    }
+  });
+});
+
+describe("Undo", () => {
+  test("takes back a canvas size change", async () => {
+    const saved: Saved[] = [];
+    const { f } = await mount(async (l) => { saved.push(l); });
+    try {
+      await setCanvasWidth(1280);
+      await clickUndo();
+      await clickSave();
+      assert.equal(saved.at(-1)!.canvas.width, 1920, "Undo did not take back the canvas width");
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("takes back a starter that replaced the canvas, canvas and all", async () => {
+    const saved: Saved[] = [];
+    const { f } = await mount(async (l) => { saved.push(l); });
+    try {
+      const trigger = screen.getByRole("button", { name: /Replace/ });
+      fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: "mouse" });
+      await settleAct();
+      fireEvent.click(screen.getByRole("menuitem", { name: /Ultritouch-4 strip/ }));
+      await settleAct();
+      await clickUndo();
+      await clickSave();
+      const l = saved.at(-1)!;
+      assert.deepEqual([l.canvas.width, l.canvas.height], [1920, 1080], "the old objects came back on the Ultritouch canvas");
+      assert.deepEqual(l.objects.map((o) => o.id), ["o1"]);
     } finally {
       f.restore();
     }

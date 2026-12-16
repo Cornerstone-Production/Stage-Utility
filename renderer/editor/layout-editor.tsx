@@ -1323,7 +1323,9 @@ export function LayoutEditor({
   // before the target" rule left the top of the list unreachable: you had to drop
   // below the second row and then drag the former top one down past it.
   const [dragLayerOver, setDragLayerOver] = useState<{ id: string; edge: "above" | "below" } | null>(null);
-  const [history, setHistory] = useState<LayoutObject[][]>([]);
+  // An Undo step holds everything Undo puts back: a starter replaces the canvas with the
+  // objects, and a canvas edit is an edit like any other.
+  const [history, setHistory] = useState<{ objects: LayoutObject[]; canvas: LayoutCanvas }[]>([]);
   const [dirty, setDirty] = useState(false);
   // Once this editor's save is back in the view (its revision past the one the
   // save started from), a slots widget sent as "Define here" or "Embed a view"
@@ -1663,9 +1665,9 @@ export function LayoutEditor({
   const objectsNow = useLatestRef(objects);
   const canvasNow = useLatestRef(canvas);
   const pushHistory = useCallback(() => {
-    setHistory((h) => [...h.slice(-49), objectsNow.current]);
+    setHistory((h) => [...h.slice(-49), { objects: objectsNow.current, canvas: canvasNow.current }]);
     setDirty(true);
-  }, [objectsNow]);
+  }, [objectsNow, canvasNow]);
 
   function update(id: string, patch: Partial<LayoutObject>) {
     setObjects((prev) => mapById(prev, id, (o) => ({ ...o, ...patch })));
@@ -1695,7 +1697,7 @@ export function LayoutEditor({
     if (cue !== null) {
       const bind = (list: LayoutObject[]) => mapById(list, id, (o) => ({ ...o, config: { ...o.config, cue } as LayoutObjectConfig }));
       setObjects(bind);
-      setHistory((h) => h.map(bind));
+      setHistory((h) => h.map((e) => ({ ...e, objects: bind(e.objects) })));
     }
     if (layoutRev !== undefined) onServerBound?.(layoutRev);
   }
@@ -2013,13 +2015,12 @@ export function LayoutEditor({
     });
   }
   function undo() {
-    setHistory((h) => {
-      if (h.length === 0) return h;
-      const prev = h[h.length - 1];
-      setObjects(prev);
-      setDirty(true);
-      return h.slice(0, -1);
-    });
+    const prev = history.at(-1);
+    if (!prev) return;
+    setHistory(history.slice(0, -1));
+    setObjects(prev.objects);
+    setCanvas(prev.canvas);
+    setDirty(true);
   }
 
   /**
@@ -2224,7 +2225,7 @@ export function LayoutEditor({
                       <Tooltip key={p.id} label={p.label}>
                         <button
                           type="button"
-                          onClick={() => { setCanvas(canvasAfterPreset(canvas, p)); setDirty(true); }}
+                          onClick={() => { pushHistory(); setCanvas(canvasAfterPreset(canvas, p)); }}
                           className={`rounded-md px-2 py-1 text-caption2 tabular-nums transition-colors ${active ? "bg-accent text-on-accent" : "bg-fill text-fg-muted hover:bg-fill-hover hover:text-fg"}`} aria-label={p.label}>
                           {p.id}
                         </button>
@@ -2240,9 +2241,9 @@ export function LayoutEditor({
                     so without min-w-0 the second field ran off the popover's
                     right edge. */}
                 <div className="flex items-center gap-1">
-                  <NumberField aria-label="Canvas width" className="min-w-0 flex-1" value={canvas.width} step={10} min={100} onChange={(w) => { if (w >= 100) { setCanvas({ ...canvas, width: Math.round(w) }); setDirty(true); } }} />
+                  <NumberField aria-label="Canvas width" className="min-w-0 flex-1" value={canvas.width} step={10} min={100} onChange={(w) => { if (w >= 100) { pushHistory(); setCanvas({ ...canvas, width: Math.round(w) }); } }} />
                   <span className="text-caption2 text-fg-subtle">×</span>
-                  <NumberField aria-label="Canvas height" className="min-w-0 flex-1" value={canvas.height} step={10} min={100} onChange={(h) => { if (h >= 100) { setCanvas({ ...canvas, height: Math.round(h) }); setDirty(true); } }} />
+                  <NumberField aria-label="Canvas height" className="min-w-0 flex-1" value={canvas.height} step={10} min={100} onChange={(h) => { if (h >= 100) { pushHistory(); setCanvas({ ...canvas, height: Math.round(h) }); } }} />
                 </div>
               </div>
               <div className="flex flex-col gap-1.5">
@@ -2258,7 +2259,7 @@ export function LayoutEditor({
                     variant={effectiveFit === "contain" ? "accent" : "filled"}
                     size="small"
                     disabled={isUltritouchCanvas(canvas.width, canvas.height)}
-                    onClick={() => { setCanvas({ ...canvas, fit: "contain" }); setDirty(true); }}
+                    onClick={() => { pushHistory(); setCanvas({ ...canvas, fit: "contain" }); }}
                     tooltip="Letterbox: keep the design's shape exactly, with bars on a screen of a different shape. Right for a wall screen, and locked on for an Ultritouch panel."
                   >
                     Letterbox
@@ -2267,7 +2268,7 @@ export function LayoutEditor({
                     variant={effectiveFit === "responsive" ? "accent" : "filled"}
                     size="small"
                     disabled={isUltritouchCanvas(canvas.width, canvas.height)}
-                    onClick={() => { setCanvas({ ...canvas, fit: "responsive" }); setDirty(true); }}
+                    onClick={() => { pushHistory(); setCanvas({ ...canvas, fit: "responsive" }); }}
                     tooltip="Responsive: use the whole window. Objects hold their anchors, keep their shape where asked, and stack into a column when the window is a very different shape."
                   >
                     Responsive
