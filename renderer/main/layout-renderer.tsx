@@ -2516,6 +2516,9 @@ export async function loadProcessedAttachment(
     /** Ask whether what is on screen is still current: `etag` is the ETag of the
      *  file drawn. Answers "unchanged", without reading the body, if it is. */
     revalidate?: { etag: string };
+    /** Abort the request, and the work after it, when the caller no longer wants
+     *  the answer (the widget unmounted, or its target changed). */
+    signal?: AbortSignal;
   } = {},
 ): Promise<{ dataUrl: string; width: number; height: number; etag: string | null } | "empty" | "unchanged" | null> {
   const bust = cacheBust ? `&plan=${encodeURIComponent(cacheBust)}` : "";
@@ -2529,6 +2532,9 @@ export async function loadProcessedAttachment(
   // file is local work and is not on it.
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), PLAN_ATTACHMENT_FETCH_TIMEOUT_MS);
+  const abandoned = () => ctl.abort();
+  if (how.signal?.aborted) abandoned();
+  how.signal?.addEventListener("abort", abandoned);
   let ct: string;
   let buf: ArrayBuffer;
   let etag: string | null;
@@ -2545,8 +2551,13 @@ export async function loadProcessedAttachment(
     buf = await resp.arrayBuffer();
   } finally {
     clearTimeout(timer);
+    how.signal?.removeEventListener("abort", abandoned);
   }
+  // Nobody is waiting for it: skip the decode and the pixel walk, which on a Pi
+  // are the expensive part.
+  if (how.signal?.aborted) throw new Error("abandoned");
   let canvas = ct.includes("pdf") ? await rasterizePdf(buf, opts.page) : await rasterizeImage(buf, ct);
+  if (how.signal?.aborted) throw new Error("abandoned");
   if (opts.crop && (opts.crop.top || opts.crop.right || opts.crop.bottom || opts.crop.left)) {
     canvas = cropCanvas(canvas, opts.crop);
   }
@@ -2616,6 +2627,7 @@ function PlanAttachment({
   useEffect(() => {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const ctl = new AbortController();
     const sleep = (ms: number) =>
       new Promise<void>((resolve) => {
         timer = setTimeout(resolve, ms);
@@ -2633,7 +2645,7 @@ function PlanAttachment({
             match,
             JSON.parse(optsKey) as AttachmentProcessOpts,
             planId,
-            revalidating ? { revalidate: { etag: drawnEtag! } } : { recheck: tries > 0 },
+            { signal: ctl.signal, ...(revalidating ? { revalidate: { etag: drawnEtag! } } : { recheck: tries > 0 }) },
           );
         } catch {
           result = null;
@@ -2686,6 +2698,7 @@ function PlanAttachment({
     })();
     return () => {
       cancelled = true;
+      ctl.abort();
       clearTimeout(timer);
     };
   }, [match, optsKey, planId]);

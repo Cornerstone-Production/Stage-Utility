@@ -204,6 +204,44 @@ describe("a plan attachment that fails to load", () => {
   });
 });
 
+describe("a load nobody is waiting for", () => {
+  test("is aborted when the widget unmounts", async () => {
+    const f = scriptFetch(() => "hang");
+    restore.push(f.restore);
+    const view = draw();
+    await flush();
+    const signal = f.calls[0].init?.signal;
+    assert.ok(signal, "the request carried no signal");
+    assert.equal(signal.aborted, false);
+    view.unmount();
+    assert.equal(signal.aborted, true, "the download of an unmounted widget ran on");
+  });
+
+  test("is aborted when the plan changes", async () => {
+    const f = scriptFetch((n) => (n === 1 ? "hang" : "404"));
+    restore.push(f.restore);
+    const view = draw("plan-a");
+    await flush();
+    const signal = f.calls[0].init?.signal;
+    view.rerender(tree("plan-b"));
+    await flush();
+    assert.equal(signal?.aborted, true, "the old plan's download ran on after the plan changed");
+  });
+
+  test("is not rasterized when it lands after the abort", async () => {
+    let release!: () => void;
+    const held = new Promise<Answer>((resolve) => { release = () => resolve("file"); });
+    const f = scriptFetch((n) => (n === 1 ? held : "404"));
+    restore.push(f.restore);
+    const view = draw("plan-a");
+    await flush();
+    view.unmount();
+    release();
+    await flush();
+    assert.equal(decodes, 0, "a file nobody is waiting for was decoded");
+  });
+});
+
 describe("a server that never answers", () => {
   test("is a failure after the timeout, so the retries carry on", async () => {
     const f = scriptFetch((n) => (n === 1 ? "hang" : "file"));
