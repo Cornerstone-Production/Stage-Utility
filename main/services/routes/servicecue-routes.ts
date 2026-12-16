@@ -2,7 +2,7 @@
 //
 // ServiceCue: the rundown pages and their layouts, which every service type shares.
 
-import { type RouteCtx, json, error, pcoReadFailed, readJsonObject } from "./context.js";
+import { type RouteCtx, json, error, pcoReadFailed, readJsonObject, requiredField } from "./context.js";
 import type { PatchFile, ServiceCueLayout, Slot } from "../../types/stage.js";
 import { stageController } from "../stage-controller.js";
 import { PatchLinksNotUpdated, patchStore } from "../patch-store.js";
@@ -227,22 +227,16 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
 
     if (method === "POST" && pathname === "/api/service-type") {
       const body = await readJsonObject(req);
-      if (typeof body.id !== "string") {
-        error(res, "body.id (string) required");
-        return;
-      }
-      const state = await stageController.setServiceType(body.id);
+      const id = requiredField(body, "id", "string");
+      const state = await stageController.setServiceType(id);
       json(res, state);
       return;
     }
 
     if (method === "POST" && pathname === "/api/plan") {
       const body = await readJsonObject(req);
-      if (typeof body.id !== "string") {
-        error(res, "body.id (string) required");
-        return;
-      }
-      const state = await stageController.setPlan(body.id);
+      const id = requiredField(body, "id", "string");
+      const state = await stageController.setPlan(id);
       json(res, state);
       return;
     }

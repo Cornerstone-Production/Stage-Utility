@@ -16,6 +16,7 @@
 // happened, instead of silently reporting that nobody did anything.
 
 import { DataStore } from "./data-store.js";
+import { isWireKey } from "./field-rules.js";
 import { scrub, scrubError } from "./scrub.js";
 import { WriteQueue } from "./write-queue.js";
 
@@ -39,11 +40,8 @@ const KEEP_PLANS = 4;
  * ids are numeric strings; anything else is refused rather than cleaned, because
  * a "cleaned" id would write ticks to the wrong plan.
  */
-const SAFE_PLAN_ID = /^[A-Za-z0-9_-]{1,64}$/;
-const FORBIDDEN_IDS = new Set(["__proto__", "constructor", "prototype"]);
-
 function assertSafePlanId(planId: string): void {
-  if (!SAFE_PLAN_ID.test(planId) || FORBIDDEN_IDS.has(planId)) {
+  if (!isWireKey(planId)) {
     throw new Error(`checklist ticks: refusing an unsafe plan id "${scrub(planId, 32)}"`);
   }
 }

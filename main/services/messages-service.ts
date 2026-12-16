@@ -42,7 +42,6 @@ import {
   MESSAGES_CHANNEL,
   MESSAGE_REPLIES_MAX,
   QUICK_REPLY_MAX,
-  WIRE_ID,
   messageReaches,
   senderLabel,
   widgetGroups,
@@ -67,6 +66,7 @@ import { walkLayoutObjects } from "./layout-walk.js";
 import { WriteQueue } from "./write-queue.js";
 import { toError } from "./errors.js";
 import { armTimeout, cleared } from "./timers.js";
+import { isWireId } from "./field-rules.js";
 
 /** How often the date is compared against the day the thread was last cleared. */
 const CLEAR_CHECK_MS = 60_000;
@@ -118,7 +118,7 @@ export interface SendInput {
 
 /** An id that rides in a body but is not one the service issued: only its shape is checked here. */
 function wireId(value: unknown, must: string): string {
-  if (typeof value !== "string" || !WIRE_ID.test(value)) throw new MessageRefused(must);
+  if (!isWireId(value)) throw new MessageRefused(must);
   return value;
 }
 

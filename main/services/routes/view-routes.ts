@@ -17,7 +17,7 @@ import { replyMessage, replyStatus } from "../reply-error.js";
 import { scrub } from "../scrub.js";
 import { MAX_SERVICE_TYPE_ID, MAX_SERVICE_TYPE_IDS } from "../settings-rules.js";
 import { isNameList, isStringList } from "../../types/is-record.js";
-import { type RouteCtx, json, error, BodyTooLargeError, isDisplayKind, MAX_CONFIG_BODY_BYTES, readJsonObject, replyFailure, typedFields } from "./context.js";
+import { type RouteCtx, json, error, BodyTooLargeError, isDisplayKind, MAX_CONFIG_BODY_BYTES, readJsonObject, replyFailure, typedFields, requiredField } from "./context.js";
 import { isLayoutBody, isLayoutObjectBody, isSlotsLayoutBody, LAYOUT_BODY_ERROR, nameProblem, type ViewSurface } from "../../types/views.js";
 import type { ViewKind, LayoutDTO, Slot, ViewSlotsLayout, SlotsPreviewTarget, SlotsScope } from "../../types/stage.js";
 import { readSlotsTarget, slotsBodyProblem, INVALID_TARGET, TARGET_ERROR } from "../slots-target-body.js";
@@ -68,10 +68,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     // response, so a failed write is a failed request rather than a silent loss.
     if (method === "POST" && pathname === "/api/notes") {
       const body = await readJsonObject(req);
-      if (typeof body.objectId !== "string") {
-        error(res, "body.objectId (string) required");
-        return;
-      }
+      const objectId = requiredField(body, "objectId", "string");
       // Held to what the page can draw: text that was not text once made the
       // notes object throw, and blanked the screen it was on.
       const notes = readNotes(body.content);
@@ -80,7 +77,7 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         return;
       }
       try {
-        json(res, await stageController.setNotes(body.objectId, notes.content));
+        json(res, await stageController.setNotes(objectId, notes.content));
       } catch (err) {
         replyFailure(res, err);
       }
@@ -173,15 +170,12 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     const promoteMatch = pathname.match(/^\/api\/(views|layout-objects)\/([^/]+)\/slots\/promote$/);
     if (method === "POST" && promoteMatch) {
       const body = await readJsonObject(req);
-      if (typeof body.planId !== "string") {
-        error(res, "body.planId (string) required");
-        return;
-      }
+      const planId = requiredField(body, "planId", "string");
       const scope: SlotsScope = promoteMatch[1] === "views" ? "view" : "object";
       json(res, await stageController.promoteSlotsOverride(
         scope,
         decodeURIComponent(promoteMatch[2]),
-        body.planId,
+        planId,
       ));
       return;
     }
@@ -298,16 +292,13 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
     const viewCopySlotsMatch = pathname.match(/^\/api\/views\/([^/]+)\/copy-slots$/);
     if (method === "POST" && viewCopySlotsMatch) {
       const body = await readJsonObject(req);
-      if (typeof body.fromViewId !== "string") {
-        error(res, "body.fromViewId (string) required");
-        return;
-      }
+      const fromViewId = requiredField(body, "fromViewId", "string");
       const target = readSlotsTarget(body.target);
       if (target === INVALID_TARGET) {
         error(res, TARGET_ERROR);
         return;
       }
-      json(res, await stageController.copyViewSlots(viewCopySlotsMatch[1], body.fromViewId, target));
+      json(res, await stageController.copyViewSlots(viewCopySlotsMatch[1], fromViewId, target));
       return;
     }
 

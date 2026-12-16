@@ -91,12 +91,6 @@ export const ALERT_MS = 30_000;
 export const GROUP_ID = /^g-[0-9a-f]{8}$/;
 export const MESSAGE_ID = /^[0-9a-f]{16}$/;
 
-/** A layout object's id or an output's id as a reply names them. These are not
- *  issued by the messages service, so this is only the shape a wire id may have
- *  (the one notes-store.ts accepts): it is looked up in a Map of what exists, and
- *  never used as a property name. */
-export const WIRE_ID = /^[A-Za-z0-9_-]{1,64}$/;
-
 /** The limits, in one place so the Settings page can say them too. */
 export const MESSAGE_MAX = 280;
 export const MESSAGES_CAP = 200;
