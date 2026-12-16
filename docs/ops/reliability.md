@@ -587,16 +587,23 @@ screen bindings and the late save of a removed or switched-off target or rule
 paused before anything is written; if any of them cannot be, the restore is refused, the
 others are resumed, nothing is written, and `[config-snapshot]` names which.
 
-A restore lands whole or not at all. Every file and image is written beside its
-place first, and only once all of them are does any replace what is there. A
-write that fails before that point (a full disk, a directory where a file belongs)
-changes nothing. One that fails while they are put in place puts back the exact
-bytes of every file already replaced and removes every file the restore created;
+A restore lands whole or not at all. A file or image that already holds what the
+backup has for it is left alone, so recalling a snapshot needs disk only for what
+changes. Every other one is written beside its place first, and only once all of
+them are does any replace what is there. A write that fails before that point (a
+full disk, a directory where a file belongs) changes nothing. Stored credentials
+the restore would move are then cleared, in one write. One that fails while the
+files are put in place puts back the exact bytes of every file already replaced,
+removes every file the restore created, and puts back every credential it cleared;
 the restore answers `503` saying so, and the server keeps running on the config
-it had. Stored credentials the restore would have moved are cleared before the
-files go in place, so after a rolled-back restore those are the one thing to
-enter again. A file that could not be put back is named in the answer and on
-`[config-snapshot]`.
+it had. A file that could not be put back is named in the answer and on
+`[config-snapshot]` by what it holds: the backup's version (restore the backup
+again to finish it, or an older one to go back), its own again but not confirmed
+by the disk, or a save made while the restore ran, which is left as it is. A
+credential whose file still holds the backup's address stays cleared, and the
+answer names it to enter again. Screens released, the server id taken and stage
+plots links unpublished are said on `[config-snapshot]` only once the restore has
+landed.
 
 - A restore never writes `secrets.bin` or `encryption.key`. A credential found
   inside a config file (a wireless password, an integration's API key) is dropped

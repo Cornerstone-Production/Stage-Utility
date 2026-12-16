@@ -171,14 +171,14 @@ interface PlannedWrite {
   data: string | Buffer;
 }
 
-/** What is at a restore's destination now, byte for byte, or null for nothing.
- *  Anything but a file where one goes (a directory) is a failure here, before
- *  anything is written, rather than a rename that fails half-way through. */
-async function priorBytes(w: PlannedWrite): Promise<Buffer | null> {
+/** What is at `dest` now, byte for byte, or null for nothing. Anything but a
+ *  file (a directory) throws, so it fails before anything is written rather than
+ *  as a rename half-way through. */
+async function bytesAt(dest: string): Promise<Buffer | null> {
   try {
-    const stat = await fs.lstat(w.dest);
-    if (!stat.isFile()) throw Object.assign(new Error(`${w.name} is not a file`), { code: stat.isDirectory() ? "EISDIR" : "not a file" });
-    return await fs.readFile(w.dest);
+    const stat = await fs.lstat(dest);
+    if (!stat.isFile()) throw Object.assign(new Error(`${path.basename(dest)} is not a file`), { code: stat.isDirectory() ? "EISDIR" : "not a file" });
+    return await fs.readFile(dest);
   } catch (err) {
     if (isNotFound(err)) return null;
     throw err;
@@ -187,20 +187,36 @@ async function priorBytes(w: PlannedWrite): Promise<Buffer | null> {
 
 const codeOf = (err: unknown) => errnoCode(err) ?? errorMessage(err);
 
+/** Whether `now` is `data`: null (no file) is only ever null. */
+const holds = (now: Buffer | null, data: Buffer | string | null) =>
+  now === null || data === null ? now === data : now.equals(typeof data === "string" ? Buffer.from(data) : data);
+
+/** How landAll failed: whether `beforeCommit` had run, the sentence for the
+ *  operator, and the files it could not show hold what they held before (the
+ *  backup's, unread, or another writer's). */
+interface LandFailure {
+  ranBeforeCommit: boolean;
+  said: string;
+  cause: unknown;
+  heldBack: ReadonlySet<string>;
+}
+
 /**
- * Land every write or none. Each is staged (written and flushed beside its
- * target) before any target is replaced, and `beforeCommit` runs between the
- * two; a failure up to there removes the scratch and changes nothing. A rename
- * that then fails puts back the exact prior bytes of every file already
- * replaced, and removes every file the restore created. Throws
- * RestoreFailedError saying which happened, and naming any file it could not
- * put back. Each step said on [config-snapshot].
+ * Land every write or none. A write whose file already holds its bytes is
+ * dropped, so it costs no disk. Each other is staged (written and flushed beside
+ * its target) before any target is replaced, and `beforeCommit` runs between the
+ * two; a failure up to there removes the scratch and changes no file. A rename
+ * that then fails puts back the exact prior bytes of every file already replaced,
+ * and removes every file the restore created. Returns null when every write
+ * landed, or what failed and what was put back, each step said on
+ * [config-snapshot].
  */
-async function landAll(writes: readonly PlannedWrite[], beforeCommit: () => Promise<void>): Promise<void> {
-  const fail = (message: string, cause: unknown): never => {
-    console.error(`[config-snapshot] ${scrub(message, 800)}`);
-    throw new RestoreFailedError(message, { cause });
+async function landAll(writes: readonly PlannedWrite[], beforeCommit: () => Promise<void>): Promise<LandFailure | null> {
+  const failed = (ranBeforeCommit: boolean, said: string, cause: unknown, heldBack: ReadonlySet<string> = new Set()): LandFailure => {
+    console.error(`[config-snapshot] ${scrub(said, 800)}`);
+    return { ranBeforeCommit, said, cause, heldBack };
   };
+  const todo: PlannedWrite[] = [];
   const prior: (Buffer | null)[] = [];
   const staged: StagedWrite[] = [];
   const discardAll = () => Promise.all(staged.map((s) => s.discard()));
@@ -208,57 +224,86 @@ async function landAll(writes: readonly PlannedWrite[], beforeCommit: () => Prom
   try {
     for (const w of writes) {
       step = `${w.name} could not be read before it was replaced`;
-      prior.push(await priorBytes(w));
+      const was = await bytesAt(w.dest);
+      if (holds(was, w.data)) continue;
+      todo.push(w);
+      prior.push(was);
     }
-    for (const w of writes) {
+    for (const w of todo) {
       step = `${w.name} could not be written`;
       await fs.mkdir(path.dirname(w.dest), { recursive: true });
       staged.push(await stageWrite(w.dest, w.data));
     }
   } catch (err) {
     await discardAll();
-    return fail(`restore failed, nothing changed: ${step} (${codeOf(err)})`, err);
+    return failed(false, `The restore failed and nothing was changed: ${step} (${codeOf(err)}).`, err);
   }
   try {
     await beforeCommit();
   } catch (err) {
     await discardAll();
-    return fail(
-      `restore failed, no config file changed: clearing the stored credentials it would move failed (${codeOf(err)}); any already cleared is named above`,
-      err,
-    );
+    return failed(true, `The restore failed and no config file was changed: the stored credentials it would move could not be cleared (${codeOf(err)}).`, err);
   }
   let i = 0;
   try {
     for (; i < staged.length; i++) await staged[i]!.commit();
+    return null;
   } catch (err) {
     await discardAll();
     // Up to and including the one that failed: its rename may have landed before
-    // the directory flush threw. Newest first.
-    const notPutBack: string[] = [];
-    for (let j = i; j >= 0; j--) {
-      const w = writes[j]!;
-      const was = prior[j];
-      try {
-        if (was === null) await fs.rm(w.dest, { force: true });
-        // The one that failed may never have landed: left alone when it holds what it held.
-        else if (!(await fs.readFile(w.dest).then((now) => now.equals(was), () => false))) await atomicWrite(w.dest, was);
-      } catch (undoErr) {
-        notPutBack.push(`${w.name} (${codeOf(undoErr)})`);
-      }
-    }
-    const undone =
-      notPutBack.length === 0
-        ? "every file it had replaced was put back as it was, and every file it had created removed"
-        : `these could not be put back and hold the backup's version: ${notPutBack.join(", ")}; restore this backup again to finish it, or an older one to go back`;
-    return fail(
-      `restore failed and rolled back: ${writes[i]!.name} could not be put in place (${codeOf(err)}); ${undone}. ` +
-        "Stored credentials it would have moved were already cleared; enter them again",
-      err,
-    );
+    // the directory flush threw.
+    const undone = await rollBack(todo.slice(0, i + 1), prior);
+    return failed(true, `The restore failed and was rolled back: ${todo[i]!.name} could not be put in place (${codeOf(err)}); ${undone.said}.`, err, undone.heldBack);
   }
 }
 
+/**
+ * Put back what a failed landing replaced, newest first. A file is put back only
+ * while it holds what the restore wrote: one that holds its prior bytes is done,
+ * and one that holds anything else was written by something else meanwhile and
+ * is left as that write made it. A file whose put-back fails is named by what it
+ * holds afterwards, read back, never by what was meant: on a card failing EIO the
+ * rename can land and the flush after it fail.
+ */
+async function rollBack(landed: readonly PlannedWrite[], prior: readonly (Buffer | null)[]): Promise<{ said: string; heldBack: Set<string> }> {
+  const backups: string[] = [];
+  const unflushed: string[] = [];
+  const others: string[] = [];
+  const unread: string[] = [];
+  const heldBack = new Set<string>();
+  for (let j = landed.length - 1; j >= 0; j--) {
+    const w = landed[j]!;
+    const was = prior[j] ?? null;
+    const now = await bytesAt(w.dest).catch((err: unknown) => codeOf(err));
+    if (typeof now !== "string" && holds(now, was)) continue;
+    if (typeof now === "string" || !holds(now, w.data)) {
+      (typeof now === "string" ? unread : others).push(typeof now === "string" ? `${w.name} (${now})` : w.name);
+      heldBack.add(w.name);
+      continue;
+    }
+    try {
+      if (was === null) await fs.rm(w.dest, { force: true });
+      else await atomicWrite(w.dest, was);
+    } catch (undoErr) {
+      const named = `${w.name} (${codeOf(undoErr)})`;
+      const after = await bytesAt(w.dest).catch(() => undefined);
+      if (after !== undefined && holds(after, was)) {
+        unflushed.push(named);
+        continue;
+      }
+      (after !== undefined && holds(after, w.data) ? backups : unread).push(named);
+      heldBack.add(w.name);
+    }
+  }
+  const said = [
+    backups.length > 0 && `these could not be put back and hold the backup's version: ${backups.join(", ")}; restore this backup again to finish it, or an older one to go back`,
+    unflushed.length > 0 && `these were put back, but the disk did not confirm the write: ${unflushed.join(", ")}; a power cut before the next save could leave the backup's version in them`,
+    others.length > 0 && `these were changed by something else while the restore ran, and are left as that change made them: ${others.join(", ")}`,
+    unread.length > 0 && `these could not be read back, so what they hold is not known: ${unread.join(", ")}`,
+  ].filter((part): part is string => typeof part === "string");
+  const rest = said.length > 0 ? "every other file it had replaced" : "every file it had replaced";
+  return { said: [...said, `${rest} was put back as it was, and every file it had created removed`].join("; "), heldBack };
+}
 /** An image a restore writes, already checked. */
 interface RestoredImage {
   dir: string;
@@ -583,12 +628,13 @@ export function takesConfigId(configId: string | null, ownId: string | null, rep
  * but writes the config's screens: a device bound to display-2 here would
  * otherwise show the config's display-2, whatever that is, and say nothing. Each
  * released device probes as not set up here (decideProbe rule 3) and shows under
- * Not set up yet, to be set up again. Each is named on [config-snapshot].
+ * Not set up yet, to be set up again. Each is named on [config-snapshot] once the
+ * restore lands (onLanding).
  *
  * Bindings that cannot be read are left as they are and said so: releasing means
  * writing over the file, and a file nobody can read is not one to overwrite.
  */
-async function releaseBindings(toRestore: Map<string, NonNullable<unknown>>): Promise<void> {
+async function releaseBindings(toRestore: Map<string, NonNullable<unknown>>, onLanding: string[]): Promise<void> {
   let raw: string;
   try {
     raw = await fs.readFile(path.join(getUserDataPath(), BINDINGS_FILE), "utf8");
@@ -609,7 +655,7 @@ async function releaseBindings(toRestore: Map<string, NonNullable<unknown>>): Pr
   if (bound.length === 0) return;
   for (const d of bound as { id?: unknown; label?: unknown; outputId?: unknown }[]) {
     const label = typeof d?.label === "string" && d.label ? ` ("${scrub(d.label)}")` : "";
-    console.log(
+    onLanding.push(
       `[config-snapshot] restore: released ${scrub(String(d?.id))}${label} from screen ${scrub(String(d?.outputId))}: this server's screens are now the config's, so set it up again from Screens`,
     );
   }
@@ -617,14 +663,14 @@ async function releaseBindings(toRestore: Map<string, NonNullable<unknown>>): Pr
 }
 
 /** settings.json as a restore writes it: id floors merged, server id decided, and
- *  the decision said on [config-snapshot] whenever the two ids differ. */
-function restoredSettings(contents: object, live: LiveSettings, files: Record<string, unknown>, take: boolean): unknown {
+ *  the decision said on [config-snapshot] once it lands, whenever the two ids differ. */
+function restoredSettings(contents: object, live: LiveSettings, files: Record<string, unknown>, take: boolean, onLanding: string[]): unknown {
   const merged = mergeIdFloors(contents, live.idFloors, files) as Record<string, unknown>;
   const configId = serverIdIn(contents);
   const serverId = take ? configId : live.serverId;
   if (configId !== null && configId !== live.serverId) {
     const own = scrub(live.serverId ?? "none");
-    console.log(
+    onLanding.push(
       take
         ? `[config-snapshot] restore: took the config's server id ${scrub(configId)} in place of ${own}, as its replacement; screens set up on that server follow this one`
         : `[config-snapshot] restore: kept this server's id ${own}; the config's ${scrub(configId)} stays with the server it came from`,
@@ -1064,6 +1110,10 @@ class ConfigSnapshotService {
   private async writeSnapshot(bundle: ConfigSnapshot, checked: CheckedBundle, opts: RestoreOptions): Promise<string[]> {
     const applied: string[] = [];
     const toRestore = new Map(checked.files);
+    // What the restore changes beyond its files (screens released, the server id
+    // taken, stage plots links unpublished), said once it has landed: a restore
+    // rolled back changed none of it.
+    const onLanding: string[] = [];
     // Read once, before anything is written, because two files depend on it:
     // settings.json takes its server id from it, and the screen bindings follow
     // whichever id that turns out to be.
@@ -1083,12 +1133,12 @@ class ConfigSnapshotService {
             : "they are bound to the server it was saved on, and this server kept its own id";
         console.warn(`[config-snapshot] restore: the backup's screen bindings (${BINDINGS_FILE}) were not restored: ${why}`);
       }
-      if (configSettings) await releaseBindings(toRestore);
+      if (configSettings) await releaseBindings(toRestore, onLanding);
     } else if (live && serverIdIn(configSettings) !== live.serverId && !toRestore.has(BINDINGS_FILE)) {
       // Taken from another server that never set up a device: there are no
       // bindings of its to write, but its screens still replace this server's,
       // so this server's bindings name screens that are no longer theirs.
-      await releaseBindings(toRestore);
+      await releaseBindings(toRestore, onLanding);
     }
     // Published stage plots: merged with the live file this restore replaces, so no link that
     // may be live on a page is left unknown and none that was revoked comes back
@@ -1104,13 +1154,13 @@ class ConfigSnapshotService {
       });
       toRestore.set(STAGEPLOTS_FILE, merged.doc);
       if (merged.unpublished > 0 || merged.queued > 0) {
-        console.log(
+        onLanding.push(
           `[config-snapshot] restore: ${plural(merged.unpublished, "stage plots venue comes", "stage plots venues come")} back unpublished and ${plural(merged.queued, "link is", "links are")} queued for removal from its page, so none is left live and unknown`,
         );
       }
     }
     // Imported lazily for the reason pauseBackgroundWriters is.
-    const { clearCredentialsARestoreMoves, keepRememberedCertificates } = await import("./restore-credentials.js");
+    const { clearCredentials, credentialsARestoreMoves, keepRememberedCertificates, putBackCredentials } = await import("./restore-credentials.js");
     if (toRestore.has(WIRELESS_FILE)) toRestore.set(WIRELESS_FILE, (await keepRememberedCertificates(toRestore.get(WIRELESS_FILE))) as object);
     // Every write, its final bytes decided before any is made. Atomic each, for the
     // reason data-store.ts spells out (a torn settings.json boots as defaults), and
@@ -1119,7 +1169,7 @@ class ConfigSnapshotService {
     for (const [name, contents] of toRestore) {
       const toWrite =
         name === "settings.json" && typeof contents === "object" && !Array.isArray(contents)
-          ? restoredSettings(contents, live!, bundle.files, take)
+          ? restoredSettings(contents, live!, bundle.files, take, onLanding)
           : contents;
       writes.push({ name, dest: path.join(getUserDataPath(), name), data: JSON.stringify(toWrite, null, 2) });
     }
@@ -1129,10 +1179,17 @@ class ConfigSnapshotService {
     }
     // A bundle carries addresses and no secrets, so a stored credential would
     // follow whatever address it names. Cleared once every file is staged and
-    // before any is in place: a restore that then fails costs the operator a
-    // password typed again, where the other order could send one to an address
-    // it was never entered for.
-    await landAll(writes, () => clearCredentialsARestoreMoves(toRestore));
+    // before any is in place, where the other order could send one to an address
+    // it was never entered for. A restore that then does not land puts each back,
+    // unless its file was left holding the backup's address (putBackCredentials).
+    const clears = await credentialsARestoreMoves(toRestore);
+    const failure = await landAll(writes, () => clearCredentials(clears));
+    if (failure) {
+      const credentials = failure.ranBeforeCommit ? await putBackCredentials(clears, failure.heldBack) : "";
+      throw new RestoreFailedError(credentials ? `${failure.said} ${credentials}.` : failure.said, { cause: failure.cause });
+    }
+    for (const line of onLanding) console.log(line);
+    for (const c of clears) console.warn(c.line);
     applied.push(...writes.map((w) => w.name));
     return applied;
   }

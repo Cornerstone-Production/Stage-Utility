@@ -8,7 +8,9 @@
 //
 // So the restore clears, before any file is in place, every stored credential that
 // would go somewhere other than where it was entered for, by the same rule a save
-// follows (credential-target.ts). One the bundle leaves where it was stays.
+// follows (credential-target.ts). One the bundle leaves where it was stays. The
+// clear is one write, and a restore that is then rolled back puts each one back
+// (putBackCredentials) unless the file that moved it still holds the backup's.
 //
 // The live config is read off disk, never through the stores: a restore is
 // followed by a restart whose loads must find cold caches, and a store warmed
@@ -27,6 +29,7 @@ import * as path from "node:path";
 import { getUserDataPath } from "./app-paths.js";
 import { credentialTargetMoved, describeTarget, type CredentialTarget } from "./credential-target.js";
 import { credentialTargetFor, credentialTargetIds } from "./integration-targets.js";
+import { errorMessage } from "./errors.js";
 import { scrub } from "./scrub.js";
 import { secretsStore } from "./secrets.js";
 import { feedSecretSlot } from "./video/feed-id.js";
@@ -61,22 +64,40 @@ async function readLive(name: string): Promise<unknown> {
   }
 }
 
-const holdsSecrets = async (slot: string) => Object.keys(await secretsStore.getSecrets(slot)).length > 0;
+/** A stored credential a restore clears: its slot, the file whose new address
+ *  moves it, what it held (to put back on a rollback), and the line that says why. */
+export interface CredentialClear {
+  slot: string;
+  file: string;
+  what: string;
+  secrets: Record<string, string>;
+  line: string;
+}
 
-/** Clear one slot and say so, at once, so a clear that fails later leaves a log
- *  of the ones before it. `to` "removed" is a connection or feed the restore
- *  drops outright. */
-async function clear(slot: string, what: string, from: CredentialTarget | null, to: CredentialTarget | null | "removed"): Promise<void> {
-  await secretsStore.clearSecrets(slot);
-  if (to === "removed") {
-    console.warn(`[config-snapshot] cleared the stored credential of ${scrub(what)}: the restore removes it.`);
-    return;
-  }
-  console.warn(
-    `[config-snapshot] cleared the stored credential of ${scrub(what)}: the restore moves it from ` +
-      `${scrub(describeTarget(from))} to ${scrub(describeTarget(to))}, and a credential is never sent to an address it was not entered for. ` +
-      "Enter it again after the restart if the new address needs it.",
-  );
+/** The clears a restore makes, by slot: a bundle naming an id twice clears it once. */
+type Clears = Map<string, CredentialClear>;
+
+/** Note one slot to clear, with the line a landed restore says about it. `to`
+ *  "removed" is a connection or feed the restore drops outright. Nothing is
+ *  written here: see clearCredentials. */
+async function clear(
+  clears: Clears,
+  file: string,
+  slot: string,
+  what: string,
+  from: CredentialTarget | null,
+  to: CredentialTarget | null | "removed",
+): Promise<void> {
+  if (clears.has(slot)) return;
+  const secrets = await secretsStore.getSecrets(slot);
+  if (Object.keys(secrets).length === 0) return;
+  const line =
+    to === "removed"
+      ? `[config-snapshot] cleared the stored credential of ${scrub(what)}: the restore removes it.`
+      : `[config-snapshot] cleared the stored credential of ${scrub(what)}: the restore moves it from ` +
+        `${scrub(describeTarget(from))} to ${scrub(describeTarget(to))}, and a credential is never sent to an address it was not entered for. ` +
+        "Enter it again after the restart if the new address needs it.";
+  clears.set(slot, { slot, file, what, secrets, line });
 }
 
 /**
@@ -87,6 +108,8 @@ async function clear(slot: string, what: string, from: CredentialTarget | null, 
  * only while `keeps` says so.
  */
 async function clearReplaced(
+  clears: Clears,
+  file: string,
   live: Entry[],
   incoming: Entry[],
   slotOf: (id: string) => string,
@@ -95,13 +118,12 @@ async function clearReplaced(
 ): Promise<void> {
   const kept = new Set(incoming.map((e) => e.id));
   for (const e of live) {
-    if (!kept.has(e.id) && (await holdsSecrets(slotOf(e.id)))) await clear(slotOf(e.id), e.name, targetOf(e), "removed");
+    if (!kept.has(e.id)) await clear(clears, file, slotOf(e.id), e.name, targetOf(e), "removed");
   }
   const byId = new Map(live.map((e) => [e.id, e]));
   for (const e of incoming) {
-    if (!(await holdsSecrets(slotOf(e.id)))) continue;
     const was = byId.get(e.id);
-    if (!keeps(was, e)) await clear(slotOf(e.id), e.name, was ? targetOf(was) : null, targetOf(e));
+    if (!keeps(was, e)) await clear(clears, file, slotOf(e.id), e.name, was ? targetOf(was) : null, targetOf(e));
   }
 }
 
@@ -128,17 +150,18 @@ export async function keepRememberedCertificates(restored: unknown): Promise<unk
 }
 
 /**
- * Clear every stored credential that the bundle's files would send to a new
- * address. `files` is what the restore is about to write, by today's file
- * names; a file the bundle does not carry is not being replaced, so nothing in
- * it moves.
+ * Every stored credential that the bundle's files would send to a new address,
+ * with what it holds now. Reads only: clearCredentials writes. `files` is what
+ * the restore is about to write, by today's file names; a file the bundle does
+ * not carry is not being replaced, so nothing in it moves.
  *
  * A credential with no live owner, or whose owner the bundle turns into
  * something else (a pull feed into a push feed), is cleared too: nothing says
  * where it was entered for, and a push feed would hand a camera's password out
  * as its publish password.
  */
-export async function clearCredentialsARestoreMoves(files: ReadonlyMap<string, unknown>): Promise<void> {
+export async function credentialsARestoreMoves(files: ReadonlyMap<string, unknown>): Promise<CredentialClear[]> {
+  const clears: Clears = new Map();
   const settings = files.get("settings.json");
   if (isRecord(settings)) {
     const liveSettings = await readLive("settings.json");
@@ -147,10 +170,9 @@ export async function clearCredentialsARestoreMoves(files: ReadonlyMap<string, u
     // Every secret these integrations hold goes to the target, so the whole
     // slot goes with it.
     for (const id of credentialTargetIds()) {
-      if (!(await holdsSecrets(id))) continue;
       const from = credentialTargetFor(id, isRecord(live[id]) ? live[id] : undefined);
       const to = credentialTargetFor(id, isRecord(next[id]) ? next[id] : undefined);
-      if (credentialTargetMoved(from, to)) await clear(id, id, from, to);
+      if (credentialTargetMoved(from, to)) await clear(clears, "settings.json", id, id, from, to);
     }
   }
 
@@ -165,7 +187,7 @@ export async function clearCredentialsARestoreMoves(files: ReadonlyMap<string, u
       // The key, not the certificate: a backup from before a same-key re-issue is the same base station.
       key: storedPinKey(e.tlsPin),
     });
-    await clearReplaced(entriesOf(await readLive("wireless-connections.json")), entriesOf(wireless), wirelessSecretSlot, target, (was, now) =>
+    await clearReplaced(clears, "wireless-connections.json", entriesOf(await readLive("wireless-connections.json")), entriesOf(wireless), wirelessSecretSlot, target, (was, now) =>
       was !== undefined && !credentialTargetMoved(target(was), target(now)),
     );
   }
@@ -174,7 +196,7 @@ export async function clearCredentialsARestoreMoves(files: ReadonlyMap<string, u
   if (isRecord(video)) {
     const liveFile = await readLive("video-feeds.json");
     const target = (e: Entry) => pullCredentialTarget(e.source);
-    await clearReplaced(entriesOf(isRecord(liveFile) ? liveFile.feeds : undefined), entriesOf(video.feeds), feedSecretSlot, target, (was, now) => {
+    await clearReplaced(clears, "video-feeds.json", entriesOf(isRecord(liveFile) ? liveFile.feeds : undefined), entriesOf(video.feeds), feedSecretSlot, target, (was, now) => {
       // A push feed's publish password is this server's own and goes nowhere,
       // so it stays while the feed stays a push feed. Anything else keeps its
       // password only while it pulls from the same place.
@@ -182,4 +204,40 @@ export async function clearCredentialsARestoreMoves(files: ReadonlyMap<string, u
       return was !== undefined && kindOf(was) === kindOf(now) && target(was) !== null && !credentialTargetMoved(target(was), target(now));
     });
   }
+  return [...clears.values()];
+}
+
+/** Clear them all in one write of secrets.bin: it lands whole or changes nothing
+ *  (secretsStore.commit), so a clear never fails part-way. */
+export async function clearCredentials(clears: readonly CredentialClear[]): Promise<void> {
+  if (clears.length === 0) return;
+  await secretsStore.setManySecrets(Object.fromEntries(clears.map((c) => [c.slot, {}])));
+}
+
+/**
+ * After a restore that did not land: put back, in one write, each credential it
+ * cleared, except those whose file `heldBack` names (that file still holds the
+ * backup's address, so the credential stays off it). Returns the sentence for the
+ * operator about any that stay cleared, or "" when none do. Each step said on
+ * [config-snapshot].
+ */
+export async function putBackCredentials(clears: readonly CredentialClear[], heldBack: ReadonlySet<string>): Promise<string> {
+  const back = clears.filter((c) => !heldBack.has(c.file));
+  const stay = clears.filter((c) => heldBack.has(c.file));
+  let failed = "";
+  if (back.length > 0) {
+    try {
+      await secretsStore.setManySecrets(Object.fromEntries(back.map((c) => [c.slot, c.secrets])));
+      console.warn(`[config-snapshot] put back the stored credentials of ${scrub(back.map((c) => c.what).join(", "), 400)}: the restore that cleared them did not land`);
+    } catch (err) {
+      failed = errorMessage(err);
+      stay.push(...back);
+    }
+  }
+  if (stay.length === 0) return "";
+  for (const c of stay) console.warn(c.line);
+  const names = scrub(stay.map((c) => c.what).join(", "), 400);
+  return failed
+    ? `The stored credentials of ${names} it had cleared could not be put back (${scrub(failed, 200)}); enter them again`
+    : `The stored credentials of ${names} stay cleared, as their file holds the backup's addresses; enter them again after the restore is finished`;
 }

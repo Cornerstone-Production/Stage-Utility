@@ -16,6 +16,7 @@
 import assert from "node:assert/strict";
 import * as crypto from "node:crypto";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { writeFileSync } from "node:fs";
 import fsp from "node:fs/promises";
 import * as path from "node:path";
 import { captureConsole } from "./fixtures/capture-console.js";
@@ -124,6 +125,7 @@ describe("a restore that fails part-way", () => {
           () => configSnapshot.apply(snapshotOf({ "rosstalk-settings.json": { simulate: true }, "notes.json": {}, "saved-colors.json": ["#ff0000"] })),
           (err: Error & { status?: number }) => {
             assert.match(err.message, /put back/);
+            assert.doesNotMatch(err.message, /credential/, "the reply spoke of credentials this restore never cleared");
             assert.equal(err.status, 503);
             return true;
           },
@@ -153,6 +155,67 @@ describe("a restore that fails part-way", () => {
   });
 });
 
+describe("a restore whose rename lands and then fails", () => {
+  // The rename is in place, then the directory flush throws EIO: the file holds
+  // the backup's bytes and the restore was told it failed.
+  const PRIOR = '{ "simulate":false }  \n';
+  const COLORS = '[ "#00ff00" ]\n';
+  const BUNDLE = snapshotOf({ "rosstalk-settings.json": { simulate: true }, "saved-colors.json": ["#ff0000"] });
+
+  beforeEach(async () => {
+    await fsp.writeFile(at("rosstalk-settings.json"), PRIOR, "utf8");
+    await fsp.writeFile(at("saved-colors.json"), COLORS, "utf8");
+  });
+
+  it("puts that file back too, not only the ones before it", async () => {
+    let renames = 0;
+    await failRenames(
+      (to) => path.basename(to) === "saved-colors.json" && ++renames === 1,
+      async () => {
+        await assert.rejects(() => configSnapshot.apply(BUNDLE), /every file it had replaced was put back/);
+      },
+      { landed: true },
+    );
+    assert.equal(await read("saved-colors.json"), COLORS, "the file whose flush failed was left holding the backup's version");
+    assert.equal(await read("rosstalk-settings.json"), PRIOR);
+  });
+
+  it("names it by what it holds when putting it back fails the same way", async () => {
+    // Every rename onto it lands and then fails: the put-back lands too.
+    await failRenames(
+      (to) => path.basename(to) === "saved-colors.json",
+      async () => {
+        await assert.rejects(
+          () => configSnapshot.apply(BUNDLE),
+          (err: Error) => {
+            assert.doesNotMatch(err.message, /hold the backup's version/, "a file holding its own bytes again was said to hold the backup's");
+            assert.match(err.message, /put back, but the disk did not confirm the write: saved-colors\.json \(EIO\)/);
+            return true;
+          },
+        );
+      },
+      { landed: true },
+    );
+    assert.equal(await read("saved-colors.json"), COLORS);
+  });
+
+  it("leaves a file another writer changed meanwhile as that writer left it, and names it", async () => {
+    const OPERATOR = '{"simulate":false,"saved":"meanwhile"}';
+    await failRenames(
+      (to) => {
+        if (path.basename(to) !== "saved-colors.json") return false;
+        // rosstalk-settings.json is in place; a save lands on it before the rollback.
+        writeFileSync(at("rosstalk-settings.json"), OPERATOR);
+        return true;
+      },
+      async () => {
+        await assert.rejects(() => configSnapshot.apply(BUNDLE), /changed by something else while the restore ran, and are left as that change made them: rosstalk-settings\.json/);
+      },
+    );
+    assert.equal(await read("rosstalk-settings.json"), OPERATOR, "the rollback wrote the prior bytes over a save made while it ran");
+  });
+});
+
 describe("a restore's images", () => {
   // A real one-pixel PNG, so the content check passes, under its content name.
   const PNG = Buffer.from(
@@ -177,6 +240,22 @@ describe("a restore's images", () => {
     );
     assert.equal(await read("rosstalk-settings.json"), "{}");
     assert.deepEqual(await images("branding-images"), [], "an image or its scratch was left behind");
+  });
+
+  it("does not write one already in place with the same bytes", async () => {
+    // A recalled snapshot names mostly images already here: staging each anew
+    // needed free disk for all of them at once, on a card that may be near full.
+    await fsp.mkdir(at("branding-images"), { recursive: true });
+    await fsp.writeFile(at(`branding-images/${NAME}`), PNG);
+    const bundle = { ...snapshotOf({ "rosstalk-settings.json": { simulate: true } }), images: { [`branding-images/${NAME}`]: PNG.toString("base64") } };
+    await tearing(
+      (f) => path.basename(f).startsWith(`.${NAME}`),
+      () => failRenames((to) => path.basename(to) === NAME, async () => {
+        await configSnapshot.apply(bundle);
+      }),
+    );
+    assert.deepEqual(JSON.parse(await read("rosstalk-settings.json")), { simulate: true });
+    assert.deepEqual(await images("branding-images"), [NAME]);
   });
 
   it("refuses one whose extension is a prototype member, writing nothing", async () => {
@@ -287,5 +366,24 @@ describe("screen bindings in a restore", () => {
       lines.some((l) => l.startsWith("[config-snapshot]") && l.includes("kiosk-devices.json") && l.includes("not restored")),
       `the dropped bindings were not said: ${lines.join(" | ")}`,
     );
+  });
+
+  it("names released screens and the server id only once the restore has landed", async (t) => {
+    const lines = captureConsole(t, "warn", "error", "log");
+    await fsp.writeFile(at("settings.json"), JSON.stringify({ serverId: "11111111-1111-4111-8111-111111111111" }), "utf8");
+    await fsp.writeFile(at("kiosk-devices.json"), JSON.stringify(devices), "utf8");
+    const bundle = snapshotOf({ "settings.json": { appName: "R", serverId: "22222222-2222-4222-8222-222222222222" }, "saved-colors.json": ["#ff0000"] });
+    await failRenames(
+      (to) => path.basename(to) === "saved-colors.json",
+      async () => {
+        await assert.rejects(() => configSnapshot.apply(bundle), /rolled back/);
+      },
+    );
+    const said = (what: RegExp) => lines.some((l) => l.startsWith("[config-snapshot]") && what.test(l));
+    assert.ok(!said(/released dev-1/), "a rolled-back restore said it released a screen it left bound");
+    assert.ok(!said(/kept this server's id/), "a rolled-back restore said what it did with the server id");
+    // And a restore that lands still says both.
+    await configSnapshot.apply(bundle);
+    assert.ok(said(/released dev-1/) && said(/kept this server's id/), `a landed restore did not say so: ${lines.join(" | ")}`);
   });
 });
