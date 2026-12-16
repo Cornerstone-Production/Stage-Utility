@@ -9,7 +9,6 @@
 import type { ServiceCueLayout } from "../types/pco.js";
 import { firstFree } from "./first-free.js";
 import { addedRepeat } from "./repeated-id.js";
-import { MAX_LAYOUT_TEXT } from "./servicecue-layout-shape.js";
 import { slugText } from "./slug.js";
 
 /** The implicit layout showing every column; its slug is not a layout's to take. */
@@ -122,6 +121,11 @@ export function layoutNameRefusal(incoming: ServiceCueLayout[], stored: ServiceC
   }
   return null;
 }
+
+/** At most this many characters in a layout's id, name or slug. Here rather than in
+ *  servicecue-layout-shape.ts, which re-exports it: this file is in the public page's bundle,
+ *  and that one, with what it imports, is not. */
+export const MAX_LAYOUT_TEXT = 200;
 
 /** A save refused over a layout's name, id or size; the route answers it with a 400. */
 export class LayoutNameRefused extends Error {}

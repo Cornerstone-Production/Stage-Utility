@@ -15,13 +15,13 @@
 import type { ServiceCueLayout } from "../types/stage.js";
 import { isRecord } from "../types/is-record.js";
 import { sameJson } from "./canonical-json.js";
-import type { Reserved } from "./servicecue-slug.js";
+import { MAX_LAYOUT_TEXT, type Reserved } from "./servicecue-slug.js";
 import { scrub } from "./scrub.js";
 
 /** At most this many layouts in a save that adds to the list. */
 export const MAX_LAYOUTS = 200;
-/** At most this many characters in a layout's id, name or slug. */
-export const MAX_LAYOUT_TEXT = 200;
+/** At most this many characters in a layout's id, name or slug (kept beside the slugs, in the public bundle). */
+export { MAX_LAYOUT_TEXT };
 /** At most this many characters in a role id or category name a layout names. Past any
  *  Planning Center category name, since those are matched whole and never cut. */
 export const MAX_LAYOUT_COLUMN_TEXT = 500;
