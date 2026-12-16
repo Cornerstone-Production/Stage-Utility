@@ -4,6 +4,7 @@
 import type { CategoryRole } from "../types/servicecue-roles.js";
 import { DataStore } from "./data-store.js";
 import { firstFree } from "./first-free.js";
+import { addedRepeat } from "./repeated-id.js";
 import { slugText } from "./slug.js";
 import { asArray, checked, restoredAround } from "./restore-check.js";
 import { isRecord } from "../types/is-record.js";
@@ -68,9 +69,12 @@ export function rolesRefusal(raw: unknown, stored: readonly CategoryRole[]): str
   if (!Array.isArray(raw)) return "body.roles (array) required";
   if (raw.length > MAX_ROLES && raw.length > stored.length) return `At most ${MAX_ROLES} roles.`;
   const before = new Map(stored.map((r) => [r.id, r]));
+  // Layouts name a role by id: two roles with one id would be one column, whichever is found first.
+  const repeat = addedRepeat(raw.flatMap((r) => (isRecord(r) && isText(r.id) ? [r.id] : [])), stored.map((r) => r.id));
+  if (repeat !== undefined) return `Two roles have the id "${repeat.slice(0, 60)}". Role ids must differ.`;
   for (const [i, r] of raw.entries()) {
     const which = `Role ${i + 1}`;
-    if (!isRecord(r) || !isText(r.id) || !isText(r.name)) return `${which} needs an id and a name.`;
+    if (!isRecord(r) || !isText(r.id) || r.id === "" || !isText(r.name)) return `${which} needs an id and a name.`;
     if (r.members !== undefined && (!Array.isArray(r.members) || !r.members.every(isText))) return `${which}'s members must be a list of category names.`;
     const prev = before.get(r.id);
     if (!prev && r.id.length > MAX_ROLE_ID) return `${which}'s id is longer than ${MAX_ROLE_ID} characters.`;
