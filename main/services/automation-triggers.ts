@@ -312,6 +312,10 @@ function outputTriggers(spec: {
       params: [],
       help: started.help,
       didFire: (prev, next) => {
+        // Both halves refuse an unreachable side. A drop publishes every output
+        // as false, so the first poll after the reconnect reads false -> true
+        // with nothing having started: that is unknown becoming known, not an edge.
+        if (!reachable(prev) || !reachable(next)) return false;
         return read(prev) !== true && read(next) === true;
       },
     }),
@@ -377,40 +381,19 @@ function recorderTriggers(
 }
 
 /**
- * Went-live / went-offline for one streaming platform.
- *
- * Same shape and the same refusal as the OBS output pair: a platform that has
- * gone unreachable reports `live: false`, and treating that as "the stream
- * stopped" would fire a stop rule because an API call timed out. On a Sunday
- * that could kill a recording or drop a scene while the service is still going
- * out. Unknown is not a value.
+ * Went-live / went-offline for one streaming platform: the same pair as an OBS
+ * output, reading `live`. A platform that has gone unreachable reports
+ * `live: false`, so neither edge may be read across a drop.
  */
 function streamTriggers(platform: string, channel: string, label: string): Record<string, TriggerDef> {
-  const asStream = (v: unknown) => (v ?? {}) as { connected?: boolean; live?: boolean };
-  return {
-    [`${platform}.went-live`]: def({
-      id: `${platform}.went-live`,
-      label: `${label} goes live`,
-      channel,
-      params: [],
-      help: `${label} reports the stream is live.`,
-      didFire: (prev, next) => {
-        return asStream(prev).live !== true && asStream(next).live === true;
-      },
-    }),
-    [`${platform}.went-offline`]: def({
-      id: `${platform}.went-offline`,
-      label: `${label} stops streaming`,
-      channel,
-      params: [],
-      help: `Does not fire when ${label} simply becomes unreachable — unreachable is unknown, not stopped.`,
-      didFire: (prev, next) => {
-        const n = asStream(next);
-        if (n.connected === false) return false;
-        return asStream(prev).live === true && n.live === false;
-      },
-    }),
-  };
+  return outputTriggers({
+    channel,
+    read: (snap) => (snap as { live?: boolean } | null | undefined)?.live,
+    reachable: (snap) => (snap as { connected?: boolean } | null | undefined)?.connected !== false,
+    device: label,
+    started: { id: `${platform}.went-live`, label: `${label} goes live`, help: `${label} reports the stream is live.` },
+    stopped: { id: `${platform}.went-offline`, label: `${label} stops streaming` },
+  });
 }
 
 // ── Inbound OSC ─────────────────────────────────────────────────────────────
