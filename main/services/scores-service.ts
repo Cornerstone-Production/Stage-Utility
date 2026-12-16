@@ -1,14 +1,3 @@
-// scores-service.ts — follows chosen teams' live scores from ESPN.
-//
-// The HTTP-polling shape, modelled on reaper-service.ts: ONE timer carries both
-// the steady cadence and the back-off, through scheduleIn(). Two timers would
-// double the poll rate after a reconnect.
-//
-// What is different from the LAN integrations: there is no box to connect to and
-// no session to hold. "connected" means the last poll reached ESPN and parsed.
-// A failure is reported to the Integrations panel AND carried in the DTO, so a
-// display shows a stale-data notice instead of silently freezing on numbers that
-// stopped being true an hour ago.
 
 import { startOfZonedDay, zonedDateKey } from "./app-timezone.js";
 import { errorMessage } from "./errors.js";
@@ -37,38 +26,11 @@ import {
 /** How long a league's team list stays good. Teams change about once a decade. */
 const TEAM_CACHE_MS = 86_400_000;
 
-/**
- * ESPN wants YYYYMMDD in the league's own reckoning.
- *
- * Servers run UTC, so this goes through the app time zone — a UTC box rolls its
- * date at 19:00 in Chicago, which would ask for tomorrow's scoreboard all
- * evening and show an operator an empty board through the whole of a Sunday
- * night game.
- *
- * `zonedDateKey`, not a second private `Intl.DateTimeFormat`. This built its own
- * and stripped the hyphens; it was zone-correct, and the two answered
- * identically across 6.2M instants in 14 zones, DST transitions and new-year
- * rollovers included. But "time goes through app-timezone.ts" is a rule with one
- * home precisely because a private formatter is where the next one drifts, and
- * the drift that rule exists for is what once stopped every recorder mid-service.
- */
 export function todayStamp(): string {
   return zonedDateKey(Date.now()).replaceAll("-", "");
 }
 
-/**
- * The stamp for the day BEFORE the app zone's current one.
- *
- * ESPN buckets an event under ITS OWN date, not the UTC one: `dates=20260831`
- * answers with a game listed `2026-09-01T01:40Z`, because that is 21:40 on the
- * 31st where it is being played. Verified against the live endpoint. So a game
- * that is still being played when local midnight passes is on YESTERDAY's slate
- * and on no other — see connect().
- *
- * Local midnight minus a millisecond, not `now - 86_400_000`: the subtraction is
- * an hour out on both DST transition days, and every wall-clock question in this
- * app goes through app-timezone.ts rather than arithmetic on an instant.
- */
+/** Use calendar arithmetic in the app time zone so DST cannot move the date. */
 export function yesterdayStamp(): string {
   const startOfToday = startOfZonedDay(zonedDateKey(Date.now()));
   return zonedDateKey(startOfToday - 1).replaceAll("-", "");
@@ -79,13 +41,8 @@ class ScoresService extends StatusIntegration<ScoresStatusDTO> {
   private baseline: ScoreBaseline = new Map();
   private seeded = false;
   private scoreRev = 0;
-  /**
-   * Date stamps whose slate held a followed game still `in` on the last
-   * successful poll. Read by connect() to decide whether yesterday is still
-   * worth asking for; see the comment there.
-   */
+  /** Keep each slate that last showed a live followed game. */
   private liveSlates = new Set<string>();
-  /** So the extra slate is announced once per night, not once per poll. */
   private carryLogged = false;
   /** One league's team list, cached for the picker. Teams change about once a
    *  decade; re-opening a dropdown must not re-fetch 30 rows. */
@@ -141,20 +98,9 @@ class ScoresService extends StatusIntegration<ScoresStatusDTO> {
     if (!this.running || !this.configured) return;
     const run = this.run;
 
-    // WHICH DAYS TO ASK FOR.
-    //
-    // Today, always — and yesterday too while a followed game from it is still
-    // being played. ESPN buckets an event under its OWN date, so a Sunday night
-    // game listed 21:40 local sits on Sunday's slate and appears on no other,
-    // including while it is in the 8th at ten past midnight. Asking only for
-    // "today" therefore dropped a live game out of the slate the moment the
-    // local date rolled: the board went to `games: []`, which a display renders
-    // as "No games today" — the exact wrong statement fail() below exists to
-    // avoid — and with the baseline wiped and nothing left to call live the
-    // poller fell to the 30-minute dormant tier, so nothing brought it back.
-    //
-    // The extra request is issued only across that handover, and only while a
-    // game is genuinely running, so the ordinary cost of a poll is unchanged.
+    // ESPN groups events by the event's local date.
+    // A game still live after midnight can stay in yesterday's slate.
+    // Keep asking for that slate until the game ends.
     const today = todayStamp();
     const yesterday = yesterdayStamp();
     const carrying = this.liveSlates.has(yesterday);
@@ -168,8 +114,6 @@ class ScoresService extends StatusIntegration<ScoresStatusDTO> {
       this.carryLogged = false;
     }
 
-    // Keyed by event id so a game that somehow appears on both slates is one
-    // card and one baseline entry, not two.
     const byEvent = new Map<string, ScoreGameDTO>();
     const failures = new Set<string>();
     const failedStamps = new Set<string>();
@@ -193,8 +137,7 @@ class ScoresService extends StatusIntegration<ScoresStatusDTO> {
         }
       }
     }
-    // The run, not `running`: a change to the followed teams restarts inside
-    // these awaits, and the old list's games must not become the new baseline.
+    // Check current(run) after the awaits because the followed-team list can restart the poller.
     if (!this.current(run)) return;
 
     // A slate we could not read this time keeps whatever it last said about
@@ -244,19 +187,7 @@ class ScoresService extends StatusIntegration<ScoresStatusDTO> {
     this.scheduleIn(decision.delayMs);
   }
 
-  /**
-   * Broadcast only on something a viewer would notice.
-   *
-   * The base class compares the DTO's keys shallowly, which on this DTO is
-   * always "changed": `games` is a fresh array every poll and `fetchedAt` is a
-   * new timestamp by definition. Left alone it would turn a 25-second poll into
-   * a 25-second SSE frame to every display. The rule itself is a pure function
-   * so it can be tested — see scoresChanged.
-   *
-   * This is the OPPOSITE of REAPER's override, which deliberately ticks every
-   * poll to advance a timecode. A game clock would tempt the same thing; the
-   * client counts down locally instead.
-   */
+  /** Compare games by value because each poll creates a new array. fetchedAt alone does not warrant a frame. */
   protected override changed(prev: ScoresStatusDTO, next: ScoresStatusDTO): boolean {
     return scoresChanged(prev, next);
   }
@@ -264,9 +195,7 @@ class ScoresService extends StatusIntegration<ScoresStatusDTO> {
   private fail(message: string): void {
     this.noteOutage(`ESPN unreachable (${message}) — backing off quietly`);
     this.report("error", message);
-    // The scores we last had are kept and marked stale rather than blanked:
-    // a display going empty reads as "no games", which is a different and wrong
-    // statement from "we could not ask".
+    // Keep last scores marked stale through a failed poll.
     this.emitIfChanged({ ...this.last, connected: false, error: message });
     this.scheduleReconnect();
   }
@@ -292,17 +221,6 @@ class ScoresService extends StatusIntegration<ScoresStatusDTO> {
     }
   }
 
-  /**
-   * One league's teams, for the picker.
-   *
-   * Cached for a day. The picker opens often and a team list changes about once
-   * a decade; re-fetching 30 rows to render a dropdown is the sort of traffic
-   * this whole integration is built to avoid.
-   *
-   * Throws rather than returning []. An empty dropdown and a failed request look
-   * identical to the operator, and the panel is required to say which league
-   * could not be loaded.
-   */
   async listTeams(league: LeagueId): Promise<ScoreFavourite[]> {
     const hit = this.teamCache.get(league);
     if (hit && Date.now() - hit.at < TEAM_CACHE_MS) return hit.teams;

@@ -1,14 +1,3 @@
-// scores-parse.ts — folding an ESPN scoreboard into our DTOs, and spotting a score.
-//
-// Pure, no I/O, no clock. Everything here is testable against a saved fixture,
-// which is the point: the two bugs that matter in this feature both live in this
-// file, and both are only visible against a real payload.
-//
-// ESPN's payload is an undocumented third-party shape that can change without
-// notice, and its `situation` object differs by sport. So every read is
-// defensive and every failure degrades to "score and status" rather than
-// throwing — but a payload that yields NOTHING is reported by the caller, never
-// swallowed.
 
 import type {
   LeagueId,
@@ -194,32 +183,13 @@ export function parseScoreboard(
   return sortGames(out);
 }
 
-/**
- * Stable order.
- *
- * ESPN does not promise events[] comes back the same way twice, and a stack of
- * cards that reshuffles under the operator between polls is unreadable. Start
- * time first because that is the order a person expects; eventId as the
- * tiebreak because a doubleheader's two games can share a listed start.
- */
 export function sortGames(games: readonly ScoreGameDTO[]): ScoreGameDTO[] {
   return [...games].sort(
     (x, y) => x.startsAt.localeCompare(y.startsAt) || x.eventId.localeCompare(y.eventId),
   );
 }
 
-/**
- * The diff key: ONE GAME'S ONE TEAM.
- *
- * Both halves are load-bearing.
- *
- *  - `teamId`, not `homeAway`, because home/away is a ROLE. Keying on it means a
- *    swap between two polls reads as both teams scoring.
- *  - `eventId`, not the team alone, because two teams can play each other twice
- *    in a day. A real BOS @ NYY doubleheader is in the test fixture, and a
- *    team-keyed diff reports phantom scores in both directions on every poll of
- *    it, forever.
- */
+/** Use eventId:teamId because a followed team can play a doubleheader. */
 function keyOf(eventId: string, teamId: string): string {
   return `${eventId}:${teamId}`;
 }
@@ -270,29 +240,7 @@ export function diffScores(
   return events;
 }
 
-/**
- * Is this snapshot worth an SSE frame?
- *
- * StatusIntegration.emitIfChanged compares the DTO's keys SHALLOWLY, and on this
- * DTO that is always true: `games` is a freshly built array on every poll and
- * `fetchedAt` is a new timestamp by definition. Left to the base class, a
- * 25-second poll would be a 25-second broadcast to every display — precisely
- * what the house broadcast-on-change rule exists to prevent. So the scores
- * service overrides it with this.
- *
- * `fetchedAt` is deliberately NOT a reason to broadcast. It moves every poll and
- * means nothing to a viewer on its own. It is still kept current on `last`, so
- * the hello burst hydrates a newly-connected display with an accurate one; a
- * long-connected display simply holds the timestamp of the last poll that
- * actually changed something. Staleness is signalled by `error`, which is
- * compared here.
- *
- * `games` is compared by serialisation rather than by a hand-written list of the
- * fields that matter. The base class's own comment records why: two integrations
- * carried hand-written field comparisons, and a list of field names is a list to
- * forget to extend the next time the DTO grows. The games array is a handful of
- * entries at a 25-second cadence, so the cost is irrelevant.
- */
+/** Compare games by JSON because each poll creates new DTOs. Ignore fetchedAt because it changes even when the scores do not. */
 export function scoresChanged(prev: ScoresStatusDTO, next: ScoresStatusDTO): boolean {
   return (
     prev.connected !== next.connected ||
