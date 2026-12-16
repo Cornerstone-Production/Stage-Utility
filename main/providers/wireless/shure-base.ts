@@ -393,7 +393,7 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
       // Format: SAMPLE {ch} ...
       const ch = parseInt(tokens[1] ?? "", 10);
       if (Number.isNaN(ch) || ch < 1) {
-        console.debug(`[shure:${this.id}] SAMPLE â unrecognized channel token: ${tokens[1]}`);
+        console.debug(`[shure:${this.id}] SAMPLE — unrecognized channel token: ${tokens[1]}`);
         return;
       }
       if (!this.ensureChannel(ch)) {
