@@ -97,21 +97,25 @@ class CalendarBroadcaster {
       this.trailingWanted = true;
       return await this.inFlight;
     }
-    this.inFlight = this.refreshUntilQuiet().finally(() => {
-      this.inFlight = null;
-    });
+    this.inFlight = this.refreshUntilQuiet();
     return await this.inFlight;
   }
 
   /** Read, and read once more if anything asked while that was happening. */
+  /** Clears inFlight in the same step as the last trailing check, so a refresh
+   *  arriving after it starts a pass rather than awaiting a finished one. */
   private async refreshUntilQuiet(): Promise<CalendarRefreshFailure[]> {
-    for (;;) {
-      this.trailingWanted = false;
-      const force = this.pendingForce;
-      this.pendingForce = false;
-      const failed = await this.readAndBroadcast(force);
-      if (!this.trailingWanted) return failed;
-      console.log("[calendar] a refresh arrived while one was running — folding it into one more pass");
+    try {
+      for (;;) {
+        this.trailingWanted = false;
+        const force = this.pendingForce;
+        this.pendingForce = false;
+        const failed = await this.readAndBroadcast(force);
+        if (!this.trailingWanted) return failed;
+        console.log("[calendar] a refresh arrived while one was running — folding it into one more pass");
+      }
+    } finally {
+      this.inFlight = null;
     }
   }
 
