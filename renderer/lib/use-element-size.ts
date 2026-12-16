@@ -58,7 +58,8 @@ export function observeResize(el: Element, onResize: (entry?: ResizeObserverEntr
     win?.addEventListener("resize", onWindowResize);
     return () => win?.removeEventListener("resize", onWindowResize);
   }
-  const ro = new ResizeObserver((entries) => onResize(entries[entries.length - 1]));
+  // `entries` is always a list in a browser; a test's stand-in may call with none.
+  const ro = new ResizeObserver((entries?: ResizeObserverEntry[]) => onResize(entries?.[entries.length - 1]));
   ro.observe(el);
   return () => ro.disconnect();
 }
