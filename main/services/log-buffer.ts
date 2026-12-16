@@ -4,11 +4,8 @@
 //
 // initLogCapture() must run BEFORE other modules log, so call it first in server.ts.
 //
-// Every record is one line: push() escapes control characters, and the console
-// write, the buffer and the disk sink all get that one escaped string. A newline,
-// carriage return or terminal escape in anything logged, from any file, shows as
-// `\n`, `\r`, `\x1b` rather than forging a second line on /log, in server.log or
-// on stdout.
+// One record is one line: push() escapes control characters, and the console
+// write, the buffer and the disk sink all get that one escaped string.
 
 import { escapeControl } from "./scrub.js";
 
@@ -62,8 +59,8 @@ function push(level: LogLevel, msg: string, t: string): LogLine {
   return line;
 }
 
-/** A console call's arguments as one string, joined as /log has always shown
- *  them: no format-string substitution, an Error as its stack. */
+/** A console call's arguments joined as /log shows them: no `%s` substitution,
+ *  an Error as its stack. */
 function render(args: unknown[]): string {
   try {
     return args
@@ -77,9 +74,8 @@ function render(args: unknown[]): string {
   }
 }
 
-/** Push first, unconditionally: the buffer is what /log reads, and it must fill
- *  even when log-persist never got as far as installing its disk sink. Returns
- *  the escaped text, which is what the console writes too. */
+/** Push first: /log must fill even when log-persist never installed its sink.
+ *  Returns the escaped text, which the console writes too. */
 function record(level: LogLevel, args: unknown[]): string {
   const line = push(level, render(args), new Date().toISOString());
   try {

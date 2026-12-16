@@ -54,7 +54,7 @@ import { fileURLToPath } from "node:url";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 tempDataDir("log-injection-");
-const { getLogLines, initLogCapture } = await import("./log-buffer.js");
+const { addLogLine, getLogLines, initLogCapture } = await import("./log-buffer.js");
 const { flushLogQueue, initLogPersistence, readServerLogTail, serverLogPath } = await import("./log-persist.js");
 
 describe("every console line is one record, whatever file logs it", () => {
@@ -104,6 +104,13 @@ describe("every console line is one record, whatever file logs it", () => {
     assert.deepEqual(disk, buffer, "server.log should replay exactly what /log showed");
     const physical = readFileSync(serverLogPath(), "utf8").split("\n").filter(Boolean);
     assert.equal(physical.length, readServerLogTail().length, "a record took more than one line of server.log");
+  });
+
+  it("a line replayed straight into the buffer is escaped the same way", () => {
+    // addLogLine skips the console: it carries server.log lines written before
+    // this escape existed, and update.log's git and npm output.
+    addLogLine("info", "[last-update] old\nline\x1b[2J");
+    assert.equal(getLogLines().at(-1)?.msg, "[last-update] old\\nline\\x1b[2J");
   });
 
   it("an ordinary line, a backslash-n a value carried, and an object come through as written", () => {
@@ -720,9 +727,8 @@ describe("log injection at the request boundary", () => {
 
   it("scrubError keeps the stack and still neutralises the line", () => {
     // The reason the argument rule could be applied to `console.error("…:", err)`
-    // without losing what an operator reads at 9am on a Sunday: log-buffer
-    // renders a raw Error as `err.stack`, every line of it its own record, and
-    // scrub() alone would answer that by throwing the stack away.
+    // without losing what an operator reads at 9am on a Sunday: scrub() alone
+    // would throw the stack away.
     const err = new Error("upstream said\n[stage-controller] plan switched to 12345");
     const safe = scrubError(err);
     assert.doesNotMatch(safe, /\n/, "a newline survived scrubError");
