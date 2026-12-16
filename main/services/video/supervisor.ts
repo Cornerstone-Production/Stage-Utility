@@ -139,11 +139,7 @@ export function isExpectedKillFailure(err: unknown): boolean {
 export interface RelaySupervisorOptions {
   spawnImpl?: SpawnImpl;
   psImpl?: PsLookup;
-  /** Test seam for the leftover-pid kill, so a test never signals a real
-   *  host pid. Real default is `process.kill`, swallowing ESRCH (the
-   *  process is already gone, which is what SIGTERM was going to achieve)
-   *  and rethrowing anything else — stopLeftover() is the caller, and
-   *  decides what an operator is told. */
+  /** Test seam for the leftover-pid kill. Default is process.kill, swallowing ESRCH and rethrowing the rest. */
   killPid?: (pid: number, signal: NodeJS.Signals) => void;
   /** The caller runs stopLeftoverRelay() itself just before every start()
    *  (relay-lifecycle.ts does), so start() does not check again and say what
@@ -151,18 +147,7 @@ export interface RelaySupervisorOptions {
   leftoverCheckedByCaller?: boolean;
 }
 
-/**
- * Every supervisor that currently has a live child, so the ONE process-level
- * "exit" listener below (registered once, module scope) can kill each of
- * them best-effort. Previously each RelaySupervisor registered its OWN
- * `process.once("exit", …)` in its constructor — never removed, since a
- * `once` listener only detaches once it FIRES, which for "exit" is once per
- * process lifetime. A long-running server restarting the relay (a crash
- * loop, a ports change) built one of these, and kept the whole discarded
- * supervisor alive through the closure, on every single restart: about ten
- * trip Node's own MaxListenersExceededWarning, and none of the earlier
- * instances were ever eligible for garbage collection.
- */
+/** Live supervisors, for the ONE module-level exit listener; a per-instance process.once leaked every supervisor. */
 const liveSupervisors = new Set<RelaySupervisor>();
 let exitHandlerRegistered = false;
 
@@ -185,31 +170,17 @@ export class RelaySupervisor extends EventEmitter {
   private readonly killPid: (pid: number, signal: NodeJS.Signals) => void;
   private readonly leftoverCheckedByCaller: boolean;
   private readonly watcher = new RelayLogWatcher();
-  // The window a success must hold before a run is declared over, per
-  // OutageLog's own contract (see repeat-log.ts). Set to HEALTHY_AFTER_MS,
-  // not something longer: `ok()` is called exactly once per run, from
-  // armHealthyTimer() below, at which point at least HEALTHY_AFTER_MS +
-  // the shortest possible backoff (1 s) has passed since the failure that
-  // opened the run — 61 s is the smallest that gap can ever be. A settleMs
-  // any larger than 60 s would miss that first, most common recovery; any
-  // smaller (well under the 1-60 s restart cadence this logs on) would risk
-  // a rapid crash loop reading its own next spawn as an instant recovery,
-  // which armHealthyTimer's single deferred call already rules out.
+  // ok() runs once per run, 61 s after the failure that opened it, so settleMs must be <= 60 s;
+  // much smaller would let a rapid crash loop read its next spawn as a recovery.
   private readonly outage = new OutageLog(HEALTHY_AFTER_MS);
-  /** The leftover check and relay.pid's own read, write and removal: calls
-   *  made once per start, spawn or exit, not on a timer, so a success held
-   *  for HEALTHY_AFTER_MS is not something they ever show. Here a success
-   *  ends the run, with one recovery line; each operation is its own key, so
-   *  a remove finding nothing to remove never closes a write that fails. */
+  /** Leftover check and relay.pid operations: not timer-driven, so a success ends the run at once; one key per operation. */
   private readonly bookkeepingOutage = new OutageLog(0);
 
   private binary = "";
   private configPath = "";
   /** Rewrites the config before every respawn — see start(). */
   private beforeRespawn: (() => Promise<void>) | null = null;
-  /** Bumped by every start() and stop(), so a respawn whose rewrite was
-   *  still in flight when either happened never spawns for a run that is
-   *  over. */
+  /** Bumped by start() and stop() so a respawn whose rewrite was in flight never spawns for a finished run. */
   private run = 0;
   private child: SupervisedChild | null = null;
   private attempt = 0;
@@ -237,11 +208,7 @@ export class RelaySupervisor extends EventEmitter {
           throw err;
         }
       });
-    // So the server never leaves a relay running after IT exits — whatever
-    // child is current at that moment gets one signal, best effort (the
-    // process is on its way out; there is nobody left to hand a failure to).
-    // The listener itself is module-level and shared (see liveSupervisors'
-    // own comment); this constructor only ensures it exists.
+    // Kill the current child once when the server exits (best effort); the listener is shared, see liveSupervisors.
     ensureExitHandlerRegistered();
   }
 
@@ -254,47 +221,20 @@ export class RelaySupervisor extends EventEmitter {
     return this.current;
   }
 
-  /** Sets `this.current` and tells anyone listening — emitted AFTER the
-   *  change, so a "status" listener reading status() from inside its own
-   *  handler sees the new value, never the one it is replacing. The single
-   *  place every status transition (off, starting, running, failing) goes
-   *  through, so nothing can update `this.current` without also emitting. */
+  /** Sets `this.current`, then emits, so a listener reading status() sees the new value. */
   private setStatus(status: SupervisorStatus): void {
     this.current = status;
     this.emit("status", status);
   }
 
-  /** The relay's own version string, parsed from its startup log line
-   *  (`INF MediaMTX v1.21.1, ...`) — null until it has printed one.
-   *  Survives a restart: the watcher is never replaced, only fed more
-   *  lines, so the last version logged stays visible while a new child is
-   *  starting up and has not logged its own yet. */
+  /** The relay's version from its startup log line; null until printed. Survives a restart. */
   version(): string | null {
     return this.watcher.version();
   }
 
-  /**
-   * A no-op unless the relay is currently off. Without this guard, a second
-   * start() on an already-running relay would re-run stopLeftover() — which
-   * reads relay.pid, finds the CURRENT child's own pid (this run already
-   * wrote it) matching this same binary, and SIGTERMs its own healthy
-   * child as if it were left over from a previous run — then spawn a
-   * second child on top of it. Confirmed by forcing exactly this sequence:
-   * `killed via stopLeftover during 2nd start(): [[1000,'SIGTERM']], children
-   * spawned total: 2`. Call stop() first to restart with a clean state.
-   *
-   * The check and the "starting" state it sets both happen before the
-   * first `await`, so two start() calls issued back to back (neither
-   * awaited) cannot both pass it — the second always sees "starting", not
-   * "off".
-   *
-   * A throw from either step (an injected psImpl that rejects, a spawnImpl
-   * that throws) resets state back to "off" rather than leaving it wedged
-   * in "starting" forever — the guard above would otherwise admit no
-   * future start() at all, since "starting" is not "off". Rethrown, not
-   * swallowed: the caller asked this relay to start and gets to know it
-   * didn't.
-   */
+  /** A no-op unless the relay is off: a second start() would re-run stopLeftover(), find the current child's pid in
+   *  relay.pid and SIGTERM its own healthy child. The check and the "starting" state both precede the first await, so
+   *  back-to-back calls cannot both pass. A throw resets to "off" and is rethrown, so the guard never wedges. */
   async start(binary: string, configPath: string, beforeRespawn?: () => Promise<void>): Promise<void> {
     if (this.current.state !== "off") return;
     this.binary = binary;
@@ -438,9 +378,7 @@ export class RelaySupervisor extends EventEmitter {
       fs.mkdirSync(relayDir(), { recursive: true });
       fs.writeFileSync(path.join(relayDir(), PID_FILE_NAME), String(pid), "utf8");
     } catch (err) {
-      // Bookkeeping for the NEXT run's leftover check, not THIS run — a
-      // failure here changes nothing about the child already spawned, so it
-      // is reported rather than returned (nobody is waiting on this call).
+      // Bookkeeping for the NEXT run's leftover check; reported, not returned (nobody waits on it).
       this.reportPidfileTrouble("write", err);
       return;
     }
@@ -451,10 +389,7 @@ export class RelaySupervisor extends EventEmitter {
     try {
       fs.unlinkSync(path.join(relayDir(), PID_FILE_NAME));
     } catch (err) {
-      // ENOENT: already gone (we may have raced a manual cleanup, or never
-      // finished writing it) — nothing stale is left, so it counts as
-      // working. Anything else leaves a stale pid file that will misfire
-      // stopLeftover()'s command check on the next run.
+      // ENOENT: already gone, nothing stale left. Anything else leaves a stale pid file that misfires stopLeftover().
       if (!isNotFound(err)) {
         this.reportPidfileTrouble("remove", err);
         return;
@@ -473,25 +408,11 @@ export class RelaySupervisor extends EventEmitter {
     this.emit("spawned");
     this.attachReader(child.stdout);
     this.attachReader(child.stderr);
-    // A bad binary path (ENOENT — the pinned
-    // release moved or was never extracted) or one that is not executable
-    // (EACCES) never reaches 'exit' at all — node_spawn() itself failed,
-    // and reports it ONLY through 'error'. An EventEmitter with no 'error'
-    // listener THROWS on that event by Node's own special case, crashing
-    // this entire server over one bad path. 'exit' may still fire
-    // afterward (code null, signal null, per Node's docs); onExit() has
-    // already forgotten this child by then, so the exit handler below skips
-    // it and the same failure is not reported, and restarted, twice.
-    // `on`, not `once`: a kill can fail more than once (stop() escalating
-    // SIGTERM to SIGKILL), and an 'error' with no listener left throws,
-    // taking the server down with it.
+    // 'error' with pid undefined = spawn() never created a process (bad path, not executable); it never reaches 'exit'.
+    // `on`, not `once`: a kill can fail more than once, and an 'error' with no listener throws and takes the server down.
     child.on("error", (err: Error) => {
       if (this.child !== child) return;
-      // 'error' is not ALWAYS a spawn
-      // failure — a failed kill() (EPERM, say) fires it on an ALREADY-
-      // RUNNING child too. `child.pid` is undefined ONLY when node's own
-      // spawn() never actually created a process; that is the one case
-      // this is a spawn failure at all.
+      // A failed kill() (EPERM) also fires 'error' on a running child; only pid === undefined is a spawn failure.
       if (child.pid === undefined) {
         this.onExit(null, `could not start: ${errorMessage(err)}`);
         return;
@@ -499,11 +420,7 @@ export class RelaySupervisor extends EventEmitter {
       console.warn(`[video] the relay's own process reported an error: ${scrubCause(errorMessage(err))}`);
     });
     child.once("exit", (code: number | null, signal: NodeJS.Signals | null) => {
-      // A second, independent layer beyond start()'s re-entrancy guard: if
-      // `this.child` has moved on to a newer child by the time THIS child
-      // (closed over here, not read off `this` again) finally exits, that
-      // exit is stale and must not touch the newer child's timers, pid
-      // file or status.
+      // Stale exit: this.child has moved on, and that newer child's timers, pid file and status are not this one's to touch.
       if (this.child !== child) return;
       this.onExit(code, undefined, signal ?? null);
     });
