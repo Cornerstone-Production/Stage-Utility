@@ -55,6 +55,16 @@ AUTOMATION_ACTIONS["test.fail"] = {
   run: async () => ({ ok: false, detail: "the timer is idle, so there is no next person" }),
 };
 
+AUTOMATION_ACTIONS["test.throws"] = {
+  id: "test.throws",
+  label: "Throws (test only)",
+  help: "test",
+  params: [],
+  run: async () => {
+    throw new Error("kaboom");
+  },
+};
+
 const NOW = Date.parse("2026-07-26T10:00:00Z");
 // Item mode always carries the live item's id (pco-live.ts getLive).
 const live = (mode: string) => ({ mode, currentItemId: mode === "item" ? "i1" : null, currentItemTitle: null, serviceTimeId: "st1" });
@@ -143,6 +153,16 @@ describe("suppression", () => {
     assert.match(suppressed[0].detail, /cooldown/i, "the reason must be visible, not silent");
     // Fired at +1000, refused at +3000: 60s less the 2s between them.
     assert.equal(suppressed[0].detail, "cooldown (58s remaining)");
+  });
+
+  test("a provider that throws fails its own rule, and the log names why it ran", async () => {
+    await ruleFiringOnServiceStart({ action: { id: "test.throws", params: {} } });
+    await automationEngine.__handleBroadcast("pco:live", live("preservice"), NOW);
+    await automationEngine.__handleBroadcast("pco:live", live("item"), NOW + 1000);
+    const entries = automationLog.list();
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0]!.outcome, "failed");
+    assert.equal(entries[0]!.detail, "kaboom (trigger)");
   });
 
   test("a rule naming an action that does not exist logs the bare refusal, without a reason suffix", async () => {
