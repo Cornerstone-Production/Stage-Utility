@@ -378,18 +378,28 @@ function whileLeaving(path: string, init?: RequestInit): RequestInit | undefined
   return { ...init, keepalive: true };
 }
 
-async function sendAsAsked<T>(path: string, init?: RequestInit): Promise<T> {
-  let res: Response;
+/**
+ * fetch `path`, giving up after `timeoutMs` unless `init` brings a signal of its own.
+ * The one place a request's timeout is armed and read: running out of time rejects
+ * with `onTimeout`'s Error (by default "Request to <path> timed out", which
+ * isTimeoutError recognises), any other failure as it came.
+ */
+export async function fetchWithin(
+  path: string,
+  init: RequestInit,
+  timeoutMs: number,
+  onTimeout: (cause: unknown) => Error = (cause) => timeoutError(path, cause),
+): Promise<Response> {
   try {
-    res = await fetch(path, {
-      ...whileLeaving(path, init),
-      headers: { "Content-Type": "application/json", ...init?.headers },
-      signal: init?.signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
+    return await fetch(path, { ...init, signal: init.signal ?? AbortSignal.timeout(timeoutMs) });
   } catch (err) {
-    if (err instanceof DOMException && err.name === "TimeoutError") throw timeoutError(path, err);
+    if (err instanceof DOMException && err.name === "TimeoutError") throw onTimeout(err);
     throw err;
   }
+}
+
+async function sendAsAsked<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetchWithin(path, { ...whileLeaving(path, init), headers: { "Content-Type": "application/json", ...init?.headers } }, REQUEST_TIMEOUT_MS);
   // Carry the status and any machine-readable `code` on the Error. Callers that
   // only interpolate the message are unaffected, but one that has to tell a
   // conflict from a failure (a 409 is a choice, not an error) now can.
@@ -407,13 +417,7 @@ const DOWNLOAD_TIMEOUT_MS = 120_000;
  * to the route and showing its JSON in place of the page.
  */
 export async function fetchDownload(path: string, fallback: string): Promise<{ filename: string; blob: Blob }> {
-  let res: Response;
-  try {
-    res = await fetch(path, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
-  } catch (err) {
-    if (err instanceof DOMException && err.name === "TimeoutError") throw timeoutError(path, err);
-    throw err;
-  }
+  const res = await fetchWithin(path, {}, DOWNLOAD_TIMEOUT_MS);
   if (!res.ok) throw httpError(res.status, res.statusText, await errorBody(res));
   const named = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") ?? "");
   return { filename: named?.[1] ?? fallback, blob: await res.blob() };
