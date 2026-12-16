@@ -234,9 +234,7 @@ class OscManager {
       try {
         this.sendSocket.close();
       } catch {
-        // Deliberate, and the same shape closeRecv() has always had: this runs
-        // during shutdown, dgram throws only when the socket is already closed,
-        // and there is no caller left who could act on it.
+        // Shutdown: dgram throws only when already closed, and no caller is left to act on it.
       }
       this.sendSocket = null;
     }
