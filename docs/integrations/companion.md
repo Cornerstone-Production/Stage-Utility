@@ -651,9 +651,12 @@ rule shows *Learning: watching N candidates*.
 **What it needs from you: press the pair on, and press it off.** The two values
 are not guessed. After a press that really reached a device, each candidate is
 read at the start of the eight-second [settle window](#the-settle-window) and
-again as it moves. A candidate that moved after an ON press *and* after an OFF
+every second until it ends, and the last reading is the value the device
+settled to. A candidate that moved after an ON press *and* after an OFF
 press, to two values and never a third, becomes the binding — with the value
-seen after ON as the on value and the one after OFF as the off value. The order
+settled to after ON as the on value and the one after OFF as the off value. A
+value a device only passes through inside one window (a recorder's `Starting`
+between `Stopped` and `Recording`) is not one of the two. The order
 of the two presses does not matter, and they can be days apart.
 
 Where more than one candidate qualifies, a `power` name wins, then a `status`
