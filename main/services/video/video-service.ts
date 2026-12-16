@@ -89,12 +89,12 @@ function tooManyFeeds(adding: number): string {
 }
 
 /** Undoes a failed write, then rethrows the write's own error. An undo that
- *  fails too is logged with what it left behind, never thrown in its place. */
-async function undoThenRethrow(err: unknown, undo: () => Promise<unknown>, tag: "video" | "video-import", leftBehind: string): Promise<never> {
+ *  fails too goes to `undoFailed` (the caller's log line), never thrown in its place. */
+async function undoThenRethrow(err: unknown, undo: () => Promise<unknown>, undoFailed: (why: string) => void): Promise<never> {
   try {
     await undo();
   } catch (undoErr) {
-    console.warn(`[${tag}] ${scrub(leftBehind)}: ${scrubCause(errorMessage(undoErr))}`);
+    undoFailed(errorMessage(undoErr));
   }
   throw err;
 }
@@ -1856,8 +1856,7 @@ class VideoService {
       await undoThenRethrow(
         err,
         () => videoFeedsStore.update((current) => ({ ...current, feeds: feedsOf(current).filter((f) => f.id !== added.id) })),
-        "video",
-        `${added.name}: its password could not be saved, and taking the feed back out failed, so it is stored without one`,
+        (why) => console.warn(`[video] ${scrub(added.name)}: its password could not be saved, and taking the feed back out failed, so it is stored without one: ${scrubCause(why)}`),
       );
     }
     await this.publish();
@@ -1910,8 +1909,8 @@ class VideoService {
       }));
     } catch (err) {
       if (clearedForMove) {
-        await undoThenRethrow(err, () => this.setFeedPassword(id, stored!), "video",
-          `${existing.name}: the edit could not be saved, and putting back the password it cleared failed, so the feed has none`);
+        await undoThenRethrow(err, () => this.setFeedPassword(id, stored!), (why) =>
+          console.warn(`[video] ${scrub(existing.name)}: the edit could not be saved, and putting back the password it cleared failed, so the feed has none: ${scrubCause(why)}`));
       }
       throw err;
     }
@@ -2221,8 +2220,8 @@ class VideoService {
         return { ...current, feeds: next };
       });
     } catch (err) {
-      await undoThenRethrow(err, () => restoreCleared(() => false), "video-import",
-        "import failed, and putting back the passwords cleared for moved feeds failed, so some feeds have none");
+      await undoThenRethrow(err, () => restoreCleared(() => false), (why) =>
+        console.warn(`[video-import] import failed, and putting back the passwords cleared for moved feeds failed, so some feeds have none: ${scrubCause(why)}`));
     }
     if (landed.length === 0 && adds > 0) {
       await restoreCleared(() => false);
