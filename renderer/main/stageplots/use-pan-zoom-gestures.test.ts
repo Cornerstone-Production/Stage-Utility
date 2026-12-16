@@ -60,3 +60,21 @@ describe("pointers", () => {
     assert.equal(hook.result.current.view.w, zoomed.w, "the drag zoomed: it ran the pinch branch");
   });
 });
+
+describe("the wheel", () => {
+  test("a line-mode ctrl-wheel notch zooms by a usable amount", () => {
+    const { svg, hook } = setup();
+    act(() => {
+      svg.dispatchEvent(new window.WheelEvent("wheel", { deltaY: -3, deltaMode: 1, ctrlKey: true, clientX: 250, clientY: 150, cancelable: true }));
+    });
+    assert.ok(hook.result.current.zoom > 1.05, `zoom only reached ${hook.result.current.zoom}`);
+  });
+
+  test("a pixel-mode wheel is unchanged", () => {
+    const { svg, hook } = setup();
+    act(() => {
+      svg.dispatchEvent(new window.WheelEvent("wheel", { deltaY: -100, deltaMode: 0, ctrlKey: true, clientX: 250, clientY: 150, cancelable: true }));
+    });
+    assert.ok(Math.abs(hook.result.current.zoom - Math.exp(0.3)) < 1e-9);
+  });
+});

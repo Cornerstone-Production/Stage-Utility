@@ -28,6 +28,8 @@ export interface View {
 export const MAX_ZOOM = 8;
 /** What one press of zoom in or out multiplies the zoom by. */
 export const ZOOM_STEP = 1.25;
+/** Pixels in one line of a line-mode wheel. */
+const WHEEL_LINE_PX = 16;
 
 
 export function fitView(full: { w: number; h: number }): View {
@@ -96,15 +98,19 @@ export function usePanZoom(svgRef: RefObject<SVGSVGElement | null>, fullW: numbe
     const onWheel = (e: WheelEvent) => {
       const m = measure();
       if (!m) return;
+      // Firefox's mouse wheel reports lines, not pixels (deltaMode 1; 2 is pages).
+      const px = e.deltaMode === 1 ? WHEEL_LINE_PX : e.deltaMode === 2 ? m.r.height : 1;
+      const dx = e.deltaX * px;
+      const dy = e.deltaY * px;
       const v = viewRef.current;
       const full = fullRef.current;
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
         const at = { x: v.x + (e.clientX - m.r.left) * m.k, y: v.y + (e.clientY - m.r.top) * m.k };
-        setView(zoomView(v, full, Math.exp(-e.deltaY * 0.003), at));
+        setView(zoomView(v, full, Math.exp(-dy * 0.003), at));
       } else if (v.w < full.w) {
         e.preventDefault();
-        setView(panView(v, full, -e.deltaX * m.k, -e.deltaY * m.k));
+        setView(panView(v, full, -dx * m.k, -dy * m.k));
       }
     };
     // Not React's onWheel: that listener is passive and cannot stop the page scrolling.
