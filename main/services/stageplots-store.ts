@@ -32,6 +32,7 @@ import { errorMessage } from "./errors.js";
 import { isRecord } from "../types/is-record.js";
 import { asArray, asObject, checked, refuse, required, textList, uniqueIds } from "./restore-check.js";
 import { scrub } from "./scrub.js";
+import { CONVERTED_LONG_EDGE } from "./stageplots-convert.js";
 import { fitToHeight, plotHeight, sortPending } from "./stageplots-doc.js";
 import { checkId, checkItems, text } from "./stageplot-items.js";
 
@@ -534,6 +535,57 @@ export function applyOverride(
   return done({ ...doc, overrides: current ? doc.overrides.map((o, i) => (i === at ? next : o)) : sortOverrides([...doc.overrides, next]) });
 }
 
+/** The largest value a stored background may carry in each size field: what an upload can make. */
+const BACKGROUND_MAX = {
+  width: CONVERTED_LONG_EDGE,
+  height: CONVERTED_LONG_EDGE,
+  convertedBytes: STAGEPLOT_LIMITS.imageBytes,
+  originalBytes: STAGEPLOT_LIMITS.pdfBytes,
+  pages: STAGEPLOT_LIMITS.pdfPages,
+};
+
+/**
+ * A backup can carry sizes no upload makes (a 1e12-unit plot, which the public page is then
+ * sent). Every whole-number size over what an upload can produce is brought down to it, and
+ * said once on [stageplots]; the restore is not refused for it. Anything that is not a whole
+ * number is left for checkStagePlotsDoc to refuse.
+ */
+function fitBackgrounds<T extends StagePlotsDoc>(doc: T): T {
+  if (!Array.isArray(doc.backgrounds)) return doc;
+  const fitted: string[] = [];
+  const cap = (v: unknown, max: number, mark: () => void): unknown => {
+    if (typeof v !== "number" || !Number.isInteger(v) || v <= max) return v;
+    mark();
+    return max;
+  };
+  const backgrounds = doc.backgrounds.map((b) => {
+    if (!isRecord(b) || !isRecord(b.converted) || !isRecord(b.original)) return b;
+    let changed = false;
+    const mark = () => {
+      changed = true;
+    };
+    const next = {
+      ...b,
+      original: { ...b.original, bytes: cap(b.original.bytes, BACKGROUND_MAX.originalBytes, mark) },
+      converted: {
+        ...b.converted,
+        width: cap(b.converted.width, BACKGROUND_MAX.width, mark),
+        height: cap(b.converted.height, BACKGROUND_MAX.height, mark),
+        bytes: cap(b.converted.bytes, BACKGROUND_MAX.convertedBytes, mark),
+      },
+      pdfPage: cap(b.pdfPage, BACKGROUND_MAX.pages, mark),
+      pdfPages: cap(b.pdfPages, BACKGROUND_MAX.pages, mark),
+    };
+    if (!changed) return b;
+    fitted.push(scrub(String(b.id)));
+    return next as unknown as typeof b;
+  });
+  if (fitted.length === 0) return doc;
+  console.warn(`[stageplots] ${fitted.length} background(s) (${fitted.join(", ")}) carried a size larger than an upload can make; fitted to the largest that can be`);
+  return { ...doc, backgrounds } as T;
+}
+
+
 /**
  * A document as read from disk, with `overrides` as a list: a file saved
  * before overrides existed has no key for them and reads as []. One whose
@@ -571,6 +623,7 @@ export function normalizeStagePlots(doc: StagePlotsDoc): StagePlotsDoc {
       }),
     };
   }
+  out = fitBackgrounds(out);
   const pending = (out as { pendingRemovals?: unknown }).pendingRemovals;
   if (pending === undefined) out = { ...out, pendingRemovals: [] };
   // Never read as none: each may be a link still live on a page, and forgetting it would leave

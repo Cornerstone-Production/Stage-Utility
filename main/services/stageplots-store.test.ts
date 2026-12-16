@@ -19,7 +19,8 @@ const {
   readOverrideChange,
   normalizeStagePlots,
 } = await import("./stageplots-store.js");
-const { SYMBOL_KINDS } = await import("../types/stageplots.js");
+const { SYMBOL_KINDS, STAGEPLOT_LIMITS } = await import("../types/stageplots.js");
+const { CONVERTED_LONG_EDGE } = await import("./stageplots-convert.js");
 const { restoreCheckFor } = await import("./store-registry.js");
 
 const HASH = "0123456789abcdef";
@@ -72,6 +73,27 @@ describe("stageplots store restore check", () => {
     assert.equal(out.venues[0].name, "Main\nroom");
     assert.equal(out.plots[0].name, "Standard\r\nplot");
     assert.equal(out.backgrounds[0].name, "Plan\t1");
+  });
+
+  test("a restored background with a size no upload makes is fitted, not refused, and the log says so", async (t) => {
+    const doc = goodDoc();
+    Object.assign(doc.backgrounds[0].converted, { width: 1e12, height: 1e12, bytes: 1e12 });
+    Object.assign(doc.backgrounds[0], { pdfPage: 1e9, pdfPages: 1e9 });
+    doc.backgrounds[0].original.bytes = 1e12;
+    const logged = captureConsole(t, "warn");
+    const check = restoreCheckFor("stageplots.json");
+    assert.ok(check);
+    const r = await check(doc);
+    assert.ok(r.ok, "the restore was refused");
+    const b = (r.value as typeof doc).backgrounds[0];
+    assert.deepEqual(
+      [b.converted.width, b.converted.height, b.converted.bytes, b.original.bytes, b.pdfPage, b.pdfPages],
+      [CONVERTED_LONG_EDGE, CONVERTED_LONG_EDGE, STAGEPLOT_LIMITS.imageBytes, STAGEPLOT_LIMITS.pdfBytes, STAGEPLOT_LIMITS.pdfPages, STAGEPLOT_LIMITS.pdfPages],
+    );
+    assert.deepEqual(
+      logged.filter((l) => l.startsWith("[stageplots] ")),
+      ["[stageplots] 1 background(s) (b-1) carried a size larger than an upload can make; fitted to the largest that can be"],
+    );
   });
 
   test("restore check accepts the empty doc", () => {
