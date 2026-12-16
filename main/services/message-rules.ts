@@ -1,9 +1,6 @@
 // message-rules.ts — what stage messages refuse, said once.
 //
-// The messaging config (messaging-store.ts) and a send (messages-service.ts) both
-// take text off the wire and both refuse it the same way: not text, empty once
-// trimmed, too long. They used to say so twice with two classes for the same
-// thing; routes answer both as a 400 with the reason, so there is one.
+// Shared by messaging-store and messages-service; routes answer MessageRefused 400.
 
 /**
  * The caller's mistake rather than ours: a body the rules refuse. Routes answer
