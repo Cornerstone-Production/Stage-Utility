@@ -192,7 +192,7 @@ export const checklistTicksStore = {
    */
   async set(planId: string, key: string, done: boolean): Promise<void> {
     assertSafePlanId(planId);
-    if (key.length > MAX_TICK_KEY || /[\r\n]/.test(key)) throw new Refused(`a checklist row's key is one line of at most ${MAX_TICK_KEY} characters`);
+    if (done && (key.length > MAX_TICK_KEY || /[\r\n]/.test(key))) throw new Refused(`a checklist row's key is one line of at most ${MAX_TICK_KEY} characters`);
     return writes.enqueue(async () => {
       await ensureLoaded();
       if (done && cache.get(planId)?.has(key) !== true && (cache.get(planId)?.size ?? 0) >= MAX_TICKS_PER_PLAN) {

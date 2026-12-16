@@ -190,6 +190,10 @@ describe("a tick's key and count are bounded", () => {
     assert.deepEqual(checklistTicksStore.get("bound-1"), ["k".repeat(MAX_TICK_KEY)]);
   });
 
+  it("unticks a key of any shape: one ticked before the bound must still come off", async () => {
+    for (const key of ["a\nb", "k".repeat(MAX_TICK_KEY + 1)]) await checklistTicksStore.set("bound-old", key, false);
+  });
+
   it("refuses a new key past the per-plan count, but still unticks and re-ticks", async () => {
     for (let i = 0; i < MAX_TICKS_PER_PLAN; i++) await checklistTicksStore.set("bound-2", `row ${i}`, true);
     await assert.rejects(checklistTicksStore.set("bound-2", "one too many", true), (err) => err instanceof Refused && err.status === 400);
