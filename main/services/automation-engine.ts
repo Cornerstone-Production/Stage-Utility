@@ -45,6 +45,7 @@ import { boundCuePairs, cuePairs, stateBindingProblem } from "./cue-pairs.js";
 import {
   BUILTIN_ID_PREFIX,
   builtinCueRules,
+  builtinUnavailable,
   logBuiltinCues,
   reservedCueNames,
 } from "./builtin-cues.js";
@@ -97,7 +98,8 @@ export type CueBlockReason =
   | "once-per-service"
   | "condition-not-met"
   | "cooldown"
-  | "button-missing";
+  | "button-missing"
+  | "integration-offline";
 
 /**
  * What a call answers with. A STATUS plus a body, decided here rather than in
@@ -810,6 +812,12 @@ class AutomationEngine {
           return blocked("button-missing", missingSentence(f));
         }
       }
+
+      // A built-in whose integration is down (Next item with Planning Center
+      // disconnected): offered so the entity stays put, refused so nothing reaches
+      // an API that is not there. Same place and same reason as button-missing.
+      const offline = builtinUnavailable(r);
+      if (offline !== null) return blocked("integration-offline", offline);
 
       const ctx = this.conditionCtx();
       const failing = firstFailingCondition(r.conditions, ctx, now);

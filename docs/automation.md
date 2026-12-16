@@ -721,7 +721,7 @@ Buttons, which are momentary:
 |---|---|---|
 | `pvp_<layer>_clear` | takes everything off that layer | ProVideoPlayer is on |
 | `pvp_clear_workspace` | blanks every PVP layer at once | ProVideoPlayer is on |
-| `pco_advance` | steps Planning Center Live forward one item | Planning Center is connected |
+| `pco_advance` | steps Planning Center Live forward one item | Planning Center has credentials saved. While it is not connected the command stays listed as unavailable, and pressing it answers `409 integration-offline` |
 | `display_refresh` | reloads every display | always |
 
 Each switch reports what the gear is doing, from the same connection that drives
