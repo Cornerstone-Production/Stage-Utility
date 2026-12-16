@@ -224,6 +224,58 @@ describe("the published stage plots page", () => {
     assert.match(document.body.textContent ?? "", /New name/, "the older read, answering last, put its venue back");
   });
 
+  test("an index of the wrong shape says the plots could not be loaded, and the page does not throw", async () => {
+    const { shown: _shown, ...noShown } = index();
+    for (const bad of [
+      noShown,
+      index({ plots: [null] as unknown as PublishedVenue["plots"] }),
+      index({ name: 5 as unknown as string }),
+      index({ plan: { date: 7 } as unknown as PublishedVenue["plan"] }),
+      index({ timeZone: "Not/A_Zone" }),
+      ["not", "an", "index"],
+    ]) {
+      STORED.set("index", bad);
+      await mount();
+      assert.match(document.body.textContent ?? "", /The stage plots could not be loaded\./, JSON.stringify(bad));
+      cleanup();
+    }
+  });
+
+  test("a later index of the wrong shape keeps the venue it had", async () => {
+    await mount();
+    const { shown: _shown, ...noShown } = index({ name: "Broken" });
+    STORED.set("index", noShown);
+    await comeBack();
+    assert.equal(screen.getByRole("heading", { level: 1 }).textContent, "Room One");
+  });
+
+  test("a plot of the wrong shape is a plot that could not be read, not a blank page", async () => {
+    for (const items of [5, [null], [{ type: "box" }]]) {
+      STORED.set("plot/p-2", { ...plot("p-2", "Special", null), items });
+      await mount();
+      assert.equal(screen.getByRole("tab", { selected: true }).textContent, "Special");
+      assert.match(screen.getByRole("alert").textContent ?? "", /This plot could not be loaded\./, JSON.stringify(items));
+      cleanup();
+    }
+  });
+
+  test("a plot that still throws while it is drawn says the plots could not be loaded, and a good read brings them back", async () => {
+    // Item fields are the drawing's to read; one it cannot draw is caught around it.
+    const cable = { id: "c-1", type: "cable", x: 0, y: 0, w: 1, h: 1, rotation: 0, label: "", color: null, notes: "", inputs: [], points: 5, dashed: false };
+    STORED.set("plot/p-2", { ...plot("p-2", "Special", null), items: [cable] });
+    const errors = console.error;
+    console.error = () => {};
+    try {
+      await mount();
+      assert.match(document.body.textContent ?? "", /The stage plots could not be loaded\./);
+      STORED.set("plot/p-2", plot("p-2", "Special", null));
+      await comeBack();
+      assert.ok(document.querySelector('[data-id="i-p-2"]'), "a good read after a bad one did not draw the plot");
+    } finally {
+      console.error = errors;
+    }
+  });
+
   test("a link with nothing behind it says so, and asks for nothing more", async () => {
     STORED.clear();
     await mount();
