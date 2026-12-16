@@ -434,18 +434,29 @@ class SecretsStore {
   }
 
   /**
-   * Fill each slot that holds nothing, in one write, and leave alone any that holds
-   * something: decided on the blob as the write queue holds it, so a credential saved
-   * since the caller last read is never written over. For a restore putting back the
-   * credentials it cleared. Returns the slots left alone. Same contract as setSecret.
+   * Fill each field that holds nothing, in one write, and leave alone any that holds
+   * something: decided per field on the blob as the write queue holds it, so a
+   * credential saved since the caller last read is never written over, and a slot
+   * with one field saved keeps it while its other fields come back. For a restore
+   * putting back the credentials it cleared. Returns, by slot, the fields left
+   * alone (a slot with none is absent). Same contract as setSecret.
    */
-  async fillEmptySlots(entries: Record<string, Record<string, string>>): Promise<string[]> {
-    let kept: string[] = [];
+  async fillEmptySlots(entries: Record<string, Record<string, string>>): Promise<Map<string, string[]>> {
+    const kept = new Map<string, string[]>();
     await this.commit((blob) => {
-      const ids = Object.keys(entries);
-      kept = ids.filter((id) => (blob as Record<string, unknown>)[id] !== undefined);
-      const fill = ids.filter((id) => !kept.includes(id));
-      return fill.length === 0 ? null : fill.flatMap((id) => putSlot(blob, id, entries[id]!));
+      kept.clear();
+      let wrote = false;
+      const notes: string[] = [];
+      for (const [id, secrets] of Object.entries(entries)) {
+        const slot = textOf((blob as Record<string, unknown>)[id]);
+        const left = Object.entries(secrets).filter(([k]) => typeof slot[k] === "string");
+        const fill = Object.entries(secrets).filter(([k]) => typeof slot[k] !== "string");
+        if (left.length > 0) kept.set(id, left.map(([k]) => k));
+        if (fill.length === 0) continue;
+        wrote = true;
+        notes.push(...putSlot(blob, id, { ...slot, ...Object.fromEntries(fill) }));
+      }
+      return wrote ? notes : null;
     });
     return kept;
   }

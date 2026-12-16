@@ -313,7 +313,27 @@ describe("a restore that does not land", () => {
     assert.ok(saving, "precondition: the password was saved inside the restore");
     assert.equal(err.status, 503);
     assert.deepEqual(await secretsStore.getSecrets("obs"), { password: "typed-during-restore" }, "the put-back wrote the old OBS password over the one saved during the restore");
-    assert.match(err.message, /The stored credentials of obs were saved again while it ran and are kept as saved, not put back/);
+    assert.match(err.message, /The stored credentials of obs \(password\) were saved again while it ran and are kept as saved, not put back/);
+  });
+
+  test("puts back the field of a slot the operator did not save, and keeps the one they did", async () => {
+    // A slot of two fields; only the password is saved again while the restore rolls back.
+    await secretsStore.setSecrets("obs", { user: "obs-user", password: "obs-password" });
+    let saving: Promise<void> | undefined;
+    const err = await errorOf(
+      failRenames(
+        (to) => {
+          if (path.basename(to) === "saved-colors.json") saving ??= secretsStore.setSecret("obs", "password", "typed-during-restore");
+          return path.basename(to) === "saved-colors.json";
+        },
+        () => configSnapshot.apply(bundle).then(() => undefined),
+      ),
+    );
+    await saving;
+    assert.ok(saving, "precondition: the password was saved inside the restore");
+    assert.deepEqual(await secretsStore.getSecrets("obs"), { user: "obs-user", password: "typed-during-restore" }, "the user name was lost with the slot, or the new password was written over");
+    assert.match(err.message, /The stored credentials of obs \(password\) were saved again while it ran and are kept as saved, not put back/);
+    assert.doesNotMatch(err.message, /user\)|\(user|, user/, "the reply named the field that was put back as kept");
   });
 
   test("keeps a credential cleared while its file could not be put back, and says so", async () => {
