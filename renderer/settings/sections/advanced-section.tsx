@@ -917,6 +917,7 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
   });
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["config:listSnapshots"] });
@@ -931,11 +932,16 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
   async function download() {
     // Fetched, not navigated to: a refusal (a restore landing, a backup that cannot
     // be read) is a toast with the server's reason, not its JSON in place of the page.
+    // The button is held while it runs: a config with every image is slow on a Pi, and
+    // a second click would build a second one.
+    setDownloading(true);
     try {
       const { filename, blob } = await fetchDownload("/api/config/export", "stage-utility-config.json");
       downloadBlob(filename, blob);
     } catch (e) {
       reportFailure("config-snapshot", "download the config", e);
+    } finally {
+      setDownloading(false);
     }
   }
 
@@ -1031,8 +1037,8 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
           </FieldContent>
 
           <div className="flex flex-wrap gap-2">
-            <Button variant="filled" size="small" onClick={download}>
-              <DlIcon className="size-3.5 text-gray-9" /> Download config
+            <Button variant="filled" size="small" onClick={download} disabled={downloading}>
+              <DlIcon className="size-3.5 text-gray-9" /> {downloading ? "Downloading…" : "Download config"}
             </Button>
             <Button variant="filled" size="small" onClick={() => fileRef.current?.click()}>
               <UploadIcon className="size-3.5 text-gray-9" /> Upload &amp; restore

@@ -72,9 +72,11 @@ function mount() {
 }
 
 /** Click Download config, with the anchor's click recorded. jsdom cannot spy on
- *  location.assign (it is unforgeable), so a navigation shows as no fetch of the route. */
-async function clickDownload() {
+ *  location.assign (it is unforgeable), so a navigation shows as no fetch of the route.
+ *  `during` runs after the click, with the stubs still in place. */
+async function clickDownload(during?: () => Promise<void>) {
   const saved: string[] = [];
+  const revoked: string[] = [];
   const realClick = window.HTMLAnchorElement.prototype.click;
   const url = URL as unknown as { createObjectURL: unknown; revokeObjectURL: unknown };
   const realCreate = url.createObjectURL;
@@ -83,13 +85,14 @@ async function clickDownload() {
     saved.push(this.download);
   };
   url.createObjectURL = () => "blob:config";
-  url.revokeObjectURL = () => undefined;
+  url.revokeObjectURL = (u: string) => void revoked.push(u);
   try {
     mount();
     await settle();
     fireEvent.click(await eventually(() => screen.getByRole("button", { name: /Download config/ })));
     await settle();
-    return { saved };
+    await during?.();
+    return { saved, revoked };
   } finally {
     window.HTMLAnchorElement.prototype.click = realClick;
     url.createObjectURL = realCreate;
@@ -116,7 +119,39 @@ describe("Download config", () => {
       headers: new Headers({ "Content-Disposition": 'attachment; filename="stage-utility-config-2026-12-16.json"' }),
       blob: async () => new Blob(["{}"], { type: "application/json" }),
     }));
-    const { saved } = await clickDownload();
+    const { saved, revoked } = await clickDownload();
     await eventually(() => assert.deepEqual(saved, ["stage-utility-config-2026-12-16.json"]));
+    assert.deepEqual(revoked, ["blob:config"], "the object URL was not revoked: every download would keep its file in memory");
+  });
+
+  test("the button is held, and says so, while the file is being fetched", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    stubFetch(() => ({
+      ok: true,
+      status: 200,
+      statusText: "OK",
+      headers: new Headers(),
+      blob: async () => {
+        await held;
+        return new Blob(["{}"], { type: "application/json" });
+      },
+    }));
+    const { saved } = await clickDownload(async () => {
+      const busy = await eventually(() => screen.getByRole("button", { name: /Downloading/ }));
+      assert.equal((busy as HTMLButtonElement).disabled, true, "a second click could start a second download");
+      fireEvent.click(busy);
+      await settle();
+      assert.equal(exports, 1, "a click while it ran started another download");
+      release();
+      await eventually(() => assert.equal((screen.getByRole("button", { name: /Download config/ }) as HTMLButtonElement).disabled, false, "the button stayed held after the file came back"));
+    });
+    assert.deepEqual(saved, ["stage-utility-config.json"]);
+  });
+
+  test("the button is free again after a refusal", async () => {
+    stubFetch(() => reply(503, { error: "unreadable" }));
+    await clickDownload();
+    await eventually(() => assert.equal((screen.getByRole("button", { name: /Download config/ }) as HTMLButtonElement).disabled, false));
   });
 });
