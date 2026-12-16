@@ -1,4 +1,4 @@
-// applyItemTimeEdits — an operator's item-timing corrections, over the raw record.
+// overlaidTimeline — an operator's item-timing corrections, over the raw record.
 //
 // Pure: nothing here touches the store, the disk or the broadcaster, so every
 // case runs the real function on a literal record.
@@ -12,7 +12,6 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  applyItemTimeEdits,
   bindItemTimeEdits,
   carryItemTimeEdits,
   overlaidTimeline,
@@ -67,16 +66,15 @@ const preroll = () =>
 const welcome = () =>
   item({ itemId: "wel-1", title: "Welcome", sequence: 1, startedAt: PREROLL_RECORDED_END, endedAt: "2026-09-17T20:31:22.000Z" });
 
-describe("applyItemTimeEdits", () => {
+describe("overlaidTimeline", () => {
   test("a record with no edits is unchanged", () => {
     const rec = record([preroll(), welcome()]);
-    const { record: out, orphaned } = applyItemTimeEdits(rec);
+    const out = overlaidTimeline(rec);
     assert.deepEqual(out.items, rec.items);
-    assert.deepEqual(orphaned, []);
   });
 
   test("an end override replaces the end and recomputes the duration", () => {
-    const { record: out } = applyItemTimeEdits(
+    const out = overlaidTimeline(
       record([preroll(), welcome()], [{ itemId: "vid-1", sequence: 0, endedAt: PREROLL_FIXED_END, editedAt: END }]),
     );
     assert.equal(out.items[0].endedAt, PREROLL_FIXED_END);
@@ -85,7 +83,7 @@ describe("applyItemTimeEdits", () => {
   });
 
   test("a start override replaces the start and recomputes the duration", () => {
-    const { record: out } = applyItemTimeEdits(
+    const out = overlaidTimeline(
       record([preroll()], [{ itemId: "vid-1", sequence: 0, startedAt: "2026-09-17T20:24:22.000Z", editedAt: END }]),
     );
     assert.equal(out.items[0].startedAt, "2026-09-17T20:24:22.000Z");
@@ -93,7 +91,7 @@ describe("applyItemTimeEdits", () => {
   });
 
   test("both fields at once", () => {
-    const { record: out } = applyItemTimeEdits(
+    const out = overlaidTimeline(
       record(
         [preroll()],
         [{ itemId: "vid-1", sequence: 0, startedAt: "2026-09-17T20:16:00.000Z", endedAt: "2026-09-17T20:18:00.000Z", editedAt: END }],
@@ -105,7 +103,7 @@ describe("applyItemTimeEdits", () => {
   });
 
   test("the recorded values are kept on the item, for the marker and Reset", () => {
-    const { record: out } = applyItemTimeEdits(
+    const out = overlaidTimeline(
       record([preroll()], [{ itemId: "vid-1", sequence: 0, endedAt: PREROLL_FIXED_END, editedAt: END }]),
     );
     assert.deepEqual(out.items[0].editedFrom, {
@@ -116,7 +114,7 @@ describe("applyItemTimeEdits", () => {
   });
 
   test("the neighbour does not move — the gap is left visible", () => {
-    const { record: out } = applyItemTimeEdits(
+    const out = overlaidTimeline(
       record([preroll(), welcome()], [{ itemId: "vid-1", sequence: 0, endedAt: PREROLL_FIXED_END, editedAt: END }]),
     );
     assert.equal(out.items[1].startedAt, PREROLL_RECORDED_END, "Welcome still starts when it started");
@@ -126,18 +124,18 @@ describe("applyItemTimeEdits", () => {
 
   test("the stored items are never mutated", () => {
     const rec = record([preroll()], [{ itemId: "vid-1", sequence: 0, endedAt: PREROLL_FIXED_END, editedAt: END }]);
-    applyItemTimeEdits(rec);
+    overlaidTimeline(rec);
     assert.equal(rec.items[0].endedAt, PREROLL_RECORDED_END, "the raw record still says what was recorded");
     assert.equal(rec.items[0].editedFrom, undefined);
   });
 
   test("clearing the override restores the recorded times", () => {
     const rec = record([preroll()], [{ itemId: "vid-1", sequence: 0, endedAt: PREROLL_FIXED_END, editedAt: END }]);
-    const edited = applyItemTimeEdits(rec).record;
+    const edited = overlaidTimeline(rec);
     assert.equal(edited.items[0].actualDurationSec, 120);
     // What setItemTimes stores on a clear: the entry is gone.
     delete edited.itemTimeEdits;
-    const cleared = applyItemTimeEdits(edited).record;
+    const cleared = overlaidTimeline(edited);
     assert.equal(cleared.items[0].endedAt, PREROLL_RECORDED_END);
     assert.equal(cleared.items[0].actualDurationSec, 682);
     assert.equal(cleared.items[0].editedFrom, undefined, "no stale marker left behind");
@@ -148,13 +146,13 @@ describe("applyItemTimeEdits", () => {
     // an overlaid record is what comes back in on the second edit. Applying over
     // it without undoing the first overlay would store 20:17 as "recorded" and
     // the operator's Reset would put back a time that never happened.
-    const first = applyItemTimeEdits(
+    const first = overlaidTimeline(
       record([preroll()], [{ itemId: "vid-1", sequence: 0, endedAt: PREROLL_FIXED_END, editedAt: END }]),
-    ).record;
-    const second = applyItemTimeEdits({
+    );
+    const second = overlaidTimeline({
       ...first,
       itemTimeEdits: [{ itemId: "vid-1", sequence: 0, endedAt: "2026-09-17T20:18:00.000Z", editedAt: END }],
-    }).record;
+    });
     assert.equal(second.items[0].endedAt, "2026-09-17T20:18:00.000Z");
     assert.equal(second.items[0].actualDurationSec, 180);
     assert.deepEqual(second.items[0].editedFrom, {
@@ -165,7 +163,7 @@ describe("applyItemTimeEdits", () => {
   });
 
   test("an override restating the recorded value does not mark the row edited", () => {
-    const { record: out } = applyItemTimeEdits(
+    const out = overlaidTimeline(
       record([preroll()], [{ itemId: "vid-1", sequence: 0, endedAt: PREROLL_RECORDED_END, editedAt: END }]),
     );
     assert.equal(out.items[0].editedFrom, undefined);
@@ -178,7 +176,7 @@ describe("applyItemTimeEdits", () => {
     // pacing readout that thinks the live item is done.
     const live = item({ itemId: "vid-1", title: "VIDEO: Pre-roll", sequence: 0, startedAt: PREROLL_START, endedAt: null });
     const rec = record([live], [{ itemId: "vid-1", sequence: 0, endedAt: PREROLL_FIXED_END, editedAt: END }]);
-    const { record: out } = applyItemTimeEdits(rec);
+    const out = overlaidTimeline(rec);
     assert.equal(out.items[0].endedAt, null, "the reopened item must stay open");
     assert.equal(out.items[0].actualDurationSec, null);
     assert.equal(out.items[0].editedFrom, undefined, "and must not read as edited");
@@ -187,7 +185,7 @@ describe("applyItemTimeEdits", () => {
 
   test("a reopened item still takes a START override", () => {
     const live = item({ itemId: "vid-1", sequence: 0, startedAt: PREROLL_START, endedAt: null });
-    const { record: out } = applyItemTimeEdits(
+    const out = overlaidTimeline(
       record([live], [{ itemId: "vid-1", sequence: 0, startedAt: "2026-09-17T20:16:00.000Z", editedAt: END }]),
     );
     assert.equal(out.items[0].startedAt, "2026-09-17T20:16:00.000Z");
@@ -200,7 +198,7 @@ describe("applyItemTimeEdits", () => {
     // already-corrected item as "what was recorded", so editedFrom held the
     // FIRST correction's values — Reset put back a time that never happened and
     // the tooltip named it as the recording.
-    const { record: out } = applyItemTimeEdits(
+    const out = overlaidTimeline(
       record([preroll()], [
         { itemId: "vid-1", sequence: 0, endedAt: PREROLL_FIXED_END, editedAt: END },
         { itemId: "vid-1", sequence: 0, endedAt: "2026-09-17T20:18:00.000Z", editedAt: END },
@@ -215,15 +213,15 @@ describe("applyItemTimeEdits", () => {
     );
   });
 
-  test("an edit naming a run the record no longer has is reported, not applied", () => {
-    const { record: out, orphaned } = applyItemTimeEdits(
+  test("an edit naming a run the record no longer has is not applied, and is kept", () => {
+    const out = overlaidTimeline(
       record([preroll()], [
         { itemId: "vid-1", sequence: 0, endedAt: PREROLL_FIXED_END, editedAt: END },
         { itemId: "gone", sequence: 7, endedAt: PREROLL_FIXED_END, editedAt: END },
       ]),
     );
     assert.equal(out.items[0].actualDurationSec, 120, "the edit that DOES match still applies");
-    assert.deepEqual(orphaned.map((e) => e.itemId), ["gone"]);
+    assert.equal(out.items.length, 1, "nothing was made up for the missing run");
     assert.equal(out.itemTimeEdits?.length, 2, "the orphan is kept, in case the run comes back");
   });
 
@@ -235,13 +233,13 @@ describe("applyItemTimeEdits", () => {
       ],
       [{ itemId: "song", sequence: 1, endedAt: "2026-09-17T21:02:00.000Z", editedAt: END }],
     );
-    const { record: out } = applyItemTimeEdits(rec);
+    const out = overlaidTimeline(rec);
     assert.equal(out.items[0].actualDurationSec, 300, "the first run is untouched");
     assert.equal(out.items[1].actualDurationSec, 120);
   });
 });
 
-describe("applyItemTimeEdits: a rebuild from events.csv keeps the edit", () => {
+describe("overlaidTimeline: a rebuild from events.csv keeps the edit", () => {
   const rows = (): EventRow[] => [
     { kind: "item", at: PREROLL_START, detail: "VIDEO: Pre-roll", itemId: "vid-1" },
     { kind: "item", at: PREROLL_RECORDED_END, detail: "Welcome", itemId: "wel-1" },
@@ -254,16 +252,16 @@ describe("applyItemTimeEdits: a rebuild from events.csv keeps the edit", () => {
     );
     const rebuilt = rebuildTimelineRecord(prior, rows());
     assert.equal(rebuilt.items[0].endedAt, PREROLL_RECORDED_END, "the rebuild itself is the raw rows");
-    const { record: out } = applyItemTimeEdits(rebuilt);
+    const out = overlaidTimeline(rebuilt);
     assert.equal(out.items[0].endedAt, PREROLL_FIXED_END, "a rebuild must not undo an operator's correction");
     assert.equal(out.items[0].actualDurationSec, 120);
   });
 
   test("rebuilding an OVERLAID record still rebuilds from the rows, not the edit", () => {
-    const prior = applyItemTimeEdits(
+    const prior = overlaidTimeline(
       record([preroll(), welcome()], [{ itemId: "vid-1", sequence: 0, endedAt: PREROLL_FIXED_END, editedAt: END }]),
-    ).record;
-    const out = applyItemTimeEdits(rebuildTimelineRecord(prior, rows())).record;
+    );
+    const out = overlaidTimeline(rebuildTimelineRecord(prior, rows()));
     assert.equal(out.items[0].actualDurationSec, 120);
     assert.deepEqual(out.items[0].editedFrom, {
       startedAt: PREROLL_START,
@@ -315,7 +313,7 @@ describe("carryItemTimeEdits: a rebuilt run list that differs from the stored on
     assert.equal(at2.itemId, "song", "precondition: the FIRST run now holds sequence 2");
     assert.equal(at2.startedAt, "2026-09-17T20:30:00.000Z", "precondition: and it is the first run, not the reprise");
 
-    const out = applyItemTimeEdits(rebuilt).record;
+    const out = overlaidTimeline(rebuilt);
     const runs = out.items.filter((i) => i.itemId === "song");
     assert.equal(runs.length, 2, "precondition: the rebuild produced both runs");
     assert.equal(runs[0].editedFrom, undefined, "the FIRST run was never corrected");
@@ -352,7 +350,7 @@ describe("carryItemTimeEdits: a rebuilt run list that differs from the stored on
       [{ itemId: "song", sequence: 3, endedAt: "2026-09-17T20:42:00.000Z", editedAt: END }],
       "the correction must be re-keyed onto Song's NEW sequence",
     );
-    const out = applyItemTimeEdits(rebuilt).record;
+    const out = overlaidTimeline(rebuilt);
     assert.equal(out.items[3].actualDurationSec, 120, "Song keeps its correction");
     assert.equal(out.items[2].editedFrom, undefined, "and Welcome, which took sequence 2, did not acquire one");
   });
@@ -367,7 +365,7 @@ describe("carryItemTimeEdits: a rebuilt run list that differs from the stored on
     );
     const rebuilt = rebuildTimelineRecord(prior, [row("2026-09-17T20:15:00.000Z", "Doors", "doors")]);
     assert.equal(rebuilt.itemTimeEdits, undefined, "nothing to apply it to, so it is not carried");
-    assert.deepEqual(applyItemTimeEdits(rebuilt).orphaned, [], "and it is gone, not left as a silent orphan");
+    assert.equal(overlaidTimeline(rebuilt).itemTimeEdits, undefined, "and it is gone, not left as a silent orphan");
   });
 
   test("a READ never logs — orphaning is reported where it happens", () => {
@@ -421,7 +419,7 @@ describe("bindItemTimeEdits / rekeyItemTimeEdits", () => {
     assert.deepEqual(orphaned, []);
     assert.deepEqual(rekeyed, [{ itemId: "b", sequence: 1, endedAt: "2026-09-17T21:02:00.000Z", editedAt: END }]);
     assert.equal(
-      applyItemTimeEdits({ ...target, items: merged, itemTimeEdits: rekeyed }).record.items[1].actualDurationSec,
+      overlaidTimeline({ ...target, items: merged, itemTimeEdits: rekeyed }).items[1].actualDurationSec,
       120,
     );
   });

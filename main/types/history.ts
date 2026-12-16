@@ -195,7 +195,7 @@ export interface ServiceTimelineItem {
    *  written before this was added; see rebuildTimelineRecord. */
   countedByOperator?: true;
   /** The recorded values an operator's time correction replaced. Set ONLY by
-   *  applyItemTimeEdits, never persisted: the store holds the raw item plus the
+   *  overlaidTimeline, never persisted: the store holds the raw item plus the
    *  record's `itemTimeEdits`, and this is how a read tells the UI which rows are
    *  edited and what they used to say. */
   editedFrom?: {

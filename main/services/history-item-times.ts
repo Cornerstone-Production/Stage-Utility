@@ -18,17 +18,6 @@ import type { ServiceItemTimeEdit, ServiceTimeline, ServiceTimelineItem } from "
 import { broadcast } from "./broadcaster.js";
 import { scrub } from "./scrub.js";
 
-/** What an overlay did, including what it could not place. */
-export interface ItemTimeOverlay {
-  /** The record as the operator should see it: raw items with the corrections on top. */
-  record: ServiceTimeline;
-  /** Edits whose (itemId, sequence) names no run in this record — a rebuild or a
-   *  merge moved the run out from under them. Returned rather than swallowed:
-   *  the caller decides whether to tell the operator, and the edit itself is
-   *  kept, so the run coming back restores the correction. */
-  orphaned: ServiceItemTimeEdit[];
-}
-
 /** A run's identity as a map key. JSON rather than a joined string: an itemId is
  *  a Planning Center value, and any separator picked by hand is a separator two
  *  different runs could collide on. (An earlier version used a literal NUL,
@@ -63,11 +52,14 @@ function rawItem(it: ServiceTimelineItem): ServiceTimelineItem {
   };
 }
 
-/** Pure overlay. Recomputes actualDurationSec from the effective stamps so Actual and overrun follow the edit. */
-export function applyItemTimeEdits(record: ServiceTimeline): ItemTimeOverlay {
+/** The record as the operator should see it: raw items with the corrections on
+ *  top. Pure. Recomputes actualDurationSec from the effective stamps so Actual
+ *  and overrun follow the edit. An edit naming a run the record no longer has is
+ *  not applied, and kept, so the run coming back restores the correction. */
+export function overlaidTimeline(record: ServiceTimeline): ServiceTimeline {
   const items = record.items.map(rawItem);
   const edits = record.itemTimeEdits ?? [];
-  if (edits.length === 0) return { record: { ...record, items }, orphaned: [] };
+  if (edits.length === 0) return { ...record, items };
 
   // At most ONE correction per run is applied, and it is the LAST.
   //
@@ -80,13 +72,9 @@ export function applyItemTimeEdits(record: ServiceTimeline): ItemTimeOverlay {
   const byRun = new Map<string, ServiceItemTimeEdit>();
   for (const e of edits) byRun.set(runKey(e), e);
 
-  const orphaned: ServiceItemTimeEdit[] = [];
   for (const edit of edits) {
     const i = items.findIndex((x) => x.itemId === edit.itemId && x.sequence === edit.sequence);
-    if (i < 0) {
-      orphaned.push(edit);
-      continue;
-    }
+    if (i < 0) continue; // no such run now
     if (byRun.get(runKey(edit)) !== edit) continue; // superseded
     const raw = items[i];
     const startedAt = edit.startedAt ?? raw.startedAt;
@@ -103,11 +91,7 @@ export function applyItemTimeEdits(record: ServiceTimeline): ItemTimeOverlay {
       editedFrom: { startedAt: raw.startedAt, endedAt: raw.endedAt, actualDurationSec: raw.actualDurationSec },
     };
   }
-  return { record: { ...record, items }, orphaned };
-}
-
-export function overlaidTimeline(record: ServiceTimeline): ServiceTimeline {
-  return applyItemTimeEdits(record).record;
+  return { ...record, items };
 }
 
 /** Every push of this channel carries the overlay. */
@@ -195,7 +179,7 @@ export function carryItemTimeEdits(
   const edits = prior.itemTimeEdits ?? [];
   if (edits.length === 0) return { edits: [], orphaned: [] };
 
-  // Keyed on the PRIOR numbering. Last wins, matching applyItemTimeEdits, so a
+  // Keyed on the PRIOR numbering. Last wins, matching overlaidTimeline, so a
   // record that somehow holds two edits for one run carries the same one that
   // was being applied rather than a different one.
   const byRun = new Map<string, ServiceItemTimeEdit>();

@@ -174,7 +174,7 @@ export function titleSlug(title: string, run = 0): string {
  * Carried from `prior`: identity, window, `pacingResetAt`, the operator's
  * per-item `counted` override (a statement about the PLAN item, so it lands on
  * every entry for that id) and `itemTimeEdits`. The corrections are carried,
- * never applied: they are an overlay read back on by `applyItemTimeEdits`
+ * never applied: they are an overlay read back on by `overlaidTimeline`
  * (history-item-times.ts), and an edit written into the items would be undone by
  * the next rebuild. Pass the STORED record as `prior`.
  */

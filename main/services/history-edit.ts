@@ -402,7 +402,7 @@ export const setItemTimes = oneEditAtATime(async function setItemTimes(
     refuseItemTimes(serviceKey, run, "That item is no longer in this recording — reload the service and try again.");
   }
 
-  // The last entry for this run wins, as in applyItemTimeEdits.
+  // The last entry for this run wins, as in overlaidTimeline.
   const forRun = (tl.itemTimeEdits ?? []).filter((e) => e.itemId === itemId && e.sequence === sequence);
   const prior = forRun[forRun.length - 1];
   const startedAt = "startedAt" in times ? (times.startedAt ?? undefined) : prior?.startedAt;
