@@ -68,100 +68,35 @@ export const PROBE_USER_AGENT = "stage-utility-upgrade-probe";
 
 const MAX_LINES = 100;
 
-/**
- * How old a finalised caption may be before it is dropped from the buffer and
- * skipped on backfill.
- *
- * This is live captions, not history — History has its own records, and a
- * caption older than a few hours on a display is never wanted there. A
- * service runs roughly ninety minutes, so two services back-to-back in a
- * morning both stay visible; yesterday's does not. This horizon also bounds
- * backfill(): a reconnect legitimately re-imports the service in progress
- * from ProdCom's own history, but must not re-import a service from days ago
- * just because ProdCom's history still happens to hold it — which is exactly
- * what put Thursday's lines on a display on a later day.
- */
+/** Live captions, not history: finals older than this leave the buffer and are skipped on backfill. */
 const LINE_MAX_AGE_MS = 4 * 60 * 60_000;
 
 /** The box clamps transcript pages at 200. */
 const BACKFILL_PAGE_SIZE = 200;
 
-/**
- * Hard stop on backfill paging.
- *
- * `GET /api/v1/transcript` is ascending from the OLDEST entry and its pagination
- * is mandatory, so "fetch until hasMore is false" is the only correct way to
- * read it — and an unbounded loop against a box whose clock is wrong (making
- * `since` match everything) would walk its entire history. Twenty pages is 4000
- * lines, far more than four hours of speech, and hitting it is logged.
- */
+/** Hard stop on backfill paging: a box with a wrong clock makes `since` match everything. Hitting it is logged. */
 const BACKFILL_MAX_PAGES = 20;
 
-/** Don't re-fetch the channel list more often than this when a transcript line
- *  arrives on a channel id we have no colour for. A channel added mid-service is
- *  rare; a line on an unknown channel arriving many times a second is not. */
+/** Throttle for re-fetching channels when a line arrives on an id with no colour. */
 const CHANNEL_REFRESH_MIN_MS = 60_000;
 
-// Coalesce interim partials (which arrive many/sec while someone speaks) into at most
-// one full-buffer broadcast per this window; finals still push immediately.
+// Partials coalesce into one full-buffer broadcast per window; finals push immediately.
 const TRANSCRIPT_THROTTLE_MS = 250;
 
-/**
- * How long an un-updated partial may sit in the buffer before it is dropped.
- *
- * A partial is removed when a FINAL arrives on the same channel key. That is the
- * only exit, and it stops being reachable the moment the channel key changes --
- * which is what renaming or re-routing a channel in ProdCom mid-service does. The
- * final for the speech already in flight then arrives under a NEW key, the old
- * entry is never deleted, and because getBuffer() appends partials after finals
- * it is pinned to the bottom of the display for the life of the process. That is
- * exactly what happened at a kickoff: one grey line stuck under everything all
- * night, reappearing at the bottom as real lines scrolled past it.
- *
- * Partials update many times a second while somebody is speaking, so an entry
- * untouched for this long is not slow speech -- it is speech whose final went
- * somewhere else. Generous enough that a real pause mid-sentence cannot trip it.
- */
+/** An un-updated partial is dropped after this: a renamed channel sends its final under a new key, stranding the old partial. */
 const PARTIAL_TTL_MS = 30_000;
 
-/**
- * How often the stale-partial sweep runs while a partial is held.
- *
- * pruneStalePartials() used to run only inside getBuffer(), which only executes
- * on a broadcast or an HTTP read. In a quiet room — nobody else speaking, no
- * poll hitting the backfill endpoint — a partial that went stale by the TTL
- * above would sit on every open display until the next unrelated line from
- * anyone nudged getBuffer(). This timer is the thing that notices on its own;
- * it only runs while `partials` is non-empty, and stops the moment it empties
- * (a final, a TTL drop, a clear, or a disconnect) so a quiet integration with no
- * partial in flight has nothing ticking in the background.
- */
+/** Stale-partial sweep interval; runs only while `partials` is non-empty. */
 const PARTIAL_SWEEP_MS = 5_000;
 
-/**
- * A partial that has been in progress this long is worth a log line even when
- * it is behaving correctly (still updating, so the TTL above never touches
- * it) — an operator watching a stuck-looking line at 9pm on a Sunday needs to
- * be able to tell "this has genuinely been open for four minutes" from "the
- * display froze". Measured from firstSeenAt, not seenAt, so it reflects how
- * long the CHANNEL has been occupied, not how recently it last changed.
- */
+/** A still-updating partial open this long gets a log line; measured from firstSeenAt, not seenAt. */
 const PARTIAL_LOG_AFTER_MS = 60_000;
 /** How often the still-open log repeats for a partial that keeps surviving. */
 const PARTIAL_LOG_REPEAT_MS = 5 * 60_000;
 
 /**
- * Where a transcript entry can sit inside a WebSocket frame.
- *
- * The spec documents the control frames (`welcome`, `ping`) and the four stream
- * names, but NOT the envelope an event arrives in, and a 25-minute idle capture
- * of the live box produced only heartbeats — nobody spoke. So the envelope is the
- * one thing here that is not pinned. It is handled by looking for the entry
- * itself, identified by the two fields the spec marks required on every
- * TranscriptEntry (`text` and `channelId`), at the top level or one level down
- * in one of these keys — never by trusting an envelope name. Whichever shape
- * turns up is logged once per connection so the next person on site during a
- * service can pin it and delete the rest.
+ * Keys an entry may sit under in a WebSocket frame. The spec does not pin the event envelope, so
+ * the entry is found by its required fields (`text`, `channelId`), never by envelope name.
  */
 const WS_ENTRY_CONTAINERS = ["data", "entry", "transcript", "payload"] as const;
 
@@ -169,20 +104,7 @@ const WS_ENTRY_CONTAINERS = ["data", "entry", "transcript", "payload"] as const;
  *  somebody speaking; see shouldCaption(). */
 type EntrySource = "audio" | "typed" | "automation";
 
-/**
- * The `source` of an entry that is NOT somebody speaking, or null when it is.
- *
- * The one place the rule lives. Two callers ask it for different reasons —
- * shouldCaption() decides what reaches a wall, and the silence check asks REST
- * whether anything was said while the socket was quiet — and a second copy of
- * "`audio`, or no field at all" would be a rule to forget to change twice.
- *
- * An entry with no `source` is speech: the field is required by the current
- * schema, but a build that predates it should not lose its captions, and must
- * not read as "nobody spoke" either. Returning the source rather than a boolean
- * is what lets shouldCaption name it in its log line without reading the field
- * a second time, or asserting a narrowing the type system cannot see.
- */
+/** The `source` of an entry that is not speech, or null. A missing `source` counts as speech so older builds keep captions. */
 function nonAudioSource(entry: Record<string, unknown>): EntrySource | null {
   const source = str(entry, "source");
   return source === null || source === "audio" ? null : (source as EntrySource);
@@ -205,17 +127,7 @@ function bool(o: Record<string, unknown>, k: string): boolean | null {
   return typeof v === "boolean" ? v : null;
 }
 
-/**
- * ISO 8601 to WHOLE SECONDS, which is the only form `?since=` accepts.
- *
- * ProdCom 2.3.2 parses `2026-09-11T00:00:00Z` and `2026-09-11T00:00:00+00:00`
- * and filters correctly. Given `2026-09-11T00:00:00.000Z` — exactly what
- * `Date#toISOString()` returns — it does not error, does not warn, and silently
- * ignores the parameter: `totalCount` comes back as the whole 3001-row history
- * and the first page is the oldest entry, five days old. The four-hour filter
- * then throws all fifty rows away and the display stays empty. Verified against
- * the live box: `.000Z` → totalCount 3001, `Z` → totalCount 387.
- */
+/** ISO 8601 to whole seconds, the only form `?since=` accepts: ProdCom 2.3.2 silently ignores the millisecond form. */
 function sinceParam(ms: number): string {
   return new Date(Math.floor(ms / 1000) * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
 }
@@ -374,74 +286,37 @@ export class ProdComService extends ConnectionLifecycle {
   private channels = new Map<string, ChannelMeta>();
   private channelsFetchedAt = 0;
   private channelRefreshInFlight = false;
-  /** Serialised form of the last "prodcom:channels" broadcast, so a throttled
-   *  refresh that came back identical (the common case) does not push a frame
-   *  nobody's list actually changed. Null until the first broadcast. */
+  /** Serialised last "prodcom:channels" broadcast; an identical refresh pushes nothing. */
   private lastChannelsBroadcast: string | null = null;
 
-  /**
-   * Compiled patterns for every keyword ProdCom marks `isSensitive`, split the
-   * way ProdCom scopes them: global ones apply to every line, channel-scoped
-   * ones only to that channel.
-   *
-   * These are the only place the flagged words exist in this process, and
-   * nothing reads them except redactLine(). They are never serialised, never
-   * broadcast and never logged.
-   */
+  /** Compiled `isSensitive` keywords, global or per channel. Only redactLine() reads them; never serialised, broadcast or logged. */
   private globalSensitive: RegExp[] = [];
   private channelSensitive = new Map<string, RegExp[]>();
-  /** Counts of the last load, so the log line fires on a CHANGE rather than on
-   *  every throttled refresh. Null until the first load of a connection. */
+  /** Counts of the last load, so the log fires on a change. */
   private lastKeywordSummary: string | null = null;
-  /** One "redaction is running" line per connection — see noteRedaction(). */
+  /** One "redaction is running" line per connection. */
   private redactionLogged = false;
 
-  /**
-   * Whether sensitive keywords are hidden on the way out. ON by default, because
-   * ProdCom's own interface redacts them and matching that is the unsurprising
-   * behaviour. Off restores the previous behaviour exactly.
-   *
-   * This decides what crosses the wire, not what a browser draws with: a
-   * client-side toggle would mean the raw text had already left the server.
-   */
+  /** Hide sensitive keywords on the way out (on by default, like ProdCom's own UI). Server-side: a client toggle would mean the raw text already left. */
   private redactSensitive = true;
 
   /** Per-connection "log this once" flags, cleared in teardown(). */
   private wsEnvelopeLogged = false;
   private wsUnknownFrameLogged = false;
-  /** One line per connection the first time a line arriving on both transports
-   *  is suppressed as a duplicate rather than broadcast twice — see ingest(). */
+  /** One line per connection when a line seen on both transports is suppressed as a duplicate. */
   private duplicateFinalLogged = false;
   private skippedSources = new Map<string, number>();
 
   private seq = 0;
   private readonly transcriptThrottle = trailing(TRANSCRIPT_THROTTLE_MS, () => this.flushTranscript());
 
-  /** Finalised lines (rolling) + the current partial per channel.
-   *
-   *  `seenAt` is OUR receive time, not the payload's -- the timestamp in a
-   *  ProdCom event is whatever that box's clock said, and this is used to decide
-   *  whether an entry has gone stale, which must not depend on a peer's clock. */
+  /** Finalised lines (rolling) + the current partial per channel. Staleness uses OUR receive time (`seenAt`), never the peer's clock. */
   private finals: FinalEntry[] = [];
   private partials = new Map<string, PartialEntry>();
-  /**
-   * The ids of every final on screen when the operator last pressed Clear —
-   * backfill's horizon, so a reconnect does not re-import what was cleared.
-   *
-   * Every (re)connect backfills the last four hours, including the 15-minute
-   * idle reconnect a quiet SSE stream takes, so the clear used to last only
-   * until the next one. Ids rather than a time: backfill rows arrive oldest
-   * first, so "everything up to the newest cleared id" is decided in
-   * ProdCom's own order, where a timestamp would be decided between two
-   * clocks (see wsBaselineIds). Kept across reconnects and cleared by
-   * configure(); not persisted, so a restart of this server backfills
-   * normally.
-   */
+  /** Ids on screen at the last Clear: backfill skips up to the newest one. Ids, not a time, so ProdCom's own order decides. Kept across reconnects, cleared by configure(), not persisted. */
   private clearedIds = new Set<string>();
   private sweepTimer: ReturnType<typeof setInterval> | null = null;
-  /** Channel keys already logged as "final with no matching partial" since the
-   *  current connection started — one log per key per connection, not one per
-   *  occurrence, or a channel stuck in that state would spam the log forever. */
+  /** Channel keys already logged as "final with no matching partial": once per key per connection. */
   private orphanFinalLogged = new Set<string>();
 
   /** Test seam: whether the stale-partial sweep is currently armed. */
@@ -449,46 +324,32 @@ export class ProdComService extends ConnectionLifecycle {
     return this.sweepTimer !== null;
   }
 
-  /** Test seam: whether the WebSocket has been PROMOTED — proven by a delivered
-   *  transcript entry, with the SSE fallback closed in its favour. */
+  /** Test seam: the WebSocket has been promoted (delivery proven, SSE fallback closed). */
   protected get onWebSocketTransport(): boolean {
     return this.onWebSocket;
   }
 
-  /** Test seam: whether a WebSocket attempt is currently open (handshake
-   *  complete), proven or not. True during probation and every re-test; does
-   *  NOT imply the SSE fallback is closed — see onWebSocketTransport for that. */
+  /** Test seam: a WebSocket handshake is complete, proven or not; says nothing about the SSE fallback. */
   protected get wsAttemptOpen(): boolean {
     return this.wsOpen;
   }
 
-  /** Test seam: whether the SSE fallback is actually streaming right now — see
-   *  `sseUp`'s own comment for why this is not simply "req is non-null". */
+  /** Test seam: the SSE fallback is actually streaming. */
   protected get sseStreamUp(): boolean {
     return this.sseUp;
   }
 
-  /** Test seam: the entry-id baseline the silence check measures this socket
-   *  against. */
+  /** Test seam: the silence check's entry-id baseline. */
   protected get wsBaseline(): ReadonlySet<string> | null {
     return this.wsBaselineIds;
   }
 
-  /** Test seam: how many delivered ids the socket is still holding to excuse
-   *  rows REST has not shown yet. */
+  /** Test seam: delivered ids still excusing rows REST has not shown yet. */
   protected get wsDeliveredIdCount(): number {
     return this.wsDeliveredIds.size;
   }
 
-  /**
-   * Test seams for the two real-time constants.
-   *
-   * The WebSocket tests drive a real socket against a real local ProdCom stub,
-   * so `t.mock.timers` is not an option — faking setTimeout under undici's
-   * WebSocket breaks the client itself. Overriding these instead lets a test
-   * exercise the genuine "heartbeat stopped, reconnect" and "fall back, then
-   * retry the WebSocket" paths in milliseconds rather than minutes.
-   */
+  // Test seams for the real-time constants: faking setTimeout breaks undici's WebSocket, so tests override these.
   protected get heartbeatTimeoutMs(): number {
     return WS_HEARTBEAT_TIMEOUT_MS;
   }
@@ -507,15 +368,7 @@ export class ProdComService extends ConnectionLifecycle {
   protected get wsSilenceCheckMs(): number {
     return WS_SILENCE_CHECK_MS;
   }
-  /**
-   * How long after a failure a success still counts as a gap in the same outage
-   * rather than the end of it — OutageLog's settle window, with its own default.
-   *
-   * A seam because the thing it guards is slow by construction: a known-silent
-   * box's socket is re-tested half an hour after it was dropped, which is well
-   * past any settle window, so "did the re-test print a recovery line" cannot be
-   * observed at all while the window is longer than the whole test.
-   */
+  /** OutageLog's settle window; a seam because a silent box's half-hour re-test is past any default window. */
   protected get wsOutageSettleMs(): number {
     return DEFAULT_SETTLE_MS;
   }
@@ -528,20 +381,14 @@ export class ProdComService extends ConnectionLifecycle {
     return this.wsRetryTimer !== null;
   }
 
-  /** Test seam: whether this box has been shown to accept a socket and carry
-   *  nothing on it. */
+  /** Test seam: the box accepts a socket and carries nothing on it. */
   protected get boxKnownSilent(): boolean {
     return this.wsSilentBox;
   }
 
-  /** Test seam: the SSE stream's REST prime (channels, keywords, then backfill),
-   *  so a test can await the same work instead of polling. */
+  /** Test seam: the SSE stream's REST prime (channels, keywords, backfill). */
   protected priming: Promise<void> = Promise.resolve();
-  /** Test seam: the WebSocket attempt's own priming — just the silence check's
-   *  entry-id baseline, read fresh on every attempt. Deliberately separate from
-   *  `priming` above: the two attempts open independently, and whichever
-   *  transport's onopen runs second must not overwrite the other's promise out
-   *  from under a test awaiting it. */
+  /** Test seam: the WebSocket's own baseline read; separate from `priming` so neither onopen overwrites the other's promise. */
   protected wsBaselinePriming: Promise<void> = Promise.resolve();
 
   constructor() {
@@ -558,13 +405,7 @@ export class ProdComService extends ConnectionLifecycle {
     this.apiKey = apiKey?.trim() || null;
     this.useWebSocket = true;
     this.sseReconnects = 0;
-    // Nothing learned about the old box or the old key is true of the new one,
-    // and carrying the run across would swallow the first line of the next
-    // outage. The same applies to what was learned about its WebSocket: an
-    // operator who has just upgraded ProdCom, restarted it, or pointed this at a
-    // different box gets a clean first attempt WITH the documented subscribe
-    // frame and the narrow retry rules, rather than inheriting a verdict about
-    // gear that is no longer on the other end.
+    // Nothing learned about the old box or key (outage run, WebSocket verdicts) holds for a new one.
     this.wsOutages.forget();
     this.wsSubscribeFilterSuspect = false;
     this.wsSilentBox = false;
@@ -584,12 +425,9 @@ export class ProdComService extends ConnectionLifecycle {
   protected override teardown(): void {
     this.connectionEpoch += 1;
     this.clearSseIdleWatchdog();
-    // stop(), restart() and configure() all land here — one clear covers all
-    // three, the way each watchdog's does.
     this.clearWebSocketRetry();
     this.dropFallbackStream();
-    // A probe outlives the connection that started it otherwise: its result is
-    // already discarded by the epoch check, but the socket would go on reading.
+    // Its result is discarded by the epoch check, but the socket would keep reading.
     this.wsProbeRequest?.destroy();
     this.wsProbeRequest = null;
     this.closeSocket();
@@ -597,39 +435,26 @@ export class ProdComService extends ConnectionLifecycle {
     this.wsEnvelopeLogged = false;
     this.wsUnknownFrameLogged = false;
     this.duplicateFinalLogged = false;
-    // Per-CONNECTION, unlike wsSubscribeFilterSuspect and wsSilentBox above,
-    // which describe the BOX and are cleared by configure() alone.
+    // Per-connection, unlike wsSubscribeFilterSuspect and wsSilentBox, which describe the box.
     this.wsBaselineIds = null;
     this.wsDeliveredIds.clear();
     this.wsDeliversWithoutIds = false;
     this.wsDelivered = false;
     this.wsDeliveredThisWindow = false;
     this.skippedSources.clear();
-    // A new connection re-reads the keyword list and says so again. The list
-    // itself is deliberately KEPT across the teardown: if the re-read fails,
-    // still redacting with the last known words is the safe direction, and
-    // dropping them would silently un-redact every display.
+    // The keyword list is KEPT: if the re-read fails, the last known words must still redact.
     this.lastKeywordSummary = null;
-    // Same reasoning as the keyword summary above: a fresh connection announces
-    // its channel list at least once, even to a client that was already
-    // watching one that happened to look identical.
+    // A fresh connection announces its channel list at least once.
     this.lastChannelsBroadcast = null;
     this.redactionLogged = false;
-    // In-flight speech does not survive the stream. Whatever was mid-utterance
-    // when the connection went will be re-sent or finalised on the other side; an
-    // orphan kept here would sit under every real line until a restart. Finals are
-    // deliberately kept, so a reconnect does not blank a display mid-service.
+    // Partials are dropped (an orphan would sit under every real line); finals are kept so a reconnect does not blank a display.
     this.partials.clear();
     this.syncPartialSweep();
-    // A new connection is a new epoch for the renamed-channel diagnostic below —
-    // whatever channel keys existed before this reconnect are gone with it.
     this.orphanFinalLogged.clear();
   }
 
   private closeSocket(): void {
-    // Before the early return: a check armed for a socket that has already gone
-    // (ws.onclose nulls `this.ws` itself) must not outlive it. Every other path
-    // that abandons a socket comes through here.
+    // Before the early return: ws.onclose nulls `this.ws` itself, and its check must not outlive it.
     this.clearSilenceCheck();
     this.clearWsHeartbeatWatchdog();
     const ws = this.ws;
@@ -808,36 +633,16 @@ export class ProdComService extends ConnectionLifecycle {
     return this.fetchTranscriptSlice(host, port, offset, WS_SILENCE_CHECK_PAGE_SIZE);
   }
 
-  /**
-   * Which of `rows` is a spoken line this socket has not already accounted
-   * for — not in the `baseline` it opened with, and not among what it has
-   * itself delivered since (wsDeliveredIds). Shared by both silence-check
-   * modes below, which differ only in what happens once this is non-empty.
-   */
+  /** Spoken rows this socket has not accounted for: not in `baseline`, not in wsDeliveredIds. */
   private missedSpokenRows(rows: PageRow[], baseline: ReadonlySet<string>): PageRow[] {
     return rows.filter((r) => r.spoken && !baseline.has(r.id) && !this.wsDeliveredIds.has(r.id));
   }
 
   /**
-   * The tail both silence-check modes share once a page has already been read
-   * and is still about the right connection: turn a REST failure into an
-   * OutageLog line and re-arm (identical tolerance in both modes — "no lines"
-   * and "could not ask" must never be confused, or an unreachable REST
-   * endpoint under a socket that is genuinely fine tears down a transport
-   * that works), or else compute what this socket missed against `baseline`
-   * and move the baseline past this page.
-   *
-   * A null `baseline` — the socket's open-time read failed, a known-silent
-   * box's re-test skipped it, or promotion cleared it and the read after
-   * failed — makes this page the baseline and judges
-   * nothing this round: every row on it predates the moment the check could
-   * first see, so none of them can be called missed. It used to be a return
-   * without a read, re-armed for the socket's whole life, which left a socket
-   * that carried nothing trusted for good after one failed read.
-   *
-   * Returns null once the caller has nothing left to do this round — the
-   * failure branch above already re-armed the check itself. `promoted` only
-   * changes the wording of the failure line, to match which mode is asking.
+   * Shared tail of both silence-check modes. A REST failure is logged through OutageLog and re-armed:
+   * "no lines" and "could not ask" must never be confused, or a working transport gets torn down.
+   * A null `baseline` makes this page the baseline and judges nothing this round.
+   * Returns null when the caller is done (the failure branch already re-armed).
    */
   private resolveMissedAgainstBaseline(
     page: { ok: true; rows: PageRow[] } | { ok: false; error: string },
@@ -860,8 +665,7 @@ export class ProdComService extends ConnectionLifecycle {
     if (askable.log) console.log(`[prodcom] the silent-socket check can reach ProdCom again${scrub(askable.note)}`);
 
     const missed = baseline === null ? [] : this.missedSpokenRows(page.rows, baseline);
-    // Move past whatever this check just read, whether or not it found
-    // anything — a check must never re-judge a row it has already seen.
+    // Move past this page so no row is judged twice.
     this.adoptBaseline(page.rows);
     if (baseline === null) {
       console.debug(`[prodcom] the ${scrub(promoted ? "promoted " : "")}websocket's silence check read its baseline — judging from the next window`);
@@ -869,35 +673,20 @@ export class ProdComService extends ConnectionLifecycle {
     return missed;
   }
 
-  /**
-   * Make `rows` the baseline. The socket's own record of any of them is spent
-   * once they are in it, so it is dropped — what REST has not caught up on
-   * yet stays, and a promoted socket does not keep one id per utterance for
-   * its whole life.
-   */
+  /** Make `rows` the baseline and drop their delivered ids, so a promoted socket does not keep one id per utterance forever. */
   private adoptBaseline(rows: PageRow[]): void {
     this.wsBaselineIds = new Set(rows.map((r) => r.id));
     for (const r of rows) this.wsDeliveredIds.delete(r.id);
   }
 
-  /**
-   * The check itself. Three outcomes, and the two that do nothing matter most.
-   *
-   * Every log line here is one an operator reads at 9am on a Sunday to answer
-   * "why is the captions strip empty": whether the socket was silent, how many
-   * lines it had missed, which retry was tried, and which transport is carrying
-   * captions now.
-   */
+  /** The silence check; its log lines answer "why is the captions strip empty". */
   private async runSilenceCheck(): Promise<void> {
     const host = this.host;
     const port = this.port;
-    // The socket this verdict will be about, captured before any await so the
-    // re-checks below can tell it apart from whatever replaced it.
+    // Captured before any await to tell it from a replacement.
     const ws = this.ws;
     if (!this.silenceCheckStillOpen(ws) || !host || !port) return;
-    // everyMs, not Math.round(ms / 1000): the seam these tests override is
-    // milliseconds, and raw rounding prints "in 0s" for it. The helper exists
-    // for exactly that.
+    // everyMs, not Math.round(ms / 1000): the test seam is in milliseconds and would print "0s".
     const quiet = everyMs(this.wsSilenceCheckMs);
 
     if (this.onWebSocket) {
@@ -905,11 +694,7 @@ export class ProdComService extends ConnectionLifecycle {
       return;
     }
 
-    // Probation. This box has already been shown to accept a socket and carry
-    // nothing on it, with AND without the subscribe frame, so the burden of
-    // proof is on the socket rather than on REST: deliver something inside one
-    // check interval or go back to the transport that works. No REST call —
-    // the question was answered the first time.
+    // Probation: a known-silent box must deliver within one interval or fall back. No REST call.
     if (this.wsSilentBox) {
       console.warn(
         `[prodcom] the websocket has carried no transcript in ${scrub(quiet)} and this box has failed ` +
@@ -920,39 +705,22 @@ export class ProdComService extends ConnectionLifecycle {
       return;
     }
 
-    // Null when the open-time read failed: this round reads it instead, and
-    // judges nothing until the next (see resolveMissedAgainstBaseline).
+    // Null when the open-time read failed (see resolveMissedAgainstBaseline).
     const baseline = this.wsBaselineIds;
 
-    // Captured before the await, the same way probeThenGiveUp does: a stop()
-    // or a configure() landing while REST is out means this answer is about a
-    // box this service has already let go.
+    // Captured before the await: stop() or configure() meanwhile makes this answer stale.
     const epoch = this.connectionEpoch;
     const page = await this.readNewestPage(host, port);
     if (epoch !== this.connectionEpoch || !this.silenceCheckStillOpen(ws)) return;
-    // The same socket, but no longer the unproven one this read was about: its
-    // first entry landed while REST was out, and promotion has already closed
-    // SSE and armed the promoted check. Acting on this answer would close the
-    // only transport left through the unproven give-up, which never clears
-    // onWebSocket — no socket, no SSE, a retry timer that bails while
-    // "promoted", and a card still reading "Streaming". See
-    // prodcom-promotion-race.test.ts.
+    // Promoted while REST was out: the unproven give-up here would close the only transport left (prodcom-promotion-race.test.ts).
     if (this.wsDelivered) return;
 
-    // "No lines" and "could not ask" are indistinguishable from here, and
-    // acting on the second is how a transport that is working gets torn down —
-    // resolveMissedAgainstBaseline() is what draws that line, through OutageLog
-    // like every other repeated failure in this file: the check re-arms every
-    // interval, so an unreachable REST endpoint under a socket that is up wrote
-    // this line 1440 times a day into a 10,000-line ring. First failure, a
-    // reminder every fifteen minutes carrying the count, and one line when it
-    // comes back.
+    // resolveMissedAgainstBaseline() separates "no lines" from "could not ask", logging through OutageLog.
     const missed = this.resolveMissedAgainstBaseline(page, baseline, quiet, false);
     if (missed === null) return;
 
     if (missed.length === 0) {
-      // Nothing was said on the newest page. debug, not log: a quiet room is
-      // not an event, and this repeats for as long as the room stays quiet.
+      // debug, not log: a quiet room is not an event.
       if (baseline !== null) {
         console.debug(`[prodcom] websocket quiet for ${scrub(quiet)}, and ProdCom has no spoken lines since it opened`);
       }
@@ -961,10 +729,7 @@ export class ProdComService extends ConnectionLifecycle {
     }
 
     if (!this.wsSubscribeFilterSuspect) {
-      // The strong hypothesis: ProdCom's `subscribe` frame acts as a filter and
-      // the filter is broken, so asking for ["transcript"] yields nothing where
-      // the default yields everything. One reconnect to find out, and if it is
-      // right the socket keeps working for every site running this build.
+      // Hypothesis: the `subscribe` frame is a broken filter. One reconnect without it to find out.
       this.wsSubscribeFilterSuspect = true;
       console.warn(
         `[prodcom] websocket delivered no transcript in ${scrub(quiet)} while ProdCom has at least ` +
@@ -986,20 +751,9 @@ export class ProdComService extends ConnectionLifecycle {
   }
 
   /**
-   * The silence check's post-promotion mode: the socket has already proven
-   * itself once, so the question is no longer "has it EVER delivered" but "is
-   * it STILL delivering" — ProdCom 2.3.2 is known to answer heartbeats forever
-   * on a socket that has stopped carrying the transcript, which is the
-   * original incident this whole file exists to catch.
-   *
-   * A window the socket delivered anything in needs no verdict, and no REST
-   * call either once there is a baseline: every entry it delivered is
-   * excused by wsDeliveredIds, so the baseline has no need to move on that
-   * window. It used to re-read every such window regardless — two GETs a
-   * minute, for ever, on a socket that works. It still reads when there is
-   * no baseline (the first promoted window, since promotion clears it) and
-   * on a socket delivering entries with no id (wsDeliversWithoutIds), which
-   * nothing else would excuse.
+   * Post-promotion silence check: "is it STILL delivering" (ProdCom 2.3.2 answers heartbeats forever
+   * on a socket that stopped carrying the transcript). A window with deliveries needs no REST read
+   * once there is a baseline and ids, since wsDeliveredIds excuses them.
    */
   private async runPromotedSilenceCheck(
     host: string,
@@ -1023,25 +777,19 @@ export class ProdComService extends ConnectionLifecycle {
       return;
     }
 
-    // Null when every read so far failed: this round reads it instead, and
-    // judges nothing until the next (see resolveMissedAgainstBaseline).
+    // Null when every read so far failed (see resolveMissedAgainstBaseline).
     const baseline = this.wsBaselineIds;
 
     const epoch = this.connectionEpoch;
     const page = await this.readNewestPage(host, port);
     if (epoch !== this.connectionEpoch || !this.silenceCheckStillOpen(ws)) return;
     if (this.wsDeliveredThisWindow) {
-      // A frame landed while REST was out — this window is accounted for
-      // after all. Leave the verdict to the next one rather than act on a
-      // read that was already stale by the time it arrived.
+      // A frame landed while REST was out: leave the verdict to the next window.
       this.armSilenceCheck();
       return;
     }
 
-    // Exactly probation's tolerance (resolveMissedAgainstBaseline): "no lines"
-    // and "could not ask" must not be confused, or an unreachable REST
-    // endpoint under a socket that is genuinely still working tears down a
-    // transport that was fine.
+    // Same tolerance as probation: "no lines" and "could not ask" must not be confused.
     const missed = this.resolveMissedAgainstBaseline(page, baseline, quiet, true);
     if (missed === null) return;
 
@@ -1054,9 +802,7 @@ export class ProdComService extends ConnectionLifecycle {
       return;
     }
 
-    // Proven once, silent since: demote rather than trust the one frame that
-    // promoted it. demoteToSse() reopens SSE, whose own connect primes REST
-    // (channels, keywords, backfill) and so covers the gap this leaves.
+    // Proven once, silent since: demote; the SSE reconnect's REST prime covers the gap.
     this.wsSilentBox = true;
     this.wsLastGiveUpWasSilence = true;
     console.warn(
@@ -1069,24 +815,7 @@ export class ProdComService extends ConnectionLifecycle {
     this.demoteFromPromoted("stopped delivering while promoted — ProdCom shows spoken lines it never carried");
   }
 
-  /**
-   * Swap the subscription the NEXT socket to this box will use, and name it.
-   *
-   * wsSubscribeFilterSuspect used to be a one-way latch, cleared only by
-   * configure(). Once set, every re-test for the life of the process connected
-   * WITHOUT the subscribe frame — so if ProdCom ships a build that fixes the
-   * subscription and makes the frame mandatory, which is what its own OpenAPI
-   * document implies is the intent, every half-hourly re-test would open
-   * unsubscribed, receive nothing, be dropped by probation a minute later, and
-   * repeat: a caption gap every thirty minutes on a box that has been FIXED.
-   * That is precisely what widening the interval instead of removing it was
-   * meant to avoid.
-   *
-   * Alternating costs nothing — consecutive re-tests were going to happen anyway
-   * — and means the client cannot be permanently wrong about which of the two
-   * shapes this box wants. Called from both fallback paths, so the flip happens
-   * exactly once per re-test whichever one took it.
-   */
+  /** Flip the subscribe mode the NEXT socket uses and name it; alternating means a fixed box is never stuck on the wrong shape. Called once per re-test from both fallback paths. */
   private alternateSubscribeMode(): string {
     this.wsSubscribeFilterSuspect = !this.wsSubscribeFilterSuspect;
     return this.wsSubscribeFilterSuspect ? "without the subscribe frame" : "with the subscribe frame";
@@ -1114,8 +843,7 @@ export class ProdComService extends ConnectionLifecycle {
     return dropped;
   }
 
-  /** OUR reference time for a final: its own `at` when parseable, else the
-   *  time we received it (see FinalEntry). */
+  /** A final's own `at` when parseable, else our receive time. */
   private finalTimestamp(entry: FinalEntry): number {
     const parsed = Date.parse(entry.line.at);
     return Number.isNaN(parsed) ? entry.receivedAt : parsed;
@@ -1166,20 +894,8 @@ export class ProdComService extends ConnectionLifecycle {
   }
 
   /**
-   * Empty the transcript.
-   *
-   * Both halves, because the stuck-line case needs the partials gone and an
-   * operator asking for a clear means the screen, which is the finals. Broadcasts
-   * unconditionally: the point is that the display goes empty NOW.
-   *
-   * Logs each partial being discarded BEFORE clearing — the operator's button
-   * is the only cure for the stuck-line bug this file guards against, so the
-   * moment it's pressed is the moment to record which channel was stuck, for
-   * how long, and how it behaved, in case it happens again.
-   *
-   * Records what was on screen as backfill's horizon (clearedIds), added to
-   * rather than replaced: a second clear with nothing new on screen must not
-   * forget the first.
+   * Empty finals and partials and broadcast unconditionally. Each partial is logged before it goes
+   * (the stuck-line cure is this button). clearedIds is added to, not replaced, so a second clear keeps the first.
    */
   clearTranscript(): void {
     const now = this.now();
@@ -1249,14 +965,7 @@ export class ProdComService extends ConnectionLifecycle {
     this.pushTranscript();
   }
 
-  /**
-   * One-shot connectivity check for the Integrations "Test connection" button.
-   *
-   * Hits `/api/v1/status`, not the transcript stream: it is the endpoint the spec
-   * provides for exactly this, it answers immediately instead of holding a
-   * connection open, and its body names the version and channel count — which is
-   * what an operator needs to know they reached the right box.
-   */
+  /** "Test connection": hits `/api/v1/status`, which answers at once and names the version and channel count. */
   async test(host: string, port: number, apiKey: string | null): Promise<{ ok: boolean; message?: string }> {
     return new Promise((resolve) => {
       const req = http.get(
@@ -1337,10 +1046,9 @@ export class ProdComService extends ConnectionLifecycle {
       if (this.ws !== ws) return;
       this.wsOpen = true;
       this.sseReconnects = 0;
-      // Null until primeWsBaseline reads it below, so a baseline belonging to
-      // the socket this one replaced can never be used to judge this one.
+      // Null until primeWsBaseline reads it, so a replaced socket's baseline never judges this one.
       this.wsBaselineIds = null;
-      // Per-socket, per the plan: what THIS socket delivers, from THIS open.
+      // Per-socket state.
       this.wsDeliveredIds.clear();
       this.wsDeliversWithoutIds = false;
       this.wsDelivered = false;
@@ -1362,9 +1070,7 @@ export class ProdComService extends ConnectionLifecycle {
 
     ws.onmessage = (ev: MessageEvent) => {
       if (this.ws !== ws) return;
-      // Any frame proves the peer is alive, heartbeat included — that is the
-      // whole point of moving here. It is also what ends a WebSocket outage:
-      // recovery is a transport that has HELD, not one that opened once.
+      // Any frame, heartbeat included, proves the peer is alive and ends a WebSocket outage.
       this.armWsHeartbeatWatchdog();
       this.noteWebSocketHealthy();
       this.handleWsFrame(typeof ev.data === "string" ? ev.data : String(ev.data));
@@ -1372,8 +1078,7 @@ export class ProdComService extends ConnectionLifecycle {
 
     ws.onerror = () => {
       if (this.ws !== ws) return;
-      // 'error' is always followed by 'close', which owns the reconnect. Doing it
-      // here as well would queue two.
+      // 'close' always follows and owns the reconnect.
     };
 
     ws.onclose = (ev: CloseEvent) => {
@@ -1601,8 +1306,7 @@ export class ProdComService extends ConnectionLifecycle {
     this.acceptEntry(found.entry);
   }
 
-  /** One line per connection, whatever the frame was — a box emitting an
-   *  unrecognised shape many times a second must not fill the log. */
+  /** One line per connection, so an unrecognised shape sent many times a second cannot fill the log. */
   private logUnknownWsFrame(detail: string): void {
     if (this.wsUnknownFrameLogged) return;
     this.wsUnknownFrameLogged = true;
@@ -1677,20 +1381,12 @@ export class ProdComService extends ConnectionLifecycle {
     this.scheduleReconnect();
   }
 
-  /** Come back to the WebSocket periodically while stuck on the fallback — a box
-   *  that was mid-restart, or had its API toggled, should not be on SSE until the
-   *  next server restart. Both this and armWebSocketRetry() widen on a box whose
-   *  socket opens and carries nothing; widening one and not the other would leave
-   *  a flapping fallback re-testing a known-silent socket every few seconds. */
+  /** Retry the WebSocket every Nth SSE reconnect; widened for a known-silent box in step with armWebSocketRetry(). */
   private countSseReconnect(): void {
     this.sseReconnects++;
     const every = this.wsSilentBox ? WS_SILENT_RETRY_EVERY : WS_RETRY_EVERY;
     if (this.sseReconnects % every === 0) {
-      // debug, not log: console.debug is the one level log-buffer does not
-      // capture, so this stays out of /log. It is a routine step inside an
-      // outage that is already reported once by noteWebSocketDown, with the
-      // attempt count on its 15-minute reminder — an operator reading /log
-      // wants the outage, not each probe inside it.
+      // debug stays out of /log: noteWebSocketDown already reports the outage.
       console.debug(`[prodcom] retrying the websocket after ${scrub(this.sseReconnects)} SSE reconnect(s)`);
       this.useWebSocket = true;
     }
@@ -1877,28 +1573,15 @@ export class ProdComService extends ConnectionLifecycle {
     this.wsBaselineIds = new Set(page.rows.map((r) => r.id));
   }
 
-  /**
-   * Everything this app reads about the channels: their names and colours, and
-   * the keywords ProdCom scopes to them.
-   *
-   * One entry point because both are refreshed on the same two occasions —
-   * connect, and a throttled re-read when a line arrives on an unknown id — and
-   * two entry points is how one of them ends up refreshed and the other stale.
-   * The keyword read needs the channel list to know which channels to ask about,
-   * so it runs second and is skipped when the channel read failed.
-   *
-   * Protected so a test can drive a re-read against a box that has stopped
-   * answering, without waiting out the refresh throttle.
-   */
+  /** One entry point for channel names/colours and keywords; keywords run second and need the channel list. Protected so a test can skip the throttle. */
   protected async refreshChannelMetadata(host: string, port: number): Promise<void> {
-    // Re-read before the keyword stage for the reason primeFromRest gives.
+    // Epoch re-read between stages, as in primeFromRest.
     const epoch = this.connectionEpoch;
     const channels = await this.fetchChannels(host, port);
     if (epoch !== this.connectionEpoch) return;
     if (channels.error) {
       this.logChannelFailure(channels.error);
-      // Without the channel list there is nothing to ask for keywords about.
-      // Whatever was loaded before stays loaded — see logKeywordFailure().
+      // No channel list, no keyword read; the previously loaded keywords stay.
       this.logKeywordFailure(channels.error);
       return;
     }
@@ -2036,9 +1719,7 @@ export class ProdComService extends ConnectionLifecycle {
     return [this.globalSensitive.map((p) => p.source).join("|"), ...scoped].join("\n");
   }
 
-  /** The one operator-facing line for a keyword-read failure. Says what the
-   *  consequence is, because "unavailable" alone does not tell an operator
-   *  whether their displays are currently safe. */
+  /** The operator-facing keyword-failure line; states whether displays are currently protected. */
   private logKeywordFailure(error: string): void {
     const held = this.globalSensitive.length + [...this.channelSensitive.values()].reduce((n, p) => n + p.length, 0);
     console.warn(
@@ -2049,9 +1730,7 @@ export class ProdComService extends ConnectionLifecycle {
     );
   }
 
-  /** A line arrived on an unknown channel id. Re-read the list, at most once per
-   *  CHANNEL_REFRESH_MIN_MS, so a channel added mid-service gets its colour —
-   *  and its keywords, or a channel added mid-service would caption unredacted. */
+  /** A line arrived on an unknown channel id: re-read channels and keywords, throttled, so a new channel is not captioned unredacted. */
   private refreshChannelsSoon(): void {
     if (this.channelRefreshInFlight) return;
     if (this.now() - this.channelsFetchedAt < CHANNEL_REFRESH_MIN_MS) return;
@@ -2059,8 +1738,7 @@ export class ProdComService extends ConnectionLifecycle {
     const port = this.port;
     if (!host || !port) return;
     this.channelRefreshInFlight = true;
-    // Stamp before the fetch, or a box that keeps failing would be re-asked on
-    // every single line.
+    // Stamp first, or a failing box is re-asked on every line.
     this.channelsFetchedAt = this.now();
     void this.refreshChannelMetadata(host, port).finally(() => {
       this.channelRefreshInFlight = false;
