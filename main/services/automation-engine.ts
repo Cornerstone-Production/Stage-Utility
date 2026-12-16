@@ -16,7 +16,7 @@ import { secretsMatch } from "./secret-compare.js";
 import type { AutomationSettings, ConditionCtx, OwnedBy, Rule } from "../types/automation.js";
 import type { PcoLiveDTO } from "../types/stage.js";
 import { addBroadcastListener, addChannelDemandSource, broadcast } from "./broadcaster.js";
-import { AUTOMATION_ACTIONS } from "./automation-actions.js";
+import { runAction } from "./action-invoke.js";
 import { missingSentence, readFingerprint } from "./companion-fingerprint.js";
 import { AUTOMATION_CONDITIONS, firstFailingCondition, serviceQuietness } from "./automation-conditions.js";
 import { sampleArchive } from "./archive/sample-archive.js";
@@ -1344,22 +1344,10 @@ class AutomationEngine {
     why: string,
     caller?: string,
   ): Promise<{ ok: boolean; detail: string; outcome: RunOutcome }> {
-    const action = AUTOMATION_ACTIONS[rule.action.id];
-    if (!action) {
-      const detail = `unknown action "${rule.action.id}"`;
-      this.log(rule, "failed", detail, caller);
-      return { ok: false, detail, outcome: "failed" };
-    }
-    let result: { ok: boolean; detail: string };
-    try {
-      result = await action.run(rule.action.params, { simulate: this.settings.simulate });
-    } catch (e) {
-      // A provider is contractually not supposed to throw; if one does, it must not
-      // stop the engine or the next rule.
-      result = { ok: false, detail: errorMessage(e) };
-    }
+    const { result, known } = await runAction(rule.action.id, rule.action.params, { simulate: this.settings.simulate });
     const outcome: RunOutcome = !result.ok ? "failed" : this.settings.simulate ? "simulated" : "fired";
-    this.log(rule, outcome, `${result.detail} (${why})`, caller);
+    // An id nothing registers has no run to report on, so its line is the bare refusal.
+    this.log(rule, outcome, known ? `${result.detail} (${why})` : result.detail, caller);
     return { ...result, outcome };
   }
 
