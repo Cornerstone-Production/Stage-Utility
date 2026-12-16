@@ -149,38 +149,28 @@ hostNames.onRefusalOn(() => {
   let closed = 0;
   for (const client of sseClients) {
     if (hostNames.answersTo(sseHost.get(client))) continue;
-    // Destroyed, as a stalled stream is: its close handler releases the rest.
-    client.destroy();
+    dropStream(client);
     closed += 1;
   }
   if (closed > 0) console.warn(`[security] closed ${scrub(closed)} event stream(s) opened by a name now refused`);
 });
-// Keep the SSE pipe warm and surface dead clients: the write fails (or backs up) on
-// a half-open socket so we can reap it. Without this, a slept/dropped kiosk lingers
-// forever holding memory and one of the browser's ~6 HTTP/1.1 connection slots. A
-// named event, so a page can tell a quiet stream from a dead one: see
-// main/types/sse.ts.
 /**
- * One heartbeat to every open event stream. It exercises the write, so a half-open
- * or stalled client surfaces and gets reaped, and it tells a page its stream is
- * still delivering (main/types/sse.ts). Exported for its test; startEventStream()
- * runs it on a timer.
+ * One heartbeat to every open event stream. It keeps the pipe warm, tells a page
+ * its stream is still delivering (main/types/sse.ts), and exercises the write, so
+ * a half-open or stalled client is dropped rather than held for good. Exported
+ * for its test; startEventStream() runs it on a timer.
  */
 export function writeSseHeartbeats(): void {
   for (const client of sseClients) {
-    let ok = !client.writableEnded && !client.destroyed && client.writableLength <= SSE_MAX_BUFFER_BYTES;
-    if (ok) {
-      try {
-        client.write(SSE_HEARTBEAT_FRAME);
-      } catch {
-        ok = false;
-      }
-    }
-    if (!ok) {
-      sseClients.delete(client);
-      client.destroy();
-    }
+    if (!sseWriteFrame(client, SSE_HEARTBEAT_FRAME)) dropStream(client);
   }
+}
+
+/** Stop sending to a stream and close it. Its close handler releases the rest:
+ *  the cid's channel report, the Companion count, the subscriber recount. */
+function dropStream(client: http.ServerResponse): void {
+  sseClients.delete(client);
+  client.destroy();
 }
 // If a client's un-flushed write buffer grows past this, it's stalled (asleep, wifi
 // gone). Drop it rather than let its backlog grow server memory without bound — the
@@ -260,16 +250,11 @@ function logClientCounts(): void {
   countsLoggedAt = Date.now();
 }
 
-/** Write one SSE event. Returns false when the client is gone or so far behind
- *  (buffered bytes over the cap) that it should be dropped — callers remove + destroy
- *  it. This is the only backpressure guard on the fan-out, so a slow/dead client
- *  can't buffer unboundedly in server memory. */
-function sseHealthy(res: http.ServerResponse): boolean {
-  return !res.writableEnded && !res.destroyed && res.writableLength <= SSE_MAX_BUFFER_BYTES;
-}
-/** Write a pre-built SSE frame; returns false if the client is gone or backed up. */
+/** Write a pre-built SSE frame. False when the client is gone or so far behind
+ *  (buffered bytes over the cap) that it should be dropped: the only backpressure
+ *  on the fan-out, so a slow or dead client cannot buffer without bound. */
 function sseWriteFrame(res: http.ServerResponse, frame: string): boolean {
-  if (!sseHealthy(res)) return false;
+  if (res.writableEnded || res.destroyed || res.writableLength > SSE_MAX_BUFFER_BYTES) return false;
   try {
     res.write(frame);
     return true;
@@ -324,11 +309,7 @@ addBroadcastListener((channel, payload, serialized) => {
     const chans = cid ? channelReports.get(cid) : undefined;
     if (chans && !chans.has(channel)) continue; // client filtered this channel out
     if (frame === null) frame = `event: ${channel}\ndata: ${serialized ?? JSON.stringify(payload)}\n\n`;
-    if (!sseWriteFrame(client, frame)) {
-      sseClients.delete(client);
-      if (cid) channelReports.release(cid, client);
-      client.destroy();
-    }
+    if (!sseWriteFrame(client, frame)) dropStream(client);
   }
 });
 
