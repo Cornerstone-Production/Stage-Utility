@@ -88,6 +88,8 @@ and **‹** and **›** arrows beside it. Pages with no labelled button are left
 both, because a real install has about a hundred pages and more than half are
 empty. Nothing is read from Companion until Browse buttons is pressed (it then reads
 **Hide buttons**), and nothing in the grid presses or changes anything. A line under the grid names the key under the pointer or focus in full, with its page, row and column.
+Disabled style layers are skipped in the picker, command names and button fingerprints.
+If a chain of borrowed styles points to a missing key or a page control, Stage Utility uses the last button it reached.
 
 Everything outbound comes from Companion's own configuration export
 (`/int/export/full`), which is unauthenticated **unless the Companion admin has
@@ -144,6 +146,7 @@ snapshot, no schedule reaches it.
 | `service-live` | a service is running (a plan item is live, above the plan's SERVICE END header), or starts within the hour. Carries `plan` when the plan has a title |
 | `planning-center-unknown` | Planning Center is configured and cannot be read, so we will not guess. Also on a `[cues]` line in the server log |
 | `button-missing` | the Companion button this command presses is not in the export any more. Nothing is pressed — see [When a button moves](#when-a-button-moves) |
+| `integration-offline` | a built-in command whose integration is not connected right now: `pco_advance` while Planning Center is down. Nothing is sent. The command is listed with `available: false` meanwhile |
 | `condition-not-met` | one of the rule's other conditions did not hold |
 | `cooldown` | the command ran within its cooldown |
 | `once-per-service` | the command is set to run once per service and already has, this occurrence |
@@ -210,7 +213,7 @@ things during a service, not turned on before one.
 Pairs are matched **within a page**: "Conf TVs ON" on two auditoriums' pages are
 different televisions, and crossing them is the kind of mistake found out during
 setup. When the same label does appear on two pages, both commands are named after
-their page so neither is lost.
+their page. If a name still clashes, Stage Utility adds a number before it.
 
 The dialog opens on **Pick by page**: choose a page and it is drawn as Companion draws
 it, and a click on a key ticks it. Clicking half of an ON/OFF pair ticks both keys,
@@ -372,7 +375,7 @@ Four cases where the name is kept, each on a `[companion] cue <name>:` line:
 |---|---|
 | **you named the command yourself** | a name that is not the one the import would have produced from the button's old label is never touched. A Companion label is not authority over a name you typed into Home Assistant |
 | **the new name is taken** | by another command's name, by another command's former name, or by another command being renamed in the same check |
-| **one half of an ON/OFF pair** | a pair renames together or not at all. Renaming one half leaves a Home Assistant switch with no off |
+| **one half of an ON/OFF pair** | a pair renames together or not at all. Renaming one half leaves a Home Assistant switch with no off. Relabelling a toggle button updates both command names together |
 | **the button is missing** | its label is whatever it said the last time anybody could see it |
 
 The label on the rule's action is refreshed either way — that is what the button
@@ -582,7 +585,8 @@ A binding names one of two things:
 | `Booth-Overhead-Light:power_state` | a **module variable** — one a connection publishes for itself |
 
 A bare name is a custom variable, so every binding written before module
-variables could be named goes on meaning what it meant.
+variables could be named goes on meaning what it meant. A variable name can include
+dots and must contain at least one character other than a dot.
 
 #### Inferred, from what the button drives
 
@@ -650,9 +654,12 @@ rule shows *Learning: watching N candidates*.
 **What it needs from you: press the pair on, and press it off.** The two values
 are not guessed. After a press that really reached a device, each candidate is
 read at the start of the eight-second [settle window](#the-settle-window) and
-again as it moves. A candidate that moved after an ON press *and* after an OFF
+every second until it ends, and the last reading is the value the device
+settled to. A candidate that moved after an ON press *and* after an OFF
 press, to two values and never a third, becomes the binding — with the value
-seen after ON as the on value and the one after OFF as the off value. The order
+settled to after ON as the on value and the one after OFF as the off value. A
+value a device only passes through inside one window (a recorder's `Starting`
+between `Stopped` and `Recording`) is not one of the two. The order
 of the two presses does not matter, and they can be days apart.
 
 Where more than one candidate qualifies, a `power` name wins, then a `status`

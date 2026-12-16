@@ -42,9 +42,11 @@ let asked: { account: string; method: string; url: string }[] = [];
 let hold: { match: string; released: Promise<void>; entered: () => void } | null = null;
 const realFetch = globalThis.fetch;
 
-function accountOf(init?: RequestInit): string {
+/** The App ID and secret a request carried. */
+function credentialsOf(init?: RequestInit): [string, string] {
   const auth = new Headers(init?.headers).get("Authorization") ?? "";
-  return Buffer.from(auth.replace(/^Basic /, ""), "base64").toString().split(":")[0];
+  const [appId, secret = ""] = Buffer.from(auth.replace(/^Basic /, ""), "base64").toString().split(":");
+  return [appId, secret];
 }
 
 /** Whether service type 1 lists a plan: off unless a case turns it on, so the background
@@ -101,8 +103,10 @@ beforeEach(() => {
   pcoCalendarService.clearCache();
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
-    const account = accountOf(init);
+    const [account, secret] = credentialsOf(init);
     asked.push({ account, method: init?.method ?? "GET", url });
+    // Each account's secret is `<App ID>-secret`; any other is refused, as Planning Center would.
+    if (secret !== `${account}-secret`) return new Response("{}", { status: 401, headers: { "Content-Type": "application/json" } });
     if (hold && url.includes(hold.match)) {
       const { released, entered } = hold;
       hold = null;
@@ -276,13 +280,34 @@ describe("the credential check", () => {
     assert.deepEqual(asked, [], "the account in use lost its cached read to the check");
   });
 
-  it("checking the account in use shares its cached read", async () => {
+  it("a wrong secret for the App ID in use is refused, not answered from the account's cached read", async () => {
     await applyAccount("app-a");
     await stageController.listServiceTypes();
+
+    // The service-types cache is keyed by App ID alone: a check through it was answered
+    // "Connected" from app-a's cached types without asking, whatever the secret.
+    await secretsStore.setSecrets("planning-center", { secret: "not-app-a-secret" });
     asked = [];
     const result = await integrationManager.test("planning-center");
-    assert.deepEqual(result, { ok: true, message: "Connected — found 1 service type(s)" });
-    assert.deepEqual(asked, [], "the check of the account in use asked again");
+    assert.equal(result.ok, false, `the check answered ${JSON.stringify(result)} from the account's cache`);
+    assert.deepEqual(asked.map((a) => a.account), ["app-a"], "the check did not ask Planning Center");
+    assert.notEqual((im.states.get("planning-center") as { connection: string }).connection, "connected");
+  });
+
+  it("a failing check is not held where the account in use reads next", async () => {
+    await applyAccount("app-a");
+    // Cold: the refused check used to be held under app-a's key for the failure hold, and
+    // app-a's own reads answered that refusal until it ran out. The switch-on's background
+    // reads settle first, so nothing they cache answers the check.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    pcoServicesApi.clearCache();
+    await secretsStore.setSecrets("planning-center", { secret: "not-app-a-secret" });
+    assert.equal((await integrationManager.test("planning-center")).ok, false);
+    assert.deepEqual(
+      await answerOf(async () => (await stageController.listServiceTypes()).map((t) => t.name)),
+      ["app-a type"],
+      "the account in use read the check's failure",
+    );
   });
 });
 

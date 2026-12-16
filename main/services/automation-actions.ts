@@ -25,6 +25,7 @@ import { rosstalkManager } from "./rosstalk-manager.js";
 import { stageController } from "./stage-controller.js";
 import { matchRoster } from "./automation-roster-match.js";
 import { signalStore } from "./signal-store.js";
+import { WriteQueue } from "./write-queue.js";
 // A separate module rather than nine more literals here: they share resolveLayer,
 // byUuid, nameSegment and flagAction, and the verify-then-report reasoning is a
 // page of comment that belongs beside the thing it governs.
@@ -134,17 +135,32 @@ function describeBaptismAdvance(before: BaptismState, after: BaptismState): stri
   return "moved to the next person";
 }
 
-/** The two things the PCO Live action touches, behind a seam. Tests replace them;
- *  nothing else should. Kept deliberately narrow — the point is to be able to
- *  assert that one invocation issues at MOST one step, which is the guarantee
- *  that stops a rule running away through a live plan. */
+/** What the PCO Live action touches, behind a seam. Tests replace them; nothing
+ *  else should. Kept deliberately narrow — the point is to be able to assert that
+ *  one invocation issues at MOST one step, which is the guarantee that stops a
+ *  rule running away through a live plan. `getLive` is the poller's last reading,
+ *  for a dry run; `readLive` asks Planning Center now, for a real guarded step. */
 export const liveDeps: {
   getLive: () => PcoLiveDTO | null;
+  readLive: () => Promise<PcoLiveDTO | null>;
   advance: () => Promise<void>;
 } = {
   getLive: () => stageController.getLastLive(),
+  readLive: () => stageController.fetchLive(),
   advance: () => stageController.controlLive("next"),
 };
+
+/**
+ * Real Live steps, one at a time, in the order they fired.
+ *
+ * A guard read from the poller's last reading is stale the moment a step lands:
+ * nothing refreshes it until the next poll, and a poll already in flight can
+ * finish after the step and write the old position back. Two fires inside that
+ * window both saw "next is Sermon" and stepped twice, past it. So each step
+ * reads Live fresh and steps inside this queue: the second read waits for the
+ * first step and sees where it left the plan.
+ */
+const liveSteps = new WriteQueue();
 
 export const AUTOMATION_ACTIONS: Record<string, ActionDef> = externKeyed({
   "log.message": {
@@ -213,9 +229,9 @@ export const AUTOMATION_ACTIONS: Record<string, ActionDef> = externKeyed({
       "For a sequence, make a Companion button that runs the sequence and press that: one action is one press, " +
       "so a rule can never half-run a chain.",
     params: [
-      { key: "page", label: "Page", type: "number", min: 1, max: 999 },
-      { key: "row", label: "Row", type: "number", min: 0, max: 99 },
-      { key: "col", label: "Column", type: "number", min: 0, max: 99 },
+      { key: "page", label: "Page", type: "number", integer: true, min: 1, max: 999 },
+      { key: "row", label: "Row", type: "number", integer: true, min: 0, max: 99 },
+      { key: "col", label: "Column", type: "number", integer: true, min: 0, max: 99 },
       {
         key: "label",
         label: "Button label",
@@ -230,9 +246,13 @@ export const AUTOMATION_ACTIONS: Record<string, ActionDef> = externKeyed({
       // companion-fingerprint.ts.
     ],
     run: async (params, ctx) => {
-      const page = Number(params.page);
-      const row = Number(params.row);
-      const col = Number(params.col);
+      // Number("") is 0, so a blank row would press a button nobody named: a
+      // coordinate is a number, or the text of one, never blank.
+      const coordinate = (v: unknown) =>
+        typeof v === "number" || (typeof v === "string" && v.trim() !== "") ? Number(v) : NaN;
+      const page = coordinate(params.page);
+      const row = coordinate(params.row);
+      const col = coordinate(params.col);
       if (![page, row, col].every(Number.isFinite)) {
         return fail("no Companion button chosen");
       }
@@ -275,13 +295,17 @@ export const AUTOMATION_ACTIONS: Record<string, ActionDef> = externKeyed({
     ],
     run: async (params, ctx) => {
       try {
+        const req = { commandId: String(params.commandId), params: params as Record<string, string | number> };
+        // Refused here exactly as the live send refuses it: a dry run that says
+        // "would send" over a command the manager rejects is a rule that fails on
+        // Sunday. Only the wire is skipped.
+        if (ctx.simulate) {
+          rosstalkManager.prepare(String(params.targetId), req);
+          return ok(`would send ${String(params.commandId)}`);
+        }
         // RossTalk has its OWN simulate too; they compose by AND, so a command
         // reaches the wire only when both are off.
-        if (ctx.simulate) return ok(`would send ${String(params.commandId)}`);
-        const r = await rosstalkManager.send(String(params.targetId), {
-          commandId: String(params.commandId),
-          params: params as Record<string, string | number>,
-        });
+        const r = await rosstalkManager.send(String(params.targetId), req);
         return ok(`${r.line}${r.simulated ? " (RossTalk simulate)" : ""}`);
       } catch (e) {
         return fail(errorMessage(e));
@@ -299,7 +323,12 @@ export const AUTOMATION_ACTIONS: Record<string, ActionDef> = externKeyed({
     ],
     run: async (params, ctx) => {
       try {
-        if (ctx.simulate) return ok(`would send ${String(params.address)}`);
+        // The same refusals the live send makes (target, switch, host, address),
+        // then nothing on the wire.
+        if (ctx.simulate) {
+          oscManager.checkSend(String(params.targetId), String(params.address));
+          return ok(`would send ${String(params.address)}`);
+        }
         await oscManager.send(String(params.targetId), String(params.address), []);
         return ok(`sent ${String(params.address)}`);
       } catch (e) {
@@ -458,17 +487,27 @@ export const AUTOMATION_ACTIONS: Record<string, ActionDef> = externKeyed({
       },
     ],
     run: async (params, ctx) => {
+      const guardTitle = String(params.guardTitle ?? "");
+      // A skip is a real outcome, not a silent no-op: the reason has to reach
+      // the Activity log or a rule that never fires looks identical to one that
+      // was never armed.
+      const skipped = (reason: string) => ok(`skipped - ${reason}`);
       try {
-        const live = liveDeps.getLive();
-        const verdict = advanceGuard(live?.nextItemTitle ?? null, String(params.guardTitle ?? ""));
-        // A skip is a real outcome, not a silent no-op: the reason has to reach
-        // the Activity log or a rule that never fires looks identical to one that
-        // was never armed.
-        if (!verdict.advance) return ok(`skipped - ${verdict.reason}`);
-        if (ctx.simulate) return ok(`would advance - ${verdict.reason}`);
-        // ONE step. Never a loop: PCO would fire every item stepped over.
-        await liveDeps.advance();
-        return ok(`advanced - ${verdict.reason}`);
+        // A dry run asks Planning Center nothing: it judges the last reading.
+        if (ctx.simulate) {
+          const verdict = advanceGuard(liveDeps.getLive()?.nextItemTitle ?? null, guardTitle);
+          return verdict.advance ? ok(`would advance - ${verdict.reason}`) : skipped(verdict.reason);
+        }
+        return await liveSteps.enqueue(async () => {
+          // A blank guard steps whatever is next, so it has nothing to read.
+          // A failed read fails the step: never fall back to the last reading.
+          const live = guardTitle.trim() ? await liveDeps.readLive() : null;
+          const verdict = advanceGuard(live?.nextItemTitle ?? null, guardTitle);
+          if (!verdict.advance) return skipped(verdict.reason);
+          // ONE step. Never a loop: PCO would fire every item stepped over.
+          await liveDeps.advance();
+          return ok(`advanced - ${verdict.reason}`);
+        });
       } catch (e) {
         // PCO's own wording (e.g. a 403 refusing an account that cannot control
         // Live) is the useful part — pass it through verbatim.
