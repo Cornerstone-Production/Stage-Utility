@@ -16,16 +16,7 @@ import {
 import { scrubCause } from "./scrub.js";
 import { clearedInterval } from "./timers.js";
 
-/**
- * How often the record anchor is re-read while recording.
- *
- * Not a poll for a timecode -- the display already knows the timecode. It is a
- * drift correction: OBS's `outputDuration` counts what was RECORDED, which falls
- * behind wall-clock when frames are dropped or the disk stalls, and a wall
- * counting seconds that were never written is worth correcting. Thirty seconds
- * for the same reason PVP re-anchors at fifteen, halved again because a recorder
- * drifts slower than a video engine.
- */
+/** How often the record anchor is re-read while recording: a drift correction (OBS's `outputDuration` counts what was recorded, which lags wall-clock on dropped frames), not a timecode poll. */
 const ANCHOR_KEEPALIVE_MS = 30_000;
 
 const OFFLINE: ObsStatusDTO = {
@@ -38,14 +29,7 @@ const OFFLINE: ObsStatusDTO = {
   recordSampledAt: null,
 };
 
-/**
- * OBS's "HH:MM:SS.mmm" timecode as milliseconds, or null.
- *
- * Only reached when `GetRecordStatus` answers without a usable `outputDuration`.
- * Both fields have been in obs-websocket v5 since 5.0, so this is insurance
- * rather than a path anyone has seen -- but an OBS that sends one and not the
- * other should lose a millisecond of precision, not the whole clock.
- */
+/** OBS's "HH:MM:SS.mmm" timecode as milliseconds, or null. Fallback for a `GetRecordStatus` without a usable `outputDuration`. */
 export function timecodeToMs(v: unknown): number | null {
   if (typeof v !== "string") return null;
   const m = /^(\d+):([0-5]\d):([0-5]\d)(?:\.(\d{1,3}))?$/.exec(v.trim());
@@ -55,13 +39,8 @@ export function timecodeToMs(v: unknown): number | null {
 
 /**
  * The record anchor from a `GetRecordStatus` response, stamped at `at`.
- *
- * Pure + exported: this is where the 1 Hz poll used to be, and reading the wrong
- * field here would put a stopped clock on a wall with nothing else going wrong.
- *
- * `recording` is passed in rather than read off the response because the caller
- * has already folded the event that changed it, and the two must agree — an
- * anchor on a snapshot that says it is not recording is a number nothing reads.
+ * `recording` is passed in because the caller already folded the event that
+ * changed it, and the two must agree.
  */
 export function recordAnchorFrom(
   rec: Record<string, unknown>,
@@ -78,16 +57,9 @@ export function recordAnchorFrom(
 }
 
 /**
- * Fold one OBS event into the status snapshot. Pure + exported so the event→DTO
- * mapping can be unit-tested without a live OBS. RecordStateChanged keeps
- * `recording` true while paused (OBS still has a recording in progress).
- *
- * `at` is the moment the event arrived. RecordStateChanged ROLLS THE ANCHOR
- * FORWARD to it rather than leaving the old one in place: the service asks OBS
- * for a fresh `outputDuration` on this same event, but that is a round trip away,
- * and between a resume and its answer an untouched anchor would replay the whole
- * pause as recorded time. Rolling forward is the display's own formula applied
- * once on the server, so the two never disagree about where the recording is.
+ * Fold one OBS event into the status snapshot. Pure + exported for tests.
+ * RecordStateChanged keeps `recording` true while paused, and rolls the anchor
+ * forward to `at` so a resume does not replay the pause as recorded time.
  */
 export function reduceObsEvent(prev: ObsStatusDTO, evt: ObsEvent, at: number = Date.now()): ObsStatusDTO {
   const d = evt.eventData;
@@ -113,13 +85,7 @@ export function reduceObsEvent(prev: ObsStatusDTO, evt: ObsEvent, at: number = D
   }
 }
 
-/**
- * One line per output transition, and only on a transition. OBS sends STARTING
- * then STARTED for one press, and the fold above produces the same DTO for
- * both, so this compares the folded state and not the event: a recording that
- * ran on Sunday leaves exactly two lines on /log, start and stop, whichever
- * button or cue caused them. Exported for the test.
- */
+/** One log line per output transition, comparing the folded state not the event (OBS sends STARTING then STARTED). Exported for the test. */
 export function logOutputChange(before: ObsStatusDTO, after: ObsStatusDTO): void {
   if (before.recording !== after.recording) console.log(`[obs] recording ${after.recording ? "started" : "stopped"}`);
   if (before.streaming !== after.streaming) console.log(`[obs] streaming ${after.streaming ? "started" : "stopped"}`);
@@ -157,8 +123,7 @@ class ObsService extends StatusIntegration<ObsStatusDTO> {
     super.start();
   }
 
-  /** Close the socket and the timecode poll; the base clears the retry timer
-   *  and drops the snapshot to OFFLINE. */
+  /** Close the socket and the timecode poll; the base clears the retry timer and drops the snapshot to OFFLINE. */
   protected override teardown(): void {
     this.clearPoll();
     this.adapter?.close();
@@ -166,12 +131,8 @@ class ObsService extends StatusIntegration<ObsStatusDTO> {
   }
 
   /**
-   * The live obs-websocket link, or null when there is nothing to send on.
-   *
-   * `connected` as well as the adapter: the adapter exists from the moment
-   * `connect()` builds it, handshake or no handshake, and a request written into
-   * a socket that never identified rejects on a timeout seconds later. The
-   * automation actions want the honest "OBS is not connected" now.
+   * The live obs-websocket link, or null. `connected` as well as the adapter:
+   * the adapter exists before the handshake, and a write into it times out seconds later.
    */
   liveAdapter(): ObsAdapter | null {
     return this.last.connected ? this.adapter : null;
@@ -203,9 +164,7 @@ class ObsService extends StatusIntegration<ObsStatusDTO> {
     const adapter = new ObsWebSocketAdapter(this.host, this.port);
     this.adapter = adapter;
     adapter.onEvent((e) => this.onEvent(adapter, e));
-    // A close before the handshake completes is this attempt FAILING, and the
-    // rejected connect() below handles it (4009 and 4010 included). Taken by
-    // onClose as well, one refused connect was two lines and two retries.
+    // A close before the handshake completes is this attempt failing; the rejected connect() below handles it, onClose must not double it.
     let identified = false;
     adapter.onClose((close) => {
       if (identified) this.onClose(adapter, close);
@@ -245,23 +204,14 @@ class ObsService extends StatusIntegration<ObsStatusDTO> {
       this.startKeepalive();
     } catch (err) {
       const msg = errorMessage(err);
-      // Let go of the adapter BEFORE closing it: close() fires onClose
-      // synchronously, and while this was still `this.adapter` that took the
-      // "connection dropped" path too — a second line and a second retry for
-      // one refused connect.
+      // Let go of the adapter before closing it: close() fires onClose synchronously and would take the "dropped" path too.
       if (this.adapter === adapter) this.adapter = null;
       adapter.close();
-      // teardown() closes the old adapter on a reconfigure, so its handshake
-      // rejects here. The success side has always checked for a superseded
-      // adapter and this side did not: the old host's failure was reported on
-      // the new host's row, blanked it, and queued a reconnect that later built
-      // a second adapter over the live one without closing it.
+      // teardown() closes the old adapter on a reconfigure, so its handshake rejects here: not the new host's failure.
       if (!this.current(run)) return;
       this.goOffline();
 
-      // 4009 and 4010 arrive here rather than in onClose(): they close the
-      // socket BEFORE the handshake completes, so the only thing this sees is a
-      // rejected promise carrying the code.
+      // 4009 and 4010 close the socket before the handshake completes, so they arrive here as a rejected promise.
       const reason = standDownReason(closeCodeOf(err));
       if (reason) {
         this.standDown(reason, closeCodeOf(err));
@@ -301,20 +251,9 @@ class ObsService extends StatusIntegration<ObsStatusDTO> {
   }
 
   /**
-   * Stop trying, and say why.
-   *
-   * obs-websocket documents 4011 as "you must not automatically reconnect" — it
-   * is what OBS's own **Kick** button sends — and reconnecting through it turned
-   * one deliberate kick into a loop that kicked itself back in for as long as the
-   * operator kept pressing the button. 4009 and 4010 are here for a duller
-   * reason: retrying cannot change their answer, so the loop was only noise in
-   * the log and traffic on the wire.
-   *
-   * `stop()` is the whole stand-down: it clears the retry timer, closes the
-   * socket, drops the snapshot to OFFLINE, and leaves `running` false so nothing
-   * schedules another attempt. Saving or testing the OBS integration calls
-   * `configure()`, which restarts it — so the way back is an operator action,
-   * which is the point.
+   * Stop trying, and say why. 4011 is what OBS's Kick button sends ("do not
+   * automatically reconnect"); 4009 and 4010 cannot succeed on retry. stop()
+   * is the whole stand-down; saving or testing the integration restarts it.
    */
   private standDown(reason: string, code: number | null): void {
     console.warn(
@@ -324,10 +263,7 @@ class ObsService extends StatusIntegration<ObsStatusDTO> {
     this.stop();
   }
 
-  /** How often the anchor is re-read while recording. An own accessor shadows
-   *  this in obs-record-clock.test.ts, the same seam `reconnectBaseMs` gives
-   *  obs-close-code.test.ts, so the guard can run a keepalive in a second
-   *  instead of thirty. */
+  /** How often the anchor is re-read while recording; tests shadow it with an own accessor. */
   protected get anchorKeepaliveMs(): number {
     return ANCHOR_KEEPALIVE_MS;
   }
@@ -352,11 +288,7 @@ class ObsService extends StatusIntegration<ObsStatusDTO> {
       return null;
     } catch (err) {
       const msg = errorMessage(err);
-      // Not swallowed — returned to the caller AND reported once per outage. The
-      // callers are a timer tick and an event handler, so there is nobody to
-      // hand a throw to who could act, and a display that quietly stops agreeing
-      // with OBS about how long it has been recording must not have a widget
-      // that looks fine as its only evidence.
+      // Returned to the caller AND reported once per outage: a timer tick and an event handler have no one to throw to.
       const out = this.anchorOutages.fail("anchor", msg, Date.now());
       if (out.log) {
         console.warn(
@@ -368,8 +300,7 @@ class ObsService extends StatusIntegration<ObsStatusDTO> {
   }
 
   private clearPoll(): void {
-    // A run is about one connection to one OBS. Carried across a disconnect it
-    // would suppress the first line of the next one.
+    // A run is about one connection: carried across a disconnect it would suppress the next one's first line.
     this.anchorOutages.forget();
     this.pollTimer = clearedInterval(this.pollTimer);
   }
@@ -428,16 +359,9 @@ export const obsOutputDeps: {
 };
 
 /**
- * Start or stop an OBS output over the connection the integration already holds.
- *
- * IDEMPOTENT, and not because OBS is forgiving: `StartRecord` while recording is
- * a 500-series request error, so a cue said twice — by a person, by Home
- * Assistant repeating itself, by a rule that fired on two triggers — would be
- * reported as a failed cue with a live recording underneath it. The snapshot
- * says what OBS is doing, so the answer is "already recording" and nothing goes
- * on the wire.
- *
- * Never throws: a failure is a returned result, as every automation action's is.
+ * Start or stop an OBS output over the held connection. Idempotent: `StartRecord`
+ * while recording is a request error, so the snapshot answers "already recording"
+ * and nothing goes on the wire. Never throws: a failure is a returned result.
  */
 export async function obsOutput(
   kind: ObsOutputKind,
@@ -464,9 +388,7 @@ export async function obsOutput(
   try {
     await adapter.request(requestType);
     console.log(`[obs] ${kind} ${command} -> sent ${requestType}`);
-    // Nothing is emitted here. OBS answers with its own RecordStateChanged /
-    // StreamStateChanged within the same breath, and publishing an optimistic
-    // snapshot would be this app deciding what OBS did.
+    // Nothing emitted: OBS answers with its own state-change event, and an optimistic snapshot would be this app deciding what OBS did.
     return { ok: true, detail: `sent ${requestType}` };
   } catch (err) {
     const detail = errorMessage(err);
