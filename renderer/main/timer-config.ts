@@ -20,7 +20,6 @@
 // default, which is not always the Timer's.
 
 import type { BaptismTimerField, LayoutObject, LayoutObjectConfig, TimerSource } from "@main/types/views";
-import { scrub } from "@main/services/scrub";
 import { logToServer } from "../lib/client-log";
 
 export type TimerConfig = Extract<LayoutObjectConfig, { type: "timer" }>;
@@ -182,10 +181,13 @@ export function timerSource(config: Pick<TimerConfig, "source">): TimerSource {
   const source: unknown = config.source;
   if (source === undefined) return "service";
   if (KNOWN_SOURCES.has(source as TimerSource)) return source as TimerSource;
-  const said = String(source);
+  // Cut, and scrubbed where /api/log/client writes it: scrub.ts is not imported
+  // here, since its lookbehind patterns throw at load on an older panel browser
+  // and this module is on every wall.
+  const said = String(source).slice(0, 60);
   if (!unknownSaid.has(said)) {
     unknownSaid.add(said);
-    logToServer("layout", `a Timer's source "${scrub(said, 60)}" is not one this build knows; it reads as the service`);
+    logToServer("layout", `a Timer's source "${said}" is not one this build knows; it reads as the service`);
   }
   return "service";
 }
