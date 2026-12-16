@@ -29,6 +29,7 @@ const { stageController } = await import("./stage-controller.js");
 const { pcoHttp } = await import("./pco-http.js");
 const { pcoCalendarService } = await import("./pco-calendar-service.js");
 const { gridWindow } = await import("./calendar-grid.js");
+const { appTimeZone } = await import("./app-timezone.js");
 
 type Mutable = {
   state: { views: View[]; [k: string]: unknown };
@@ -100,7 +101,7 @@ describe("the filters the operator chose reach Planning Center", () => {
     // failing on the calendar rather than on the code. This still fails if the
     // window is narrowed to a calendar month, which is what it is for.
     await stageController.getCalendarGrid("v-open");
-    const expected = gridWindow(new Date().toISOString());
+    const expected = gridWindow(new Date().toISOString(), appTimeZone());
     assert.equal(asked[0].fromIso, expected.fromIso);
     assert.equal(asked[0].toIso, expected.toIso);
   });

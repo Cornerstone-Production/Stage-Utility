@@ -10,7 +10,11 @@
 // shift, which is the kind nobody reports because the event is simply on the
 // wrong square.
 
-/** The calendar client's cache TTL (TTL_EVENTS_MS) derives from this refresh interval. */
+/** How often the server re-reads Planning Center: one read for the building,
+ *  however many walls show it. The calendar client's cache TTL (TTL_EVENTS_MS)
+ *  derives from it: written out separately, both were three minutes, and a cache
+ *  entry stamped when its read completed outlived the next tick, so the real
+ *  interval was six. */
 export const CALENDAR_REFRESH_MS = 3 * 60_000;
 
 /**
@@ -117,6 +121,9 @@ export interface CalendarGrid {
    */
   unplaceable: number;
 }
+
+/** The calendar:grid frame: each calendar view's grid, by view id. */
+export type CalendarGridFrame = Record<string, CalendarGrid>;
 
 /**
  * One calendar or tag an operator has chosen, as stored on a View.
