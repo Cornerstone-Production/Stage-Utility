@@ -153,8 +153,9 @@ export const MAX_ASSET_BYTES = 25 * 1024 * 1024;
 /** What wrangler never uploads as an asset, found at the root of the folder. `_headers` is config: see DeployManifest. */
 const NOT_ASSETS = new Set(["/.assetsignore", "/_redirects", "/_headers"]);
 
-/** wrangler's content types for what a page build writes (its bundled `mime`); an unknown type has none, and text gets a charset. */
-const CONTENT_TYPES: Readonly<Record<string, string>> = {
+/** wrangler's content types for what a page build writes (its bundled `mime`); an unknown type has none, and text gets a charset.
+ *  A Map, as it is looked up by a file's extension: ".constructor" is not a type. */
+const CONTENT_TYPES: ReadonlyMap<string, string> = new Map(Object.entries({
   avif: "image/avif",
   css: "text/css",
   gif: "image/gif",
@@ -178,11 +179,11 @@ const CONTENT_TYPES: Readonly<Record<string, string>> = {
   woff: "font/woff",
   woff2: "font/woff2",
   xml: "application/xml",
-};
+}));
 
 /** The Content-Type the asset service will answer a file with, or null for none. */
 export function contentTypeOf(file: string): string | null {
-  const type = CONTENT_TYPES[path.extname(file).slice(1).toLowerCase()];
+  const type = CONTENT_TYPES.get(path.extname(file).slice(1).toLowerCase());
   if (!type) return null;
   return type.startsWith("text/") ? `${type}; charset=utf-8` : type;
 }
@@ -224,12 +225,13 @@ export function failureMarkerOf(dir: string): string {
 export const ACCOUNT_ID_PATTERN = /^[0-9a-f]{32}$/;
 const isVersion = (text: string): boolean => parseTag(`v${text}`) !== null;
 const WORKER_NAME = /^[A-Za-z0-9_-]{1,63}$/;
-const BINDING_TYPES: Readonly<Record<string, readonly string[]>> = {
+/** The fields each binding type needs. A Map, as it is looked up by deploy.json's text. */
+const BINDING_TYPES: ReadonlyMap<string, readonly string[]> = new Map(Object.entries({
   assets: ["name"],
   durable_object_namespace: ["name", "class_name"],
   json: ["name"],
   plain_text: ["name", "text"],
-};
+}));
 
 
 /** deploy.json, checked field by field: what is in it goes to Cloudflare as it stands. */
@@ -249,7 +251,7 @@ export function parseManifest(raw: unknown): DeployManifest {
   if (!isRecord(assets) || typeof assets._headers !== "string") bad("has no assets config with the headers text");
   if (!Array.isArray(bindings)) bad("has no bindings list");
   for (const b of bindings as unknown[]) {
-    const fields = isRecord(b) && typeof b.type === "string" ? BINDING_TYPES[b.type] : undefined;
+    const fields = isRecord(b) && typeof b.type === "string" ? BINDING_TYPES.get(b.type) : undefined;
     if (!isRecord(b) || !fields || !fields.every((f) => typeof b[f] === "string")) bad(`has a binding it cannot read: ${JSON.stringify(b)?.slice(0, 80)}`);
   }
   if (!isStringList(keep) || !keep.includes("secret_text")) bad("does not keep secret_text bindings, which would delete the publishing token");
