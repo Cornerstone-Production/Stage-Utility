@@ -47,6 +47,16 @@ function escapeChar(c: string): string {
 }
 
 /**
+ * `text` with every character CONTROL matches written as a visible escape (`\n`,
+ * `\x1b`), and nothing else changed: no cut, and a backslash stays a backslash,
+ * so text already escaped passes through as it is. log-buffer runs every record
+ * through this, so no console call can forge a second line.
+ */
+export function escapeControl(text: string): string {
+  return text.replace(CONTROL, escapeChar);
+}
+
+/**
  * A single-line, length-bounded rendering of `value`, safe to interpolate into
  * a log message.
  *
@@ -66,8 +76,7 @@ export function scrub(value: unknown, max = MAX): string {
     }
   }
 
-  const escaped = text
-    .replace(CONTROL, escapeChar)
+  const escaped = escapeControl(text)
     // A no-op at runtime: the pass above has already turned every newline into
     // the two characters backslash-n, so there is nothing left for this to
     // remove. It is here because static analysis recognises exactly this shape
