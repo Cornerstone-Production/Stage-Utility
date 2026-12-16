@@ -21,29 +21,7 @@ export interface ConfigField {
   min?: number;
   max?: number;
   /**
-   * BLANK IS A SETTING on this `number` field, not a missing value — and this is
-   * the short string the empty box shows in its place.
-   *
-   * For a field that resolves at runtime from something else (a poll interval
-   * that falls back to the service's own, an interval that means "same as the
-   * one above") or that simply is not configured yet. Such a field has no
-   * `default` and no numeric `placeholder`, deliberately: both are PREFILLS, and
-   * a prefilled number is saved back the next time the card is saved for any
-   * other reason, so it silently becomes the operator's setting.
-   *
-   * Its presence is the opt-in, which is why it is one property and not two: a
-   * field the form lets you blank, with nothing in the box saying what blank
-   * means, is a field that reads as broken. Keep it short — the box is 176px.
-   *
-   * Distinct from `placeholder`, which is the row's description under the label
-   * and is free prose. This one goes INSIDE the input.
-   *
-   * Honoured by the INTEGRATIONS card only. `wireless-connections-panel.tsx`
-   * renders `ConfigField`s too and ignores it — it has no prefill ladder at all,
-   * so its number fields show 0 until they are set.
-   *
-   * integration-number-fields.test.tsx pins the biconditional: a number field
-   * seeds blank if and only if it declares this.
+   * When present, blank is a setting and the field shows this hint.
    */
   unsetHint?: string;
   /**
@@ -60,31 +38,10 @@ export interface IntegrationDescriptor {
   id: string;
   kind: "lineup" | "wireless" | "control";
   label: string;
-  /** ONE OR TWO SENTENCES, saying what this integration does — never how to set
-   *  it up in the other application. Setup steps belong in `docs/integrations/`,
-   *  which `docs` below points the operator at: they were paragraphs here, and a
-   *  card grid of them is a wall nobody reads. */
   description?: string;
-  /**
-   * The integration's page under `docs/integrations/`, WITHOUT the extension.
-   *
-   * Required, and deliberately not derived from `id` — `pvp`'s page is
-   * `provideoplayer.md`, so deriving it would 404 on exactly one integration and
-   * look right everywhere else. Required rather than optional because this is
-   * where the setup steps went when the descriptions were cut down: a new
-   * integration with nowhere to send the operator is the failure this field
-   * exists to prevent, and the type checker will not let it compile.
-   */
+  /** Docs paths are explicit because ids such as pvp differ from the page name. */
   docs: string;
-  /**
-   * The other end dials US — there is nothing for this app to connect to.
-   *
-   * Companion is the one: its module opens an HTTP/SSE connection to this
-   * server. That makes an enable switch a lie, because nothing is gated on it —
-   * turning it off left the module connecting and controlling the app exactly as
-   * before — and it makes "disconnected" the wrong word for having no client
-   * attached, which is the resting state of a listener rather than a fault.
-   */
+  /** The other end connects to this server. */
   inbound?: boolean;
   configSchema: ConfigField[];
 }
