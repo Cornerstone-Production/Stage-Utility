@@ -125,9 +125,7 @@ class BackupScheduler {
    * skipped for a whole interval.
    */
   async runNow(): Promise<BackupSchedule> {
-    if (this.paused) {
-      throw new RestoreBusyError("No backup is taken while a config restore is landing; take it once the server has restarted.");
-    }
+    if (this.paused) throw configSnapshot.busy("backup");
     if (this.running) return this.getSchedule();
     this.running = this.run();
     try {

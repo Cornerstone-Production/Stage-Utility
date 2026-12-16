@@ -590,7 +590,10 @@ names which. A backup already running finishes first, and none starts (automatic
 **Back up now**, a saved snapshot or a download, each answering `409`) until the
 restore is over, so no backup holds half of each config. One restore lands at a
 time: a second, or a recall, while one is landing is refused with `409` and changes
-nothing.
+nothing. A restore that lands holds both refusals until the server exits to restart,
+about a second later, and the `409` then says a restart is pending: a second restore
+in that window would be cut off part-way by the exit. The exit happens even when the
+server cannot arrange its own relaunch, so nothing stays refused past the restart.
 
 Saves made from the settings pages are not held. One that lands while a restore is
 landing can write a store's settings from before the restore over a restored file;

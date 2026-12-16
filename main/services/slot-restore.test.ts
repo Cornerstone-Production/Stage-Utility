@@ -6,12 +6,15 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { describe, it } from "node:test";
+import { describe, it, beforeEach } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-slot-restore-", { home: true });
 
 const { configSnapshot } = await import("./config-snapshot.js");
+// A restore that lands holds its lock until the process exits; each test starts with none.
+beforeEach(() => configSnapshot.resetRestoreLockForTests());
+
 const { captureConsole } = await import("./fixtures/capture-console.js");
 
 const good = { id: "s-good", channel: "01", order: 0, link: { kind: "static", label: "Pastor", color: "#334455" } };

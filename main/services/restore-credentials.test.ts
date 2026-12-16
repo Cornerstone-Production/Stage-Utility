@@ -24,6 +24,9 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 tempDataDir("stage-restore-credentials-", { home: true });
 
 const { configSnapshot } = await import("./config-snapshot.js");
+// A restore that lands holds its lock until the process exits; each test starts with none.
+beforeEach(() => configSnapshot.resetRestoreLockForTests());
+
 const { getUserDataPath } = await import("./app-paths.js");
 const { secretsStore } = await import("./secrets.js");
 const { settingsStore } = await import("./settings-store.js");
@@ -142,7 +145,8 @@ test("a restore that keeps a base station's address but swaps the certificate it
   assert.equal(await has(wirelessSecretSlot("moves")), false, "the password survived a restore that swapped the certificate it goes to");
   // A bundle with no certificate, as one taken before Stage Utility remembered
   // them is, says nothing about certificates: at the same address the box keeps
-  // the one it remembers, and the password with it.
+  // the one it remembers, and the password with it. After the restart the first restore's lands.
+  configSnapshot.resetRestoreLockForTests();
   await configSnapshot.apply(snapshotOf({ "wireless-connections.json": [spectera("stays", "base-a.example")] }));
   assert.equal(await has(wirelessSecretSlot("stays")), true, "a restore from before certificates were remembered cleared the password");
   const written = JSON.parse(await fs.readFile(path.join(getUserDataPath(), "wireless-connections.json"), "utf8")) as { id: string; tlsPin?: { certPem: string } }[];
@@ -255,6 +259,8 @@ test("a backup of a box whose remembered certificate has lost its shape restores
   // The reviewer's case: damaged on disk, written back by a save, copied into the backup.
   const { wirelessManager } = await import("./wireless-manager.js");
   for (const damaged of [{ certPem: "x" }, null, "garbage"]) {
+    // Each stands for a restore after a restart: the landed one holds the lock until the process exits.
+    configSnapshot.resetRestoreLockForTests();
     await fs.writeFile(path.join(getUserDataPath(), "wireless-connections.json"), JSON.stringify([{ ...spectera("u", "base-a.example"), tlsPin: damaged }]));
     await wirelessStore.reload();
     await wirelessManager.init();

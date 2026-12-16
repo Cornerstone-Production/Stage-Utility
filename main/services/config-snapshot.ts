@@ -878,8 +878,15 @@ class ConfigSnapshotService {
     return out;
   }
 
-  /** A restore is landing: set before apply's first await, so a second one is refused. */
-  private restoring = false;
+  /**
+   * Where a restore stands. "landing" is set before apply's first await, so a
+   * second one is refused. "landed" is never cleared: the files are in place and
+   * the process exits ~1.2s later to read them, and a restore or backup inside
+   * that window would be cut off part-way by the exit or read the files under
+   * stores whose caches still hold the old ones. exitForRestart always arms the
+   * exit, so nothing keeps it held past this process.
+   */
+  private restore: "idle" | "landing" | "landed" = "idle";
   /** Backups being read, which a restore lets finish before it writes. */
   private readonly building = new Set<Promise<unknown>>();
 
@@ -889,9 +896,7 @@ class ConfigSnapshotService {
    * restore and some from after, and a backup that reports success is kept.
    */
   build(name?: string): Promise<ConfigSnapshot> {
-    if (this.restoring) {
-      return Promise.reject(new RestoreBusyError("No backup is taken while a config restore is landing; take it once the server has restarted."));
-    }
+    if (this.restore !== "idle") return Promise.reject(this.busy("backup"));
     const run = this.buildNow(name);
     this.building.add(run);
     void run.then(
@@ -958,16 +963,45 @@ class ConfigSnapshotService {
     // One at a time, refused rather than queued: a restore that lands restarts the
     // server, and one rolled back over another's files would put back bytes that
     // are no longer what is there.
-    if (this.restoring) {
-      console.warn("[config-snapshot] restore refused: another restore is landing");
-      throw new RestoreBusyError("Another config restore is landing; nothing was changed. Try again once it is over.");
+    if (this.restore !== "idle") {
+      console.warn(`[config-snapshot] restore refused: ${this.restore === "landed" ? "another restore has landed and the server is restarting" : "another restore is landing"}`);
+      throw this.busy("restore");
     }
-    this.restoring = true;
+    this.restore = "landing";
     try {
-      return await this.applyNow(bundle, opts);
-    } finally {
-      this.restoring = false;
+      const applied = await this.applyNow(bundle, opts);
+      this.restore = "landed";
+      return applied;
+    } catch (err) {
+      this.restore = "idle";
+      throw err;
     }
+  }
+
+  /**
+   * Why a restore or a backup is refused while one restore is under way: the
+   * one text for the import, the recall, the download, a saved snapshot and
+   * Back up now. Only meaningful while one is.
+   */
+  busy(what: "restore" | "backup"): RestoreBusyError {
+    const landed = this.restore === "landed";
+    if (what === "restore") {
+      return new RestoreBusyError(
+        landed
+          ? "A config restore has landed and the server is restarting to apply it; nothing was changed. Try again once it is back."
+          : "Another config restore is landing; nothing was changed. Try again once it is over.",
+      );
+    }
+    return new RestoreBusyError(
+      landed
+        ? "No backup is taken while the server restarts to apply a config restore; take it once it is back."
+        : "No backup is taken while a config restore is landing; take it once the server has restarted.",
+    );
+  }
+
+  /** Clear a restore that landed, which in a running server only the exit does. */
+  resetRestoreLockForTests(): void {
+    this.restore = "idle";
   }
 
   private async applyNow(bundle: unknown, opts: RestoreOptions): Promise<string[]> {

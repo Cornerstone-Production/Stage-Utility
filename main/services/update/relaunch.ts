@@ -182,7 +182,18 @@ export function exitForRestart(delayMs: number, code = 0, deps: Partial<ExitDeps
     code !== 0 && platform === "darwin"
       ? crashKickStep(deps.streakFile ?? crashStreakFile, deps.uptimeSec ?? process.uptime(), deps.now ?? Date.now(), deps.warn ?? console)
       : 0;
-  const prep = scheduleRelaunch({ ...deps, platform, kickStep });
+  // The exit must follow whatever the kick does: a config restore holds its lock
+  // until this process is gone, so a throw out of here (spawn refusing the
+  // helper) would leave a server that refuses every restore and backup until
+  // someone restarts it.
+  let prep: RelaunchPrep;
+  try {
+    prep = scheduleRelaunch({ ...deps, platform, kickStep });
+  } catch (err) {
+    const failure = `the relaunch could not be arranged (${scrub(errorMessage(err))})`;
+    (deps.warn ?? console).warn(`[relaunch] ${failure}; exiting anyway`);
+    prep = { plan: null, job: null, failure };
+  }
   // Say so when nothing is coming. A config restore on a hand-run checkout
   // exited cleanly here and the log simply STOPPED mid-sentence — no error, no
   // stack, no last word — so the only available reading was "it crashed". It
