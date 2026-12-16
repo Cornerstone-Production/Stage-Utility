@@ -22,15 +22,9 @@ export function safeSpaceFetch(url: SafeSpaceUrl, init: RequestInit): Promise<Re
 
 /** SafeSpace answers sub-second; anything past this is a fault, not slowness. */
 const REQUEST_TIMEOUT_MS = 8_000;
-/**
- * How long to hold off when the server says the bucket is empty but not when it
- * refills. The measured refill was about twenty seconds; this is the fallback for
- * a response that omits `X-RateLimit-Reset`, not a belief about the quota.
- */
+/** Hold-off fallback when a response omits `X-RateLimit-Reset`. */
 const DEFAULT_RESET_MS = 20_000;
-/** Ceiling on a hold-off, however long the server asks for. A quota reading that
- *  is wrong, or a Retry-After from a box with a bad clock, must not take the
- *  occupancy off the air for the rest of a service. */
+/** Ceiling on any hold-off, so a bad quota or clock cannot take occupancy off the air for a service. */
 const MAX_HOLD_MS = 5 * 60_000;
 /** Headers, spelled as they appear on the wire. `Headers.get` is case-insensitive. */
 const LIMIT_HEADER = "X-RateLimit-Limit";
@@ -50,7 +44,7 @@ function num(raw: string | null): number | null {
 export function resetDelayMs(raw: string | null, now: number): number | null {
   const n = num(raw);
   if (n === null) {
-    // Not a number — it may still be the HTTP-date form Retry-After allows.
+    // May be an HTTP-date.
     return retryAfterMs(raw, now, MAX_HOLD_MS);
   }
   if (n >= 1e12) return clampHold(n - now);
@@ -61,13 +55,11 @@ function clampHold(ms: number): number {
   return Math.min(Math.max(0, ms), MAX_HOLD_MS);
 }
 
-/** What the server last said about the quota. All fields optional: a response
- *  carrying none of the headers must not be read as a quota of zero. */
+/** What the server last said about the quota; null when a response carried no headers, never zero. */
 export interface SafeSpaceQuota {
   limit: number | null;
   remaining: number | null;
-  /** Requests spent by the last call, MEASURED from consecutive remainings — null
-   *  until two responses have carried the header. */
+  /** Measured from consecutive remainings; null until two responses carried the header. */
   cost: number | null;
 }
 
@@ -75,11 +67,7 @@ export interface SafeSpaceQuota {
 export type SafeSpaceReading =
   /** A number the endpoint actually returned. */
   | { kind: "ok"; occupancy: number }
-  /**
-   * The endpoint answered 200 with nothing usable — an empty body, or text that
-   * is not an integer. UNKNOWN, never zero, and expected about one time in six,
-   * so a caller must not treat one of these as a fault.
-   */
+  /** 200 with nothing usable (empty or non-integer body). UNKNOWN, never zero, and common, so not a fault. */
   | { kind: "empty"; why: string }
   /** The request was refused or never completed. `kind` groups it for the log. */
   | { kind: "failed"; why: string; status: number | null }
@@ -98,12 +86,7 @@ export function redact(text: string, spaceId: string | null): string {
 
 const PLACEHOLDER = "<space id>";
 
-/**
- * The live-occupancy endpoint for one space, with the quota the server reports.
- *
- * Stateful only about the quota — the last good VALUE is the caller's business,
- * because the caller is the one that knows what to fall back to.
- */
+/** The live-occupancy endpoint for one space. Stateful only about the quota; the caller keeps the last good value. */
 export class SafeSpaceClient {
   private limit: number | null = null;
   private remaining: number | null = null;
@@ -139,17 +122,14 @@ export class SafeSpaceClient {
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
     } catch (err) {
-      // The URL carries the space id and fetch errors quote causes, so this
-      // message is redacted before it can reach anyone.
+      // Fetch errors quote the URL, which carries the id.
       return { kind: "failed", why: redact(String(err), spaceId), status: null };
     }
 
     this.observe(res.headers, now);
 
     if (res.status === 429) {
-      // The LONGER of the two. observe() has already run and may have taken a
-      // hold from X-RateLimit-Reset; overwriting it with Retry-After meant a 429
-      // carrying `X-RateLimit-Reset: 120` and no Retry-After got twenty seconds.
+      // Take the longer of Retry-After and any hold observe() already set from X-RateLimit-Reset.
       const after = resetDelayMs(res.headers.get("retry-after"), now) ?? DEFAULT_RESET_MS;
       const wait = Math.max(after, this.holdUntil - now);
       this.holdUntil = now + wait;
@@ -188,8 +168,7 @@ export class SafeSpaceClient {
         this.cost = this.remaining - remaining;
       }
       this.remaining = remaining;
-      // The server says the bucket cannot pay for another request, and it also
-      // says when it refills. Believe both.
+      // The bucket cannot pay for another request; hold until it refills.
       if (remaining < (this.cost ?? 1)) {
         this.holdUntil = now + (resetDelayMs(headers.get(RESET_HEADER), now) ?? DEFAULT_RESET_MS);
       }
