@@ -21,7 +21,7 @@
 // the surface: translucent over Glass, opaque everywhere else.
 
 import type { LayoutSurface } from "@main/types/views";
-import { CARD_PRESETS, CARD_RADIUS, HAIRLINE, HAIRLINE_COLOR } from "../main/layout-objects";
+import { CARD_PRESETS, CARD_RADIUS, HAIRLINE, HAIRLINE_COLOR } from "@main/types/card-presets";
 import { externKeyed } from "@main/types/extern-keyed";
 
 export type SurfaceKind = LayoutSurface;

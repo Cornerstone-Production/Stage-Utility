@@ -746,6 +746,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/slug.ts` | Text to a slug | `slugText` |
 | `main/services/ticker.ts` | A repeating timer that never overlaps itself | `Ticker` |
 | `main/services/timers.ts` | Arming a timer whose delay is not a constant (Node runs one past 2^31-1 ms as 1 ms); clearing a timer held in a nullable field; the next delay of a backing-off retry | `armTimeout`, `armInterval` (with the range the caller allows), `cleared` (a timeout handle), `clearedInterval` (an interval handle), `backoffMs` |
+| `main/services/uid.ts` | A new id in the browser (the renderer imports it as `@main/services/uid`) | `uid` |
 | `main/services/write-queue.ts` | Serialised, atomic writes to one file outside a store | `WriteQueue`, `atomicWrite` |
 | `main/types/css-color.ts` | Is this text a color the app stores, and what is it as numbers? (the picker and the server read one grammar) | `parseColor`, `isColorText` |
 | `main/types/is-record.ts` | Is this value a plain object? A bounded single line (no control, line-separator or text-direction character), or a bounded list of names? May a stored value skip a newer bound? Text from a file fitted to one line; text cut without splitting a surrogate pair | `isRecord`, `UNSAFE_TEXT`, `isOneLine`, `isNameList`, `storedOr`, `fitOneLine`, `cutText` |
@@ -761,7 +762,6 @@ code: the module exists and exports every name in its Call column.
 | `renderer/lib/report-failure.ts` | A failure the operator is told about | `reportFailure` (toast and `/log`), `logFailure` |
 | `renderer/lib/retry-delay.ts` | The next delay of a backing-off retry | `nextRetryDelay` |
 | `renderer/lib/safe-storage.ts` | Reading and writing `localStorage` | `readStored`, `writeStored` |
-| `renderer/lib/uid.ts` | A new id in the browser | `uid` |
 | `renderer/lib/use-copy-feedback.ts` | A Copy button's copied or failed state (a failed copy is a toast and a `/log` line) | `useCopyFeedback` |
 | `renderer/lib/use-element-size.ts` | An element's measured size | `useElementSize` |
 | `renderer/lib/use-latest-ref.ts` | A value a once-subscribed callback reads | `useLatestRef` |

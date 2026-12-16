@@ -31,7 +31,7 @@ import type { BackgroundView, PlotItem } from "@main/types/stageplots";
 import { ContextMenu, type ContextMenuItem } from "../../components/ui/context-menu";
 import { useContextMenuState, useContextMenuTrigger } from "../../components/ui/context-menu-trigger";
 import { useLatestRef } from "../../lib/use-latest-ref";
-import { uid } from "../../lib/uid";
+import { uid } from "@main/services/uid";
 import { canPaste, copyItems, takePaste } from "../../main/stageplots/clipboard";
 import { HANDLE_PAD } from "../../main/stageplots/plot-items";
 import { PlotSvg } from "../../main/stageplots/plot-svg";
