@@ -20,6 +20,8 @@
 // default, which is not always the Timer's.
 
 import type { BaptismTimerField, LayoutObject, LayoutObjectConfig, TimerSource } from "@main/types/views";
+import { scrub } from "@main/services/scrub";
+import { logToServer } from "../lib/client-log";
 
 export type TimerConfig = Extract<LayoutObjectConfig, { type: "timer" }>;
 
@@ -66,6 +68,8 @@ export const TIMER_SOURCE_INFO: Record<
   propresenter: { label: "ProPresenter", caption: "Stage timer", subSwitch: "Show the timer\u2019s name", warns: true, nextItem: false },
   baptism: { label: "Baptism", caption: "Baptisms", subSwitch: "Show the label", warns: false, nextItem: false },
 };
+
+const KNOWN_SOURCES: ReadonlySet<TimerSource> = new Set(Object.keys(TIMER_SOURCE_INFO) as TimerSource[]);
 
 export const TIMER_SOURCES = (Object.keys(TIMER_SOURCE_INFO) as TimerSource[]).map((value) => ({
   value,
@@ -164,9 +168,26 @@ export function readTimerConfig(config: LayoutObjectConfig): TimerConfig | null 
   }
 }
 
-/** Where a Timer reads from: its `source`, which absent reads as the service. */
+/** Unknown sources already said on /log, so a wall redrawing one says it once. */
+const unknownSaid = new Set<string>();
+
+/**
+ * Where a Timer reads from: its `source`, which absent, or one this build does
+ * not know, reads as the service. The server keeps whatever views.json holds
+ * (a hand edit, an import, a newer build), and an unknown source indexed
+ * TIMER_SOURCE_INFO to undefined: the inspector and Home's card menu threw.
+ * A Set and not `in`: "constructor" is in every object.
+ */
 export function timerSource(config: Pick<TimerConfig, "source">): TimerSource {
-  return config.source ?? "service";
+  const source: unknown = config.source;
+  if (source === undefined) return "service";
+  if (KNOWN_SOURCES.has(source as TimerSource)) return source as TimerSource;
+  const said = String(source);
+  if (!unknownSaid.has(said)) {
+    unknownSaid.add(said);
+    logToServer("layout", `a Timer's source "${scrub(said, 60)}" is not one this build knows; it reads as the service`);
+  }
+  return "service";
 }
 
 /** The config the renderer's switch reads: the Timer for the four, else itself. */

@@ -49,7 +49,9 @@ by default, and only offered in 12-hour format) are separate switches.
 
 **Timer** reads one of three sources, chosen at the top of its settings. A layout
 saved with a PCO countdown, Service timer, ProPresenter timer or Baptism timer
-opens as a Timer and draws the same.
+opens as a Timer and draws the same. A saved source this version does not know
+(a hand-edited or imported layout) reads as Service, and says so once on the log
+under `[layout]`.
 
 - **Service** — before the service, the time until it starts; while an item is
   live, that item's time left, counting up when the item has no length. The
