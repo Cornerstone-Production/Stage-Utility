@@ -308,6 +308,8 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
    *  only what was forgotten since the last one. */
   private forgotten = new Set<string>();
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** When persistNow last said the open record's save failed; 0 once one lands. */
+  private persistFailingLoggedAt = 0;
   /** When retryUnsaved last said the saves are still failing. */
   private stillFailingLoggedAt = 0;
 
@@ -502,13 +504,28 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
   }
 
   /** Write the open record now. Never throws: nothing upstream of a timer or a
-   *  live tick can catch it. A failed write costs the samples since the last
-   *  one, and the next persist tries again. */
+   *  live tick can catch it. A failed write is tried again after the debounce
+   *  while the record is still current, said once per streak of failures and
+   *  again every STILL_FAILING_LOG_MS. */
   private persistNow(record: T): void {
     this.dirty = false;
-    void this.store
-      .upsert(record)
-      .catch((err) => console.error(`[${this.label}] persist failed: ${scrubError(err)}`));
+    void this.store.upsert(record).then(
+      () => {
+        if (this.persistFailingLoggedAt === 0) return;
+        this.persistFailingLoggedAt = 0;
+        console.log(`[${this.label}] saved ${scrub(record.serviceKey)} after failed writes`);
+      },
+      (err) => {
+        const now = Date.now();
+        if (this.persistFailingLoggedAt === 0 || now - this.persistFailingLoggedAt >= STILL_FAILING_LOG_MS) {
+          this.persistFailingLoggedAt = now;
+          console.error(
+            `[${this.label}] persist failed for ${scrub(record.serviceKey)}: ${scrubError(err)}; trying again every ${Math.round(this.persistDebounceMs / 1000)} s`,
+          );
+        }
+        if (this.current === record) this.schedulePersist();
+      },
+    );
   }
 
   /**

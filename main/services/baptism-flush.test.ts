@@ -62,3 +62,30 @@ describe("flush()", () => {
     await timer.flush();
   });
 });
+
+describe("the debounced save after a press", () => {
+  it("is tried again when it fails, with no further press", async (t) => {
+    timer.reset();
+    await timer.flush();
+    let calls = 0;
+    t.mock.method(console, "error", () => {});
+    t.mock.method(console, "log", () => {});
+    const realSave = baptismStore.saveCurrent.bind(baptismStore);
+    t.mock.method(baptismStore, "saveCurrent", async (s: BaptismState) => {
+      calls += 1;
+      if (calls === 1) throw new Error("disk full");
+      return realSave(s);
+    });
+    timer.start();
+    let phase: string | undefined;
+    for (let i = 0; i < 60 && phase !== "testimony"; i++) {
+      await sleep(50);
+      phase = (await baptismStore.loadCurrent())?.phase;
+    }
+    assert.equal(phase, "testimony", "the press whose save failed never reached the disk");
+    assert.equal(calls, 2);
+    t.mock.restoreAll();
+    timer.reset();
+    await timer.flush();
+  });
+});
