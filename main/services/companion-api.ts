@@ -27,9 +27,8 @@ import { fetchFailureMessage } from "./errors.js";
 import { scrub, scrubCause } from "./scrub.js";
 import { OutageLog } from "./repeat-log.js";
 import {
-  type ConnectionHealth,
   type ConnectionsResult,
-  connectionSentence,
+  healthReport,
   parseConnections,
   summariseConnections,
 } from "./companion-connections.js";
@@ -181,8 +180,11 @@ interface ExportData {
 export type ExportResult = ({ ok: true; cachedAt: number } & ExportData) | { ok: false; reason: string };
 /** One export read, before the cache says when it was read. */
 type ExportReadResult = ({ ok: true } & ExportData) | { ok: false; reason: string };
-/** One connection-list read, likewise. */
-type ConnectionsReadResult = { ok: true; health: ConnectionHealth } | { ok: false; unsupported: boolean; reason: string };
+/** One request: what `read` made of the response, or why there was none. */
+type Requested<T> = { ok: true; value: T } | { ok: false; reason: string };
+
+/** The one sentence for a Companion that has no host saved. Every refusal says it in these words. */
+const NOT_CONFIGURED = "Companion host is not configured";
 
 /**
  * One custom variable read: the value, or why there is not one.
@@ -204,7 +206,7 @@ class CompanionApi {
     keep: (r) => r.ok,
   });
   /** The last connection list read. See CONNECTIONS_CACHE_MS. */
-  private connectionsRead = new CachedRead<ConnectionsReadResult>({
+  private connectionsRead = new CachedRead<ConnectionsResult>({
     ttlMs: CONNECTIONS_CACHE_MS,
     read: () => this.readConnectionsOnce(),
     keep: (r) => r.ok,
@@ -233,6 +235,39 @@ class CompanionApi {
   }
 
   /**
+   * The one way a request leaves for Companion: the host, one fetch under its
+   * own timeout, and `read` over the response, all inside one try.
+   *
+   * NEVER throws. `baseUrl()` is INSIDE the try because it awaits getTarget,
+   * which reaches the integration manager and its config store; a rejection
+   * there escaped three methods documented as never throwing, and took every
+   * other pair's state with it under the caller's batch read. The body is read
+   * inside it as well, so a body that dies mid-read is the same failure, said
+   * the same way.
+   *
+   * `named` is what a failed fetch says it could not reach, from the host
+   * (empty when getTarget itself failed). Press names the coordinate too.
+   */
+  private async request<T>(
+    path: string,
+    timeoutMs: number,
+    read: (res: Response) => Promise<T>,
+    init: RequestInit = {},
+    named: (base: string) => string = (base) => base,
+  ): Promise<Requested<T>> {
+    let base = "";
+    try {
+      const resolved = await this.baseUrl();
+      if (!resolved) return { ok: false, reason: NOT_CONFIGURED };
+      base = resolved;
+      const res = await companionDeps.fetch(`${base}${path}`, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+      return { ok: true, value: await read(res) };
+    } catch (e) {
+      return { ok: false, reason: fetchFailureMessage(e, named(base)) };
+    }
+  }
+
+  /**
    * Press one button.
    *
    * NEVER throws — the automation action calls this and an action provider that
@@ -246,40 +281,30 @@ class CompanionApi {
     const problem = coordinateProblem(loc);
     if (problem) return { ok: false, status: null, detail: problem };
     const where = `p${loc.page} r${loc.row} c${loc.col}`;
-    // Inside the try, like the other two: getTarget reaches the config store,
-    // and a rejection out of a method the engine calls stops the engine.
-    let base = "";
-    try {
-      const resolved = await this.baseUrl();
-      if (!resolved) {
-        return { ok: false, status: null, detail: "Companion host is not configured" };
-      }
-      base = resolved;
-      const url = `${base}/api/location/${loc.page}/${loc.row}/${loc.col}/press`;
-      const res = await companionDeps.fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: "{}",
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      });
-      console.log(`[companion] press ${where} -> HTTP ${res.status}`);
-      // 204 is Companion's answer for a coordinate that holds no control: the
-      // request succeeded and NOTHING was pressed. Reporting that as ok is how a
-      // cue for a button somebody moved reads as working forever.
-      if (res.status === 204) {
-        return { ok: false, status: 204, detail: `no button at ${where} (Companion answered 204)` };
-      }
-      if (!res.ok) {
-        return { ok: false, status: res.status, detail: `Companion answered HTTP ${res.status}` };
-      }
-      return { ok: true, status: res.status, detail: where };
-    } catch (e) {
+    const r = await this.request(
+      `/api/location/${loc.page}/${loc.row}/${loc.col}/press`,
+      REQUEST_TIMEOUT_MS,
+      async (res): Promise<PressResult> => {
+        console.log(`[companion] press ${where} -> HTTP ${res.status}`);
+        // 204 is Companion's answer for a coordinate that holds no control: the
+        // request succeeded and NOTHING was pressed. Reporting that as ok is how a
+        // cue for a button somebody moved reads as working forever.
+        if (res.status === 204) {
+          return { ok: false, status: 204, detail: `no button at ${where} (Companion answered 204)` };
+        }
+        if (!res.ok) {
+          return { ok: false, status: res.status, detail: `Companion answered HTTP ${res.status}` };
+        }
+        return { ok: true, status: res.status, detail: where };
+      },
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" },
       // `base` is "" when getTarget itself failed, and "17/2/6 at " reads as a
       // truncated sentence — the coordinate alone is what is left to say.
-      const detail = fetchFailureMessage(e, base ? `${loc.page}/${loc.row}/${loc.col} at ${base}` : where);
-      console.warn(`[companion] press ${where} failed: ${scrubCause(detail)}`);
-      return { ok: false, status: null, detail };
-    }
+      (base) => (base ? `${loc.page}/${loc.row}/${loc.col} at ${base}` : where),
+    );
+    if (r.ok) return r.value;
+    if (r.reason !== NOT_CONFIGURED) console.warn(`[companion] press ${where} failed: ${scrubCause(r.reason)}`);
+    return { ok: false, status: null, detail: r.reason };
   }
 
   /**
@@ -295,47 +320,36 @@ class CompanionApi {
   }
 
   private async fetchExportOnce(): Promise<ExportReadResult> {
-    // Inside the try, like the other two: getTarget reaches the config store,
-    // and a rejection here would reject the shared in-flight promise for every
-    // picker waiting on it.
-    let base = "";
-    try {
-      const resolved = await this.baseUrl();
-      if (!resolved) {
-        const reason = "Companion host is not configured";
-        console.warn(`[companion] export unavailable: ${reason}`);
-        return { ok: false, reason };
-      }
-      base = resolved;
-      const res = await companionDeps.fetch(`${base}/int/export/full?format=json`, {
-        signal: AbortSignal.timeout(EXPORT_TIMEOUT_MS),
-      });
-      if (!res.ok) {
-        // 401/403 is the one worth naming: Companion's export is open unless the
-        // admin set a password, and "HTTP 401" alone sends people to the network.
-        const reason =
-          res.status === 401 || res.status === 403
-            ? `Companion refused the export (HTTP ${res.status}) — its admin password is set`
-            : `Companion answered HTTP ${res.status}`;
-        console.warn(`[companion] export unavailable: ${scrub(reason)}`);
-        return { ok: false, reason };
-      }
-      const raw = await parseJsonResponse(res, "Companion's export");
-      const buttons = parseButtons(raw);
-      const pairs = findPairs(buttons);
-      const build = exportBuild(raw);
-      const customVariables = customVariableNames(raw);
-      const { summaries: pages, views: pageViews } = parsePages(raw);
-      console.log(
-        `[companion] export fetched: ${pages.length} pages (${pages.filter((p) => p.labelled > 0).length} with buttons), ` +
-          `${buttons.length} buttons, ${customVariables.length} custom variables`,
-      );
-      return { ok: true, buttons, pairs, build, customVariables, pages, pageViews };
-    } catch (e) {
-      const reason = fetchFailureMessage(e, base);
-      console.warn(`[companion] export unavailable: ${scrubCause(reason)}`);
-      return { ok: false, reason };
-    }
+    const r = await this.request(
+      "/int/export/full?format=json",
+      EXPORT_TIMEOUT_MS,
+      async (res): Promise<ExportReadResult> => {
+        if (!res.ok) {
+          // 401/403 is the one worth naming: Companion's export is open unless the
+          // admin set a password, and "HTTP 401" alone sends people to the network.
+          const reason =
+            res.status === 401 || res.status === 403
+              ? `Companion refused the export (HTTP ${res.status}) — its admin password is set`
+              : `Companion answered HTTP ${res.status}`;
+          console.warn(`[companion] export unavailable: ${scrub(reason)}`);
+          return { ok: false, reason };
+        }
+        const raw = await parseJsonResponse(res, "Companion's export");
+        const buttons = parseButtons(raw);
+        const pairs = findPairs(buttons);
+        const build = exportBuild(raw);
+        const customVariables = customVariableNames(raw);
+        const { summaries: pages, views: pageViews } = parsePages(raw);
+        console.log(
+          `[companion] export fetched: ${pages.length} pages (${pages.filter((p) => p.labelled > 0).length} with buttons), ` +
+            `${buttons.length} buttons, ${customVariables.length} custom variables`,
+        );
+        return { ok: true, buttons, pairs, build, customVariables, pages, pageViews };
+      },
+    );
+    if (r.ok) return r.value;
+    console.warn(`[companion] export unavailable: ${scrubCause(r.reason)}`);
+    return { ok: false, reason: r.reason };
   }
 
   /**
@@ -408,31 +422,15 @@ class CompanionApi {
    * hold the request open for eight seconds while the custom one did not.
    */
   private async readValueAt(path: string, missing: string): Promise<VariableResult> {
-    // `baseUrl()` is INSIDE the try. It awaits getTarget, which reaches the
-    // integration manager and its config store, and a rejection there escaped a
-    // method documented as never throwing — which under the caller's batch read
-    // was every other pair's state gone as well. See cue-states.ts.
-    let base = "";
-    try {
-      const resolved = await this.baseUrl();
-      if (!resolved) return { error: "Companion host is not configured" };
-      base = resolved;
-      const res = await companionDeps.fetch(`${base}${path}`, {
-        signal: AbortSignal.timeout(VARIABLE_TIMEOUT_MS),
-      });
+    const r = await this.request(path, VARIABLE_TIMEOUT_MS, async (res): Promise<VariableResult> => {
       if (res.status === 404) return { error: missing };
       if (!res.ok) return { error: `Companion answered HTTP ${res.status}` };
       // Companion answers with the value as text. Trimmed, because a variable an
       // operator set from a button expression can carry a trailing newline and
       // "on\n" matching neither value would read as unknown.
       return { value: (await res.text()).trim() };
-    } catch (e) {
-      // `base` is "" when getTarget itself failed. `why` appends the target only
-      // when the message does not already name it, and every message contains
-      // "", so an unknown host reads as the failure alone rather than as
-      // "... ()".
-      return { error: fetchFailureMessage(e, base) };
-    }
+    });
+    return r.ok ? r.value : { error: r.reason };
   }
 
   /**
@@ -449,21 +447,11 @@ class CompanionApi {
    * one Test.
    */
   async readConnections(opts: { force?: boolean } = {}): Promise<ConnectionsResult> {
-    const { at, value } = await this.connectionsRead.get(opts);
-    return value.ok ? { ...value, cachedAt: at } : value;
+    return (await this.connectionsRead.get(opts)).value;
   }
 
-  private async readConnectionsOnce(): Promise<ConnectionsReadResult> {
-    let base = "";
-    try {
-      const resolved = await this.baseUrl();
-      if (!resolved) {
-        return { ok: false, unsupported: false, reason: "Companion host is not configured" };
-      }
-      base = resolved;
-      const res = await companionDeps.fetch(`${base}/api/connections`, {
-        signal: AbortSignal.timeout(CONNECTIONS_TIMEOUT_MS),
-      });
+  private async readConnectionsOnce(): Promise<ConnectionsResult> {
+    const r = await this.request("/api/connections", CONNECTIONS_TIMEOUT_MS, async (res): Promise<ConnectionsResult> => {
       if (res.status === 404) {
         return {
           ok: false,
@@ -475,9 +463,8 @@ class CompanionApi {
         return { ok: false, unsupported: false, reason: `Companion answered HTTP ${res.status}` };
       }
       return { ok: true, health: summariseConnections(parseConnections(await parseJsonResponse(res, "Companion's connection list"))) };
-    } catch (e) {
-      return { ok: false, unsupported: false, reason: fetchFailureMessage(e, base) };
-    }
+    });
+    return r.ok ? r.value : { ok: false, unsupported: false, reason: r.reason };
   }
 
   /**
@@ -638,14 +625,11 @@ class CompanionApi {
     }
     const version = result.build ? `Companion ${result.build}` : "Companion";
     // Forced for the same reason the export is: Test means "now".
-    const connections = await this.readConnections({ force: true });
-    // A build with no such endpoint says nothing — there is no fact to report and
-    // "unavailable" on every 4.x install reads as a fault. Any OTHER failure is
-    // said out loud rather than dropped: the export just succeeded, so a
+    // A build with no such endpoint has no sentence, so nothing is said; any
+    // OTHER failure is said out loud, because the export just succeeded and a
     // connection list that did not is something the operator has not been told.
-    let health = "";
-    if (connections.ok) health = `, ${connectionSentence(connections.health)}`;
-    else if (!connections.unsupported) health = `, connection status unavailable: ${connections.reason}`;
+    const { sentence } = healthReport(await this.readConnections({ force: true }));
+    const health = sentence ? `, ${sentence}` : "";
     return {
       ok: true,
       message:
