@@ -2,7 +2,7 @@
 
 import { fetchFailureMessage } from "./errors.js";
 import type { ReaperStatusDTO } from "../types/stage.js";
-import { StatusIntegration } from "./integration-base.js";
+import { dialTarget, StatusIntegration } from "./integration-base.js";
 import { scrubCause } from "./scrub.js";
 
 /** The web interface also RUNS an action: `GET /_/<command id>`. These are REAPER's transport commands; Record (1013) is a toggle, so `transport("record")` reads first. */
@@ -74,29 +74,17 @@ class UnreadableTransport extends Error {
   }
 }
 
-class ReaperService extends StatusIntegration<ReaperStatusDTO> {
-  private host: string | null = null;
-  private port: number | null = null;
-
+class ReaperService extends StatusIntegration<ReaperStatusDTO, { host: string; port: number }> {
   constructor() {
     super("reaper", "reaper:status", OFFLINE);
   }
 
-  protected get configured(): boolean {
-    return !!this.host && !!this.port;
-  }
-
   configure(host: string, port: number): void {
-    this.host = host?.trim() || null;
-    this.port = port > 0 ? Math.floor(port) : null;
-    this.resetReport();
-    this.restart();
+    this.retarget(dialTarget(host, port));
   }
 
-  override start(): void {
-    if (this.running || !this.configured) return;
-    console.log(`[reaper] polling ${this.host}:${this.port}`);
-    super.start();
+  protected override get startNote(): string | null {
+    return this.target && `polling ${this.target.host}:${this.target.port}`;
   }
 
   /** One-shot reachability check for the Integrations "Test connection" button. */
@@ -133,8 +121,8 @@ class ReaperService extends StatusIntegration<ReaperStatusDTO> {
   private transportTurn: Promise<void> = Promise.resolve();
 
   private async runTransport(command: ReaperTransportCommand): Promise<{ ok: boolean; detail: string }> {
-    const { host, port } = this;
-    if (!host || !port) return { ok: false, detail: "REAPER is not configured" };
+    if (!this.target) return { ok: false, detail: "REAPER is not configured" };
+    const { host, port } = this.target;
     try {
       if (command === "record") {
         const { read, status } = parseTransport(await this.get(host, port, "TRANSPORT"));
@@ -168,35 +156,28 @@ class ReaperService extends StatusIntegration<ReaperStatusDTO> {
   }
 
   protected async connect(): Promise<void> {
-    if (!this.running || !this.host || !this.port) return;
+    const t = this.target;
+    if (!this.running || !t) return;
     const run = this.run;
+    const where = `${t.host}:${t.port}`;
     try {
-      const body = await this.get(this.host, this.port, "TRANSPORT");
+      const body = await this.get(t.host, t.port, "TRANSPORT");
       // The run, not `running`: a host change restarts inside this await.
       if (!this.current(run)) return;
       const { read, status } = parseTransport(body);
       // Reached something, but not REAPER: thrown so it takes connect()'s one failure path (reporting, offline, backoff).
       if (!read) throw new UnreadableTransport();
-      if (!this.last.connected) {
-        this.resetBackoff();
-        this.report("connected", `Connected to REAPER at ${this.host}:${this.port}`);
-      }
+      this.reachable(`Connected to REAPER at ${where}`);
       this.emitIfChanged(status);
       // Poll fast while anything consumes this channel, including in-process readers (automation rules) the SSE check cannot see.
-      this.scheduleIn(this.inDemand ? POLL_MS : IDLE_POLL_MS);
+      this.scheduleIn(this.inDemand ? POLL_MS : IDLE_POLL_MS, run);
     } catch (err) {
-      // A failure from the host the operator moved away from is not the new host's.
-      if (!this.current(run)) return;
       // "Unreachable" is wrong for a box that answered, so the two causes word themselves.
-      const where = `${this.host}:${this.port}`;
       const detail =
         err instanceof UnreadableTransport
           ? `${where} ${err.message}`
           : `Can't reach ${where} — ${fetchFailureMessage(err, where)}`;
-      this.noteOutage(`${detail} — backing off quietly`);
-      this.report("error", detail);
-      this.goOffline();
-      this.scheduleReconnect();
+      this.failAttempt(run, `${detail} — backing off quietly`, detail);
     }
   }
 

@@ -21,6 +21,12 @@ const RECONNECT_BASE_MS = 3000;
 /** The fixed reconnect ceiling of an OUTPUT (RossTalk, TSL); see reconnectCeilingMs. */
 export const OUTPUT_RECONNECT_CEILING_MS = 30_000;
 
+/** A host and port to dial, or null when either is missing. */
+export function dialTarget(host: string | null | undefined, port: number | null | undefined): { host: string; port: number } | null {
+  const h = host?.trim();
+  return h && port && port > 0 ? { host: h, port: Math.floor(port) } : null;
+}
+
 /** The one key this integration's outage log keeps its run under. */
 const OUTAGE_KEY = "connection";
 
