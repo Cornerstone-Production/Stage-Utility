@@ -234,8 +234,7 @@ describe("when the allowlist changes", () => {
   // The two halves are not the same guard. Keying on the allowlist stops a stale
   // entry being served on the FRESH path; dropping the entry outright is what
   // stops it being served on the UNAVAILABLE path, which hands back the last good
-  // list whatever its key. Without the clear, turning a service type off and then
-  // losing Planning Center left the switcher still walking that type's plans.
+  // list whatever window it was read for, less the types now turned off.
   it("and a Planning Center outage right afterwards does not resurrect the old list", async () => {
     ctl.state.planMode = "manual";
     await callRoute(stateRoutes, "/api/plans/upcoming");
@@ -257,6 +256,35 @@ describe("when the allowlist changes", () => {
     } finally {
       ctl.listServiceTypes = real;
     }
+  });
+
+  // The clear above runs while a read made under the OLD allowlist can still be in
+  // flight, and that read lands afterwards and is kept as the last good list. Losing
+  // Planning Center next then answered with the type the operator had just turned off.
+  it("and a read still running when the allowlist changes does not come back in an outage", async () => {
+    ctl.state.planMode = "manual";
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    ctl.listServiceTypes = async () => {
+      await held;
+      return TYPES;
+    };
+    const running = callRoute(stateRoutes, "/api/plans/upcoming");
+    await new Promise((resolve) => setImmediate(resolve)); // the read has started
+    await stageController.setAllowedServiceTypes(["st-youth"]);
+    release();
+    await running;
+
+    ctl.listServiceTypes = async () => {
+      throw new Error("connect ECONNREFUSED");
+    };
+    const body = (await callRoute(stateRoutes, "/api/plans/upcoming")).json as UpcomingPlansDTO;
+    assert.equal(body.unavailable, "connect ECONNREFUSED");
+    assert.deepEqual(
+      body.plans.map((p) => p.serviceTypeId),
+      ["st-youth"],
+      "the outage answer still walks a service type the operator turned off",
+    );
   });
 
   it("and a cache entry made under a different allowlist is never served", async () => {
