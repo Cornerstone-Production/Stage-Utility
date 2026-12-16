@@ -22,7 +22,7 @@ const { serviceCueLayoutsStore } = await import("../servicecue-layouts-store.js"
 const { serviceCueRolesStore } = await import("../servicecue-roles-store.js");
 const { serviceCueListsState } = await import("../servicecue-lists-changed.js");
 const { addBroadcastListener, setSubscriberCheck } = await import("../broadcaster.js");
-const { writeHelloBurst } = await import("../remote-server.js");
+const { writeHelloBurst } = await import("../event-stream.js");
 const { SERVICECUE_LISTS_CHANNEL } = await import("../../types/servicecue-lists.js");
 import type { ServiceCueListsChanged } from "../../types/servicecue-lists.js";
 import type { ServiceCueLayout } from "../../types/stage.js";

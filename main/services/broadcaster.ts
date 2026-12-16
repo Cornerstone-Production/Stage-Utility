@@ -1,7 +1,7 @@
 // broadcaster.ts — Transport-agnostic broadcast hub.
 //
 // Services call broadcast(channel, payload) to push state to all connected
-// clients.  remote-server.ts registers an SSE push as a listener at startup.
+// clients.  event-stream.ts registers an SSE push as a listener at startup.
 // Multiple listeners are supported should other transports be added later.
 
 // `serialized` (optional) is a caller-provided JSON string of `payload`. When the
@@ -31,7 +31,7 @@ export function broadcast(channel: string, payload: unknown, serialized?: string
 }
 
 // Lets a producer skip work when nothing is listening to its channel. The transport
-// (remote-server) registers the real check over its connected clients; until then we
+// (event-stream) registers the real check over its connected clients; until then we
 // assume "watched" so producers never wrongly idle (tests / before server start).
 let subscriberCheck: ((channel: string) => boolean) | null = null;
 export function setSubscriberCheck(fn: (channel: string) => boolean): void {
@@ -50,7 +50,7 @@ export function channelHasSubscribers(channel: string): boolean {
  * For a producer whose work lands on somebody else's equipment: probing a
  * camera because a display happened to connect, or because curl or a
  * Home Assistant client has no filter at all, is traffic nobody asked for.
- * Registered by remote-server.ts at load. With no transport registered nobody
+ * Registered by event-stream.ts at load. With no transport registered nobody
  * has named anything, so this is false — the opposite default to the boolean
  * above, deliberately.
  */

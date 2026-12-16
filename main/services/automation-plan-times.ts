@@ -7,6 +7,11 @@
 
 import type { PlanTimeDTO } from "../types/stage.js";
 
+/** Does `due` fall in the half-open window `(from, to]`? False on any non-finite bound or a window that is not forward. */
+export function dueInWindow(due: number, from: number, to: number): boolean {
+  return Number.isFinite(from) && Number.isFinite(to) && to > from && due > from && due <= to;
+}
+
 /**
  * The first plan time whose lead-time moment falls in `(fromMs, toMs]`.
  *
@@ -23,7 +28,6 @@ export function planTimeDueIn(
   leadMinutes: number,
   timeTypes: string[],
 ): PlanTimeDTO | null {
-  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs <= fromMs) return null;
   const lead = Number(leadMinutes);
   if (!Number.isFinite(lead)) return null;
 
@@ -31,10 +35,7 @@ export function planTimeDueIn(
 
   for (const t of times ?? []) {
     if (wanted.size > 0 && !wanted.has(String(t?.timeType ?? "").toLowerCase())) continue;
-    const start = Date.parse(t?.startsAt ?? "");
-    if (!Number.isFinite(start)) continue;
-    const due = start - lead * 60_000;
-    if (due > fromMs && due <= toMs) return t;
+    if (dueInWindow(Date.parse(t?.startsAt ?? "") - lead * 60_000, fromMs, toMs)) return t;
   }
   return null;
 }
