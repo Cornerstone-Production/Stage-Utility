@@ -281,14 +281,14 @@ test("with the Video feeds switch off nothing is probed and nothing is claimed",
 
   // Switched on while the page is open: asked at once.
   h.enabled = true;
-  scheduler.switchChanged();
+  scheduler.feedsChanged();
   await settle();
   assert.equal(h.asked.length, 1);
   assert.equal(scheduler.current().feeds.a?.state, "ready");
 
   // And off again: what was learned is withdrawn.
   h.enabled = false;
-  scheduler.switchChanged();
+  scheduler.feedsChanged();
   await settle();
   assert.deepEqual(scheduler.current().feeds, {});
   assert.equal(h.asked.length, 1);

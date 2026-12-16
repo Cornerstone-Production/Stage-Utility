@@ -972,7 +972,7 @@ class VideoService {
   setVideoEnabled(enabled: boolean): void {
     if (this.videoEnabled === enabled) return;
     this.videoEnabled = enabled;
-    this.probes.switchChanged();
+    this.probes.feedsChanged();
   }
 
   private startPolling(): void {
