@@ -712,13 +712,13 @@ function restoredSettings(contents: object, live: LiveSettings, files: Record<st
  */
 function mergeIdFloors(contents: object, live: Record<string, unknown> | null, files: Record<string, unknown>): unknown {
   const incoming = (contents as FloorsOnly).idFloors ?? {};
-  // Views are their own file; outputs live in the settings.json being written.
-  // `files` is the bundle as it came, not as checked: a view the check leaves out
-  // for its number (idNumberTooLarge) must not raise the floor past what Add can
-  // count on from, either.
+  // Views are their own file; outputs live in the settings.json being written,
+  // already checked: its check refuses a screen numbered past what Add can count
+  // on from. `files` is the bundle as it came, not as checked: a view the check
+  // leaves out for its number (idNumberTooLarge) must not raise the floor either.
   const restoredIds: Record<IdKind, string[]> = {
     view: idsIn(files["views.json"]).filter((id) => !idNumberTooLarge("view", id)),
-    output: idsIn((contents as { outputs?: unknown }).outputs).filter((id) => !idNumberTooLarge("output", id)),
+    output: idsIn((contents as { outputs?: unknown }).outputs),
   };
 
   /**
