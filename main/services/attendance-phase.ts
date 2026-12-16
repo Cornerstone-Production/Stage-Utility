@@ -89,8 +89,8 @@ export function classifyPhase(
   if (live.mode === "preservice" && ctx.preMs > 0 && isServiceNearNow(live, nowMs)) {
     // Anchored on the service time, not the countdown target: the room fills for
     // the service, and the operator's taper window is measured from it.
-    const start = live.serviceTimeStartsAt ? Date.parse(live.serviceTimeStartsAt) : null;
-    if (nearStart(start, nowMs, { leadMs: ctx.preMs, graceMs: RAMP_GRACE_MS }) === true) {
+    // nearStart answers null, which is no, for a start that is absent or unreadable.
+    if (nearStart(Date.parse(live.serviceTimeStartsAt ?? ""), nowMs, { leadMs: ctx.preMs, graceMs: RAMP_GRACE_MS })) {
       return "pre";
     }
     // Deliberately falls through to the taper rather than returning. See the header.
