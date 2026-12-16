@@ -126,32 +126,39 @@ export function broadcastTimeline(record: ServiceTimeline): void {
  * references it was given, so object identity is the one handle that survives
  * the renumber.
  */
-export function bindItemTimeEdits(
-  ...records: ServiceTimeline[]
-): Map<ServiceTimelineItem, ServiceItemTimeEdit> {
-  const bound = new Map<ServiceTimelineItem, ServiceItemTimeEdit>();
+export function bindItemTimeEdits(...records: ServiceTimeline[]): BoundItemTimeEdits {
+  const byItem = new Map<ServiceTimelineItem, ServiceItemTimeEdit>();
+  const unbound: ServiceItemTimeEdit[] = [];
   for (const rec of records) {
     for (const edit of rec.itemTimeEdits ?? []) {
       const item = rec.items.find((x) => x.itemId === edit.itemId && x.sequence === edit.sequence);
-      if (item) bound.set(item, edit);
+      if (item) byItem.set(item, edit);
+      else unbound.push(edit);
     }
   }
-  return bound;
+  return { byItem, unbound };
 }
 
-/** Re-key bound edits onto the items' CURRENT sequence numbers. Items that did
- *  not survive the merge drop their edit with them, which is what "the local run
- *  wins" already means for the timings themselves. */
-export function rekeyItemTimeEdits(
-  bound: Map<ServiceTimelineItem, ServiceItemTimeEdit>,
-  items: ServiceTimelineItem[],
-): ServiceItemTimeEdit[] {
-  const out: ServiceItemTimeEdit[] = [];
+/** Edits bound to item objects, and those whose run was not in their own record. */
+export interface BoundItemTimeEdits {
+  byItem: Map<ServiceTimelineItem, ServiceItemTimeEdit>;
+  unbound: ServiceItemTimeEdit[];
+}
+
+/** Re-key bound edits onto the items' CURRENT sequence numbers. An edit whose
+ *  item did not survive the merge, or that never bound, is returned orphaned
+ *  for the caller to log. */
+export function rekeyItemTimeEdits(bound: BoundItemTimeEdits, items: ServiceTimelineItem[]): CarriedItemTimeEdits {
+  const edits: ServiceItemTimeEdit[] = [];
+  const landed = new Set<ServiceItemTimeEdit>();
   for (const item of items) {
-    const edit = bound.get(item);
-    if (edit) out.push({ ...edit, itemId: item.itemId, sequence: item.sequence });
+    const edit = bound.byItem.get(item);
+    if (!edit) continue;
+    edits.push({ ...edit, itemId: item.itemId, sequence: item.sequence });
+    landed.add(edit);
   }
-  return out;
+  const orphaned = [...bound.unbound, ...[...bound.byItem.values()].filter((e) => !landed.has(e))];
+  return { edits, orphaned };
 }
 
 /** The result of carrying edits onto a freshly derived item list. */

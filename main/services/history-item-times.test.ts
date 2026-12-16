@@ -417,7 +417,8 @@ describe("bindItemTimeEdits / rekeyItemTimeEdits", () => {
     );
     merged.forEach((it, i) => { it.sequence = i; });
 
-    const rekeyed = rekeyItemTimeEdits(bound, merged);
+    const { edits: rekeyed, orphaned } = rekeyItemTimeEdits(bound, merged);
+    assert.deepEqual(orphaned, []);
     assert.deepEqual(rekeyed, [{ itemId: "b", sequence: 1, endedAt: "2026-09-17T21:02:00.000Z", editedAt: END }]);
     assert.equal(
       applyItemTimeEdits({ ...target, items: merged, itemTimeEdits: rekeyed }).record.items[1].actualDurationSec,
@@ -425,8 +426,15 @@ describe("bindItemTimeEdits / rekeyItemTimeEdits", () => {
     );
   });
 
-  test("an edit whose item did not survive the merge goes with it", () => {
-    const rec = record([item({ itemId: "a", sequence: 0 })], [{ itemId: "a", sequence: 0, endedAt: END, editedAt: END }]);
-    assert.deepEqual(rekeyItemTimeEdits(bindItemTimeEdits(rec), []), []);
+  test("an edit whose item did not survive the merge goes with it, and is returned orphaned", () => {
+    const edit = { itemId: "a", sequence: 0, endedAt: END, editedAt: END };
+    const rec = record([item({ itemId: "a", sequence: 0 })], [edit]);
+    assert.deepEqual(rekeyItemTimeEdits(bindItemTimeEdits(rec), []), { edits: [], orphaned: [edit] });
+  });
+
+  test("an edit whose run is not in its own record is returned orphaned", () => {
+    const edit = { itemId: "ghost", sequence: 2, endedAt: END, editedAt: END };
+    const rec = record([item({ itemId: "a", sequence: 0 })], [edit]);
+    assert.deepEqual(rekeyItemTimeEdits(bindItemTimeEdits(rec), rec.items).orphaned, [edit]);
   });
 });

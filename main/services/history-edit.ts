@@ -1300,10 +1300,11 @@ export const mergeServiceRecords = oneEditAtATime(async function mergeServiceRec
     const boundEdits = bindItemTimeEdits(tgtTl, srcTl);
     tgtTl.items = mergeRunsInTimeOrder(tgtTl.items, srcTl.items);
     const rekeyed = rekeyItemTimeEdits(boundEdits, tgtTl.items);
-    if (rekeyed.length) tgtTl.itemTimeEdits = rekeyed;
+    if (rekeyed.edits.length) tgtTl.itemTimeEdits = rekeyed.edits;
     else delete tgtTl.itemTimeEdits;
     tgtTl.endedAt = laterEnd(tgtTl.endedAt, srcTl.endedAt);
     await serviceTimelineStore.upsert(tgtTl);
+    logOrphanedItemTimeEdits(targetKey, "a merge", rekeyed.orphaned);
     await deleteAnnounced(serviceTimelineStore, TIMELINE_REMOVED_CHANNEL, sourceKey);
     broadcastTimeline(tgtTl);
     outcome.merged.push("timeline");

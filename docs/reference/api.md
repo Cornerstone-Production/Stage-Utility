@@ -512,7 +512,9 @@ Two things to know:
   the raw rows cannot undo it and clearing it restores what the recorder saw. An
   edited item carries `editedFrom` with the recorded values. `400` if the end is
   not after the start or either time falls outside the recording's own window.
-  Neighbouring items are not moved.
+  Neighbouring items are not moved. A merge carries each correction onto its
+  item's new place; one whose run the merge did not keep (the target already
+  had that run) is dropped and named on a `[history]` line.
 - **Deleting a recording keeps its raw samples.** The
   [data archive](../data-archive.md) is the source of truth the records are
   derived from; removing it is a separate, irreversible decision. A merge does

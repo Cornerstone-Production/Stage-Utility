@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { describe, it, beforeEach } from "node:test";
 
 import type { ServiceTimeline } from "../types/stage.js";
+import { captureConsole } from "./fixtures/capture-console.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-history-merge-outcome-", { home: true });
@@ -73,5 +74,38 @@ describe("a merge that cannot be done is refused", () => {
     await serviceTimelineStore.upsert(timeline("m-src", [{ itemId: "a", sequence: 0, at: 0 }]));
     await assert.rejects(() => mergeServiceRecords("m-src", "m-tgt"), status(404));
     assert.ok(await serviceTimelineStore.get("m-src"), "the source must still be there");
+  });
+});
+
+describe("item time corrections a merge cannot keep", () => {
+  it("a source correction on a run the target already has is logged, not dropped silently", async (t) => {
+    const lines = captureConsole(t, "warn");
+    await serviceTimelineStore.upsert(timeline("m-tgt", [{ itemId: "song", sequence: 0, at: 0 }]));
+    const src = timeline("m-src", [{ itemId: "song", sequence: 0, at: 60_000 }]);
+    src.itemTimeEdits = [
+      { itemId: "song", sequence: 0, startedAt: iso(90_000), editedAt: iso(0) },
+      // An edit whose run is not in its own record has nothing to follow either.
+      { itemId: "ghost", sequence: 3, endedAt: iso(90_000), editedAt: iso(0) },
+    ];
+    await serviceTimelineStore.upsert(src);
+
+    await mergeServiceRecords("m-src", "m-tgt");
+
+    const said = lines.filter((l) => l.startsWith("[history] m-tgt: a merge left 2 item time correction"));
+    assert.equal(said.length, 1, lines.join("\n"));
+    assert.match(said[0], /song#0/);
+    assert.match(said[0], /ghost#3/);
+  });
+
+  it("a merge that keeps every correction says nothing about them", async (t) => {
+    const lines = captureConsole(t, "warn");
+    await serviceTimelineStore.upsert(timeline("m-tgt", [{ itemId: "doors", sequence: 0, at: 0 }]));
+    const src = timeline("m-src", [{ itemId: "song", sequence: 0, at: 600_000 }]);
+    src.itemTimeEdits = [{ itemId: "song", sequence: 0, endedAt: iso(700_000), editedAt: iso(0) }];
+    await serviceTimelineStore.upsert(src);
+
+    await mergeServiceRecords("m-src", "m-tgt");
+
+    assert.deepEqual(lines.filter((l) => l.includes("item time correction")), [], lines.join("\n"));
   });
 });
