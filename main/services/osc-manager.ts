@@ -331,14 +331,25 @@ class OscManager {
     }
   }
 
-  /** Send an OSC message to a target (called by the button → /api/osc/send). */
-  async send(targetId: string, address: string, args: OscArg[] = []): Promise<{ ok: boolean }> {
+  /**
+   * Everything about a send that can be refused before a packet leaves: the
+   * target, its switch, its address, the OSC address. Throws the refusal. A
+   * simulated rule run calls this too, so Simulate fails where the live run
+   * would, rather than saying "would send" over a send that is refused.
+   */
+  checkSend(targetId: string, address: string): { host: string; port: number } {
     const t = this.targets.find((c) => c.id === targetId);
     if (!t) throw new Error(`osc:send — unknown target: ${targetId}`);
     if (!t.enabled) throw new Error(`osc:send — target "${t.name}" is switched off`);
     const { host, port } = this.addrOf(t);
     if (!host || !port) throw new Error(`osc:send — target "${t.name}" has no host/port`);
     if (!address.startsWith("/")) throw new Error("OSC address must start with '/'");
+    return { host, port };
+  }
+
+  /** Send an OSC message to a target (called by the button → /api/osc/send). */
+  async send(targetId: string, address: string, args: OscArg[] = []): Promise<{ ok: boolean }> {
+    const { host, port } = this.checkSend(targetId, address);
     await this.sendRaw(host, port, encodeMessage(address, args));
     return { ok: true };
   }

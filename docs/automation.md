@@ -894,7 +894,10 @@ outcome is recorded, including skips and the reason for them.
 ## Safety
 
 **Simulate mode** (on by default) — rules evaluate fully and the resolved action is
-logged, but nothing reaches a device. Leave it on while you build.
+logged, but nothing reaches a device. An action still checks what it would refuse live
+(an OSC address that does not start with `/`, a RossTalk command with a bad parameter, an
+unknown or switched-off target), so a rule that would fail on air fails in simulate too, with
+the same reason. Leave it on while you build.
 
 **A failed save** — removing a rule or switching it off applies at once and stays in effect if its save fails; it is saved again when the disk takes a write ([When a target or rule will not save](ops/reliability.md#when-a-target-or-rule-will-not-save)).
 

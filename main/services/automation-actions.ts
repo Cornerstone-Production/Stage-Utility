@@ -279,13 +279,17 @@ export const AUTOMATION_ACTIONS: Record<string, ActionDef> = externKeyed({
     ],
     run: async (params, ctx) => {
       try {
+        const req = { commandId: String(params.commandId), params: params as Record<string, string | number> };
+        // Refused here exactly as the live send refuses it: a dry run that says
+        // "would send" over a command the manager rejects is a rule that fails on
+        // Sunday. Only the wire is skipped.
+        if (ctx.simulate) {
+          rosstalkManager.prepare(String(params.targetId), req);
+          return ok(`would send ${String(params.commandId)}`);
+        }
         // RossTalk has its OWN simulate too; they compose by AND, so a command
         // reaches the wire only when both are off.
-        if (ctx.simulate) return ok(`would send ${String(params.commandId)}`);
-        const r = await rosstalkManager.send(String(params.targetId), {
-          commandId: String(params.commandId),
-          params: params as Record<string, string | number>,
-        });
+        const r = await rosstalkManager.send(String(params.targetId), req);
         return ok(`${r.line}${r.simulated ? " (RossTalk simulate)" : ""}`);
       } catch (e) {
         return fail(errorMessage(e));
@@ -303,7 +307,12 @@ export const AUTOMATION_ACTIONS: Record<string, ActionDef> = externKeyed({
     ],
     run: async (params, ctx) => {
       try {
-        if (ctx.simulate) return ok(`would send ${String(params.address)}`);
+        // The same refusals the live send makes (target, switch, host, address),
+        // then nothing on the wire.
+        if (ctx.simulate) {
+          oscManager.checkSend(String(params.targetId), String(params.address));
+          return ok(`would send ${String(params.address)}`);
+        }
         await oscManager.send(String(params.targetId), String(params.address), []);
         return ok(`sent ${String(params.address)}`);
       } catch (e) {
