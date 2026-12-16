@@ -52,12 +52,12 @@ export function useDashboardState(): UseDashboardStateResult {
   // the answer is then dropped (a replay, an older cached frame, does not count).
   useEffect(() => {
     let cancelled = false;
+    // Known is set here or by the push that kept this answer out.
     applyReplyUnlessPushed("pco:live", () => invoke<PcoLiveDTO | null>("pco:getLive"), (l) => {
-      if (!cancelled && l) setPcoLive(l);
+      if (cancelled) return;
+      if (l) setPcoLive(l);
+      setPcoLiveKnown(true);
     })
-      .then(() => {
-        if (!cancelled) setPcoLiveKnown(true);
-      })
       .catch(() => { if (!cancelled) setPcoLiveKnown(true); });
     return () => { cancelled = true; };
   }, []);
