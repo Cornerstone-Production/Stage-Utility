@@ -43,10 +43,12 @@ const RELEASES = parseReleases([
   { tag_name: "v1.10.0-beta.30", name: "v1.10.0-beta.30", draft: false, published_at: "2026-08-12T00:00:00Z", body: "## Fixed\n\n- **y** — an older fix", assets: asset("v1.10.0-beta.30") },
 ]);
 
-/** git as a clean checkout on beta, one release behind; `dirty` makes status answer. */
-function checkoutGit(dirty: boolean) {
+/** git as a clean checkout on beta, one release behind; `dirty` makes status
+ *  answer, `noTags` makes the tag listing fail. */
+function checkoutGit(dirty: boolean, noTags = false) {
   return async (args: string[]): Promise<string> => {
     const a = args.join(" ");
+    if (noTags && a.startsWith("tag --list")) throw new Error("fatal: malformed object name origin/beta");
     if (a === "rev-parse --show-toplevel") return APP_ROOT;
     if (a === "rev-parse --abbrev-ref HEAD") return "beta";
     if (a.startsWith("fetch")) return "";
@@ -104,10 +106,10 @@ const PROTOCOL_KEYS = [
 
 const norm = (s: string) => s.split(APP_ROOT).join("<root>").split(TMP).join("<data>").replace(process.platform, "<platform>");
 
-function updaterFor(checkout: boolean, opts: { dirty?: boolean; spawned?: Spawned[] } = {}) {
+function updaterFor(checkout: boolean, opts: { dirty?: boolean; noTags?: boolean; spawned?: Spawned[] } = {}) {
   const spawned = opts.spawned ?? [];
   return new Updater({
-    git: checkout ? checkoutGit(opts.dirty === true) : noRepoGit,
+    git: checkout ? checkoutGit(opts.dirty === true, opts.noTags === true) : noRepoGit,
     fetchReleases: async () => RELEASES,
     fetchTagCommit: async () => "a".repeat(40),
     fetchTap: async () => new Response('class StageUtilityBeta < Formula\n  version "1.10.0-beta.31"\nend\n'),
@@ -282,6 +284,36 @@ describe("the check, per install kind and per checkout answer", () => {
   }
 });
 
+describe("the check where the cells above do not reach", () => {
+  it("a checkout whose tag listing fails follows its branch tip, without an error", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    declare("git");
+    const u = updaterFor(true, { noTags: true });
+    await u.checkForUpdate();
+    const s = u.getStatus();
+    assert.deepEqual(
+      [s.error, s.tagBased, s.targetTag, s.currentTag, s.releasesBehind, s.behind],
+      [null, false, null, null, 0, 1],
+    );
+  });
+
+  // What the status tells the UI before an action that exits: whether a service
+  // manager brings the server back. With no supervisor in the environment, it is
+  // the install kind alone.
+  it("reports whether the server comes back by itself, per install kind", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    const keys = ["INVOCATION_ID", "JOURNAL_STREAM", "XPC_SERVICE_NAME"];
+    const saved = keys.map((k) => process.env[k]);
+    t.after(() => keys.forEach((k, i) => (saved[i] === undefined ? delete process.env[k] : (process.env[k] = saved[i]))));
+    for (const k of keys) delete process.env[k];
+    const got = KINDS.map((kind) => {
+      declare(kind);
+      return `${kind} ${updaterFor(false).getStatus().selfRecovers}`;
+    });
+    assert.deepEqual(got, ["git false", "tarball true", "homebrew true", "docker false", "dev false"]);
+  });
+});
+
 // ---- the apply -----------------------------------------------------------
 
 const INSTALLER = "https://raw.githubusercontent.com/Cornerstone-Production/Stage-Utility/beta/install.sh";
@@ -397,6 +429,21 @@ describe("the apply after a check, per install kind and per checkout answer", ()
       env: gitEnv({ STAGE_UPDATE_BRANCH: "main", STAGE_UPDATE_CHECKOUT: "1", STAGE_UPDATE_TAG: "", STAGE_UPDATE_TAG_COMMIT: "" }),
       said: said("git", "(cwd=<root>): bash <root>/scripts/update.sh", "switching to main", "def5678"),
     });
+  });
+
+  it("a track switch whose tags cannot be listed goes unpinned, says so, and passes on no inherited tag", async (t: TestContext) => {
+    const saved = process.env.STAGE_UPDATE_TAG;
+    process.env.STAGE_UPDATE_TAG = "v9.9.9";
+    t.after(() => (saved === undefined ? delete process.env.STAGE_UPDATE_TAG : (process.env.STAGE_UPDATE_TAG = saved)));
+    captureConsole(t, "log", "warn");
+    declare("git");
+    const spawned: Spawned[] = [];
+    const u = updaterFor(true, { noTags: true, spawned });
+    const got = (await applyOutcome(t, () => u.switchTrack("main"), spawned)) as { env: Record<string, string>; said: string[] };
+    assert.equal(got.env.STAGE_UPDATE_TAG, "", "a tagless apply must not hand the script a tag the server inherited");
+    assert.equal(got.env.STAGE_UPDATE_BRANCH, "main");
+    assert.equal(got.env.STAGE_UPDATE_CHECKOUT, "1");
+    assert.match(got.said[0], /^\[updater\] could not resolve the newest release on main; applying unpinned — .*malformed object name/);
   });
 
   it("a track switch on a tarball install pins the newest published release on that track", async (t: TestContext) => {

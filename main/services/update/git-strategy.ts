@@ -39,12 +39,14 @@ export class GitStrategy implements UpdateStrategy {
   }
 
   plan(o: ApplyOptions): SpawnPlan {
+    // Never a tag this server inherited: unset means "follow the tip".
+    const { STAGE_UPDATE_TAG: _inherited, ...inherited } = o.env;
     const env = {
-      ...o.env,
+      ...inherited,
       STAGE_UPDATE_BRANCH: o.track,
       // Switching tracks: check out the branch, force-pointed at origin, first.
       STAGE_UPDATE_CHECKOUT: o.checkout ? "1" : "",
-      // The release to land on; unset follows the branch tip (a track never released).
+      // The release to land on; a track never released follows its tip.
       ...(o.version ? { STAGE_UPDATE_TAG: o.version } : {}),
     };
     if (this.platform === "win32") {
