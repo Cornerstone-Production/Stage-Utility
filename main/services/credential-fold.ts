@@ -1,15 +1,11 @@
 // credential-fold.ts — what one value in a credential field asks the server to do.
 //
-// A credential comes back as a mask when the operator did not retype it, so one
-// field carries four cases:
+//   a mask          keep the stored value (any run of bullets)
+//   blank           clear it (whitespace counts as blank)
+//   another string  set it untrimmed, since spaces can be part of a password
+//   anything else   preserve the stored value and report the malformed input's type
 //
-//   a mask         keep what is stored (any run of bullets: see mask.isMask)
-//   blank          clear it (whitespace is blank: see mask.isBlankSecret)
-//   another string set it, untrimmed: a password may begin or end with a space
-//   anything else  ignore it and say so, never String(value) ("null" would be stored);
-//                  not cleared, because a malformed body must not delete a working credential
-//
-// Server-only; mask.ts stays the renderer's leaf.
+// Server-only. mask.ts stays the renderer's leaf.
 
 import { isBlankSecret, isMask } from "./mask.js";
 
