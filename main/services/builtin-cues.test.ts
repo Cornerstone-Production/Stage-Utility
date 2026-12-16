@@ -30,8 +30,8 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 tempDataDir("builtin-cues-");
 
 const {
-  BUILTIN_FIXED_BUTTONS,
-  BUILTIN_FIXED_SWITCHES,
+  FIXED_BUTTONS,
+  FIXED_SWITCHES,
   BUILTIN_ID_PREFIX,
   __resetBuiltinCues,
   builtinCueRules,
@@ -103,7 +103,7 @@ describe("the table", () => {
   test("every action id exists and every state ref parses", () => {
     const layer = "Lower Thirds";
     const defs = [
-      ...BUILTIN_FIXED_SWITCHES,
+      ...FIXED_SWITCHES,
       ...layerSwitches(layer, layerSlug(layer)),
     ];
     for (const s of defs) {
@@ -121,7 +121,7 @@ describe("the table", () => {
         assert.ok(isValidCueName(n), `${n} is not a usable cue name`);
       }
     }
-    for (const b of [...BUILTIN_FIXED_BUTTONS, ...layerButtons(layer, layerSlug(layer))]) {
+    for (const b of [...FIXED_BUTTONS, ...layerButtons(layer, layerSlug(layer))]) {
       assert.ok(AUTOMATION_ACTIONS[b.action.id], `${b.base} action ${b.action.id} does not exist`);
       assert.ok(isValidCueName(b.base), `${b.base} is not a usable cue name`);
     }
@@ -132,12 +132,12 @@ describe("the table", () => {
     // a count cannot tell an add plus a remove from no change, and a sorted
     // list merges cleanly when two branches each add a different built-in.
     assert.deepEqual(
-      BUILTIN_FIXED_SWITCHES.map((s) => s.base).sort(),
+      FIXED_SWITCHES.map((s) => s.base).sort(),
       ["obs_record", "obs_stream", "obs_virtual_cam", "reaper_record"],
       "a fixed switch was added or removed; update this list deliberately",
     );
     assert.deepEqual(
-      BUILTIN_FIXED_BUTTONS.map((b) => b.base).sort(),
+      FIXED_BUTTONS.map((b) => b.base).sort(),
       ["display_refresh", "pco_advance", "pvp_clear_workspace"],
       "a fixed button was added or removed; update this list deliberately",
     );
@@ -177,7 +177,7 @@ describe("the table", () => {
   });
 
   test("a fixed switch binds exactly what its ON action implies", () => {
-    for (const s of BUILTIN_FIXED_SWITCHES) {
+    for (const s of FIXED_SWITCHES) {
       assert.deepEqual(
         s.binding,
         implicitStateBinding(s.on),
@@ -212,7 +212,7 @@ describe("the table", () => {
   });
 
   test("only the live switches carry a tone", () => {
-    const live = BUILTIN_FIXED_SWITCHES.filter((s) => s.tone === "live").map((s) => s.base);
+    const live = FIXED_SWITCHES.filter((s) => s.tone === "live").map((s) => s.base);
     assert.deepEqual(live, ["obs_record", "obs_stream", "reaper_record"]);
     assert.equal(builtinTone("obs_record"), "live");
     assert.equal(builtinTone("obs_virtual_cam"), undefined);

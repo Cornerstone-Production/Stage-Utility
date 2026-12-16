@@ -46,7 +46,6 @@ import {
   BUILTIN_ID_PREFIX,
   builtinCueRules,
   builtinUnavailable,
-  logBuiltinCues,
   reservedCueNames,
 } from "./builtin-cues.js";
 import { cueStates, type CueCommand, type CueStateName } from "./cue-states.js";
@@ -250,7 +249,7 @@ class AutomationEngine {
     // cues a console is bound to. Here rather than at the top of the file
     // because integration-manager calls this LAST, with every integration's
     // enabled flag already loaded.
-    logBuiltinCues(this.rules);
+    builtinCueRules(this.rules); // building them is what logs the count line
     // Re-seeding on every init is deliberate: a restart must never inherit stale
     // edges from the previous process.
     this.prev.clear();
