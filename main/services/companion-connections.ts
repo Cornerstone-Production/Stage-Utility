@@ -269,7 +269,7 @@ export function connectionDetail(health: ConnectionHealth): string {
  * diagnostic it was never going to have.
  */
 export type ConnectionsResult =
-  | { ok: true; health: ConnectionHealth; cachedAt: number }
+  | { ok: true; health: ConnectionHealth }
   | { ok: false; unsupported: boolean; reason: string };
 
 /**
