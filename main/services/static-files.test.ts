@@ -125,6 +125,20 @@ test("with no built index, / falls back to the control page when one is installe
   assert.equal(r.body, "<html>control</html>");
 });
 
+test("an installed control page the server cannot read is a 500 and a log line, not a silent one", { skip: process.getuid?.() === 0 }, async () => {
+  chmodSync(path.join(root, "control.html"), 0o000);
+  try {
+    let home!: Awaited<ReturnType<typeof get>>;
+    const lines = await errorLines(async () => {
+      home = await get("/");
+    });
+    assert.equal(home.status, 500);
+    assert.ok(lines.some((l) => l.startsWith("[remote-server] handler error /:")), `nothing logged:\n${lines.join("\n")}`);
+  } finally {
+    chmodSync(path.join(root, "control.html"), 0o644);
+  }
+});
+
 test("an HTML document is stamped with the version it was built at, and the extensionless path falls back to the kiosk shell", async () => {
   put("index.html", "<html><head><title>Kiosk</title></head><body>k</body></html>");
   const doc = await get("/index.html");
