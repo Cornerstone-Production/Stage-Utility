@@ -11,18 +11,8 @@
 //   PUT  /api/messaging                  replace them; carries the `version` it was
 //                                        built from
 //
-// A reply is checked against the stored layouts and outputs, and answered:
-//   403  the named screen is not a control surface (its view is not a console), or
-//        does not draw that widget (its routed view or one it embeds); or no
-//        screen was named and the widget follows a screen's groups; or the
-//        widget's groups miss every group the message went to (Everyone always
-//        reaches it);
-//   404  no such message (or one cleared at midnight), or no Messages widget with
-//        that id;
-//   409  the message already holds its 20 replies;
-//   400  a body that breaks a rule.
-// That keeps honest clients honest; it is not authentication (the app has no
-// logins).
+// A reply is answered 403, 404, 409 or 400 by who may answer and what the thread
+// holds: the rules and their statuses are on MessagesService.reply().
 //
 // A rule a body breaks is a 400 that says which (MessageRefused). A PUT built from
 // a config another window has since replaced is a 409 and changes nothing
