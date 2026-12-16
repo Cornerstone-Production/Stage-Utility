@@ -11,6 +11,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { clamp } from "@main/services/clamp";
 import { shortDay, type TrendPoint } from "../settings/sections/overview-data";
 import { maxOf, minOf } from "../lib/extent";
+import { contentBox, observeResize } from "../lib/use-element-size";
 
 /** Real attendance trend chart (SVG): a baseline, the per-service polyline, the
  *  latest point marked, and first/last date labels. The hero of the blend — not
@@ -83,7 +84,7 @@ export function AttendanceTrendChart({
   const [box, setBox] = useState<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!box) return;
-    const ro = new ResizeObserver(([entry]) => {
+    return observeResize(box, (entry) => {
       // WIDTH gets no floor above zero. The svg below has no viewBox, so its
       // RENDERED width is the real DOM width (CSS 100%) — `W` only decides
       // where the drawing math THINKS that box ends, and nothing here divides
@@ -98,12 +99,11 @@ export function AttendanceTrendChart({
       // `H` (no CSS percentage involved), so there's no real box for it to
       // disagree with — measuring 0 back is just the chart reporting its own
       // last-drawn height during a mid-mount frame, not a truth to obey.
-      const w = Math.round(entry.contentRect.width);
+      const rect = contentBox(box, entry);
+      const w = Math.round(rect.width);
       if (w > 0) setW(w);
-      setH(Math.max(130, Math.round(entry.contentRect.height)));
+      setH(Math.max(130, Math.round(rect.height)));
     });
-    ro.observe(box);
-    return () => ro.disconnect();
   }, [box]);
   // Tighter than it was. A third of a 130px band spent on margin is a third the
   // line does not get, and at the widths Home hands this thing the line needs
@@ -149,13 +149,11 @@ export function AttendanceTrendChart({
     // An observer answers with its first observation as soon as it is given a
     // target, so this needs no separate initial measurement — the same reason
     // the box above does not take one either.
-    const ro = new ResizeObserver(() => {
+    return observeResize(tip, () => {
       const r = tip.getBoundingClientRect();
       setTipW(r.width);
       setTipH(r.height);
     });
-    ro.observe(tip);
-    return () => ro.disconnect();
   }, [tip]);
   /**
    * Drop the hover when something else takes the pointer.

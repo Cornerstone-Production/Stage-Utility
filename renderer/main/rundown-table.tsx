@@ -6,6 +6,7 @@ import { resolveItemColor, mapPcoColor, washFor, stripeFor } from "./item-color"
 import { categoryColor } from "./category-color";
 import { resolveRole } from "./role-resolve";
 import type { CategoryRole } from "../../main/types/servicecue-roles.js";
+import { contentBox, observeResize } from "../lib/use-element-size";
 
 // Shared PCO plan rundown table. Both the "script" View-kind (ServiceCue on a
 // display) and the standalone ServiceCue pages render through this so column
@@ -240,10 +241,9 @@ export function RundownTable({
   const [width, setWidth] = useState(1280);
   useEffect(() => {
     const el = wrapRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(([e]) => setWidth(e.contentRect.width));
-    ro.observe(el);
-    return () => ro.disconnect();
+    if (!el) return;
+    // A box with no width yet (no layout, or not shown) keeps the default shape.
+    return observeResize(el, (entry) => setWidth(contentBox(el, entry).width || 1280));
   }, []);
   // No page max-width anywhere: a centerd column leaves dead margins on a stage panel
   // and shrinks the text relative to the viewport. The SHAPE changes instead.
@@ -382,7 +382,7 @@ export function RundownTable({
             return (
               <tr key={it.id} className={kind ? "bg-white/[0.1]" : "bg-white/[0.06]"}>
                 <td
-                  colSpan={shownColumns.length}
+                  colSpan={columns.length}
                   className={`px-3 py-1.5 text-caption1 font-semibold uppercase tracking-wider ${kind ? "text-fg" : "text-fg-muted"}`}
                 >
                   {it.title}

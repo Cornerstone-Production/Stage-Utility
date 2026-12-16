@@ -28,6 +28,7 @@ import { MeterFill } from "./readout-meter";
 import { DEFAULT_READOUT_ALIGN } from "@main/types/readout-types";
 import type { LayoutHAlign } from "@main/types/views";
 import { useLatestRef } from "@renderer/lib/use-latest-ref";
+import { observeResize } from "../lib/use-element-size";
 
 /**
  * The height of the box this readout sits in, in LAYOUT pixels.
@@ -61,9 +62,7 @@ export function useBoxSize(): [React.RefObject<HTMLDivElement | null>, number, n
           : prev,
       );
     measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(box);
-    return () => ro.disconnect();
+    return observeResize(box, measure);
   }, []);
   return [ref, size.h, size.w];
 }
@@ -105,9 +104,7 @@ function useShrinkToWidth(deps: unknown[]): {
       if (Math.abs(want - cur) > 0.01) setScale(want);
     };
     measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(wrap);
-    return () => ro.disconnect();
+    return observeResize(wrap, measure);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
   return { wrapRef, elRef, scale };
