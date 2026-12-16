@@ -283,6 +283,14 @@ element erroring; a session that plays for 10 seconds starts the count over. Lis
 keeps its own count and its own log streak, so asking for sound never changes the
 picture's retry delay or its log lines.
 
+What the browser itself refuses is on `[video]` too, once per cause for as long as
+the page is open (a reminder at most every 15 minutes if it goes on): `the browser
+would not play sound for "<feed>" (<its reason>)`, which the button shows as "The
+browser would not play sound", and, for the level meter, `this browser has no Web
+Audio`, `no audio context for the Listen meter (…)`, `the Listen meter's audio
+context would not start (…)`, `… would not close (…)` and `the Listen meter could not
+read the sound (…)`. Without a meter the sound and the volume slider still work.
+
 **Measuring.** `scripts/listen-measure.ts` reports what a feed's `-listen` path
 costs on a running server. Run it on the server itself, from its install folder,
 because the relay's RTSP port listens on loopback only; it needs `ffprobe` beside
