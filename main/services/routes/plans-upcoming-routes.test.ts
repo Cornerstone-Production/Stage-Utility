@@ -60,12 +60,14 @@ const TYPES: ServiceTypeDTO[] = [
 
 /** Per-type answers the fake `readPlans` serves; a case rewrites this. */
 let byType: Record<string, PlanDTO[] | Error> = {};
+/** How many times the list was built from Planning Center: the fake `listServiceTypes` is
+ *  its first call, so this counts reads that reached Planning Center rather than the cache. */
+let typeReads = 0;
 
 before(() => {
   // The list is read for the account in use, so one is set.
   setPcoAccount(pcoHttp, APP_ID, "secret");
   ctl.broadcast = () => {};
-  ctl.listServiceTypes = async () => TYPES;
   ctl.readPlans = async (id: string) => {
     const answer = byType[id] ?? [];
     if (answer instanceof Error) throw answer;
@@ -85,6 +87,13 @@ beforeEach(() => {
     outputs: [],
   };
   ctl.reads.clear();
+  // Set per case, so a case that replaced it and failed before putting it back does not
+  // leave the next one talking to a broken Planning Center.
+  typeReads = 0;
+  ctl.listServiceTypes = async () => {
+    typeReads++;
+    return TYPES;
+  };
   byType = {
     "st-sun": [plan("sun-now", 5, "Sunday morning"), plan("sun-next", 12, "Sunday morning")],
     "st-youth": [plan("youth-next", 2, "Youth night")],
@@ -170,19 +179,31 @@ describe("GET /api/plans/upcoming", () => {
     );
   });
 
+  // The age is measured on Date.now, so the clock is held still: on the real one a read
+  // that crosses a millisecond between writing its entry and reporting its age answers 1,
+  // which a loaded CI runner did.
   it("reports the cache age, in the body and in a header", async () => {
-    const first = await callRoute(stateRoutes, "/api/plans/upcoming");
-    assert.equal((first.json as UpcomingPlansDTO).cacheAgeMs, 0, "a fresh read is not cached");
-    assert.equal(first.headers["X-Plans-Cache-Age-Ms"], "0");
+    const realNow = Date.now;
+    let clock = NOW;
+    Date.now = () => clock;
+    try {
+      const first = await callRoute(stateRoutes, "/api/plans/upcoming");
+      assert.equal((first.json as UpcomingPlansDTO).cacheAgeMs, 0, "a fresh read is not cached");
+      assert.equal(first.headers["X-Plans-Cache-Age-Ms"], "0");
 
-    // The second read must not reach the fake at all — that is what the cache is
-    // for, and a quota spent per switcher open is what it exists to avoid.
-    byType["st-youth"] = new Error("should not be asked again");
-    const second = await callRoute(stateRoutes, "/api/plans/upcoming");
-    const body = second.json as UpcomingPlansDTO;
-    assert.equal(body.plans.length, 3);
-    assert.ok(body.cacheAgeMs >= 0);
-    assert.equal(body.unavailable, undefined);
+      // The second read must not reach the fake at all — that is what the cache is
+      // for, and a quota spent per switcher open is what it exists to avoid.
+      byType["st-youth"] = new Error("should not be asked again");
+      clock += 90_000;
+      const second = await callRoute(stateRoutes, "/api/plans/upcoming");
+      const body = second.json as UpcomingPlansDTO;
+      assert.equal(body.plans.length, 3);
+      assert.equal(body.cacheAgeMs, 90_000, "the age is how long ago the entry was read");
+      assert.equal(second.headers["X-Plans-Cache-Age-Ms"], "90000");
+      assert.equal(body.unavailable, undefined);
+    } finally {
+      Date.now = realNow;
+    }
   });
 });
 
@@ -198,14 +219,16 @@ describe("when the allowlist changes", () => {
 
     await stageController.setAllowedServiceTypes(["st-youth"]);
 
+    // Counted, not read off cacheAgeMs: a stale entry written in the same millisecond is
+    // age 0 too, and a fresh one that crosses a millisecond is not.
     const second = await callRoute(stateRoutes, "/api/plans/upcoming");
+    assert.equal(typeReads, 2, "it really refetched rather than filtering a stale list");
     const body = second.json as UpcomingPlansDTO;
     assert.deepEqual(
       body.plans.map((p) => p.planId),
       ["youth-next"],
       "a switcher still walking a type the operator turned off saves overrides nothing will ever read",
     );
-    assert.equal(body.cacheAgeMs, 0, "and it really refetched rather than filtering a stale list");
   });
 
   // The two halves are not the same guard. Keying on the allowlist stops a stale
@@ -245,9 +268,9 @@ describe("when the allowlist changes", () => {
     ctl.state.allowedServiceTypeIds = ["st-youth"];
 
     const r = await callRoute(stateRoutes, "/api/plans/upcoming");
+    assert.equal(typeReads, 2, "the entry made under the old allowlist answered instead of a read");
     const body = r.json as UpcomingPlansDTO;
     assert.deepEqual(body.plans.map((p) => p.planId), ["youth-next"]);
-    assert.equal(body.cacheAgeMs, 0);
   });
 });
 
@@ -261,7 +284,6 @@ describe("when Planning Center cannot answer", () => {
     const body = r.json as UpcomingPlansDTO;
     assert.deepEqual(body.plans, []);
     assert.equal(body.unavailable, "Planning Center is not configured");
-    ctl.listServiceTypes = async () => TYPES;
   });
 
   it("serves the last good list, aged, when there is one", async () => {
@@ -298,7 +320,6 @@ describe("when Planning Center cannot answer", () => {
     assert.deepEqual(body.plans.map((p) => p.planId), ["sun-now"]);
     assert.equal(body.unavailable, "connect ECONNREFUSED");
     assert.ok(body.cacheAgeMs >= 10 * 60 * 1000, "an operator must be able to see how stale this is");
-    ctl.listServiceTypes = async () => TYPES;
   });
 
   it("one unreachable service type does not empty the whole list", async () => {
