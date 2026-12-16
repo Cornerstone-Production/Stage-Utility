@@ -468,7 +468,7 @@ describe("restores and backups at the same time", () => {
       await writing;
       const restoring = configSnapshot.apply(BUNDLE);
       assert.equal(await settle(restoring, 500), "settled", "the restore waited on a backup whose write never returns");
-      await assert.rejects(restoring, (err: Error & { status?: number }) => err.status === 409 && /A backup is being written/.test(err.message));
+      await assert.rejects(restoring, (err: Error & { status?: number }) => err.status === 409 && /A backup is being written.*check the backup destination, or restart the server/.test(err.message));
       assert.equal(pausedPoller.mock.callCount(), 0, "the restore paused the live poller before refusing");
     } finally {
       held.open();

@@ -146,7 +146,7 @@ class BackupScheduler {
    */
   pause(): () => void {
     if (this.running) {
-      throw new RestoreBusyError("A backup is being written; nothing was changed. Try the restore again when it finishes.");
+      throw new RestoreBusyError("A backup is being written; nothing was changed. Try the restore again when it finishes. If it never does, check the backup destination, or restart the server.");
     }
     this.paused = true;
     return () => {

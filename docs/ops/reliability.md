@@ -590,7 +590,8 @@ names which. A restore that arrives while an automatic or **Back up now** backup
 being written is refused with `409` ("a backup is being written") before anything is
 paused, and logged on `[config-snapshot]`: the backup's destination may be a share or
 a stick whose write never returns, and the restore does not wait on it. Try it again
-when the backup finishes. A saved snapshot or a download being read finishes first.
+when the backup finishes; if it never does (the write has no time limit), check the
+backup destination, or restart the server. A saved snapshot or a download being read finishes first.
 No backup starts (automatic, **Back up now**, a saved snapshot or a download, each
 answering `409`) until the restore is over, so no backup holds half of each config. One restore lands at a
 time: a second, or a recall, while one is landing is refused with `409` and changes
