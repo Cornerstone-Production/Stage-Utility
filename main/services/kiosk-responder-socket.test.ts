@@ -80,3 +80,31 @@ test("a late error from a socket already stopped does not take down the one that
   await new Promise<void>((resolve) => client.close(() => resolve()));
   assert.ok(replies.length > 0, "the new responder stopped answering after the old socket's error");
 });
+
+test("a probe whose handling throws is logged on [kiosk-responder], never an unhandled rejection", async (t) => {
+  const lines = captureConsole(t, "warn", "log", "error");
+  const { kioskDevicesStore } = await import("./kiosk-devices-store.js");
+  t.mock.method(kioskDevicesStore, "load", async () => {
+    throw new Error("bindings read failed");
+  });
+  const unhandled: unknown[] = [];
+  const onUnhandled = (err: unknown) => unhandled.push(err);
+  process.on("unhandledRejection", onUnhandled);
+  t.after(() => process.off("unhandledRejection", onUnhandled));
+  const port = await udpPort();
+  startKioskResponder(options(port));
+  await new Promise((r) => setTimeout(r, 50));
+  const client = dgram.createSocket("udp4");
+  await new Promise<void>((resolve) => client.bind(0, "127.0.0.1", resolve));
+  const { encodeProbe } = await import("./kiosk-discovery.js");
+  client.send(encodeProbe({ id: "throwing-probe", macs: ["02:00:00:00:00:09"], hostname: "pi", os: "linux" }), port, "127.0.0.1");
+  const until = Date.now() + 1000;
+  while (!lines.some((l) => l.includes("bindings read failed")) && Date.now() < until) await new Promise((r) => setTimeout(r, 10));
+  await new Promise((r) => setTimeout(r, 20));
+  await new Promise<void>((resolve) => client.close(() => resolve()));
+  assert.deepEqual(unhandled, [], "a datagram from the LAN raised an unhandled rejection");
+  assert.ok(
+    lines.some((l) => l.startsWith("[kiosk-responder]") && l.includes("bindings read failed")),
+    `the failure was not logged on [kiosk-responder]; saw ${JSON.stringify(lines)}`,
+  );
+});
