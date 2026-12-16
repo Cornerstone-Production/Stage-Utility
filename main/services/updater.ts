@@ -23,7 +23,6 @@ import { errorMessage } from "./errors.js";
 import { replyText } from "./reply-error.js";
 
 import { APP_ROOT } from "./app-root.js";
-import { summarizeChangelog } from "./changelog.js";
 import { updateNoticesStore } from "./update-notices-store.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -36,11 +35,11 @@ import { serverPort } from "./server-port.js";
 import { parseJson } from "./parse-json.js";
 import { detectInstallKind, type InstallKind } from "./update/install-kind.js";
 import { detectTrack } from "./update/detect-track.js";
-import { CHANGELOG_CAP, NOTES_CAP, fetchReleases, fetchTagCommit, packagedUpdateStatus, type ReleaseInfo } from "./update/release-check.js";
-import { mergeReleaseSections, parseReleaseIntro, parseReleaseSections, type ReleaseSection } from "./update/release-notes.js";
+import { fetchReleases, fetchTagCommit, packagedUpdateStatus, type ReleaseInfo } from "./update/release-check.js";
 import { fetchTapVersion, homebrewInstallable, tarballInstallable, type TapFetch } from "./update/package-availability.js";
 import { FORMULA } from "./update/homebrew-strategy.js";
 import { selectStrategy } from "./update/select-strategy.js";
+import { CheckoutCheck } from "./update/git-strategy.js";
 import type { UpdateStrategy } from "./update/strategy.js";
 import { ApplyWatchdog, HARD_STALL_MS } from "./update/apply-watchdog.js";
 import { pinnedDepsFor, restorePinnedLineEnds, type PinnedDeps, type PinnedResult } from "./update/pinned-line-ends.js";
@@ -48,7 +47,7 @@ import { exitForRestart, selfRecovers } from "./update/relaunch.js";
 
 import { broadcast } from "./broadcaster.js";
 import { plural } from "./plural.js";
-import { latestOnTrack, newerThan, unpublishedTags } from "./release-tags.js";
+import { latestOnTrack } from "./release-tags.js";
 import { appendUpdateLog, updateLogPath } from "./update-log.js";
 import { scrub, scrubCause, scrubError } from "./scrub.js";
 import { OutageLog } from "./repeat-log.js";
@@ -148,7 +147,16 @@ export class Updater {
   constructor(private readonly deps: UpdaterDeps = {}) {
     this.kind = detectInstallKind(process.env, REPO_ROOT, fs.existsSync);
     this.strategy = selectStrategy(this.kind, process.platform);
+    this.checkout = new CheckoutCheck({
+      git: (args, timeoutMs) => this.git(args, timeoutMs),
+      fetchReleases: () => this.fetchReleases(),
+      log: (msg) => this.logEvent(msg),
+      warn: (msg) => console.warn(msg),
+    });
   }
+
+  /** The check on a checkout, which keeps its own once-per-stretch log state. */
+  private readonly checkout: CheckoutCheck;
 
   // pkgVersion() directly, NOT this.version(): field initializers run before
   // parameter properties are assigned, so reading `this.deps` here crashes.
@@ -318,53 +326,6 @@ export class Updater {
     return (this.deps.fetchReleases ?? fetchReleases)();
   }
 
-  /** Tags whose hold has been logged, so an hourly check says it once. */
-  private heldLogged = new Set<string>();
-  private publishedReadFailed = false;
-
-  /**
-   * The tags a checkout may choose from: those whose GitHub release is
-   * published. The release workflow tags first and publishes the release (notes
-   * and signed assets) last, so a tag can exist for ~15 minutes with neither.
-   * Fails open: when the releases cannot be read nothing is held, and the
-   * failure is logged. `releases` is returned so the caller reuses the one
-   * request for the notes.
-   */
-  private async publishedTags(
-    tags: string[],
-    branch: string,
-  ): Promise<{ tags: string[]; releases: ReleaseInfo[] | null }> {
-    let releases: ReleaseInfo[];
-    try {
-      releases = await this.fetchReleases();
-    } catch (err) {
-      if (!this.publishedReadFailed) {
-        this.logEvent(
-          `could not read the published releases; choosing among all tags — ${errorMessage(err)}`,
-        );
-      }
-      this.publishedReadFailed = true;
-      return { tags, releases: null };
-    }
-    this.publishedReadFailed = false;
-    const held = unpublishedTags(tags, branch, releases.map((r) => r.tag));
-    for (const h of held) {
-      if (this.heldLogged.has(h.tag)) continue;
-      this.heldLogged.add(h.tag);
-      this.logEvent(`${h.tag} is tagged but its release is not published yet; waiting for it`);
-    }
-    const heldSet = new Set(held.map((h) => h.tag));
-    const kept = tags.filter((t) => !heldSet.has(t));
-    // Holding every tag on the track would leave no target, and no target means
-    // following the branch tip, unpinned: worse than the held tag. Take the tags
-    // as they are then, and say so.
-    if (held.length > 0 && latestOnTrack(kept, branch) === null) {
-      this.logEvent(`no published release on ${branch} is in this checkout's tags; not holding ${held[0].tag}`);
-      return { tags, releases };
-    }
-    return { tags: kept, releases };
-  }
-
   /** Read the detached updater's last result file (written by scripts/update.*). */
   private readResult(): UpdateStatus["lastResult"] {
     try {
@@ -429,163 +390,11 @@ export class Updater {
     this.status.phase = "checking";
     this.status.error = null;
     try {
-      // Is THIS DIRECTORY a checkout — not merely inside somebody's?
-      //
-      // `git rev-parse` walks UP the tree, and a Homebrew keg lives inside
-      // /opt/homebrew, which is a git repository (that is how brew updates
-      // itself). --is-inside-work-tree therefore answered "true" on every
-      // Homebrew install, and the branch, sha, commit date and "behind" count
-      // all described HOMEBREW. A box running beta reported main, with one of
-      // Homebrew's commits as its sha.
-      //
-      // Worse than the wrong label: applyUpdate gates on this and then runs
-      // `git status --porcelain`, so a dirty Homebrew checkout refused in-app
-      // updates with an error about a working tree the operator cannot see.
-      //
-      // Comparing the toplevel to the app root answers the question actually
-      // being asked. A checkout matches; a keg inside Homebrew's repo does not.
       if (!(await this.isCheckout())) return await this.checkPackaged();
-
-      const branch = await this.git(["rev-parse", "--abbrev-ref", "HEAD"]);
-      // --tags so a box that has never seen them gets the full set; --force so a
-      // retagged release (rare, but it happens) doesn't wedge the fetch.
-      await this.git(["fetch", "--quiet", "--tags", "--force", "origin", branch], 90_000);
-
-      const currentSha = await this.git(["rev-parse", "--short", "HEAD"]);
-      const currentDate = await this.git(["show", "-s", "--format=%cI", "HEAD"]);
-      const upstream = `origin/${branch}`;
-
-      // Only tags actually reachable from this track. A tag cut on main is not a
-      // candidate for a beta box until it lands in beta's history.
-      const allTags = (
-        await this.git(["tag", "--list", "v[0-9]*", "--merged", upstream]).catch(() => "")
-      )
-        .split("\n")
-        .map((t) => t.trim())
-        .filter(Boolean);
-      // One request per check serves both the hold and the notes below. A track
-      // with no tags at all needs neither.
-      const { tags, releases } =
-        allTags.length > 0 ? await this.publishedTags(allTags, branch) : { tags: allTags, releases: null };
-
-      const target = latestOnTrack(tags, branch);
-      const tagBased = target !== null;
-
-      // The newest tag at or behind HEAD — what this box is actually running.
-      const currentTag = tagBased
-        ? (await this.git(["describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", "HEAD"]).catch(
-            () => "",
-          )) || null
-        : null;
-
-      // No tags on this track (a fork, or a branch that has never released) →
-      // follow the tip, exactly as before, rather than reporting "up to date"
-      // forever.
-      const targetRef = target ? target.tag : upstream;
-      const latestSha = await this.git(["rev-parse", "--short", targetRef]);
-      const latestDate = await this.git(["show", "-s", "--format=%cI", targetRef]);
-      const behindStr = await this.git(["rev-list", "--count", `HEAD..${targetRef}`]).catch(() => "0");
-      const behind = Number.parseInt(behindStr, 10) || 0;
-
-      const releasesBehind = tagBased ? newerThan(tags, branch, currentTag).length : 0;
-
-      // Merged but not yet released: non-zero while a release build runs, and
-      // stays non-zero when one fails — the signal that a track is stalled rather
-      // than quiet.
-      //
-      // Curated the same way the changelog is, because a `ci:` or `docs:` commit
-      // deliberately produces no release. Counting raw commits would leave a box
-      // permanently reporting work as "waiting to be released" when nothing is
-      // ever coming, which is exactly the false alarm this line exists to avoid.
-      const unreleasedCommits = tagBased
-        ? summarizeChangelog(
-            (await this.git(["log", "--no-merges", "--format=%s", `${targetRef}..${upstream}`]).catch(() => "")).split("\n"),
-          ).length
-        : 0;
-      // Curated, not raw: see changelog.ts for why the release workflow's own
-      // version bump and the merge commits are not news.
-      // Two different counts, and the difference matters. `behind` is the literal
-      // git distance. `behindUserFacing` is how much of it an operator would notice.
-      //
-      // The release workflow pushes its own `chore(release): vX.Y.Z` commit AFTER
-      // the merge that triggered it, so every merge leaves exactly one of these
-      // trailing behind a box that has already updated. Reporting that as "1 update
-      // available" trains people to ignore the banner, which is the opposite of what
-      // it is for.
-      // Scoped to the target, not the tip: commits still awaiting release are not
-      // news to an operator, because Update will not bring them.
-      const pending =
-        behind > 0
-          ? summarizeChangelog((await this.git(["log", "--no-merges", "--format=%s", `HEAD..${targetRef}`])).split("\n"))
-          : [];
-      const behindUserFacing = pending.length;
-      const changelog = pending.slice(0, CHANGELOG_CAP);
-
-      // The same changes, GROUPED — what the "Updated to vX" dialog renders.
-      //
-      // A checkout has history, so the flat list above is commit subjects and
-      // carries no sections. A packaged install has none, so it parses the
-      // release notes and gets Breaking/New/Fixed. The two installs therefore
-      // showed DIFFERENT dialogs for the same release: 1.12.0 arrived on a
-      // checkout as eight bare `fix(scope): subject` lines under no headings.
-      // That is the same parity gap release-check.ts already closed in the other
-      // direction for the update panel, and it closes the same way — the notes
-      // are the only place the grouping exists, so a checkout reads them too.
-      //
-      // A failure here costs the grouping, not the update. The flat list above
-      // still stands and the dialog still says what changed, which is exactly
-      // what the notice store's `lines` fallback is for — so this logs and
-      // carries on rather than failing a check that otherwise succeeded.
-      // Conditional requests make a repeat free against the quota; see
-      // release-check.ts.
-      let changelogSections: ReleaseSection[] = [];
-      let changelogIntro: string | null = null;
-      // `releases` is null when the read failed, which was logged above and
-      // costs the grouping only.
-      if (tagBased && behindUserFacing > 0 && releases) {
-        try {
-          const byTag = new Map(releases.map((r) => [r.tag, r]));
-          // Same anchor question as the version calculation: everything newer
-          // than what is installed, or just the target when this box is on no
-          // tag at all.
-          const newer = currentTag ? newerThan(tags, branch, currentTag) : target ? [target] : [];
-          changelogSections = mergeReleaseSections(
-            newer
-              .map((t) => parseReleaseSections(byTag.get(t.tag)?.body ?? null, NOTES_CAP))
-              .filter((sections) => sections.length > 0),
-            NOTES_CAP,
-          );
-          // The NEWEST release's prose only — three releases at once would
-          // otherwise stack three intros.
-          changelogIntro = parseReleaseIntro(byTag.get(newer[0]?.tag ?? "")?.body ?? null);
-        } catch (err) {
-          console.warn(
-            "[updater] could not read release notes; the update dialog falls back to commit subjects:",
-            scrubCause(errorMessage(err)),
-          );
-        }
-      }
-
       this.status = {
         ...this.status,
-        isGitRepo: true,
-        branch,
-        trackSource: "git" as const,
+        ...(await this.checkout.check()),
         version: this.version(),
-        currentSha,
-        currentDate,
-        behind,
-        behindUserFacing,
-        currentTag,
-        targetTag: target?.tag ?? null,
-        releasesBehind,
-        unreleasedCommits,
-        tagBased,
-        latestSha,
-        latestDate,
-        changelog,
-        changelogSections,
-        changelogIntro,
         lastCheckedAt: new Date().toISOString(),
         phase: "idle",
         error: null,
@@ -855,14 +664,9 @@ export class Updater {
     if (!(await this.isCheckout())) {
       return (await this.fetchReleases()).map((r) => r.tag);
     }
-    await this.git(["fetch", "--quiet", "--tags", "--force", "origin", branch], 90_000);
-    const tags = (await this.git(["tag", "--list", "v[0-9]*", "--merged", `origin/${branch}`]))
-      .split("\n")
-      .map((t) => t.trim())
-      .filter(Boolean);
     // The same hold the check applies, so the pin cannot name a tag the check
     // would not offer.
-    return (await this.publishedTags(tags, branch)).tags;
+    return this.checkout.candidateTags(branch);
   }
 
   /**
