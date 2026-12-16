@@ -1,6 +1,7 @@
 // Single source of truth for all stage state.
 // Every mutating method ends with broadcast("stage:state-changed").
 
+import { pcoId } from "./pco-path.js";
 import { Refused } from "./refused.js";
 import { LayoutNameRefused } from "./servicecue-slug.js";
 import { cloneLayoutWithMap, defaultCustomLayout, defaultViewName } from "./layout-clone.js";
@@ -1358,7 +1359,10 @@ export class StageController {
    * already happened.
    */
   async listPlans(serviceTypeId: string): Promise<PlanDTO[]> {
-    return (await this.readPlans(serviceTypeId, pcoHttp.account())).plans;
+    const acct = pcoHttp.account();
+    // Refused here, not by the read: readPlans would log it as an outage of the type.
+    pcoId("serviceTypeId", serviceTypeId);
+    return (await this.readPlans(serviceTypeId, acct)).plans;
   }
 
   /**
