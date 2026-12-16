@@ -15,6 +15,7 @@
 // was done, or because somebody selected the wrong one — still shows what
 // happened, instead of silently reporting that nobody did anything.
 
+import { Refused } from "./refused.js";
 import { DataStore } from "./data-store.js";
 import { isWireKey } from "./field-rules.js";
 import { scrub, scrubError } from "./scrub.js";
@@ -31,6 +32,12 @@ type TicksFile = Record<string, string[]>;
  * looks back.
  */
 const KEEP_PLANS = 4;
+
+/** A tick's key is a checklist row's category and folded wording (plan-note-checklist.ts):
+ *  one line, and a whole note line can run long. Bounded, with the count of ticked rows
+ *  a plan keeps, so a LAN client looping unique keys cannot grow the file without end. */
+export const MAX_TICK_KEY = 1000;
+export const MAX_TICKS_PER_PLAN = 1000;
 
 /**
  * Plan ids as PCO issues them.
@@ -185,8 +192,12 @@ export const checklistTicksStore = {
    */
   async set(planId: string, key: string, done: boolean): Promise<void> {
     assertSafePlanId(planId);
+    if (key.length > MAX_TICK_KEY || /[\r\n]/.test(key)) throw new Refused(`a checklist row's key is one line of at most ${MAX_TICK_KEY} characters`);
     return writes.enqueue(async () => {
       await ensureLoaded();
+      if (done && cache.get(planId)?.has(key) !== true && (cache.get(planId)?.size ?? 0) >= MAX_TICKS_PER_PLAN) {
+        throw new Refused(`a plan keeps at most ${MAX_TICKS_PER_PLAN} ticked rows`);
+      }
 
       const next = copyOf(cache);
       // Re-inserting moves this plan to the end of the Map, so the plan being

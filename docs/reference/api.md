@@ -419,7 +419,7 @@ untouched by GET, by init, and by any write that does not go through this route
 | GET | `/api/pco/checklist-sources` | Note categories + team names this service type offers (settings picker). `502` when Planning Center cannot be read for either, never an empty list for it; a failed read is held 30 seconds |
 | GET | `/api/pco/calendar?viewId=…[&month=YYYY-MM]` | A month as a six-week grid of days, bucketed in the app time zone and filtered by the view's calendars and tags. Omit `month` for the current one. 400 if `month` is malformed or more than 36 months away; 502 if Planning Center cannot be reached |
 | GET | `/api/pco/calendar-sources` | The organisation's calendars and tags (settings picker) |
-| POST | `/api/pco/checklist/tick` | `{ key, done }` — tick one row; answers with the whole list |
+| POST | `/api/pco/checklist/tick` | `{ key, done }` — tick one row; answers with the whole list. A key of more than one line or over 1000 characters, or a new tick past the 1000 a plan keeps, is `400` |
 | POST | `/api/pco/checklist/clear` | Untick every row on the active plan |
 
 **People, attendance, timeline & baptism**

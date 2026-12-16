@@ -15,7 +15,8 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-ticks-");
 
-const { checklistTicksStore } = await import("./checklist-ticks-store.js");
+const { checklistTicksStore, MAX_TICK_KEY, MAX_TICKS_PER_PLAN } = await import("./checklist-ticks-store.js");
+const { Refused } = await import("./refused.js");
 const { configFiles, runtimeFiles } = await import("./config-snapshot.js");
 
 const FILE = path.join(TMP, "checklist-ticks.json");
@@ -176,5 +177,26 @@ describe("a refused plan id cannot forge a log record", () => {
       err?.message.includes("plan\\nid"),
       `escaping must not swallow the id — an operator has to see WHICH id was refused: ${err?.message}`,
     );
+  });
+});
+
+describe("a tick's key and count are bounded", () => {
+
+  it("takes a key at the length limit, and refuses one past it or holding a line break", async () => {
+    await checklistTicksStore.set("bound-1", "k".repeat(MAX_TICK_KEY), true);
+    for (const key of ["k".repeat(MAX_TICK_KEY + 1), "a\nb", "a\rb"]) {
+      await assert.rejects(checklistTicksStore.set("bound-1", key, true), (err) => err instanceof Refused && err.status === 400);
+    }
+    assert.deepEqual(checklistTicksStore.get("bound-1"), ["k".repeat(MAX_TICK_KEY)]);
+  });
+
+  it("refuses a new key past the per-plan count, but still unticks and re-ticks", async () => {
+    for (let i = 0; i < MAX_TICKS_PER_PLAN; i++) await checklistTicksStore.set("bound-2", `row ${i}`, true);
+    await assert.rejects(checklistTicksStore.set("bound-2", "one too many", true), (err) => err instanceof Refused && err.status === 400);
+    await checklistTicksStore.set("bound-2", "row 0", true);
+    await checklistTicksStore.set("bound-2", "row 1", false);
+    await checklistTicksStore.set("bound-2", "one that fits now", true);
+    assert.equal(checklistTicksStore.get("bound-2").length, MAX_TICKS_PER_PLAN);
+    assert.ok(!(await onDisk())["bound-2"]!.includes("one too many"));
   });
 });
