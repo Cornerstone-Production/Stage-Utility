@@ -1,17 +1,10 @@
 // rebuild.ts — recompute a service's derived record from its archived samples.
 //
-// This is what makes the derived layer a cache rather than the only copy. Two uses:
-//
-//   Recovery. The recorder persists on a debounce, so a crash loses the window
-//   since the last write. The raw CSV has every sample that arrived, so the record
-//   can be rebuilt instead of ending short.
-//
-//   Recomputation. When a formula changes — as the SPL average did, from an
-//   arithmetic mean of decibels to an energy average — past services can be redone
-//   rather than left wrong forever. That is the whole reason the raw layer exists.
-//
-// Only services recorded since the archive shipped have samples. Anything older
-// returns null, which is the honest answer: there is nothing to rebuild from.
+// The derived layer is a cache, not the only copy: after a crash (the recorder
+// persists on a debounce) or a formula change (the SPL average moved from an
+// arithmetic mean of decibels to an energy average) a record is rebuilt from the
+// raw CSV. Services recorded before the archive shipped return null: there is
+// nothing to rebuild from.
 
 import type {
   ServiceSplHistory,
@@ -37,9 +30,7 @@ export async function archivedSampleCount(serviceKey: string, serviceDate: strin
 /**
  * Recompute the per-item SPL aggregates for a service from its archived samples.
  *
- * Returns the rebuilt `items` array, or null when the service has no archive. The
- * caller decides what to do with it — this deliberately does not write, so it can
- * be used to compare against a stored record as well as to replace one.
+ * Null when the service has no archive; never writes.
  */
 export async function rebuildSplItems(
   serviceKey: string,
@@ -47,17 +38,13 @@ export async function rebuildSplItems(
 ): Promise<SplItemHistory[] | null> {
   const raw = await readArchiveRows(serviceDirPath(serviceKey, serviceDate), "spl");
   if (!raw || raw.length === 0) return null;
-  // In time order, not file order: rolled files are read in roll order, and a
-  // column set that comes back resumes the earlier file. An item's last row
-  // is its end, and a run splits on the gap between consecutive rows.
+  // Time order, not file order: a column set that comes back resumes the earlier
+  // file. A run splits on a gap of SERVICE_GAP_MS or more between an item's rows.
   const rows = rowsByTime(raw);
 
-  /** The run of each item currently being accumulated, and when it last sampled.
-   *  An item can run twice in one record (a reprise, or a second service whose
-   *  occurrence split was missed), and one bucket per itemId folded the second
-   *  run's levels into the first — the same defect the live recorders carry
-   *  lastItemEntry/isStepBackTo for. A gap of more than SERVICE_GAP_MS between
-   *  consecutive samples of one item is a new run. */
+  /** The run of each item being accumulated, and when it last sampled: an item
+   *  can run twice in one record (a reprise), as the live recorders'
+   *  lastItemEntry/isStepBackTo handle. */
   const openRun = new Map<string, { item: SplItemHistory; lastAtMs: number }>();
   const items: SplItemHistory[] = [];
   let sequence = 0;
@@ -113,21 +100,15 @@ export async function rebuildSplItems(
 }
 
 /**
- * Rebuild a whole record's items, keeping its identity fields.
- *
- * The identity — which plan, which service time, what it was called — is not in the
- * samples and cannot be recovered from them, so an existing record is required.
+ * Identity fields are not in the samples, so an existing record is required.
  */
 export async function rebuildSplRecord(record: ServiceSplHistory): Promise<ServiceSplHistory | null> {
   const items = await rebuildSplItems(record.serviceKey, record.serviceDate);
   if (!items) return null;
 
-  // Carry the item type and the primary-metric fields, which the raw rows do not
-  // hold: itemType comes from the plan, and maxSpl/leqSpl mirror the chosen metric.
-  //
-  // Paired by RUN, not by id: an item that ran twice has two rebuilt entries and
-  // (at most) two prior ones, and pairing on the id alone would hand the second
-  // run whatever the first run's plan row said.
+  // Carry itemType (from the plan) and the primary-metric fields, which the raw
+  // rows do not hold. Paired by RUN, not id: pairing on id alone would hand a
+  // second run the first run's plan row.
   const priorRuns = new Map<string, SplItemHistory[]>();
   for (const i of record.items) {
     const list = priorRuns.get(i.itemId);
@@ -148,30 +129,17 @@ export async function rebuildSplRecord(record: ServiceSplHistory): Promise<Servi
       it.sampleCount = m.count;
     }
   }
-  // `sequence` is the run's place in the service, and rebuildSplItems already
-  // produced the runs in the order their first sample arrived — so it is the
-  // index, full stop.
-  //
-  // The prior record's numbers are deliberately NOT carried. Doing that needed a
-  // uniquing pass behind it (a carried number colliding with a generated one
-  // collapses two rows in a UI that keys on itemId + sequence), and the two
-  // masked each other: reverting either alone left the whole suite green. It
-  // also put a re-run at the BOTTOM of the table rather than where it happened,
-  // because its fresh number was above every carried one. Numbering by time is
-  // one rule, unique by construction, and orders the table the way the service
-  // ran.
+  // sequence is time order. The prior numbers are not carried: that needed a
+  // uniquing pass (a collision collapses rows keyed on itemId + sequence) and put
+  // a re-run at the bottom of the table.
   items.forEach((it, i) => (it.sequence = i));
   return { ...record, items };
 }
 
 // ── Timeline ────────────────────────────────────────────────────────────────
 //
-// The SPL record has rebuilt from its raw rows since the archive shipped, and
-// attendance re-derives from its samples. The timing record was the one that
-// only ever moved forward: on 18 Sep 2026 a recorder bug merged two services
-// into one summary while `events.csv` held every transition of the evening
-// intact, and the repair had to be done by hand. Every summary must be
-// derivable from the raw rows by the app.
+// Every summary must be derivable from the raw rows by the app: `events.csv`
+// holds every transition even when a recorder bug has merged two services.
 
 /** One row of `events.csv`, as readArchiveRows hands it back. */
 export type EventRow = ArchiveRow;
@@ -179,59 +147,44 @@ export type EventRow = ArchiveRow;
 /**
  * An id for a title no row named and no stored entry matches.
  *
- * Stable across rebuilds by construction: the entry it creates carries this
- * title, so the next rebuild matches it by title and reuses the same id rather
- * than minting a second one.
+ * Stable across rebuilds: the entry it creates carries this title, so the next
+ * rebuild matches it by title and reuses the id.
  */
 export function titleSlug(title: string, run = 0): string {
   const slug = slugText(title, { fallback: "untitled" });
-  // The ordinal only appears past the first run, so the common case is
-  // unchanged and a second rebuild re-derives the same ids.
+  // The ordinal only appears past the first run.
   return run === 0 ? slug : `${slug}-${run + 1}`;
 }
 
 /**
  * Recompute a service's item timings from its `events.csv` rows.
  *
- * Pure: it neither reads the disk nor writes the store, so it can be used to
- * compare a stored record against the raw rows as well as to replace one.
+ * Pure: no disk, no store, so it can compare a stored record against the raw
+ * rows as well as replace one.
  *
- * The rules are the LIVE recorder's, not a second opinion about what happened —
- * `isStepBackTo` and `lastItemEntry` are imported from service-recorder.ts for
- * exactly that reason. An item going live again within SERVICE_GAP_MS of its
- * last entry closing is the operator stepping back, and reopens that entry;
- * anything later is a genuine re-run and gets its own. The one difference is
- * the clock a step back is judged by: the live recorder uses PCO's
- * `live_start_at`, which no raw row carries, so the row's own `at` stands in.
- * They agree to within one poll interval, and the gap they are compared against
- * is ten minutes.
+ * The rules are the LIVE recorder's (`isStepBackTo`, `lastItemEntry`): an item
+ * going live again within SERVICE_GAP_MS of its last entry closing reopens that
+ * entry; anything later is a re-run. A step back is judged by the row's `at` in
+ * place of PCO's `live_start_at`, which no raw row carries.
  *
- * Each entry ends when the next row fires. The last one ends at the record's own
- * `endedAt` (with no length when the stored record had none for it), and stays
- * open when the record is still open.
+ * Each entry ends when the next row fires. The last ends at the record's own
+ * `endedAt` (no length if the stored record had none), and stays open when the
+ * record is open.
  *
- * What is NOT in the rows is carried from `prior`: the record's identity, its
- * window, `pacingResetAt`, any per-item `counted` override the operator set —
- * which is a statement about the PLAN item, so it lands on every entry for that
- * id — and `itemTimeEdits`, their corrections to individual item timings.
- *
- * The time corrections are carried, never applied: they are an overlay read back
- * on by `applyItemTimeEdits` (see history-item-times.ts), so a rebuild produces
- * the raw run from the rows and the next read puts the corrections back on top.
- * That is the whole reason they are not written into the items — the rows say
- * what the recorder saw and always will, so an edit written in would be undone
- * here without a word. Pass the STORED record as `prior`, not an overlaid one;
- * `applyItemTimeEdits` undoes an overlay it is given, so either works, but only
- * the stored record is the raw truth this is meant to re-derive against.
+ * Carried from `prior`: identity, window, `pacingResetAt`, the operator's
+ * per-item `counted` override (a statement about the PLAN item, so it lands on
+ * every entry for that id) and `itemTimeEdits`. The corrections are carried,
+ * never applied: they are an overlay read back on by `applyItemTimeEdits`
+ * (history-item-times.ts), and an edit written into the items would be undone by
+ * the next rebuild. Pass the STORED record as `prior`.
  */
 export function rebuildTimelineRecord(prior: ServiceTimeline, rows: EventRow[]): ServiceTimeline {
   const items: ServiceTimelineItem[] = [];
-  /** Titles already warned about, so a title that ran six times says so once. */
+  /** Keys already warned about. */
   const warned = new Set<string>();
   let open: ServiceTimelineItem | null = null;
 
-  /** Stored entries per title, in sequence order — the table a title-only row
-   *  is matched against. */
+  /** Stored entries per title, in sequence order. */
   const priorByTitle = new Map<string, ServiceTimelineItem[]>();
   for (const i of prior.items) {
     const list = priorByTitle.get(i.title);
@@ -240,9 +193,8 @@ export function rebuildTimelineRecord(prior: ServiceTimeline, rows: EventRow[]):
   }
   /** Entries CREATED per title so far — "the Nth run of this title". */
   const runsByTitle = new Map<string, ServiceTimelineItem[]>();
-  /** Warn about a title once, however many rows carry it. `what` is fixed
-   *  prose chosen by the caller — the title itself is scrubbed here, so no call
-   *  site can forget to. */
+  /** Warn once per `title` key, however many rows carry it; prints the scrubbed
+   *  `what`. */
   const warnOnce = (title: string, what: string) => {
     if (warned.has(title)) return;
     warned.add(title);
@@ -254,38 +206,25 @@ export function rebuildTimelineRecord(prior: ServiceTimeline, rows: EventRow[]):
     if (row.kind !== "item") continue;
     const at = row.at ?? "";
     const atMs = Date.parse(at);
-    // A row whose stamp does not parse has nothing this can use: it cannot be
-    // ordered, it cannot end the entry before it, and the step-back rule has no
-    // clock to judge by. Taken anyway, the literal string landed in startedAt
-    // and in the PREVIOUS entry's endedAt, so a corrupt cell became two corrupt
-    // records and every duration off it read NaN. Skipped, with a count rather
-    // than a line per row — a truncated file can carry thousands.
+    // An unparseable stamp cannot be ordered, end the entry before it, or judge a
+    // step back; taken anyway it corrupted startedAt and the previous endedAt.
+    // Counted, not logged per row.
     if (!Number.isFinite(atMs)) {
       skipped += 1;
       continue;
     }
     let title = row.detail ?? "";
 
-    // Close the entry that was on air BEFORE deciding what this row does, in the
-    // order the live recorder does it (finalizePrevItem, then openItem): the step
-    // back test reads endedAt, so an entry still open is "the same run" by
-    // definition and a reopen must see the stamp this row just wrote.
+    // Close the on-air entry before deciding what this row does, in the live
+    // recorder's order: the step-back test reads endedAt.
     if (open) closeTimelineItem(open, at);
 
-    // Old rows predate the itemId column, so a title is the only handle left.
-    //
-    // Matched by RUN rather than by first hit: a plan with two items called
-    // HOSTING gave every HOSTING row the first one's id, and the step-back rule
-    // then folded the second item's run into the first's entry — one entry
-    // spanning the items between them. The Nth run of a title is matched to the
-    // Nth stored item carrying it, which is right whenever the counts agree and
-    // degrades to a numbered id when they do not.
-    //
-    // An EMPTY title carries no identity at all, so it is never matched to
-    // another empty row: two such rows collapsed into one `untitled` entry that
-    // swallowed everything between them. It is recovered by POSITION against
-    // the stored record — the Nth entry is the Nth stored item — and numbered
-    // only when there is no stored item to recover from.
+    // Old rows predate the itemId column, so a title is the only handle. A
+    // title-only row is matched to the Nth stored item with that title (a plan
+    // can hold two items with one title), degrading to a numbered id when the
+    // counts disagree. An empty title carries no identity: never matched to
+    // another empty row, recovered by position against the stored record, and
+    // numbered only when none exists.
     let itemId = row.itemId ?? "";
     let forceNew = false;
     if (!itemId) {
@@ -342,8 +281,7 @@ export function rebuildTimelineRecord(prior: ServiceTimeline, rows: EventRow[]):
       preService,
     };
     items.push(entry);
-    // Tracked under the title the ROW carried, which is what the next
-    // title-only row will look itself up by.
+    // Tracked under the title the ROW carried: the next title-only row looks itself up by it.
     const runs = runsByTitle.get(row.detail ?? "");
     if (runs) runs.push(entry);
     else runsByTitle.set(row.detail ?? "", [entry]);
@@ -356,32 +294,20 @@ export function rebuildTimelineRecord(prior: ServiceTimeline, rows: EventRow[]):
     );
   }
 
-  // A closed record ends its last item; an open one leaves it running, which is
-  // what the live recorder's own finalizeRecord would have done. Without a
-  // length when the stored record had none for that run: a boot-time close
-  // could not measure it, and its end is a guess a length must not be built
-  // on. Kept that way, the record still shows the gap repairBootCloseGaps
-  // (reconcile-records.ts) fills from the people counts, which the caller runs.
+  // A closed record ends its last item; an open one leaves it running. No length
+  // when the stored record had none for that run: a boot-close end is a guess
+  // (repairBootCloseGaps, reconcile-records.ts, fills the gap).
   if (open && prior.endedAt) {
     const stored = lastItemEntry(prior.items, open.itemId);
     if (stored?.endedAt != null && stored.actualDurationSec == null) stampItemEnds([open], prior.endedAt);
     else closeTimelineItem(open, prior.endedAt);
   }
 
-  // `counted` exists nowhere in the raw rows, so losing it here would silently
-  // undo work. It has two writers, and they carry differently:
-  //
-  //   The OPERATOR's override (countedByOperator) is a statement about the PLAN
-  //   item — "this item never counts" — so it lands on every run of it, which
-  //   is also how setItemCounted applies it.
-  //
-  //   The RECORDER's own `counted: false` is an observation about ONE run: PCO
-  //   had been showing that item live since before the record opened. A later
-  //   run of the same item is a normal run, and spreading the flag onto it
-  //   quietly dropped real items out of every service timer. It is carried back
-  //   onto the matching run only — the Nth run to the Nth prior entry, the same
-  //   pairing rebuildSplRecord uses — and a run with no prior counterpart keeps
-  //   the auto default.
+  // `counted` is not in the raw rows. The OPERATOR's override applies to every run
+  // of the plan item (as setItemCounted does); the RECORDER's `counted: false`
+  // observes ONE run, so it goes back onto the Nth run only (the pairing
+  // rebuildSplRecord uses), and a run with no prior counterpart keeps the auto
+  // default.
   const operatorOverrides = new Map<string, boolean>();
   const priorRuns = new Map<string, ServiceTimelineItem[]>();
   for (const i of prior.items) {
@@ -406,12 +332,8 @@ export function rebuildTimelineRecord(prior: ServiceTimeline, rows: EventRow[]):
 
   items.forEach((it, i) => (it.sequence = i));
 
-  // Item time corrections are keyed by (itemId, sequence) and this function has
-  // just renumbered every sequence from a run list it derived itself. Carrying
-  // them across unchanged — which is what the spread below used to do on its own
-  // — put a correction on whichever run inherited its old number the moment the
-  // rebuilt list differed from the stored one by so much as an item. Paired by
-  // RUN, the same Nth-to-Nth rule `counted` is carried by, twenty lines up.
+  // Corrections are keyed by (itemId, sequence) and the sequences were just
+  // renumbered, so they are paired by RUN, the Nth-to-Nth rule `counted` uses.
   const carried = carryItemTimeEdits(prior, items);
   logOrphanedItemTimeEdits(prior.serviceKey, "rebuild from raw", carried.orphaned);
   const out: ServiceTimeline = { ...prior, items };

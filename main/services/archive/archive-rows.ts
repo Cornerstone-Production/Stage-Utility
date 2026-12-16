@@ -2,9 +2,7 @@
 //
 // One source's rows may be spread across rolled files (`spl.csv`, `spl.2.csv`, …)
 // when a meter changed its column set mid-service — see csv-appender.ts. Every
-// reader of the raw layer therefore has to walk the roll, and there is now more
-// than one: rebuild recomputes a record from these rows, and a history merge
-// moves them from one service's directory into another's.
+// reader of the raw layer walks the roll: rebuild and the history merge.
 
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -62,14 +60,8 @@ export async function readArchiveRows(dir: string, base: string): Promise<Archiv
 }
 
 /**
- * Rows in chronological order, leaving an unparseable stamp beside its
- * neighbours — the sort is stable, so returning 0 does not herd damaged rows to
- * one end of the file.
- *
- * Lives here rather than in one rebuilder because every replay of the raw layer
- * needs it and none of them may disagree about it: the timing rebuild and the
- * baptism replay both order rows this way, and a second copy is how the SSE
- * buffer cap and the `endedAt` guard drifted.
+ * Stable sort; an unparseable stamp stays beside its neighbours. Shared so the
+ * timing rebuild and the baptism replay order rows identically.
  */
 export function rowsByTime<T extends ArchiveRow>(rows: T[]): T[] {
   return [...rows].sort((a, b) => {

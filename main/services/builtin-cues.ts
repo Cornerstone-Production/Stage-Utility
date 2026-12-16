@@ -175,12 +175,17 @@ export const BUILTIN_FIXED_SWITCHES = FIXED_SWITCHES;
  * The buttons that do not depend on a PVP layer, with what has to be true for
  * each to be offered.
  *
- * `pco_advance` is the one gated on CONNECTED rather than enabled: advancing
- * Live is a call to Planning Center's API, and an account that is not connected
- * has nothing to advance. The other two drive something on this network.
+ * `pco_advance` is offered while Planning Center is CONFIGURED and pressable
+ * only while it is CONNECTED (`pressableWhile`): advancing Live is a call to
+ * Planning Center's API, and an account that is not connected has nothing to
+ * advance. Offered by configuration, not connection, because a connection comes
+ * and goes with every reconnect and an entity that leaves Home Assistant each
+ * time breaks the automations that name it. While disconnected it is still
+ * listed, `available: false`. The other two drive something on this network.
  */
 const FIXED_BUTTONS: readonly (BuiltinButtonDef & {
-  requires: { enabled?: IntegrationId; connected?: IntegrationId };
+  requires: { enabled?: IntegrationId; configured?: IntegrationId };
+  pressableWhile?: IntegrationId;
 })[] = [
   {
     base: "pvp_clear_workspace",
@@ -194,7 +199,8 @@ const FIXED_BUTTONS: readonly (BuiltinButtonDef & {
     name: "Next item",
     group: "app",
     action: action("pco.live.advance"),
-    requires: { connected: "planning-center" },
+    requires: { configured: "planning-center" },
+    pressableWhile: "planning-center",
   },
   {
     base: "display_refresh",
@@ -281,6 +287,8 @@ export function layerSlug(name: string): string {
 export const builtinCuesDeps: {
   /** The ids of every integration switched on in Settings. */
   enabled: () => ReadonlySet<string>;
+  /** The ids of every integration someone has set up, connected or not. */
+  configured: () => ReadonlySet<string>;
   /** The ids of every integration currently connected. */
   connected: () => ReadonlySet<string>;
   /** The layer names in the last ProVideoPlayer status, in PVP's order. */
@@ -289,6 +297,8 @@ export const builtinCuesDeps: {
   changed: () => void;
 } = {
   enabled: () => new Set(integrationManager.getStates().filter((s) => s.enabled).map((s) => s.id)),
+  configured: () =>
+    new Set(integrationManager.getStates().filter((s) => s.configured).map((s) => s.id)),
   connected: () =>
     new Set(
       integrationManager.getStates().filter((s) => s.connection === "connected").map((s) => s.id),
@@ -337,12 +347,12 @@ function currentLayers(enabled: ReadonlySet<string>): readonly string[] {
 /** Every built-in as its definition, before any suppression. */
 function offeredDefs(): { switches: BuiltinSwitchDef[]; buttons: BuiltinButtonDef[] } {
   const enabled = builtinCuesDeps.enabled();
-  const connected = builtinCuesDeps.connected();
+  const configured = builtinCuesDeps.configured();
   const switches: BuiltinSwitchDef[] = FIXED_SWITCHES.filter((s) => enabled.has(s.integrationId));
   const buttons: BuiltinButtonDef[] = FIXED_BUTTONS.filter(
     (b) =>
       (b.requires.enabled === undefined || enabled.has(b.requires.enabled)) &&
-      (b.requires.connected === undefined || connected.has(b.requires.connected)),
+      (b.requires.configured === undefined || configured.has(b.requires.configured)),
   );
   // One slug per layer, first wins. Two layers called "Lyrics" and "lyrics"
   // slug the same, and a second set of cues under one name is two rules the
@@ -493,6 +503,28 @@ export function logBuiltinCues(stored: readonly Rule[]): void {
   builtinCueRules(stored);
 }
 
+/**
+ * Why a built-in cannot be pressed right now, as a sentence, or null when it can.
+ *
+ * Offered is not pressable: `pco_advance` stays in the manifest while Planning
+ * Center is disconnected, so the manifest reads `available: false` and a press
+ * is refused with this sentence (`integration-offline`) instead of reaching an
+ * API that is not there. Null for a stored rule and for a built-in with no
+ * such requirement.
+ */
+export function builtinUnavailable(rule: Pick<Rule, "id">): string | null {
+  if (!isBuiltinRule(rule)) return null;
+  return offline(rule.id.slice(BUILTIN_ID_PREFIX.length))
+    ? "Planning Center is not connected, so there is no Live to advance"
+    : null;
+}
+
+/** Is this built-in's base waiting on an integration that is not connected? */
+function offline(base: string): boolean {
+  const needs = FIXED_BUTTONS.find((b) => b.base === base)?.pressableWhile;
+  return needs !== undefined && !builtinCuesDeps.connected().has(needs);
+}
+
 /** The tone for a built-in switch's base, or undefined for the default one. */
 export function builtinTone(base: string): CueTone | undefined {
   return FIXED_SWITCHES.find((s) => s.base === base)?.tone;
@@ -538,7 +570,8 @@ export function __resetBuiltinCues(): void {
 /**
  * The OFFERED set, as one comparable string.
  *
- * The cue names themselves, not the inputs they are derived from. Built from
+ * The cue names themselves (and which are unpressable), not the inputs they
+ * are derived from. Built from
  * the inputs, this said "something changed" for every integration in the app:
  * switching ProPresenter on offers no built-in and must not make every Home
  * Assistant entity re-read, and a ProVideoPlayer that drops off the network
@@ -551,7 +584,13 @@ export function __resetBuiltinCues(): void {
  */
 function signature(): string {
   const { switches, buttons } = offeredDefs();
-  return [...switches.map((s) => s.base), ...buttons.map((b) => b.base)].join(",");
+  // `!` marks a built-in offered but not pressable: its `available` is part of
+  // the manifest, so a flip must move the version for an integration to
+  // refetch. The id stays, so nothing is dropped and re-added.
+  return [
+    ...switches.map((s) => s.base),
+    ...buttons.map((b) => (offline(b.base) ? `${b.base}!` : b.base)),
+  ].join(",");
 }
 
 let lastSignature: string | null = null;

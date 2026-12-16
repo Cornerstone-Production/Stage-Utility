@@ -715,6 +715,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/canonical-json.ts` | Do two records say the same thing? | `canonicalJson`, `sameJson` |
 | `main/services/capped-download.ts` | Downloading under a size cap and a stall timeout | `readCapped`, `streamToPart`, `downloadWatchdog` |
 | `main/services/commit-subject.ts` | Reading a commit subject | `parseSubject`, `isShownInNotes` |
+| `main/services/companion-export.ts` | Which style layers a Companion key draws | `enabledLayers` |
 | `main/services/cue-name.ts` | A cue name from typed words | `deriveCueName` |
 | `main/services/data-store.ts` | Persisting a store | `DataStore` |
 | `main/services/duration-format.ts` | Seconds as `h:mm:ss` | `formatHms`, `formatSignedHms` |

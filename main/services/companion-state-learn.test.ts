@@ -11,7 +11,7 @@
 //
 //  - one direction is not enough. A `last_command` variable moves after ON and
 //    never after OFF.
-//  - a third value disqualifies. A `status` that reads Standby/Warming/Active
+//  - a third resting value disqualifies. A `status` that reads Standby/Warming/Active
 //    bound on its first two readings reads unknown every time the device passes
 //    through the third.
 //  - an explicitly bound pair is never touched at all. An operator who chose a
@@ -259,7 +259,7 @@ describe("observing a press", () => {
       candidates,
     );
     assert.equal(second.binding, null);
-    assert.deepEqual(second.state.observed.get("Rack:state"), { on: "press", values: ["press"] });
+    assert.deepEqual(second.state.observed.get("Rack:state"), { on: "press", values: ["idle", "press"] });
   });
 
   test("does NOT bind a candidate that took a third value", () => {
@@ -282,7 +282,7 @@ describe("observing a press", () => {
       candidates,
     );
     assert.equal(third.binding, null, "three values is not a two-state variable");
-    assert.deepEqual(third.state.observed.get("Rack:state")?.values, ["Warming", "Standby", "Active"]);
+    assert.deepEqual(third.state.observed.get("Rack:state")?.values, ["Standby", "Warming", "Active"]);
   });
 
   test("does NOT bind a candidate whose two directions read the same value", () => {
@@ -295,6 +295,22 @@ describe("observing a press", () => {
       candidates,
     );
     assert.equal(second.binding, null);
+  });
+
+  test("does NOT bind when a press's window ended on a value the device was passing through", () => {
+    // A recorder reads Stopped, Starting, Recording after ON. A watch that
+    // stopped at the first change handed the fold Stopped to Starting, then
+    // Recording to Stopped: bound on those, the pair reads unknown for the
+    // whole recording. Three resting values is not a two-state variable.
+    const first = observePress(fresh, press("on", { "Rack:rec": ["Stopped", "Starting"] }), ["Rack:rec"]);
+    const second = observePress(first.state, press("off", { "Rack:rec": ["Recording", "Stopped"] }), ["Rack:rec"]);
+    assert.equal(second.binding, null);
+  });
+
+  test("binds the settled values of a three-state device, not the ones passed through", () => {
+    const first = observePress(fresh, press("on", { "Rack:rec": ["Stopped", "Recording"] }), ["Rack:rec"]);
+    const second = observePress(first.state, press("off", { "Rack:rec": ["Recording", "Stopped"] }), ["Rack:rec"]);
+    assert.deepEqual(second.binding, { variable: "Rack:rec", onValue: "Recording", offValue: "Stopped" });
   });
 
   test("treats a candidate that could not be read as no evidence", () => {
@@ -518,7 +534,7 @@ describe("a candidate ref that is a key on Object.prototype", () => {
     ]);
     assert.deepEqual(first.state.observed.get("constructor"), {
       on: "Active",
-      values: ["Active"],
+      values: ["Idle", "Active"],
     });
     const second = observePress(
       first.state,
@@ -537,7 +553,7 @@ describe("a candidate ref that is a key on Object.prototype", () => {
       "__proto__",
     ]);
     assert.deepEqual([...outcome.state.observed.keys()], ["__proto__"]);
-    assert.deepEqual(outcome.state.observed.get("__proto__"), { on: "Active", values: ["Active"] });
+    assert.deepEqual(outcome.state.observed.get("__proto__"), { on: "Active", values: ["Idle", "Active"] });
     assert.equal((({}) as Record<string, unknown>).on, undefined, "Object.prototype was polluted");
   });
 

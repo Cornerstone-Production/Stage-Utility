@@ -15,6 +15,7 @@ import { zonedMinuteOfDay, zonedParts } from "./app-timezone.js";
 import { nearStart } from "./live-service-gate.js";
 import { INTEGRATIONS } from "./automation-triggers.js";
 import { externKeyed } from "../types/extern-keyed.js";
+import { clockMinutes, weekdayList } from "./automation-param-validation.js";
 
 /**
  * How long before a service starts the building counts as "in a service" for a
@@ -55,16 +56,6 @@ export function serviceQuietness(ctx: ConditionCtx, now: number): ServiceQuietne
   if (ctx.pcoLive.mode !== "preservice") return "quiet";
   // Preservice with no time to anchor to (null): fail closed.
   return nearStart(ctx.pcoLive.startsAtMs, now, { leadMs: CUE_SERVICE_LEAD_MS }) === false ? "quiet" : "starting";
-}
-
-/** "HH:MM" -> minutes since midnight, or null. */
-function hhmm(v: unknown): number | null {
-  const m = /^(\d{1,2}):(\d{2})$/.exec(String(v ?? "").trim());
-  if (!m) return null;
-  const h = Number(m[1]);
-  const min = Number(m[2]);
-  if (h > 23 || min > 59) return null;
-  return h * 60 + min;
 }
 
 /** "<id> is connected" for one integration. Reads the same INTEGRATIONS list the
@@ -292,14 +283,15 @@ export const AUTOMATION_CONDITIONS: Record<string, ConditionDef> = externKeyed({
       optional: true,
       options: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d, i) => ({ value: String(i), label: d })),
     }],
-    holds: (_ctx, params, now) => {
-      const raw = String(params.days ?? "").trim();
-      // Unconfigured must not silently block every rule that carries it.
-      if (!raw) return true;
-      const days = raw.split(",").map((d) => Number(d.trim()));
+    holds: (_ctx, params, now, onInvalid) => {
+      const days = weekdayList(params?.days);
+      if (days === null) {
+        onInvalid?.();
+        return false;
+      }
       // The APP's zone, not the host's: on a UTC server "Sunday" ends at 19:00
       // local, so an evening rule would read the wrong day for its last five hours.
-      return days.includes(zonedParts(now).weekday);
+      return days.length === 0 || days.includes(zonedParts(now).weekday);
     },
   },
 
@@ -312,10 +304,13 @@ export const AUTOMATION_CONDITIONS: Record<string, ConditionDef> = externKeyed({
       { key: "from", label: "From", type: "string", help: "HH:MM, 24-hour" },
       { key: "to", label: "To", type: "string", help: "HH:MM, 24-hour" },
     ],
-    holds: (_ctx, params, now) => {
-      const from = hhmm(params.from);
-      const to = hhmm(params.to);
-      if (from === null || to === null) return true; // unconfigured -> no opinion
+    holds: (_ctx, params, now, onInvalid) => {
+      const from = clockMinutes(params?.from);
+      const to = clockMinutes(params?.to);
+      if (from === null || to === null) {
+        onInvalid?.();
+        return false;
+      }
       // Wall-clock in the APP's zone. An operator typing "18:30" means half six
       // where they are, never half six UTC.
       const cur = zonedMinuteOfDay(now);
@@ -341,11 +336,12 @@ export function firstFailingCondition(
   list: { id: string; params: Record<string, string | number> }[],
   ctx: ConditionCtx,
   now: number,
+  onInvalid?: (condition: ConditionDef) => void,
 ): string | null {
   for (const c of list) {
     const def = AUTOMATION_CONDITIONS[c.id];
     if (!def) return c.id;
-    if (!def.holds(ctx, c.params, now)) return c.id;
+    if (!def.holds(ctx, c.params, now, () => onInvalid?.(def))) return c.id;
   }
   return null;
 }
