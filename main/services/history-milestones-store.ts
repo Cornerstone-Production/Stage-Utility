@@ -63,10 +63,6 @@ const restoreCheck = checked((raw) => {
  */
 const store = new DataStore<unknown[]>("history-milestones.json", [], "config", { restoreCheck });
 
-/** Re-exported so a reader of this module has the rule to hand — the Trends
- *  chart applies the SAME one to an entry that reached the file anyway. */
-export { isCalendarDate };
-
 /**
  * How long a label may be.
  *

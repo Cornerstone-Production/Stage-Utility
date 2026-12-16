@@ -37,7 +37,8 @@ const logged = await captureConsoleDuringAsync(["log"], async () => {
   loaded = await import("./history-milestones-store.js");
   await loaded.historyMilestonesStore.init();
 });
-const { historyMilestonesStore, partitionMilestones, isCalendarDate, MAX_LABEL_LENGTH } = loaded;
+const { historyMilestonesStore, partitionMilestones, MAX_LABEL_LENGTH } = loaded;
+const { isCalendarDate } = await import("./calendar-date.js");
 
 describe("reading the list", () => {
   test("an entry with a date that cannot be drawn is skipped", () => {
