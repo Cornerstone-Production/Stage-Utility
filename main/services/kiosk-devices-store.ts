@@ -24,8 +24,11 @@ export const MAX_LABEL = 128;
  * A restored binding, held to what the claim route takes. The token is the
  * server's to issue (pinSecret), so a restore lands it empty (unpinned).
  */
-const restoreCheck = checked((raw) =>
-  asArray(raw, "the bound devices").flatMap((entry, i) => {
+const restoreCheck = checked((raw) => {
+  // A claim keeps device ids unique and one device per screen; the first of a repeat is kept.
+  const firstWithId = new Map<string, number>();
+  const firstOnScreen = new Map<string, number>();
+  return asArray(raw, "the bound devices").flatMap((entry, i) => {
     const d = asObject(entry, `bound device ${i + 1}`);
     if (typeof d.id !== "string" || d.id === "") refuse(`bound device ${i + 1} has no device id`);
     // A binding no claim could have made is dropped, not the whole restore.
@@ -36,6 +39,17 @@ const restoreCheck = checked((raw) =>
     if (!isSafeKey(d.id)) refuse(`bound device ${i + 1}'s device id is not allowed`);
     // The claim route refuses a claim that names no screen.
     if (typeof d.outputId !== "string" || d.outputId === "") refuse(`bound device ${i + 1} names no screen`);
+    const idOwner = firstWithId.get(d.id);
+    const screenOwner = firstOnScreen.get(d.outputId);
+    if (idOwner !== undefined || screenOwner !== undefined) {
+      const clash = screenOwner !== undefined
+        ? `shows a screen bound device ${screenOwner} already shows`
+        : `has the same device id as bound device ${idOwner}`;
+      console.warn(`[config-snapshot] restore: bound device ${i + 1} ${clash}, so that binding was not restored; set the device up again from Screens`);
+      return [];
+    }
+    firstWithId.set(d.id, i + 1);
+    firstOnScreen.set(d.outputId, i + 1);
     const { label, enabled, ...rest } = d;
     if (label !== undefined && !isOneLine(label, MAX_LABEL)) {
       console.warn(`[config-snapshot] restore: bound device ${i + 1}'s label is not one line of at most ${MAX_LABEL} characters, so it restores without one`);
@@ -50,8 +64,8 @@ const restoreCheck = checked((raw) =>
       macs: Array.isArray(d.macs) ? d.macs.filter((m) => typeof m === "string") : [],
       token: "",
     }];
-  }),
-);
+  });
+});
 
 export const kioskDevicesStore = new DataStore<BoundDevice[]>("kiosk-devices.json", [], "config", { restoreCheck });
 
