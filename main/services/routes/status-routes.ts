@@ -2,9 +2,6 @@
 //
 // Read-only status snapshots that let a freshly-loaded display hydrate
 // without waiting for the next broadcast, plus the SPL history store.
-//
-// Extracted verbatim from remote-server.ts's route chain; a bare `return` still
-// means "handled, stop" (see RouteCtx). Ordering within this module is preserved.
 
 import { errorMessage } from "../errors.js";
 import { type RouteCtx, error, json, pcoReadFailed, queryNumber, readJsonObject } from "./context.js";
@@ -91,17 +88,7 @@ export async function statusRoutes(c: RouteCtx): Promise<void> {
         return;
       }
       const { favourites } = checked;
-      // No explicit re-apply here. setFavourites announces on
-      // "scores:favourites-changed", and integration-manager answers that
-      // channel by re-applying and re-sending the states frame — see
-      // setupListRefreshers there, and setup-list-broadcasts.test.ts. The
-      // announcement was added to REPLACE this route's own call, which was
-      // never deleted, so every save applied the change twice.
-      //
-      // Through the manager either way, never scoresService.configure(): the
-      // applier is what honours the enabled flag, and configuring the service
-      // straight from here would start polling for an operator who switched
-      // scores off.
+      // integration-manager reapplies on scores:favourites-changed and honours the enabled flag.
       const saved = await scoresStore.setFavourites(favourites);
       json(res, saved);
       return;
@@ -165,18 +152,12 @@ export async function statusRoutes(c: RouteCtx): Promise<void> {
       json(res, await splHistoryStore.list());
       return;
     }
-    // NOT under /api/spl/history/… — that path is matched by the per-service
-    // regex below, where "current" already needs excluding by name. One more
-    // reserved word in a path that otherwise holds service keys is a trap for
-    // whoever adds the next one.
+    // Keep the summary outside /api/spl/history so the service-key matcher cannot claim it.
     if (method === "GET" && pathname === "/api/spl/summary") {
       json(res, await splHistoryStore.summary());
       return;
     }
     {
-      // The raw sample series behind one record's sound chart. Matched BEFORE
-      // the single-segment record route below, which cannot match a two-segment
-      // path but reads as though it might.
       const seriesMatch = pathname.match(/^\/api\/spl\/history\/([^/]+)\/series$/);
       if (seriesMatch && method === "GET") {
         const key = decodeURIComponent(seriesMatch[1]);
@@ -187,20 +168,13 @@ export async function statusRoutes(c: RouteCtx): Promise<void> {
         try {
           out = await splSeriesFor(key, metric, bucketSec);
         } catch (err) {
-          // A real read failure, not an absence: an unreadable directory, a
-          // half-written file, a disk that went away. The chart is required to
-          // tell these apart — it draws the per-item step for an ABSENCE and
-          // says "samples unavailable" for this — so it must not come back as a
-          // 404. The reason is logged here because this is the only place that
-          // has it.
+          // Report the read failure so the chart can distinguish it from missing samples.
           console.warn(`[spl-series] ${scrub(key)}: could not read the raw samples: ${scrubCause(errorMessage(err))}`);
           error(res, "could not read the raw SPL samples", 500);
           return;
         }
         if (!out) {
-          // 404, not an empty series: "this record has no raw rows" and "the
-          // meter was silent all evening" are different answers, and the chart
-          // falls back to the per-item step only for the first.
+          // A 404 means no raw rows, so the chart falls back to the per-item step.
           error(res, "no raw SPL rows for this service", 404);
           return;
         }
