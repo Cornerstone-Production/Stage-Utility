@@ -15,13 +15,10 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const POLL_MS = 20_000;
 /** Nobody watching. Keeps a week of idling near 700 units rather than 5,760. */
 const IDLE_POLL_MS = 300_000;
-/** After YouTube says the quota is gone. It resets at midnight Pacific; there is
- *  nothing to be gained by asking sooner than this. */
+/** After YouTube says the quota is gone; it resets at midnight Pacific. */
 const QUOTA_BACKOFF_MS = 1_800_000;
 
-/** How many recent uploads to inspect. A live broadcast is by definition the
- *  newest thing on the channel, but a stream started right after an upload — or
- *  two streams in a morning — should not fall off the end. */
+/** How many recent uploads to inspect: a stream started right after an upload must not fall off the end. */
 const RECENT_UPLOADS = 5;
 
 const OFFLINE: YouTubeStatusDTO = {
@@ -71,31 +68,15 @@ export interface YouTubeVideo {
   } | null;
 }
 
-/**
- * Is this broadcast on air? (OAuth path.)
- *
- * `live` only. The lifecycle also has `testing` and `liveStarting`, and neither
- * is streaming to an audience — a "we are live" indicator that lights during a
- * test broadcast would be lying at exactly the moment somebody trusts it.
- */
+/** Is this broadcast on air? (OAuth path.) `live` only: `testing` and `liveStarting` are not streaming to an audience. */
 export function broadcastIsLive(b: YouTubeBroadcast): boolean {
   return (b.status?.lifeCycleStatus ?? "").trim().toLowerCase() === "live";
 }
 
 /**
- * Is this video on air right now? (API-key path.)
- *
- * Two signals, and either is enough:
- *
- *   - `snippet.liveBroadcastContent === "live"`, YouTube's own flag.
- *   - a real start time with NO end time. A finished stream keeps its
- *     actualStartTime and gains an actualEndTime, and an ordinary upload has
- *     neither, so the pair distinguishes all three without the flag.
- *
- * The flag has been observed to lag the stream by a poll or two, and the
- * timestamps have been observed to lag the flag. Requiring both would mean
- * missing the first minute of a service; accepting either costs nothing,
- * because an ended stream fails both.
+ * Is this video on air right now? (API-key path.) Either signal is enough: the
+ * `liveBroadcastContent === "live"` flag, or an actual start with no end time.
+ * Each lags the other by a poll or two; an ended stream fails both.
  */
 export function videoIsLive(v: YouTubeVideo): boolean {
   if ((v.snippet?.liveBroadcastContent ?? "").trim().toLowerCase() === "live") return true;
@@ -104,24 +85,15 @@ export function videoIsLive(v: YouTubeVideo): boolean {
 }
 
 /**
- * Concurrent viewers across everything live, or null when nothing said.
- *
- * SUMMED, because the question is how many people are watching us, and two
- * simultaneous live videos on one channel is a thing that happens.
- *
- * Null and zero are different answers and are kept apart. YouTube omits
- * `concurrentViewers` when the owner has hidden the count and on a broadcast
- * too new to have one, and a widget reading "0 watching" over a stream with an
- * audience is worse than one reading nothing at all. Zero is only reported when
- * YouTube actually said zero.
+ * Concurrent viewers across everything live (summed), or null when nothing said.
+ * Null and zero are different: YouTube omits the count when hidden, and "0 watching" would be a lie.
  */
 export function concurrentViewers(list: readonly YouTubeVideo[]): number | null {
   let total: number | null = null;
   for (const v of list) {
     const raw = v.liveStreamingDetails?.concurrentViewers;
     if (raw == null) continue;
-    // A string in the JSON, but a number would parse too and Number("") is 0 —
-    // which is exactly the wrong answer, so an empty value is skipped.
+    // An empty value is skipped: Number("") is 0.
     const n = typeof raw === "string" && raw.trim() === "" ? NaN : Number(raw);
     if (!Number.isFinite(n) || n < 0) continue;
     total = (total ?? 0) + Math.floor(n);
@@ -130,19 +102,9 @@ export function concurrentViewers(list: readonly YouTubeVideo[]): number | null 
 }
 
 /**
- * The scheduled start nearest to `now` among the broadcasts that have not
- * started, or null.
- *
- * UPCOMING only — a video with a scheduled time but no `actualStartTime` and no
- * `actualEndTime`. A finished stream keeps its `scheduledStartTime` for ever,
- * and reading that back would report every past service as a start that never
- * happened.
- *
- * Nearest to now, in either direction, because both halves are wanted: "it
- * begins in ten minutes" and "it should have begun three minutes ago" are the
- * same field read from the two sides of one instant. Where a channel has
- * several scheduled — a morning and an evening service — the one being asked
- * about is the one closest to the present.
+ * The scheduled start nearest to `now` among broadcasts not yet started, or null.
+ * Upcoming only: a finished stream keeps its `scheduledStartTime`. Nearest in
+ * either direction, so "begins in ten minutes" and "should have begun" both read.
  */
 export function nextScheduledStart(list: readonly YouTubeVideo[], now: number): string | null {
   let best: number | null = null;
@@ -166,13 +128,7 @@ export function earliestStart(list: readonly YouTubeBroadcast[]): string | null 
   return times.length ? new Date(Math.min(...times)).toISOString() : null;
 }
 
-/**
- * The uploads playlist for a channel id.
- *
- * YouTube's own convention: the uploads playlist of `UCxxxx` is `UUxxxx`. Only
- * used as a fallback — `channels.list` is asked first and its answer preferred,
- * because a documented field beats a string transform that happens to hold.
- */
+/** The uploads playlist for a channel id (`UCxxxx` is `UUxxxx`); a fallback only, `channels.list` is asked first. */
 export function uploadsPlaylistFrom(channelId: string): string | null {
   return /^UC[\w-]{20,}$/.test(channelId) ? `UU${channelId.slice(2)}` : null;
 }
@@ -255,10 +211,7 @@ class YouTubeService extends StatusIntegration<YouTubeStatusDTO> {
 
   override start(): void {
     if (this.running || !this.configured) return;
-    // The OAuth line says what that mode CANNOT see. Both absences are silent
-    // on a widget — no viewer count reads exactly like a hidden one, and a
-    // broadcast that never started is simply off air — so "why is it not amber"
-    // has no other answer anywhere at 9am on a Sunday. Once, at start.
+    // The OAuth line says what that mode cannot see (viewer count, a missed scheduled start); both are silent on a widget.
     console.log(
       this.cfg.mode === "key"
         ? "[youtube] polling live status (public channel)"
@@ -332,14 +285,10 @@ class YouTubeService extends StatusIntegration<YouTubeStatusDTO> {
   private async ensureAccessToken(cfg: YouTubeConfig): Promise<string> {
     if (this.accessToken && Date.now() < this.accessExpiresAt - 60_000) return this.accessToken;
     const token = await this.exchangeRefresh(cfg.clientId, cfg.clientSecret, cfg.refreshToken);
-    // Cached only for the configuration that asked. A reconfigure inside that
-    // await cleared the cache for different credentials, and the Test button
-    // asks with credentials that are not saved yet; neither may leave a token
-    // the poll then uses.
+    // Cached only for the configuration that asked: a reconfigure or an unsaved Test must not leave a token the poll then uses.
     if (this.isConfig(cfg)) {
       this.accessToken = token;
-      // Google's access tokens are an hour; assume the short end rather than
-      // parsing a field we would then have to trust.
+      // Google's tokens last an hour; assume the short end rather than parse a field.
       this.accessExpiresAt = Date.now() + 55 * 60_000;
     }
     return token;
@@ -347,13 +296,7 @@ class YouTubeService extends StatusIntegration<YouTubeStatusDTO> {
 
   // ── The two ways to look ──────────────────────────────────────────────────
 
-  /**
-   * The channel's uploads playlist.
-   *
-   * `channels.list` accepts an id or an @handle, so the operator can paste
-   * either. One unit, once — the answer is cached for the life of the process
-   * because a channel's uploads playlist does not change.
-   */
+  /** The channel's uploads playlist: one unit, cached for the process (`channels.list` takes an id or an @handle). */
   private async resolveUploads(cfg: YouTubeConfig): Promise<string> {
     if (this.uploadsPlaylist) return this.uploadsPlaylist;
     const channel = cfg.channel.trim();
@@ -388,8 +331,7 @@ class YouTubeService extends StatusIntegration<YouTubeStatusDTO> {
       cfg.apiKey,
     );
     const items = videos.items ?? [];
-    // Read off the SAME response whether or not anything is live — a scheduled
-    // start matters most when nothing is, which is the whole point of it.
+    // Read off the same response whether or not anything is live: a scheduled start matters most when nothing is.
     const scheduledStartAt = nextScheduledStart(items, Date.now());
 
     const live = items.filter(videoIsLive);
@@ -446,8 +388,7 @@ class YouTubeService extends StatusIntegration<YouTubeStatusDTO> {
     const run = this.run;
     try {
       const seen = await this.look(this.cfg);
-      // The run, not `running`: a reconfigure restarts inside this await, and
-      // the old channel's answer must not be published as the new one's.
+      // The run, not `running`: a reconfigure restarts inside this await.
       if (!this.current(run)) return;
 
       if (!this.last.connected) {
@@ -458,8 +399,7 @@ class YouTubeService extends StatusIntegration<YouTubeStatusDTO> {
       this.emitIfChanged({ connected: true, ...seen });
       this.scheduleIn(this.inDemand ? POLL_MS : IDLE_POLL_MS);
     } catch (err) {
-      // A failure of the run the operator replaced is not this run's: it must
-      // not drop the new token, report, blank or arm the quota wait.
+      // A failure of a replaced run must not drop the token, report, blank or arm the quota wait.
       if (!this.current(run)) return;
       const msg = errorMessage(err);
       this.noteOutage(`${msg} — backing off quietly`);
@@ -467,8 +407,7 @@ class YouTubeService extends StatusIntegration<YouTubeStatusDTO> {
       this.accessToken = null;
       this.report("error", msg);
       this.goOffline();
-      // Quota is not a connection problem and retrying does not fix it. Wait it
-      // out rather than spending the next day's units re-asking every 3 seconds.
+      // Quota is not a connection problem: wait it out rather than re-asking every 3 seconds.
       if (this.quotaSpent) this.scheduleIn(QUOTA_BACKOFF_MS);
       else this.scheduleReconnect();
     }
@@ -481,9 +420,7 @@ class YouTubeService extends StatusIntegration<YouTubeStatusDTO> {
   }
 }
 
-/** Does this config have what its own mode needs? Exported because the settings
- *  card and the service must agree about what "set up" means — a card that says
- *  ready over a service that will not start is the worst of both. */
+/** Does this config have what its mode needs? Exported so the settings card and the service agree on "set up". */
 export function configComplete(cfg: YouTubeConfig): boolean {
   return cfg.mode === "oauth"
     ? !!cfg.clientId && !!cfg.clientSecret && !!cfg.refreshToken
