@@ -320,6 +320,7 @@ class PvpService extends StatusIntegration<PvpStatusDTO, PvpTarget> {
     if (!t) {
       return { ok: false, detail: "ProVideoPlayer is not connected — check it is switched on under Settings -> Integrations" };
     }
+    const run = this.run;
 
     try {
       await this.request(t, path, {
@@ -343,7 +344,8 @@ class PvpService extends StatusIntegration<PvpStatusDTO, PvpTarget> {
         continue;
       }
       sawCleanRead = true;
-      this.emitFresh(layers, readAtMs);
+      // Still checked after a stop or a host change, but published only for the run that sent it.
+      if (this.current(run)) this.emitFresh(layers, readAtMs);
       if (verify.holds(layers)) return { ok: true, detail: verify.what };
     }
 

@@ -247,6 +247,24 @@ describe("command() proves the write landed", () => {
     assert.deepEqual(log.posts, [], "a POST went out while the integration was switched off");
   });
 
+  test("a verify read that lands after the integration was switched off publishes nothing", async () => {
+    const svc = serviceUnderTest();
+    const log = stubPvp(() => FIXTURE_TEXT);
+    const frames: boolean[] = [];
+    let stopped = false;
+    addBroadcastListener((channel, payload) => {
+      if (channel === "pvp:status" && stopped) frames.push((payload as PvpStatusDTO).connected);
+    });
+
+    const pending = svc.command("/clear/workspace", undefined, { what: "x", holds: () => false });
+    while (log.posts.length === 0) await new Promise((r) => setImmediate(r));
+    svc.stop();
+    stopped = true;
+    await pending;
+
+    assert.deepEqual(frames.filter(Boolean), [], "a verify read published a connected frame after stop()");
+  });
+
   test("THREE CLEAN READS SHOWING NO CHANGE OUTRANK A FOURTH THAT FAILED", async () => {
     // The two failure messages answer different questions, and this is the
     // direction that hides a failure: if reads 1-3 came back clean and showed
