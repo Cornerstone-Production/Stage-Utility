@@ -1,21 +1,5 @@
-// SennheiserSpectera — Sennheiser Spectera wideband ecosystem (base station + SEK
-// bodypacks) via Sennheiser Sound Control v2 over HTTPS + Server-Sent-Events.
-//
-// Transport differs from EW-DX/EW-G4 (which are UDP/45): Spectera's API is REST over
-// HTTPS on port 443 with HTTP Basic Auth — username is the fixed `controlSennheiser`,
-// the password is set on the base station via its WebUI / LinkDesk (API access is
-// disabled until a password exists). Pure-LAN. Its certificate is remembered on first
-// use and required, by its key, of every request carrying the password: tls-certificate.ts.
-// Live updates arrive on an SSE stream:
-//   GET  /api/ssc/state/subscriptions          → text/event-stream, yields a sessionUUID
-//   PUT  /api/ssc/state/subscriptions/{uuid}    → the resource paths we want pushed
-//
-// ⚠️ The exact leaf property names for battery / RF / audio are NOT confirmed from the
-// public v17.0 docs (Swagger is JS-rendered; raw spec 404s). Parsing is therefore
-// deliberately tolerant — it probes several plausible keys per field and discovers SEK
-// devices dynamically. Run with SPECTERA_DEBUG=1 to log raw events and pin the schema
-// against a real base station. `connected` is deprecated in the API in favour of `state`;
-// there is no per-device mute in v17.0 (documented limitation).
+// Spectera uses HTTPS and SSE with a fixed Basic auth username. See tls-certificate.ts for pinning.
+// Leaf names are unconfirmed. Parse tolerantly and use SPECTERA_DEBUG=1 to inspect frames.
 
 import { clamp } from "../../services/clamp.js";
 import * as https from "node:https";
@@ -35,23 +19,10 @@ const DEFAULT_PORT = 443;
 const USERNAME = "controlSennheiser"; // fixed per Sennheiser SSCv2 auth
 const RECONNECT_BASE_MS = 3_000;
 const RECONNECT_MAX_MS = 3_600_000; // internal ceiling; the service-window scheduler applies the real cap
-/**
- * How long the stream may carry nothing before the base station is checked.
- *
- * The stream is receive-only: nothing is written to its socket, so a base
- * station that loses power or network without closing it produces no 'end' and
- * no 'error', ever. Its event cadence when nothing changes is NOT known (no
- * hardware to measure, nothing in the public SSCv2 docs), so silence alone does
- * not mark it offline: a quiet stream gets one request, and only a base station
- * that answers neither is declared gone. Also bounds a stream request that is
- * accepted and never answered, which used to sit at "connecting" for ever.
- */
+/** Silence triggers a check before declaring offline because the stream cadence is unknown. */
 const STREAM_IDLE_MS = 20_000;
 /** TCP keep-alive on the stream: the slow backstop, see keepSocketAlive. */
 const STREAM_KEEPALIVE_MS = 10_000;
-/** How long the base station may take: to connect and finish the handshake (the
- *  agent's and the reader's bound, the TCP connect included), and then to answer
- *  the check on a quiet stream. */
 const TIMEOUT_MS = 10_000;
 // Resource branches we ask the base station to push.
 const SUBSCRIBE_PATHS = ["/api/mts/paired/all", "/api/rf/channels", "/api/audio/links"];
@@ -621,11 +592,6 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
     );
     if (battery != null) st.battery = battery;
 
-    // Runtime remaining, in minutes. Same candidate-path style as everything
-    // else in this file, and carrying the same caveat noted at the top: the leaf
-    // names are NOT confirmed against hardware. Nothing breaks if none of them
-    // land — the field stays null and the widgets draw a dash, which is what
-    // Spectera did for runtime before this line existed.
     const lifetime = firstNum(
       readDeep(v, ["battery", "lifetime"]),
       readDeep(v, ["battery", "runtime"]),
@@ -643,14 +609,7 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
     const audio = firstNum(readDeep(v, ["audio", "level"]), v.audioLevel, v.level);
     if (audio != null) st.audioLevel = audio;
 
-    // The fields the copy had lost. Names are read defensively, the same way
-    // everything else here is: SSCv2 spells these differently across firmware and
-    // an absent one simply stays null rather than being reported as a zero.
-    // Range-checked, because the candidate keys are not all the same unit. Two
-    // lines up, `rsqi` is read as a 0-100 QUALITY figure, and its sibling `rssi`
-    // is a 0-100 or 0-255 scalar on plenty of Sennheiser gear — feeding that into
-    // a field named dBm renders "+72 dBm", which is physically impossible and
-    // strictly worse than the dash it replaced. RF level is always <= 0.
+    // Candidate keys can use different units, so range-check them. RF level in dBm must be nonpositive.
     const rfDbm = firstNum(readDeep(v, ["rf", "level"]), v.rfLevel, v.rssi, v.rfLevelDbm);
     if (rfDbm != null && rfDbm <= 0 && rfDbm > -200) st.rfLevelDbm = rfDbm;
 
@@ -668,8 +627,7 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
     const health = firstNum(readDeep(v, ["battery", "health"]), v.health, v.batteryHealth);
     if (health != null && health >= 0 && health <= 100) st.health = health;
 
-    // Likewise: firmware that reports Kelvin or Fahrenheit would render under a
-    // degrees-C label with nothing to signal it is wrong.
+    // A Celsius range check rejects implausible readings from other temperature scales.
     const tempC = firstNum(readDeep(v, ["battery", "temperature"]), v.temperature, v.tempC);
     if (tempC != null && tempC > -40 && tempC < 100) st.tempC = tempC;
 
@@ -731,16 +689,7 @@ function discardRequest(req: ReturnType<typeof https.request>): void {
   }
 }
 
-/**
- * A fresh reader per connection — a partial event does not survive the stream,
- * and carrying one over would splice the tail of the old stream onto the head of
- * the new one.
- *
- * The overflow line is not DEBUG-gated, unlike the raw-event trace.
- * Everything else here is a successful exchange; this one says telemetry was
- * dropped, and the old runaway guard cleared the buffer in total silence, so a
- * base station flooding the stream left nothing at all to read.
- */
+/** Use a fresh reader so partial events cannot cross streams. Overflow reports even without debug. */
 function newSseReader(): SseReader {
   return createSseReader({
     onOverflow: () => console.warn(`[spectera] SSE buffer exceeded ${SSE_MAX_BUFFER} chars — resyncing`),

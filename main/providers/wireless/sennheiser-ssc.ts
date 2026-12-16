@@ -1,19 +1,5 @@
-// sennheiser-ssc.ts — Shared base for Sennheiser Sound Control (SSC) wireless
-// providers that speak JSON-over-UDP on port 45 (EW-G4 / SSCv1 and EW-DX / SSCv2).
-//
-// SSC models an OSC address tree as nested JSON: the object path mirrors the OSC
-// address and a leaf value of `null` means "GET". e.g. the address `/rx1/rf/level`
-// is queried by sending `{"rx1":{"rf":{"level":null}}}`; the device replies with the
-// same shape carrying the value. Devices push updates for subscribed addresses.
-//
-// Transport is UDP (NOT TCP) — this was the key correction to the original EW-G4
-// provider, which opened a TCP socket and so never talked to real hardware. UDP is
-// connectionless, so "connected" here means "we've heard a valid reply recently":
-// a watchdog flips the state to error/offline after a silence window.
-//
-// Subclasses supply the address tree + subscription payloads (via onConnected/onPoll)
-// and the frame→DeviceStatus mapping (via handleFrame). Everything transport/lifecycle
-// is shared here. Set SENNHEISER_DEBUG=1 to log every raw datagram in/out.
+// UDP is connectionless, so connected means a valid frame arrived recently.
+// Use SENNHEISER_DEBUG=1 to inspect SSC frames.
 
 import { clamp } from "../../services/clamp.js";
 import { scrub, scrubCause } from "../../services/scrub.js";
@@ -31,8 +17,6 @@ const RECONNECT_MAX_MS = 3_600_000; // internal ceiling; the service-window sche
 
 export const SSC_DEBUG = !!process.env.SENNHEISER_DEBUG;
 
-// Per-channel mutable runtime state (same shape the Shure providers track, so a
-// Sennheiser channel maps onto DeviceStatus identically downstream).
 export abstract class SennheiserSscBase extends DeviceProviderBase implements DeviceProvider {
   abstract readonly id: string;
   abstract readonly label: string;
@@ -219,7 +203,6 @@ export abstract class SennheiserSscBase extends DeviceProviderBase implements De
     this.onPoll();
   }
 
-  // Silence for RESPONSE_TIMEOUT_MS ⇒ treat as offline (device unplugged / wrong IP).
   private armSilenceWatchdog(): void {
     this.armWatchdog(RESPONSE_TIMEOUT_MS, () => {
       if (!this.running) return;
@@ -229,8 +212,6 @@ export abstract class SennheiserSscBase extends DeviceProviderBase implements De
           "Check the address, and that the receiver's network control is on.",
         { cause: "Stopped answering", detail: "The receiver stopped answering · check its address and that network control is on" },
       );
-      // Channels go offline once per silence; the report repeats so the outage
-      // log can remind (it stays quiet between reminders).
       if (this.getConnectionState() !== "error") {
         this.markAllOffline();
         this.setState("error");
@@ -251,13 +232,7 @@ export abstract class SennheiserSscBase extends DeviceProviderBase implements De
 
   private closeSocket(): void {
     if (this.socket) {
-      // BY NAME — these three are the ones open() attaches, and 'error' is the
-      // one that matters: it reconnects, and this method is called from inside
-      // that very handler, so leaving it attached is a re-entry waiting to
-      // happen. A bare removeAllListeners() would also take Node's own; a fresh
-      // dgram.Socket happens to ship with none today, which makes the blanket
-      // form harmless here and nowhere else — the same line on the net.Socket in
-      // shure-base.ts strips the listener that closes the socket on FIN.
+      // Remove the error listener by name because teardown can run from inside it.
       for (const event of ["message", "error", "listening"] as const) {
         this.socket.removeAllListeners(event);
       }
