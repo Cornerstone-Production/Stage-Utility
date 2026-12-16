@@ -325,7 +325,7 @@ describe("serverNow", () => {
   });
 
   it("is stamped on the hello-burst frame", async () => {
-    const { writeHelloBurst } = await import("../remote-server.js");
+    const { writeHelloBurst } = await import("../event-stream.js");
     const sink = { collected: [] as { channel: string; serialized: string }[] };
     writeHelloBurst(sink);
     const frame = sink.collected.find((f) => f.channel === "messages:state");
@@ -337,7 +337,7 @@ describe("serverNow", () => {
 
 describe("the hello burst", () => {
   it("hydrates messages:state with the day's thread, so a screen that connects mid-alert shows it", async () => {
-    const { writeHelloBurst } = await import("../remote-server.js");
+    const { writeHelloBurst } = await import("../event-stream.js");
     const m = (await send({ to: [EVERYONE], text: "now", alert: true })).json as StageMessage;
     const sink = { collected: [] as { channel: string; serialized: string }[] };
     writeHelloBurst(sink);

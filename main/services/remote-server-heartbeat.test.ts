@@ -20,7 +20,8 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-heartbeat-", { home: true });
 
-const { RemoteServer, writeSseHeartbeats } = await import("./remote-server.js");
+const { RemoteServer } = await import("./remote-server.js");
+const { writeSseHeartbeats } = await import("./event-stream.js");
 const { SSE_HEARTBEAT_EVENT } = await import("../types/sse.js");
 
 let server: SocketServer;

@@ -13,7 +13,7 @@ import { HYDRATED_CHANNELS } from "./api.js";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 function serverHydratedChannels(): string[] {
-  const src = readFileSync(path.join(ROOT, "main/services/remote-server.ts"), "utf8");
+  const src = readFileSync(path.join(ROOT, "main/services/event-stream.ts"), "utf8");
   // Whitespace-tolerant. The tight version could not see a call the formatter
   // had wrapped across lines, and a hydrate the scan cannot see is the WORSE
   // direction: the "everything hydrated is replayed" check below then passes for

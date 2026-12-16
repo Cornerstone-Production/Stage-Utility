@@ -275,7 +275,7 @@ version line says a bump is pending, and **Update now** still applies it.
 
 Because a successful update restarts the server, the settings page's SSE socket
 drops and reconnects. `update:status` **hydrates on every SSE (re)connect**
-(`remote-server.ts`), so the reconnecting page immediately sees the finished
+(`event-stream.ts`), so the reconnecting page immediately sees the finished
 state — it can't get stuck on the last-seen step. Two independent signals then
 reload the page onto the new assets (guarded so only one fires):
 

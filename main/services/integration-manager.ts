@@ -1449,7 +1449,7 @@ class IntegrationManager {
     };
   }
 
-  /** Live count of connected Companion-module clients (pushed from remote-server
+  /** Live count of connected Companion-module clients (pushed from event-stream
    *  as SSE streams marked with the X-Companion-Module header connect/close). */
   private companionClients = 0;
   /**
@@ -1457,7 +1457,7 @@ class IntegrationManager {
    *
    * Companion's row is two independent facts on one message line, and each has
    * its own writer: how many modules are dialled IN (setCompanionClients, from
-   * remote-server as SSE streams open and close) and what this app found when it
+   * event-stream as SSE streams open and close) and what this app found when it
    * last dialled OUT. Whichever wrote last used to be the whole message, so a
    * module reconnecting erased "12 of 52 connection(s) in error", and — worse —
    * erased the reason a Test had failed and flipped the row from error back to
