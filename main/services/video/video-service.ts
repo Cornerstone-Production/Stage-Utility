@@ -1924,23 +1924,11 @@ class VideoService {
   }
 
   /**
-   * updateFeed's secrets-slot half, split out for its own comment: the rule
-   * differs by whether the kind is CHANGING, not only by what it is now.
-   *
-   *  - Staying pull: `parsed.password` follows CLAUDE.md's wireless rule —
-   *    undefined (the body left it out) leaves the stored password alone,
-   *    "" clears it, anything else replaces it. feed-input.ts is what makes
-   *    "" survive as "" rather than collapsing to undefined.
-   *  - Becoming pull FROM something else (most notably push): the OLD
-   *    secret must never survive under the new kind — "a pull feed's
-   *    password comes only from its body" — so undefined here means clear,
-   *    not leave alone, the one place this differs from the bullet above.
-   *  - Becoming push (from anything else): a fresh password is minted the
-   *    same way addFeed() mints one for a brand new push feed. Staying push
-   *    touches nothing here; a push feed's password only ever changes
-   *    through newPushPassword().
-   *  - Landing on embed/external, having been pull or push before: the slot
-   *    is cleared — an embed/external feed keeps no secret at all.
+   * updateFeed's secrets-slot half. The rule depends on whether the kind changes:
+   *  - into push: a fresh password, minted as addFeed mints one; staying push touches nothing.
+   *  - staying pull: undefined leaves the password, "" clears it, anything else sets it.
+   *  - into pull: the old kind's secret never survives, so undefined clears too.
+   *  - into embed or external: whatever pull or push left is cleared.
    */
   private async updateFeedSecret(
     id: string,
@@ -1953,15 +1941,9 @@ class VideoService {
       return;
     }
     if (newKind === "pull") {
-      if (oldKind !== "pull") {
-        if (password) await this.setFeedPassword(id, password);
-        else await this.clearFeedSecret(id);
-        return;
-      }
-      if (password !== undefined) {
-        if (password === "") await this.clearFeedSecret(id);
-        else await this.setFeedPassword(id, password);
-      }
+      if (oldKind === "pull" && password === undefined) return;
+      if (password) await this.setFeedPassword(id, password);
+      else await this.clearFeedSecret(id);
       return;
     }
     if (oldKind === "pull" || oldKind === "push") await this.clearFeedSecret(id);
