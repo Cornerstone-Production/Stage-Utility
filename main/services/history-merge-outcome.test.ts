@@ -86,6 +86,12 @@ describe("a merge that cannot be done is refused", () => {
     await assert.rejects(() => mergeServiceRecords("m-src", ""), status(400));
   });
 
+  it("a source with nothing to merge answers 404, not success", async () => {
+    await serviceTimelineStore.upsert(timeline("m-tgt", [{ itemId: "a", sequence: 0, at: 0 }]));
+    await assert.rejects(() => mergeServiceRecords("m-src", "m-tgt"), status(404));
+    assert.ok(await serviceTimelineStore.get("m-tgt"), "the target must still be there");
+  });
+
   it("a target with no recording answers 404, and the source is untouched", async () => {
     await serviceTimelineStore.upsert(timeline("m-src", [{ itemId: "a", sequence: 0, at: 0 }]));
     await assert.rejects(() => mergeServiceRecords("m-src", "m-tgt"), status(404));

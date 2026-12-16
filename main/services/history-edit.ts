@@ -1184,8 +1184,8 @@ function mergeRunsInTimeOrder<T extends { itemId: string; startedAt: string; seq
   return runs;
 }
 
-/** A merge that was not started: the same recording twice (400), or a target
- *  that names no recording (404). Nothing was changed. */
+/** A merge with nothing to do: the same recording twice (400), or a target or
+ *  source that names no recording (404). Nothing was changed. */
 export class MergeRefusedError extends Error {
   constructor(
     message: string,
@@ -1218,7 +1218,8 @@ export class MergePartlyFailedError extends Error {
     const landed = [...outcome.merged, ...outcome.moved];
     const archive = outcome.archivesMoved ? ", and the raw samples had moved to the target" : "";
     super(
-      `The merge stopped at the ${failed} record: ` +
+      // "May be": its save can land and the source's delete after it fail.
+      `The merge stopped at the ${failed} record, which may be part-written: ` +
         (landed.length ? `${landed.join(", ")} had already merged${archive}. ` : `nothing had merged yet${archive}. `) +
         replyMessage(cause),
       { cause },
@@ -1408,6 +1409,10 @@ export const mergeServiceRecords = oneEditAtATime(async function mergeServiceRec
       broadcast("baptism:rebuilt", { serviceKey: targetKey, ids: [...rekeyedSessions] });
     }
   });
+
+  if (!outcome.merged.length && !outcome.moved.length && !outcome.archivesMoved) {
+    throw new MergeRefusedError(`Nothing to merge: no record found for "${scrub(sourceKey)}".`, 404);
+  }
 
   console.log(
     `[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: ` +
