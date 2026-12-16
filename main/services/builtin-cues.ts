@@ -126,7 +126,7 @@ const familyBinding = (
  * has to be there to be pressed when somebody plugs it back in, and its state
  * reads unknown in the meantime, which is the truth.
  */
-const FIXED_SWITCHES: readonly (BuiltinSwitchDef & { integrationId: IntegrationId })[] = [
+export const FIXED_SWITCHES: readonly (BuiltinSwitchDef & { integrationId: IntegrationId })[] = [
   {
     base: "obs_record",
     name: "OBS recording",
@@ -168,9 +168,6 @@ const FIXED_SWITCHES: readonly (BuiltinSwitchDef & { integrationId: IntegrationI
   },
 ];
 
-/** Exported for the exact-count guard and for the manifest's tone lookup. */
-export const BUILTIN_FIXED_SWITCHES = FIXED_SWITCHES;
-
 /**
  * The buttons that do not depend on a PVP layer, with what has to be true for
  * each to be offered.
@@ -183,7 +180,7 @@ export const BUILTIN_FIXED_SWITCHES = FIXED_SWITCHES;
  * time breaks the automations that name it. While disconnected it is still
  * listed, `available: false`. The other two drive something on this network.
  */
-const FIXED_BUTTONS: readonly (BuiltinButtonDef & {
+export const FIXED_BUTTONS: readonly (BuiltinButtonDef & {
   requires: { enabled?: IntegrationId; configured?: IntegrationId };
   pressableWhile?: IntegrationId;
 })[] = [
@@ -210,9 +207,6 @@ const FIXED_BUTTONS: readonly (BuiltinButtonDef & {
     requires: {},
   },
 ];
-
-/** Exported for the exact-count guard. */
-export const BUILTIN_FIXED_BUTTONS = FIXED_BUTTONS;
 
 /** The per-layer switches and button, as the spec's table states them. */
 export function layerSwitches(layer: string, slug: string): BuiltinSwitchDef[] {
@@ -401,9 +395,9 @@ function rule(opts: {
   };
 }
 
-/** The cue names one built-in occupies — two for a switch, one for a button. */
-export function builtinCueNames(base: string, kind: "switch" | "button"): string[] {
-  return kind === "switch" ? [`${base}_on`, `${base}_off`] : [base];
+/** The two cue names a built-in switch occupies. A button's one name is its base. */
+export function switchCueNames(base: string): [string, string] {
+  return [`${base}_on`, `${base}_off`];
 }
 
 /**
@@ -420,7 +414,7 @@ export function builtinCueNames(base: string, kind: "switch" | "button"): string
  */
 export function reservedCueNames(): Set<string> {
   const out = new Set<string>();
-  for (const s of FIXED_SWITCHES) for (const n of builtinCueNames(s.base, "switch")) out.add(n);
+  for (const s of FIXED_SWITCHES) for (const n of switchCueNames(s.base)) out.add(n);
   for (const b of FIXED_BUTTONS) out.add(b.base);
   return out;
 }
@@ -465,7 +459,7 @@ export function builtinCueRules(stored: readonly Rule[]): Rule[] {
   };
 
   for (const s of switches) {
-    const names = builtinCueNames(s.base, "switch");
+    const names = switchCueNames(s.base);
     if (ownedBy(s.base, names)) continue;
     // The BINDING lives on the `_on` half, exactly as a stored pair's does; see
     // cuePairs, which reads the off half only as a fallback for a hand edit.
@@ -487,20 +481,6 @@ export function builtinCueRules(stored: readonly Rule[]): Rule[] {
 
   reportOffered(counts, suppressed);
   return out;
-}
-
-/**
- * Say what is offered, for the log and nothing else.
- *
- * Called once when the engine finishes loading its rules, because the count
- * line is otherwise emitted only by the first READ of the manifest — and an
- * install with no Home Assistant and no panel open never reads it, so an
- * operator looking at `/log` after a boot found nothing at all about the cues
- * their console is bound to. Change-gated like every other emission of it, so
- * this is the only line unless the set moves.
- */
-export function logBuiltinCues(stored: readonly Rule[]): void {
-  builtinCueRules(stored);
 }
 
 /**

@@ -16,7 +16,8 @@ const { addBroadcastListener } = await import("./broadcaster.js");
 const { configFiles, runtimeFiles } = await import("./config-snapshot.js");
 const { historyRoutes } = await import("./routes/history-routes.js");
 const { callRoute } = await import("./routes/route-harness.js");
-const { ROUTE_MODULES, writeHelloBurst } = await import("./remote-server.js");
+const { ROUTE_MODULES } = await import("./remote-server.js");
+const { writeHelloBurst } = await import("./event-stream.js");
 type TrendsPrefsState = import("../types/trends-prefs.js").TrendsPrefsState;
 
 const FILE = path.join(TMP, "trends-prefs.json");
