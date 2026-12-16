@@ -277,7 +277,7 @@ export class Updater {
       // Read now, not at the start: an apply can launch while the check
       // awaits, and the phase is then the run's. The result is kept, since a
       // failed or deferred-restart apply leaves this process to pin from it.
-      phase: this.status.phase === "updating" ? "updating" : "idle",
+      phase: this.phase === "updating" ? "updating" : "idle",
       error: found.error,
     };
     this.broadcast();
