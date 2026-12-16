@@ -44,8 +44,7 @@ class ScoresService extends StatusIntegration<ScoresStatusDTO> {
   /** Keep each slate that last showed a live followed game. */
   private liveSlates = new Set<string>();
   private carryLogged = false;
-  /** One league's team list, cached for the picker. Teams change about once a
-   *  decade; re-opening a dropdown must not re-fetch 30 rows. */
+  /** One league's team list, cached for the picker. */
   private teamCache = new Map<LeagueId, { at: number; teams: ScoreFavourite[] }>();
 
   constructor() {
@@ -56,26 +55,21 @@ class ScoresService extends StatusIntegration<ScoresStatusDTO> {
     return this.favourites.length > 0;
   }
 
-  /** Outlasts the slowest poll (half an hour between games), so an ESPN failing
-   *  on alternate polls is one outage. A recovery is said up to an hour late. */
+  /** Outlasts the slowest poll, so an ESPN failing on alternate polls is one outage. */
   protected override get outageSettleMs(): number {
     return 2 * SLOWEST_POLL_MS;
   }
 
   configure(favourites: ScoreFavourite[]): void {
     this.favourites = favourites;
-    // The baseline is keyed by game and team, so a favourites change invalidates
-    // it: a team added mid-game must not immediately report its whole score as
-    // having just happened.
+    // The baseline is keyed by game and team: a favourites change invalidates it so an added team does not report its whole score as new.
     this.baseline = new Map();
     this.seeded = false;
     this.liveSlates.clear();
     this.carryLogged = false;
     this.resetReport();
     this.restart();
-    // restart() only starts when configured. Following nobody is a legitimate
-    // state (the operator removed their last team), and it must leave the
-    // channel empty rather than holding the last game up forever.
+    // restart() only starts when configured; following nobody leaves the channel empty rather than holding the last game.
     if (!this.configured) this.emitIfChanged({ ...SCORES_OFFLINE });
   }
 
@@ -129,9 +123,7 @@ class ScoresService extends StatusIntegration<ScoresStatusDTO> {
           for (const g of parsed) byEvent.set(g.eventId, g);
           if (parsed.some((g) => g.state === "in")) liveSlates.add(stamp);
         } catch (err) {
-          // Collected, not swallowed. A function that can partially fail returns
-          // what failed; the operator decides what it means that MLB is reachable
-          // and the NHL is not.
+          // Collected, not swallowed: a partial failure returns what failed.
           failures.add(`${meta.label}: ${errorMessage(err)}`);
           failedStamps.add(stamp);
         }
@@ -140,11 +132,7 @@ class ScoresService extends StatusIntegration<ScoresStatusDTO> {
     // Check current(run) after the awaits because the followed-team list can restart the poller.
     if (!this.current(run)) return;
 
-    // A slate we could not read this time keeps whatever it last said about
-    // being live. Otherwise one failed request would end the carry and drop the
-    // running game — the same disappearance, arrived at from the other side.
-    // Bounded, because `stamps` only ever names today and yesterday: an older
-    // stamp is never re-added and falls out on the next roll.
+    // A slate we could not read keeps its last live status, or one failed request would drop the running game. Bounded: `stamps` names only today and yesterday.
     for (const stamp of failedStamps) {
       if (this.liveSlates.has(stamp)) liveSlates.add(stamp);
     }
@@ -168,16 +156,14 @@ class ScoresService extends StatusIntegration<ScoresStatusDTO> {
       this.resetBackoff();
       this.report("connected", `Following ${this.favourites.length} team(s)`);
     }
-    // A partial failure is reported but does not stop the feature: the leagues
-    // that answered still show.
+    // A partial failure is reported but does not stop the feature.
     if (failures.size > 0) this.report("error", [...failures].join("; "));
 
     this.emitIfChanged({
       connected: true,
       games: sorted,
       scoreRev: this.scoreRev,
-      // Carried only on the poll that produced them. A client reads them when
-      // `scoreRev` moves and ignores them otherwise.
+      // Carried only on the poll that produced them; clients read them when `scoreRev` moves.
       lastEvents: events,
       fetchedAt: new Date().toISOString(),
       error: failures.size > 0 ? [...failures].join("; ") : null,
@@ -245,10 +231,7 @@ class ScoresService extends StatusIntegration<ScoresStatusDTO> {
         teamId: t.id,
         displayName: typeof t.displayName === "string" ? t.displayName : t.id,
         abbreviation: typeof t.abbreviation === "string" ? t.abbreviation : t.id,
-        // Cached at selection time so no wall display ever reaches a.espncdn.com
-        // itself — some church networks will not allow it, and the logo's own
-        // cache-control is 103 seconds, so a display left running would re-fetch
-        // it all week.
+        // Cached at selection time so no wall display reaches a.espncdn.com itself (restricted networks, short cache-control).
         logo: typeof logos[0]?.href === "string" ? logos[0].href : null,
         color: colour,
       });
