@@ -63,8 +63,6 @@ export class GitStrategy implements UpdateStrategy {
 interface CheckoutIo {
   git(args: string[], timeoutMs?: number): Promise<string>;
   fetchReleases(): Promise<ReleaseInfo[]>;
-  /** A console warning only. */
-  warn(msg: string): void;
 }
 
 /**
@@ -139,7 +137,7 @@ export class CheckoutCheck {
         // The newest release's prose only; three releases would stack three intros.
         changelogIntro = parseReleaseIntro(byTag.get(newer[0]?.tag ?? "")?.body ?? null);
       } catch (err) {
-        this.io.warn(
+        console.warn(
           `[updater] could not read release notes; the update dialog falls back to commit subjects: ${scrubCause(errorMessage(err))}`,
         );
       }

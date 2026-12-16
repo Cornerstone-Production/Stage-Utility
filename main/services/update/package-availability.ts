@@ -118,8 +118,6 @@ interface PackagedIo {
   fetchReleases(): Promise<ReleaseInfo[]>;
   /** The Homebrew tap's HTTP read. Tests only. */
   fetchTap?: TapFetch;
-  /** A console warning only. */
-  warn(msg: string): void;
 }
 
 /**
@@ -154,7 +152,7 @@ export class PackagedCheck {
       return { fields: { ...fields, ...packagedUpdateStatus(releases, track, version, await this.installable(track)) }, error: null };
     } catch (err) {
       // As a failed `git fetch` on a checkout: report it, keep the last numbers.
-      this.io.warn(`[updater] the release check failed: ${scrubCause(errorMessage(err))}`);
+      console.warn(`[updater] the release check failed: ${scrubCause(errorMessage(err))}`);
       return { fields, error: replyText(errorMessage(err)) };
     }
   }

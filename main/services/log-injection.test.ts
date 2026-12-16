@@ -334,7 +334,7 @@ const REQUEST_FACING = [
 
 /**
  * Every non-test `.ts` under main/services that actually makes a console call,
- * relative to this directory.
+ * or calls a logging helper that makes one for it, relative to this directory.
  *
  * Matched with the shared scan rather than on the word "console", so a file that
  * only talks about logging in a comment is not counted as logging.
@@ -352,10 +352,21 @@ function loggingServices(dir = HERE, prefix = ""): string[] {
     const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
     if (entry.isDirectory()) out.push(...loggingServices(path.join(dir, entry.name), rel));
     else if (entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts")) {
-      if (consoleCalls(readFileSync(path.join(dir, entry.name), "utf8")).length > 0) out.push(rel);
+      const text = readFileSync(path.join(dir, entry.name), "utf8");
+      if (consoleCalls(text).length > 0 || helperLogs(rel, text)) out.push(rel);
     }
   }
   return out.sort();
+}
+
+/** Logging helpers that write a caller's text to the console: a file that calls
+ *  one logs as surely as one that calls console. A call in the syntax tree, so a
+ *  comment naming the helper does not count. */
+const LOG_HELPERS = new Set(["logUpdateEvent"]);
+
+function helperLogs(rel: string, text: string): boolean {
+  const called = (n: ts.Node) => ts.isCallExpression(n) && ts.isIdentifier(n.expression) && LOG_HELPERS.has(n.expression.text);
+  return scanSource(`main/services/${rel}`, called, text).length > 0;
 }
 
 /** Held to the same rule by a different guard. */
@@ -487,7 +498,11 @@ const NOT_SCANNED = new Map<string, string>([
     "the updater's [updater] sink: logs the line its callers (updater.ts, update/*.ts) compose and " +
       "reads nothing itself, so what reaches it is audited, or not, at those callers.",
   ],
+  // Split out of updater.ts with its log lines, so UNAUDITED as it was.
+  ["update/git-strategy.ts", UNAUDITED],
+  ["update/package-availability.ts", UNAUDITED],
   ["update/relaunch.ts", UNAUDITED],
+  ["update/run-monitor.ts", UNAUDITED],
   [
     "update/running-notes.ts",
     "reached by GET /api/update/release-notes, whose request carries nothing it reads: its two " +
