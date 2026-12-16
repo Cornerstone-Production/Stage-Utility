@@ -1,45 +1,7 @@
-// resi-service.ts — is the Resi encoder streaming, and since when.
-//
-// THIS RIDES AN UNDOCUMENTED API, DELIBERATELY.
-//
-// Resi's published "Go Live API" (api.resi.io) cannot answer the question this
-// integration exists for. It has no way to list active schedules — the only
-// source of a scheduleId is the POST that starts a stream — so it can report
-// only on streams this app itself started. Many operators' Resi goes live on
-// Resi's own schedule, which that API cannot see at all. There are no webhooks:
-// the words do not appear in its OpenAPI spec, and /v1/schedules and /v1/events
-// both 404. Bitfocus's own resi-studio module confirms the shape by persisting
-// the schedule ids it created, because it cannot discover them either.
-//
-// The internal Web API behind central.resi.io reports ENCODER state, which is
-// true whoever started the stream. That is the whole reason this file talks to
-// an endpoint Resi does not document, and the risk is real: it may change
-// without notice. When it does, this integration reports a clear error and
-// everything else keeps working — which is why the failure path below never
-// throws past its caller.
-//
-// Two quirks worth knowing before editing:
-//   - The auth header is `X-Bearer`, not `Bearer`.
-//   - The token endpoint wants grant_type "password_cookie" with the account
-//     username and password. There is no scoped credential for this API.
-//
-// TWO ENDPOINTS, because one of them cannot answer on its own.
-//
-//   /encoders/status?wide=true  is the live state — and ONLY the live state.
-//     Its rows are {uuid, status, operationalState, lastUpdate,
-//     preferredVersion, updateRequired}. There is no name on them and no start
-//     time on them, which is how two raw uuids ended up on a wall.
-//   /events                     is the broadcast list, and carries both:
-//     {uuid, name, encoderName, encoderId, scheduleId, startTime, stopAfter,
-//      hlsUrl, cloudUrl, codec, format}. Joined on `encoderId` it supplies the
-//     encoder NAME for the sub-line and a REAL broadcast start time.
-//
-// The join is cached and is allowed to fail. A names lookup that went down must
-// never take the live/off-air readout with it, so refreshEvents() returns its
-// failure to connect() rather than throwing through it.
-//
-// /schedules exists and answers HTTP 400 "No valid filtering field was
-// provided" — it wants a filter nobody has identified. Not used.
+// Use the undocumented central.resi.io API because the Go Live API cannot list active schedules.
+// Authenticate with X-Bearer and the password_cookie grant.
+// /encoders/status?wide=true supplies live state. Join /events on encoderId for names and start times.
+// The join may fail without taking down the encoder status.
 
 import { errorMessage } from "./errors.js";
 import { scrub } from "./scrub.js";

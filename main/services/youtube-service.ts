@@ -1,47 +1,6 @@
-// youtube-service.ts — are we live on YouTube, and since when.
-//
-// TWO WAYS TO ASK, because the honest answer to "how do I set this up" depends
-// on whether the stream is public.
-//
-//   API KEY (the default). Reads the channel's uploads playlist and then the
-//   videos on it, the way any viewer's client could. Setup is a key and a
-//   channel. It sees PUBLIC broadcasts only, which for a church streaming a
-//   service to the world is every broadcast that matters — and it answers the
-//   question that actually matters when Resi is restreaming here: is it
-//   reaching viewers. It checks from outside rather than asking our own
-//   account, which is the stronger signal.
-//
-//   OAUTH. `liveBroadcasts.list?mine=true` is authoritative and sees private
-//   and unlisted broadcasts too. It costs a Google Cloud OAuth client, a
-//   consent round-trip and a refresh token to look after. Worth it only if the
-//   streams are not public.
-//
-// An API key cannot answer `mine=true` — that is a question about the
-// authenticated channel — which is why the second mode exists at all rather
-// than being a lighter spelling of the first.
-//
-// QUOTA IS A REAL CONSTRAINT either way. A project gets 10,000 units a day
-// across every endpoint but two. OAuth costs 1 unit a poll; the key path costs
-// 2 (playlist, then videos) after a one-off channel lookup that is cached for
-// the life of the process.
-//
-// What is NOT affordable is the obvious-looking `search.list?eventType=live`,
-// and the reason is a rate limit rather than a price: search has its OWN daily
-// bucket of 100 CALLS, each costing 1 unit, separate from the 10,000. So the
-// call is nearly free and still unusable — 100 a day is one every fifteen
-// minutes, against a poll that runs every twenty seconds. It is not used here
-// for that reason, and an optimiser reading "100 units" would reach for exactly
-// the wrong fix.
-//
-// The two readings YouTube gives away are surfaced for the same reason: both
-// `concurrentViewers` and `scheduledStartTime` arrive inside a response the
-// poll already makes, so neither is a request and neither is a unit. Nothing
-// here fetches a number it was not already being sent.
-//
-// Cadence rides the same service-window clamp every other integration uses:
-// quick while it matters, slow the rest of the week. A 403 that mentions quota
-// backs off to half an hour rather than hammering a door that will not open
-// again until midnight Pacific.
+// A key can inspect public uploads. Reading mine=true requires OAuth.
+// The chosen endpoints cost 1–2 quota units per poll. search.list has its own 100-call limit.
+// A quota 403 backs polling off for 30 minutes.
 
 import { errorMessage } from "./errors.js";
 import type { YouTubeStatusDTO } from "../types/stage.js";
@@ -323,18 +282,7 @@ class YouTubeService extends StatusIntegration<YouTubeStatusDTO> {
 
   // ── HTTP ──────────────────────────────────────────────────────────────────
 
-  /**
-   * @param apiKey Sent as a HEADER, never in the query string.
-   *
-   * It used to be `&key=...` on every URL. Google accepts either, and the header
-   * is the better of the two: a key in a URL is written to proxy logs, browser
-   * history, Referer headers and any intermediary that records paths, none of
-   * which are places a credential should end up. A header is not logged by
-   * default anywhere in that chain.
-   *
-   * It also stops the key -- read from the secrets store, so file data -- being
-   * built into an outbound URL, which CodeQL reports as js/file-access-to-http.
-   */
+  /** Send the key in X-Goog-Api-Key to keep it out of URLs, proxy logs and Referer headers. */
   private async json<T>(url: string, init?: RequestInit, apiKey?: string): Promise<T> {
     const res = await fetch(url, {
       ...init,
@@ -348,10 +296,6 @@ class YouTubeService extends StatusIntegration<YouTubeStatusDTO> {
         throw new Error("YouTube's daily API quota is spent — it resets at midnight Pacific");
       }
       if (res.status === 400 || res.status === 403) {
-        // Google says what it disliked — "incompatibleParameters",
-        // "insufficientLivePermissions" — and the operator can act on that.
-        // The generic hint used to name the API key in both modes; the OAuth
-        // path has no API key to check.
         const hint = apiKey ? "check the API key and channel" : "check the OAuth client, its scope and the refresh token";
         throw new Error(`YouTube rejected the request (HTTP ${res.status}${googleReason(text)}) — ${hint}`);
       }
@@ -380,8 +324,6 @@ class YouTubeService extends StatusIntegration<YouTubeStatusDTO> {
       error?: string;
     };
     if (!res.ok || !body.access_token) {
-      // Google's error_description is genuinely useful here — "Token has been
-      // expired or revoked" tells the operator exactly what to redo.
       throw new Error(body.error_description || body.error || `Google returned HTTP ${res.status}`);
     }
     return body.access_token;
@@ -467,33 +409,11 @@ class YouTubeService extends StatusIntegration<YouTubeStatusDTO> {
     };
   }
 
-  /**
-   * OAuth path: our own broadcasts, private ones included. One unit.
-   *
-   * TWO OF THE FOUR READINGS ARE NOT AVAILABLE HERE, and adding them would cost
-   * a request per poll each, which is why neither is added:
-   *
-   *   viewers — a `liveBroadcast` carries no audience figure. The count lives on
-   *     the VIDEO of the same id, so it would be a second `videos.list` every
-   *     poll. At the 20-second in-demand cadence that is 180 extra units an hour
-   *     against a 10,000-a-day budget, on a wall display that is on all day.
-   *   a MISSED start — `broadcastStatus` takes exactly one value and this asks
-   *     for `active`, so a broadcast that is scheduled and has not begun is not
-   *     in the answer at all. Seeing it means a second call for `upcoming`, on
-   *     every poll of the 99% of the week when nothing is live.
-   *
-   * `scheduledStartTime` of a broadcast that IS live is free — it is in the
-   * `snippet` already asked for — so a late start is still visible here. Only
-   * the alarm before anything goes out needs the API-key path.
-   */
+  /** OAuth sees no viewer count or missed scheduled start. Checking for that start would cost another call each poll. */
   private async lookOwn(cfg: YouTubeConfig): Promise<Seen> {
     const token = await this.ensureAccessToken(cfg);
     const body = await this.json<{ items?: YouTubeBroadcast[] }>(
-      // liveBroadcasts.list takes EXACTLY ONE filter — broadcastStatus, id or
-      // mine. broadcastStatus already means "the authorised channel's
-      // broadcasts", so it does the job of mine=true on its own; sending both
-      // is answered with HTTP 400 incompatibleParameters, which is how this
-      // mode shipped broken from 1.11.0 to 1.14.0.
+      // liveBroadcasts takes exactly one filter.
       `${API}/liveBroadcasts?part=snippet%2Cstatus&broadcastStatus=active&maxResults=5`,
       { headers: { Authorization: `Bearer ${token}` } },
     );
@@ -514,8 +434,7 @@ class YouTubeService extends StatusIntegration<YouTubeStatusDTO> {
 
   /** Whichever way this connection is set up to ask. */
   private async look(cfg: YouTubeConfig, opts: { fresh?: boolean } = {}): Promise<Seen> {
-    // The test button must not report success off a cached channel lookup made
-    // with the credentials the operator is in the middle of replacing.
+    // Clear the uploads cache for a fresh connection test.
     if (opts.fresh) this.uploadsPlaylist = null;
     return cfg.mode === "oauth" ? this.lookOwn(cfg) : this.lookPublic(cfg);
   }
