@@ -617,7 +617,7 @@ same dispatcher.
 | POST | `/api/backup/run` | Run one now. Answers the schedule, with `lastError` set when the run failed |
 | GET | `/api/archive/export` | The raw sample archive as a zip. `X-Archive-Findings` counts what an import of it would flag or refuse; each is on an `[archive] export:` log line. Never refused for them |
 | POST | `/api/archive/inspect` | Read a zip and report what it holds. Writes nothing. Refuses what the import refuses, with the same `400` |
-| POST | `/api/archive/import` | Apply it. `X-Archive-Mode: skip\|merge\|replace` decides what happens to services recorded differently here (`skip` when absent or anything else) |
+| POST | `/api/archive/import` | Apply it. `X-Archive-Mode: skip\|merge\|replace` decides what happens to services recorded differently here (`skip` when absent; any other value is `400`, before the zip is read) |
 
 The import answers what it did and, separately, what it could not do:
 `rawFilesFailed` names archive members it could not write, and
