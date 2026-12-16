@@ -28,6 +28,7 @@ const TMP = tempDataDir("config-snapshot-integrity-", { home: true });
 const { configSnapshot } = await import("./config-snapshot.js");
 const { livePoller } = await import("./live-poller.js");
 const { stageController } = await import("./stage-controller.js");
+const { backupScheduler } = await import("./backup-scheduler.js");
 
 const at = (name: string) => path.join(TMP, name);
 const read = (name: string) => fsp.readFile(at(name), "utf8");
@@ -41,6 +42,7 @@ function snapshotOf(files: Record<string, unknown>) {
  *  stop whatever a successful one left, so the file's process can end. */
 function quiet() {
   livePoller.stop();
+  (backupScheduler as unknown as { paused: boolean }).paused = false;
   const c = stageController as unknown as Record<string, ReturnType<typeof setInterval> | null>;
   for (const k of ["autoRefreshTimer", "updateCheckTimer"]) {
     if (c[k]) clearInterval(c[k]!);
@@ -387,3 +389,96 @@ describe("screen bindings in a restore", () => {
     assert.ok(said(/released dev-1/) && said(/kept this server's id/), `a landed restore did not say so: ${lines.join(" | ")}`);
   });
 });
+
+describe("restores and backups at the same time", () => {
+  const gate = () => {
+    let open!: () => void;
+    const shut = new Promise<void>((r) => (open = r));
+    return { shut, open };
+  };
+  const settle = (p: Promise<unknown>, ms: number) => Promise.race([p.then(() => "settled", () => "settled"), new Promise((r) => setTimeout(() => r("pending"), ms))]);
+  const BUNDLE = snapshotOf({ "settings.json": { appName: "Restored" } });
+
+  it("refuses a second restore while one is landing, with 409", async () => {
+    const first = configSnapshot.apply(BUNDLE);
+    const second = configSnapshot.apply(snapshotOf({ "settings.json": { appName: "Second" } }));
+    await assert.rejects(second, (err: Error & { status?: number }) => {
+      assert.equal(err.status, 409);
+      assert.match(err.message, /Another config restore is landing; nothing was changed/);
+      return true;
+    });
+    await first;
+    assert.equal(JSON.parse(await read("settings.json")).appName, "Restored");
+  });
+
+  it("refuses a backup while a restore is landing, with 409", async (t) => {
+    const { secretsStore } = await import("./secrets.js");
+    const held = gate();
+    const real = secretsStore.restoreRefusal.bind(secretsStore);
+    t.mock.method(secretsStore, "restoreRefusal", async () => {
+      await held.shut;
+      return real();
+    });
+    const restoring = configSnapshot.apply(BUNDLE);
+    await assert.rejects(configSnapshot.build(), (err: Error & { status?: number }) => err.status === 409 && /while a config restore is landing/.test(err.message));
+    held.open();
+    await restoring;
+  });
+
+  it("lets a backup that is reading finish before it writes", async (t) => {
+    await fsp.writeFile(at("settings.json"), JSON.stringify({ appName: "Before" }), "utf8");
+    const held = gate();
+    const svc = configSnapshot as unknown as { buildNow: (name?: string) => Promise<unknown> };
+    const real = svc.buildNow.bind(configSnapshot);
+    t.mock.method(svc, "buildNow", async (name?: string) => {
+      await held.shut;
+      return real(name);
+    });
+    const backup = configSnapshot.build();
+    const restoring = configSnapshot.apply(BUNDLE);
+    assert.equal(await settle(restoring, 150), "pending", "the restore landed while a backup was reading the files");
+    assert.equal(JSON.parse(await read("settings.json")).appName, "Before");
+    held.open();
+    const b = await backup;
+    await restoring;
+    assert.equal((b.files["settings.json"] as { appName?: string }).appName, "Before", "the backup read a file the restore had written");
+  });
+
+  it("waits for a scheduled backup in flight, whose last save would land over the restored settings", async (t) => {
+    const { settingsStore } = await import("./settings-store.js");
+    await settingsStore.patch({ backupSchedule: { enabled: false, intervalDays: 7, keep: 10, includeArchive: false, destination: "" } });
+    const held = gate();
+    let reached!: () => void;
+    const saving = new Promise<void>((r) => (reached = r));
+    const realPatch = settingsStore.patch.bind(settingsStore);
+    t.mock.method(settingsStore, "patch", async (p: Parameters<typeof settingsStore.patch>[0]) => {
+      if (p.backupSchedule?.lastRunAt) {
+        reached();
+        await held.shut;
+      }
+      return realPatch(p);
+    });
+    const run = backupScheduler.runNow();
+    await saving;
+    const restoring = configSnapshot.apply(BUNDLE);
+    await settle(restoring, 150);
+    held.open();
+    await run;
+    await restoring;
+    assert.equal(JSON.parse(await read("settings.json")).appName, "Restored", "a backup's own save landed over the restored settings.json");
+    await assert.rejects(
+      async () => {
+        const resume = await backupScheduler.pause();
+        try {
+          await backupScheduler.runNow();
+        } finally {
+          resume();
+        }
+      },
+      (err: Error & { status?: number }) => err.status === 409,
+      "Back up now ran while a restore was landing",
+    );
+    await fsp.rm(at("backups"), { recursive: true, force: true });
+  });
+});
+

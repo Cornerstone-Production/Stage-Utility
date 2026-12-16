@@ -164,6 +164,16 @@ export class RestoreFailedError extends Error {
   }
 }
 
+/** A restore or backup refused because a restore is landing: 409, try again
+ *  once it is over (a restore that lands restarts the server). */
+export class RestoreBusyError extends Error {
+  readonly status = 409;
+  constructor(message: string) {
+    super(message);
+    this.name = "RestoreBusyError";
+  }
+}
+
 /** One file a restore writes: its name as a message says it, where it goes, what it holds. */
 interface PlannedWrite {
   name: string;
@@ -795,6 +805,9 @@ async function pauseBackgroundWriters(): Promise<() => void> {
     ["the wireless certificate saves", () => import("./wireless-manager.js").then((m) => m.wirelessManager.holdPinSaves())],
     // A target or rule list saving a removal whose own save failed, set off by any write landing.
     ["the target and rule lists", () => import("./saved-list.js").then((m) => m.pauseOwedSaves())],
+    // Waits for a backup in flight: its last step saves settings.json from the store's
+    // cache, over the restored file. None starts until the restore is over.
+    ["the backup scheduler", () => import("./backup-scheduler.js").then((m) => m.backupScheduler.pause())],
   ] as const;
   const settled = await Promise.allSettled(writers.map(([, pause]) => pause()));
   const undos = settled.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
@@ -864,8 +877,30 @@ class ConfigSnapshotService {
     return out;
   }
 
-  /** Build a snapshot of the live config (secrets excluded). */
-  async build(name?: string): Promise<ConfigSnapshot> {
+  /** A restore is landing: set before apply's first await, so a second one is refused. */
+  private restoring = false;
+  /** Backups being read, which a restore lets finish before it writes. */
+  private readonly building = new Set<Promise<unknown>>();
+
+  /**
+   * Build a snapshot of the live config (secrets excluded). Refused while a
+   * restore is landing: read mid-way, it would hold some files from before the
+   * restore and some from after, and a backup that reports success is kept.
+   */
+  build(name?: string): Promise<ConfigSnapshot> {
+    if (this.restoring) {
+      return Promise.reject(new RestoreBusyError("No backup is taken while a config restore is landing; take it once the server has restarted."));
+    }
+    const run = this.buildNow(name);
+    this.building.add(run);
+    void run.then(
+      () => this.building.delete(run),
+      () => this.building.delete(run),
+    );
+    return run;
+  }
+
+  private async buildNow(name?: string): Promise<ConfigSnapshot> {
     // A keyed store classified "config" would be read by its legacy filename and
     // capture the stale pre-split document instead of the per-service files —
     // a backup that succeeds and is mostly empty. Refuse rather than write it.
@@ -919,6 +954,22 @@ class ConfigSnapshotService {
    * (landAll). Returns what was applied. Caller restarts to apply.
    */
   async apply(bundle: unknown, opts: RestoreOptions = KEEP_OWN_ID): Promise<string[]> {
+    // One at a time, refused rather than queued: a restore that lands restarts the
+    // server, and one rolled back over another's files would put back bytes that
+    // are no longer what is there.
+    if (this.restoring) {
+      console.warn("[config-snapshot] restore refused: another restore is landing");
+      throw new RestoreBusyError("Another config restore is landing; nothing was changed. Try again once it is over.");
+    }
+    this.restoring = true;
+    try {
+      return await this.applyNow(bundle, opts);
+    } finally {
+      this.restoring = false;
+    }
+  }
+
+  private async applyNow(bundle: unknown, opts: RestoreOptions): Promise<string[]> {
     this.validate(bundle);
     // Not while saved secrets cannot be read: see secretsStore.restoreRefusal().
     // First, before the field checks clamp or drop anything: this refuses the
@@ -941,6 +992,8 @@ class ConfigSnapshotService {
     // at its source rather than trying to win it.
     const resumeBackgroundWriters = await pauseBackgroundWriters();
     try {
+      // A backup that began before this restore finishes reading first.
+      await Promise.allSettled([...this.building]);
       const applied = await this.writeSnapshot(bundle, checked, opts);
       console.log(`[config-snapshot] restore accepted: ${scrub(applied.join(", "), 600)}`);
       return applied;

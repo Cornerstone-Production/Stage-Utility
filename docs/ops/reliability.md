@@ -582,10 +582,19 @@ slot board, service type or plan key that reaches the prototype chain
 (`__proto__`, `constructor`, `prototype`). A file listed with no contents (`null`)
 is left as it is. Once the files pass, the
 live poller, the stage controller's timers, the stage plots publisher, writes to the
-screen bindings and the late save of a removed or switched-off target or rule
-([When a target or rule will not save](#when-a-target-or-rule-will-not-save)) are
-paused before anything is written; if any of them cannot be, the restore is refused, the
-others are resumed, nothing is written, and `[config-snapshot]` names which.
+screen bindings, the late save of a removed or switched-off target or rule
+([When a target or rule will not save](#when-a-target-or-rule-will-not-save)) and
+automatic backups are paused before anything is written; if any of them cannot be, the
+restore is refused, the others are resumed, nothing is written, and `[config-snapshot]`
+names which. A backup already running finishes first, and none starts (automatic,
+**Back up now**, a saved snapshot or a download, each answering `409`) until the
+restore is over, so no backup holds half of each config. One restore lands at a
+time: a second, or a recall, while one is landing is refused with `409` and changes
+nothing.
+
+Saves made from the settings pages are not held. One that lands while a restore is
+landing can write a store's settings from before the restore over a restored file;
+a rollback leaves a file such a save changed as it is and names it.
 
 A restore lands whole or not at all. A file or image that already holds what the
 backup has for it is left alone, so recalling a snapshot needs disk only for what

@@ -21,7 +21,7 @@ import * as path from "node:path";
 
 import { buildArchive } from "./archive/archive-bundle.js";
 import { getUserDataPath } from "./app-paths.js";
-import { configSnapshot } from "./config-snapshot.js";
+import { configSnapshot, RestoreBusyError } from "./config-snapshot.js";
 import { settingsStore } from "./settings-store.js";
 import { atomicWrite } from "./write-queue.js";
 import { scrub, scrubCause } from "./scrub.js";
@@ -67,7 +67,10 @@ function stamp(now: Date): string {
 
 class BackupScheduler {
   private timer: ReturnType<typeof setInterval> | null = null;
-  private running = false;
+  /** The run in flight, or null. */
+  private running: Promise<BackupSchedule> | null = null;
+  /** Set by a config restore while it lands (pause). */
+  private paused = false;
 
   async getSchedule(): Promise<BackupSchedule> {
     const s = await settingsStore.load();
@@ -99,10 +102,12 @@ class BackupScheduler {
   }
 
   private async tick(): Promise<void> {
-    if (this.running) return;
+    if (this.running || this.paused) return;
     const sched = await this.getSchedule();
     if (!sched.enabled) return;
     if (!isDue(sched, Date.now())) return;
+    // Again after the awaits above: a restore may have paused runs meanwhile.
+    if (this.paused) return;
     await this.runNow();
   }
 
@@ -114,8 +119,33 @@ class BackupScheduler {
    * skipped for a whole interval.
    */
   async runNow(): Promise<BackupSchedule> {
+    if (this.paused) {
+      throw new RestoreBusyError("No backup is taken while a config restore is landing; take it once the server has restarted.");
+    }
     if (this.running) return this.getSchedule();
-    this.running = true;
+    this.running = this.run();
+    try {
+      return await this.running;
+    } finally {
+      this.running = null;
+    }
+  }
+
+  /**
+   * Hold every run until the returned resume, for a config restore: a run's last
+   * step saves settings.json from the store's cache, which would land over the
+   * restored file. Waits for a run in flight to finish. A restore that lands
+   * restarts the server and never resumes.
+   */
+  async pause(): Promise<() => void> {
+    this.paused = true;
+    await this.running?.catch(() => undefined);
+    return () => {
+      this.paused = false;
+    };
+  }
+
+  private async run(): Promise<BackupSchedule> {
     try {
       const sched = await this.getSchedule();
       const dir = await this.destinationDir();
@@ -142,8 +172,6 @@ class BackupScheduler {
       console.error("[backup] failed:", scrubCause(msg));
       // Kept in settings and in every backup: no file named. The line above has the full text.
       return this.persistResult(await this.getSchedule(), { lastError: replyText(msg) });
-    } finally {
-      this.running = false;
     }
   }
 
