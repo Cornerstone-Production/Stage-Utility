@@ -1,7 +1,5 @@
-// The one reader of a commit subject (and of the Beta-only trailer in its body), for the update dialog's "What's new"
-// (main/services/changelog.ts) and the release notes (scripts/release-notes.ts).
-//
-// Pure, JSON-only imports: scripts/ runs it under bare node.
+// Reads commit subjects and Beta-only trailers for the update dialog and release notes.
+// Pure, JSON-only imports let scripts/ run it under bare Node.
 
 import COMMIT_TYPE_FILE from "./commit-types.json" with { type: "json" };
 import INTERNAL_SCOPE_FILE from "./internal-scopes.json" with { type: "json" };
@@ -19,9 +17,9 @@ export const INVISIBLE_TYPES: ReadonlySet<string> = new Set([...COMMIT_TYPE_FILE
 export const INTERNAL_SCOPES: ReadonlySet<string> = new Set(INTERNAL_SCOPE_FILE.scopes);
 
 /**
- * `Beta-only: true` in a commit BODY: fixed a bug that never reached stable. Only the author can
- * say (the scope heuristic misses a new feature under an old scope); prereleases keep these
- * either way. Shared with scripts/check-beta-only.ts.
+ * `Beta-only: true` in a commit body marks a fix that never reached stable.
+ * Only the author can say, since the scope heuristic misses new features under
+ * an existing scope. Shared with scripts/check-beta-only.ts.
  */
 export const BETA_ONLY_TRAILER = /^Beta-only:\s*(true|yes)\s*$/im;
 
