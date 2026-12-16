@@ -1661,6 +1661,7 @@ export function LayoutEditor({
   // async caller (a Button pick, an image upload, Fit box to file) holds the pushHistory
   // of the click and would otherwise push the layout as it was then, over edits made since.
   const objectsNow = useLatestRef(objects);
+  const canvasNow = useLatestRef(canvas);
   const pushHistory = useCallback(() => {
     setHistory((h) => [...h.slice(-49), objectsNow.current]);
     setDirty(true);
@@ -2045,15 +2046,20 @@ export function LayoutEditor({
       // That bind is a state update that has not rendered yet, so `objects` here is the layout
       // from before it. An updater reads the state after every update queued ahead of it.
       const latest = await new Promise<LayoutObject[]>((resolve) => setObjects((prev) => { resolve(prev); return prev; }));
+      const savedCanvas = canvasNow.current;
       setAdoptAfterRev(view.layoutRev ?? 0);
       try {
-        await onSave({ version: 1, canvas, objects: latest });
+        await onSave({ version: 1, canvas: savedCanvas, objects: latest });
       } catch {
         // onSave has told the operator (see above); the editor stays as it is.
         return false;
       }
-      setDirty(false);
-      setHistory([]);
+      // Editing stays live while the save is out. An edit made in that window is not in
+      // what was saved: it stays unsaved, and its Undo steps stay with it.
+      if (objectsNow.current === latest && canvasNow.current === savedCanvas) {
+        setDirty(false);
+        setHistory([]);
+      }
       return true;
     } finally {
       setSaving(false);
