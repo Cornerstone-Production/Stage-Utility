@@ -357,7 +357,7 @@ export async function cueRoutes(c: RouteCtx): Promise<void> {
     const singles = singleButtons(result.buttons, result.pairs);
     const slugs = cueSlugs(result.pairs, singles);
     const pairs = result.pairs.map((p) => {
-      const slug = slugs.pairs.get(`${p.page}:${slugForCue(p.base)}`) ?? "";
+      const slug = slugs.pairs.get(p) ?? "";
       return {
         ...p,
         slug,

@@ -37,10 +37,22 @@ export type ScheduledItem = {
 
 const norm = (s: string): string => (s ?? "").trim().toLowerCase();
 
+/** True when `a` is nearer the anchor than `b`. A time at or before the anchor
+ *  beats one after it: a plan's named times (Doors, Rehearsal) precede its
+ *  service, and the nearest later one belongs to the next service. Among times on
+ *  the same side, the nearer wins. */
+function nearerAnchor(a: string, b: string, anchorMs: number): boolean {
+  const da = Date.parse(a) - anchorMs;
+  const db = Date.parse(b) - anchorMs;
+  if ((da <= 0) !== (db <= 0)) return da <= 0;
+  return Math.abs(da) < Math.abs(db);
+}
+
 /**
  * Planned start time for each item.
  *
- * A plan_time whose name equals the item's title wins outright. Everything else is
+ * A plan_time whose name equals the item's title wins outright (when several share
+ * the name, the one nearest `serviceStartIso`; see `nearerAnchor`). Everything else is
  * derived by anchoring the SERVICE START header on `serviceStartIso`: items above
  * it get earlier times, items below get later ones. With no such header the top of
  * the plan is the anchor, matching the countdown's "plan-start" fallback.
@@ -57,17 +69,20 @@ export function scheduleItems(
   serviceStartIso: string | null,
   namedTimes: NamedTime[] = [],
 ): ScheduledItem[] {
+  const anchorMs = serviceStartIso ? Date.parse(serviceStartIso) : Number.NaN;
+  const haveAnchor = !Number.isNaN(anchorMs);
+
+  // A name several services share ("Doors" at 08:30 and 10:30) keeps the time
+  // nearest this plan's service start. Without an anchor the first one wins.
   const exactByName = new Map<string, string>();
   for (const t of namedTimes) {
     const key = norm(t.name);
-    // First one wins, so a duplicate name cannot silently reassign an item.
-    if (key && !exactByName.has(key) && !Number.isNaN(Date.parse(t.startsAt))) {
+    if (!key || Number.isNaN(Date.parse(t.startsAt))) continue;
+    const held = exactByName.get(key);
+    if (held === undefined || (haveAnchor && nearerAnchor(t.startsAt, held, anchorMs))) {
       exactByName.set(key, t.startsAt);
     }
   }
-
-  const anchorMs = serviceStartIso ? Date.parse(serviceStartIso) : Number.NaN;
-  const haveAnchor = !Number.isNaN(anchorMs);
 
   // Seconds from the top of the plan to the start of each item.
   const elapsedTo: number[] = [];

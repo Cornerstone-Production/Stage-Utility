@@ -108,6 +108,11 @@ yourself, or one that was never turned on in the first place, stays off — fixi
 the field only clears the badge, and the switch in front of you is always the
 last word on whether the rule runs.
 
+A text param is one line of at most 500 characters, and a number the field calls
+a count or coordinate (a Companion page, row or column, a number of minutes) is a
+whole number. `POST /api/action/invoke` applies the same checks to its `params`
+but refuses instead of saving: a `400` whose `error` names each field.
+
 A stored rule whose trigger, condition or action is missing, or names one this
 build does not have (a hand-edited rules file, or a step a later release
 removed), is kept and never runs. The list counts that step as a field needing
@@ -128,7 +133,8 @@ config — keeps running exactly as it did.** Loading it, restoring it, or a
 background pass (the Companion reconcile, learning a state source) touching an
 unrelated field never turns it off. The list still shows the badge; the switch
 still refuses to re-enable it if you turn it off yourself. It is enforced the
-next time *you* save or enable it, not the moment this build starts.
+next time *you* save or enable it, not the moment this build starts. Invalid stored
+time and day conditions block the rule when evaluated, as described below.
 
 The layout editor's **Button**, when set to **App action**, follows the same check, live as you
 edit — there is no Save step there. A required field left blank is marked in the
@@ -156,7 +162,7 @@ stage message's groups are required, so a blank one needs setup.
 | People count rises above | attendance or occupancy crosses a threshold upward |
 | People count falls below | crosses it downward |
 | OBS starts recording | OBS begins recording |
-| OBS stops recording | it stops. A recorder going offline does not count — that is unknown, not stopped |
+| OBS stops recording | it stops. A recorder going offline does not count — that is unknown, not stopped. The start triggers hold the same line from the other side: a recorder, stream or virtual camera that comes back already running is not a start |
 | REAPER starts / stops recording | REAPER's own transport, read from its web interface. Same rule about offline |
 | *X* connects / disconnects | any integration's link comes up or drops. One pair per integration, named for it — "OBS connects", "Smaart disconnects" |
 | Resi goes live / stops streaming | a watched Resi encoder starts or stops. Unreachable does not count |
@@ -234,6 +240,9 @@ consequences worth knowing before you build a rule:
 - For the same reason the first message on any address after a restart is a
   baseline, not an event. A rule on `/record` will not fire on the `1` that was
   already there when the app came back up — it fires on the next change.
+- An equals rule fires when the value goes from not matching to matching. A
+  value that only changes how it is written (`1` to `1.0` or `true`, `ON` to
+  `on`) was already a match and fires nothing.
 - Feedback is broadcast at most every 200 ms. Two changes inside that window
   arrive as one snapshot, so `/x 1` immediately followed by `/x 0` is a single
   change to `0` and the `1` never happened as far as a rule is concerned.
@@ -274,12 +283,17 @@ Conditions only **hold** or don't — unlike a trigger they never fire on their 
 "OBS is recording" qualifies a rule that some other trigger started; it is not a
 way to act the moment recording begins. Use the matching trigger for that.
 
-A time window may cross midnight, and day-of-week and time-of-day both read the
-app's time zone (Settings → Advanced → General), not the server's clock. An unconfigured
-condition holds rather than blocking, so a half-built rule does not silently never
-fire — with one deliberate exception: a ProVideoPlayer layer condition with no
-layer named does **not** hold, because "some layer, I did not say which" would
-qualify a rule against a layer nobody chose. That question is **ProVideoPlayer has
+A time window requires two 24-hour times in `HH:MM` format (`00:00` through
+`23:59`). It may cross midnight, for example `22:00` to `02:00`. Day-of-week
+uses the days you tick and matches every day when no days are selected. Both
+conditions use the app's time zone (Settings → Advanced → General). A save with
+invalid time or day values is refused. A malformed condition already stored on
+disk does not hold and writes one `[automation]` warning per rule per server run
+when evaluated.
+
+A ProVideoPlayer layer condition with no layer named does **not** hold, because
+"some layer, I did not say which" would qualify a rule against a layer nobody
+chose. That question is **ProVideoPlayer has
 something on screen**, which exists separately. For the same reason a layer name
 two PVP layers share does not hold either (see
 [ProVideoPlayer](integrations/provideoplayer.md#rules)). None of them hold while PVP has
@@ -721,7 +735,7 @@ Buttons, which are momentary:
 |---|---|---|
 | `pvp_<layer>_clear` | takes everything off that layer | ProVideoPlayer is on |
 | `pvp_clear_workspace` | blanks every PVP layer at once | ProVideoPlayer is on |
-| `pco_advance` | steps Planning Center Live forward one item | Planning Center is connected |
+| `pco_advance` | steps Planning Center Live forward one item | Planning Center has credentials saved. While it is not connected the command stays listed as unavailable, and pressing it answers `409 integration-offline` |
 | `display_refresh` | reloads every display | always |
 
 Each switch reports what the gear is doing, from the same connection that drives
@@ -845,7 +859,9 @@ arithmetic, so an item's time is one of two things:
 
 - **Exact** — a **plan time** whose name matches the item's title. Add one in PCO
   (Plan → Times) called `Doors` and the item called `Doors` is pinned to a real
-  clock that holds even when the service runs long.
+  clock that holds even when the service runs long. When several services share a
+  plan time name, the item takes the one nearest its own service start: the latest
+  at or before it, else the earliest after.
 - **Estimated** — otherwise, the service time plus the running total of item
   lengths, anchored on the `SERVICE START` header (a header whose title contains "service start", unless
   PRE, POST, BEFORE or COUNTDOWN TO comes directly before it). This matches the plan editor,
@@ -867,6 +883,13 @@ Because of that, set **Only if the next item is** on the action. If the plan is 
 sitting where the rule expected, it does nothing and logs why. Leave it blank only
 when you genuinely want an unconditional single step.
 
+The check asks Planning Center where Live is at the moment of the step, not the
+last poll, and steps run one at a time in the order they fired. Two rules firing
+together cannot both see the same item next: the second sees where the first left
+the plan and skips. If Planning Center cannot be read, the step fails rather than
+trusting an older reading. A simulated run asks Planning Center nothing and judges
+the last poll.
+
 **It never takes control.** The action is permission-gated, not possession-gated:
 the connected account has to be permitted to control Live for that service type,
 and if it is not, PCO's own refusal appears in the Activity log. Stage will not
@@ -880,7 +903,10 @@ outcome is recorded, including skips and the reason for them.
 ## Safety
 
 **Simulate mode** (on by default) — rules evaluate fully and the resolved action is
-logged, but nothing reaches a device. Leave it on while you build.
+logged, but nothing reaches a device. An action still checks what it would refuse live
+(an OSC address that does not start with `/`, a RossTalk command with a bad parameter, an
+unknown or switched-off target), so a rule that would fail on air fails in simulate too, with
+the same reason. Leave it on while you build.
 
 **A failed save** — removing a rule or switching it off applies at once and stays in effect if its save fails; it is saved again when the disk takes a write ([When a target or rule will not save](ops/reliability.md#when-a-target-or-rule-will-not-save)).
 

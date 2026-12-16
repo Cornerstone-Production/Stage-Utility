@@ -21,8 +21,11 @@ tempDataDir("stage-plans-upcoming-", { home: true });
 const { stateRoutes } = await import("./state-routes.js");
 const { viewRoutes } = await import("./view-routes.js");
 const { callRoute } = await import("./route-harness.js");
-const { stageController } = await import("../stage-controller.js");
+const { stageController, upcomingKept } = await import("../stage-controller.js");
+const { pcoHttp } = await import("../pco-http.js");
+const { setPcoAccount } = await import("../fixtures/pco-request.js");
 
+const APP_ID = "app-plans-upcoming";
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = Date.now();
 
@@ -59,6 +62,8 @@ const TYPES: ServiceTypeDTO[] = [
 let byType: Record<string, PlanDTO[] | Error> = {};
 
 before(() => {
+  // The list is read for the account in use, so one is set.
+  setPcoAccount(pcoHttp, APP_ID, "secret");
   ctl.broadcast = () => {};
   ctl.listServiceTypes = async () => TYPES;
   ctl.readPlans = async (id: string) => {
@@ -281,7 +286,7 @@ describe("when Planning Center cannot answer", () => {
     const realNow = Date.now;
     Date.now = () => NOW - 10 * 60 * 1000;
     try {
-      await ctl.reads.read("upcoming-list", async () => list, { keepLastGood: "upcoming-list" });
+      await ctl.reads.read("upcoming-list", async () => list, { keepLastGood: upcomingKept(APP_ID) });
     } finally {
       Date.now = realNow;
     }
