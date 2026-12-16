@@ -231,15 +231,8 @@ export class Updater {
     return (this.deps.fetchReleases ?? fetchReleases)();
   }
 
-  /**
-   * Whether in-app updates are possible here, and why not when they are not.
-   *
-   * Asks the strategy layer rather than assuming a checkout: a Homebrew or
-   * tarball install updates fine and is not a git repo. The UI used to gate on
-   * isGitRepo, so the moment that became correct for packaged installs those
-   * installs were told to update from the command line — with a working updater
-   * sitting right behind the message.
-   */
+  /** Whether in-app updates are possible here, and why not. Asked of the
+   *  strategy, not isGitRepo: a Homebrew or tarball install updates fine. */
   private updatability(): { canUpdate: boolean; updateBlockedReason: string | null } {
     const r = this.ready();
     return { canUpdate: r.strategy !== null, updateBlockedReason: r.reason };
@@ -326,11 +319,6 @@ export class Updater {
   }
 
   /**
-   * Apply an update: validate, then spawn a detached script that pulls, installs,
-   * builds, and (on success) kills this process so the service manager restarts
-   * it with the new build. Returns immediately; progress arrives via SSE.
-   */
-  /**
    * Record what this update is about to install, BEFORE it runs.
    *
    * After the restart the live status describes the NEXT pending release, not
@@ -370,6 +358,11 @@ export class Updater {
     this.monitor.refuseWhileRunning();
   }
 
+  /**
+   * Apply an update: validate, then spawn a detached script that pulls, installs,
+   * builds, and (on success) kills this process so the service manager restarts
+   * it with the new build. Returns immediately; progress arrives via SSE.
+   */
   async applyUpdate(opts: { deferRestart?: boolean } = {}): Promise<UpdateStatus> {
     this.refuseWhileApplying();
     // Can this install update at all? Asked of the strategy layer, not of
