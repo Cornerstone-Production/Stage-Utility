@@ -149,12 +149,11 @@ class ScoresService extends StatusIntegration<ScoresStatusDTO> {
     this.seeded = true;
 
     if (events.length > 0) this.scoreRev++;
-    if (!this.last.connected) {
-      this.resetBackoff();
-      this.report("connected", `Following ${this.favourites.length} team(s)`);
-    }
-    // A partial failure is reported but does not stop the feature.
-    if (failures.size > 0) this.report("error", [...failures].join("; "));
+    const failed = failures.size > 0 ? [...failures].join("; ") : null;
+    // A partial failure is reported but does not stop the feature; the row reads connected again once every league answers.
+    this.resetBackoff();
+    if (failed) this.report("error", failed);
+    else this.report("connected", `Following ${this.favourites.length} team(s)`);
 
     this.emitIfChanged({
       connected: true,
@@ -163,7 +162,7 @@ class ScoresService extends StatusIntegration<ScoresStatusDTO> {
       // Carried only on the poll that produced them; clients read them when `scoreRev` moves.
       lastEvents: events,
       fetchedAt: new Date().toISOString(),
-      error: failures.size > 0 ? [...failures].join("; ") : null,
+      error: failed,
     });
 
     const decision = nextPoll(sorted, Date.now(), this.inDemand);
