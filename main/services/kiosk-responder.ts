@@ -183,14 +183,20 @@ export function startKioskResponder(opts: ResponderOptions): void {
     if (decision.answer) replyTo(rinfo, bound);
   }
 
+  /** Whether the duplicate-id check started, which it does once the port binds. */
+  let checking = false;
   sock.on("error", (err) => {
     // A bound port is the realistic failure — say which, because "discovery does
     // not work" with no reason is the kind of thing that eats a Sunday morning.
     console.warn(`[kiosk-responder] socket error on udp/${port}: ${scrubCause(err.message)}`);
-    stopKioskResponder({ state: "failed", at: Date.now(), reason: err.message });
+    const failed = { state: "failed" as const, at: Date.now(), reason: err.message };
+    // Stopping tells a running check; one that never started is told here.
+    if (!checking) opts.onCheck?.({ check: failed, duplicates: [] });
+    stopKioskResponder(failed);
   });
 
   sock.bind(port, () => {
+    checking = true;
     try {
       sock.setBroadcast(true);
     } catch (err) {
