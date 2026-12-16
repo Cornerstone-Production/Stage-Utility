@@ -86,7 +86,7 @@ var levelEl = document.getElementById('level');
 var tagEl = document.getElementById('tag');
 var autoEl = document.getElementById('auto');
 
-/* Raw lines, oldest first; `since` is the highest seq seen, so a poll fetches only newer ones. */
+/* Raw lines, oldest first; since is the highest seq seen, so a poll fetches only newer ones. */
 var lines = [];
 var since = null;
 var rows = [];
