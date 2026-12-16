@@ -16,9 +16,9 @@ import { errorMessage } from "../errors.js";
 import { replyMessage, replyStatus } from "../reply-error.js";
 import { scrub } from "../scrub.js";
 import { MAX_SERVICE_TYPE_ID, MAX_SERVICE_TYPE_IDS } from "../settings-rules.js";
-import { isNameList, isStringList } from "../../types/is-record.js";
+import { isNameList, isOneLine, isStringList, storedOr } from "../../types/is-record.js";
 import { type RouteCtx, json, error, BodyTooLargeError, isDisplayKind, MAX_CONFIG_BODY_BYTES, readJsonObject, replyFailure, typedFields, requiredField } from "./context.js";
-import { isLayoutBody, isLayoutObjectBody, isSlotsLayoutBody, LAYOUT_BODY_ERROR, nameProblem, type ViewSurface } from "../../types/views.js";
+import { isLayoutBody, isLayoutObjectBody, isSlotsLayoutBody, LAYOUT_BODY_ERROR, MAX_NDI_SOURCE, nameProblem, type ViewSurface } from "../../types/views.js";
 import type { ViewKind, LayoutDTO, Slot, ViewSlotsLayout, SlotsPreviewTarget, SlotsScope } from "../../types/stage.js";
 import { readSlotsTarget, slotsBodyProblem, INVALID_TARGET, TARGET_ERROR } from "../slots-target-body.js";
 import { LayoutConflictError, stageController, ViewScreensChangedError, ViewShownError } from "../stage-controller.js";
@@ -339,6 +339,11 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
       const hasKind = isDisplayKind(body.kind);
       const hasNdiSource = "ndiSource" in body
         && (typeof body.ndiSource === "string" || body.ndiSource === null);
+      const storedNdi = stageController.getViews().find((v) => v.id === id)?.ndiSource ?? undefined;
+      if (typeof body.ndiSource === "string" && !storedOr(body.ndiSource, storedNdi, (s) => isOneLine(s, MAX_NDI_SOURCE))) {
+        error(res, `body.ndiSource must be one line of at most ${MAX_NDI_SOURCE} characters`);
+        return;
+      }
       const hasLayout = "layout" in body && isLayoutBody(body.layout);
       if ("layout" in body && !hasLayout) {
         error(res, LAYOUT_BODY_ERROR);
