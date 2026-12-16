@@ -1557,7 +1557,7 @@ export function Inspector({
             {fb && (
               <>
                 <RowText label="Watch address" value={fb.address} placeholder="/ch/01/mix/on" onChange={(v) => onConfig({ ...c, feedback: { ...fb, address: v } })} />
-                <RowText label="Active when =" value={String(fb.equals ?? "")} placeholder="1 (blank = any truthy)" onChange={(v) => onConfig({ ...c, feedback: { ...fb, equals: v } })} />
+                <RowText label="Active when =" value={String(fb.equals ?? "")} placeholder="1 (blank = any truthy)" onChange={(v) => onConfig({ ...c, feedback: { ...fb, equals: v === "" ? undefined : v } })} />
                 <RowText label="Active color" value={fb.activeColor ?? ""} placeholder="var(--red-9)" onChange={(v) => onConfig({ ...c, feedback: { ...fb, activeColor: v } })} />
               </>
             )}
