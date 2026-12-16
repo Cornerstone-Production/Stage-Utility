@@ -1392,6 +1392,45 @@ describe("the token gate on /api/action/invoke", () => {
   }
 });
 
+describe("POST /api/action/invoke checks params as a rule save does", () => {
+  const invoke = (actionId: string, params: Record<string, unknown>) =>
+    callRoute(automationRoutes, "/api/action/invoke", { method: "POST", headers: browser, body: { actionId, params } });
+
+  test("a blank row and column is a 400 and presses nothing, not button p3 r0 c0", async () => {
+    const r = await invoke("companion.press", { page: 3, row: "", col: "" });
+    assert.equal(r.status, 400);
+    assert.match((r.json as { error: string }).error, /Row: Required/);
+    assert.deepEqual(presses, []);
+  });
+
+  test("a fractional coordinate is a 400", async () => {
+    const r = await invoke("companion.press", { page: 3, row: 1.5, col: 0 });
+    assert.equal(r.status, 400);
+    assert.match((r.json as { error: string }).error, /Row: Must be a whole number/);
+    assert.deepEqual(presses, []);
+  });
+
+  test("a multi-line or over-long text param is a 400", async () => {
+    for (const message of ["one\ntwo", "a".repeat(501)]) {
+      const r = await invoke("log.message", { message });
+      assert.equal(r.status, 400);
+      assert.match((r.json as { error: string }).error, /Message: Must be one line/);
+    }
+  });
+
+  test("a valid invoke still runs", async () => {
+    const r = await invoke("log.message", { message: "fine" });
+    assert.equal(r.status, 200);
+    assert.equal((r.json as { ok: boolean }).ok, true);
+  });
+
+  test("an unknown action is still the 200 that names it", async () => {
+    const r = await invoke("nope.not.real", {});
+    assert.equal(r.status, 200);
+    assert.equal((r.json as { ok: boolean }).ok, false);
+  });
+});
+
 // ── Tokens ────────────────────────────────────────────────────────────────────
 
 describe("token management", () => {
