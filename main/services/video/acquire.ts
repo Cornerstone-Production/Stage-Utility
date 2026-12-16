@@ -68,6 +68,9 @@ export async function relayBinaryPresent(): Promise<boolean> {
   return usableBinary(path.join(relayDir(), MEDIAMTX_VERSION, asset.exe));
 }
 
+/** The last archive problem logged, so a polled read says each one once. */
+let lastArchiveProblem: string | null = null;
+
 /** Whether the pinned archive sits in `video-relay/downloads` — placed by
  *  hand, or left by an earlier download — whether or not it is extracted.
  *  Not verified here: ensureBinary checks it against the pin before use. */
@@ -75,7 +78,10 @@ export async function relayArchivePresent(): Promise<boolean> {
   const asset = assetFor();
   if (!asset) return false;
   try {
-    return await fileExists(path.join(relayDir(), "downloads", asset.name));
+    const present = await fileExists(path.join(relayDir(), "downloads", asset.name));
+    if (lastArchiveProblem !== null) console.log("[video] the MediaMTX archive can be looked for again");
+    lastArchiveProblem = null;
+    return present;
   } catch (err) {
     // A status read, polled by the Advanced page and read at boot: it must not
     // throw. ensureBinary looks at the same file and returns the failure as its reason.
@@ -85,8 +91,6 @@ export async function relayArchivePresent(): Promise<boolean> {
     return false;
   }
 }
-/** The last archive problem logged, so a polled read says each one once. */
-let lastArchiveProblem: string | null = null;
 
 /** A file with bytes in it that this process may run — not merely a name.
  *  An extract interrupted partway leaves the name with no bytes, and a file

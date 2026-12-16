@@ -564,6 +564,32 @@ test("relayArchivePresent: the pinned archive in video-relay/downloads, whether 
   assert.equal(await relayArchivePresent(), true);
 });
 
+test("relayArchivePresent says an archive problem again when it comes back after a good read", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async (t) => {
+  await resetRelayDir();
+  const pinned = assetFor(process.platform, process.arch);
+  if (!pinned) {
+    t.skip("no pinned asset for this platform");
+    return;
+  }
+  const downloadsDir = path.join(relayDir(), "downloads");
+  await fs.mkdir(downloadsDir, { recursive: true });
+  await fs.writeFile(path.join(downloadsDir, pinned.name), "placed by hand");
+  t.after(() => fs.chmod(downloadsDir, 0o755));
+  const lines = captureConsole(t, "warn");
+  await fs.chmod(downloadsDir, 0o000);
+  assert.equal(await relayArchivePresent(), false);
+  await fs.chmod(downloadsDir, 0o755);
+  assert.equal(await relayArchivePresent(), true);
+  lines.length = 0;
+  await fs.chmod(downloadsDir, 0o000);
+  assert.equal(await relayArchivePresent(), false);
+  assert.equal(
+    lines.filter((l) => l.startsWith("[video] cannot look for the MediaMTX archive")).length,
+    1,
+    "the same problem, back after a good read, was not logged again",
+  );
+});
+
 // A pin bump leaves the earlier version's directory and archive behind. Once
 // the pinned binary is in place they are removed, and nothing else is.
 
