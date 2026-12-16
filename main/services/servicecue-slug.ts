@@ -8,6 +8,7 @@
 
 import type { ServiceCueLayout } from "../types/pco.js";
 import { firstFree } from "./first-free.js";
+import { addedRepeat } from "./repeated-id.js";
 import { slugText } from "./slug.js";
 
 /** The implicit layout showing every column; its slug is not a layout's to take. */
@@ -147,6 +148,8 @@ export const NONE_RESERVED: Reserved = { ids: [], names: [], slugs: [] };
 export function prepareLayoutsSave(incoming: ServiceCueLayout[], stored: ServiceCueLayout[], reserved: Reserved = NONE_RESERVED): ServiceCueLayout[] {
   const taken = incoming.find((l) => reserved.ids.includes(l.id));
   if (taken) throw new LayoutNameRefused(`A stored layout this build cannot read has the id "${taken.id.slice(0, 60)}".`);
+  const repeat = addedRepeat(incoming.map((l) => l.id), stored.map((l) => l.id));
+  if (repeat !== undefined) throw new LayoutNameRefused(`Two layouts have the id "${repeat.slice(0, 60)}". Layout ids must differ.`);
   const refusal = layoutNameRefusal(incoming, stored, reserved);
   if (refusal) throw new LayoutNameRefused(refusal);
   const byId = new Map(stored.map((l) => [l.id, l]));
