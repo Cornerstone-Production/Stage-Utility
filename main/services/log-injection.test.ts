@@ -468,7 +468,6 @@ const NOT_SCANNED = new Map<string, string>([
       "the fixed reason the address parser gives. An environment variable is the operator's, not a request's.",
   ],
   ["slots-store.ts", UNAUDITED],
-  ["smaart-service.ts", DEVICE],
   [
     "stageplots-store.ts",
     "logs one fixed sentence when stageplots.json's overrides are not a list, naming nothing the file " +
