@@ -808,7 +808,9 @@ another WebRTC or HLS address plays over HLS when the address ends in `.m3u8`,
 or over WebRTC otherwise. Stage Utility cannot see whether either kind's
 source is live, so a failed attempt retries the same method rather than
 switching to the other, after a delay that starts at 1 second and doubles to
-30; playback that holds for 10 seconds starts the delay over. It never gives
+30, each wait shortened at random by up to half so that screens which dropped
+together do not retry together; playback that holds for 10 seconds starts the
+delay over. It never gives
 up on such a feed.
 
 **Listen.** On a Home card, the widget has a speaker button at the bottom right
@@ -865,7 +867,7 @@ retried over WebRTC rather than sent to HLS, up to 3 sessions in a row; a
 fourth falls back to HLS as below.
 
 A relay feed that falls back to HLS because WebRTC failed on this screen
-tries WebRTC again every 5 minutes, beside the HLS picture rather than in its
+tries WebRTC again every 2.5 to 5 minutes, beside the HLS picture rather than in its
 place, and moves over only once WebRTC is carrying frames — the picture never
 drops for the attempt.
 

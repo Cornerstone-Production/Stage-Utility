@@ -759,7 +759,7 @@ code: the module exists and exports every name in its Call column.
 | `renderer/lib/list-move.ts` | Moving an item within a list | `moveTo` |
 | `renderer/lib/pointer-gesture.ts` | A drag or long press | `bindGesture` |
 | `renderer/lib/report-failure.ts` | A failure the operator is told about | `reportFailure` (toast and `/log`), `logFailure` |
-| `renderer/lib/retry-delay.ts` | The next delay of a backing-off retry | `nextRetryDelay` |
+| `renderer/lib/retry-delay.ts` | The next delay of a backing-off retry; spreading out clients that failed together | `nextRetryDelay`, `withJitter` |
 | `renderer/lib/safe-storage.ts` | Reading and writing `localStorage` | `readStored`, `writeStored` |
 | `renderer/lib/uid.ts` | A new id in the browser | `uid` |
 | `renderer/lib/use-copy-feedback.ts` | A Copy button's copied or failed state (a failed copy is a toast and a `/log` line) | `useCopyFeedback` |

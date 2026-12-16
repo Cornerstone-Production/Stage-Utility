@@ -20,6 +20,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLatestRef } from "@renderer/lib/use-latest-ref";
+import { withJitter } from "@renderer/lib/retry-delay";
 import { LISTEN_START_TIMEOUT_MS, relayPlayback, type VideoFeedView, type VideoPlaybackReport } from "@main/types/video";
 import { errorMessage } from "@main/services/errors";
 import { OutageLog } from "@main/services/repeat-log";
@@ -873,7 +874,7 @@ export function useVideoSession(input: VideoSessionInput): VideoSessionResult {
             schedule();
           },
         });
-      }, WEBRTC_RETRY_AFTER_MS);
+      }, withJitter(WEBRTC_RETRY_AFTER_MS));
     };
     schedule();
     return () => {
@@ -1018,7 +1019,7 @@ export function useVideoSession(input: VideoSessionInput): VideoSessionResult {
             silentDropsRef.current = 0;
           }
           setPhased({ epoch, phase: "offline" });
-          const delay = Math.min(RETRY_MAX_MS, RETRY_MIN_MS * 2 ** count.current);
+          const delay = withJitter(Math.min(RETRY_MAX_MS, RETRY_MIN_MS * 2 ** count.current));
           count.current += 1;
           if (isListen && count.current >= LISTEN_MAX_FAILURES) return failListen(reason);
           const d = streak().fail(streakKey, "dropped", Date.now());

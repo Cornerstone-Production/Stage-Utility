@@ -415,8 +415,9 @@ or another box's relay. An address ending in `.m3u8` plays over HLS, anything
 else over WebRTC. Stage Utility plays the address exactly as given and cannot
 see whether it is up, so this kind carries no live/offline status and no pill:
 it plays, or it retries. A failed attempt retries the same way after a delay
-that starts at 1 second and doubles to 30, and never gives up; playback that
-holds for 10 seconds starts the delay over.
+that starts at 1 second and doubles to 30, each wait shortened at random by up
+to half so that screens which dropped together do not retry together, and never
+gives up; playback that holds for 10 seconds starts the delay over.
 
 The address may not carry a username or password (`https://user:pass@…`):
 browsers refuse to play one, so it is refused when the feed is saved.
@@ -964,7 +965,7 @@ Each screen writes its own `[video]` lines from the browser:
   browser's own words.
 - A relay feed falling back to HLS on a screen because WebRTC did not carry
   it there, once per outage, and a line when WebRTC is carrying it again.
-  Its retries every 5 minutes are not logged.
+  Its retries, every 2.5 to 5 minutes, are not logged.
 - An HLS picture jumping back to live after falling behind, with how many
   seconds it skipped. At most one every 10 seconds per feed on a screen.
 - A feed that needs HLS refused by a screen's own **Use HLS** switch (Screen

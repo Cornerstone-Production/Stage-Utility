@@ -10,7 +10,7 @@
 // and routing a real relay/external feed view through to the right verdict.
 //
 import { strict as assert } from "node:assert";
-import { after, afterEach, mock, test } from "node:test";
+import { after, afterEach, beforeEach, mock, test } from "node:test";
 
 import type { VideoFeedView } from "@main/types/video";
 import { LISTEN_START_TIMEOUT_MS } from "@main/types/video";
@@ -205,6 +205,15 @@ function makeCallbacks() {
 afterEach(() => {
   FakePeerConnection.reset();
 });
+
+// Retry and probe delays are jittered (withJitter); every test here reads them
+// exact, with no jitter, unless it sets its own draw.
+let jitterDraw = 0;
+beforeEach(() => {
+  jitterDraw = 0;
+  mock.method(Math, "random", () => jitterDraw);
+});
+afterEach(() => mock.restoreAll());
 
 test("connects and a frame arrives: live, no unusable/dropped verdict", async () => {
   const g = stubGlobals("succeed");
@@ -1130,6 +1139,31 @@ test("the retry delay grows 1, 2, 4, 8, 16 s and caps at 30 s across consecutive
   }
 });
 
+test("each retry delay is shortened at random, so screens that dropped together do not retry together", async () => {
+  const g = stubGlobals("reject");
+  mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+  jitterDraw = 0.5;
+  const video = new FakeVideo();
+  try {
+    renderHook(() =>
+      useVideoSession({ active: true, feed: EXTERNAL_WHEP, feedDeleted: false, video: video as unknown as HTMLVideoElement, allowHls: true, relayRunning: true }),
+    );
+    await act(async () => {
+      await flush();
+    });
+    await measureDelays({
+      rounds: EXPECTED_DELAYS.length,
+      attempts: () => g.calls.filter((c) => c.method === "POST").length,
+      fail: () => {},
+      expected: EXPECTED_DELAYS.map((d) => d * 0.75),
+    });
+  } finally {
+    cleanup();
+    mock.timers.reset();
+    g.restore();
+  }
+});
+
 test("a failure right after a single frame still grows the delay — one frame is not recovery", async () => {
   // Chrome's native HLS player showed one frame of the relay's LL-HLS and
   // then failed with a demuxer error. Resetting the counter on that frame
@@ -1819,6 +1853,37 @@ test("a relay feed on HLS probes WebRTC every WEBRTC_RETRY_AFTER_MS without taki
     // Unmounted while the stubs are still in: the teardown's DELETE and its
     // cap timer must land on the stubbed fetch and the fake clock, not leak
     // a real timer into the next test.
+    cleanup();
+    undoHls();
+    mock.timers.reset();
+    g.restore();
+  }
+});
+
+test("the WebRTC probe's wait is shortened at random, so screens that fell back together do not probe together", async () => {
+  const g = stubGlobals({ status: 415 });
+  mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const undoHls = allowNativeHls();
+  jitterDraw = 0.5;
+  const video = new FakeVideo();
+  const whepPosts = () => g.calls.filter((c) => c.method === "POST" && c.url.endsWith("/whep")).length;
+  try {
+    renderRelaySession(video, []);
+    await act(async () => {
+      await flush();
+    });
+    act(() => video.fireFrame());
+    await act(async () => {
+      mock.timers.tick(WEBRTC_RETRY_AFTER_MS * 0.75 - 1);
+      await flush();
+    });
+    assert.equal(whepPosts(), 1, "probed before its jittered wait");
+    await act(async () => {
+      mock.timers.tick(1);
+      await flush();
+    });
+    assert.equal(whepPosts(), 2, "expected the probe at three quarters of WEBRTC_RETRY_AFTER_MS with this draw");
+  } finally {
     cleanup();
     undoHls();
     mock.timers.reset();
