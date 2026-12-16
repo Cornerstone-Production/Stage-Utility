@@ -34,13 +34,14 @@ import type { UpdateStatus } from "../types/stage.js";
 import { getUserDataPath } from "./app-paths.js";
 import { serverPort } from "./server-port.js";
 import { parseJson } from "./parse-json.js";
-import { detectInstallKind } from "./update/install-kind.js";
+import { detectInstallKind, type InstallKind } from "./update/install-kind.js";
 import { detectTrack } from "./update/detect-track.js";
 import { CHANGELOG_CAP, NOTES_CAP, fetchReleases, fetchTagCommit, packagedUpdateStatus, type ReleaseInfo } from "./update/release-check.js";
 import { mergeReleaseSections, parseReleaseIntro, parseReleaseSections, type ReleaseSection } from "./update/release-notes.js";
 import { fetchTapVersion, homebrewInstallable, tarballInstallable, type TapFetch } from "./update/package-availability.js";
 import { FORMULA } from "./update/homebrew-strategy.js";
 import { selectStrategy } from "./update/select-strategy.js";
+import type { UpdateStrategy } from "./update/strategy.js";
 import { ApplyWatchdog, HARD_STALL_MS } from "./update/apply-watchdog.js";
 import { pinnedDepsFor, restorePinnedLineEnds, type PinnedDeps, type PinnedResult } from "./update/pinned-line-ends.js";
 import { exitForRestart, selfRecovers } from "./update/relaunch.js";
@@ -139,7 +140,15 @@ const SAME_BOOT_MS = 2 * 60 * 1000;
 const osBootAt = (): number => Date.now() - os.uptime() * 1000;
 
 export class Updater {
-  constructor(private readonly deps: UpdaterDeps = {}) {}
+  /** How this copy was installed, and the strategy that updates it: fixed for
+   *  the life of the process, so resolved once. */
+  private readonly kind: InstallKind;
+  private readonly strategy: UpdateStrategy | null;
+
+  constructor(private readonly deps: UpdaterDeps = {}) {
+    this.kind = detectInstallKind(process.env, REPO_ROOT, fs.existsSync);
+    this.strategy = selectStrategy(this.kind, process.platform);
+  }
 
   // pkgVersion() directly, NOT this.version(): field initializers run before
   // parameter properties are assigned, so reading `this.deps` here crashes.
@@ -271,9 +280,8 @@ export class Updater {
   }
 
   private packagedTrack(): Pick<UpdateStatus, "branch" | "trackSource" | "currentSha" | "currentDate"> {
-    const kind = detectInstallKind(process.env, REPO_ROOT, fs.existsSync);
     const { track, source } = detectTrack({
-      kind,
+      kind: this.kind,
       appRoot: REPO_ROOT,
       version: this.version(),
       gitBranch: null,
@@ -379,20 +387,23 @@ export class Updater {
    * sitting right behind the message.
    */
   private updatability(): { canUpdate: boolean; updateBlockedReason: string | null } {
-    const kind = detectInstallKind(process.env, REPO_ROOT, fs.existsSync);
-    const strategy = selectStrategy(kind, process.platform);
-    if (!strategy) {
+    const r = this.ready();
+    return { canUpdate: r.strategy !== null, updateBlockedReason: r.reason };
+  }
+
+  /** The strategy, when this install can update through it right now. Asked
+   *  again on every use: brew or the update script can appear or vanish. */
+  private ready(): { strategy: UpdateStrategy; reason: null } | { strategy: null; reason: string } {
+    if (!this.strategy) {
       return {
-        canUpdate: false,
-        updateBlockedReason:
-          `Could not tell how this copy was installed (detected "${kind}"), so there is no ` +
+        strategy: null,
+        reason:
+          `Could not tell how this copy was installed (detected "${this.kind}"), so there is no ` +
           "safe way to update it in place. Update from the command line on the server.",
       };
     }
-    const ok = strategy.canApply();
-    return ok.ok
-      ? { canUpdate: true, updateBlockedReason: null }
-      : { canUpdate: false, updateBlockedReason: ok.reason };
+    const ok = this.strategy.canApply();
+    return ok.ok ? { strategy: this.strategy, reason: null } : { strategy: null, reason: ok.reason };
   }
 
   /** Cached status (no network). Refreshes the local bits (sha, result file). */
@@ -403,7 +414,7 @@ export class Updater {
       // Reported alongside the version because the UI has to warn BEFORE an
       // action that exits, not after — by then the server is gone and there is
       // nothing left to deliver a message with.
-      selfRecovers: selfRecovers(),
+      selfRecovers: selfRecovers(this.kind),
       version: this.version(),
       step: this.status.phase === "updating" ? this.status.step : null,
       restartPending: this.isRestartPending(),
@@ -612,8 +623,7 @@ export class Updater {
    * instead of pretending the box is current.
    */
   private async installableHere(track: string): Promise<(r: ReleaseInfo) => boolean> {
-    const kind = detectInstallKind(process.env, REPO_ROOT, fs.existsSync);
-    if (kind === "homebrew") {
+    if (this.kind === "homebrew") {
       const formula = track === "beta" ? FORMULA.beta : FORMULA.main;
       // Null when the tap cannot be read — homebrewInstallable then allows
       // everything, so an unreachable tap never invents a "still building".
@@ -621,7 +631,7 @@ export class Updater {
       this.reportTap(tap.failure);
       return (r) => homebrewInstallable(r, tap.version);
     }
-    if (kind === "tarball") {
+    if (this.kind === "tarball") {
       return (r) => tarballInstallable(r, process.platform, process.arch);
     }
     return () => true;
@@ -916,22 +926,10 @@ export class Updater {
     // Again here, after the awaits in applyUpdate and switchTrack: the one place
     // that spawns is the one place that must not spawn twice.
     this.refuseWhileApplying();
-    // How this copy was installed decides how it updates. A git checkout pulls
-    // and builds; a packaged install re-runs its own installer; a Homebrew
-    // install asks brew. Refusing here rather than spawning is the point: the
-    // child is detached with stdio ignored, so anything that fails after the
-    // spawn fails silently, writes nothing to the progress or result file, and
-    // leaves the UI on "Downloading update..." with no way to learn it is over.
-    const kind = detectInstallKind(process.env, REPO_ROOT, fs.existsSync);
-    const strategy = selectStrategy(kind, process.platform);
-    if (!strategy) {
-      throw new Error(
-        `Cannot update: this install was not recognised (detected "${kind}"). ` +
-          "Reinstall with the documented installer, or use brew upgrade.",
-      );
-    }
-    const ready = strategy.canApply();
-    if (!ready.ok) throw new Error(`Cannot update: ${ready.reason}`);
+    // Asked again after the awaits: the child is detached with stdio ignored,
+    // so a script that vanished meanwhile would fail with nothing to report.
+    const { strategy, reason } = this.ready();
+    if (!strategy) throw new Error(`Cannot update: ${reason}`);
 
     // Remember which track this box is on, in the data dir so it outlives the
     // release. Without this a packaged install's track is INFERRED from its
@@ -1020,7 +1018,7 @@ export class Updater {
     // update.log is the whole diagnosis: which install kind was detected, which
     // strategy that chose, and the literal command it ran.
     this.logEvent(
-      `install kind=${kind} strategy=${strategy.kind} platform=${process.platform} root=${REPO_ROOT}`,
+      `install kind=${this.kind} strategy=${strategy.kind} platform=${process.platform} root=${REPO_ROOT}`,
     );
     this.logEvent(`spawning (cwd=${plan.cwd ?? REPO_ROOT}): ${plan.command} ${plan.args.join(" ")}`);
     const child = (this.deps.spawn ?? spawn)(plan.command, plan.args, {
