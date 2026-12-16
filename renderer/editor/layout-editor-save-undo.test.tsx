@@ -194,6 +194,41 @@ describe("Undo", () => {
   });
 });
 
+describe("a run of changes to one field", () => {
+  test("is one Undo step, and the steps before it survive", async () => {
+    const timer = { ...container("t1"), config: { type: "timer", source: "service", caption: "Time left" } };
+    const saved: Saved[] = [];
+    const { f } = await mount(async (l) => { saved.push(l); }, viewWith([timer]));
+    try {
+      // Three earlier edits, each its own step.
+      await setCanvasWidth(1280);
+      fireEvent.click(screen.getByRole("button", { name: "Responsive" }));
+      await settleAct();
+      fireEvent.change(screen.getByRole("textbox", { name: "Canvas height" }), { target: { value: "900" } });
+      await settleAct();
+      // A caption typed a character at a time: ten changes.
+      const caption = () => screen.getByRole("textbox", { name: "Caption" }) as HTMLInputElement;
+      for (let i = 1; i <= 10; i++) {
+        fireEvent.change(caption(), { target: { value: "Count down".slice(0, i) } });
+        await settleAct();
+      }
+      assert.equal(caption().value, "Count down");
+
+      await clickUndo();
+      assert.equal(caption().value, "Time left", "one Undo did not take back the whole caption");
+      await clickUndo();
+      await clickUndo();
+      await clickUndo();
+      await clickSave();
+      const l = saved.at(-1)!;
+      assert.deepEqual([l.canvas.width, l.canvas.height, l.canvas.fit], [1920, 1080, undefined], "the edits before the caption fell off the Undo history");
+      assert.equal(l.objects[0]!.config.caption, "Time left");
+    } finally {
+      f.restore();
+    }
+  });
+});
+
 describe("a slots widget sent as Define here", () => {
   // It takes the server's board pointer once ITS save is back. A save that failed has no
   // save to come back: a revision from elsewhere is not it.

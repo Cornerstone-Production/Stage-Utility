@@ -1665,9 +1665,27 @@ export function LayoutEditor({
   const objectsNow = useLatestRef(objects);
   const canvasNow = useLatestRef(canvas);
   const pushHistory = useCallback(() => {
-    setHistory((h) => [...h.slice(-49), { objects: objectsNow.current, canvas: canvasNow.current }]);
+    const step = { objects: objectsNow.current, canvas: canvasNow.current };
+    setHistory((h) => [...h.slice(-49), step]);
     setDirty(true);
+    return step;
   }, [objectsNow, canvasNow]);
+  // One Undo step for a run of changes to one field. Each keystroke in a label and each
+  // tick of a held stepper is a change, and a step apiece pushed every earlier edit off
+  // the 50-step history. The run ends when another field changes, a second passes with
+  // no change, or anything else takes the top of the history (another step, Undo, a save).
+  const historyNow = useLatestRef(history);
+  const historyRun = useRef<{ field: string; step: unknown; at: number } | null>(null);
+  const pushHistoryFor = useCallback((field: string) => {
+    const now = Date.now();
+    const run = historyRun.current;
+    if (run && run.field === field && now - run.at < 1000 && historyNow.current.at(-1) === run.step) {
+      run.at = now;
+      setDirty(true);
+      return;
+    }
+    historyRun.current = { field, step: pushHistory(), at: now };
+  }, [pushHistory, historyNow]);
 
   function update(id: string, patch: Partial<LayoutObject>) {
     setObjects((prev) => mapById(prev, id, (o) => ({ ...o, ...patch })));
@@ -2074,9 +2092,11 @@ export function LayoutEditor({
     if (await save()) after();
   }
 
-  // commit-before-edit wrapper for inspector edits
-  function withHistory<T extends unknown[]>(fn: (...a: T) => void) {
-    return (...a: T) => { pushHistory(); fn(...a); };
+  /** The keys of a config or style that an edit changed: which field a run of edits is in. */
+  function changedKeys(before: object, after: object): string {
+    const a = before as Record<string, unknown>;
+    const b = after as Record<string, unknown>;
+    return [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => a[k] !== b[k]).sort().join(",");
   }
 
   const layerRows = flattenLayers(objects);
@@ -2243,9 +2263,9 @@ export function LayoutEditor({
                     so without min-w-0 the second field ran off the popover's
                     right edge. */}
                 <div className="flex items-center gap-1">
-                  <NumberField aria-label="Canvas width" className="min-w-0 flex-1" value={canvas.width} step={10} min={100} onChange={(w) => { if (w >= 100) { pushHistory(); setCanvas({ ...canvas, width: Math.round(w) }); } }} />
+                  <NumberField aria-label="Canvas width" className="min-w-0 flex-1" value={canvas.width} step={10} min={100} onChange={(w) => { if (w >= 100) { pushHistoryFor("canvas:width"); setCanvas({ ...canvas, width: Math.round(w) }); } }} />
                   <span className="text-caption2 text-fg-subtle">×</span>
-                  <NumberField aria-label="Canvas height" className="min-w-0 flex-1" value={canvas.height} step={10} min={100} onChange={(h) => { if (h >= 100) { pushHistory(); setCanvas({ ...canvas, height: Math.round(h) }); } }} />
+                  <NumberField aria-label="Canvas height" className="min-w-0 flex-1" value={canvas.height} step={10} min={100} onChange={(h) => { if (h >= 100) { pushHistoryFor("canvas:height"); setCanvas({ ...canvas, height: Math.round(h) }); } }} />
                 </div>
               </div>
               <div className="flex flex-col gap-1.5">
@@ -2638,10 +2658,10 @@ export function LayoutEditor({
                 parentH={selParentAbs.h * canvas.height}
                 nested={selDepth > 0}
                 locked={isLockedInTree(objects, selected.id)}
-                onGeom={(g) => { /* numeric position edits */ pushHistory(); update(selected.id, g); }}
-                onStyle={withHistory((patch: Partial<LayoutStyle>) => updateStyle(selected.id, patch))}
-                onResetLook={withHistory(() => resetLook(selected.id))}
-                onConfig={withHistory((config: LayoutObjectConfig) => updateConfig(selected.id, config))}
+                onGeom={(g) => { /* numeric position edits */ pushHistoryFor(`${selected.id}:geom:${changedKeys(selected, { ...selected, ...g })}`); update(selected.id, g); }}
+                onStyle={(patch: Partial<LayoutStyle>) => { pushHistoryFor(`${selected.id}:style:${Object.keys(patch).sort().join(",")}`); updateStyle(selected.id, patch); }}
+                onResetLook={() => { pushHistory(); resetLook(selected.id); }}
+                onConfig={(config: LayoutObjectConfig) => { pushHistoryFor(`${selected.id}:config:${changedKeys(selected.config, config)}`); updateConfig(selected.id, config); }}
                 onReorder={(d) => reorder(selected.id, d)}
                 onDuplicate={() => duplicateIds(new Set([selected.id]))}
                 onRemove={() => removeIds(new Set([selected.id]))}
