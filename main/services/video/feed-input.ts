@@ -110,9 +110,12 @@ export function parseFeedInput(
   // Only a feed the relay carries has audio to convert: an embed or an external
   // address ignores both fields, so changing a feed's kind never trips over what
   // the old kind left behind.
-  const audio = parseAudioFields(obj);
-  if (!audio.ok) return audio;
-  const audioFields = kind === "pull" || kind === "push" ? audio.fields : {};
+  let audioFields: AudioFields = {};
+  if (kind === "pull" || kind === "push") {
+    const audio = parseAudioFields(obj);
+    if (!audio.ok) return audio;
+    audioFields = audio.fields;
+  }
 
   if ((kind === "pull" || kind === "external") && typeof source.url === "string" && !storedOr(source.url, storedUrl, (u) => u.length <= MAX_URL_LENGTH)) {
     return { ok: false, error: `The address must be at most ${MAX_URL_LENGTH} characters.` };
