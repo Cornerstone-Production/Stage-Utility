@@ -141,6 +141,18 @@ describe("suppression", () => {
     const suppressed = automationLog.list().filter((e) => e.outcome === "suppressed");
     assert.equal(suppressed.length, 1);
     assert.match(suppressed[0].detail, /cooldown/i, "the reason must be visible, not silent");
+    // Fired at +1000, refused at +3000: 60s less the 2s between them.
+    assert.equal(suppressed[0].detail, "cooldown (58s remaining)");
+  });
+
+  test("a rule naming an action that does not exist logs the bare refusal, without a reason suffix", async () => {
+    await ruleFiringOnServiceStart({ action: { id: "no.such.action", params: {} } });
+    await automationEngine.__handleBroadcast("pco:live", live("preservice"), NOW);
+    await automationEngine.__handleBroadcast("pco:live", live("item"), NOW + 1000);
+    const entries = automationLog.list();
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0]!.outcome, "failed");
+    assert.equal(entries[0]!.detail, 'unknown action "no.such.action"');
   });
 
   test("cooldown permits a fire once it has elapsed", async () => {
@@ -177,6 +189,7 @@ describe("suppression", () => {
     await automationEngine.__handleBroadcast("pco:live", st1("item"), NOW + 3000);
     assert.deepEqual(sent, ["sent"], "the rule ran a second time in one service after a restart");
     assert.match(automationLog.list()[0]!.detail, /already fired this service/);
+    assert.equal(automationLog.list()[0]!.detail, "already fired this service");
     // On disk, not only in the store's cache: what the next process reads.
     const onDisk = JSON.parse(await fs.readFile(path.join(DATA, "automation-once-per-service.json"), "utf8")) as [string, string][];
     assert.ok(onDisk.some(([ruleId]) => ruleId === id), "the once-per-service record was not written");
