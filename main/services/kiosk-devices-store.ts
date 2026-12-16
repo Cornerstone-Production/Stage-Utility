@@ -4,10 +4,10 @@
 // restore. Unclaimed devices live in memory only (kiosk-presence.ts). The
 // mutations are pure functions over the array, testable without a filesystem.
 
-import { sameOutput } from "./kiosk-discovery.js";
 import { announceDevices } from "./kiosk-presence.js";
 import { mergeScreen, sameScreen, screenFrom } from "./kiosk-screen-size.js";
 import type { BoundDevice, DeviceOutput, ScreenSize } from "../types/kiosk.js";
+import { sameJson } from "./canonical-json.js";
 import { DataStore } from "./data-store.js";
 import { isSafeKey } from "./safe-key.js";
 import { secretsMatch } from "./secret-compare.js";
@@ -202,7 +202,7 @@ export function touch(
     d.os !== (seen.os ?? d.os) ||
     d.ip !== (seen.ip ?? d.ip) ||
     // A probe without `output` leaves the stored one alone.
-    (seen.output !== undefined && !sameOutput(seen.output, d.output)) ||
+    (seen.output !== undefined && !sameJson(seen.output, d.output)) ||
     macs.length !== d.macs.length ||
     macs.some((m, k) => m !== d.macs[k]);
   // lastSeen alone is not a reason to write: it changes constantly.

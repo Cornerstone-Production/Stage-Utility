@@ -7,7 +7,6 @@
 
 import { DEVICE_OUTPUT_KINDS, type DeviceOutput, type DiscoveryProbe, type DiscoveryReply } from "../types/kiosk.js";
 import { isRecord } from "../types/is-record.js";
-import { sameJson } from "./canonical-json.js";
 import { UNSAFE_TEXT } from "../types/is-record.js";
 
 /** Marks our datagrams so we ignore whatever else is on the port. */
@@ -65,11 +64,6 @@ function decodeOutput(v: unknown): DeviceOutput | undefined {
   if (!kind || !name || !port) return undefined;
   const modes = strList(o.modes, MAX_MODES, MAX_MODE_LEN);
   return modes.length > 0 ? { kind, name, port, modes } : { kind, name, port };
-}
-
-/** Do two reports describe the same output? */
-export function sameOutput(a: DeviceOutput | undefined, b: DeviceOutput | undefined): boolean {
-  return sameJson(a, b);
 }
 
 /** Parse a probe, or null when the datagram is not one. Never throws. */
