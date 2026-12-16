@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { handlePresenceHeartbeat } from "./remote-server.js";
+import { handlePresenceHeartbeat } from "./event-stream.js";
 
 type VideoPlaybackReport = import("../types/video.js").VideoPlaybackReport;
 

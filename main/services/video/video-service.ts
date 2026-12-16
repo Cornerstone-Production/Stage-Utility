@@ -313,7 +313,7 @@ class VideoService {
 
   /**
    * The last snapshot computed by init() or publish(). writeHelloBurst is
-   * SYNCHRONOUS (see remote-server.ts) and so cannot await state() the way every
+   * SYNCHRONOUS (see event-stream.ts) and so cannot await state() the way every
    * other caller does; this is what it reads instead. Before init() has run —
    * there is no server yet to hydrate — it is the state a build with no relay
    * always starts at.
@@ -2691,7 +2691,7 @@ class VideoService {
 
   /**
    * A presence heartbeat's `video` field — already refusal-checked WHOLE
-   * (parseVideoReports) by the caller (remote-server.ts's presence route);
+   * (parseVideoReports) by the caller (event-stream.ts's handlePresenceHeartbeat);
    * `reports` here is never itself malformed, only possibly stale. Two
    * checks specific to this build's CURRENT state happen here rather than
    * there, so they stay covered by the same test that exercises everything
