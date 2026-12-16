@@ -11,6 +11,7 @@ import { createSseReader, keepSocketAlive, SSE_MAX_BUFFER, type SseEvent, type S
 import type { CertificateChange, DeviceChannel, DeviceProvider, TlsPin, TrustOutcome } from "../../types/devices.js";
 import { DeviceProviderBase, NO_ADDRESS, blankChannel, unreachable, type ChannelState } from "./device-provider-base.js";
 import { PinnedAgent, pinFromStored, pinOf, presentedInstead, readPresentedCertificate, type PresentedCertificate } from "./tls-certificate.js";
+import { numParsed, strNonBlank } from "../../types/json-read.js";
 
 const UNREACHABLE = unreachable("base station");
 
@@ -685,8 +686,7 @@ function readDeep(obj: unknown, path: string[]): unknown {
 }
 
 function firstString(...vals: unknown[]): string | null {
-  for (const v of vals) if (typeof v === "string" && v.trim()) return v;
-  return null;
+  return vals.map(strNonBlank).find((v) => v !== null) ?? null;
 }
 
 /** First usable boolean, tolerating the string forms SSCv2 sometimes sends. */
@@ -703,12 +703,5 @@ function firstBool(...vals: unknown[]): boolean | null {
 }
 
 function firstNum(...vals: unknown[]): number | null {
-  for (const v of vals) {
-    if (typeof v === "number" && Number.isFinite(v)) return v;
-    if (typeof v === "string") {
-      const n = Number.parseFloat(v);
-      if (Number.isFinite(n)) return n;
-    }
-  }
-  return null;
+  return vals.map(numParsed).find((v) => v !== null) ?? null;
 }

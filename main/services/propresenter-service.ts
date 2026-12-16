@@ -12,6 +12,7 @@ import { createSseReader, keepSocketAlive } from "./sse-reader.js";
 import { armTimeout, backoffMs, cleared } from "./timers.js";
 import { scrubCause } from "./scrub.js";
 import { parseJson } from "./parse-json.js";
+import { num as asNumber } from "../types/json-read.js";
 
 export const POLL_INTERVAL_MS = 1000;
 const ERROR_BASE_MS = 5000;
@@ -165,9 +166,6 @@ function pick(obj: unknown, ...keys: string[]): unknown {
 
 function asString(v: unknown): string | null {
   return typeof v === "string" && v.trim() ? v.trim() : null;
-}
-function asNumber(v: unknown): number | null {
-  return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
 // ProPresenter group color is rgba with 0–1 channels → "#rrggbb".
