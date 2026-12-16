@@ -48,6 +48,7 @@ afterEach(() => {
 
 describe("the release job hands over the commit it tagged", () => {
   const REPO = "owner/repo";
+  const TOKEN = "x";
 
   /**
    * The push step's shell in a repository on `beta`, pushing to a bare `origin`
@@ -76,14 +77,14 @@ describe("the release job hands over the commit it tagged", () => {
         PATH: `${bin}:${process.env.PATH ?? ""}`,
         HOME: dir,
         V: "1.2.3",
-        GH_TOKEN: "x",
+        GH_TOKEN: TOKEN,
         GITHUB_REPOSITORY: REPO,
         GITHUB_REF_NAME: "beta",
         GITHUB_OUTPUT: output,
         GITHUB_STEP_SUMMARY: path.join(dir, "summary"),
         GIT_CONFIG_COUNT: "3",
         GIT_CONFIG_KEY_0: `url.${origin}.insteadOf`,
-        GIT_CONFIG_VALUE_0: `https://x-access-token:x@github.com/${REPO}.git`,
+        GIT_CONFIG_VALUE_0: `https://x-access-token:${TOKEN}@github.com/${REPO}.git`,
         GIT_CONFIG_KEY_1: "commit.gpgsign",
         GIT_CONFIG_VALUE_1: "false",
         GIT_CONFIG_KEY_2: "tag.gpgsign",
