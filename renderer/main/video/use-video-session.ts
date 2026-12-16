@@ -1060,7 +1060,6 @@ export function useVideoSession(input: VideoSessionInput): VideoSessionResult {
     if (!orphan) return;
     adoptedRef.current = null;
     void orphan.session.stop();
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     setAdoptedUrl(null);
   }, [active, video, attemptChoice, adoptedUrl]);
 
